@@ -260,7 +260,7 @@ fn any_other_watch_error_keeps_the_claim() {
     };
     assert_eq!(
         own(&mut sys, &w, BOUND).end,
-        Final::ExitHeld(0, WATCH_UNCERTAIN)
+        Final::ExitHeld(0, HeldReason::WatchUncertain)
     );
     assert_eq!(sys.blocking_waits, 0);
 }
@@ -269,7 +269,7 @@ fn any_other_watch_error_keeps_the_claim() {
 fn no_eof_keeps_the_claim() {
     let mut sys = Fake::new(&[EXIT]);
     let owned = own(&mut sys, &watch(true), BOUND);
-    assert_eq!(owned.end, Final::ExitHeld(0, NO_EOF));
+    assert_eq!(owned.end, Final::ExitHeld(0, HeldReason::NoEof));
     assert!(!owned.eof);
     assert!(!owned.quiet, "an open pipe may mean a child still runs");
 }
@@ -280,7 +280,7 @@ fn a_signal_exit_keeps_the_claim() {
     sys.reap = Ok(TERMINATED);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
-        Final::FailedHeld(NOT_EXITED)
+        Final::FailedHeld(HeldReason::NotExited)
     );
 }
 
@@ -290,7 +290,7 @@ fn a_child_that_is_not_ours_keeps_the_claim() {
     sys.reap = Err(libc::ECHILD);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
-        Final::FailedHeld(NOT_OUR_CHILD)
+        Final::FailedHeld(HeldReason::NotOurChild)
     );
 
     // A parent or group that is not ours at the spawn: never signalled, never released.
@@ -302,7 +302,7 @@ fn a_child_that_is_not_ours_keeps_the_claim() {
     let mut sys = Fake::new(&[EXIT, EOF]);
     assert_eq!(
         own(&mut sys, &w, BOUND).end,
-        Final::ExitHeld(0, NOT_OUR_CHILD)
+        Final::ExitHeld(0, HeldReason::NotOurChild)
     );
     assert!(sys.kills.is_empty(), "{:?}", sys.kills);
 
@@ -327,7 +327,7 @@ fn a_group_member_that_is_not_a_zombie_keeps_the_claim() {
         .infos(77, &[Ok(info(SRUN))]);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
-        Final::ExitHeld(0, GROUP_LIVE)
+        Final::ExitHeld(0, HeldReason::GroupLive)
     );
 }
 
@@ -336,7 +336,7 @@ fn a_failed_group_read_keeps_the_claim() {
     let mut sys = Fake::new(&[EXIT, EOF]).groups(vec![Group::Fails(libc::EPERM)]);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
-        Final::ExitHeld(0, GROUP_LIVE)
+        Final::ExitHeld(0, HeldReason::GroupLive)
     );
 
     let mut sys = Fake::new(&[EXIT, EOF])
@@ -344,7 +344,7 @@ fn a_failed_group_read_keeps_the_claim() {
         .infos(77, &[Err(libc::EPERM)]);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
-        Final::ExitHeld(0, GROUP_LIVE)
+        Final::ExitHeld(0, HeldReason::GroupLive)
     );
 }
 
@@ -358,7 +358,7 @@ fn a_full_scan_buffer_grows_and_retries_and_a_still_full_one_keeps_the_claim() {
     let mut sys = Fake::new(&[EXIT, EOF]).groups(full);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
-        Final::ExitHeld(0, GROUP_LIVE)
+        Final::ExitHeld(0, HeldReason::GroupLive)
     );
     assert_eq!(
         sys.capacities,
@@ -380,7 +380,7 @@ fn a_member_gone_before_its_read_is_rescanned_a_bounded_number_of_times() {
         .infos(77, &[Err(libc::ESRCH)]);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
-        Final::ExitHeld(0, GROUP_LIVE)
+        Final::ExitHeld(0, HeldReason::GroupLive)
     );
     assert_eq!(sys.capacities.len(), ESRCH_RESCANS + 1);
 }
@@ -412,17 +412,20 @@ fn a_winning_cancel_still_names_the_runs_own_held_reason() {
     assert_eq!(owned.end, Final::Cancelled(Some(0)));
     assert_eq!(owned.held, None);
     assert!(owned.quiet);
-    assert_eq!(cancelled_reason(owned.held), CANCELLED);
+    assert_eq!(
+        cancelled_reason(owned.held.map(HeldReason::text)),
+        CANCELLED
+    );
 
     // A failed reap: the leader may still run unreaped.
     let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF]);
     sys.reap = Err(libc::ECHILD);
     let owned = own(&mut sys, &watch(true), BOUND);
     assert_eq!(owned.end, Final::Cancelled(None));
-    assert_eq!(owned.held, Some(NOT_OUR_CHILD));
+    assert_eq!(owned.held, Some(HeldReason::NotOurChild));
     assert!(!owned.quiet);
     assert_eq!(
-        cancelled_reason(owned.held),
+        cancelled_reason(owned.held.map(HeldReason::text)),
         format!("{CANCELLED}; {NOT_OUR_CHILD}")
     );
 
@@ -432,7 +435,7 @@ fn a_winning_cancel_still_names_the_runs_own_held_reason() {
         .infos(77, &[Ok(info(SRUN))]);
     let owned = own(&mut sys, &watch(true), BOUND);
     assert_eq!(owned.end, Final::Cancelled(Some(0)));
-    assert_eq!(owned.held, Some(GROUP_LIVE));
+    assert_eq!(owned.held, Some(HeldReason::GroupLive));
     assert!(!owned.quiet);
     assert_eq!(sys.capacities, [SCAN_START], "the group was scanned once");
 }
@@ -523,7 +526,7 @@ fn a_cancel_after_completion_won_is_refused_and_the_end_stands() {
     let mut sys = Fake::new(&[EXIT]);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
-        Final::ExitHeld(0, NO_EOF)
+        Final::ExitHeld(0, HeldReason::NoEof)
     );
     assert!(sys.decision.cancel(|| Ok(())).is_err());
 }
@@ -579,7 +582,7 @@ fn an_owner_that_panics_after_the_reap_with_a_cancel_accepted_keeps_the_exit_cod
     let owned = own_guarded(&mut sys, &watch(true), BOUND);
     assert_eq!(sys.cancels, [Ok(())], "the cancel won");
     assert_eq!(owned.end, Final::Cancelled(Some(3)));
-    assert_eq!(owned.held, Some(OWNER_FAILED));
+    assert_eq!(owned.held, Some(HeldReason::OwnerFailed));
     assert!(!owned.quiet);
     assert!(sys.kills.is_empty(), "{:?}", sys.kills);
 }
@@ -667,7 +670,7 @@ fn a_failed_spawn_record_sends_one_sigterm_reaps_and_keeps_the_claim() {
     let mut sys = Fake::new(&[NONE, EXIT, EOF]);
     sys.reap = Ok(TERMINATED);
     let owned = own(&mut sys, &watch(false), BOUND);
-    assert_eq!(owned.end, Final::FailedHeld(SPAWN_UNRECORDED));
+    assert_eq!(owned.end, Final::FailedHeld(HeldReason::SpawnUnrecorded));
     assert_eq!(sys.kills, [PID]);
     assert_eq!(sys.log, ["kill", "exit-event", "reap"]);
 
@@ -675,7 +678,7 @@ fn a_failed_spawn_record_sends_one_sigterm_reaps_and_keeps_the_claim() {
     let mut sys = Fake::new(&[NONE, EXIT, EOF]);
     assert_eq!(
         own(&mut sys, &watch(false), BOUND).end,
-        Final::FailedHeld(SPAWN_UNRECORDED)
+        Final::FailedHeld(HeldReason::SpawnUnrecorded)
     );
 
     // An identity the table would not give is never signalled.
@@ -686,7 +689,7 @@ fn a_failed_spawn_record_sends_one_sigterm_reaps_and_keeps_the_claim() {
     };
     assert_eq!(
         own(&mut sys, &w, BOUND).end,
-        Final::FailedHeld(SPAWN_UNRECORDED)
+        Final::FailedHeld(HeldReason::SpawnUnrecorded)
     );
     assert!(sys.kills.is_empty(), "{:?}", sys.kills);
 }
@@ -696,8 +699,8 @@ fn an_owner_that_panics_keeps_the_claim() {
     let mut sys = Fake::new(&[EXIT, EOF]);
     sys.panic_on_event = true;
     let owned = own_guarded(&mut sys, &watch(true), BOUND);
-    assert_eq!(owned.end, Final::FailedHeld(OWNER_FAILED));
-    assert_eq!(owned.held, Some(OWNER_FAILED));
+    assert_eq!(owned.end, Final::FailedHeld(HeldReason::OwnerFailed));
+    assert_eq!(owned.held, Some(HeldReason::OwnerFailed));
     assert!(!owned.quiet);
     assert!(!owned.eof);
     assert!(sys.kills.is_empty());
@@ -1606,15 +1609,15 @@ fn a_logged_run_is_released_only_when_its_group_was_read_empty_after_the_reap() 
             .infos(77, &[Ok(info(libc::SZOMB))])
     };
     let owned = own_logged(&mut zombie(), &watch(true), BOUND);
-    assert_eq!(owned.end, Final::ExitHeld(0, GROUP_LIVE));
-    assert_eq!(owned.held, Some(GROUP_LIVE));
+    assert_eq!(owned.end, Final::ExitHeld(0, HeldReason::GroupLive));
+    assert_eq!(owned.held, Some(HeldReason::GroupLive));
     assert_eq!(owned.group_empty, Some(false));
     assert!(!owned.quiet, "a held group is not proof that nothing runs");
     // A guard, not proof of the logged rule: a full listing is not clean with or without a log.
     let full = (0..=SCAN_RETRIES).map(|_| Group::Full).collect();
     let mut sys = Fake::new(&[EXIT, EOF]).groups(full);
     let owned = own_logged(&mut sys, &watch(true), BOUND);
-    assert_eq!(owned.end, Final::ExitHeld(0, GROUP_LIVE));
+    assert_eq!(owned.end, Final::ExitHeld(0, HeldReason::GroupLive));
     assert_eq!(owned.group_empty, None);
     // Controls: an empty group releases a logged run, and with no log the zombies-only group
     // still releases, as it does today.
@@ -1631,22 +1634,202 @@ fn a_logged_run_is_released_only_when_its_group_was_read_empty_after_the_reap() 
 fn a_logged_run_whose_child_record_failed_is_held_and_never_released() {
     assert_eq!(
         unlogged_end(Final::Released(0), None, true),
-        (Final::ExitHeld(0, CHILD_UNLOGGED), Some(CHILD_UNLOGGED))
+        (
+            Final::ExitHeld(0, HeldReason::ChildUnlogged),
+            Some(HeldReason::ChildUnlogged)
+        )
     );
-    let held = Final::ExitHeld(3, GROUP_LIVE);
+    let held = Final::ExitHeld(3, HeldReason::GroupLive);
     assert_eq!(
-        unlogged_end(held.clone(), Some(GROUP_LIVE), true),
-        (held, Some(GROUP_LIVE))
+        unlogged_end(held.clone(), Some(HeldReason::GroupLive), true),
+        (held, Some(HeldReason::GroupLive))
     );
     assert_eq!(
-        unlogged_end(Final::Cancelled(Some(0)), Some(CANCELLED), true),
-        (Final::Cancelled(Some(0)), Some(CANCELLED))
+        unlogged_end(Final::Cancelled(Some(0)), Some(HeldReason::NoEof), true),
+        (Final::Cancelled(Some(0)), Some(HeldReason::NoEof))
     );
     // Control: a run whose records were all persisted keeps its release.
     assert_eq!(
         unlogged_end(Final::Released(0), None, false),
         (Final::Released(0), None)
     );
+}
+
+#[test]
+fn a_winning_cancel_over_a_run_kept_for_a_reason_beyond_its_group_records_the_compound() {
+    // Each run ends with a cancel accepted before its exit; its own evidence keeps the claim.
+    let no_eof = || Fake::new(&[CANCEL, NONE, EXIT, NONE]);
+    let not_reaped = || {
+        let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF]);
+        sys.reap = Err(libc::ECHILD);
+        sys
+    };
+    let unwatched = Watch {
+        watch: Err(libc::EBADF),
+        ..watch(true)
+    };
+    let mismatch = Watch {
+        identity: Identity::Mismatch,
+        ..watch(true)
+    };
+    let cases: [(HeldReason, Fake, Watch); 5] = [
+        (HeldReason::NoEof, no_eof(), watch(true)),
+        (HeldReason::NotOurChild, not_reaped(), watch(true)),
+        (
+            HeldReason::NotOurChild,
+            Fake::new(&[CANCEL, NONE, EXIT, EOF]),
+            mismatch,
+        ),
+        (
+            HeldReason::WatchUncertain,
+            Fake::new(&[CANCEL, EXIT, EOF]),
+            unwatched,
+        ),
+        (
+            HeldReason::SpawnUnrecorded,
+            Fake::new(&[CANCEL, NONE, EXIT, EOF]),
+            watch(false),
+        ),
+    ];
+    for (reason, mut sys, w) in cases {
+        let owned = own(&mut sys, &w, BOUND);
+        assert!(
+            matches!(owned.end, Final::Cancelled(_)),
+            "{reason:?}: {:?}",
+            owned.end
+        );
+        assert_eq!(owned.held, Some(reason));
+        let (end, held) = unlogged_end(owned.end.clone(), owned.held, true);
+        assert_eq!((&end, held), (&owned.end, Some(reason)), "{reason:?}");
+        assert_eq!(
+            cancelled_reason(held.map(HeldReason::text)),
+            format!("{CANCELLED}; {}", reason.text())
+        );
+    }
+
+    // A logged run whose child record was not saved: the cancel keeps `child-unlogged`.
+    let owned = own_logged(
+        &mut Fake::new(&[CANCEL, NONE, EXIT, EOF]),
+        &watch(true),
+        BOUND,
+    );
+    assert_eq!(owned.end, Final::Cancelled(Some(0)));
+    assert_eq!(owned.held, None);
+    let (end, held) = unlogged_end(owned.end, owned.held, true);
+    assert_eq!(end, Final::Cancelled(Some(0)));
+    assert_eq!(held, Some(HeldReason::ChildUnlogged));
+    assert_eq!(
+        cancelled_reason(held.map(HeldReason::text)),
+        format!("{CANCELLED}; {CHILD_UNLOGGED}")
+    );
+}
+
+#[test]
+fn every_held_reason_is_in_all_once_with_its_own_text() {
+    // The texts records already carry, so an older record still reads.
+    let texts = [
+        NOT_EXITED,
+        NOT_OUR_CHILD,
+        NO_EOF,
+        GROUP_LIVE,
+        CHILD_UNLOGGED,
+        WATCH_UNCERTAIN,
+        SPAWN_UNRECORDED,
+        CANCELLED,
+        OWNER_FAILED,
+    ];
+    let all: Vec<&str> = HeldReason::ALL.iter().map(|reason| reason.text()).collect();
+    assert_eq!(all, texts);
+    for (place, reason) in HeldReason::ALL.iter().enumerate() {
+        assert_eq!(reason.index(), place, "{reason:?}");
+        assert_eq!(
+            cancelled_reason(Some(reason.text())),
+            format!("{CANCELLED}; {}", reason.text())
+        );
+    }
+    let distinct: BTreeSet<&str> = all.iter().copied().collect();
+    assert_eq!(distinct.len(), HeldReason::COUNT);
+}
+
+#[test]
+fn a_held_end_built_from_a_reason_records_that_reasons_text() {
+    for reason in HeldReason::ALL {
+        assert_eq!(HeldReason::from_text(reason.text()), Some(reason));
+        assert_eq!(Final::ExitHeld(7, reason).held(), Some(reason));
+        assert_eq!(Final::FailedHeld(reason).held(), Some(reason));
+    }
+    assert_eq!(
+        Final::Cancelled(Some(0)).held(),
+        Some(HeldReason::Cancelled)
+    );
+    assert_eq!(Final::Released(0).held(), None);
+    // Controls: a compound or an unknown text is no reason.
+    assert_eq!(HeldReason::from_text("made-up"), None);
+    assert_eq!(
+        HeldReason::from_text(&format!("{CANCELLED}; {NO_EOF}")),
+        None
+    );
+    assert_eq!(HeldReason::from_text(""), None);
+}
+
+#[test]
+fn every_held_reason_keeps_the_text_older_records_carry() {
+    // Written out, so a changed constant cannot hide a changed record text.
+    let written = [
+        (HeldReason::NotExited, "not-exited"),
+        (HeldReason::NotOurChild, "not-our-child"),
+        (HeldReason::NoEof, "no-eof"),
+        (HeldReason::GroupLive, "group-live"),
+        (HeldReason::ChildUnlogged, "child-unlogged"),
+        (HeldReason::WatchUncertain, "watch-uncertain"),
+        (HeldReason::SpawnUnrecorded, "spawn-unrecorded"),
+        (HeldReason::Cancelled, "cancelled"),
+        (HeldReason::OwnerFailed, "owner-failed"),
+    ];
+    assert_eq!(written.len(), HeldReason::COUNT);
+    assert_eq!(written.map(|(reason, _)| reason), HeldReason::ALL);
+    for (reason, text) in written {
+        assert_eq!(reason.text(), text, "{reason:?}");
+        assert_eq!(HeldReason::from_text(text), Some(reason));
+        assert_eq!(cancelled_reason(Some(text)), format!("cancelled; {text}"));
+    }
+    assert_eq!(cancelled_reason(None), "cancelled");
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "is no HeldReason")]
+fn a_cancel_after_a_text_that_is_no_reason_stops_a_debug_build() {
+    let _ = cancelled_reason(Some("made-up"));
+}
+
+#[test]
+fn a_winning_cancel_over_a_clean_or_group_kept_end_records_what_it_did() {
+    // A clean end with its records saved: plain `cancelled`.
+    let owned = own_logged(
+        &mut Fake::new(&[CANCEL, NONE, EXIT, EOF]),
+        &watch(true),
+        BOUND,
+    );
+    let (end, held) = unlogged_end(owned.end, owned.held, false);
+    assert_eq!(end, Final::Cancelled(Some(0)));
+    assert_eq!(held, None);
+    assert_eq!(cancelled_reason(held.map(HeldReason::text)), CANCELLED);
+
+    // The group still live: `cancelled; group-live`, whether or not the child record was saved.
+    for unlogged in [false, true] {
+        let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF])
+            .groups(vec![Group::Pids(vec![77])])
+            .infos(77, &[Ok(info(SRUN))]);
+        let owned = own_logged(&mut sys, &watch(true), BOUND);
+        let (end, held) = unlogged_end(owned.end, owned.held, unlogged);
+        assert_eq!(end, Final::Cancelled(Some(0)), "unlogged {unlogged}");
+        assert_eq!(held, Some(HeldReason::GroupLive), "unlogged {unlogged}");
+        assert_eq!(
+            cancelled_reason(held.map(HeldReason::text)),
+            format!("{CANCELLED}; {GROUP_LIVE}")
+        );
+    }
 }
 
 #[test]

@@ -2,45 +2,76 @@
 //! hold, each held run whose plain proof holds now is freed with no person, through the console's
 //! own check ([`super::console`]) and its own free, under the lock the scheduler already holds.
 //!
-//! Three kinds qualify. A run a restart found spawning or running, with its pid, group and start
+//! Four kinds qualify. A run a restart found spawning or running, with its pid, group and start
 //! time recorded, is freed once its group lists empty, no process has that pid with that start
-//! time, and no process holds its output file, which its identity file shows is the child's.
-//! A run a restart found admitting started nothing, since only the spawning write comes before
-//! a start; its lock is found by a search of the slot
+//! time, no process holds its output file, which its identity file shows is the child's, and no
+//! open copy of its hold file holds a lock; a run started with no hold file, as an older program
+//! started it, keeps the output's proof alone. A run a restart found admitting started nothing,
+//! since only the spawning write comes before a start; its lock is found by a search of the slot
 //! locks when its record names none. A run that ended with its slot kept as `group-live`,
 //! `cancelled` or `cancelled; group-live`, with its pid, group and start time recorded, is freed
-//! once its group lists empty and no process has that pid with that start time.
+//! once its group lists empty, no process has that pid with that start time, no process holds its
+//! output file and no open copy of its hold file holds a lock. A run that ended with its slot kept
+//! because its output stayed open after its child was reaped (`no-eof` or `cancelled; no-eof`),
+//! with its pid, group and start time recorded, is freed once no process has that pid with that
+//! start time, its group lists empty, no process holds its output file, which its identity file
+//! shows is the child's, and no open copy of its hold file holds a lock; while this service keeps
+//! the read end of its held pipe, that pipe must read end of file too. With no read end kept (the
+//! service started again since, or the run's watch failed at its end), the hold file stands in for
+//! the pipe, and the free is audited as `held-file-free`. A run kept for `no-eof` or for its group
+//! that was started with no hold file is never freed here.
 //!
-//! Never here: a run held because its output stayed open after its group was empty (`no-eof`),
-//! held as not our child, as an uncertain watch or as a spawn not recorded; a release that failed;
-//! a record with no exact slot and lock line; and an operator job's run. Those wait for the
-//! console, and `held` there says which command applies.
+//! A run whose end kept its slot while its record was gone or could not be read is a candidate
+//! too, from what the service holds of it in memory ([`KeptUnparsed`]): its slot, its exact lock
+//! line, its child and its held reason. The tick frees it on the same proof as a readable record
+//! with that held reason, releasing its slot by that exact line, and writes the same
+//! `leftover-freed` line, with `record` saying the record does not parse. A held reason the tick
+//! never frees on a readable record is never freed here either. A restart keeps none of it in
+//! memory, so after a restart only `reconcile <run id> attest` frees such a slot.
+//!
+//! Never here: a run held as not our child, as an uncertain watch, as a spawn not recorded, as an
+//! owner that failed, as a child the log does not account for or as a child that did not exit; a
+//! run kept for `no-eof` whose held pipe this service keeps no read end of and that was started
+//! with no hold file, and one kept for its group that was started with no hold file; a release
+//! that failed; a record with no exact slot and lock line; and an operator job's run.
+//! Those wait for the console, and `held` there says which command applies.
 //!
 //! The candidates are kept in memory, so a tick reads only their records: a restart's ordinary
 //! leftovers, and each run whose end keeps its slot while the service runs. A candidate leaves once
 //! it is freed or its record shows another kind. A check that waits (a child that lives, a group
 //! with members) writes nothing. The audit gets one `leftover-freed` line for each free, with the
 //! run, its slot, the kind of proof and the readings, and one `leftover-check-failed` line the
-//! first time a check of a run fails, a held output file among them. A lock whose line is gone is
-//! recorded free; a replacement lock on the slot is never touched, and nothing is ever signalled.
-//! For a run a restart left, a process that left the run's group is seen while it keeps the
-//! child's stdout, since that stdout carries the lock the service took on the output file; only
-//! `reconcile <run id> attest` at the console frees such a run then. For a run kept under a live
-//! service, a process that left its group is not seen.
+//! first time a check of a run fails, a held output or hold file, a replaced one and a probe that
+//! failed among them, and one more when a later check finds a cause only the attested reconcile
+//! lifts. A probe that failed is read again at each tick, and a later read may pass. A lock whose
+//! line is gone is recorded free; a replacement lock on the slot is never touched, and nothing is
+//! ever signalled. A process that left the run's group is seen while it keeps the child's stdout,
+//! since that stdout carries the lock the service took on the output file, and while it keeps the
+//! child's descriptor of the hold file, which carries a lock of its own; for one kept for `no-eof`,
+//! it is also seen while it keeps the held pipe whose read end this service keeps. The tick frees
+//! the run once that process ends, and `reconcile <run id> attest` at the console frees it before
+//! then. A restart-left run's own free does not read the held pipe, since a restart has no read end
+//! of it; the hold file stands in. An output or hold file the probe cannot prove the child's
+//! (replaced, or with no identity file, or one that does not parse) keeps the run for the console.
 //!
 //! The tick also reads the output size of each run no owner reads
 //! ([`Shared::bound_unowned_outputs`]). The service is not that run's parent, so it signals nothing
 //! and removes nothing, and the file can still grow. Past the bound, the run is audited once and
 //! its holder's runs are refused until the run's claim is freed.
 
-use super::console::{FreeFailed, assess, group_kept};
+use super::console::{
+    FreeFailed, assess, assess_claim, group_kept, kept_of, output_kept, rest_of_proof,
+    without_hold_file,
+};
 use super::*;
 
 /// The plain proof a held run may be freed on by the scheduler's tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Proof {
     /// The run's recorded child is gone: its group lists empty, and no process has its pid with
-    /// its start time.
+    /// its start time. The free also reads what the child inherited: its output file, its hold
+    /// file and, for one kept for `no-eof` whose read end this service keeps, its held pipe
+    /// ([`super::console::rest_of_proof`]).
     ChildGone,
     /// A restart found the run admitting, so it started nothing.
     StartedNothing,
@@ -49,18 +80,30 @@ pub(super) enum Proof {
 /// The proof the scheduler's tick may free run `meta`'s held claim on, or `None` when the tick
 /// never frees it.
 pub(super) fn proof_of(shared: &Shared, inner: &Inner, meta: &Meta) -> Option<Proof> {
+    if inner.unrecorded.contains_key(&meta.id) {
+        return None;
+    }
+    proof_of_claim(shared, inner, meta)
+}
+
+/// [`proof_of`] without its check that the service recorded the run's end, for a claim whose
+/// record was gone or could not be read at its end: `meta` is what the service holds of it in
+/// memory ([`KeptUnparsed::meta`]), so it is evidence where the record on disk is not.
+pub(super) fn proof_of_claim(shared: &Shared, inner: &Inner, meta: &Meta) -> Option<Proof> {
     let claim = meta.lock_open() || meta.slot.is_some();
     if meta.lock_released_at.is_some()
         || !claim
         || !meta.state.is_finished()
-        || inner.unrecorded.contains_key(&meta.id)
         || shared.operator_run(inner, meta)
     {
         return None;
     }
     let spawned = super::spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time);
     let exact = meta.slot.is_some() && meta.lock_line.is_some();
-    let kept = group_kept(meta.held.as_deref());
+    let held = meta.held.as_deref();
+    // What the run's child inherited is probed at the free, never here: this runs at every read
+    // of the claims.
+    let kept = group_kept(held) || output_kept(held);
     match meta.interrupted {
         Some(State::Admitting) if exact || meta.lock_line.is_none() => Some(Proof::StartedNothing),
         Some(State::Spawning | State::Running) if spawned && exact => Some(Proof::ChildGone),
@@ -73,12 +116,75 @@ impl Shared {
     /// Frees each leftover claim whose plain proof holds now. The scheduler calls it under the
     /// service's lock on every tick; it does nothing when the service was started without it.
     pub(super) fn free_leftovers(&self, inner: &mut Inner) {
-        if !self.frees_leftovers || inner.leftovers.is_empty() {
+        if !self.frees_leftovers {
             return;
         }
         let ids: Vec<RunId> = inner.leftovers.iter().copied().collect();
         for id in ids {
             self.free_leftover(inner, id);
+        }
+        let kept: Vec<RunId> = inner.unparsed_kept.keys().copied().collect();
+        for id in kept {
+            self.free_unparsed_leftover(inner, id);
+        }
+    }
+
+    /// One look at run `id`, whose end kept its slot while its record was gone or could not be
+    /// read: frees its slot when the proof its held reason needs holds now, read from what the
+    /// service holds of it in memory, and otherwise leaves it for the next tick or the attested
+    /// reconcile. A record that reads again and holds the end the service recorded leaves the
+    /// candidates: its own record decides then. One whose end went unrecorded stays, since that
+    /// record is not evidence.
+    fn free_unparsed_leftover(&self, inner: &mut Inner, id: RunId) {
+        if matches!(inner.store.meta(id), Ok(Some(_))) && !inner.unrecorded.contains_key(&id) {
+            inner.unparsed_kept.remove(&id);
+            return;
+        }
+        let Some(meta) = inner.unparsed_kept.get(&id).map(|kept| kept.meta(id)) else {
+            return;
+        };
+        if proof_of_claim(self, inner, &meta) != Some(Proof::ChildGone)
+            || started_without_hold(self, inner, &meta)
+        {
+            return;
+        }
+        match self.child_gone(&meta) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(why) => {
+                self.leftover_failed(inner, id, "process-table", &why, false);
+                return;
+            }
+        }
+        let plan = match assess_claim(self, inner, &meta, false) {
+            Ok(plan) => plan,
+            Err(why) => {
+                let attest = attest_only(self, inner, &meta);
+                self.leftover_failed(inner, id, "refused", &why, attest);
+                return;
+            }
+        };
+        match self.free_unparsed(inner, id, &plan) {
+            Ok(freed_now) => self.audit.write(
+                "leftover-freed",
+                json!({
+                    "id": id.to_string(),
+                    "holder": meta.holder,
+                    "by": "scheduler",
+                    "record": super::console::record_word(inner, id),
+                    "kind": plan.evidence["kind"],
+                    "slot": plan.lock.as_ref().map(|(slot, _)| slot.to_string_lossy()),
+                    "lock_line": plan
+                        .lock
+                        .as_ref()
+                        .map(|(_, line)| cut_to(line, AUDIT_DETAIL_MAX)),
+                    "evidence": plan.evidence,
+                    "freed_now": freed_now,
+                }),
+            ),
+            Err(FreeFailed { outcome, why, .. }) => {
+                self.leftover_failed(inner, id, outcome, &why, false)
+            }
         }
     }
 
@@ -165,7 +271,7 @@ impl Shared {
             }
             Err(e) => {
                 let why = format!("cannot read the run's record: {e:#}");
-                self.leftover_failed(inner, id, "read", &why);
+                self.leftover_failed(inner, id, "read", &why, false);
                 return;
             }
         };
@@ -173,12 +279,16 @@ impl Shared {
             forget(inner, id);
             return;
         };
+        if proof == Proof::ChildGone && started_without_hold(self, inner, &meta) {
+            forget(inner, id);
+            return;
+        }
         if proof == Proof::ChildGone {
             match self.child_gone(&meta) {
                 Ok(true) => {}
                 Ok(false) => return,
                 Err(why) => {
-                    self.leftover_failed(inner, id, "process-table", &why);
+                    self.leftover_failed(inner, id, "process-table", &why, false);
                     return;
                 }
             }
@@ -186,7 +296,8 @@ impl Shared {
         let plan = match assess(self, inner, &meta, false) {
             Ok(plan) => plan,
             Err(why) => {
-                self.leftover_failed(inner, id, "refused", &why);
+                let attest = attest_only(self, inner, &meta);
+                self.leftover_failed(inner, id, "refused", &why, attest);
                 return;
             }
         };
@@ -207,7 +318,9 @@ impl Shared {
                     "freed_now": freed_now,
                 }),
             ),
-            Err(FreeFailed { outcome, why, .. }) => self.leftover_failed(inner, id, outcome, &why),
+            Err(FreeFailed { outcome, why, .. }) => {
+                self.leftover_failed(inner, id, outcome, &why, false)
+            }
         }
     }
 
@@ -236,9 +349,13 @@ impl Shared {
     }
 
     /// Audits that a tick's check of leftover run `id` failed at `step` with `why`, the first
-    /// time only; the run stays a candidate, so a cause that passes lets a later tick free it.
-    fn leftover_failed(&self, inner: &mut Inner, id: RunId, step: &str, why: &str) {
-        if inner.leftover_erred.insert(id) {
+    /// time only; the run stays a candidate, so a cause that passes lets a later tick free it. A
+    /// cause only the attested reconcile lifts (`attest`) gets its own line once, even after an
+    /// earlier line, so a wait audited first never hides it.
+    fn leftover_failed(&self, inner: &mut Inner, id: RunId, step: &str, why: &str, attest: bool) {
+        let audited = inner.leftover_erred.get(&id).copied();
+        if audited.is_none() || (attest && audited == Some(false)) {
+            inner.leftover_erred.insert(id, attest);
             self.audit.write(
                 "leftover-check-failed",
                 json!({
@@ -249,6 +366,33 @@ impl Shared {
             );
         }
     }
+}
+
+/// Whether run `meta` was started with no hold file and its kept reason has no older proof, so no
+/// reading the tick takes can ever free it ([`super::console::without_hold_file`]).
+fn started_without_hold(shared: &Shared, inner: &Inner, meta: &Meta) -> bool {
+    let output = inner.store.output_path(meta.id);
+    kept_of(inner, meta, &output)
+        .is_some_and(|kept| without_hold_file(shared, meta.id, kept).is_some())
+}
+
+/// Whether no reading can complete the proof of run `meta`'s claim, so only the attested
+/// reconcile frees it: the run was started with no hold file and its kept reason has no older
+/// proof, or its output or hold file is not shown to be the one its child got.
+pub(super) fn attest_only(shared: &Shared, inner: &Inner, meta: &Meta) -> bool {
+    let output = inner.store.output_path(meta.id);
+    kept_of(inner, meta, &output).is_some_and(|kept| {
+        matches!(
+            rest_of_proof(shared, meta.id, kept),
+            Err(super::console::Short::Attest(_))
+        )
+    })
+}
+
+/// Whether the tick may still free run `meta`'s claim on its own: its plain proof applies, and no
+/// reading refuses that proof for good ([`attest_only`]).
+pub(super) fn tick_may_free(shared: &Shared, inner: &Inner, meta: &Meta) -> bool {
+    proof_of(shared, inner, meta).is_some() && !attest_only(shared, inner, meta)
 }
 
 /// Takes run `id` out of the runs whose output the tick reads, which lifts its holder's refusal.

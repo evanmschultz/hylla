@@ -534,8 +534,11 @@ async fn paid_openrouter_cold_3000_cards_15000_pieces() -> Result<(), ContentRun
         elapsed.as_nanos()
     );
     let page = result.expect("paid cold fails on any HTTP/non-Accepted outcome; never retry");
+    // A search embeds its query alone: the board's embed worker must have
+    // embedded every piece before this search can find them.
+    assert_eq!(page.report.embedded_now, 0);
+    assert_eq!(page.report.not_embedded_yet, 0, "{:?}", page.report);
     verify_page(&page, false);
-    assert_eq!(page.report.embedded_now, PIECES);
     let vector_fingerprints = stored_vectors(&path, &inputs);
     assert_eq!(
         vector_fingerprints.len(),
@@ -610,6 +613,12 @@ async fn paid_openrouter_warm_keyword_vector_mixed_20_samples() -> Result<(), Co
                 page.report.embedded_now, 0,
                 "warm may never prepare missing corpus vectors"
             );
+            if mode != "keyword" {
+                assert_eq!(
+                    page.report.not_embedded_yet, 0,
+                    "the cold fixture holds every vector"
+                );
+            }
             assert_eq!(*calls.last().expect("sample"), u64::from(mode != "keyword"));
         }
         let raw = durations.clone();

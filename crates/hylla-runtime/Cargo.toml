@@ -1,8 +1,7 @@
 # hylla-runtime — the wiring layer: resolves DECLARED definitions out of settings.db into an
 # executable run (route resolution + admission + engine composition). Exists as its OWN crate
-# because hylla-harness bans a hylla-settings dep by LAYERING RULING (Cargo.toml:3-4,
-# settings_boundary.rs:1-33) — not by cycle: hylla-settings has no hylla-harness edge, so that
-# dep would compile. The ruling puts the declaration reader ABOVE both; this crate is it.
+# because hylla-harness must not depend on hylla-settings. This crate reads declarations
+# and passes resolved values to the harness.
 [package]
 name = "hylla-runtime"
 version.workspace = true
@@ -14,6 +13,8 @@ authors.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
+# a record fault in a report nobody reads is logged, never lost.
+tracing = { workspace = true }
 # the DAG engine + its AgentSpawner port (Engine/EngineError consumed at composition).
 hylla-workflow = { path = "../hylla-workflow" }
 # the production AgentSpawner impl (WorkflowAgentSpawner) + RunDir/profile spawn surface.

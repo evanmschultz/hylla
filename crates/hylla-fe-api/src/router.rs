@@ -511,12 +511,13 @@ impl From<crate::name_holds::NameHoldError> for SettingsHttpError {
         use hylla_settings::BoardNameClaimError;
         match e {
             NameHoldError::InvalidName { .. }
-            | NameHoldError::Claim(BoardNameClaimError::InvalidName { .. }) => {
-                SettingsHttpError::Bad(e.to_string())
-            }
+            | NameHoldError::Claim(
+                BoardNameClaimError::InvalidName { .. } | BoardNameClaimError::Person { .. },
+            ) => SettingsHttpError::Bad(e.to_string()),
             NameHoldError::Claim(
                 BoardNameClaimError::Taken { .. }
                 | BoardNameClaimError::HeldByRecord { .. }
+                | BoardNameClaimError::OwnRecordRefused { .. }
                 | BoardNameClaimError::IdentityChanged { .. }
                 | BoardNameClaimError::NamesChanging { .. },
             ) => SettingsHttpError::Conflict(e.to_string()),
@@ -2135,7 +2136,8 @@ impl From<CardChangeError> for SettingsHttpError {
             CardChangeError::Drift { .. }
             | CardChangeError::ColumnNotEmpty { .. }
             | CardChangeError::ColumnGoing { .. }
-            | CardChangeError::SessionConnected { .. } => {
+            | CardChangeError::SessionConnected { .. }
+            | CardChangeError::SessionHeldByAgent { .. } => {
                 SettingsHttpError::Conflict(e.to_string())
             }
             CardChangeError::Declaration(inner) => SettingsHttpError::Settings(inner),
@@ -2418,6 +2420,10 @@ impl IntoResponse for SettingsHttpError {
                     // A reset of a shipped agent type the user renamed:
                     // cleared by renaming it back or removing it first.
                     | SettingsError::AgentTypeRenamed { .. }
+                    // A reset of a shipped start row the stored rows refuse:
+                    // the user's own row, a missing component, or a profile the
+                    // shipped body would break. Cleared by changing those first.
+                    | SettingsError::StartRowRefused(_)
                     // Another declared run holds the name: the same remedy.
                     | SettingsError::DeclaredRunNameTaken { .. }
                     // A short id given before, or a name or terminal another
@@ -2431,6 +2437,7 @@ impl IntoResponse for SettingsHttpError {
                     // An agent in another state than the write expects: the
                     // state refuses it.
                     | SettingsError::AgentStateRefused { .. }
+                    | SettingsError::StartBindRefused { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
                     | SettingsError::ConceptAnalogyPolicyChanged { .. }
@@ -4864,8 +4871,10 @@ mod tests {
     /// The devserver reads and sets how long a session stays in the picker,
     /// refusing a window of no days with the prior one left in place; it
     /// takes off a session that has ended, refuses one that is connected
-    /// (409, naming who holds it), and a host with no data root refuses every
-    /// removal (501) rather than guess whether a session is connected.
+    /// (409, naming who holds it) or whose name an agent Hylla started holds
+    /// (409, naming the agent), keeping it, and a host with no data root
+    /// refuses every removal (501) rather than guess whether a session is
+    /// connected.
     #[tokio::test]
     async fn board_sessions_routes_hold_the_window_and_remove_only_an_ended_session() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
@@ -4967,6 +4976,29 @@ mod tests {
             "a connected session stays"
         );
         drop(live);
+        let agent =
+            crate::work_board::agent_hold::held_by_agent(&settings, "aaaaaa", "planner").await;
+        let (status, said) = body(
+            post(&app, "/board_session_remove", remove)
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{said}");
+        assert!(
+            said.contains("planner is held by an agent Hylla started")
+                && said.contains("short id aaaaaa"),
+            "{said}"
+        );
+        assert!(
+            settings
+                .board_identity("planner")
+                .await
+                .expect("read")
+                .is_some(),
+            "a session an agent holds stays"
+        );
+        crate::work_board::agent_hold::end(&settings, &agent).await;
         assert_eq!(
             body(
                 post(&app, "/board_session_remove", remove)

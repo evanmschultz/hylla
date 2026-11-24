@@ -1,27 +1,49 @@
 //! The scheduler's own free of a leftover claim, over the admission tests' harness with its
-//! stand-in process table and the tick turned on: a run a restart found live whose child is gone
-//! is freed on the next tick with no console act, and the next run takes its slot; a child that
-//! still lives, or a group that still lists a member, keeps the slot tick after tick with no audit
-//! line, and a group that cannot be read is audited once; a run that ended with its slot kept as
+//! stand-in process table and the tick turned on: a run a restart found live whose child is gone is
+//! freed on the next tick with no console act, and the next run takes its slot; a child that still
+//! lives, or a group that still lists a member, keeps the slot tick after tick with no audit line,
+//! and a group that cannot be read is audited once; a run that ended with its slot kept as
 //! group-live, cancelled, or cancelled while its group still had members, under a live service, is
 //! freed once its group empties, as is a run stopped at its `max_run_secs`, which ends cancelled
-//! with its fixed reason; a run held as no-eof is never freed by the tick; a run a restart left
-//! whose output file a process outside its group still holds is not freed until that process
-//! ends, and one whose output file was replaced is never freed by the tick, only by the attested
+//! with its fixed reason; a run held as no-eof, alone or after a cancel, whose output a process
+//! outside its group holds is kept, audited once, until that process ends, and then the tick frees
+//! it, and one whose output was replaced is never freed by the tick or the plain reconcile, only by
+//! the attested one; a run held as no-eof whose held pipe a process outside its group keeps, with
+//! its stdout and stderr closed so the output's probe reads free, is kept, audited once, until that
+//! process ends, and then the tick frees it on the pipe's end of file; one whose held pipe this
+//! service keeps no read end of and that has no hold file is never freed by the tick or the plain
+//! reconcile, which names the attested one, and the attested one frees it; with a hold file, after
+//! a restart too, the hold file stands in for the pipe: a process that keeps it locked keeps the
+//! run, audited once, until that process ends, and the tick and the plain reconcile then free it as
+//! `held-file-free`; a hold probe that fails is read again at each tick; a hold file not shown to
+//! be the child's (replaced, or with an identity file that is missing or does not parse) is never
+//! freed by the tick, audited once, and once more when it follows an audited wait, and only the
+//! attested reconcile frees it, as it frees a held one on the operator's word; a run kept for its
+//! group whose output a process holds is kept though its hold file reads free; a run a restart left
+//! whose output file a process outside its group still holds is not freed until that process ends,
+//! and one whose output file was replaced is never freed by the tick, only by the attested
 //! reconcile; and a replacement lock on the slot is never removed. A run no owner reads whose
 //! output passes the bound is audited once, named at the start and in `held`, and refuses its
 //! holder's runs, at submit and at the queue's head, until its claim is freed by the tick or a
-//! reconcile, across a restart too; one under the bound changes nothing.
+//! reconcile, across a restart too; one under the bound changes nothing. A run held as no-eof names
+//! in its `ended` line and in `held` who the runner's reading found holding its output, or why that
+//! reading failed. A stop the runner could not enforce is audited once, with its run, which stop,
+//! and its count of tries, and named in `held` and on the run's `list` row while the run lives,
+//! until a later try of that stop sends its SIGTERM.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::admission_tests::{Harness, OutputProbe};
-use super::console::OUTPUT_HELD;
+use super::admission_tests::{Harness, HoldProbe, OutputProbe, closed_pipe, kept_pipes};
+use super::console::{HOLD_HELD, OUTPUT_HELD, PIPE_GONE, PIPE_HELD};
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
-use crate::heavy_queue::command_runner::OUTPUT_REPLACED;
-use crate::heavy_queue::fixture_runner as fixture;
+use crate::heavy_queue::command_runner::tests::output_free_once_copies_close;
+use crate::heavy_queue::command_runner::{
+    HOLD_ID_ABSENT, HOLD_REPLACED, KeptPipe, OUTPUT_ID_MISSING, OUTPUT_ID_UNPARSED,
+    OUTPUT_REPLACED, Unenforced,
+};
+use crate::heavy_queue::fixture_runner::{self as fixture, HeldReason};
 
 /// The child the runner records for ada's run, in its own process group.
 pub(super) const PID: i32 = 4242;
@@ -29,6 +51,8 @@ pub(super) const PGID: i32 = 4242;
 pub(super) const START: u64 = 1_800_000_000_000_000;
 /// The held reason the runner records for a cancelled run whose group still had members.
 const CANCELLED_GROUP_LIVE: &str = "cancelled; group-live";
+/// The held reason the runner records for a cancelled run whose output stayed open.
+const CANCELLED_NO_EOF: &str = "cancelled; no-eof";
 /// The longest any test waits for the scheduler.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -473,28 +497,369 @@ fn a_run_stopped_at_its_run_limit_ends_cancelled_with_the_fixed_reason_and_its_s
     }
 }
 
+/// Run `id`'s output file.
+pub(super) fn output_of(h: &Harness, id: RunId) -> PathBuf {
+    h.service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(id)
+}
+
 #[test]
-fn a_run_held_as_no_eof_is_never_freed_by_the_tick() {
+fn a_run_held_as_no_eof_is_freed_by_the_tick_once_no_process_outside_its_group_holds_its_output() {
+    /// A held reason, and the fake runner's end that records it.
+    type Ending = (&'static str, fn(&Harness, RunId));
+    let ends: [Ending; 2] = [
+        (fixture::NO_EOF, |h, id| {
+            h.runner.finish_held(id, fixture::NO_EOF)
+        }),
+        (CANCELLED_NO_EOF, |h, id| {
+            h.runner.finish_cancelled_held(id, CANCELLED_NO_EOF);
+        }),
+    ];
+    for (held, end) in ends {
+        let h = ticking();
+        h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+        // A process that left the run's group holds its output before the run ends, so no tick
+        // reads the output before it stands. The child is gone and its group lists empty.
+        let mut holder = None;
+        let (a, a_line) = ended_held(
+            &h,
+            |h, id| {
+                holder = Some(OutputHolder::start(&output_of(h, id)));
+                // The held pipe already reads end of file, so only the output keeps the run.
+                h.runner.keep_pipe(id, closed_pipe());
+                end(h, id);
+            },
+            held,
+        );
+        let b = h.submit("bo", "k1");
+        for _ in 0..5 {
+            tick(&h);
+        }
+        assert!(meta(&h, a).lock_released_at.is_none(), "{held}");
+        assert!(releases(&h).is_empty(), "{held}");
+        assert!(events(&h, "leftover-freed").is_empty(), "{held}");
+        assert_eq!(h.runner.starts(), vec![a], "{held}");
+        let failed = events(&h, "leftover-check-failed");
+        assert_eq!(failed.len(), 1, "{held}: audited once: {failed:?}");
+        assert_eq!(failed[0]["id"], a.to_string());
+        assert_eq!(failed[0]["step"], "refused");
+        let error = failed[0]["error"].as_str().unwrap_or_default();
+        assert!(error.contains(OUTPUT_HELD), "{held}: {error}");
+        let shown = console(&h, "held\n");
+        assert!(
+            shown.contains("tick: the scheduler frees it on its own once that proof holds"),
+            "{held}: {shown}"
+        );
+        assert!(
+            shown.contains("  output: a process holds the file now"),
+            "{held}: {shown}"
+        );
+        assert!(
+            shown.contains("  pipe: the run's held pipe reads end of file now"),
+            "{held}: {shown}"
+        );
+
+        // The holder ends: the next tick frees the slot and the next run takes it.
+        drop(holder);
+        assert_eq!(
+            h.wait_starts(2),
+            vec![a, b],
+            "{held}: a tick frees the slot"
+        );
+        assert_eq!(releases(&h), vec![a_line], "{held}");
+        assert!(meta(&h, a).lock_released_at.is_some(), "{held}");
+        let freed = events(&h, "leftover-freed");
+        assert_eq!(freed.len(), 1, "{held}: {freed:?}");
+        assert_eq!(freed[0]["by"], "scheduler");
+        assert_eq!(freed[0]["kind"], "held-output-free", "{held}");
+        assert_eq!(freed[0]["evidence"]["held"], held);
+        assert!(freed[0]["evidence"]["pid_start_now"].is_null(), "{freed:?}");
+        assert_eq!(freed[0]["evidence"]["group_empty"], true, "{freed:?}");
+        assert_eq!(freed[0]["evidence"]["output_free"], true, "{freed:?}");
+        assert_eq!(freed[0]["evidence"]["pipe_eof"], true, "{freed:?}");
+        assert!(
+            kept_pipes(&h).is_empty(),
+            "{held}: the free drops the kept pipe"
+        );
+        assert!(outcomes(&h, a).is_empty(), "{held}: no console act");
+        h.runner.finish(b);
+    }
+}
+
+/// A process outside every run's group that keeps a pipe's write end, as its stdin, with its
+/// stdout and stderr on /dev/null, as a helper that left a run's group and closed its stdio but
+/// kept the held pipe would: `/bin/sleep` in a session of its own. It is killed and reaped when
+/// dropped, whatever the test does.
+struct PipeHolder(std::process::Child);
+
+impl PipeHolder {
+    /// Makes a pipe, starts the holder with its write end, and returns the holder and the pipe's
+    /// read end, kept as the command runner hands it over; the test keeps no write end. The pipe
+    /// and the spawn happen under the runner's spawn lock, so no run's child inherits the pipe.
+    fn start() -> (Self, KeptPipe) {
+        let spawning = crate::heavy_queue::command_runner::SPAWNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (read, write) = std::io::pipe().unwrap();
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30")
+            .stdin(write)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        crate::heavy_queue::command_runner::own_session(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        drop(cmd);
+        drop(spawning);
+        let pipe = KeptPipe::new(std::os::fd::OwnedFd::from(read)).unwrap();
+        (Self(child), pipe)
+    }
+}
+
+impl Drop for PipeHolder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_run_held_as_no_eof_whose_held_pipe_a_process_outside_its_group_keeps_is_freed_only_once_it_ends()
+ {
     let h = ticking();
-    let (a, _) = ended_held(
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    // The output file stands with its identity file and nothing holds it; a process that left
+    // the run's group keeps only its held pipe. The child is gone and its group lists empty.
+    let mut holder = None;
+    let (a, a_line) = ended_held(
+        &h,
+        |h, id| {
+            drop(crate::heavy_queue::command_runner::open_output(&output_of(h, id)).unwrap());
+            let (keeps, pipe) = PipeHolder::start();
+            holder = Some(keeps);
+            h.runner.keep_pipe(id, pipe);
+            h.runner.finish_held(id, fixture::NO_EOF);
+        },
+        fixture::NO_EOF,
+    );
+    assert_eq!(
+        output_free_once_copies_close(&output_of(&h, a)),
+        Ok(true),
+        "the output's probe alone reads free"
+    );
+    assert_eq!(kept_pipes(&h), vec![a]);
+    let b = h.submit("bo", "k1");
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(releases(&h).is_empty());
+    assert!(events(&h, "leftover-freed").is_empty());
+    assert_eq!(h.runner.starts(), vec![a]);
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(failed.len(), 1, "audited once: {failed:?}");
+    assert_eq!(failed[0]["id"], a.to_string());
+    assert_eq!(failed[0]["step"], "refused");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(PIPE_HELD), "{error}");
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("  output: no process holds the file now"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  pipe: a process keeps the run's held pipe open now"),
+        "{shown}"
+    );
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed") && out.contains(PIPE_HELD),
+        "{out}"
+    );
+
+    // The holder ends: the pipe reads end of file, so the next tick frees the slot.
+    drop(holder);
+    assert_eq!(h.wait_starts(2), vec![a, b], "a tick frees the slot");
+    assert_eq!(releases(&h), vec![a_line]);
+    let freed = events(&h, "leftover-freed");
+    assert_eq!(freed.len(), 1, "{freed:?}");
+    assert_eq!(freed[0]["by"], "scheduler");
+    assert_eq!(freed[0]["kind"], "held-output-free");
+    assert_eq!(freed[0]["evidence"]["output_free"], true, "{freed:?}");
+    assert_eq!(freed[0]["evidence"]["pipe_eof"], true, "{freed:?}");
+    assert!(kept_pipes(&h).is_empty(), "the free drops the kept pipe");
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_run_held_as_no_eof_names_who_held_its_output_in_its_ended_line_and_in_held() {
+    use crate::heavy_queue::command_runner::{Holder, Holders, HoldersRead};
+    let named = vec![Holder {
+        pid: 4343,
+        program: "sleep".to_string(),
+    }];
+    let readings: [(HoldersRead, Value, &str); 2] = [
+        (
+            Ok(Holders { named, more: 1 }),
+            json!([{ "pid": 4343, "program": "sleep" }]),
+            "  output at its end: holders of the output file: pid 4343 (sleep) and 1 more; holders \
+             of the held pipe are not read",
+        ),
+        (
+            Err("/usr/sbin/lsof took longer than 2s".to_string()),
+            json!("not read (/usr/sbin/lsof took longer than 2s)"),
+            "  output at its end: holders: not read (/usr/sbin/lsof took longer than 2s)",
+        ),
+    ];
+    for (reading, audited, shown_line) in readings {
+        let h = ticking();
+        // A process is left in the run's group, so the claim stands while `held` is read.
+        h.processes
+            .state
+            .lock()
+            .unwrap()
+            .groups
+            .insert(PGID, vec![PID + 1]);
+        // The runner's reading reaches the service before the end, as its owner hands it over.
+        let (a, _) = ended_held(
+            &h,
+            |h, id| {
+                let shared = &h.service.as_ref().unwrap().shared;
+                shared.lock().end_holders.insert(id, reading);
+                h.runner.finish_held(id, fixture::NO_EOF);
+            },
+            fixture::NO_EOF,
+        );
+        let ended: Vec<Value> = events(&h, "ended")
+            .into_iter()
+            .filter(|line| line["id"] == a.to_string())
+            .collect();
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(ended[0]["holders"], audited, "{ended:?}");
+        let (more, scope) = if audited.is_array() {
+            (json!(1), json!("output file"))
+        } else {
+            (Value::Null, Value::Null)
+        };
+        assert_eq!(ended[0]["holders_more"], more, "{ended:?}");
+        assert_eq!(ended[0]["holders_scope"], scope, "{ended:?}");
+        let shown = console(&h, "held\n");
+        assert!(shown.contains(shown_line), "{shown}");
+        assert_eq!(
+            shown.matches("  output at its end: ").count(),
+            1,
+            "only the run that was read: {shown}"
+        );
+    }
+}
+
+#[test]
+fn a_run_held_as_no_eof_with_no_held_pipe_kept_and_no_hold_file_is_freed_only_by_the_attested_reconcile()
+ {
+    let h = ticking();
+    // The attested form frees only a lock line in the run's holder form, as a take writes it.
+    h.slots.state.lock().unwrap().whole_lines = true;
+    // The identity file records no hold file, as an older program wrote it.
+    h.processes.state.lock().unwrap().holds = HoldProbe::Fails(HOLD_ID_ABSENT.to_string());
+    // The child is gone, its group lists empty and its output reads free, but the run ended with
+    // no read end of its held pipe kept, as one whose watch failed does, and no hold file stands
+    // in for it.
+    let (a, a_line) = ended_held(
         &h,
         |h, id| h.runner.finish_held(id, fixture::NO_EOF),
         fixture::NO_EOF,
     );
-    // Its group is empty and its pid is gone, yet only the console may free it.
+    assert!(kept_pipes(&h).is_empty());
+    let b = h.submit("bo", "k1");
     for _ in 0..5 {
         tick(&h);
     }
     still_held_and_silent(&h, a);
+    assert_eq!(h.runner.starts(), vec![a]);
     let shown = console(&h, "held\n");
     assert!(
-        shown.contains("tick: never; no plain reconcile frees it now; see reconcile: above"),
+        shown.contains("  tick: never; no plain reconcile frees it now"),
+        "{shown}"
+    );
+    assert!(shown.contains(PIPE_GONE), "{shown}");
+    assert!(
+        shown.contains(&format!("  frees it: reconcile {a} attest, on your word")),
         "{shown}"
     );
     let out = reconcile(&h, a);
-    assert!(out.contains("refused, nothing changed"), "{out}");
-    assert!(releases(&h).is_empty());
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(PIPE_GONE)
+            && out.contains(&format!(
+                "type reconcile {a} attest to free it on your word"
+            )),
+        "{out}"
+    );
     assert!(meta(&h, a).lock_released_at.is_none());
+
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(h.wait_starts(2), vec![a, b], "the attested free admits");
+    assert_eq!(releases(&h), vec![a_line]);
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_run_held_as_no_eof_whose_output_was_replaced_is_never_freed_by_the_tick() {
+    let h = ticking();
+    // The attested form frees only a lock line in the run's holder form, as a take writes it.
+    h.slots.state.lock().unwrap().whole_lines = true;
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    // A process that left the group holds the child's file; the path then names a new one.
+    let mut holder = None;
+    let (a, a_line) = ended_held(
+        &h,
+        |h, id| {
+            let output = output_of(h, id);
+            holder = Some(OutputHolder::start(&output));
+            replace_output(&output);
+            h.runner.keep_pipe(id, closed_pipe());
+            h.runner.finish_held(id, fixture::NO_EOF);
+        },
+        fixture::NO_EOF,
+    );
+    let b = h.submit("bo", "k1");
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(releases(&h).is_empty());
+    assert!(events(&h, "leftover-freed").is_empty());
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(failed.len(), 1, "audited once: {failed:?}");
+    assert_eq!(failed[0]["step"], "refused");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(OUTPUT_REPLACED), "{error}");
+
+    // The holder ends, but the new file says nothing of the old one, so the tick still waits and
+    // the plain reconcile still refuses.
+    drop(holder);
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(events(&h, "leftover-freed").is_empty());
+    assert_eq!(h.runner.starts(), vec![a]);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed") && out.contains(OUTPUT_REPLACED),
+        "{out}"
+    );
+
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(h.wait_starts(2), vec![a, b], "the attested free admits");
+    assert_eq!(releases(&h), vec![a_line]);
+    h.runner.finish(b);
 }
 
 #[test]
@@ -527,22 +892,50 @@ fn only_a_cancel_kept_for_group_live_joins_the_freeable_held_reasons() {
     ] {
         assert!(group_kept(Some(held)), "{held}");
     }
+    // Every other held reason the runners write, alone and after `cancelled; `, keeps its claim
+    // past an empty group.
     let kept_for = |reason: &str| fixture::cancelled_reason(Some(reason));
-    let never = [
-        kept_for(fixture::NO_EOF),
-        kept_for(fixture::NOT_EXITED),
-        kept_for("not-our-child"),
-        kept_for("watch-uncertain"),
-        kept_for("spawn-unrecorded"),
-        kept_for("owner-failed"),
+    let mut never: Vec<String> = HeldReason::ALL
+        .into_iter()
+        .filter(|reason| !matches!(reason, HeldReason::GroupLive | HeldReason::Cancelled))
+        .flat_map(|reason| [reason.text().to_string(), kept_for(reason.text())])
+        .collect();
+    never.extend([
         format!("{CANCELLED_GROUP_LIVE}; more"),
         format!("{}; {}", fixture::GROUP_LIVE, fixture::CANCELLED),
-        fixture::NO_EOF.to_string(),
-    ];
+    ]);
     for held in &never {
         assert!(!group_kept(Some(held.as_str())), "{held}");
     }
     assert!(!group_kept(None));
+}
+
+#[test]
+fn only_no_eof_alone_or_after_a_cancel_is_kept_for_its_output() {
+    use super::console::output_kept;
+    assert_eq!(
+        fixture::cancelled_reason(Some(fixture::NO_EOF)),
+        CANCELLED_NO_EOF
+    );
+    for held in [fixture::NO_EOF, CANCELLED_NO_EOF] {
+        assert!(output_kept(Some(held)), "{held}");
+    }
+    // Every other held reason the runners write, alone and after `cancelled; `, has no output
+    // proof.
+    let kept_for = |reason: &str| fixture::cancelled_reason(Some(reason));
+    let mut never: Vec<String> = HeldReason::ALL
+        .into_iter()
+        .filter(|reason| *reason != HeldReason::NoEof)
+        .flat_map(|reason| [reason.text().to_string(), kept_for(reason.text())])
+        .collect();
+    never.extend([
+        format!("{CANCELLED_NO_EOF}; more"),
+        format!("{}; {}", fixture::NO_EOF, fixture::CANCELLED),
+    ]);
+    for held in &never {
+        assert!(!output_kept(Some(held.as_str())), "{held}");
+    }
+    assert!(!output_kept(None));
 }
 
 /// The bound of an output no owner reads in the tests below.
@@ -838,4 +1231,415 @@ fn a_restart_left_run_under_the_bound_is_never_audited_and_its_holder_admits() {
     assert!(!shown.contains("past the bound"), "{shown}");
     h.submit("ada", "k2");
     still_held_and_silent(&h, a);
+}
+
+#[test]
+fn a_stop_the_runner_could_not_enforce_is_audited_once_with_its_run_its_stop_and_its_tries() {
+    let h = bounded(false);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    // The run's own completion hears it through the report trait, as the runner calls it.
+    h.runner.unenforced(a, Unenforced::OutputBound, 6);
+    h.runner.unenforced(a, Unenforced::RunLimit, 7);
+    let lines = events(&h, "stop-unenforced");
+    assert_eq!(lines.len(), 2, "one line per stop: {lines:?}");
+    for (line, (stop, tries)) in lines.iter().zip([("output-bound", 6), ("max_run_secs", 7)]) {
+        assert_eq!(line["id"], a.to_string(), "{line}");
+        assert_eq!(line["stop"], stop, "{line}");
+        assert_eq!(line["unread_tries"], tries, "{line}");
+    }
+    assert_eq!(h.audit_events("stop-unenforced", a), 2);
+    assert!(h.runner.is_live(a), "the run goes on");
+    // The console and the requester's list name both stops while the run lives.
+    let bound = "output-bound not enforced after 6 unread tries; still tried every 60s";
+    let limit = "max_run_secs not enforced after 7 unread tries; still tried every 60s";
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("{a} running: {bound}; {limit}")),
+        "{shown}"
+    );
+    let view = h.list_as("ada");
+    let row = view
+        .running
+        .iter()
+        .find(|row| row.id == a)
+        .expect("ada's run is running");
+    let reason = row.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains(&format!("{bound}; {limit}")), "{row:?}");
+    // A later try that ends the bound with no send clears that stop's note, and only that one.
+    h.runner.output_passed(a, 100, 10, false);
+    let shown = console(&h, "held\n");
+    assert!(shown.contains(&format!("{a} running: {limit}")), "{shown}");
+    assert!(!shown.contains(bound), "{shown}");
+    let view = h.list_as("ada");
+    let row = view
+        .running
+        .iter()
+        .find(|row| row.id == a)
+        .expect("ada's run is running");
+    let reason = row.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains(limit) && !reason.contains(bound), "{row:?}");
+    // A try that sends the run's SIGTERM clears every note: neither stop is tried after it.
+    h.runner.unenforced(a, Unenforced::OutputBound, 6);
+    h.runner.output_passed(a, 100, 10, true);
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("not enforced"), "{shown}");
+    // Once the run ends, neither names it.
+    h.runner.finish(a);
+    h.wait("ada", a);
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("not enforced"), "{shown}");
+}
+
+/// The `leftover-freed` line's evidence of run `id`, the only free the audit holds.
+fn only_free(h: &Harness, id: RunId) -> Value {
+    let freed = events(h, "leftover-freed");
+    assert_eq!(freed.len(), 1, "{freed:?}");
+    assert_eq!(freed[0]["id"], id.to_string(), "{freed:?}");
+    assert_eq!(freed[0]["by"], "scheduler", "{freed:?}");
+    freed[0].clone()
+}
+
+#[test]
+fn a_run_held_as_no_eof_is_freed_by_the_tick_after_a_restart_once_its_hold_file_reads_free() {
+    let mut h = ticking();
+    // A process outside the run's group keeps its hold file locked; a member of its group stays
+    // until the restart, so the service that ran it frees nothing first.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.holds = HoldProbe::Held;
+        procs.groups.insert(PGID, vec![PID + 1]);
+    }
+    let (a, a_line) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::NO_EOF),
+        fixture::NO_EOF,
+    );
+    h.restart();
+    assert!(kept_pipes(&h).is_empty(), "a restart keeps no read end");
+    h.processes.state.lock().unwrap().groups.clear();
+    let b = h.submit("bo", "k1");
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(events(&h, "leftover-freed").is_empty());
+    assert_eq!(h.runner.starts(), vec![a]);
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(failed.len(), 1, "audited once: {failed:?}");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(HOLD_HELD), "{error}");
+    let hold = crate::heavy_queue::store::hold_path(&output_of(&h, a));
+    assert!(error.contains(&hold.display().to_string()), "{error}");
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("tick: the scheduler frees it on its own once that proof holds")
+            && shown.contains("  hold: a process keeps the run's hold file locked now")
+            && shown.contains("  waits: a process keeps the run's hold file or output locked"),
+        "{shown}"
+    );
+
+    // The holder ends: the hold file stands in for the held pipe, and the next tick frees the slot.
+    h.processes.state.lock().unwrap().holds = HoldProbe::Free;
+    assert_eq!(h.wait_starts(2), vec![a, b], "a tick frees the slot");
+    assert_eq!(releases(&h), vec![a_line]);
+    let freed = only_free(&h, a);
+    assert_eq!(freed["kind"], "held-file-free", "{freed}");
+    let evidence = &freed["evidence"];
+    assert_eq!(evidence["held"], fixture::NO_EOF, "{evidence}");
+    assert_eq!(evidence["group_empty"], true, "{evidence}");
+    assert_eq!(evidence["output_free"], true, "{evidence}");
+    assert_eq!(evidence["hold_free"], true, "{evidence}");
+    assert!(evidence["pipe_eof"].is_null(), "{evidence}");
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_hold_probe_that_fails_is_read_again_at_each_tick_and_the_run_is_freed_once_it_passes() {
+    let h = ticking();
+    let why = "cannot open the run's hold file: Too many open files (os error 24)";
+    h.processes.state.lock().unwrap().holds = HoldProbe::Fails(why.to_string());
+    let (a, a_line) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::NO_EOF),
+        fixture::NO_EOF,
+    );
+    let b = h.submit("bo", "k1");
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(events(&h, "leftover-freed").is_empty());
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(failed.len(), 1, "audited once: {failed:?}");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(why), "{error}");
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("tick: the scheduler frees it on its own once that proof holds"),
+        "{shown}"
+    );
+
+    // The cause passes: the next tick reads the hold file again and frees the slot.
+    h.processes.state.lock().unwrap().holds = HoldProbe::Free;
+    assert_eq!(h.wait_starts(2), vec![a, b], "a tick frees the slot");
+    assert_eq!(releases(&h), vec![a_line]);
+    assert_eq!(only_free(&h, a)["kind"], "held-file-free");
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_run_whose_hold_file_is_not_shown_the_childs_is_never_freed_by_the_tick_and_is_audited_once() {
+    // A replaced hold file, and an identity file that is missing or does not parse.
+    for why in [HOLD_REPLACED, OUTPUT_ID_MISSING, OUTPUT_ID_UNPARSED] {
+        not_shown_the_childs_is_attest_only(why);
+    }
+}
+
+/// A run held as no-eof whose hold probe refuses with `why`, one that no later reading lifts.
+fn not_shown_the_childs_is_attest_only(why: &str) {
+    let h = ticking();
+    // The attested form frees only a lock line in the run's holder form, as a take writes it.
+    h.slots.state.lock().unwrap().whole_lines = true;
+    h.processes.state.lock().unwrap().holds = HoldProbe::Fails(why.to_string());
+    let (a, a_line) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::NO_EOF),
+        fixture::NO_EOF,
+    );
+    let b = h.submit("bo", "k1");
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(events(&h, "leftover-freed").is_empty());
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(
+        failed.len(),
+        1,
+        "audited once, however many ticks: {failed:?}"
+    );
+    assert_eq!(failed[0]["step"], "refused");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(why), "{why}: {error}");
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("  tick: never; no plain reconcile frees it now")
+            && shown.contains(&format!("  hold: {why}")),
+        "{why}: {shown}"
+    );
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(why)
+            && out.contains(&format!("then type reconcile {a} attest")),
+        "{out}"
+    );
+
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(h.wait_starts(2), vec![a, b], "the attested free admits");
+    assert_eq!(releases(&h), vec![a_line]);
+    let evidence = &last_evidence(&h, a)["evidence"];
+    assert_eq!(evidence["kind"], "attested", "{evidence}");
+    assert!(evidence["hold_free"].is_null(), "{evidence}");
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_hold_file_replaced_after_a_wait_was_audited_gets_its_own_audit_line_once() {
+    let h = ticking();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    h.processes.state.lock().unwrap().holds = HoldProbe::Held;
+    let (a, _) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::NO_EOF),
+        fixture::NO_EOF,
+    );
+    for _ in 0..3 {
+        tick(&h);
+    }
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(failed.len(), 1, "the wait is audited once: {failed:?}");
+    assert!(
+        failed[0]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(HOLD_HELD)
+    );
+
+    // A cause only the attested reconcile lifts is never hidden behind the wait's line.
+    h.processes.state.lock().unwrap().holds = HoldProbe::Fails(HOLD_REPLACED.to_string());
+    for _ in 0..3 {
+        tick(&h);
+    }
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(
+        failed.len(),
+        2,
+        "the replaced file is audited once: {failed:?}"
+    );
+    let error = failed[1]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(HOLD_REPLACED), "{error}");
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(events(&h, "leftover-freed").is_empty());
+}
+
+#[test]
+fn a_run_kept_for_its_group_whose_output_a_process_holds_is_not_freed_though_its_hold_reads_free() {
+    let h = ticking();
+    // The hold file reads free; a process outside the run's group holds its output.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Held;
+    let (a, a_line) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::GROUP_LIVE),
+        fixture::GROUP_LIVE,
+    );
+    let b = h.submit("bo", "k1");
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(events(&h, "leftover-freed").is_empty());
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(failed.len(), 1, "audited once: {failed:?}");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(OUTPUT_HELD), "{error}");
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed") && out.contains(OUTPUT_HELD),
+        "{out}"
+    );
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("  output: a process holds the file now")
+            && shown.contains("  hold: no process keeps the run's hold file locked now"),
+        "{shown}"
+    );
+
+    // The holder ends: the next tick frees the slot on the group's proof and both probes.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Free;
+    assert_eq!(h.wait_starts(2), vec![a, b], "a tick frees the slot");
+    assert_eq!(releases(&h), vec![a_line]);
+    let freed = only_free(&h, a);
+    assert_eq!(freed["kind"], "held-group-ended", "{freed}");
+    assert_eq!(freed["evidence"]["output_free"], true, "{freed}");
+    assert_eq!(freed["evidence"]["hold_free"], true, "{freed}");
+    h.runner.finish(b);
+}
+
+/// The newest `reconcile-evidence` line of run `id`.
+fn last_evidence(h: &Harness, id: RunId) -> Value {
+    events(h, "reconcile-evidence")
+        .into_iter()
+        .rfind(|line| line["id"] == id.to_string())
+        .unwrap_or_else(|| panic!("no reconcile-evidence line of {id}"))
+}
+
+#[test]
+fn a_plain_reconcile_after_a_restart_frees_a_no_eof_run_on_its_hold_file_and_names_it_while_held() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    h.processes.state.lock().unwrap().holds = HoldProbe::Held;
+    child_lives(&h);
+    let (a, a_line) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::NO_EOF),
+        fixture::NO_EOF,
+    );
+    h.restart();
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed") && out.contains("still lives"),
+        "{out}"
+    );
+    // The child is gone, but its group still lists a member.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.starts.clear();
+        procs.groups.insert(PGID, vec![PID + 1]);
+    }
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!("process group {PGID} still lists members")),
+        "{out}"
+    );
+    // The child and its group are gone; a process keeps the run's hold file locked.
+    h.processes.state.lock().unwrap().groups.clear();
+    let hold = crate::heavy_queue::store::hold_path(&output_of(&h, a));
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(HOLD_HELD)
+            && out.contains(&hold.display().to_string())
+            && out.contains(&format!("then type reconcile {a} attest")),
+        "{out}"
+    );
+    assert!(releases(&h).is_empty());
+
+    h.processes.state.lock().unwrap().holds = HoldProbe::Free;
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!("{a}: released its lock and recorded it free")),
+        "{out}"
+    );
+    assert_eq!(releases(&h), vec![a_line]);
+    assert_eq!(
+        outcomes(&h, a),
+        vec!["refused", "refused", "refused", "released"]
+    );
+    let evidence = &last_evidence(&h, a)["evidence"];
+    assert_eq!(evidence["kind"], "held-file-free", "{evidence}");
+    assert_eq!(evidence["group_empty"], true, "{evidence}");
+    assert!(evidence["pid_start_now"].is_null(), "{evidence}");
+    assert_eq!(evidence["output_free"], true, "{evidence}");
+    assert_eq!(evidence["hold_free"], true, "{evidence}");
+    assert!(evidence["pipe_eof"].is_null(), "{evidence}");
+}
+
+#[test]
+fn the_attested_reconcile_frees_a_held_or_unproven_hold_file_once_the_child_and_group_are_gone() {
+    let probes: [(HoldProbe, Value); 2] = [
+        (HoldProbe::Held, json!(false)),
+        (HoldProbe::Fails(HOLD_REPLACED.to_string()), Value::Null),
+    ];
+    for (probe, read) in probes {
+        for held in [fixture::NO_EOF, fixture::GROUP_LIVE] {
+            let h = Harness::start(&["ada", "bo"]);
+            // The attested form frees only a lock line in the run's holder form.
+            h.slots.state.lock().unwrap().whole_lines = true;
+            h.processes.state.lock().unwrap().holds = probe.clone();
+            child_lives(&h);
+            let (a, a_line) = ended_held(&h, |h, id| h.runner.finish_held(id, held), held);
+            let attest = || console(&h, &format!("reconcile {a} attest\n{a}\n"));
+            let out = attest();
+            assert!(
+                out.contains("refused, nothing changed")
+                    && out.contains(&format!(
+                        "pid {PID} with its recorded start time, still runs"
+                    )),
+                "{held}: {out}"
+            );
+            {
+                let mut procs = h.processes.state.lock().unwrap();
+                procs.starts.clear();
+                procs.groups.insert(PGID, vec![PID + 1]);
+            }
+            let out = attest();
+            assert!(
+                out.contains(&format!("process group {PGID} still lists members")),
+                "{held}: {out}"
+            );
+            h.processes.state.lock().unwrap().groups.clear();
+            let out = attest();
+            assert!(
+                out.contains("recorded it free on your word"),
+                "{held}: {out}"
+            );
+            assert_eq!(releases(&h), vec![a_line], "{held}");
+            let evidence = &last_evidence(&h, a)["evidence"];
+            assert_eq!(evidence["kind"], "attested", "{held}: {evidence}");
+            assert_eq!(evidence["overrode"], held, "{held}: {evidence}");
+            assert_eq!(evidence["hold_free"], read, "{held}: {evidence}");
+        }
+    }
 }

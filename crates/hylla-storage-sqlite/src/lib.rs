@@ -17,7 +17,9 @@ pub mod artifact;
 pub mod artifact_mutation;
 #[cfg(test)]
 mod baseline_tests;
+mod board_embed_failed;
 mod board_embed_generation;
+mod board_embed_guard;
 mod board_embed_publish;
 mod board_embed_queue;
 mod board_embed_state;
@@ -45,8 +47,12 @@ mod text;
 pub mod vector;
 mod window;
 mod work_embedding_jobs;
+pub use board_embed_failed::BoardEmbedFailed;
 pub use board_embed_generation::{BoardEmbedClosePage, BoardEmbedFillPage, BoardEmbedGeneration};
-pub use board_embed_publish::{BoardEmbedPieceFailure, BoardEmbedPublished};
+pub use board_embed_publish::{
+    BOARD_EMBED_PARKED_MS, BoardEmbedPieceFailure, BoardEmbedPublished, BoardEmbedSetAside,
+    BoardEmbedSetAsideCounts,
+};
 pub use board_embed_queue::{BoardEmbedCounts, BoardEmbedWaiting};
 pub use board_embed_state::{
     BoardEmbedClock, BoardEmbedFence, BoardEmbedFenceLost, BoardEmbedPhase, BoardEmbedRefused,

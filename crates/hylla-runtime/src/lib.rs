@@ -29,9 +29,13 @@ pub mod agent_end;
 
 /// Agent start: one agent program started headless for one prompt, recorded, and ended.
 mod agent_start;
-pub mod command_run;
 
-/// Core host: the functions the core calls at its start and on each tick, and a host for tests.
+/// Board connection: an agent's MCP entry to the board, minted from its agent type's lagom limit.
+pub mod board_connection;
+pub mod command_run;
+pub mod one_line;
+
+/// Core host: the functions the core calls at its start and on each tick, the real host that calls them, and a host for tests.
 pub mod core_host;
 
 /// End decision: whether Hylla may end an agent by itself, from facts the caller passes in.

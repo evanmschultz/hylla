@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use hylla_config::{
     Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML, resolve_data_dirs,
 };
-use hylla_runtime::agent_end::{AgentEndError, EndPolicy, RecordEnd, agent_has_ended};
+use hylla_runtime::agent_end::{
+    AgentEndError, AgentEnded, BoardStepError, EndPolicy, RecordEnd, agent_has_ended,
+};
 use hylla_settings::{
     AgentState, AgentTypeDeclaration, AgentTypeFreshOrKept, BOARD_QUEUE_KEY, BoardNames,
     BoardQueue, NewAgentRecord, QueueStateMeans, SettingsDb, SettingsError, ShortId, WhenCutOff,
@@ -16,8 +18,9 @@ use hylla_settings::{
 };
 use hylla_work::queue_holder::{HolderObservation, HolderUnknown};
 use hylla_work::{
-    Assignment, AssignmentSet, Author, DEVELOPER, DeclaredColumns, HolderEnded, NewCard,
-    QueueRules, Reader, Sight, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    Assignment, AssignmentSet, Author, DEVELOPER, DeclaredColumns, EndedMarks, HolderEnded,
+    NewCard, QueueRules, Reader, Sight, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode,
+    WorkNodeKind,
 };
 use pretty_assertions::assert_eq;
 use time::OffsetDateTime;
@@ -235,6 +238,7 @@ async fn started(db: &SettingsDb, short_id: &str) -> ShortId {
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+        host: None,
     };
     db.agent_record_save(&agent).await.expect("saved");
     agent.short_id
@@ -254,7 +258,7 @@ async fn end<L>(
     id: &ShortId,
     lock: L,
     when: SystemTime,
-) -> Result<hylla_runtime::agent_end::AgentEnded, AgentEndError>
+) -> Result<AgentEnded, AgentEndError>
 where
     L: Fn(&[String]) -> HolderObservation,
 {
@@ -271,6 +275,11 @@ where
         },
     )
     .await
+}
+
+/// What the board step marked, which must have passed.
+fn marks(ended: &AgentEnded) -> &EndedMarks {
+    ended.marks.as_ref().expect("the board step passed")
 }
 
 /// Whether anyone holds the ended name, the locks all free.
@@ -315,8 +324,8 @@ async fn agent_end_a_living_agent_is_ended_and_its_duties_marked() {
     assert_eq!(stored, ended.record);
     assert!(gone_held(&settings).await.is_empty(), "the name is free");
 
-    assert!(!ended.marks.held_again, "{:?}", ended.marks);
-    assert_eq!(ended.marks.cards.len(), 2, "{:?}", ended.marks);
+    assert!(!marks(&ended).held_again, "{:?}", ended.marks);
+    assert_eq!(marks(&ended).cards.len(), 2, "{:?}", ended.marks);
     for card in [&first, &second] {
         let told = notices(&work, card).await;
         assert_eq!(told.len(), 1, "{told:?}");
@@ -349,7 +358,7 @@ async fn agent_end_a_second_call_repeats_nothing() {
     let once = end(&settings, &work, &id, all_free, when)
         .await
         .expect("first call");
-    assert_eq!(once.marks.cards.len(), 2, "control: {:?}", once.marks);
+    assert_eq!(marks(&once).cards.len(), 2, "control: {:?}", once.marks);
     assert_eq!(every_notice(&work).await.len(), 2, "control");
     let marks_before = [mark_on(&work, &first).await, mark_on(&work, &second).await];
 
@@ -357,8 +366,8 @@ async fn agent_end_a_second_call_repeats_nothing() {
         .await
         .expect("second call");
     assert_eq!(again.record_end, RecordEnd::WasEnded);
-    assert!(!again.marks.held_again, "{:?}", again.marks);
-    assert!(again.marks.cards.is_empty(), "{:?}", again.marks);
+    assert!(!marks(&again).held_again, "{:?}", again.marks);
+    assert!(marks(&again).cards.is_empty(), "{:?}", again.marks);
     assert_eq!(every_notice(&work).await.len(), 2);
     assert_eq!(
         [mark_on(&work, &first).await, mark_on(&work, &second).await,],
@@ -399,7 +408,7 @@ async fn agent_end_a_record_ended_before_still_has_its_duties_marked() {
         .expect("ended");
     assert_eq!(ended.record_end, RecordEnd::WasEnded);
     assert_eq!(ended.record.ended_at, Some(OffsetDateTime::from(first_end)));
-    assert_eq!(ended.marks.cards.len(), 1, "{:?}", ended.marks);
+    assert_eq!(marks(&ended).cards.len(), 1, "{:?}", ended.marks);
     assert_eq!(
         mark_on(&work, &on).await.expect("marked").ending,
         id.as_str()
@@ -449,7 +458,7 @@ async fn agent_end_a_starting_agent_is_refused_and_nothing_is_written() {
     let ended = end(&settings, &work, &id, all_free, at(1_800_000_200))
         .await
         .expect("control: a living agent ends");
-    assert_eq!(ended.marks.cards.len(), 1, "control: {:?}", ended.marks);
+    assert_eq!(marks(&ended).cards.len(), 1, "control: {:?}", ended.marks);
 }
 
 /// An unknown short id is refused, and nothing is written.
@@ -489,7 +498,7 @@ async fn agent_end_an_unknown_short_id_is_refused_and_nothing_is_written() {
     let ended = end(&settings, &work, &known_id, all_free, at(1_800_000_200))
         .await
         .expect("control: a known id ends");
-    assert_eq!(ended.marks.cards.len(), 1, "control: {:?}", ended.marks);
+    assert_eq!(marks(&ended).cards.len(), 1, "control: {:?}", ended.marks);
 }
 
 /// A lock read that cannot answer holds the name: the record is ended and nothing is marked. A
@@ -510,8 +519,8 @@ async fn agent_end_a_name_still_held_marks_nothing_until_called_again() {
         .expect("record ended");
     assert_eq!(held.record_end, RecordEnd::EndedNow);
     assert_eq!(held.record.state, AgentState::Ended);
-    assert!(held.marks.held_again, "{:?}", held.marks);
-    assert!(held.marks.cards.is_empty(), "{:?}", held.marks);
+    assert!(marks(&held).held_again, "{:?}", held.marks);
+    assert!(marks(&held).cards.is_empty(), "{:?}", held.marks);
     assert_eq!(mark_on(&work, &first).await, None);
     assert_eq!(mark_on(&work, &second).await, None);
     assert!(every_notice(&work).await.is_empty());
@@ -520,8 +529,8 @@ async fn agent_end_a_name_still_held_marks_nothing_until_called_again() {
         .await
         .expect("second call");
     assert_eq!(again.record_end, RecordEnd::WasEnded);
-    assert!(!again.marks.held_again, "control: {:?}", again.marks);
-    assert_eq!(again.marks.cards.len(), 2, "{:?}", again.marks);
+    assert!(!marks(&again).held_again, "control: {:?}", again.marks);
+    assert_eq!(marks(&again).cards.len(), 2, "{:?}", again.marks);
     assert_eq!(again.record.ended_at, Some(OffsetDateTime::from(when)));
     for card in [&first, &second] {
         assert_eq!(
@@ -557,8 +566,11 @@ async fn agent_end_the_policy_names_the_writer_and_who_is_told() {
         )
         .await
         .expect("ended");
-        assert_eq!(ended.marks.cards.len(), 1, "{:?}", ended.marks);
-        assert!(!ended.marks.cards[0].orphaned, "the queue's holder is held");
+        assert_eq!(marks(&ended).cards.len(), 1, "{:?}", ended.marks);
+        assert!(
+            !marks(&ended).cards[0].orphaned,
+            "the queue's holder is held"
+        );
         let line = notices(&work, &on).await;
         assert_eq!(line.len(), 1, "{line:?}");
         assert_eq!(line[0].to, told, "also_developer: {also_developer}");
@@ -580,7 +592,7 @@ async fn agent_end_a_call_after_some_cards_were_marked_marks_only_the_rest() {
     let once = end(&settings, &work, &id, all_free, at(1_800_000_100))
         .await
         .expect("first call");
-    assert_eq!(once.marks.cards.len(), 1, "control: {:?}", once.marks);
+    assert_eq!(marks(&once).cards.len(), 1, "control: {:?}", once.marks);
     let done_mark = mark_on(&work, &done).await;
     assert!(done_mark.is_some(), "control: the first card is marked");
 
@@ -591,8 +603,8 @@ async fn agent_end_a_call_after_some_cards_were_marked_marks_only_the_rest() {
         .await
         .expect("second call");
     assert_eq!(again.record_end, RecordEnd::WasEnded);
-    assert_eq!(again.marks.cards.len(), 1, "{:?}", again.marks);
-    assert_eq!(again.marks.cards[0].card, left.id);
+    assert_eq!(marks(&again).cards.len(), 1, "{:?}", again.marks);
+    assert_eq!(marks(&again).cards[0].card, left.id);
     assert_eq!(
         mark_on(&work, &left).await.expect("marked").ending,
         id.as_str()
@@ -604,4 +616,137 @@ async fn agent_end_a_call_after_some_cards_were_marked_marks_only_the_rest() {
     );
     assert_eq!(notices(&work, &done).await.len(), 1);
     assert_eq!(notices(&work, &left).await.len(), 1);
+}
+
+/// A queue row that does not read stops the board step after the record is ended: the call
+/// answers `Ok`, the record is ended at its end time, the marks name the queue read, and no
+/// duty is marked. Once the row is mended, the next call marks each duty and tells each card
+/// once, and keeps the first end time; a third call writes nothing more. Fails when a board
+/// failure comes back as the outer `Err`, when the later call writes the record again, or when
+/// a mark or a notice is written twice.
+#[tokio::test]
+async fn agent_end_a_queue_that_does_not_read_fails_only_the_board_step() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings, limits) = board(&dir).await;
+    let first = card_in(&work, "first").await;
+    let second = card_in(&work, "second").await;
+    assign(&work, &limits, &first, GONE).await;
+    assign(&work, &limits, &second, GONE).await;
+    let id = living(&settings, "aaaaaa").await;
+    settings
+        .setting_set(BOARD_QUEUE_KEY, &serde_json::json!("not a queue"))
+        .await
+        .expect("a bad row stored");
+    assert!(
+        settings.board_queue().await.is_err(),
+        "control: the stored queue does not read"
+    );
+
+    let when = at(1_800_000_100);
+    let failed = end(&settings, &work, &id, all_free, when)
+        .await
+        .expect("the record step passed");
+    assert_eq!(failed.record_end, RecordEnd::EndedNow);
+    assert_eq!(failed.record.state, AgentState::Ended);
+    assert_eq!(failed.record.ended_at, Some(OffsetDateTime::from(when)));
+    assert!(
+        matches!(
+            &failed.marks,
+            Err(BoardStepError::Queue(SettingsError::CorruptRow(_)))
+        ),
+        "{:?}",
+        failed.marks
+    );
+    assert_eq!(
+        settings
+            .agent_record_get(&id)
+            .await
+            .expect("get")
+            .expect("there")
+            .ended_at,
+        Some(OffsetDateTime::from(when)),
+        "the record is ended"
+    );
+    assert_eq!(mark_on(&work, &first).await, None);
+    assert_eq!(mark_on(&work, &second).await, None);
+    assert!(every_notice(&work).await.is_empty());
+
+    settings
+        .setting_set(
+            BOARD_QUEUE_KEY,
+            &serde_json::to_value(queue()).expect("queue json"),
+        )
+        .await
+        .expect("the row mended");
+    let again = end(&settings, &work, &id, all_free, at(1_800_000_900))
+        .await
+        .expect("second call");
+    assert_eq!(again.record_end, RecordEnd::WasEnded);
+    assert!(!marks(&again).held_again, "{:?}", again.marks);
+    assert_eq!(marks(&again).cards.len(), 2, "{:?}", again.marks);
+    assert_eq!(again.record.ended_at, Some(OffsetDateTime::from(when)));
+    assert_eq!(
+        settings
+            .agent_record_get(&id)
+            .await
+            .expect("get")
+            .expect("there")
+            .ended_at,
+        Some(OffsetDateTime::from(when)),
+        "the first end time is kept"
+    );
+    for card in [&first, &second] {
+        assert_eq!(
+            mark_on(&work, card).await.expect("marked").ending,
+            id.as_str()
+        );
+        assert_eq!(notices(&work, card).await.len(), 1);
+    }
+    assert_eq!(every_notice(&work).await.len(), 2);
+
+    let third = end(&settings, &work, &id, all_free, at(1_800_001_000))
+        .await
+        .expect("third call");
+    assert!(marks(&third).cards.is_empty(), "{:?}", third.marks);
+    assert_eq!(every_notice(&work).await.len(), 2, "no second notice");
+}
+
+/// A record refusal answers the outer `Err` before the board step runs, even when the board
+/// step would fail too: the starting record stays as it was, and nothing is marked or told.
+/// Fails when the board step runs before the record step, or when a refusal comes back inside
+/// `Ok`.
+#[tokio::test]
+async fn agent_end_a_record_refusal_is_the_outer_err_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings, limits) = board(&dir).await;
+    let on = card_in(&work, "on").await;
+    assign(&work, &limits, &on, GONE).await;
+    let id = started(&settings, "aaaaaa").await;
+    settings
+        .setting_set(BOARD_QUEUE_KEY, &serde_json::json!("not a queue"))
+        .await
+        .expect("a bad row stored");
+
+    let refused = end(&settings, &work, &id, all_free, at(1_800_000_100))
+        .await
+        .expect_err("a starting agent is not ended");
+    assert!(
+        matches!(
+            &refused,
+            AgentEndError::Record(SettingsError::AgentStateRefused {
+                found: AgentState::Starting,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let stored = settings
+        .agent_record_get(&id)
+        .await
+        .expect("get")
+        .expect("there");
+    assert_eq!(stored.state, AgentState::Starting);
+    assert_eq!(stored.ended_at, None);
+    assert_eq!(mark_on(&work, &on).await, None);
+    assert!(every_notice(&work).await.is_empty());
 }

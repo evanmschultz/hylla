@@ -366,10 +366,11 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// synthesized board queue declares no state, and settings refuse it as the caller's declaration.
 /// A queue write takes a key and a scope, or else a close handle or a row to repair, a choice the
 /// schema leaves to the handler, so a witness of only the required fields names none of them.
+/// A retry of failed board text takes one card or all, the same kind of choice.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 19] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 20] = [
     ("assignment-invalid", "hylla_error"),
     ("not-approved", "approved_by"),
     ("invalid-declaration", "hylla_error"),
@@ -387,6 +388,7 @@ const WITNESS_DECLARATION_REFUSED: [(&str, &str); 19] = [
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
     ("no-such-terminal", "id"),
+    ("retry-target-invalid", "field"),
     ("unknown-harness-profile", "profile_name"),
     ("workflow-definition-invalid", "field"),
 ];

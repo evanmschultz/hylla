@@ -673,6 +673,16 @@ async fn build_state_from(
     let settings = open_settings(cascade, &dirs.settings_db.path).await?;
     let (harness_ts_donor, kept_edits, skipped_column_colours) =
         seed_and_capture_donor(&settings).await?;
+    // An agent record whose host process is gone is marked lost before anything here starts
+    // an agent. A failure is logged and never stops the app.
+    match settings
+        .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
+        .await
+    {
+        Ok(pass) if pass.needs_a_look() => log::warn!("hylla: {pass}"),
+        Ok(pass) => log::info!("hylla: {pass}"),
+        Err(e) => log::warn!("hylla: agent records whose host is gone were not checked: {e}"),
+    }
     // This build's own root decides which phone app a question push opens:
     // Hylla's root seeds the stable scheme; a debug build's `-dev` root seeds
     // none, so its pushes never open the real phone app.
@@ -803,6 +813,10 @@ async fn seed_and_capture_donor(
     let workflow = hylla_workflow::seed_shipped_defaults(settings).await?;
     let routes = settings.seed_default_agent_routes().await?;
     let agent_types = settings.seed_default_agent_types().await?;
+    let start_rows = settings.seed_default_start_rows().await?;
+    if let Some(held_back) = start_rows.held_back {
+        log::warn!("hylla: {}", held_back.warning());
+    }
     let ingest = settings.seed_default_ingest_declarations().await?;
     let kept_edits = workflow
         .composites_newer_shipped
@@ -810,6 +824,7 @@ async fn seed_and_capture_donor(
         .map(|name| hylla_settings::shipped_row_id(hylla_settings::COMPOSITE_SEED_SET, name))
         .chain(routes.edited_kept)
         .chain(agent_types.edited_kept)
+        .chain(start_rows.report.edited_kept)
         .chain(ingest.edited_kept)
         .collect();
     settings.seed_default_phone_link().await?;

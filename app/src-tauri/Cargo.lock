@@ -1136,9 +1136,9 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "cookie"
-version = "0.18.1"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "time",
  "version_check",
@@ -3675,6 +3675,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-board-embed"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "hylla-model",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "hylla-chat-client"
 version = "0.0.1"
 dependencies = [
@@ -4057,6 +4066,7 @@ dependencies = [
  "sha2 0.11.0",
  "thiserror 2.0.20",
  "tokio",
+ "tracing",
  "url",
  "uuid",
 ]
@@ -4191,8 +4201,10 @@ dependencies = [
 name = "hylla-work"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
  "camino",
  "futures",
+ "hylla-board-embed",
  "hylla-config",
  "hylla-ingest",
  "hylla-llm",

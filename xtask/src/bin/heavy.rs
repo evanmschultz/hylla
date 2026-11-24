@@ -33,13 +33,16 @@
 //! SIGKILL after its grace if its program is still the service's own unreaped child; and
 //! `cancel-run`, which ends a queued run cancelled, and `stop-run`, which asks the runner to end
 //! a running one with its one SIGTERM, and with one SIGKILL after its grace if the run is still
-//! the service's own unreaped child. The reason is
-//! required, 1 to 500 bytes with no control character; the service audits it whole and notices the
-//! act to the operator. It prints the console's line for the act and exits 0 when the act changed
-//! something or found it already done; a refusal prints the line as a denial and exits 77, and
-//! nothing changes. Any other requester is denied (77) with one fixed text. A service older than
-//! this op answers with its parse refusal, `heavy: error: not a request: ...`, exit 1, and
-//! nothing changes there.
+//! the service's own unreaped child. Two more reach a run or an operator job that a restart found
+//! live, which the plain stops refuse since this service is not its parent: `stop-run-attest` and
+//! `stop-job-attest` send its recorded group one SIGTERM on the operator's word, only while the
+//! recorded leader's pid still has its recorded start time, once while the service runs, and never
+//! a SIGKILL. The reason is required, 1 to 500 bytes with no control character; the service audits
+//! it whole and notices the act to the operator. It prints the console's line for the act and exits
+//! 0 when the act changed something or found it already done; a refusal prints the line as a denial
+//! and exits 77, and nothing changes. Any other requester is denied (77) with one fixed text. A
+//! service older than this op, or than an action, answers with its parse refusal, `heavy: error:
+//! not a request: ...`, exit 1, and nothing changes there.
 //!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-memory requester and the fixture
@@ -124,7 +127,8 @@ mod cli {
   operator <action> <id> --holder <operator> --reason <text>
                                     (an operator's act; action is one of clear-job,
                                     clear-job-attest, cancel-run, reconcile,
-                                    reconcile-attest, stop-job, stop-run)
+                                    reconcile-attest, stop-job, stop-run,
+                                    stop-job-attest, stop-run-attest)
 Every command but serve, serve-fixture and accept reads the requester's credential from
 the owner-only file HEAVY_CREDENTIAL_FILE names.";
 

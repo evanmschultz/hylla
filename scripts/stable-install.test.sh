@@ -1804,22 +1804,39 @@ with socket.socket(socket.AF_UNIX) as server:
   for ((i=0;i<300;i++)); do test -f "$CASE/ready" && break; command sleep 0.01; done
   test -f "$CASE/ready" || fail 'fixture socket not ready'
   WAIT_LIMIT_S=10
-  local rev
+  local rev team=FIXTURE123
+  export FIXTURE_SIGN_ROOT="$CASE" FIXTURE_SIGN_TEAM="$team"
+  fixture_sign() ( . "$HERE/sign-stable.sh"; codesign() { bash "$HERE/tests/fixture-codesign" "$@"; }; sign_main "$@"; )
+  verify_team() { fixture_sign --check "$@"; }
   rev=$(git -C "$HERE" rev-parse HEAD) || fail revision
+  printf 'new-daemon' > "$new_app/Contents/MacOS/hylla-sessions"
+  bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 12 > "$CASE/before-sign.json" || fail producer
+  (export FIXTURE_SIGN_TEAM=adhoc; fixture_sign 'fixture signing identity' "$team" "$new_app" "$new_cli") && fail 'ad hoc signing accepted'
+  bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 12 > "$CASE/adhoc.json" || fail producer
+  if (main "$new_app" "$new_cli" "$CASE/refused.log" "$CASE/adhoc.json" "$team"); then fail 'ad hoc install accepted'; fi
+  want_gone "$CASE/refused.log"
+  fixture_sign 'fixture signing identity' "$team" "$new_app" "$new_cli" || fail signing
+  if (main "$new_app" "$new_cli" "$CASE/refused.log" "$CASE/before-sign.json" "$team"); then fail 'pre-sign receipt accepted'; fi
+  want_gone "$CASE/refused.log"
+  local signed_cli signed_app
+  signed_cli=$(<"$new_cli"); signed_app=$(<"$new_app/Contents/MacOS/Hylla")
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 12 > "$CASE/release.json" || fail 'producer'
+  if (main "$new_app" "$new_cli" "$CASE/refused.log" "$CASE/release.json" OTHER12345); then fail 'wrong team accepted'; fi
+  if (main "$new_app" "$new_cli" "$CASE/refused.log" "$CASE/release.json"); then fail 'missing team accepted'; fi
+  want_gone "$CASE/refused.log"
   # Pause the normal owner just before the real socket request. A second normal entry
   # must refuse without invoking its request function or changing the fake running app.
   mkfifo "$CASE/owner-go" || fail fifo
-  (eval "$(declare -f ask_app | sed '1s/ask_app/owned_request/')"; ask_app() { touch "$CASE/owner-ready"; read -r _ < "$CASE/owner-go"; owned_request; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null &
+  (eval "$(declare -f ask_app | sed '1s/ask_app/owned_request/')"; ask_app() { touch "$CASE/owner-ready"; read -r _ < "$CASE/owner-go"; owned_request; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null &
   local owner=$! contender=0
   for ((i=0;i<300;i++)); do test -f "$CASE/owner-ready" && break; command sleep 0.01; done
   want_here "$CASE/owner-ready"
   mkdir "$CASE/other-backups" || fail mkdir
-  (export HYLLA_STABLE_BACKUPS_DIR="$CASE/other-backups"; ask_app() { touch "$CASE/contender-asked"; exit 90; }; main "$new_app" "$new_cli" "$CASE/second.log" "$CASE/release.json") </dev/null || contender=$?
+  (export HYLLA_STABLE_BACKUPS_DIR="$CASE/other-backups"; ask_app() { touch "$CASE/contender-asked"; exit 90; }; main "$new_app" "$new_cli" "$CASE/second.log" "$CASE/release.json" "$team") </dev/null || contender=$?
   printf 'go\n' > "$CASE/owner-go"; wait "$owner" || fail 'paired install'
   want_rc "$contender" 7; want_gone "$CASE/contender-asked"
   wait "$peer" || fail 'fixture request failed'
-  test "$(<"$APP_BIN")" = new-app && test "$(<"$CLI")" = new-cli || fail 'parts not swapped'
+  test "$(<"$APP_BIN")" = "$signed_app" && test "$(<"$CLI")" = "$signed_cli" || fail 'parts not swapped'
   test -f "$CASE/running" || fail 'app not reopened'
   local prev=("$BK"/prev-*) backup=("$BK"/stable-*)
   test "$(<"${prev[0]}/hylla")" = old-cli && test "$(<"${prev[0]}/Hylla.app/Contents/MacOS/Hylla")" = old-app || fail 'rollback parts missing'
@@ -1828,26 +1845,30 @@ with socket.socket(socket.AF_UNIX) as server:
   want_gone "${backup[0]}/app-control.sock"
   # A mismatched receipt stops before any request, backup or swap.
   printf 'second-cli' > "$new_cli"
-  if (main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null; then fail 'stale receipt accepted'; fi
-  test "$(<"$CLI")" = new-cli || fail 'changed CLI on refusal'
+  if (main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null; then fail 'stale receipt accepted'; fi
+  test "$(<"$CLI")" = "$signed_cli" || fail 'changed CLI on refusal'
+  fixture_sign --check "$team" "$new_app" "$new_cli" && fail 'unsigned CLI verified'
+  # Sign only the rebuilt part for this split-update fixture.
+  bash "$HERE/tests/fixture-codesign" --force --timestamp=none --sign 'fixture signing identity' --identifier app.hylla.cli "$new_cli" || fail signing
+  signed_cli=$(<"$new_cli")
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 13 > "$CASE/release.json" || fail producer
   # Separate backup stamps deterministically in this fixture.
   date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S1"; else command date "$@"; fi; }
   local app_inode cli_inode
   app_inode=$(stat -f %i "$APP_BIN")
-  (ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || fail 'CLI-only install touched app or failed'
-  test "$(stat -f %i "$APP_BIN")" = "$app_inode" && test "$(<"$CLI")" = second-cli || fail 'CLI-only result'
+  (ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || fail 'CLI-only install touched app or failed'
+  test "$(stat -f %i "$APP_BIN")" = "$app_inode" && test "$(<"$CLI")" = "$signed_cli" || fail 'CLI-only result'
   cli_inode=$(stat -f %i "$CLI")
   mkdir "$new_app/Contents/Resources" && printf 'resource only' > "$new_app/Contents/Resources/update" || fail resource
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 14 > "$CASE/release.json" || fail producer
   date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S2"; else command date "$@"; fi; }
-  (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || fail 'resource-only install'
+  (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || fail 'resource-only install'
   test "$(stat -f %i "$CLI")" = "$cli_inode" && test "$(<"$APP/Contents/Resources/update")" = 'resource only' || fail 'resource-only result'
   printf 'next resource' > "$new_app/Contents/Resources/update"
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 15 > "$CASE/release.json" || fail producer
   date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S3"; else command date "$@"; fi; }
   local rc=0
-  (ask_app() { rm -- "$CASE/running"; }; open() { return 1; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || rc=$?
+  (ask_app() { rm -- "$CASE/running"; }; open() { return 1; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || rc=$?
   want_rc "$rc" 8
   rc=0
   want_here "$STATE/.install-reopen"

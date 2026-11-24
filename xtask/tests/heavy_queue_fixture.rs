@@ -198,6 +198,8 @@ fn config_with_digests(
         !rustc.contains(['"', '\\']),
         "the pinned rustc path {rustc} needs TOML escapes"
     );
+    // The state folder is thrown away, so its syncs need not reach the drive.
+    service::skip_syncs_for_this_test_process();
     let text = format!(
         "disk = \"{base}/disk\"\n\
          floor_gib = 25\n\

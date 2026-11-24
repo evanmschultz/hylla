@@ -390,7 +390,7 @@ async fn the_provider_pause_touches_no_tries_and_a_new_owner_reads_it() {
         );
         assert_eq!(
             store
-                .board_embed_retry_failed(&scope())
+                .board_embed_retry_failed_keys(&scope(), &[(node_id("b"), at(2))])
                 .await
                 .expect("retry"),
             1,

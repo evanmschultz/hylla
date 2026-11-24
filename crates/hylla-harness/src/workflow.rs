@@ -535,8 +535,13 @@ impl AgentRunEnd {
     /// still live. A reaped or never-started child gives the result as it is, its audit run id
     /// intact.
     ///
-    /// An unconfirmed child comes with an engine error, which the promote leg returns before it
-    /// promotes anything, so the `Ok` arm is defensive; it still names the audit run in the text.
+    /// An unconfirmed child after a timeout, a cancel or a failed wait, or after a normal exit
+    /// whose output drain then failed or ran out (a helper left in the group may hold a pipe),
+    /// comes with an engine error, which the promote leg returns before it promotes anything. A
+    /// leader that exited normally, whose output drained, and whose group was not seen empty
+    /// comes with `Ok`: the audit says the run completed, since its output and exit were
+    /// recorded, yet the group was not seen empty, so the answer is still an unknown end. Its
+    /// text names the audit run.
     pub fn into_port_result(self) -> Result<AgentOutcome, AgentSpawnError> {
         match (self.fate, self.result) {
             (ChildFate::Unconfirmed, Err(err)) => Err(AgentSpawnError::EndUnknown(err.to_string())),
@@ -749,17 +754,22 @@ async fn run_prepared(
     };
     let ended_ms = now_ms();
     let TracedRun { result, fate } = traced;
-    let result = finish(promotion, result, started_ms, ended_ms).await;
+    let result = finish(promotion, result, fate, started_ms, ended_ms).await;
     AgentRunEnd { result, fate }
 }
 
 /// Everything after the engine returned: retain or promote the tree, close the agent's killed
-/// server runs, and read the disposition. A teardown timeout, a transcript read failure or a
-/// promote that fails after its marker keeps the tree for recovery. A successful promote removes
-/// it; every other path leaves it to its Drop-GC.
+/// server runs when its group is known gone, and read the disposition. A teardown timeout, a
+/// transcript read failure or a promote that fails after its marker keeps the tree for recovery.
+/// A successful promote removes it; every other path leaves it to its Drop-GC.
+///
+/// The promoted row says the run completed: the leader's own output and exit were recorded.
+/// That is a different fact from the group being seen empty, which `fate` carries. Only a
+/// group known gone lets an open server run be closed as killed.
 async fn finish(
     promotion: Promotion,
     outcome: Result<RunOutcome, SpawnError>,
+    fate: ChildFate,
     started_ms: i64,
     ended_ms: i64,
 ) -> Result<AgentOutcome, AgentSpawnError> {
@@ -845,14 +855,21 @@ async fn finish(
     promote_on_completion(&audit, seeded, run_meta, Vec::new(), &outcome.events)
         .await
         .map_err(as_spawn)?;
-    // The engine brought the agent's whole process group down on every path above, its MCP
-    // server included, so a server run still open was killed before it could close itself.
-    close_killed_serves(&audit, &route.agent_id)
-        .await
-        .map_err(|err| AgentSpawnError::FailedAudited {
-            detail: format!("close the agent's killed server runs: {err}"),
-            audit_run_id: child_run_id.clone(),
-        })?;
+    // A reaped leader means its group was seen empty after a normal exit, or was sent the kill
+    // at a timeout or cancel: a server run still open is closed as killed, since its server
+    // could not close it. An unconfirmed fate means a helper, the MCP server among them, may
+    // still live: its run stays open, which is all anyone knows of it, and the port answer is
+    // an unknown end. Closing such a row later is owned by card
+    // unsafe-an-agent-record-left-starting-or-living-is-never-cleaned-2026-11-21. A
+    // never-started child left no server: the close finds no run of its fresh agent id.
+    if fate != ChildFate::Unconfirmed {
+        close_killed_serves(&audit, &route.agent_id)
+            .await
+            .map_err(|err| AgentSpawnError::FailedAudited {
+                detail: format!("close the agent's killed server runs: {err}"),
+                audit_run_id: child_run_id.clone(),
+            })?;
+    }
 
     // (6) Disposition. Success ⇒ parse terminal text (DF-5: missing = failure,
     // audited). Non-success ⇒ FailedAudited carrying the promoted child audit id.
