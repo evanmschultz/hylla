@@ -517,7 +517,6 @@ impl From<crate::name_holds::NameHoldError> for SettingsHttpError {
             NameHoldError::Claim(
                 BoardNameClaimError::Taken { .. }
                 | BoardNameClaimError::HeldByRecord { .. }
-                | BoardNameClaimError::OwnRecordRefused { .. }
                 | BoardNameClaimError::IdentityChanged { .. }
                 | BoardNameClaimError::NamesChanging { .. },
             ) => SettingsHttpError::Conflict(e.to_string()),
@@ -2437,7 +2436,6 @@ impl IntoResponse for SettingsHttpError {
                     // An agent in another state than the write expects: the
                     // state refuses it.
                     | SettingsError::AgentStateRefused { .. }
-                    | SettingsError::StartBindRefused { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
                     | SettingsError::ConceptAnalogyPolicyChanged { .. }
