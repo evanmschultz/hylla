@@ -39,10 +39,11 @@ pub use deny::{
 };
 pub use gate::{
     AuthorityAdmission, CardReach, CardScope, CompiledOverlay, CorpusScope, GateError, MintRecord,
-    MintedGate, NODE_PIN_ARG, NodeScope, Policy, ResolvedPolicy, RouteScope, SessionScope,
-    SnapshotPin, SpawnScope, ToolDef, UpstreamCommand, compile_authority_overlay,
-    compile_session_overlay, kept_tools, load_mint, materialize_authority_upstream, mint_and_seed,
-    mint_gate, persist_mint, refire, seed_mcp_config, verify_authority_pins, verify_narrows,
+    MintedGate, NODE_PIN_ARG, NodeScope, PersistedMint, Policy, RecordDigest,
+    RecordDigestFormError, ResolvedPolicy, RouteScope, SessionScope, SnapshotPin, SpawnScope,
+    ToolDef, UpstreamCommand, compile_authority_overlay, compile_session_overlay, kept_tools,
+    load_mint, load_mint_checked, materialize_authority_upstream, mint_and_seed, mint_gate,
+    persist_mint, refire, seed_mcp_config, verify_authority_pins, verify_narrows,
     verify_session_pins, verify_upstream_authority,
 };
 pub use lagom_gate::{

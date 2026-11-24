@@ -65,7 +65,8 @@ fn capture_and_emit_script(capture: &Utf8Path, lines: &[&str]) -> String {
 }
 
 /// Like [`emit_script`] but FIRST copies the run's GENERATED claude MCP config to
-/// `capture` so a test can assert the exact `lagom-gate refire -- <upstream>` argv the
+/// `capture` so a test can assert the exact
+/// `lagom-gate refire --record <mint.json> --sha256 <digest> -- <upstream>` argv the
 /// child was actually handed. The script's cwd is the seeded `workspace/`, so the
 /// adapter's generated config is the sibling `../claude/mcp.json`
 /// (`adapters/claude.rs` writes `<run>/claude/mcp.json`) — copied BEFORE the run
@@ -1041,8 +1042,8 @@ async fn empty_inputs_deliver_task_text_with_no_fence() {
 
 /// WFAUTH-2 ACCEPTANCE: the REQUEST's authority reaches the upstream's own argv.
 /// The seeded `.mcp.json` the child is handed launches
-/// `<hylla> lagom-gate refire --record <mint.json> -- hylla serve --artifact-id <req> --branch
-/// <req> --version-pin snapshot:<req>`, so the wrapped `hylla serve` binds its own
+/// `<hylla> lagom-gate refire --record <mint.json> --sha256 <digest> -- hylla serve --artifact-id
+/// <req> --branch <req> --version-pin snapshot:<req>`, so the wrapped `hylla serve` binds its own
 /// server-side [`AuthorityBinding`] instead of serving the UNRESTRICTED surface
 /// (`hylla-cli/src/cmd/serve.rs` binds unrestricted with no tuple). Proven from the
 /// bytes the CHILD read, not from the in-memory seed.
@@ -1078,8 +1079,10 @@ async fn seeded_mcp_config_carries_the_request_authority_argv() {
     assert_eq!(cfg["mcpServers"]["hylla"]["command"], GATE_PROGRAM, "{cfg}");
     assert_eq!(args[..3], ["lagom-gate", "refire", "--record"], "{args:?}");
     assert!(args[3].ends_with("/lagom/mint.json"), "{args:?}");
+    assert_eq!(args[4], "--sha256", "{args:?}");
+    assert_eq!(args[5].len(), 64, "{args:?}");
     assert_eq!(
-        &args[4..],
+        &args[6..],
         [
             "--",
             "hylla",
@@ -1128,8 +1131,9 @@ async fn gdd_route_binds_pair_pins_and_a_fixed_session_identity() {
         .iter()
         .map(|v| v.as_str().expect("argv string").to_string())
         .collect();
+    assert_eq!(args[4], "--sha256", "{args:?}");
     assert_eq!(
-        &args[4..],
+        &args[6..],
         [
             "--",
             "hylla",
