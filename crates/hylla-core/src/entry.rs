@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -107,6 +108,12 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 /// The hook that starts the core's host inside the daemon. It returns at once with what the
 /// daemon keeps, and the host starts on a thread of its own.
 ///
+/// The starter keeps the socket the daemon serves, as the hook's context names it, and each try's
+/// started line names it. A daemon that took over has an empty environment, so a piece that needs
+/// the core's files must find them from this path, never from the environment. The host itself
+/// holds no copy, and no piece takes it yet: the first one that needs it gets it where the pieces
+/// are registered.
+///
 /// A start that fails is one line in the daemon's log and is tried again after a wait. The wait
 /// is 1 s at first, doubles after each try, and is at most 60 s. There are at most 8 tries, about
 /// two minutes in all. After the last one, one line says the daemon serves without a core host
@@ -128,6 +135,7 @@ pub fn core_hook_with(limits: HostLimits) -> ServeHook {
     ServeHook::new(move |context| {
         let kept: Kept = Box::new(kept_host(
             context.start(),
+            context.socket().to_owned(),
             context.fork_lock(),
             context.log_sink(),
             limits,
@@ -136,19 +144,21 @@ pub fn core_hook_with(limits: HostLimits) -> ServeHook {
     })
 }
 
-/// Starts the core's host in a daemon that came in by `start` and whose forks hold
-/// `fork_lock`, with the daemon's own tries. The host writes one line to `sink` for each thing
-/// it reports; see [`kept_host_with`].
+/// Starts the core's host in a daemon that came in by `start`, serves `socket` and whose forks
+/// hold `fork_lock`, with the daemon's own tries. The host writes one line to `sink` for each
+/// thing it reports; see [`kept_host_with`].
 #[doc(hidden)]
 #[must_use]
 pub fn kept_host(
     start: Start,
+    socket: PathBuf,
     fork_lock: &'static Mutex<()>,
     sink: fn(&str),
     limits: HostLimits,
 ) -> KeptHost {
     kept_host_with(
         start,
+        socket,
         fork_lock,
         sink,
         limits,
@@ -172,8 +182,13 @@ pub fn kept_host(
 /// be made is one line too, and no host.
 #[doc(hidden)]
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a test seam: each argument is one thing a test replaces"
+)]
 pub fn kept_host_with(
     start: Start,
+    socket: PathBuf,
     fork_lock: &'static Mutex<()>,
     sink: fn(&str),
     limits: HostLimits,
@@ -185,6 +200,7 @@ pub fn kept_host_with(
     let starter = Starter {
         shared: Arc::clone(&shared),
         start,
+        socket,
         fork_lock,
         sink,
         limits,
@@ -348,6 +364,9 @@ impl Shared {
 struct Starter {
     shared: Arc<Shared>,
     start: Start,
+    /// The socket the daemon serves: the core's one home of the path. Each try's started line
+    /// names it. A piece that needs it gets it from here when it is registered; none does yet.
+    socket: PathBuf,
     fork_lock: &'static Mutex<()>,
     sink: fn(&str),
     limits: HostLimits,
@@ -419,12 +438,12 @@ impl Starter {
 
     /// A new config for one try. The host writes one line to the sink for each thing it reports.
     fn config(&self) -> HostConfig {
-        let (start, sink) = (self.start, self.sink);
+        let (start, sink, socket) = (self.start, self.sink, self.socket.clone());
         HostConfig {
             limits: self.limits,
             clock: Arc::new(SystemClock),
             report: Box::new(move |report| {
-                if let Some(line) = report_line(start, &report) {
+                if let Some(line) = report_line(start, &socket, &report) {
                     sink(&line);
                 }
             }),
@@ -453,15 +472,17 @@ fn registry() -> CoreRegistry {
     CoreRegistry::new()
 }
 
-/// The one line the daemon's log gets for `report`, from a daemon that came in by `start`, or
-/// none for a wake, which each call's own line already dates.
-fn report_line(start: Start, report: &HostReport) -> Option<String> {
+/// The one line the daemon's log gets for `report`, from a daemon that came in by `start` and
+/// serves `socket`, or none for a wake, which each call's own line already dates. The started
+/// line names the socket last, so a path with spaces stays whole at the end of the line.
+fn report_line(start: Start, socket: &Path, report: &HostReport) -> Option<String> {
     let said = match report {
         HostReport::Started { at } => {
             format!(
-                "started; start={} at_ms={}",
+                "started; start={} at_ms={} socket={}",
                 start_label(start),
-                millis(*at)
+                millis(*at),
+                socket.display()
             )
         }
         HostReport::Woke { .. } => return None,
@@ -569,6 +590,9 @@ mod tests {
 
     use super::*;
 
+    /// The socket the daemon of these lines serves.
+    const SOCKET: &str = "/tmp/hc/s.sock";
+
     /// A value whose `Display` is the text it holds, as it stands.
     struct AsItStands(String);
 
@@ -582,6 +606,7 @@ mod tests {
     fn noted_line(note: PieceNote) -> String {
         report_line(
             Start::Serve,
+            Path::new(SOCKET),
             &HostReport::Noted {
                 piece: "scan",
                 call: CallKind::Tick,
@@ -685,6 +710,7 @@ mod tests {
     fn every_report_is_one_line_that_names_the_host() {
         let line = report_line(
             Start::Import,
+            Path::new(SOCKET),
             &HostReport::Panicked {
                 piece: "scan",
                 call: CallKind::Tick,
@@ -701,7 +727,7 @@ mod tests {
     #[test]
     fn a_host_that_did_not_start_writes_one_line_that_says_so() {
         assert_eq!(
-            report_line(Start::Serve, &HostReport::NotStarted).as_deref(),
+            report_line(Start::Serve, Path::new(SOCKET), &HostReport::NotStarted).as_deref(),
             Some(concat!(
                 "hylla-core: host not started; ",
                 "the daemon did not hold it when its pieces were due"
@@ -713,13 +739,17 @@ mod tests {
     fn a_wake_writes_no_line() {
         let at = UNIX_EPOCH + Duration::from_millis(1_234);
 
-        assert_eq!(report_line(Start::Serve, &HostReport::Woke { at }), None);
+        assert_eq!(
+            report_line(Start::Serve, Path::new(SOCKET), &HostReport::Woke { at }),
+            None
+        );
     }
 
     #[test]
     fn a_long_report_is_cut_at_the_cap_and_says_so() {
         let line = report_line(
             Start::Serve,
+            Path::new(SOCKET),
             &HostReport::Panicked {
                 piece: "scan",
                 call: CallKind::Tick,
@@ -734,19 +764,20 @@ mod tests {
     }
 
     #[test]
-    fn the_started_line_names_how_the_daemon_came_in() {
+    fn the_started_line_names_how_the_daemon_came_in_and_its_socket() {
         let at = UNIX_EPOCH + Duration::from_millis(1_234);
+        let socket = Path::new(SOCKET);
 
-        let served = report_line(Start::Serve, &HostReport::Started { at });
-        let taken = report_line(Start::Import, &HostReport::Started { at });
+        let served = report_line(Start::Serve, socket, &HostReport::Started { at });
+        let taken = report_line(Start::Import, socket, &HostReport::Started { at });
 
         assert_eq!(
             served.as_deref(),
-            Some("hylla-core: host started; start=serve at_ms=1234")
+            Some("hylla-core: host started; start=serve at_ms=1234 socket=/tmp/hc/s.sock")
         );
         assert_eq!(
             taken.as_deref(),
-            Some("hylla-core: host started; start=import at_ms=1234")
+            Some("hylla-core: host started; start=import at_ms=1234 socket=/tmp/hc/s.sock")
         );
     }
 }
