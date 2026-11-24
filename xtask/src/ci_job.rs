@@ -13,11 +13,15 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::gate_flakes::RERUNS;
+use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
     foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, prepush,
     test_doubles_guard, tree_leaks,
 };
+
+mod reruns;
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
 /// so `every_shipped_lockfile_is_scanned` fails when a tracked one is absent.
@@ -306,18 +310,18 @@ pub const JOBS: &[Job] = &[
             },
         ],
     },
-    // The browser tier (DL-676 item 3) against the real devserver, which `app/playwright.config.ts`
+    // The browser tier against the real devserver, which `app/playwright.config.ts`
     // builds, seeds with `fixtures/e2e-seed` through the real ingest and starts. A pull request
-    // runs one WebKit project (DL-716 item 3); the whole matrix is `e2e-full`, below.
+    // runs one WebKit project; the whole matrix is `e2e-full`, below.
     Job {
         name: E2E,
         host: Host::Any,
         per_push: true,
         tools: E2E_TOOLS,
     },
-    // By name only: every other night (DL-741), on dispatch, and called by the release before it
+    // By name only: every other night, on dispatch, and called by the release before it
     // publishes. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per
-    // batch (DL-683).
+    // batch.
     Job {
         name: E2E_FULL,
         host: Host::Any,
@@ -348,10 +352,9 @@ pub const JOBS: &[Job] = &[
 
 /// The build-only job on main.
 pub const CACHE_WARM: &str = "cache-warm";
-/// The hosted browser tier on a pull request: one WebKit project (DL-716 item 3).
+/// The hosted browser tier on a pull request: one WebKit project.
 pub const E2E: &str = "e2e";
-/// The whole browser matrix: every other night (DL-741), on dispatch, and before a release
-/// publishes (DL-716 item 3).
+/// The whole browser matrix: every other night, on dispatch, and before a release publishes.
 pub const E2E_FULL: &str = "e2e-full";
 /// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright
 /// refuses an exact name no project carries ("Project(s) … not found"), while a wildcard runs
@@ -379,7 +382,7 @@ const E2E_SETUP_CONFIGS: [&str; 2] = [
 /// The configs retry a failed test once when `CI` is set, and Playwright exits 0 when the retry
 /// passes, so a hosted run would turn a flake silently green. With this flag the run still names
 /// the test "flaky" and exits 1 (measured on 1.61.1: exit 0 without it, 1 with it). A flake is
-/// named, carded and fixed, never passed (DL-600). The retry stays: it is what tells a flake from
+/// named, carded and fixed, never passed. The retry stays: it is what tells a flake from
 /// a test that fails every time.
 const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
 
@@ -545,7 +548,7 @@ fn frontend_unit_steps(
         if let Some((key, value)) = gate_checkout::vitest_workers_env(root) {
             step = with_env(step, key, value);
         }
-        Some(in_dir(step, dir))
+        Some(reported(in_dir(step, dir), reruns::Reported::Vitest))
     });
     std::iter::once(task("vitest projects", vitest_projects_check))
         .chain(vitest)
@@ -705,8 +708,7 @@ fn e2e_bins_problems(src: &str) -> Vec<String> {
 /// The hosted e2e jobs and the warm build against what the app declares: the full job against
 /// `pnpm test:e2e`'s script, the pull request's project against the Playwright config, and the
 /// warm build against the config's builds. In `ci-job lint`, because a change to
-/// any of these files is front end, which runs no xtask test locally or on the pull request
-/// (DL-440).
+/// any of these files is front end, which runs no xtask test locally or on the pull request.
 pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let script = std::fs::read_to_string(root.join("app/package.json"))
@@ -892,6 +894,9 @@ struct Step {
     /// Whether the steps after it still run when it fails. A step that only reports on state
     /// another step cannot change hides the rest of the job by stopping it.
     independent: bool,
+    /// The report a failed run of it is read from, so a test that only timed out is rerun
+    /// alone ([`reruns`]). `None` judges it by its exit code alone.
+    report: Option<reruns::Reported>,
 }
 
 fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
@@ -906,6 +911,7 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
             env: Vec::new(),
         },
         independent: false,
+        report: None,
     }
 }
 
@@ -942,11 +948,18 @@ fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
         label: label.to_owned(),
         action: Action::Task(f),
         independent: false,
+        report: None,
     }
 }
 
 fn independent(mut step: Step) -> Step {
     step.independent = true;
+    step
+}
+
+/// `step`, its failed run read from the report `kind` writes.
+fn reported(mut step: Step, kind: reruns::Reported) -> Step {
+    step.report = Some(kind);
     step
 }
 
@@ -995,7 +1008,10 @@ fn capped_target_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 fn foundation_locked(root: &Path) -> Result<()> {
-    foundation::check(root, &["--locked".to_owned()])
+    let checked = foundation::check(root, &["--locked".to_owned()]);
+    // Its nextest run writes the JUnit report too, and nobody reads it here.
+    reruns::remove_nextest_junit(root);
+    checked
 }
 
 fn bans_files(root: &Path) -> Result<()> {
@@ -1004,7 +1020,7 @@ fn bans_files(root: &Path) -> Result<()> {
 
 /// Lint's whole-workspace clippy. The local gate runs `lint` without it
 /// ([`LINT_NO_CLIPPY`]) and runs the same clippy as its own `clippy` tier only when the change
-/// reaches a workspace package (DL-440); hosted CI runs it always.
+/// reaches a workspace package; hosted CI runs it always.
 const WORKSPACE_CLIPPY: &[&str] = &[
     "clippy",
     "--all-targets",
@@ -1178,7 +1194,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // and budget are checked wherever it can change.
                 task("constitution check", crate::constitution::check),
             ];
-            // Unused and duplicate dependencies (DL-401), every graph. Independent: each reads
+            // Unused and duplicate dependencies, every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build
             // checks after it.
             out.push(independent(task("bans files", bans_files)));
@@ -1620,7 +1636,7 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
                 if let Some(p) = partition {
                     a.extend_from_slice(&["--partition", p.as_str()]);
                 }
-                let step = cmd(root, "cargo", &a);
+                let step = reported(cmd(root, "cargo", &a), reruns::Reported::Nextest);
                 if every { independent(step) } else { step }
             })
             .collect()
@@ -2001,7 +2017,7 @@ fn run_jobs_reusing_with(
 
     let started = std::time::Instant::now();
     let (mut job_took, mut step_took) = (Vec::new(), Vec::new());
-    let mut run_one = |j: &'static Job| {
+    let mut run_one = |j: &'static Job, mine: &mut Vec<Rerun>| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
         let kept: Vec<Step> = match mapped {
             Some(m) => steps_with_packages(j, root, Some(m)),
@@ -2023,6 +2039,23 @@ fn run_jobs_reusing_with(
                     .is_some_and(|r| r.covers(root, j.name, step))
             })
             .collect();
+        // The tests the tier-stamp runs this job leans on reran, named as this job's own.
+        let mut leaned: BTreeSet<String> = BTreeSet::new();
+        for step in reuse.as_deref().into_iter().flat_map(|r| &r.reused) {
+            if step["job"] != j.name {
+                continue;
+            }
+            match crate::gate_stamp::stamp_reruns(&step["source_pass"]) {
+                Ok(flakes) => {
+                    for r in flakes {
+                        if leaned.insert(r.test.clone()) {
+                            mine.push(r);
+                        }
+                    }
+                }
+                Err(e) => return Verdict::Fail(format!("{e:#}")),
+            }
+        }
         // This run executed nothing, so it is not this run's pass: it names the tier-stamp run
         // and the ledger records nothing for it.
         if uncovered.is_empty()
@@ -2051,13 +2084,15 @@ fn run_jobs_reusing_with(
             &uncovered,
             &mut *runner,
             &mut step_took,
+            mine,
         )
     };
-    let mut results = job_verdicts_recording(plan, keep_going, ledger, |j| {
+    let (mut results, reruns) = job_verdicts_recording(plan, keep_going, ledger, |j| {
         let start = std::time::Instant::now();
-        let verdict = run_one(j);
+        let mut mine = Vec::new();
+        let verdict = run_one(j, &mut mine);
         job_took.push((j.name, start.elapsed()));
-        verdict
+        (verdict, mine)
     });
     for (j, why) in not_selected {
         results.push((j.name, Verdict::NotSelected(why.clone())));
@@ -2067,7 +2102,7 @@ fn run_jobs_reusing_with(
         steps: step_took,
         total: started.elapsed(),
     };
-    report(&results, &times)?;
+    report(&results, &reruns, &times)?;
     Ok(results
         .into_iter()
         .map(|(name, verdict)| (name.to_owned(), verdict))
@@ -2102,7 +2137,9 @@ fn e2e_inputs<'a>(
 /// pass and on failure alike, so other sessions start no heavy run while it runs. The e2e job
 /// fails before its first step when `job_marker` (the run service's marker) is named but no mark
 /// can be written, when its mark has no home, is not `job_marker` when that is named, or cannot
-/// be made fresh. Each step's time goes into `took`.
+/// be made fresh. Each step's time goes into `took`, and each test a step passed only by its
+/// reruns into `reruns`.
+#[allow(clippy::too_many_arguments)]
 fn run_job_steps(
     root: &Path,
     name: &str,
@@ -2111,6 +2148,7 @@ fn run_job_steps(
     steps: &[Step],
     runner: &mut CommandRunner<'_>,
     took: &mut Vec<job_times::StepTime>,
+    reruns: &mut Vec<Rerun>,
 ) -> Verdict {
     let e2e_running_guard = if name == E2E {
         match gate_checkout::e2e_running(root, target_dir, job_marker) {
@@ -2121,7 +2159,7 @@ fn run_job_steps(
         None
     };
     let child_target = e2e_running_guard.as_ref().and(target_dir);
-    match run_steps_with(root, name, steps, child_target, runner, took) {
+    match run_steps_with(root, name, steps, child_target, runner, took, reruns) {
         Ok(()) => Verdict::Pass,
         Err(e) => Verdict::Fail(format!("{e:#}")),
     }
@@ -2159,70 +2197,116 @@ fn job_verdicts(
     results
 }
 
+/// Each test a job passed only by its reruns, with the job.
+type JobReruns = Vec<(&'static str, Rerun)>;
+
 /// [`job_verdicts`] with the per-job ledger: a job it holds a pass for on this exact key is
-/// REUSED, not run, and a job that really PASSES is recorded at once, so a later red loses
-/// nothing. A failed, skipped or not-run job records nothing.
+/// REUSED, not run, and a job that really PASSES is recorded at once, with the tests it passed
+/// only by their reruns, so a later red loses nothing. A failed, skipped or not-run job records
+/// nothing. `run` gives each job's verdict and those tests. Every such test comes back with its
+/// job, a reused pass's own among them, so the summary and its token name each one.
 fn job_verdicts_recording(
     plan: Vec<(&'static Job, Option<String>)>,
     keep_going: bool,
     mut ledger: Option<&mut crate::gate_stamp::JobLedger>,
-    mut run: impl FnMut(&'static Job) -> Verdict,
-) -> Vec<(&'static str, Verdict)> {
-    job_verdicts(plan, keep_going, |j| {
+    mut run: impl FnMut(&'static Job) -> (Verdict, Vec<Rerun>),
+) -> (Vec<(&'static str, Verdict)>, JobReruns) {
+    let mut named: JobReruns = Vec::new();
+    let results = job_verdicts(plan, keep_going, |j| {
         let Some(ledger) = ledger.as_deref_mut() else {
-            return run(j);
+            let (verdict, reruns) = run(j);
+            named.extend(reruns.into_iter().map(|r| (j.name, r)));
+            return verdict;
         };
         if let Some(pass) = ledger.reuse(j.name) {
-            let from = format!(
+            let mut from = format!(
                 "passed by run {} at {} on this tree",
                 pass.run,
                 crate::gate_stamp::utc(pass.at)
             );
+            if !pass.reruns.is_empty() {
+                let tests: Vec<&str> = pass.reruns.iter().map(|r| r.test.as_str()).collect();
+                from.push_str(&format!(
+                    ", with {} RERUN PASS x{RERUNS}: {}",
+                    tests.len(),
+                    tests.join(", ")
+                ));
+            }
             println!("\n\x1b[1m■ ci-job {}: REUSED — {from}\x1b[0m", j.name);
+            named.extend(pass.reruns.iter().map(|r| (j.name, r.clone())));
             return Verdict::Reused(from);
         }
-        let verdict = run(j);
+        let (verdict, reruns) = run(j);
         if matches!(verdict, Verdict::Pass)
-            && let Err(e) = ledger.record(j.name, RealPass(()))
+            && let Err(e) = ledger.record(j.name, RealPass(()), &reruns)
         {
             eprintln!("job-pass: {} passed but is not recorded: {e:#}", j.name);
         }
+        named.extend(reruns.into_iter().map(|r| (j.name, r)));
         verdict
-    })
+    });
+    (results, named)
 }
 
 /// Prints the summary, its wall times and its `CI_JOB_RESULT` token; any failed job is an error.
-fn report(results: &[(&str, Verdict)], times: &job_times::Times) -> Result<()> {
+fn report(
+    results: &[(&str, Verdict)],
+    reruns: &[(&str, Rerun)],
+    times: &job_times::Times,
+) -> Result<()> {
     println!("\nci-job summary:");
+    for line in summary_lines(results, reruns, times) {
+        println!("{line}");
+    }
+    let count = |f: fn(&Verdict) -> bool| results.iter().filter(|(_, v)| f(v)).count();
+    let failed = count(|v| matches!(v, Verdict::Fail(_)));
+    let not_run = count(|v| matches!(v, Verdict::NotRun(_)));
+    if failed > 0 {
+        bail!("{failed} ci-job(s) failed");
+    }
+    if not_run > 0 {
+        bail!("{not_run} ci-job(s) not run");
+    }
+    Ok(())
+}
+
+/// The summary's lines: each job's, each test a job passed only by its reruns, the wall times,
+/// then the `CI_JOB_RESULT` token. A pass that leaned on a rerun says so in its token.
+fn summary_lines(
+    results: &[(&str, Verdict)],
+    reruns: &[(&str, Rerun)],
+    times: &job_times::Times,
+) -> Vec<String> {
     let count = |f: fn(&Verdict) -> bool| results.iter().filter(|(_, v)| f(v)).count();
     let failed = count(|v| matches!(v, Verdict::Fail(_)));
     let skipped = count(|v| matches!(v, Verdict::Skip(_)));
     let not_run = count(|v| matches!(v, Verdict::NotRun(_)));
-    for (name, v) in results {
-        println!("{}", summary_line(name, v, times));
-    }
-    for line in times.tail() {
-        println!("{line}");
-    }
-    if failed > 0 {
-        if not_run > 0 {
-            println!("CI_JOB_RESULT: FAIL ({failed} failed, {not_run} NOT RUN)");
-        } else {
-            println!("CI_JOB_RESULT: FAIL ({failed} failed)");
+    let mut out: Vec<String> = results
+        .iter()
+        .map(|(name, v)| summary_line(name, v, times))
+        .collect();
+    out.extend(
+        reruns
+            .iter()
+            .map(|(job, r)| format!("  RERUN PASS x{RERUNS}: {} ({job})", r.test)),
+    );
+    out.extend(times.tail());
+    let rerun_note = format!("{} RERUN PASS x{RERUNS}, named above", reruns.len());
+    out.push(match (failed, not_run, skipped, reruns.len()) {
+        (0, 0, 0, 0) => "CI_JOB_RESULT: PASS".to_owned(),
+        (0, 0, 0, _) => format!("CI_JOB_RESULT: PASS ({rerun_note})"),
+        (0, 0, s, 0) => {
+            format!("CI_JOB_RESULT: PASS ({s} SKIPPED — named above; not a pass for those)")
         }
-        bail!("{failed} ci-job(s) failed");
-    }
-    if not_run > 0 {
+        (0, 0, s, _) => format!(
+            "CI_JOB_RESULT: PASS ({s} SKIPPED — named above; not a pass for those; {rerun_note})"
+        ),
         // Only a failed job stops a run, so this is unreachable; it stays loud, never a pass.
-        println!("CI_JOB_RESULT: FAIL ({not_run} NOT RUN)");
-        bail!("{not_run} ci-job(s) not run");
-    }
-    if skipped > 0 {
-        println!("CI_JOB_RESULT: PASS ({skipped} SKIPPED — named above; not a pass for those)");
-    } else {
-        println!("CI_JOB_RESULT: PASS");
-    }
-    Ok(())
+        (0, n, _, _) => format!("CI_JOB_RESULT: FAIL ({n} NOT RUN)"),
+        (f, 0, _, _) => format!("CI_JOB_RESULT: FAIL ({f} failed)"),
+        (f, n, _, _) => format!("CI_JOB_RESULT: FAIL ({f} failed, {n} NOT RUN)"),
+    });
+    out
 }
 
 /// A job's summary line: a job that ran shows its time, a reused one `reused`, the rest none.
@@ -2251,9 +2335,12 @@ fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
             output: &mut Command::output,
         },
         &mut Vec::new(),
+        &mut Vec::new(),
     )
 }
 
+/// Runs `steps` one after another. Each test a step passed only by its reruns goes into
+/// `reruns`, whatever the later steps do.
 fn run_steps_with(
     root: &Path,
     job: &str,
@@ -2261,6 +2348,7 @@ fn run_steps_with(
     child_target: Option<&Path>,
     runner: &mut CommandRunner<'_>,
     took: &mut Vec<job_times::StepTime>,
+    reruns: &mut Vec<Rerun>,
 ) -> Result<()> {
     let mut failed: Vec<&str> = Vec::new();
     for step in steps {
@@ -2268,11 +2356,14 @@ fn run_steps_with(
         let ran = job_times::timed(took, job, &step.label, || {
             run_step(root, step, child_target, runner)
         });
-        if let Err(e) = ran {
-            eprintln!("\x1b[31m{e:#}\x1b[0m");
-            failed.push(&step.label);
-            if !step.independent {
-                break;
+        match ran {
+            Ok(passed) => reruns.extend(passed),
+            Err(e) => {
+                eprintln!("\x1b[31m{e:#}\x1b[0m");
+                failed.push(&step.label);
+                if !step.independent {
+                    break;
+                }
             }
         }
     }
@@ -2282,34 +2373,55 @@ fn run_steps_with(
     }
 }
 
+/// Runs one step. A step with no build folder of its own builds in `child_target`, and so do
+/// its test list and its reruns. A failed reported step passes only when every test that failed
+/// in it timed out and then passed alone twice ([`reruns`]); those tests come back, for the
+/// summary and the receipt to name.
 fn run_step(
     root: &Path,
     step: &Step,
     child_target: Option<&Path>,
     runner: &mut CommandRunner<'_>,
-) -> Result<()> {
-    match &step.action {
-        Action::Task(f) => f(root).with_context(|| format!("step failed: {}", step.label)),
-        Action::Cmd {
-            program,
-            args,
-            cwd,
-            target_dir,
-            env,
-        } => {
-            let mut c = Command::new(program);
-            c.args(args).current_dir(cwd).envs(env.iter().copied());
-            if let Some(dir) = target_dir.as_deref().or(child_target) {
-                println!("  CARGO_TARGET_DIR={}", dir.display());
-                c.env("CARGO_TARGET_DIR", dir);
-            }
-            let status = (runner.status)(&mut c)
-                .with_context(|| format!("failed to spawn `{}`", step.label))?;
-            if !status.success() {
-                bail!("step failed: `{}` exited with {status}", step.label);
-            }
-            Ok(())
+) -> Result<Vec<Rerun>> {
+    let args = match &step.action {
+        Action::Task(f) => {
+            return f(root)
+                .map(|()| Vec::new())
+                .with_context(|| format!("step failed: {}", step.label));
         }
+        Action::Cmd { args, .. } => args,
+    };
+    if let Some(dir) = reruns::target_dir(step, child_target) {
+        println!("  CARGO_TARGET_DIR={}", dir.display());
+    }
+    let mut c = reruns::command(step, args, child_target)?;
+    let reports = match step.report {
+        Some(kind) => {
+            let r = reruns::Reports::open(root, kind).with_context(|| {
+                format!("step failed: `{}`: no place for its report", step.label)
+            })?;
+            r.prepare(&mut c, "first")?;
+            Some((kind, r))
+        }
+        None => None,
+    };
+    let status =
+        (runner.status)(&mut c).with_context(|| format!("failed to spawn `{}`", step.label))?;
+    if status.success() {
+        return Ok(Vec::new());
+    }
+    let failed = format!("step failed: `{}` exited with {status}", step.label);
+    let Some((kind, reports)) = &reports else {
+        bail!("{failed}");
+    };
+    match reruns::settle_timeouts(root, step, child_target, *kind, status, reports, runner) {
+        Ok(passed) => {
+            for r in &passed {
+                println!("RERUN PASS x{RERUNS}: {}", r.test);
+            }
+            Ok(passed)
+        }
+        Err(why) => bail!("{failed}\n  {}", why.join("\n  ")),
     }
 }
 
@@ -2630,7 +2742,23 @@ fn complete_changed_reusing(
         jobs,
         &reuse.reused,
         &passed_by,
+        &receipt_reruns(&passed_by),
     )
+}
+
+/// Every test the receipt's jobs passed only by their reruns, named with its job, from the run
+/// that passed each job ([`crate::gate_stamp::JobLedger::passed_by`]).
+fn receipt_reruns(passed_by: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    passed_by
+        .iter()
+        .flat_map(|p| {
+            p["reruns"].as_array().into_iter().flatten().map(|r| {
+                serde_json::json!({
+                    "job": p["job"], "suite": r["suite"], "test": r["test"], "passes": r["passes"],
+                })
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2859,7 +2987,7 @@ pub(crate) mod tests {
         };
         assert_eq!(why, "deps-security failed first; --keep-going runs it");
         assert_eq!(
-            report(&stopped, &Default::default())
+            report(&stopped, &[], &Default::default())
                 .unwrap_err()
                 .to_string(),
             "1 ci-job(s) failed"
@@ -2893,7 +3021,7 @@ pub(crate) mod tests {
         );
         let times = Default::default();
         assert_eq!(
-            report(&kept, &times).unwrap_err().to_string(),
+            report(&kept, &[], &times).unwrap_err().to_string(),
             "1 ci-job(s) failed"
         );
 
@@ -2905,7 +3033,7 @@ pub(crate) mod tests {
         });
         assert_eq!(ran, ["deps-security", "lint", TEST]);
         assert!(clean.iter().all(|(_, v)| !matches!(v, Verdict::NotRun(_))));
-        assert!(report(&clean, &times).is_ok());
+        assert!(report(&clean, &[], &times).is_ok());
     }
 
     /// Each summary line starts with its verdict word; a job that ran shows its time, a reused
@@ -2929,6 +3057,161 @@ pub(crate) mod tests {
             line("e2e", Verdict::NotSelected("no app change".into())),
             "  NOT SELECTED            e2e — no app change"
         );
+    }
+
+    /// A pass that leaned on a rerun names each such test under its job, and its token says so;
+    /// with no rerun the lines are exactly today's, and a red run keeps its red token.
+    #[test]
+    fn a_pass_by_rerun_is_named_in_the_summary_and_its_token() {
+        let times = job_times::Times::default();
+        let results = [(TEST, Verdict::Pass), ("lint", Verdict::Pass)];
+        let mut today: Vec<String> = results
+            .iter()
+            .map(|(n, v)| summary_line(n, v, &times))
+            .collect();
+        today.extend(times.tail());
+        today.push("CI_JOB_RESULT: PASS".to_owned());
+        assert_eq!(summary_lines(&results, &[], &times), today);
+        let rerun = Rerun {
+            suite: "nextest".to_owned(),
+            test: "hylla-ingest::reingest_parity slow".to_owned(),
+        };
+        let lines = summary_lines(&results, &[(TEST, rerun.clone())], &times);
+        assert!(
+            lines
+                .contains(&"  RERUN PASS x2: hylla-ingest::reingest_parity slow (test)".to_owned()),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.last().unwrap(),
+            "CI_JOB_RESULT: PASS (1 RERUN PASS x2, named above)"
+        );
+        let red = [(TEST, Verdict::Fail("x".into()))];
+        assert_eq!(
+            summary_lines(&red, &[("lint", rerun)], &times)
+                .last()
+                .unwrap(),
+            "CI_JOB_RESULT: FAIL (1 failed)"
+        );
+    }
+
+    /// A job passed only by a rerun is recorded with that test. A later run that reuses the pass
+    /// names it in its REUSED line, and the receipt names it under its job; a job with no rerun
+    /// names none.
+    #[test]
+    fn a_reused_pass_still_names_the_tests_it_passed_only_by_their_reruns() {
+        let d = tempfile::tempdir().unwrap();
+        let rerun = Rerun {
+            suite: "nextest".to_owned(),
+            test: "hylla-ingest::reingest_parity slow".to_owned(),
+        };
+        let mut first = ledger(d.path(), ('a', 'b', "t"), true, false);
+        first
+            .record(TEST, RealPass(()), std::slice::from_ref(&rerun))
+            .unwrap()
+            .unwrap();
+        first.record("lint", RealPass(()), &[]).unwrap().unwrap();
+        let by = first.passed_by(&[TEST, "lint"], &[]).unwrap();
+        let named = serde_json::json!({
+            "job": TEST, "suite": "nextest", "test": rerun.test, "passes": 2,
+        });
+        assert_eq!(by[1]["reruns"], serde_json::json!([]));
+        assert_eq!(receipt_reruns(&by), std::slice::from_ref(&named));
+        let mut second = ledger(d.path(), ('a', 'b', "t"), true, false);
+        let (verdicts, reruns) = job_verdicts_recording(
+            vec![(job(TEST).unwrap(), None)],
+            false,
+            Some(&mut second),
+            |j| panic!("{} ran, and its pass is recorded", j.name),
+        );
+        assert_eq!(reruns, [(TEST, rerun.clone())]);
+        let lines = summary_lines(&verdicts, &reruns, &job_times::Times::default());
+        assert!(
+            lines.contains(&format!("  RERUN PASS x2: {} ({TEST})", rerun.test)),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.last().unwrap(),
+            "CI_JOB_RESULT: PASS (1 RERUN PASS x2, named above)"
+        );
+        let Verdict::Reused(from) = &verdicts[0].1 else {
+            panic!("{} was not reused", TEST);
+        };
+        assert!(
+            from.ends_with(", with 1 RERUN PASS x2: hylla-ingest::reingest_parity slow"),
+            "{from}"
+        );
+        assert_eq!(
+            receipt_reruns(&second.passed_by(&[TEST], &[]).unwrap()),
+            [named]
+        );
+    }
+
+    /// A job that passed by a rerun comes back with that test under its name, and the ledger
+    /// records it with the pass; with no ledger it still comes back. A failed job records nothing.
+    #[test]
+    fn a_job_passed_by_a_rerun_is_named_and_recorded_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let rerun = Rerun {
+            suite: "nextest".to_owned(),
+            test: "hylla-ingest::reingest_parity slow".to_owned(),
+        };
+        let plan = || vec![(job("lint").unwrap(), None), (job(TEST).unwrap(), None)];
+        let run = |j: &'static Job| match j.name {
+            TEST => (Verdict::Pass, vec![rerun.clone()]),
+            _ => (Verdict::Pass, Vec::new()),
+        };
+        let mut first = ledger(d.path(), ('a', 'b', "t"), true, false);
+        let (_, named) = job_verdicts_recording(plan(), false, Some(&mut first), run);
+        assert_eq!(named, [(TEST, rerun.clone())]);
+        let mut second = ledger(d.path(), ('a', 'b', "t"), true, false);
+        assert_eq!(
+            second.reuse(TEST).unwrap().reruns,
+            std::slice::from_ref(&rerun)
+        );
+        assert!(second.reuse("lint").unwrap().reruns.is_empty());
+        let (_, named) = job_verdicts_recording(plan(), false, None, run);
+        assert_eq!(named, [(TEST, rerun.clone())]);
+        let mut red = ledger(d.path(), ('c', 'b', "t"), true, false);
+        let (_, named) = job_verdicts_recording(plan(), true, Some(&mut red), |j| match j.name {
+            TEST => (Verdict::Fail("x".into()), vec![rerun.clone()]),
+            _ => (Verdict::Pass, Vec::new()),
+        });
+        assert_eq!(
+            named,
+            [(TEST, rerun)],
+            "a red job still names what it reran"
+        );
+        assert!(!recorded(d.path(), 'c', 'b').contains(&TEST.to_owned()));
+    }
+
+    /// Only the gate's profile writes the JUnit report a rerun reads, so a plain run leaves no
+    /// report file in a checkout. Outside the gate's checkout a failed step finds no report and
+    /// fails as it did before.
+    #[test]
+    fn only_the_gate_profile_writes_the_junit_report_a_rerun_reads() {
+        let config = read_toml(&root().join(".config/nextest.toml")).unwrap();
+        let profiles = config["profile"].as_table().unwrap();
+        assert_eq!(
+            profiles["gate"]["junit"]["path"].as_str(),
+            Some("junit.xml")
+        );
+        for (name, p) in profiles.iter().filter(|(n, _)| *n != "gate") {
+            assert!(
+                p.get("junit").is_none(),
+                "{name} declares its own JUnit report"
+            );
+        }
+        for gate in [true, false] {
+            let checkout = gate_checkout::tests::checkout(gate);
+            let profile = if gate { "gate" } else { "default" };
+            assert_eq!(
+                reruns::nextest_junit(checkout.path()),
+                checkout
+                    .path()
+                    .join(format!("target/nextest/{profile}/junit.xml"))
+            );
+        }
     }
 
     /// A ledger in `dir` keyed by a tree and base of one repeated hex digit each. `moved` makes
@@ -2988,13 +3271,14 @@ pub(crate) mod tests {
             })
             .collect();
         let mut ran = Vec::new();
-        let verdicts = job_verdicts_recording(plan, keep_going, Some(ledger), |j| {
+        let (verdicts, _) = job_verdicts_recording(plan, keep_going, Some(ledger), |j| {
             ran.push(j.name);
-            if red.contains(&j.name) {
+            let verdict = if red.contains(&j.name) {
                 Verdict::Fail("red".into())
             } else {
                 Verdict::Pass
-            }
+            };
+            (verdict, Vec::new())
         });
         (ran, verdicts)
     }
@@ -3035,7 +3319,7 @@ pub(crate) mod tests {
         };
         assert!(from.contains(&first_run) && from.contains("UTC"), "{from}");
         assert!(
-            report(&got, &Default::default()).is_ok(),
+            report(&got, &[], &Default::default()).is_ok(),
             "a reused job is a pass"
         );
         let reused: Vec<_> = second
@@ -3289,7 +3573,7 @@ pub(crate) mod tests {
 
         let mut l = open(&before);
         let path = l
-            .record("lint", RealPass(()))
+            .record("lint", RealPass(()), &[])
             .unwrap()
             .expect("a clean pass");
         assert_eq!(
@@ -3302,12 +3586,12 @@ pub(crate) mod tests {
             )
         );
         std::fs::write(root.join("a.txt"), "dirty").unwrap();
-        assert_eq!(l.record(TEST, RealPass(())).unwrap(), None);
+        assert_eq!(l.record(TEST, RealPass(()), &[]).unwrap(), None);
         git(&["checkout", "--", "a.txt"]);
         let mut again = open(&before);
         assert!(again.reuse("lint").is_some());
         assert!(again.reuse(TEST).is_none(), "a dirty pass was recorded");
-        again.record(TEST, RealPass(())).unwrap().unwrap();
+        again.record(TEST, RealPass(()), &[]).unwrap().unwrap();
 
         let reuse = RecipeReuse {
             scope: serde_json::json!({"merge_base": before["base"]}),
@@ -4278,7 +4562,7 @@ pub(crate) mod tests {
         test_job_steps(&root(), Some(scope), None, Some(gate_map::TEST_PARTITIONS))
     }
 
-    /// `cargo nextest run` and `root`'s profile, as a step's label starts (DL-771).
+    /// `cargo nextest run` and `root`'s profile, as a step's label starts.
     fn nextest_run_label(root: &Path) -> String {
         ["cargo", "nextest", "run"]
             .iter()
@@ -4332,7 +4616,7 @@ pub(crate) mod tests {
     }
 
     /// Every step of every job that runs nextest takes the checkout's profile: `gate` in the
-    /// gate's marked checkout, nothing (the capped `default`) in any other (DL-771). A new call
+    /// gate's marked checkout, nothing (the capped `default`) in any other. A new call
     /// site that builds its own arguments fails here in the marked checkout.
     #[test]
     fn every_nextest_run_takes_the_checkouts_profile() {
@@ -4378,7 +4662,7 @@ pub(crate) mod tests {
 
     /// The gate's checkout runs every vitest project on every core through the environment;
     /// any other keeps the config's cap, whatever the shard. No run passes `--maxWorkers`: a
-    /// project's own config outranks it (DL-771).
+    /// project's own config outranks it.
     #[test]
     fn frontend_unit_takes_every_core_only_in_the_gate_checkout() {
         for gate in [true, false] {
@@ -4458,6 +4742,7 @@ pub(crate) mod tests {
                     output: &mut output,
                 },
                 &mut Vec::new(),
+                &mut Vec::new(),
             );
             assert_eq!(seen, [name == E2E], "{name} fails {fails}");
             assert_eq!(matches!(verdict, Verdict::Fail(_)), fails, "{name}");
@@ -4492,6 +4777,7 @@ pub(crate) mod tests {
                 status: &mut status,
                 output: &mut output,
             },
+            &mut Vec::new(),
             &mut Vec::new(),
         );
         let Verdict::Fail(text) = verdict else {
@@ -4539,6 +4825,7 @@ pub(crate) mod tests {
                     output: &mut output,
                 },
                 &mut Vec::new(),
+                &mut Vec::new(),
             );
             if runs {
                 assert!(matches!(verdict, Verdict::Pass), "{}", word(&verdict));
@@ -4583,6 +4870,7 @@ pub(crate) mod tests {
                     output: &mut |_| panic!("no output probe"),
                 },
                 &mut Vec::new(),
+                &mut Vec::new(),
             );
             assert!(
                 matches!(verdict, Verdict::Fail(text) if text.contains("cargo-build.toml") && text.contains("target-dir"))
@@ -4610,6 +4898,7 @@ pub(crate) mod tests {
                 },
                 output: &mut |_| panic!("no output probe"),
             },
+            &mut Vec::new(),
             &mut Vec::new(),
         );
         assert!(matches!(verdict, Verdict::Pass) && observed);
@@ -4647,6 +4936,7 @@ pub(crate) mod tests {
                     status: &mut status,
                     output: &mut |_| panic!("no output probe"),
                 },
+                &mut Vec::new(),
                 &mut Vec::new(),
             );
             assert!(matches!(verdict, Verdict::Pass));
@@ -4709,6 +4999,7 @@ pub(crate) mod tests {
                     status: &mut status,
                     output: &mut output,
                 },
+                &mut Vec::new(),
                 &mut Vec::new(),
             );
             if runs {
@@ -4852,6 +5143,7 @@ pub(crate) mod tests {
                 output: &mut Command::output,
             },
             &mut took,
+            &mut Vec::new(),
         )
         .unwrap_err()
         .to_string();
@@ -5113,7 +5405,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// DL-676 item 3, DL-716 item 3: the full e2e job runs every config whole, every project,
+    /// The full e2e job runs every config whole, every project,
     /// with nothing narrowing the matrix, and one red run cannot hide another run.
     #[test]
     fn the_e2e_job_runs_the_whole_matrix_of_every_config() {
@@ -5271,7 +5563,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The full e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
+    /// The full e2e job is `pnpm test:e2e` run by xtask, so the two must name
     /// the same configs in the same order, with nothing narrowing the script's runs either: a
     /// config added to the script and not to [`E2E_CONFIGS`] would run locally and never on CI.
     #[test]
@@ -5620,7 +5912,7 @@ pub(crate) mod tests {
         assert_eq!(run("app/tests/e2e/backend.ts"), labels(E2E));
     }
 
-    /// The whole matrix still has a home (DL-716 item 3): `e2e-full`, registered to its own
+    /// The whole matrix still has a home: `e2e-full`, registered to its own
     /// workflow, off the push path, running exactly what `pnpm test:e2e` runs, split six ways.
     #[test]
     fn e2e_full_is_registered_off_the_push_path() {
@@ -5755,7 +6047,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// DL-440, DL-675 item 2: a docs-only change runs no job at all; the security scans run
+    /// A docs-only change runs no job at all; the security scans run
     /// daily, whatever changed.
     #[test]
     fn a_docs_only_change_selects_no_job() {
@@ -5867,7 +6159,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every vitest run's words; the gate's worker count is in its environment (DL-771).
+    /// Every vitest run's words; the gate's worker count is in its environment.
     fn vitest_run_words() -> String {
         "vitest run --allowOnly=false".to_owned()
     }
@@ -5903,7 +6195,7 @@ pub(crate) mod tests {
     }
 
     /// Every vitest project caps a run outside the gate from its own config, and takes its count
-    /// from `gate_checkout::VITEST_WORKERS_ENV`, the gate's one way past the cap (DL-771).
+    /// from `gate_checkout::VITEST_WORKERS_ENV`, the gate's one way past the cap.
     #[test]
     fn every_vitest_project_caps_its_workers_outside_the_gate() {
         let cap = format!(
@@ -5925,7 +6217,7 @@ pub(crate) mod tests {
     }
 
     /// The projects that pair with one real peer run their files one at a time by their own rule:
-    /// a worker count cannot do it, since each one changes with the gate's environment (DL-771).
+    /// a worker count cannot do it, since each one changes with the gate's environment.
     #[test]
     fn the_real_peer_vitest_projects_run_their_files_one_at_a_time() {
         let text = vitest_config("app");
@@ -6306,7 +6598,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// DL-401: a dropped graph is a set of unused or duplicated crates no gate sees. The checks
+    /// A dropped graph is a set of unused or duplicated crates no gate sees. The checks
     /// read manifests and source only, so they run before the build steps and do not stop them.
     #[test]
     fn lint_checks_unused_and_duplicate_deps_and_ignore_reasons_in_every_graph() {
