@@ -48,8 +48,17 @@ const GIVEN_UP: u8 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// The daemon created the session, the line was written to it once, and the terminal showed
-    /// the line's end back with a line feed after it, so the daemon passed the line and its end
-    /// to the shell.
+    /// the line's end back with a line feed after it, which the call takes as its sign that the
+    /// daemon passed the line on. A wrap that a line editor puts inside that end, where a long
+    /// line meets the terminal's edge, does not break the proof, and a line feed counts as such a
+    /// wrap, so the end can show on more than one line. Then the call let go. A session made for
+    /// a space becomes visible to a listing and a watcher once the daemon has read that close,
+    /// which can be just after the call returns: a caller who must see it waits for the
+    /// watcher's news.
+    ///
+    /// The proof is not an acknowledgement by the daemon: output the daemon sent before it read
+    /// the line can hold the same bytes and prove the line early. It does not prove that the
+    /// shell ran the line, nor that an agent the line starts has started.
     Typed,
     /// The call refused its own input, or could not start, before it connected. Nothing was sent,
     /// so no terminal exists. This says nothing of whether a daemon is listening.
@@ -60,7 +69,9 @@ pub enum Outcome {
     /// attached to it, and its client was not taken over.
     Existing,
     /// The open request may have been written, so the shell may exist and may hold the
-    /// environment. The line was written at most once. Nothing more is written.
+    /// environment. The line was written at most once. Nothing more is written. A connection
+    /// the daemon answered is let go of, at the latest when the talking thread ends, so a
+    /// session it created becomes visible and a person can dismiss it.
     Unknown(Reason),
 }
 
@@ -358,19 +369,27 @@ fn let_go(client: Client) {
 /// `None` then. The daemon acknowledges no input, so the echo is the proof that it read the
 /// line's frame. Any word against the line before that is the reason the line may be lost.
 ///
-/// The rule: the line counts as shown when all the echo's bytes and then a line feed come as one
-/// run, in order, with no byte between them, in output read after the line's write returned.
-/// Escape sequences and carriage returns are left out of the output first: a terminal colours
-/// and redraws a line with them, and puts a carriage return before its line feed. The run may
-/// span frames. The line feed is the terminal's answer to the line's end, so a prompt or other
-/// text that holds the line's bytes but does not end the line there proves nothing.
+/// The rule, on output read after the line's write returned, with escape sequences left out:
 ///
-/// - A terminal that puts other bytes inside the run, as a shell can where it wraps a long line,
-///   leaves the line unproven, and the call ends as [`Reason::Unfinished`] at its bound. So
-///   does a terminal that does not show what is typed.
+/// - The echo's bytes come in order, and a line feed follows the last of them.
+/// - A carriage return may come anywhere in the run: a terminal redraws a line with it and puts
+///   one before its line feed.
+/// - Between two of the echo's bytes at most one wrap may come, as a line editor puts one where a
+///   long line meets the terminal's right edge: a line feed, or one space followed by a carriage
+///   return, a line feed or both. A space the line itself has there may be read either way.
+/// - Nothing else may come in the run. A second line feed between the same two bytes breaks it,
+///   and so does a space after the echo's last byte.
+///
+/// The run may span frames. The final line feed is the terminal's answer to the line's end, so a
+/// prompt or other text that holds the line's bytes but does not end the line there proves
+/// nothing.
+///
+/// - A terminal that wraps in another way, such as with a backspace or by writing a byte of the
+///   line again, leaves the line unproven, and the call ends as [`Reason::Unfinished`] at its
+///   bound. So does a terminal that does not show what is typed.
 /// - The daemon marks no output as coming after an input. So output it sent before it read the
 ///   line can still be read after the write, and output that already holds the run proves the
-///   line early.
+///   line early. A line feed in the run is read as a wrap, so such a run can span lines.
 fn shown_back(reader: &mut Reader, echo: &[u8], deadline: Instant) -> Option<Reason> {
     let mut seen = Echo::new(echo);
     loop {
@@ -401,14 +420,26 @@ fn shown_back(reader: &mut Reader, echo: &[u8], deadline: Instant) -> Option<Rea
     }
 }
 
-/// Looks for one run of the echo's bytes and a line feed in output that comes a frame at a
-/// time, with escape sequences and carriage returns left out.
+// The echo has at most `ECHO_PROOF` bytes, and each reading of it is one bit of a `u32`.
+const _: () = assert!(ECHO_PROOF < u32::BITS as usize);
+
+/// Looks for one run of the echo's bytes and a line feed, by the rule of [`shown_back`], in
+/// output that comes a frame at a time. It keeps every way the output so far can be read as the
+/// start of the run, one bit for each, so its memory does not grow with the output.
 struct Echo<'a> {
-    /// Never empty, and every byte of it printable.
+    /// Never empty, at most [`ECHO_PROOF`] bytes, and every byte of it printable.
     echo: &'a [u8],
-    /// The output still to look in, with escape sequences and carriage returns left out: the
-    /// end of what came before, too short to hold the run, and the newest frame.
-    tail: Vec<u8>,
+    /// Bit `i` is set when the output so far ends with the echo's first `i` bytes, as the rule
+    /// reads them, and no wrap since. Bit 0 is never stored in any set: a run can start at any
+    /// byte.
+    at: u32,
+    /// As `at`, then a space that can start a wrap. Only a carriage return or a line feed may
+    /// follow it.
+    spaced: u32,
+    /// As `at`, then a space and a carriage return: a wrap, which a line feed may still end.
+    returned: u32,
+    /// As `at`, then a wrap that held a line feed. Another line feed ends the reading.
+    fed: u32,
     /// Where the output so far stands in an escape sequence, which can span frames.
     escape: Escape,
 }
@@ -417,7 +448,10 @@ impl<'a> Echo<'a> {
     fn new(echo: &'a [u8]) -> Self {
         Self {
             echo,
-            tail: Vec::new(),
+            at: 0,
+            spaced: 0,
+            returned: 0,
+            fed: 0,
             escape: Escape::Plain,
         }
     }
@@ -427,58 +461,88 @@ impl<'a> Echo<'a> {
         for &byte in bytes {
             let (shown, next) = self.escape.after(byte);
             self.escape = next;
-            if shown {
-                self.tail.push(byte);
+            if shown && self.step(byte) {
+                return true;
             }
         }
-        let run = self.echo.len() + 1;
-        let echo = self.echo;
-        let found = self
-            .tail
-            .windows(run)
-            .any(|window| matches!(window.split_last(), Some((&b'\n', head)) if head == echo));
-        if found {
-            return true;
+        false
+    }
+
+    /// Moves every reading on by one byte that is not part of an escape sequence, and gives
+    /// whether that byte ends the run.
+    fn step(&mut self, byte: u8) -> bool {
+        let whole = 1_u32 << self.echo.len();
+        match byte {
+            b'\n' if self.at & whole != 0 => return true,
+            // A carriage return keeps every reading, and makes a wrap of a space before it.
+            b'\r' => {
+                self.returned |= self.spaced;
+                self.spaced = 0;
+            }
+            // A line feed is the one wrap a gap may hold, or ends the wrap a space began. A
+            // reading that already had a line feed in this gap ends.
+            b'\n' => {
+                self.fed = self.at | self.spaced | self.returned;
+                self.at = 0;
+                self.spaced = 0;
+                self.returned = 0;
+            }
+            _ => {
+                let from = self.at | self.returned | self.fed | 1;
+                let mut at = 0;
+                for (i, &want) in self.echo.iter().enumerate() {
+                    if from & (1 << i) != 0 && want == byte {
+                        at |= 1 << (i + 1);
+                    }
+                }
+                // A space can begin a wrap only between two of the echo's bytes.
+                self.spaced = if byte == b' ' { self.at & !whole } else { 0 };
+                self.at = at;
+                self.returned = 0;
+                self.fed = 0;
+            }
         }
-        // A run that starts in this frame and ends in a later one starts in these bytes.
-        let cut = self.tail.len().saturating_sub(run - 1);
-        self.tail.drain(..cut);
         false
     }
 }
 
 /// Where output stands in an escape sequence. A sequence shows nothing of its own: it moves the
-/// cursor, colours text or names the window.
+/// cursor, colours text, picks a character set or names the window.
 #[derive(Clone, Copy)]
 enum Escape {
     /// In no sequence.
     Plain,
     /// Just after the escape byte.
     Begun,
+    /// After the escape byte and one or more intermediate bytes, from 0x20 to 0x2f.
+    Intermediate,
     /// In a control sequence, which ends at its final byte.
     Control,
     /// In a string, such as a window title, which ends at a bell or a string terminator.
     Text,
-    /// In a string, just after an escape byte, which can start its terminator.
-    TextEnding,
 }
 
 impl Escape {
-    /// Whether `byte` is shown text, and where the output stands after it.
+    /// Whether `byte` is outside every escape sequence, and where the output stands after it.
     fn after(self, byte: u8) -> (bool, Self) {
         match (self, byte) {
-            (Self::Plain, 0x1b) => (false, Self::Begun),
-            (Self::Plain, b'\r') => (false, Self::Plain),
+            // An escape byte starts a sequence wherever it comes. In a string it also starts the
+            // terminator, an escape byte and a backslash, which ends like any other sequence.
+            (_, 0x1b) => (false, Self::Begun),
             (Self::Plain, _) => (true, Self::Plain),
+            // These two cancel any sequence.
+            (_, 0x18 | 0x1a) => (false, Self::Plain),
+            // A terminal acts on any other control byte inside a sequence, which goes on after it.
+            (Self::Begun | Self::Intermediate | Self::Control, 0x00..=0x1f) => (true, self),
             (Self::Begun, b'[') => (false, Self::Control),
             (Self::Begun, b']' | b'P' | b'X' | b'^' | b'_') => (false, Self::Text),
-            // Any other sequence is the escape byte and one more.
-            (Self::Begun, _) => (false, Self::Plain),
+            (Self::Begun | Self::Intermediate, 0x20..=0x2f) => (false, Self::Intermediate),
+            // Any other sequence ends at the byte after the escape byte or its intermediates.
+            (Self::Begun | Self::Intermediate, _) => (false, Self::Plain),
             (Self::Control, 0x40..=0x7e) => (false, Self::Plain),
             (Self::Control, _) => (false, Self::Control),
-            (Self::Text, 0x07) | (Self::TextEnding, b'\\') => (false, Self::Plain),
-            (Self::Text | Self::TextEnding, 0x1b) => (false, Self::TextEnding),
-            (Self::Text | Self::TextEnding, _) => (false, Self::Text),
+            (Self::Text, 0x07) => (false, Self::Plain),
+            (Self::Text, _) => (false, Self::Text),
         }
     }
 }
@@ -627,9 +691,9 @@ mod tests {
         frames.iter().any(|frame| seen.shown(frame))
     }
 
-    /// It fails when the echo counts with bytes between its bytes or with no line feed right
-    /// after it, when a run cut by a frame's end is missed, or when a false start hides the run
-    /// that follows it.
+    /// It fails when the echo counts with other bytes between its bytes or with no line feed
+    /// right after it, when a run cut by a frame's end is missed, or when a false start hides the
+    /// run that follows it.
     #[test]
     fn the_echo_is_one_run_with_nothing_between() {
         assert!(shown(&[b"$ aab\r\n"]));
@@ -657,5 +721,145 @@ mod tests {
         assert!(shown(&[b"a\ra\x1b=b\n"]));
         assert!(!shown(&[b"aa\x1b]0;b\n"]));
         assert!(!shown(&[b"\x1b[aab\n"]));
+    }
+
+    /// `line` as a terminal shows it with `wrap` put in after its first `at` bytes, after a
+    /// prompt, and with the line feed of its end when `ended`.
+    fn wrapped(line: &[u8], at: usize, wrap: &[u8], ended: bool) -> Vec<u8> {
+        let mut out = b"$ ".to_vec();
+        out.extend_from_slice(&line[..at]);
+        out.extend_from_slice(wrap);
+        out.extend_from_slice(&line[at..]);
+        if ended {
+            out.extend_from_slice(b"\r\n");
+        }
+        out
+    }
+
+    /// It fails when a long line that a line editor wraps inside its last bytes stays unproven,
+    /// for a wrap of a space and a carriage return, of a carriage return and a line feed, or of
+    /// either beside an erase to the end of the line; or when such output proves the line with
+    /// no line feed after it.
+    #[test]
+    fn a_wrap_inside_the_echo_of_a_long_line_proves_it() {
+        let line: Vec<u8> = (0..200).map(|at| b'a' + at % 26).collect();
+        let typing = Typing::new(&line);
+        let wraps: [&[u8]; 5] = [b" \r", b"\r\n", b" \x1b[K\r", b"\x1b[K\r\n", b" \r\x1b[K"];
+        for wrap in wraps {
+            for at in line.len() - ECHO_PROOF + 1..line.len() {
+                let out = wrapped(&line, at, wrap, true);
+                assert!(
+                    Echo::new(&typing.echo).shown(&out),
+                    "a wrap after byte {at}"
+                );
+                let cut = wrapped(&line, at, wrap, false);
+                assert!(
+                    !Echo::new(&typing.echo).shown(&cut),
+                    "no line end, wrap after {at}"
+                );
+            }
+        }
+    }
+
+    /// It fails when a line with two spaces where it wraps stays unproven: the wrap's space can
+    /// be taken for one of the line's own.
+    #[test]
+    fn a_wrap_at_the_line_s_own_spaces_proves_it() {
+        let mut line = vec![b'a'; 24];
+        line.extend_from_slice(b"go  on");
+        let typing = Typing::new(&line);
+        for at in [26, 27, 28] {
+            for wrap in [&b" \r"[..], b"\r\n"] {
+                let out = wrapped(&line, at, wrap, true);
+                assert!(
+                    Echo::new(&typing.echo).shown(&out),
+                    "a wrap after byte {at}"
+                );
+            }
+        }
+    }
+
+    /// It fails when a byte that is no wrap counts as one: a space with no carriage return or
+    /// line feed after it, two spaces, other output after the wrap, or a space after the line's
+    /// last byte. It also fails when a wrap split across frames is missed.
+    #[test]
+    fn only_a_wrap_may_come_inside_the_echo() {
+        assert!(shown(&[b"a", b" ", b"\r", b"ab\n"]));
+        assert!(shown(&[b"a\r\nab\n"]));
+        assert!(shown(&[b"a \nab\r\n"]));
+        assert!(!shown(&[b"a ab\n"]));
+        assert!(!shown(&[b"a  \rab\n"]));
+        assert!(!shown(&[b"a \r-ab\n"]));
+        assert!(!shown(&[b"aab \r\n"]));
+        assert!(!shown(&[b"aa \rb"]));
+    }
+
+    /// It fails when a gap between two of the echo's bytes may hold more than one wrap: two line
+    /// feeds, a blank line, two wraps of a space and a carriage return, or a space after a line
+    /// feed. It also fails when a space, a carriage return and a line feed are not read as one
+    /// wrap, or when each gap cannot hold a wrap of its own.
+    #[test]
+    fn at_most_one_wrap_comes_between_two_of_the_echo_s_bytes() {
+        assert!(shown(&[b"a \r\nab\n"]));
+        assert!(shown(&[b"a\n\rab\n"]));
+        assert!(shown(&[b"a\na\nb\n"]));
+        assert!(!shown(&[b"a\n\nab\n"]));
+        assert!(!shown(&[b"a\r\n\r\nab\n"]));
+        assert!(!shown(&[b"a \r \rab\n"]));
+        assert!(!shown(&[b"a \r\n\nab\n"]));
+        let line: Vec<u8> = (0..200).map(|at| b'a' + at % 26).collect();
+        let typing = Typing::new(&line);
+        for wrap in [&b"\r\n\r\n"[..], b" \r \r", b"\n \r"] {
+            for at in line.len() - ECHO_PROOF + 1..line.len() {
+                let out = wrapped(&line, at, wrap, true);
+                assert!(
+                    !Echo::new(&typing.echo).shown(&out),
+                    "two wraps after byte {at}"
+                );
+            }
+        }
+    }
+
+    /// It fails when a wrap whose erase sequence is cut by a frame's end is missed, or when the
+    /// part before the cut proves the line.
+    #[test]
+    fn a_wrap_split_inside_its_escape_sequence_proves_it() {
+        let line: Vec<u8> = (0..200).map(|at| b'a' + at % 26).collect();
+        let typing = Typing::new(&line);
+        for at in line.len() - ECHO_PROOF + 1..line.len() {
+            let out = wrapped(&line, at, b" \x1b[K\r", true);
+            // The prompt, the line's first `at` bytes, and the wrap's space, escape byte and `[`.
+            let cut = 2 + at + 3;
+            let mut seen = Echo::new(&typing.echo);
+            assert!(
+                !seen.shown(&out[..cut]),
+                "proven before the wrap, after byte {at}"
+            );
+            assert!(seen.shown(&out[cut..]), "a wrap split after byte {at}");
+        }
+    }
+
+    /// It fails when an escape byte inside a sequence or a string does not start a new sequence,
+    /// so that the new sequence's bytes count as shown text or the text after it stays hidden;
+    /// when a byte that cancels a sequence does not end it; or when a control byte a terminal acts
+    /// on inside a sequence does not break the run.
+    #[test]
+    fn an_escape_byte_starts_a_new_sequence_wherever_it_comes() {
+        assert!(shown(&[b"a\x1b[\x1b[31mab\n"]));
+        assert!(shown(&[b"a\x1b\x1b[31mab\n"]));
+        assert!(shown(&[b"aa\x1b]0;title\x1b[mb\n"]));
+        assert!(shown(&[b"a\x1b[3\x18ab\n"]));
+        assert!(!shown(&[b"a\x1b[3\x07mab\n"]));
+    }
+
+    /// It fails when an escape sequence with an intermediate byte, such as the one that picks a
+    /// character set, is not left out whole, also when split across frames, or when its final
+    /// byte counts as shown text.
+    #[test]
+    fn an_escape_sequence_with_intermediate_bytes_is_left_out_whole() {
+        assert!(shown(&[b"a\x1b(Bab\n"]));
+        assert!(shown(&[b"a\x1b", b"(", b"Bab\n"]));
+        assert!(shown(&[b"a\x1b #8ab\n"]));
+        assert!(!shown(&[b"a\x1b(ab\n"]));
     }
 }

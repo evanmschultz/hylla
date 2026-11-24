@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use hylla_core::{Outcome, Reason, open_and_type};
 use hylla_sessions::proto::{self, InputStalled, Mismatch, ProtoError, Refused, Tag};
-use hylla_sessions::{Attached, Client, ClientError, Config, Daemon, Event, Exited, Open, list};
+use hylla_sessions::{
+    Attached, Client, ClientError, Config, Daemon, Event, Exited, Listed, Open, Watch, list, watch,
+};
 
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
@@ -42,6 +44,8 @@ const VARIABLE: &str = "HYLLA_START_HANDOFF";
 const SECRET: &str = "word-7f3a9c1e-secret";
 /// The session every check opens.
 const SESSION: &str = "agent-1";
+/// The space a session made for an agent belongs to.
+const SPACE: &str = "space-7";
 /// The variable that names the test faults a debug daemon plays.
 const FAULT_VAR: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
 
@@ -297,6 +301,92 @@ fn after_the_line_the_session_lives_is_listed_and_takes_a_second_client() {
     let ours: Vec<_> = listed.iter().filter(|s| s.session == SESSION).collect();
     assert_eq!(ours.len(), 1, "{listed:#?}");
     assert_eq!(ours[0].exited, None, "the shell ended: {listed:#?}");
+    end_shell(second);
+}
+
+/// `shell`, made for [`SPACE`], as the start of an agent makes its terminal.
+fn in_space(session: &str, folder: &Path) -> Open {
+    Open {
+        space: Some(SPACE.into()),
+        ..shell(session, folder)
+    }
+}
+
+/// The next session `watching` hears of, which must come within the bound.
+fn news(watching: &mut Watch) -> Listed {
+    match watching.next_opened(BOUND) {
+        Ok(Some(news)) => news,
+        other => panic!("waited {BOUND:?} for news of a session: {other:?}"),
+    }
+}
+
+/// It fails when a session made for a space stays hidden once the call is typed, because the
+/// call never let go of it, or when it shows without its space. A watcher there before the call
+/// hears of it once the call has returned, and the listing then shows it. That the session stays
+/// hidden while the call still holds it is the daemon's rule, which the sessions crate's watch
+/// tests prove: a call returns only once it let go, so this check cannot see inside that time.
+#[test]
+fn a_session_made_for_a_space_is_visible_once_the_call_is_typed() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let _daemon = Started::new(&socket);
+    let mut watching = watch(&socket, CALL).expect("watch the daemon");
+
+    let (outcome, _) = call(&socket, in_space(SESSION, &folder), b"true", CALL);
+    assert_eq!(outcome, Outcome::Typed);
+
+    let heard = news(&mut watching);
+    assert_eq!(
+        (heard.session.as_str(), heard.space.as_deref()),
+        (SESSION, Some(SPACE))
+    );
+    let listed = list(&socket, CALL).expect("list the sessions");
+    let ours: Vec<_> = listed.iter().filter(|s| s.session == SESSION).collect();
+    assert_eq!(ours.len(), 1, "{listed:#?}");
+    assert_eq!(ours[0].space.as_deref(), Some(SPACE), "{listed:#?}");
+    let second = shell_has_run_what_it_got(&socket, SESSION);
+    end_shell(second);
+}
+
+/// It fails when a call that ends unknown after the daemon created its session leaves that
+/// session hidden, where a person could never see or dismiss it, or when the line reaches it.
+/// Under its test fault the daemon, once it has created the session, waits for a handover that
+/// never comes, for longer than the call's bound, so the call ends unanswered with the session
+/// made. The call's bound ends before any answer, so this drops the connection inside the
+/// create and never reaches the call's own let-go after an answer; reaching that against a real
+/// daemon needs an answer inside the bound that the caller has already given up on, which no
+/// fault of the daemon makes. The other unknown ends that follow a created session (the line's write failed, the
+/// connection was lost, the shell ended, the line was dropped or not shown in time) are reached
+/// only by stand-ins here, which keep no listing; each of them closes its connection as this one
+/// does. A release build reads no test fault.
+#[cfg(debug_assertions)]
+#[test]
+fn a_session_made_for_a_space_is_visible_after_a_call_that_ends_unanswered() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let out = folder.join("told");
+    let fault = hylla_sessions::daemon::OPEN_WAITS_FOR_HANDOVER_FAULT;
+    let _daemon = Started::with_fault(&socket, Some(fault));
+    let mut watching = watch(&socket, CALL).expect("watch the daemon");
+    let line = telling_line(&out);
+
+    let (outcome, _) = call(&socket, in_space(SESSION, &folder), &line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unanswered));
+    says_nothing_secret(outcome, &line);
+
+    let heard = news(&mut watching);
+    assert_eq!(
+        (heard.session.as_str(), heard.space.as_deref()),
+        (SESSION, Some(SPACE))
+    );
+    let listed = list(&socket, CALL).expect("list the sessions");
+    let ours: Vec<_> = listed.iter().filter(|s| s.session == SESSION).collect();
+    assert_eq!(ours.len(), 1, "{listed:#?}");
+    assert_eq!(ours[0].space.as_deref(), Some(SPACE), "{listed:#?}");
+    let second = shell_has_run_what_it_got(&socket, SESSION);
+    assert!(!out.exists(), "the shell ran the call's line");
     end_shell(second);
 }
 
@@ -814,6 +904,42 @@ fn the_line_s_end_shown_in_colour_proves_it() {
     assert_eq!(outcome, Outcome::Typed);
     let (input, rest) = recorded(&seen);
     assert_eq!(input, Some((Tag::Input, b"echo typed\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
+/// It fails when a long line that the terminal wraps inside its last bytes is not proven, or
+/// when the call writes more than the line. The stand-in shows the line as a line editor does
+/// at the terminal's right edge: a space, a carriage return and an erase to the end of the line
+/// inside the line's end, and the rest of the line in a frame of its own.
+#[test]
+fn a_long_line_wrapped_inside_its_end_proves_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut line = b"echo ".to_vec();
+    line.extend((0..195).map(|at| b'a' + at % 26));
+    let shown = line.clone();
+    let seen = stand_in(&socket, move |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        let mut head = b"$ ".to_vec();
+        head.extend_from_slice(&shown[..190]);
+        head.extend_from_slice(b" \r\x1b[K");
+        let mut tail = shown[190..].to_vec();
+        tail.extend_from_slice(b"\r\n");
+        for part in [head, tail] {
+            proto::write_frame(&mut stream, Tag::Output, &part).expect("show the wrapped line");
+        }
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), &line, CALL);
+    assert_eq!(outcome, Outcome::Typed);
+    let mut typed = line;
+    typed.push(b'\r');
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, typed)));
     assert!(rest.is_empty(), "frames after the line: {rest:?}");
 }
 
