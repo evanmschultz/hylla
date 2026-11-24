@@ -29,9 +29,9 @@
 //!   and its group id may be reused, so the engine sends nothing. It reads whether the
 //!   group is empty with the null signal (`killpg(pgid, 0)`, which delivers nothing):
 //!   once right away, then again after both pipes reached their end, until
-//!   [`EXIT_SETTLE_TIMEOUT`](crate::spawn::EXIT_SETTLE_TIMEOUT). Only `ESRCH` counts as
-//!   empty. It reports what it saw in [`ChildEnd`](crate::spawn::ChildEnd) and
-//!   [`ChildFate`](crate::spawn::ChildFate), and leaves a helper the harness left running
+//!   [`EXIT_SETTLE_TIMEOUT`]. Only `ESRCH` counts as
+//!   empty. It reports what it saw in [`ChildEnd`] and
+//!   [`ChildFate`], and leaves a helper the harness left running
 //!   alone. Seen on macOS: a group with a live member reads ok, a group whose only member is
 //!   an unreaped zombie reads `EPERM`, an unused group reads `ESRCH`. Linux is not
 //!   verified. The timeout and cancel arms above are unchanged by this rule.
