@@ -22,6 +22,9 @@ pub mod capability;
 pub mod common;
 pub mod config;
 pub mod ingest;
+pub mod launch;
+#[cfg(unix)]
+pub mod launch_screen;
 pub mod lsp;
 pub mod policy;
 pub mod retraction;
@@ -96,6 +99,9 @@ pub enum Commands {
     Board(board::BoardArgs),
     /// The desktop's terminals: list them, or close one by its number.
     Terminal(terminal::TerminalArgs),
+    /// Starts one agent's program in this terminal, under one record that holds its name and
+    /// short id, and waits for its end.
+    Launch(launch::LaunchArgs),
     /// Workflow surface: run a DECLARED workflow definition by id.
     Workflow {
         /// Which workflow action to run.
@@ -218,6 +224,7 @@ pub async fn run_in(cli: Cli, env: &common::HostEnv) -> anyhow::Result<Option<Re
         Commands::Search(args) => Ok(Some(Report::Search(search::run(env, args).await?))),
         Commands::Board(args) => Ok(Some(Report::Board(board::run(env, args).await?))),
         Commands::Terminal(args) => Ok(Some(Report::Terminal(terminal::run(env, args).await?))),
+        Commands::Launch(args) => Ok(Some(Report::Launch(launch::run(env, args).await?))),
         Commands::Settings(args) => Ok(Some(Report::Settings(settings::run(env, args).await?))),
         Commands::Workflow { action } => match action {
             // The handler drives the run and returns what it did; the report
@@ -654,6 +661,72 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["hylla", "terminal", "close", "seven"]).is_err());
+    }
+
+    /// `launch` takes at most one of a type or a name, and one of the two prompt flags. A name
+    /// and a prompt file that start with a hyphen are read as values in the `=` form, and the
+    /// words after `--` are the extra words. With neither, it opens the launch screen, which
+    /// takes `--plain` and none of the flags that give a value of the launch.
+    #[test]
+    fn parses_launch_and_refuses_both_ways_in() {
+        match Cli::try_parse_from([
+            "hylla",
+            "launch",
+            "--name=-x",
+            "--prompt-file=-p",
+            "--",
+            "--extra",
+            "two",
+        ])
+        .expect("parses")
+        .command
+        {
+            Commands::Launch(args) => {
+                assert_eq!(args.agent_type, None);
+                assert_eq!(args.name.as_deref(), Some("-x"));
+                assert_eq!(
+                    args.prompt_file.as_deref(),
+                    Some(std::path::Path::new("-p"))
+                );
+                assert_eq!(args.extra, ["--extra", "two"]);
+                assert!(!args.preview);
+            }
+            other => panic!("expected Launch, got {other:?}"),
+        }
+        for (argv, plain) in [
+            (&["hylla", "launch"][..], false),
+            (&["hylla", "launch", "--plain"], true),
+        ] {
+            match Cli::try_parse_from(argv)
+                .expect("the screen parses")
+                .command
+            {
+                Commands::Launch(args) => {
+                    assert_eq!((args.agent_type, args.name), (None, None), "{argv:?}");
+                    assert_eq!(args.plain, plain, "{argv:?}");
+                }
+                other => panic!("expected Launch, got {other:?}"),
+            }
+        }
+        for argv in [
+            &["hylla", "launch", "builder", "--name", "builder1"][..],
+            &[
+                "hylla",
+                "launch",
+                "builder",
+                "--prompt",
+                "a",
+                "--prompt-file",
+                "/p",
+            ],
+            &["hylla", "launch", "builder", "--plain"],
+            &["hylla", "launch", "--prompt", "a"],
+            &["hylla", "launch", "--prompt-file", "/p"],
+            &["hylla", "launch", "--preview"],
+            &["hylla", "launch", "--", "extra"],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
+        }
     }
 
     /// A settings file is refused by a typed error naming where settings live,

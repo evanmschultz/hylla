@@ -157,7 +157,8 @@ function watchScrolls(onShow?: (el: Element) => void): string[] {
  */
 function layOut(body: HTMLElement, top = 0): { top: () => number } {
   let at = top;
-  const total = () => 100 + rows().length * 50;
+  const thread = screen.getByTestId("kanban-thread");
+  const total = () => 100 + thread.childElementCount * 50;
   const clamp = (value: number) => Math.max(0, Math.min(value, total() - 400));
   Object.defineProperties(body, {
     clientHeight: { configurable: true, value: 400 },
