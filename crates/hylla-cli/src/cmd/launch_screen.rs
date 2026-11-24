@@ -1,0 +1,1631 @@
+//! The launch screen: `hylla launch` with no type and no name, in a terminal a person opened.
+//!
+//! A person picks an agent type, writes the first prompt and any extra words, reads the whole
+//! call, and starts it. [`Screen`] holds the steps and answers each key; [`draw`] paints one
+//! frame of it. Neither touches the terminal or the store, so a test drives both alone.
+//! [`run`] owns the terminal, or asks the same steps as plain numbered line prompts when input
+//! or output is not a terminal, or with `--plain`. What the screen shows comes from the core:
+//! its list of the stored agent types, its preview of the call, and its own words for a refusal.
+
+use std::io::{self, IsTerminal as _, Write as _};
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::Context as _;
+use hylla_runtime::{LaunchAsk, LaunchPreview, LaunchType, launch_preview, launch_types};
+use hylla_settings::{LineSource, LineWord, SettingsDb};
+use ratatui_core::layout::{Constraint, Layout, Position};
+use ratatui_core::style::{Color, Modifier, Style};
+use ratatui_core::terminal::{Frame, Terminal};
+use ratatui_core::text::{Line, Span};
+use ratatui_crossterm::CrosstermBackend;
+use ratatui_crossterm::crossterm::ExecutableCommand as _;
+use ratatui_crossterm::crossterm::cursor::Show;
+use ratatui_crossterm::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
+use ratatui_crossterm::crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use ratatui_widgets::block::Block;
+use ratatui_widgets::borders::BorderType;
+use ratatui_widgets::paragraph::Paragraph;
+
+use crate::cmd::common::{self, HostEnv};
+use crate::cmd::launch::{LaunchArgs, LaunchReport, unix};
+
+/// The one accent colour: the selected row and the step.
+const ACCENT: Color = Color::Cyan;
+
+/// What the call view says of the values the save makes.
+const MADE_AT_START: &str = "the name and the short id are made when you start it";
+
+/// The mark beside a word whose value the save makes.
+const MADE_MARK: &str = "(made when you start it)";
+
+/// What a person who leaves is told.
+const LEFT: &str = "you left; nothing was saved or started";
+
+/// What the list shows in the profile column of a type that names no start profile.
+const NO_PROFILE: &str = "-";
+
+/// The profile column of `row`.
+fn profile_label(row: &LaunchType) -> &str {
+    row.profile.as_deref().unwrap_or(NO_PROFILE)
+}
+
+/// The step the screen is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Pick an agent type.
+    Pick,
+    /// Write the first prompt.
+    Prompt,
+    /// Write the extra words.
+    Extra,
+    /// Read the whole call, then start it.
+    Call,
+}
+
+impl Step {
+    /// The step's number and name.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Pick => "1 of 5: pick an agent type",
+            Self::Prompt => "2 of 5: the first prompt",
+            Self::Extra => "3 of 5: extra words",
+            Self::Call => "4 of 5: the whole call",
+        }
+    }
+}
+
+/// What a launch of the picked type is asked with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Request {
+    /// The agent type's name.
+    pub type_name: String,
+    /// The first prompt; `None` leaves it out.
+    pub prompt: Option<String>,
+    /// The extra words, in order.
+    pub extra: Vec<String>,
+}
+
+/// Shows the size of the prompt and the count of extra words, never their text: a `Debug` form
+/// ends up in logs.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("type_name", &self.type_name)
+            .field(
+                "prompt",
+                &self.prompt.as_ref().map(|text| format!("<{} bytes>", text.len())),
+            )
+            .field("extra", &self.extra.len())
+            .finish()
+    }
+}
+
+/// What the screen asks of its caller after a key.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// Draw again and wait for the next key.
+    Stay,
+    /// Ask the core for its preview of this launch, and hand the answer to
+    /// [`Screen::on_answer`].
+    Preview(Request),
+    /// Restore the terminal, then start this launch.
+    Start(Request),
+    /// Leave with nothing saved or started.
+    Leave,
+}
+
+/// The core's answer to a preview.
+#[derive(Debug, Clone)]
+pub enum Answer {
+    /// The call the launch would make.
+    Call(LaunchPreview),
+    /// The core's words for a refusal.
+    Refused(String),
+}
+
+/// A text box of many lines whose cursor always stands on a character boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TextBox {
+    text: String,
+    /// A byte index into `text`.
+    cursor: usize,
+}
+
+impl TextBox {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Puts `text` in the box, with the cursor at its end.
+    fn set(&mut self, text: String) {
+        self.cursor = text.len();
+        self.text = text;
+    }
+
+    fn insert(&mut self, text: &str) {
+        self.text.insert_str(self.cursor, text);
+        self.cursor += text.len();
+    }
+
+    fn left(&mut self) {
+        if let Some((at, _)) = self.text[..self.cursor].char_indices().next_back() {
+            self.cursor = at;
+        }
+    }
+
+    fn right(&mut self) {
+        if let Some(letter) = self.text[self.cursor..].chars().next() {
+            self.cursor += letter.len_utf8();
+        }
+    }
+
+    /// To the start of the cursor's line.
+    fn home(&mut self) {
+        self.cursor = self.text[..self.cursor].rfind('\n').map_or(0, |at| at + 1);
+    }
+
+    /// To the end of the cursor's line.
+    fn end(&mut self) {
+        self.cursor = self.text[self.cursor..]
+            .find('\n')
+            .map_or(self.text.len(), |at| self.cursor + at);
+    }
+
+    fn backspace(&mut self) {
+        let end = self.cursor;
+        self.left();
+        self.text.replace_range(self.cursor..end, "");
+    }
+
+    fn delete(&mut self) {
+        let start = self.cursor;
+        self.right();
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+    }
+
+    /// Answers an editing key. Enter makes a new line.
+    fn on_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char(letter)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.insert(letter.encode_utf8(&mut [0; 4]));
+            }
+            KeyCode::Enter => self.insert("\n"),
+            KeyCode::Left => self.left(),
+            KeyCode::Right => self.right(),
+            KeyCode::Home => self.home(),
+            KeyCode::End => self.end(),
+            KeyCode::Backspace => self.backspace(),
+            KeyCode::Delete => self.delete(),
+            _ => {}
+        }
+    }
+
+    /// The line the cursor is on, and its column in characters.
+    fn cursor_at(&self) -> (usize, usize) {
+        let before = &self.text[..self.cursor];
+        let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+        (
+            before.matches('\n').count(),
+            before[line_start..].chars().count(),
+        )
+    }
+}
+
+/// The launch screen's state: the step, the list, the selection, the two text boxes, and the
+/// core's last answer.
+pub struct Screen {
+    types: Vec<LaunchType>,
+    filter: String,
+    /// The selected row, as a place among the rows the filter shows.
+    selected: usize,
+    step: Step,
+    /// The picked type, as an index into `types`.
+    picked: Option<usize>,
+    prompt: TextBox,
+    /// The core's words for why the prompt step is skipped.
+    prompt_skipped: Option<String>,
+    extra: TextBox,
+    answer: Option<Answer>,
+    /// The core's words for why it refused the last pick, until the next key in the list.
+    note: Option<String>,
+    /// The first row of the call view that is shown.
+    scroll: usize,
+}
+
+impl Screen {
+    /// A screen at its first step, listing `types`.
+    #[must_use]
+    pub fn new(types: Vec<LaunchType>) -> Self {
+        Self {
+            types,
+            filter: String::new(),
+            selected: 0,
+            step: Step::Pick,
+            picked: None,
+            prompt: TextBox::default(),
+            prompt_skipped: None,
+            extra: TextBox::default(),
+            answer: None,
+            note: None,
+            scroll: 0,
+        }
+    }
+
+    /// The step the screen is at.
+    #[must_use]
+    pub fn step(&self) -> Step {
+        self.step
+    }
+
+    /// The text of the first prompt's box.
+    #[must_use]
+    pub fn prompt_text(&self) -> &str {
+        self.prompt.text()
+    }
+
+    /// The core's words for why it refused the last pick.
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// Answers one key. Ctrl-C leaves from every step; Esc goes back one step, and leaves from
+    /// the first.
+    pub fn on_key(&mut self, key: KeyEvent) -> Next {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if control && key.code == KeyCode::Char('c') {
+            return Next::Leave;
+        }
+        if key.code == KeyCode::Esc {
+            return self.back();
+        }
+        match self.step {
+            Step::Pick => self.on_pick_key(key, control),
+            Step::Prompt | Step::Extra => {
+                if key.code == KeyCode::Tab || (control && key.code == KeyCode::Char('d')) {
+                    return self.next_step();
+                }
+                self.text_box().on_key(key);
+                Next::Stay
+            }
+            Step::Call => self.on_call_key(key),
+        }
+    }
+
+    /// Takes pasted text. In a text box it goes in whole, line breaks and all, and never moves
+    /// on; in the list it filters.
+    pub fn on_paste(&mut self, text: &str) -> Next {
+        match self.step {
+            Step::Pick => {
+                self.filter
+                    .extend(text.chars().filter(|letter| !letter.is_control()));
+                self.selected = 0;
+                self.note = None;
+            }
+            Step::Prompt | Step::Extra => {
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                self.text_box().insert(&text);
+            }
+            Step::Call => {}
+        }
+        Next::Stay
+    }
+
+    /// Takes the core's answer to the last [`Next::Preview`]. After a pick it opens the prompt
+    /// step, skips it with the core's words when the core says the type has no place for a
+    /// prompt, or stays at the list with the core's words when the core refuses the type; after
+    /// the extra words it shows the call or the refusal.
+    pub fn on_answer(&mut self, answer: Answer) {
+        match self.step {
+            Step::Pick => match answer {
+                Answer::Call(call) => {
+                    self.prompt_skipped = call.no_prompt_place();
+                    self.step = if self.prompt_skipped.is_some() {
+                        Step::Extra
+                    } else {
+                        Step::Prompt
+                    };
+                }
+                Answer::Refused(words) => {
+                    self.picked = None;
+                    self.note = Some(words);
+                }
+            },
+            Step::Extra => {
+                self.answer = Some(answer);
+                self.scroll = 0;
+                self.step = Step::Call;
+            }
+            Step::Prompt | Step::Call => {}
+        }
+    }
+
+    fn text_box(&mut self) -> &mut TextBox {
+        if self.step == Step::Extra {
+            &mut self.extra
+        } else {
+            &mut self.prompt
+        }
+    }
+
+    /// The indexes into `types` of the rows the filter shows.
+    fn shown(&self) -> Vec<usize> {
+        let filter = self.filter.to_lowercase();
+        self.types
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.name.to_lowercase().contains(&filter))
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    fn down(&mut self) {
+        if self.selected + 1 < self.shown().len() {
+            self.selected += 1;
+        }
+    }
+
+    /// While no filter is typed, j, k and q are keys; after that every letter filters.
+    fn on_pick_key(&mut self, key: KeyEvent, control: bool) -> Next {
+        self.note = None;
+        let letters_are_keys = self.filter.is_empty() && !control;
+        let code = key.code;
+        if code == KeyCode::Up || (letters_are_keys && code == KeyCode::Char('k')) {
+            self.selected = self.selected.saturating_sub(1);
+        } else if code == KeyCode::Down || (letters_are_keys && code == KeyCode::Char('j')) {
+            self.down();
+        } else if letters_are_keys && code == KeyCode::Char('q') {
+            return Next::Leave;
+        } else {
+            match code {
+                KeyCode::Enter => return self.pick(),
+                KeyCode::Backspace => {
+                    self.filter.pop();
+                    self.selected = 0;
+                }
+                KeyCode::Char(letter) if !control => {
+                    self.filter.push(letter);
+                    self.selected = 0;
+                }
+                _ => {}
+            }
+        }
+        Next::Stay
+    }
+
+    /// Picks the selected type, and asks the core for its preview with no prompt: whether it
+    /// can start the type, and whether its start profile has a place for a first prompt.
+    fn pick(&mut self) -> Next {
+        let Some(index) = self.shown().get(self.selected).copied() else {
+            return Next::Stay;
+        };
+        let Some(row) = self.types.get(index) else {
+            return Next::Stay;
+        };
+        let type_name = row.name.clone();
+        self.picked = Some(index);
+        self.prompt_skipped = None;
+        self.answer = None;
+        Next::Preview(Request {
+            type_name,
+            prompt: None,
+            extra: Vec::new(),
+        })
+    }
+
+    fn back(&mut self) -> Next {
+        match self.step {
+            Step::Pick if !self.filter.is_empty() => {
+                self.filter.clear();
+                self.selected = 0;
+            }
+            Step::Pick => return Next::Leave,
+            Step::Prompt => self.step = Step::Pick,
+            Step::Extra => {
+                self.step = if self.prompt_skipped.is_some() {
+                    Step::Pick
+                } else {
+                    Step::Prompt
+                };
+            }
+            Step::Call => self.step = Step::Extra,
+        }
+        Next::Stay
+    }
+
+    fn next_step(&mut self) -> Next {
+        match self.step {
+            Step::Prompt => {
+                self.step = Step::Extra;
+                Next::Stay
+            }
+            Step::Extra => self.request().map_or(Next::Stay, Next::Preview),
+            Step::Pick | Step::Call => Next::Stay,
+        }
+    }
+
+    fn on_call_key(&mut self, key: KeyEvent) -> Next {
+        match key.code {
+            KeyCode::Enter => return self.start(),
+            KeyCode::Char('q') => return Next::Leave,
+            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.scroll + 1 < self.call_rows().len() {
+                    self.scroll += 1;
+                }
+            }
+            _ => {}
+        }
+        Next::Stay
+    }
+
+    /// Starts the call the core showed; a refused call does not start.
+    fn start(&self) -> Next {
+        match (&self.answer, self.request()) {
+            (Some(Answer::Call(_)), Some(request)) => Next::Start(request),
+            _ => Next::Stay,
+        }
+    }
+
+    /// The first prompt, when one is written and the type has a place for it.
+    fn prompt(&self) -> Option<&str> {
+        let text = self.prompt.text();
+        (self.prompt_skipped.is_none() && !text.is_empty()).then_some(text)
+    }
+
+    /// The extra words: each line of the box that is not empty.
+    fn extra_words(&self) -> Vec<String> {
+        self.extra
+            .text()
+            .split('\n')
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn picked_row(&self) -> Option<&LaunchType> {
+        self.picked.and_then(|at| self.types.get(at))
+    }
+
+    fn request(&self) -> Option<Request> {
+        Some(Request {
+            type_name: self.picked_row()?.name.clone(),
+            prompt: self.prompt().map(str::to_owned),
+            extra: self.extra_words(),
+        })
+    }
+
+    /// The rows of the call view: the core's call, or its refusal.
+    fn call_rows(&self) -> Vec<Row> {
+        match &self.answer {
+            None => Vec::new(),
+            Some(Answer::Call(call)) => self.call_view(call),
+            Some(Answer::Refused(words)) => vec![
+                Row::new(Kind::Refusal, "The core refused this call:"),
+                Row::new(Kind::Word, words.clone()),
+                Row::new(Kind::Keys, "Esc to go back"),
+            ],
+        }
+    }
+
+    /// The type and its naming rule, then every word of `call` in order with its source, the
+    /// extra words at their place, and the prompt, in the word the core names, as its first
+    /// line and its size.
+    fn call_view(&self, call: &LaunchPreview) -> Vec<Row> {
+        let mut rows = vec![
+            Row::new(Kind::Head, format!("agent type {}", call.type_name)),
+            Row::new(
+                Kind::Head,
+                format!("naming rule {}: {MADE_AT_START}", call.naming_rule),
+            ),
+            Row::new(
+                Kind::Hint,
+                "every word of the call, in order, with where it comes from:",
+            ),
+        ];
+        let extra = self.extra_words();
+        let prompt = self.prompt();
+        let prompt_at = call.prompt_at;
+        let extra_at = call.extra_at.filter(|at| *at < call.words.len());
+        for (at, word) in call.words.iter().enumerate() {
+            if extra_at == Some(at) {
+                rows.extend(yours(&extra));
+            }
+            let prompt = prompt.filter(|_| prompt_at == Some(at));
+            rows.push(word_row(word, &call.made_at_save, prompt));
+        }
+        if extra_at.is_none() {
+            rows.extend(yours(&extra));
+        }
+        rows
+    }
+
+    /// The keys that work now.
+    fn keys(&self) -> &'static str {
+        match self.step {
+            Step::Pick if self.filter.is_empty() => {
+                "↑↓ j k move · Enter pick · letters filter · q/Esc leave"
+            }
+            Step::Pick => "↑↓ move · Enter pick · Backspace edit filter · Esc clear",
+            Step::Prompt => "Enter new line · Tab/Ctrl-D next · Esc back · Ctrl-C leave",
+            Step::Extra => "Enter new word · Tab/Ctrl-D next · Esc back · Ctrl-C leave",
+            Step::Call if matches!(self.answer, Some(Answer::Call(_))) => {
+                "Enter start · ↑↓ scroll · Esc back · q leave"
+            }
+            Step::Call => "Esc back · q leave",
+        }
+    }
+
+    fn body_title(&self) -> &str {
+        match (self.step, self.picked_row()) {
+            (Step::Pick, _) | (_, None) => "agent types",
+            (_, Some(row)) => &row.name,
+        }
+    }
+
+    /// The body's lines, wrapped to `width`.
+    fn body(&self, width: usize) -> Body {
+        match self.step {
+            Step::Pick => self.pick_body(width),
+            Step::Prompt | Step::Extra => self.text_body(width),
+            Step::Call => {
+                let mut body = Body::new();
+                let starts: Vec<usize> = self
+                    .call_rows()
+                    .iter()
+                    .map(|row| body.push(row.spans(), width))
+                    .collect();
+                body.anchor = Anchor::Top(starts.get(self.scroll).copied().unwrap_or(0));
+                body
+            }
+        }
+    }
+
+    fn pick_body(&self, width: usize) -> Body {
+        let mut body = Body::new();
+        if let Some(note) = &self.note {
+            body.push(vec![Span::styled(note.clone(), accent())], width);
+        }
+        if !self.filter.is_empty() {
+            body.push(
+                vec![
+                    Span::styled("filter: ", dim()),
+                    Span::raw(self.filter.clone()),
+                ],
+                width,
+            );
+        }
+        let shown: Vec<&LaunchType> = self
+            .shown()
+            .into_iter()
+            .filter_map(|at| self.types.get(at))
+            .collect();
+        if shown.is_empty() {
+            let none = if self.types.is_empty() {
+                "No agent type is stored."
+            } else {
+                "No agent type matches the filter."
+            };
+            body.push(vec![Span::styled(none, dim())], width);
+            return body;
+        }
+        let name_width = shown
+            .iter()
+            .map(|row| row.name.chars().count())
+            .fold("type".len(), usize::max);
+        let profile_width = shown
+            .iter()
+            .map(|row| profile_label(row).chars().count())
+            .fold("start profile".len(), usize::max);
+        body.push(
+            vec![Span::styled(
+                format!(
+                    "  {:<name_width$}  {:<profile_width$}  naming rule",
+                    "type", "start profile"
+                ),
+                dim(),
+            )],
+            width,
+        );
+        for (place, row) in shown.iter().enumerate() {
+            let selected = place == self.selected;
+            let text = format!(
+                "{} {:<name_width$}  {:<profile_width$}  {}",
+                if selected { "›" } else { " " },
+                row.name,
+                profile_label(row),
+                row.naming_rule
+            );
+            let mut style = if selected {
+                accent().add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            if row.not_startable.is_some() {
+                style = style.add_modifier(Modifier::DIM);
+            }
+            let at = body.push(vec![Span::styled(text, style)], width);
+            if selected {
+                body.anchor = Anchor::Focus(at);
+            }
+            if let Some(words) = &row.not_startable {
+                body.push(vec![Span::styled(format!("  {words}"), dim())], width);
+            }
+        }
+        body
+    }
+
+    fn text_body(&self, width: usize) -> Body {
+        let mut body = Body::new();
+        let (text_box, empty) = if self.step == Step::Extra {
+            if let Some(why) = &self.prompt_skipped {
+                body.push(
+                    vec![Span::styled(
+                        format!("The first prompt is skipped: {why}"),
+                        accent(),
+                    )],
+                    width,
+                );
+            }
+            body.push(
+                vec![Span::styled(
+                    "Extra words for the call, one per line. A word may hold spaces.",
+                    dim(),
+                )],
+                width,
+            );
+            (&self.extra, "No extra words.")
+        } else {
+            let type_name = self.picked_row().map_or("", |row| row.name.as_str());
+            body.push(
+                vec![Span::styled(
+                    format!(
+                        "The first prompt for {type_name}. The program gets it as one argument."
+                    ),
+                    dim(),
+                )],
+                width,
+            );
+            (&self.prompt, "No prompt: it is left out.")
+        };
+        let (cursor_line, cursor_column) = text_box.cursor_at();
+        let cells = width.max(1);
+        for (line_at, line) in text_box.text().split('\n').enumerate() {
+            let spans = if text_box.text().is_empty() {
+                vec![Span::styled(empty, dim())]
+            } else {
+                vec![Span::raw(line.to_owned())]
+            };
+            let at = body.push(spans, width);
+            if line_at == cursor_line {
+                let wrapped = body.lines.len() - at;
+                let row = (cursor_column / cells).min(wrapped.saturating_sub(1));
+                let column = (cursor_column - row * cells).min(cells - 1);
+                body.anchor = Anchor::Focus(at + row);
+                body.cursor = Some((at + row, column));
+            }
+        }
+        body
+    }
+}
+
+/// What one row of the call view is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Head,
+    Word,
+    /// A word whose value the save makes.
+    Made,
+    /// An extra word.
+    Yours,
+    /// The word that holds the first prompt, shortened.
+    Prompt,
+    Hint,
+    /// Keys that only the screen has.
+    Keys,
+    Refusal,
+}
+
+/// One row of the call view: where its word comes from, and its text.
+struct Row {
+    source: Option<String>,
+    text: String,
+    kind: Kind,
+}
+
+impl Row {
+    fn new(kind: Kind, text: impl Into<String>) -> Self {
+        Self {
+            source: None,
+            text: text.into(),
+            kind,
+        }
+    }
+
+    fn from_source(kind: Kind, source: String, text: String) -> Self {
+        Self {
+            source: Some(source),
+            text,
+            kind,
+        }
+    }
+
+    /// The row as one plain line.
+    fn plain(&self) -> String {
+        let mut line = self
+            .source
+            .as_ref()
+            .map_or_else(String::new, |source| format!("{source}: "));
+        line.push_str(&self.text);
+        if self.kind == Kind::Made {
+            line.push(' ');
+            line.push_str(MADE_MARK);
+        }
+        line
+    }
+
+    /// The row as styled spans.
+    fn spans(&self) -> Vec<Span<'static>> {
+        let style = match self.kind {
+            Kind::Head | Kind::Refusal => Style::new().add_modifier(Modifier::BOLD),
+            Kind::Word | Kind::Made => Style::new(),
+            Kind::Yours | Kind::Prompt => Style::new().add_modifier(Modifier::ITALIC),
+            Kind::Hint | Kind::Keys => dim(),
+        };
+        let mut spans = Vec::new();
+        if let Some(source) = &self.source {
+            spans.push(Span::styled(format!("{source}: "), dim()));
+        }
+        spans.push(Span::styled(self.text.clone(), style));
+        if self.kind == Kind::Made {
+            spans.push(Span::styled(format!("  {MADE_MARK}"), dim()));
+        }
+        spans
+    }
+}
+
+/// The row of one word, with its source; `prompt` is the prompt when this word holds it.
+fn word_row(word: &LineWord, made_at_save: &[&str], prompt: Option<&str>) -> Row {
+    let source = match &word.source {
+        LineSource::Before => "before".to_owned(),
+        LineSource::Component(name) => name.as_str().to_owned(),
+    };
+    if let Some(prompt) = prompt {
+        let head = word.text.strip_suffix(prompt).unwrap_or_default();
+        return Row::from_source(
+            Kind::Prompt,
+            source,
+            format!("{head}{}", prompt_summary(prompt)),
+        );
+    }
+    let made = made_at_save
+        .iter()
+        .any(|slot| word.text.contains(&format!("{{{slot}}}")));
+    let kind = if made { Kind::Made } else { Kind::Word };
+    Row::from_source(kind, source, word.text.clone())
+}
+
+/// A prompt's first line and its size.
+fn prompt_summary(prompt: &str) -> String {
+    let first = prompt.lines().next().unwrap_or_default();
+    let lines = prompt.lines().count();
+    let unit = if lines == 1 { "line" } else { "lines" };
+    let size = prompt.len();
+    let bytes = if size == 1 { "byte" } else { "bytes" };
+    format!("{first} … ({lines} {unit}, {size} {bytes})")
+}
+
+/// The rows of the extra words, or a hint at their place when there are none.
+fn yours(extra: &[String]) -> Vec<Row> {
+    if extra.is_empty() {
+        return vec![Row::new(
+            Kind::Hint,
+            "your extra words go here; you gave none",
+        )];
+    }
+    extra
+        .iter()
+        .map(|word| Row::from_source(Kind::Yours, "yours".to_owned(), word.clone()))
+        .collect()
+}
+
+fn accent() -> Style {
+    Style::new().fg(ACCENT)
+}
+
+fn dim() -> Style {
+    Style::new().add_modifier(Modifier::DIM)
+}
+
+/// Where the body's window stands.
+enum Anchor {
+    /// Keep this line in view.
+    Focus(usize),
+    /// Start at this line.
+    Top(usize),
+}
+
+/// The body's wrapped lines, where its window stands, and the cursor's line and column.
+struct Body {
+    lines: Vec<Line<'static>>,
+    anchor: Anchor,
+    cursor: Option<(usize, usize)>,
+}
+
+impl Body {
+    fn new() -> Self {
+        Self {
+            lines: Vec::new(),
+            anchor: Anchor::Focus(0),
+            cursor: None,
+        }
+    }
+
+    /// Adds one row wrapped to `width`, and gives the index of its first line.
+    fn push(&mut self, spans: Vec<Span<'static>>, width: usize) -> usize {
+        let at = self.lines.len();
+        self.lines.extend(wrap(spans, width));
+        at
+    }
+}
+
+/// `spans` cut into lines of `width` characters at most. A control character shows as a
+/// space, so each character takes one cell.
+fn wrap(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    for span in spans {
+        let mut piece = String::new();
+        for letter in span.content.chars() {
+            if used == width {
+                if !piece.is_empty() {
+                    line.push(Span::styled(std::mem::take(&mut piece), span.style));
+                }
+                lines.push(Line::from(std::mem::take(&mut line)));
+                used = 0;
+            }
+            piece.push(if letter.is_control() { ' ' } else { letter });
+            used += 1;
+        }
+        if !piece.is_empty() {
+            line.push(Span::styled(piece, span.style));
+        }
+    }
+    lines.push(Line::from(line));
+    lines
+}
+
+/// The lines a body shows: all of them when they fit; else a window of them, with a mark for
+/// the lines above and below it.
+struct Window {
+    lines: Vec<Line<'static>>,
+    /// The first body line shown.
+    start: usize,
+    /// How many body lines are shown.
+    room: usize,
+    /// Rows above the first body line shown: one for the mark above, or none.
+    offset: usize,
+}
+
+fn window(lines: Vec<Line<'static>>, anchor: &Anchor, height: usize) -> Window {
+    let len = lines.len();
+    if len <= height {
+        return Window {
+            lines,
+            start: 0,
+            room: len,
+            offset: 0,
+        };
+    }
+    let room = height.saturating_sub(2).max(1);
+    let start = match *anchor {
+        Anchor::Focus(at) => at.saturating_sub(room - 1),
+        Anchor::Top(at) => at,
+    }
+    .min(len - room);
+    let end = start + room;
+    let mut shown = Vec::with_capacity(room + 2);
+    if start > 0 {
+        shown.push(Line::styled(format!("↑ {start} more above"), dim()));
+    }
+    shown.extend(lines.into_iter().skip(start).take(room));
+    if end < len {
+        shown.push(Line::styled(format!("↓ {} more below", len - end), dim()));
+    }
+    Window {
+        lines: shown,
+        start,
+        room,
+        offset: usize::from(start > 0),
+    }
+}
+
+/// A count of cells as a terminal coordinate.
+fn cells(count: usize) -> u16 {
+    u16::try_from(count).unwrap_or(u16::MAX)
+}
+
+/// Paints one frame of `screen`: a title line with the step, the body in a rounded border,
+/// and a footer line with the keys that work now.
+pub fn draw(screen: &Screen, frame: &mut Frame<'_>) {
+    let [title, body_area, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("hylla launch", Style::new().add_modifier(Modifier::BOLD)),
+            Span::raw("  "),
+            Span::styled(screen.step.title(), accent()),
+        ])),
+        title,
+    );
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(format!(" {} ", screen.body_title()));
+    let inner = block.inner(body_area);
+    frame.render_widget(block, body_area);
+    let body = screen.body(usize::from(inner.width));
+    let shown = window(body.lines, &body.anchor, usize::from(inner.height));
+    if let Some((line, column)) = body.cursor
+        && inner.height > 0
+        && (shown.start..shown.start + shown.room).contains(&line)
+    {
+        frame.set_cursor_position(Position::new(
+            inner.x.saturating_add(cells(column)),
+            inner
+                .y
+                .saturating_add(cells(line - shown.start + shown.offset)),
+        ));
+    }
+    frame.render_widget(Paragraph::new(shown.lines), inner);
+    frame.render_widget(Paragraph::new(Line::styled(screen.keys(), dim())), footer);
+}
+
+/// What the screen asks the core and the settings store, through the same ask the command
+/// builds.
+struct Core<'a> {
+    env: &'a HostEnv,
+    settings: SettingsDb,
+}
+
+impl Core<'_> {
+    fn ask(&self, request: Request) -> anyhow::Result<LaunchAsk> {
+        unix::ask_with(
+            self.settings.clone(),
+            self.env,
+            LaunchArgs {
+                agent_type: Some(request.type_name),
+                name: None,
+                prompt: request.prompt,
+                prompt_file: None,
+                preview: false,
+                plain: false,
+                extra: request.extra,
+            },
+        )
+    }
+
+    async fn preview(&self, request: Request) -> anyhow::Result<Answer> {
+        let ask = self.ask(request)?;
+        Ok(match launch_preview(&ask).await {
+            Ok(call) => Answer::Call(call),
+            Err(err) => Answer::Refused(err.to_string()),
+        })
+    }
+}
+
+/// A stop the screen makes: nothing was saved or started.
+fn stopped(why: &str) -> LaunchReport {
+    LaunchReport::Stopped {
+        stop: format!("stopped: {why}"),
+    }
+}
+
+/// Runs the launch screen over the stored agent types, and starts what the person picks. When
+/// input or output is not a terminal, or with `plain`, the same steps are plain line prompts.
+///
+/// # Errors
+/// The data root or the settings store cannot be read, the agent types cannot be listed, the
+/// terminal or the standard streams cannot be used, or the core's ask cannot be built.
+pub async fn run(env: &HostEnv, plain: bool) -> anyhow::Result<LaunchReport> {
+    let settings = common::open_settings_db(env).await?;
+    let types = launch_types(&settings).await.context("read the agent types")?;
+    let screen = Screen::new(types);
+    let core = Core { env, settings };
+    if plain || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        plain_way(&core, screen).await
+    } else {
+        full_screen(&core, screen).await
+    }
+}
+
+/// Whether the screen holds the terminal now, so a panic knows to give it back.
+static SCREEN_UP: AtomicBool = AtomicBool::new(false);
+
+/// Gives the terminal back: its normal screen, cooked mode, the cursor shown, and no
+/// bracketed paste. It runs once for each time the screen took the terminal.
+fn restore_terminal() {
+    if SCREEN_UP.swap(false, Ordering::SeqCst) {
+        let mut out = io::stdout();
+        // WHY ignored: each step is tried even when one before it failed.
+        let _ = out.execute(DisableBracketedPaste);
+        let _ = out.execute(LeaveAlternateScreen);
+        let _ = out.execute(Show);
+        let _ = disable_raw_mode();
+    }
+}
+
+/// Holds the terminal for the screen, and gives it back when dropped. A panic gives it back
+/// too, through a panic hook, since a release build aborts on panic and drops nothing.
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn take() -> io::Result<Self> {
+        static HOOK: Once = Once::new();
+        HOOK.call_once(|| {
+            let before = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                restore_terminal();
+                before(info);
+            }));
+        });
+        SCREEN_UP.store(true, Ordering::SeqCst);
+        let guard = Self;
+        enable_raw_mode()?;
+        io::stdout()
+            .execute(EnterAlternateScreen)?
+            .execute(EnableBracketedPaste)?;
+        Ok(guard)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        restore_terminal();
+    }
+}
+
+/// The screen in the terminal: it draws only after an event.
+async fn full_screen(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<LaunchReport> {
+    let guard = TerminalGuard::take().context("open the launch screen")?;
+    let mut terminal =
+        Terminal::new(CrosstermBackend::new(io::stdout())).context("open the launch screen")?;
+    loop {
+        terminal
+            .draw(|frame| draw(&screen, frame))
+            .context("draw the launch screen")?;
+        let next = match event::read().context("read a key")? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => screen.on_key(key),
+            Event::Paste(text) => screen.on_paste(&text),
+            _ => Next::Stay,
+        };
+        match next {
+            Next::Stay => {}
+            Next::Preview(request) => screen.on_answer(core.preview(request).await?),
+            Next::Start(request) => {
+                let ask = core.ask(request)?;
+                drop(terminal);
+                drop(guard);
+                return Ok(unix::start(ask).await);
+            }
+            Next::Leave => return Ok(stopped(LEFT)),
+        }
+    }
+}
+
+/// Prints one line on standard output.
+fn say(text: &str) -> io::Result<()> {
+    let mut out = io::stdout();
+    writeln!(out, "{text}")?;
+    out.flush()
+}
+
+/// One line of standard input with its line break taken off; `None` at its end.
+fn read_line() -> io::Result<Option<String>> {
+    let mut line = String::new();
+    if io::stdin().read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Ok(Some(line))
+}
+
+/// Asks `question` on standard output and reads the answer.
+fn ask_line(question: &str) -> io::Result<Option<String>> {
+    let mut out = io::stdout();
+    write!(out, "{question}")?;
+    out.flush()?;
+    read_line()
+}
+
+/// Lines up to one that holds only "."; `None` when the input ends first.
+fn read_until_dot() -> io::Result<Option<String>> {
+    let mut lines = Vec::new();
+    loop {
+        match read_line()? {
+            None => return Ok(None),
+            Some(line) if line == "." => return Ok(Some(lines.join("\n"))),
+            Some(line) => lines.push(line),
+        }
+    }
+}
+
+/// The screen's steps as plain numbered line prompts: no cursor moves and no colour.
+async fn plain_way(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<LaunchReport> {
+    if let Some(stop) = plain_pick(core, &mut screen).await? {
+        return Ok(stop);
+    }
+    if let Some(stop) = plain_texts(core, &mut screen).await? {
+        return Ok(stop);
+    }
+    plain_call(core, &screen).await
+}
+
+async fn plain_pick(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Option<LaunchReport>> {
+    say(&format!("hylla launch, {}", Step::Pick.title()))?;
+    if screen.types.is_empty() {
+        return Ok(Some(stopped("no agent type is stored")));
+    }
+    for (at, row) in screen.types.iter().enumerate() {
+        let number = at + 1;
+        say(&match &row.not_startable {
+            None => format!(
+                "{number}. {}: start profile {}, naming rule {}",
+                row.name,
+                profile_label(row),
+                row.naming_rule
+            ),
+            Some(words) => format!("{number}. {}: {words}", row.name),
+        })?;
+    }
+    let Some(answer) = ask_line("Number of the type: ")? else {
+        return Ok(Some(stopped("the input ended before a type was picked")));
+    };
+    let Some(index) = answer
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|number| number.checked_sub(1))
+        .filter(|index| *index < screen.types.len())
+    else {
+        return Ok(Some(stopped(&format!(
+            "{answer:?} is not a number in the list"
+        ))));
+    };
+    screen.selected = index;
+    let Next::Preview(request) = screen.pick() else {
+        return Ok(Some(stopped("the type cannot be picked")));
+    };
+    screen.on_answer(core.preview(request).await?);
+    if screen.step == Step::Pick {
+        return Ok(Some(LaunchReport::Stopped {
+            stop: screen.note().unwrap_or("the core refused the type").to_owned(),
+        }));
+    }
+    Ok(None)
+}
+
+async fn plain_texts(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Option<LaunchReport>> {
+    if screen.step == Step::Prompt {
+        say(&format!("hylla launch, {}", Step::Prompt.title()))?;
+        say("Write the first prompt. End it with a line that holds only \".\".")?;
+        let Some(text) = read_until_dot()? else {
+            return Ok(Some(stopped(
+                "the input ended inside the first prompt; nothing was saved or started",
+            )));
+        };
+        screen.prompt.set(text);
+        // WHY ignored: the prompt step always answers Stay; the step itself moves on.
+        let _ = screen.next_step();
+    } else if let Some(why) = &screen.prompt_skipped {
+        say(&format!("The first prompt is skipped: {why}"))?;
+    }
+    say(&format!("hylla launch, {}", Step::Extra.title()))?;
+    say("Write the extra words, one per line. End with a line that holds only \".\".")?;
+    let Some(text) = read_until_dot()? else {
+        return Ok(Some(stopped(
+            "the input ended inside the extra words; nothing was saved or started",
+        )));
+    };
+    screen.extra.set(text);
+    if let Next::Preview(request) = screen.next_step() {
+        screen.on_answer(core.preview(request).await?);
+    }
+    Ok(None)
+}
+
+async fn plain_call(core: &Core<'_>, screen: &Screen) -> anyhow::Result<LaunchReport> {
+    say(&format!("hylla launch, {}", Step::Call.title()))?;
+    for row in screen.call_rows().iter().filter(|row| row.kind != Kind::Keys) {
+        say(&row.plain())?;
+    }
+    let Next::Start(request) = screen.start() else {
+        return Ok(match &screen.answer {
+            Some(Answer::Refused(words)) => LaunchReport::Stopped {
+                stop: words.clone(),
+            },
+            _ => stopped("the core gave no call to start"),
+        });
+    };
+    let answer = ask_line("Start it? Answer y or n: ")?;
+    if matches!(answer.as_deref().map(str::trim), Some("y" | "yes")) {
+        let ask = core.ask(request)?;
+        return Ok(unix::start(ask).await);
+    }
+    Ok(stopped("not started; nothing was saved"))
+}
+
+#[cfg(test)]
+mod tests {
+    use hylla_runtime::{LaunchPreview, LaunchType};
+    use hylla_settings::{LineSource, LineWord, ProfileName};
+    use ratatui_core::backend::TestBackend;
+    use ratatui_core::terminal::Terminal;
+    use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::{Answer, Next, Request, Screen, Step, draw};
+
+    /// A first prompt of two lines: 17 bytes.
+    const PROMPT: &str = "line one\nline two";
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn letter(letter: char) -> KeyEvent {
+        key(KeyCode::Char(letter))
+    }
+
+    fn control(letter: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL)
+    }
+
+    /// The words the core lists `orch` with: it names no start profile.
+    const ORCH_WORDS: &str = "agent type \"orch\" names no start profile, so it has no start line";
+
+    /// A type the core lists: with `profile`, or with no profile and `ORCH_WORDS`.
+    fn launch_type(name: &str, profile: Option<&str>) -> LaunchType {
+        LaunchType {
+            name: name.to_owned(),
+            profile: profile.map(str::to_owned),
+            naming_rule: "{type}{n}".to_owned(),
+            not_startable: profile.is_none().then(|| ORCH_WORDS.to_owned()),
+        }
+    }
+
+    /// `builder` and `researcher` start with a profile; `orch` has none.
+    fn screen() -> Screen {
+        Screen::new(vec![
+            launch_type("builder", Some("claude-code")),
+            launch_type("orch", None),
+            launch_type("researcher", Some("claude-code")),
+        ])
+    }
+
+    /// A word from the before text when `source` is `None`, else from that component.
+    fn word(source: Option<&str>, text: &str) -> LineWord {
+        LineWord {
+            source: source.map_or(LineSource::Before, |name| {
+                LineSource::Component(ProfileName::parse(name).expect("a component name"))
+            }),
+            text: text.to_owned(),
+        }
+    }
+
+    /// The call of `builder` the core shows: the before text, the program, the name pair, and
+    /// the prompt last, in the word the core names. Extra words go before the prompt.
+    fn call(prompt: &str) -> LaunchPreview {
+        LaunchPreview {
+            type_name: "builder".to_owned(),
+            naming_rule: "{type}{n}".to_owned(),
+            words: vec![
+                word(None, "A=1"),
+                word(Some("claude-program"), "claude"),
+                word(Some("claude-name"), "--name"),
+                word(Some("claude-name"), "{name}"),
+                word(Some("claude-first-prompt"), prompt),
+            ],
+            extra_at: Some(4),
+            has_prompt_place: true,
+            prompt_at: Some(4),
+            made_at_save: vec!["name", "id"],
+            prompt_from_file: None,
+        }
+    }
+
+    /// The call of `quiet`, whose start profile has no place for a first prompt: the program
+    /// alone.
+    fn call_with_no_prompt_place() -> LaunchPreview {
+        LaunchPreview {
+            type_name: "quiet".to_owned(),
+            naming_rule: "{type}{n}".to_owned(),
+            words: vec![word(Some("claude-program"), "claude")],
+            extra_at: None,
+            has_prompt_place: false,
+            prompt_at: None,
+            made_at_save: vec!["name", "id"],
+            prompt_from_file: None,
+        }
+    }
+
+    /// A screen at the prompt step of `builder`.
+    fn at_prompt() -> Screen {
+        let mut screen = screen();
+        let asked = screen.on_key(key(KeyCode::Enter));
+        assert!(matches!(asked, Next::Preview(_)), "{asked:?}");
+        screen.on_answer(Answer::Call(call("")));
+        assert_eq!(screen.step(), Step::Prompt);
+        screen
+    }
+
+    /// A screen at the call step, with `PROMPT` and the extra word `--x`, given `answer`.
+    fn at_call(answer: Answer) -> Screen {
+        let mut screen = at_prompt();
+        assert_eq!(screen.on_paste(PROMPT), Next::Stay);
+        assert_eq!(screen.on_key(key(KeyCode::Tab)), Next::Stay);
+        assert_eq!(screen.step(), Step::Extra);
+        assert_eq!(screen.on_paste("--x"), Next::Stay);
+        assert_eq!(
+            screen.on_key(control('d')),
+            Next::Preview(Request {
+                type_name: "builder".to_owned(),
+                prompt: Some(PROMPT.to_owned()),
+                extra: vec!["--x".to_owned()],
+            })
+        );
+        screen.on_answer(answer);
+        assert_eq!(screen.step(), Step::Call);
+        screen
+    }
+
+    /// The frame of `screen` at `width` by `height`, as text, one line per row.
+    fn drawn(screen: &Screen, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test terminal");
+        terminal.draw(|frame| draw(screen, frame)).expect("a frame");
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A type with no start profile is listed with the core's words for why. When the core
+    /// refuses it, the screen stays at the list and shows the core's words; the next key clears
+    /// them. A pick asks the core with no prompt.
+    ///
+    /// Red: in `Screen::on_answer`, in the `Answer::Refused(words)` arm of the pick step,
+    /// replace its body with `self.step = Step::Prompt;`. Also red: in `Screen::pick_body`,
+    /// delete the `if let Some(words) = &row.not_startable { .. }` that draws the core's words.
+    #[test]
+    fn a_type_the_core_refuses_cannot_be_picked() {
+        let words = "stopped at the start line: agent type orch names no start profile";
+        let mut screen = screen();
+        assert!(drawn(&screen, 80, 24).contains(ORCH_WORDS));
+        assert_eq!(screen.on_key(letter('j')), Next::Stay);
+        match screen.on_key(key(KeyCode::Enter)) {
+            Next::Preview(request) => {
+                assert_eq!(request.type_name, "orch");
+                assert_eq!(request.prompt, None);
+            }
+            other => panic!("expected the core to be asked about orch, got {other:?}"),
+        }
+        screen.on_answer(Answer::Refused(words.to_owned()));
+        assert_eq!(screen.step(), Step::Pick);
+        assert_eq!(screen.note(), Some(words));
+        assert!(drawn(&screen, 100, 24).contains(words));
+        assert_eq!(screen.on_key(key(KeyCode::Down)), Next::Stay);
+        assert_eq!(screen.note(), None);
+    }
+
+    /// Typing letters narrows the list by name, and Enter picks the one row left.
+    ///
+    /// Red: in `Screen::shown`, change `.contains(&filter)` to `.contains("")`.
+    #[test]
+    fn typing_letters_narrows_the_list() {
+        let mut screen = screen();
+        for typed in "rese".chars() {
+            assert_eq!(screen.on_key(letter(typed)), Next::Stay);
+        }
+        let shown = drawn(&screen, 80, 24);
+        assert!(shown.contains("researcher"), "{shown}");
+        assert!(!shown.contains("builder"), "{shown}");
+        match screen.on_key(key(KeyCode::Enter)) {
+            Next::Preview(request) => assert_eq!(request.type_name, "researcher"),
+            other => panic!("expected a preview of researcher, got {other:?}"),
+        }
+    }
+
+    /// Esc goes back one step from every step and leaves from the first. q leaves from the
+    /// steps where a letter is not text, and is text in a box; Ctrl-C leaves from every step.
+    ///
+    /// Red: in `Screen::back`, change `Step::Call => self.step = Step::Extra,` to
+    /// `Step::Call => return Next::Leave,`.
+    #[test]
+    fn esc_goes_back_one_step_and_q_leaves() {
+        let mut walked = at_call(Answer::Call(call(PROMPT)));
+        for back_to in [Step::Extra, Step::Prompt, Step::Pick] {
+            assert_eq!(walked.on_key(key(KeyCode::Esc)), Next::Stay);
+            assert_eq!(walked.step(), back_to);
+        }
+        assert_eq!(walked.on_key(key(KeyCode::Esc)), Next::Leave);
+
+        assert_eq!(screen().on_key(letter('q')), Next::Leave);
+        let mut call_step = at_call(Answer::Call(call(PROMPT)));
+        assert_eq!(call_step.on_key(letter('q')), Next::Leave);
+
+        let mut prompt = at_prompt();
+        assert_eq!(prompt.on_key(letter('q')), Next::Stay);
+        assert_eq!(prompt.prompt_text(), "q");
+        assert_eq!(prompt.on_key(control('c')), Next::Leave);
+
+        let mut extra = at_prompt();
+        assert_eq!(extra.on_key(key(KeyCode::Tab)), Next::Stay);
+        assert_eq!(extra.step(), Step::Extra);
+        assert_eq!(extra.on_key(control('c')), Next::Leave);
+    }
+
+    /// A type whose start profile has no place for a prompt, as the core's preview says, skips
+    /// the prompt step, shows the core's words for why, and Esc from the extra words goes back
+    /// to the list.
+    ///
+    /// Red: in `Screen::on_answer`, change `self.prompt_skipped = call.no_prompt_place();` to
+    /// `self.prompt_skipped = None;`.
+    #[test]
+    fn a_profile_with_no_place_for_a_prompt_skips_the_prompt_step() {
+        let call = call_with_no_prompt_place();
+        let words = call.no_prompt_place().expect("the core's words");
+        let mut screen = screen();
+        assert!(matches!(screen.on_key(key(KeyCode::Enter)), Next::Preview(_)));
+        screen.on_answer(Answer::Call(call));
+        assert_eq!(screen.step(), Step::Extra);
+        let shown = drawn(&screen, 200, 24);
+        assert!(shown.contains(&words), "{shown}");
+        match screen.on_key(key(KeyCode::Tab)) {
+            Next::Preview(request) => assert_eq!(request.prompt, None),
+            other => panic!("expected a preview, got {other:?}"),
+        }
+        assert_eq!(screen.on_key(key(KeyCode::Esc)), Next::Stay);
+        assert_eq!(screen.step(), Step::Pick);
+    }
+
+    /// A paste that holds line breaks goes into the prompt box whole, as text, and does not
+    /// move on.
+    ///
+    /// Red: in `Screen::on_paste`, change `self.text_box().insert(&text);` to
+    /// `return self.next_step();`.
+    #[test]
+    fn a_paste_with_line_breaks_goes_into_the_prompt_whole() {
+        let mut screen = at_prompt();
+        assert_eq!(screen.on_paste("one\r\ntwo\nthree"), Next::Stay);
+        assert_eq!(screen.step(), Step::Prompt);
+        assert_eq!(screen.prompt_text(), "one\ntwo\nthree");
+    }
+
+    /// Left, Right, Home, End, Backspace and Delete move and cut whole letters, also a letter of
+    /// two bytes.
+    ///
+    /// Red: in `TextBox::left`, change its body to `self.cursor = self.cursor.saturating_sub(1);`,
+    /// which stands inside a two-byte letter and panics on the cut.
+    #[test]
+    fn the_text_box_edits_on_character_boundaries() {
+        let mut screen = at_prompt();
+        for typed in ['a', 'é', 'b'] {
+            assert_eq!(screen.on_key(letter(typed)), Next::Stay);
+        }
+        for code in [KeyCode::Left, KeyCode::Backspace] {
+            assert_eq!(screen.on_key(key(code)), Next::Stay);
+        }
+        assert_eq!(screen.prompt_text(), "ab");
+        assert_eq!(screen.on_key(letter('ü')), Next::Stay);
+        assert_eq!(screen.prompt_text(), "aüb");
+        for code in [KeyCode::Home, KeyCode::Right, KeyCode::Delete] {
+            assert_eq!(screen.on_key(key(code)), Next::Stay);
+        }
+        assert_eq!(screen.prompt_text(), "ab");
+        for code in [KeyCode::End, KeyCode::Backspace] {
+            assert_eq!(screen.on_key(key(code)), Next::Stay);
+        }
+        assert_eq!(screen.prompt_text(), "a");
+    }
+
+    /// The call frame holds the type, its naming rule and the sentence on what the start makes,
+    /// every word with its source, the mark on a word the save makes, the extra word at the
+    /// place the core names, and only the first line and the size of the prompt.
+    ///
+    /// Red: in `Screen::call_view`, change `if extra_at == Some(at) {` to `if false {`, so
+    /// the extra word is not shown at its place. Also red: there, change
+    /// `let prompt_at = call.prompt_at;` to `let prompt_at = None;`, so the prompt is shown
+    /// whole.
+    #[test]
+    fn the_call_frame_shows_every_word_with_its_source() {
+        let screen = at_call(Answer::Call(call(PROMPT)));
+        let shown = drawn(&screen, 80, 24);
+        for line in [
+            "4 of 5: the whole call",
+            "agent type builder",
+            "naming rule {type}{n}: the name and the short id are made when you start it",
+            "before: A=1",
+            "claude-program: claude",
+            "claude-name: --name",
+            "claude-name: {name}  (made when you start it)",
+            "yours: --x",
+            "claude-first-prompt: line one … (2 lines, 17 bytes)",
+            "Enter start",
+        ] {
+            assert!(shown.contains(line), "{line:?} in:\n{shown}");
+        }
+        assert!(!shown.contains("line two"), "{shown}");
+        let yours = shown.find("yours: --x").expect("the extra word");
+        let prompt = shown.find("claude-first-prompt").expect("the prompt");
+        assert!(yours < prompt, "the extra word stands before the prompt:\n{shown}");
+    }
+
+    /// A refusal by the core is drawn in the core's own words, with the way back, and Enter
+    /// starts nothing.
+    ///
+    /// Red: in `Screen::call_rows`, change `Row::new(Kind::Word, words.clone()),` to
+    /// `Row::new(Kind::Word, "refused"),`.
+    #[test]
+    fn a_core_refusal_is_drawn_in_its_own_words() {
+        let words = "stopped at the start line: the start line names no program";
+        let mut screen = at_call(Answer::Refused(words.to_owned()));
+        let shown = drawn(&screen, 80, 24);
+        assert!(shown.contains(words), "{shown}");
+        assert!(shown.contains("Esc to go back"), "{shown}");
+        assert_eq!(screen.on_key(key(KeyCode::Enter)), Next::Stay);
+    }
+
+    /// At 60 by 16 a call longer than the body draws without a panic and marks the lines below;
+    /// scrolling down marks the lines above. A long prompt draws too.
+    ///
+    /// Red: in `window`, delete the `if end < len { ... }` that pushes the "more below" mark.
+    #[test]
+    fn a_small_frame_draws_and_marks_more_below() {
+        let mut long = call(PROMPT);
+        let tail = long.words.split_off(2);
+        long.words
+            .extend((0..30).map(|n| word(Some("claude-program"), &format!("--flag-{n}"))));
+        long.words.extend(tail);
+        long.extra_at = Some(long.words.len() - 1);
+        long.prompt_at = long.extra_at;
+        let mut screen = at_call(Answer::Call(long));
+        let shown = drawn(&screen, 60, 16);
+        assert!(shown.contains("more below"), "{shown}");
+        assert!(!shown.contains("more above"), "{shown}");
+        for _ in 0..5 {
+            assert_eq!(screen.on_key(key(KeyCode::Down)), Next::Stay);
+        }
+        assert!(drawn(&screen, 60, 16).contains("more above"));
+
+        let mut prompt = at_prompt();
+        assert_eq!(prompt.on_paste(&"a long line of the prompt ".repeat(40)), Next::Stay);
+        assert_eq!(prompt.on_paste("\n".repeat(30).as_str()), Next::Stay);
+        assert!(drawn(&prompt, 60, 16).contains("more above"));
+    }
+}
