@@ -431,7 +431,9 @@ impl Client {
     }
 
     /// Attaches to `session` only if the daemon holds it; one it does not is
-    /// [`ClientError::NoSession`], and nothing is started.
+    /// [`ClientError::NoSession`], and nothing is started. One made for a space
+    /// whose opener has not let go of it yet is [`ClientError::Refused`] as not
+    /// ready, and its opener keeps it; so is a plain [`Client::open`] of it.
     pub fn attach(socket: &Path, session: &str, timeout: Duration) -> Result<Self, ClientError> {
         let mut conn = Conn::connect(socket, timeout)?;
         conn.write_json(
@@ -907,8 +909,8 @@ impl Writer {
 }
 
 /// Every session the daemon on `socket` holds, running or ended but not yet
-/// reported. A session made for a space is listed once its opener has typed
-/// into it or let go of it.
+/// reported. A session made for a space is listed once its opener lets go of
+/// it, whatever the opener typed into it.
 pub fn list(socket: &Path, timeout: Duration) -> Result<Vec<Listed>, ClientError> {
     let mut conn = Conn::connect(socket, timeout)?;
     conn.write(Tag::List, &[])?;
@@ -1068,7 +1070,7 @@ pub fn handover(
 
 /// A connection on which the daemon announces each session as it becomes
 /// attachable: an ordinary session as it is created, one made for a space
-/// once its opener has typed into it or let go of it. A handover ends the
+/// once its opener lets go of it, whatever it typed. A handover ends the
 /// connection; a caller then watches again and lists.
 pub struct Watch {
     stream: UnixStream,

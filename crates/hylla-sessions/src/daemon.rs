@@ -355,6 +355,12 @@ pub(crate) struct Core {
 const MOVING_WORDS: &str =
     "the terminal service is moving to a newer version; try again in a moment";
 
+/// What a plain open, or an attach that does not resume, of a session made for
+/// a space is told while its creator has not let go of it. It names nothing the
+/// asker did not send.
+const NOT_READY_WORDS: &str =
+    "this terminal is not ready yet: its maker has not let go of it; try again once it is listed";
+
 impl Core {
     pub(crate) fn new(timeouts: Timeouts, host: Option<Host>) -> Self {
         Self {
@@ -461,6 +467,8 @@ impl Core {
     /// that never came back, so a shell is never stopped for good. An assigned
     /// session nobody holds becomes attachable news: now, one no moved client
     /// is coming back to; at `deadline`, one whose client never came back.
+    /// Only a daemon that rolled a handover back still holds such a session:
+    /// one that took sessions over holds none hidden.
     pub(crate) fn release_held_at(self: &Arc<Self>, deadline: Instant) {
         self.ready_unheld();
         let core = Arc::downgrade(self);
@@ -503,7 +511,7 @@ impl Core {
     /// Makes attachable news of every assigned session nobody holds: no opener
     /// is still making or holding it, no client is attached, and none is
     /// coming back to it, so its opener has let go. An opener still in its
-    /// create makes the session news itself, when it types or lets go.
+    /// create makes the session news itself, when it lets go.
     fn ready_unheld(&self) {
         let all: Vec<(String, Arc<Session>)> = lock(&self.sessions)
             .iter()
@@ -868,8 +876,9 @@ pub(crate) enum ExitSource {
     Unwatched,
 }
 
-/// What a person reads in a list of sessions to tell them apart, and whether
-/// the list shows the session yet, kept across a handover.
+/// What a person reads in a list of sessions to tell them apart, which a
+/// handover carries, and whether this daemon lists the session yet, which a
+/// handover does not carry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct About {
     #[serde(default)]
@@ -885,13 +894,19 @@ pub(crate) struct About {
     /// The space it was opened in; `None` for an ordinary terminal.
     #[serde(default)]
     pub(crate) space: Option<String>,
-    /// Opened in a space, and its opener has neither typed into it nor let go
-    /// of it: it is not attachable news yet, so no listing shows it and no
-    /// watcher hears of it. Another client attaching then would take it from
-    /// its opener before the opener's line is in. Carried across a handover,
-    /// so a moved opener still types first in the next daemon. Absent from a
-    /// daemon that kept no such mark, whose sessions are all news.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Opened in a space, and its opener has not let go of it yet: it is not
+    /// attachable news, so no listing shows it and no watcher hears of it, and
+    /// a plain open or an attach that does not resume is refused as not ready.
+    /// An attach that resumes goes on, as the daemon cannot tell another
+    /// client's resume from its opener's own, and a dismiss, rename or own by
+    /// name still reaches it.
+    /// It stays hidden whatever the opener types; only the opener's end makes
+    /// it news, or, for an opener told to move that never came back, the
+    /// deadline that releases it. The daemon puts no bound of its own on an
+    /// opener whose connection stays open. Never carried across a handover:
+    /// every session a daemon takes over is listed there at once, typed into
+    /// or not, and no watcher hears of it.
+    #[serde(skip)]
     pub(crate) pending: bool,
 }
 
@@ -1410,7 +1425,6 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         core,
         opened: created,
         holds: created,
-        owed: false,
     };
     if created && crate::handover::fault(OPEN_WAITS_FOR_HANDOVER_FAULT) {
         wait_for_count(core, Instant::now() + timeouts.open);
@@ -1436,10 +1450,16 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             let message = MOVING_WORDS.to_owned();
             return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
         }
-        // An attach that does not resume takes the session from whoever holds
-        // it, so its opener has let go. Marked before the answer, so a listing
-        // asked for after it shows the session.
-        let_go.owed = from.is_none() && !created && session.take_pending();
+        // Under the sink lock, as every attach: a plain open or a fresh attach
+        // of a session its creator has not let go of is refused. A resume goes
+        // on: it is a client moving its own connection, such as an opener
+        // coming back after a move, and refusing it would cut that opener off
+        // from its session. The daemon cannot tell whose resume it is.
+        if !created && from.is_none() && lock(&session.about).pending {
+            drop(sink);
+            let message = NOT_READY_WORDS.to_owned();
+            return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+        }
         let truncated = sink.ring.truncated();
         let offset = sink.ring.written();
         let resumed = from.and_then(|from| sink.ring.since(from)).is_some();
@@ -1493,26 +1513,18 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         // One client per session: a second window takes the session over.
         sink.client.replace((id, stream.try_clone()?))
     };
-    if std::mem::take(&mut let_go.owed) {
-        core.announce(&held_name, &session);
-    }
     // Outside the sink lock: a previous client that stopped reading costs
     // this attach its write timeout, never the session's output.
     if let Some((previous_id, previous)) = previous {
         end_with(previous_id, previous, Tag::TakenOver, &[]);
     }
     let mut told_terminal_closed = false;
-    let mut typed = false;
     let ended = loop {
         match proto::read_frame(&mut stream) {
             Ok(Some((Tag::Input, bytes))) => {
+                // Input leaves an assigned session hidden: it is news only once
+                // its opener lets go.
                 let written = pty::write_input(&mut lock(&session.input), &bytes, timeouts.input);
-                // The opener's first input is in the terminal, or never will
-                // be: the session is news from now on.
-                if !typed {
-                    typed = true;
-                    core.make_ready(&held_name, &session);
-                }
                 match written {
                     Ok(()) => {}
                     Err(InputError::Stalled { undelivered }) => {
@@ -1734,7 +1746,8 @@ fn with_foreground(mut listed: Listed, session: &Session) -> Listed {
 /// Makes the session a connection is attached to attachable news once that
 /// connection lets go of it, however it ends. A connection told its session
 /// is moving is not letting go: its client follows the session to the next
-/// daemon, and types or lets go there.
+/// daemon, which lists the session at once. Its opener's end still makes news
+/// of a session no one holds any more.
 struct LetGo<'a> {
     id: u64,
     name: String,
@@ -1745,8 +1758,6 @@ struct LetGo<'a> {
     /// This connection made the session, or was attached to it: its end lets
     /// go. One refused before it attached never held it.
     holds: bool,
-    /// The session was made news on this connection and is not announced yet.
-    owed: bool,
 }
 
 impl Drop for LetGo<'_> {
@@ -1755,25 +1766,27 @@ impl Drop for LetGo<'_> {
             self.session.opening.store(false, Ordering::Release);
         }
         let moved = self.core.was_moved(self.id);
-        if self.owed {
-            self.core.announce(&self.name, &self.session);
-            return;
-        }
         if self.holds && !moved {
             self.core.make_ready(&self.name, &self.session);
+        } else if self.opened && moved {
+            // An opener cut off after a rolled-back move can end after the
+            // release deadline, which passed its session over as still opening.
+            self.core.ready_unheld();
         }
     }
 }
 
-/// How many bytes of news a watcher may have waiting before it is dropped as
-/// one that stopped reading. One entry is always taken while none waits, so
-/// a watcher is never dropped for one large entry alone.
+/// The backlog, in bytes of news waiting in a watcher's queue, past which the
+/// watcher is dropped as one that stopped reading. It bounds the backlog, not
+/// the memory: an entry is refused only when others wait and it would take the
+/// queue past this, so an empty queue takes one entry of any size, and the
+/// entry being written has left the queue and is not counted.
 const WATCH_QUEUE_BYTES: usize = 1024 * 1024;
 
 /// A connection that asked to hear of each session as it becomes attachable.
 /// Its own thread writes the news, so a watcher that stops reading stalls only
-/// that thread; once its queue is full it is dropped, and never holds the
-/// daemon or another client.
+/// that thread; once its backlog passes [`WATCH_QUEUE_BYTES`] it is dropped,
+/// and never holds the daemon or another client.
 struct Watcher {
     id: u64,
     queue: Mutex<WatchQueue>,
@@ -2016,7 +2029,7 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
     lock(&core.closed).remove(&open.session);
     drop(map);
     // An ordinary session is news at once; one made for a space once its
-    // opener types into it or lets go of it.
+    // opener lets go of it.
     if open.space.is_none() {
         core.announce(&open.session, &session);
     }

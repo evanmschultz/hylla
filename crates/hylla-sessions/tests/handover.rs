@@ -1718,7 +1718,7 @@ fn a_handover_that_succeeds_between_an_open_and_its_attach_carries_the_session_a
 
 /// Waits until the daemon on `socket` holds `session`, asking by a rename
 /// that changes nothing: a session made for a space is not listed before its
-/// opener has typed into it or let go of it, and asking must not attach to it.
+/// opener lets go of it, and asking must not attach to it.
 /// The rename clears the name, which changes nothing only for a session made
 /// with none; one made with a name would lose it here.
 fn held_until(socket: &Path, session: &str) {
@@ -1737,14 +1737,16 @@ fn news_on(watching: &mut hylla_sessions::Watch) -> Listed {
     }
 }
 
-/// A handover ends every watch with the old daemon. The new daemon lists the
-/// sessions it carried and sends no news of them, an assigned session whose
-/// opener typed before the handover among them; an assigned session whose
-/// opener had not typed is carried unlisted, and becomes news once that
-/// opener, moved with it, types. It fails when the watch outlives the old
-/// daemon, when a carried session is announced or a ready one is not listed,
-/// or when the waiting assigned session is listed before its opener types or
-/// never announced after.
+/// A handover ends every watch with the old daemon. The new daemon lists every
+/// session it carried at once, with its space, and sends no news of any: an
+/// ordinary one; an assigned one whose creator typed and still held it, so
+/// the old daemon kept it hidden; and an assigned one whose creator had not
+/// typed, listed without another keystroke. A watcher that watches the new
+/// daemon again gets them from the listing, and typing after the move owes
+/// no news of them. It fails when the old daemon shows a held session, when
+/// the watch outlives the old daemon, when a carried session is missing from
+/// the new listing or lost its space, or when one is announced after the new
+/// watch begins; news sent before that watch is not seen here.
 #[test]
 fn a_handover_ends_the_watch_and_the_new_daemon_lists_what_it_carried_with_no_news() {
     let dir = socket_dir();
@@ -1772,6 +1774,16 @@ fn a_handover_ends_the_watch_and_the_new_daemon_lists_what_it_carried_with_no_ne
         hylla_sessions::Created::AlreadyThere => panic!("a new session was said to be there"),
     };
     let mut before = hylla_sessions::watch(&socket, TIMEOUT).expect("watch");
+    let held: Vec<String> = list(&socket, TIMEOUT)
+        .expect("list the old daemon")
+        .into_iter()
+        .map(|l| l.session)
+        .collect();
+    assert_eq!(
+        held,
+        ["typed"],
+        "the old daemon showed a session its creator holds"
+    );
 
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
     let _new = Adopted::new(new_pid);
@@ -1782,11 +1794,19 @@ fn a_handover_ends_the_watch_and_the_new_daemon_lists_what_it_carried_with_no_ne
     }
 
     let mut after = hylla_sessions::watch(&socket, TIMEOUT).expect("watch the new daemon");
-    let names =
-        |listed: Vec<Listed>| -> Vec<String> { listed.into_iter().map(|l| l.session).collect() };
+    let rows: Vec<(String, Option<String>)> = list(&socket, TIMEOUT)
+        .expect("list")
+        .into_iter()
+        .map(|l| (l.session, l.space))
+        .collect();
+    let space = |s: &str| Some(s.to_owned());
     assert_eq!(
-        names(list(&socket, TIMEOUT).expect("list")),
-        ["done", "typed"]
+        rows,
+        [
+            ("assigned".to_owned(), space("space-7")),
+            ("done".to_owned(), space("space-3")),
+            ("typed".to_owned(), None),
+        ]
     );
     // News comes in order: the marker's first means none came for a carried
     // session before it.
@@ -1798,13 +1818,83 @@ fn a_handover_ends_the_watch_and_the_new_daemon_lists_what_it_carried_with_no_ne
         .send(b"echo as$((1+1))signed\n")
         .expect("send after the move");
     opener.wait_for("the line", |t| t.contains("as2signed"));
-    let news = news_on(&mut after);
-    assert_eq!(news.session, "assigned");
-    assert_eq!(news.space.as_deref(), Some("space-7"));
-    assert_eq!(
-        names(list(&socket, TIMEOUT).expect("list")),
-        ["assigned", "done", "mark", "typed"]
+    let _second = Client::open(&socket, &shell("mark2"), TIMEOUT).expect("open the marker");
+    assert_eq!(news_on(&mut after).session, "mark2");
+}
+
+/// The handover's bound in the test below: how long a daemon that rolled back
+/// keeps a moved client's session held for it.
+#[cfg(debug_assertions)]
+const HELD_MS: u64 = 5000;
+
+/// A creator told to move by a handover that then rolls back, and that never
+/// comes back, keeps its session made for a space hidden only until the
+/// rolled-back daemon's release deadline: until then no listing shows it, no
+/// watcher hears of it and a plain open is refused as not ready; at the
+/// deadline it is news once, listed with its space, and attachable. The
+/// creator here is a client that is never read again, so it never follows. It
+/// fails when such a session stays hidden past the deadline, when it shows
+/// before it, or when it is announced twice. A release build reads no test
+/// fault.
+#[cfg(debug_assertions)]
+#[test]
+fn an_assigned_session_whose_moved_creator_never_comes_back_is_listed_at_the_deadline() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let _old = Daemon::start(&socket, Some("old-rolls-back-after-owned"));
+    let assigned = Open {
+        space: Some("space-7".into()),
+        ..shell("assigned")
+    };
+    let _creator = match Client::create(&socket, &assigned, TIMEOUT).expect("create") {
+        hylla_sessions::Created::New(client) => client,
+        hylla_sessions::Created::AlreadyThere => panic!("a new session was said to be there"),
+    };
+
+    let handed = hand_over(&socket, HELD_MS);
+    assert!(
+        matches!(handed, Err(ClientError::HandoverFailed(_))),
+        "{handed:?}"
     );
+    let mut watching = hylla_sessions::watch(&socket, TIMEOUT).expect("watch");
+    let names = |socket: &Path| -> Vec<String> {
+        list(socket, TIMEOUT)
+            .expect("list")
+            .into_iter()
+            .map(|l| l.session)
+            .collect()
+    };
+    assert_eq!(
+        names(&socket),
+        Vec::<String>::new(),
+        "shown before the deadline"
+    );
+    match Client::open(&socket, &assigned, TIMEOUT) {
+        Err(ClientError::Refused(why)) => assert!(why.contains("not ready yet"), "{why}"),
+        other => panic!(
+            "a plain open before the deadline: {:?}",
+            other.map(|c| c.attached())
+        ),
+    }
+    // News comes in order: the marker's coming first means none came for the
+    // held session before it.
+    let _mark = Client::open(&socket, &shell("mark"), TIMEOUT).expect("open the marker");
+    assert_eq!(news_on(&mut watching).session, "mark");
+
+    let at_deadline = match watching.next_opened(Duration::from_millis(HELD_MS) + TIMEOUT) {
+        Ok(Some(news)) => news,
+        other => panic!("no news of the held session by its deadline: {other:?}"),
+    };
+    assert_eq!(
+        (at_deadline.session.as_str(), at_deadline.space.as_deref()),
+        ("assigned", Some("space-7"))
+    );
+    assert_eq!(names(&socket), ["assigned", "mark"]);
+    let mut again = Client::attach(&socket, "assigned", TIMEOUT).expect("attach at the deadline");
+    again.send(b"echo de$((1+1))adline\n").expect("send");
+    read_until(&mut again, "de2adline");
+    let _second = Client::open(&socket, &shell("mark2"), TIMEOUT).expect("open the marker");
+    assert_eq!(news_on(&mut watching).session, "mark2");
 }
 
 /// One request on a connection that already said hello, and the frame that

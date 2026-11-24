@@ -108,8 +108,16 @@ pub enum Tag {
     /// connection closes and the session keeps running.
     InputStalled = 16,
     /// Daemon → client, the whole answer to [`Tag::List`]: a JSON array of
-    /// [`Listed`]. A session made for a space is in it once its opener has
-    /// typed into it or let go of it; see [`Tag::Opened`].
+    /// [`Listed`]. An ordinary session is in it from its creation. One made
+    /// for a space is left out while its opener holds it, typed into or not,
+    /// and is in it once that opener lets go (detaches or closes the
+    /// connection). Meanwhile a plain open or an attach that does not resume
+    /// is refused as not ready yet. An attach that resumes goes on, as the
+    /// daemon cannot tell another client's resume from the opener's own, and a
+    /// request that names the session, such as a dismiss, still reaches it. The
+    /// daemon puts no bound of its own on this: it stays hidden while the
+    /// opener's connection is open. A daemon that took sessions over at an
+    /// update lists every one at once; see [`Tag::Opened`].
     Listing = 17,
     /// Daemon → client, in place of `Attached`: [`NoSession`]; an
     /// [`Tag::Attach`] named a session this daemon does not hold.
@@ -170,17 +178,23 @@ pub enum Tag {
     AlreadyThere = 34,
     /// Client → daemon, the request after `Hello`, no payload: the daemon
     /// answers [`Tag::Watching`] and keeps the connection open, sending a
-    /// [`Tag::Opened`] for each session that becomes attachable. Any frame the
-    /// client sends after it, or its close, ends the watch. A daemon that
-    /// predates it cannot read the tag and refuses the connection.
+    /// [`Tag::Opened`] for each session that becomes attachable in this
+    /// daemon. A handover ends the watch: a client watches the new daemon
+    /// again and lists what it took over. Any frame the client sends after
+    /// it, or its close, ends the watch. A daemon that predates it cannot read
+    /// the tag and refuses the connection.
     Watch = 35,
     /// Daemon → client, no payload: the answer to [`Tag::Watch`]. Every
     /// session that becomes attachable after it is announced on this
-    /// connection, so a listing asked for after it misses none.
+    /// connection, so a listing asked for after it misses none. A watcher
+    /// whose waiting news passes the daemon's backlog bound is dropped.
     Watching = 36,
     /// Daemon → a watching client: one [`Listed`], a session that has just
-    /// become attachable. An ordinary session is news as it is created; one
-    /// made for a space once its opener has typed into it or let go of it.
+    /// become attachable. An ordinary session is news as it is created. One
+    /// made for a space is news once, when its opener lets go of it; what the
+    /// opener types does not make it news. Until then a plain open or an
+    /// attach that does not resume is refused. A session a daemon took over at an
+    /// update is never announced there: it is listed at once.
     /// A session can be both in a listing asked for after [`Tag::Watching`]
     /// and announced, never in neither, so a client keeps one entry per
     /// `session`.

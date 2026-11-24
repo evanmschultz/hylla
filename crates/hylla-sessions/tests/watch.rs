@@ -1,6 +1,6 @@
 //! The news of a new session: a watcher hears of each session as it becomes
 //! attachable, and a session made for a space becomes attachable only once its
-//! opener has typed into it or let go of it. Drives the real binary over its
+//! creator lets go of it, whatever it typed. Drives the real binary over its
 //! socket, with real shells.
 
 #![cfg(unix)]
@@ -150,26 +150,32 @@ fn marker(socket: &Path, cwd: &Path, watching: &mut Watch, name: &str) -> Client
     client
 }
 
-/// THE ACCEPTANCE TEST. A session made for a space is neither listed nor
-/// announced while its opener holds it and has typed nothing; the opener's
-/// first line makes it news exactly once, listed with its space, and the
-/// shell runs that line exactly once. It fails when the session is listed or
-/// announced before the line, never announced after it, announced twice, or
-/// when the line runs other than once.
+/// THE ACCEPTANCE TEST, the interval control. A session made for a space
+/// stays hidden while its creator holds it, even once the creator's line has
+/// run: a watcher registered before the create hears nothing of it, and a
+/// listing leaves it out. Once the creator lets go it is news exactly once,
+/// listed with its space, and the shell ran the line exactly once. It fails
+/// when the line makes the session news or listed, when letting go does not
+/// make it news, when it is announced twice, or when the line runs other than
+/// once.
 #[test]
-fn an_assigned_session_is_news_only_once_its_opener_has_typed() {
+fn an_assigned_session_is_news_only_once_its_creator_lets_go_after_its_line() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut held = opener(&daemon.socket, &in_space("a", work.path(), "space-7"));
     let mut watching = watch(&daemon.socket, TIMEOUT).expect("watch");
-    assert_eq!(names(&daemon.socket), Vec::<String>::new());
-    let _first = marker(&daemon.socket, work.path(), &mut watching, "mark");
+    let mut held = opener(&daemon.socket, &in_space("a", work.path(), "space-7"));
 
     let hits = work.path().join("hits");
     let line = format!("echo hit >> '{}'; echo do$((1+1))ne\n", hits.display());
     held.send(line.as_bytes()).expect("the line");
     read_until(&mut held, "do2ne");
+    // News comes in order: the marker's coming first means none came for the
+    // assigned session while its creator held it.
+    let _first = marker(&daemon.socket, work.path(), &mut watching, "mark");
+    assert_eq!(names(&daemon.socket), ["mark"]);
+
+    drop(held);
     let news = next(&mut watching);
     assert_eq!(news.session, "a");
     assert_eq!(news.space.as_deref(), Some("space-7"));
@@ -177,7 +183,7 @@ fn an_assigned_session_is_news_only_once_its_opener_has_typed() {
         .expect("list")
         .into_iter()
         .find(|l| l.session == "a")
-        .expect("listed once its opener typed");
+        .expect("listed once its creator let go");
     assert_eq!(row.space.as_deref(), Some("space-7"));
     let _second = marker(&daemon.socket, work.path(), &mut watching, "mark2");
     assert_eq!(
@@ -186,15 +192,46 @@ fn an_assigned_session_is_news_only_once_its_opener_has_typed() {
     );
 }
 
-/// A session made for a space whose opener lets go without typing is news
-/// then. It fails when letting go leaves the session hidden, or when it was
-/// news before.
+/// `in_space`, whose program writes each line its terminal passes it to
+/// `out`, so what reached the terminal can be read back exactly.
+fn recording(session: &str, cwd: &Path, space: &str, out: &Path) -> Open {
+    let script = format!("exec cat > '{}'", out.display());
+    Open {
+        argv: vec!["/bin/sh".into(), "-c".into(), script],
+        ..in_space(session, cwd, space)
+    }
+}
+
+/// What `file` holds once it ends with `end`, which must be within the bound.
+fn written_within(file: &Path, end: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = std::fs::read_to_string(file).unwrap_or_default();
+        if now.ends_with(end) {
+            return now;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{file:?} never ended with {end:?}: {now:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A session made for a space whose creator lets go having written nothing
+/// is news then, once, and listed with its space, and its program received
+/// nothing. Being listed proves no launch: it says only that the creator let
+/// go, and nothing was ever typed here. It fails when letting go leaves the
+/// session hidden, when it was news before, when it is announced twice, or
+/// when any byte reached its terminal before the test's own line.
 #[test]
-fn an_assigned_session_is_news_once_its_opener_lets_go_without_typing() {
+fn an_assigned_session_is_news_once_its_creator_lets_go_without_typing() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let held = opener(&daemon.socket, &in_space("a", work.path(), "space-7"));
+    let got = work.path().join("got");
+    let open = recording("a", work.path(), "space-7", &got);
+    let held = opener(&daemon.socket, &open);
     let mut watching = watch(&daemon.socket, TIMEOUT).expect("watch");
     assert_eq!(names(&daemon.socket), Vec::<String>::new());
     let _first = marker(&daemon.socket, work.path(), &mut watching, "mark");
@@ -204,6 +241,13 @@ fn an_assigned_session_is_news_once_its_opener_lets_go_without_typing() {
     assert_eq!(news.session, "a");
     assert_eq!(news.space.as_deref(), Some("space-7"));
     assert_eq!(names(&daemon.socket), ["a", "mark"]);
+    let _second = marker(&daemon.socket, work.path(), &mut watching, "mark2");
+
+    // The program takes its input in order, so anything sent before the
+    // test's own line would be in the file ahead of it.
+    let mut after = Client::attach(&daemon.socket, "a", TIMEOUT).expect("attach");
+    after.send(b"end\n").expect("the test's line");
+    assert_eq!(written_within(&got, "end\n"), "end\n");
 }
 
 /// An ordinary session is news as it is made, and listed at once. It fails
@@ -281,39 +325,63 @@ fn a_session_made_right_after_the_watch_is_answered_is_news() {
     assert_eq!(next(&mut watching).session, "p");
 }
 
-/// Another client that attaches without resuming takes a session made for a
-/// space from its opener, who has typed nothing: the session is news then,
-/// once, and listed with its space before that attach is answered. It fails
-/// when such an attach leaves the session hidden, or when the opener's end
-/// announces it again.
+/// While its creator holds a session made for a space, nobody else can take
+/// it: a plain open and an attach that does not resume are each refused as not
+/// ready yet, and a create answers that it is already there. None of them
+/// starts, takes over or shows anything. Once the creator lets go, the same
+/// plain open attaches. It fails when another client takes the session from
+/// its creator before the creator lets go, when a refusal costs the creator
+/// its terminal, when the session shows or is news before the creator lets
+/// go, or when the refusal outlives the creator's hold.
 #[test]
-fn an_attach_that_takes_an_assigned_session_from_its_opener_makes_it_news_once() {
+fn a_plain_open_or_attach_of_a_session_its_creator_holds_is_refused_as_not_ready() {
     let dir = socket_dir();
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut held = opener(&daemon.socket, &in_space("a", work.path(), "space-7"));
     let mut watching = watch(&daemon.socket, TIMEOUT).expect("watch");
-    assert_eq!(names(&daemon.socket), Vec::<String>::new());
+    let open = in_space("a", work.path(), "space-7");
+    let mut held = opener(&daemon.socket, &open);
 
-    let taker = Client::attach(&daemon.socket, "a", TIMEOUT).expect("attach");
-    assert_eq!(taker.attached().space.as_deref(), Some("space-7"));
-    assert_eq!(names(&daemon.socket), ["a"]);
+    match Client::open(&daemon.socket, &open, TIMEOUT) {
+        Err(ClientError::Refused(why)) => assert!(why.contains("not ready yet"), "{why}"),
+        other => panic!(
+            "a plain open of a held session: {:?}",
+            other.map(|c| c.attached())
+        ),
+    }
+    match Client::attach(&daemon.socket, "a", TIMEOUT) {
+        Err(ClientError::Refused(why)) => assert!(why.contains("not ready yet"), "{why}"),
+        other => panic!(
+            "an attach to a held session: {:?}",
+            other.map(|c| c.attached())
+        ),
+    }
+    let again = Client::create(&daemon.socket, &open, TIMEOUT).expect("create");
+    assert!(
+        matches!(again, Created::AlreadyThere),
+        "a held session was made again"
+    );
+
+    // A take-over would end the creator's connection before this output.
+    held.send(b"echo st$((1+1))ill\n")
+        .expect("the creator's line");
+    read_until(&mut held, "st2ill");
+    // News comes in order: the marker's coming first means none came for the
+    // held session.
+    let _first = marker(&daemon.socket, work.path(), &mut watching, "mark");
+    assert_eq!(names(&daemon.socket), ["mark"]);
+
+    drop(held);
     let news = next(&mut watching);
     assert_eq!(
         (news.session.as_str(), news.space.as_deref()),
         ("a", Some("space-7"))
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        assert!(Instant::now() < deadline, "the opener was never taken over");
-        match held.next_event() {
-            Err(ClientError::TakenOver) => break,
-            Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
-            other => panic!("waiting for the take-over: {other:?}"),
-        }
-    }
-    drop(held);
-    let _mark = marker(&daemon.socket, work.path(), &mut watching, "mark");
+    let mut after = Client::open(&daemon.socket, &open, TIMEOUT).expect("an open once let go");
+    assert!(!after.attached().created);
+    after.send(b"echo ag$((1+1))ain\n").expect("send");
+    read_until(&mut after, "ag2ain");
+    let _second = marker(&daemon.socket, work.path(), &mut watching, "mark2");
 }
 
 /// A daemon from before the watch refuses it, and the client says so as its
