@@ -121,6 +121,10 @@ pub enum LaunchReport {
         /// number for a launch a terminal signal stopped and 1 for every other stop; 2 for a
         /// line this command refuses, as for its other usage errors.
         exit: u8,
+        /// The core's words when the given name is taken: the launch screen then asks for the
+        /// name again. `None` for every other stop.
+        #[serde(skip)]
+        name_taken: Option<String>,
     },
 }
 
@@ -185,6 +189,7 @@ pub async fn run(env: &HostEnv, args: LaunchArgs) -> anyhow::Result<LaunchReport
         return Ok(LaunchReport::Stopped {
             stop: NAME_NEEDS_TYPE.to_owned(),
             exit: 2,
+            name_taken: None,
         });
     }
     if args.agent_type.is_none() && args.saved.is_none() {
@@ -353,6 +358,7 @@ pub(crate) mod unix {
         LaunchReport::Stopped {
             stop: err.to_string(),
             exit: err.exit_status(),
+            name_taken: err.name_taken(),
         }
     }
 }
