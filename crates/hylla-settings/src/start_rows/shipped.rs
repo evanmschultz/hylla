@@ -888,7 +888,8 @@ fn held_back(refusal: StartRowsError) -> Result<StartRowsHeldBack, SettingsError
         | StartRowsError::NamedByProfiles { .. }
         | StartRowsError::ComponentIsYours { .. }
         | StartRowsError::ProfileIsYours { .. }
-        | StartRowsError::ResetNeedsComponent { .. }) => {
+        | StartRowsError::ResetNeedsComponent { .. }
+        | StartRowsError::Unfilled { .. }) => {
             Err(SettingsError::StartRowRefused(Box::new(refusal)))
         }
     }
@@ -1178,7 +1179,7 @@ mod tests {
     use super::*;
     use crate::key_shape::KeyRule;
     use crate::launcher_arguments::Values;
-    use crate::{StartComponent, StartProfile};
+    use crate::{LineSource, LineWord, StartComponent, StartProfile};
 
     const CS: &str = START_COMPONENT_SEED_SET;
     const PS: &str = START_PROFILE_SEED_SET;
@@ -1528,15 +1529,13 @@ mod tests {
     }
 
     /// The components this release ships, in file order.
-    const SHIPPED_COMPONENTS: [&str; 13] = [
+    const SHIPPED_COMPONENTS: [&str; 11] = [
         "claude-program",
         "claude-name",
         "claude-agent-type",
         "claude-model",
-        "claude-settings",
         "claude-permission-mode",
         "claude-board-connection",
-        "claude-only-board-connection",
         "claude-channels",
         "claude-first-prompt",
         "codex-program",
@@ -1545,7 +1544,34 @@ mod tests {
     ];
     /// The profiles this release ships, in file order.
     const SHIPPED_PROFILES: [&str; 2] = ["claude-code", "codex"];
-    const CLAUDE_BEFORE: &str = "export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1";
+    /// The shipped line sets no role variable: one fixed role would reach every type that names
+    /// this profile, and the role belongs to the type.
+    const CLAUDE_BEFORE: &str = "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
+        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000";
+    /// The rows the release before this one shipped, as a store that ran it holds them.
+    const BEFORE_COMPONENTS: &str = include_str!("release_before/start_components.json");
+    const BEFORE_PROFILES: &str = include_str!("release_before/start_profiles.json");
+    /// The developer's example: fable9, a builder.
+    const FABLE9_BOARD: &str = "/Users/evanschultz/.hylla/agents/hylla/fable9.mcp.json";
+    const FIRST_PROMPT: &str = "Read your newest hand-off card.";
+    /// The line a person types today to start fable9, from the first word after its `cd`
+    /// on, each word with the row that puts it there. The two variables for the agent's name
+    /// and type are not in it: their names are not ruled yet.
+    const FABLE9_TARGET: [(&str, &str); 13] = [
+        ("before", CLAUDE_BEFORE),
+        ("claude-program", "claude"),
+        ("claude-board-connection", "--mcp-config"),
+        ("claude-board-connection", FABLE9_BOARD),
+        ("claude-channels", "--dangerously-load-development-channels"),
+        ("claude-channels", "server:hylla_board"),
+        ("claude-name", "--name"),
+        ("claude-name", "fable9"),
+        ("claude-model", "--model"),
+        ("claude-model", "claude-fable-5-2"),
+        ("claude-permission-mode", "--permission-mode"),
+        ("claude-permission-mode", "auto"),
+        ("claude-first-prompt", FIRST_PROMPT),
+    ];
     /// Two type ids, in the form Hylla makes at create.
     const BUILDER_ID: &str = "0b5c1f6e-2a4d-4c3b-9e7f-1d2a3b4c5d6e";
     const VERIFIER_ID: &str = "7e1d9a40-5b6c-4f2e-8a3d-9c0b1a2f3e4d";
@@ -1596,38 +1622,184 @@ mod tests {
         }
     }
 
-    /// The shipped claude-code profile builds this exact line, word for word, when every
-    /// value is given. Fails when a shipped word, its order, or the before text changes.
+    /// The values of the developer's example, plus a settings file, so a `--settings` place
+    /// that comes back, even as optional, is filled and seen.
+    fn fable9_values() -> Values<'static> {
+        Values {
+            name: Some("fable9"),
+            agent_type: Some("builder"),
+            model: Some("claude-fable-5-2"),
+            settings_file: Some("/s/settings.json"),
+            board_config: Some(FABLE9_BOARD),
+            prompt: Some(FIRST_PROMPT),
+            ..Values::default()
+        }
+    }
+
+    /// What the shipped claude-code profile fills for fable9: the target, with the type
+    /// sentence the developer's answers put in kept before the first prompt.
+    fn fable9_expected() -> Vec<(&'static str, &'static str)> {
+        let kept_type = [
+            ("claude-agent-type", "--append-system-prompt"),
+            ("claude-agent-type", "Your Hylla agent type is builder."),
+        ];
+        [&FABLE9_TARGET[..12], &kept_type[..], &FABLE9_TARGET[12..]].concat()
+    }
+
+    /// Each entry of a filled line as the row it came from and its text.
+    fn traced(line: &[LineWord]) -> Vec<(&str, &str)> {
+        line.iter()
+            .map(|word| {
+                let source = match &word.source {
+                    LineSource::Before => "before",
+                    LineSource::Component(component) => component.as_str(),
+                };
+                (source, word.text.as_str())
+            })
+            .collect()
+    }
+
+    /// The shipped claude-code profile fills to the line a person types today for fable9, a
+    /// builder: word for word, in its order, each word named by the row that puts it there,
+    /// with no shell wrapper around it.
+    ///
+    /// Two parts of that line are not here yet. The `cd` to the start folder: the before
+    /// text takes no slot, so no value goes into shell text. The variables for the agent's
+    /// name and type, whose names are not ruled: they go at the end of the claude-code
+    /// before text in `seed/start_profiles.json` once the before text may take a value, and
+    /// [`FABLE9_TARGET`] gains them in the same change.
+    ///
+    /// Control: give `claude-name` back its one word `--name={name}`, or put `--` back
+    /// before the prompt, and this fails.
     #[tokio::test]
-    async fn the_shipped_claude_code_profile_builds_the_exact_start_line() {
+    async fn the_shipped_claude_code_profile_fills_to_the_line_a_person_types() {
         let db = memory().await;
         db.seed_default_start_rows().await.expect("seed");
-        let full = Values {
-            model: Some("opus"),
-            prompt: Some("Work card k"),
-            ..claude_values("builder", BUILDER_ID)
-        };
-        assert_eq!(
-            start_line(&db, "claude-code", &full).await,
-            line_after(
-                CLAUDE_BEFORE,
-                &[
-                    "claude",
-                    "--name=b1",
-                    "--append-system-prompt",
-                    "Your Hylla agent type is builder.",
-                    "--model=opus",
-                    "--settings=/s/settings.json",
-                    "--permission-mode=auto",
-                    "--mcp-config=/s/board.json",
-                    "--strict-mcp-config",
-                    "--dangerously-load-development-channels",
-                    "server:hylla_board",
-                    "--",
-                    "Work card k",
-                ]
-            )
+        let line = db
+            .start_line(&name("claude-code"), &fable9_values())
+            .await
+            .expect("the shipped profile fills");
+        assert_eq!(traced(&line), fable9_expected());
+    }
+
+    /// No word the developer does not type comes back. Control, one per line: put the
+    /// `claude-settings` place back in the claude-code profile, or `claude-only-board-connection`,
+    /// or the `--` word in `claude-first-prompt`, or the one-word `--model={model}`, or
+    /// `export` in the before text, and its line fails.
+    #[tokio::test]
+    async fn the_claude_code_line_holds_no_word_a_person_does_not_type() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        let line = db
+            .start_line(&name("claude-code"), &fable9_values())
+            .await
+            .expect("the shipped profile fills");
+        let words: Vec<&str> = line.iter().map(|word| word.text.as_str()).collect();
+        assert!(!words.contains(&"/bin/sh"), "{words:?}");
+        assert!(!words.contains(&"hylla-launch"), "{words:?}");
+        assert!(
+            !words.iter().any(|w| w.starts_with("--settings")),
+            "{words:?}"
         );
+        assert!(!words.contains(&"--strict-mcp-config"), "{words:?}");
+        assert!(!words.contains(&"--"), "{words:?}");
+        for flag in ["name", "model", "mcp-config", "permission-mode"] {
+            let joined = format!("--{flag}=");
+            assert!(
+                !words.iter().any(|w| w.starts_with(&joined)),
+                "{joined}: {words:?}"
+            );
+        }
+        assert!(!words[0].contains("export"), "{words:?}");
+    }
+
+    /// The codex profile and its components ship as the release before shipped them.
+    /// Control: change any codex word or place in the seed files and this fails.
+    #[test]
+    fn the_codex_rows_are_unchanged() {
+        let codex = |text: &str| -> Vec<Json> {
+            serde_json::from_str::<Vec<Json>>(text)
+                .expect("a seed file")
+                .into_iter()
+                .filter(|row| row["name"].to_string().contains("codex"))
+                .collect()
+        };
+        assert_eq!(codex(SEED_START_COMPONENTS), codex(BEFORE_COMPONENTS));
+        assert_eq!(codex(SEED_START_PROFILES), codex(BEFORE_PROFILES));
+        assert_eq!(codex(SEED_START_PROFILES).len(), 1);
+    }
+
+    /// A store seeded by the release before moves its unedited claude-code rows to the typed
+    /// line at the next seed, and the two components no profile names any more go with their
+    /// records. Control: make `verdict` answer `EditedKept` for an unedited row, or leave
+    /// `retire_components` out of `seed_in`, and this fails.
+    #[tokio::test]
+    async fn an_unedited_claude_code_profile_moves_to_the_typed_line() {
+        let db = memory().await;
+        db.seed_start_rows(BEFORE_COMPONENTS, BEFORE_PROFILES)
+            .await
+            .expect("the release before");
+        let seeded = db.seed_default_start_rows().await.expect("this release");
+        assert_eq!(seeded.held_back, None);
+        assert!(seeded.report.edited_kept.is_empty(), "{seeded:?}");
+        assert!(
+            seeded
+                .report
+                .updated
+                .contains(&shipped_row_id(PS, "claude-code")),
+            "{seeded:?}"
+        );
+        let line = db
+            .start_line(&name("claude-code"), &fable9_values())
+            .await
+            .expect("the moved profile fills");
+        assert_eq!(traced(&line), fable9_expected());
+        for gone in ["claude-settings", "claude-only-board-connection"] {
+            assert!(
+                matches!(
+                    db.start_component_get(&name(gone)).await,
+                    Err(StartRowsError::ComponentNotFound { .. })
+                ),
+                "{gone}"
+            );
+            assert_eq!(record(&db, CS, gone).await, None, "{gone}");
+        }
+    }
+
+    /// A claude-code profile the user edited under the release before is kept at the next
+    /// seed and named, and the components it still names stay. Control: make `verdict`
+    /// answer `Replace` for an edited row and this fails.
+    #[tokio::test]
+    async fn an_edited_claude_code_profile_is_kept_and_named() {
+        let db = memory().await;
+        db.seed_start_rows(BEFORE_COMPONENTS, BEFORE_PROFILES)
+            .await
+            .expect("the release before");
+        let old = db
+            .start_profile_get(&name("claude-code"))
+            .await
+            .expect("the earlier profile");
+        let mine = "export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 MINE=1";
+        db.start_profile_update(&name("claude-code"), mine, &old.components)
+            .await
+            .expect("the user's edit");
+        let seeded = db.seed_default_start_rows().await.expect("this release");
+        assert_eq!(seeded.held_back, None);
+        assert_eq!(
+            seeded.report.edited_kept,
+            [shipped_row_id(PS, "claude-code")]
+        );
+        let kept = db
+            .start_profile_get(&name("claude-code"))
+            .await
+            .expect("the kept profile");
+        assert_eq!(kept.before, mine);
+        assert_eq!(kept.components, old.components);
+        for named in ["claude-settings", "claude-only-board-connection"] {
+            db.start_component_get(&name(named))
+                .await
+                .expect("a kept profile still names it");
+        }
     }
 
     /// The shipped codex profile builds this exact line, with no before text, when every
@@ -1648,9 +1820,8 @@ mod tests {
     }
 
     /// With no prompt and no model, the claude-code line tells the agent its type's name in one
-    /// word right after its flag, holds no `--` guard, and two types change only that word.
-    /// Fails when the type sentence moves, splits, carries the type's id, or a bare guard is
-    /// left without its prompt.
+    /// word right after its flag, and two types change only that word. Fails when the type
+    /// sentence moves, splits, or carries the type's id.
     #[tokio::test]
     async fn the_claude_code_line_carries_the_type_name_in_one_word() {
         let db = memory().await;
@@ -1666,7 +1837,6 @@ mod tests {
                     .any(|pair| pair[0] == "--append-system-prompt" && pair[1] == sentence),
                 "{argv:?}"
             );
-            assert!(!argv.iter().any(|word| word == "--"), "{argv:?}");
         }
         assert_eq!(builder.len(), verifier.len());
         let differ: Vec<usize> = (0..builder.len())
@@ -1989,7 +2159,7 @@ mod tests {
         )
         .await
         .expect("the user's own profile");
-        let unguarded = [vec![slot("prompt")]];
+        let unguarded = [vec![slot("prompt")], vec![text("--last")]];
         let c = Release::a()
             .words("fx-name", &b_name())
             .words("fx-prompt", &unguarded);
@@ -2459,7 +2629,7 @@ mod tests {
         .await
         .expect("the user's own profile");
         let next = Release::a()
-            .words("fx-prompt", &[vec![slot("prompt")]])
+            .words("fx-prompt", &[vec![slot("prompt")], vec![text("--last")]])
             .words("fx-guard", &[vec![text("--")]])
             .places(
                 "fx-line",
@@ -2490,7 +2660,9 @@ mod tests {
     fn a_release_whose_profile_cannot_start_with_its_own_components_is_refused() {
         let components = r#"[
             {"name": "fx-program", "declaration": {"words": [[{"text": "fx"}]]}},
-            {"name": "fx-bare-prompt", "declaration": {"words": [[{"slot": "prompt"}]]}}
+            {"name": "fx-bare-prompt", "declaration": {"words": [
+                [{"slot": "prompt"}], [{"text": "--last"}]
+            ]}}
         ]"#;
         let profiles = r#"[{"name": "fx-line", "declaration": {"before_text": "", "components": [
             {"component": "fx-program", "optional": false},
