@@ -15,6 +15,9 @@
 //! and refuse to compile otherwise: in a build with `panic = "abort"`, a panic in the core ends
 //! the daemon and every terminal with it.
 //!
+//! The `start-fault` feature makes the host's start panic on demand, so a release build can prove
+//! the daemon serves on. A build that ships never turns it on.
+//!
 //! The daemon is unix only, so this crate is too.
 //!
 //! [`core_hook`]: crate::core_hook

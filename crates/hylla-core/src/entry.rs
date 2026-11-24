@@ -164,7 +164,37 @@ pub fn kept_host(
         limits,
         BACKOFF,
         KEEP_WAIT,
-        Box::new(CoreHost::spawn_gated),
+        daemon_spawn(),
+    )
+}
+
+/// The variable that makes the host's start panic, in a build with the `start-fault` feature.
+/// A proof sets it to [`START_FAULT_PANIC`] to show the daemon serves on in a release build.
+#[cfg(feature = "start-fault")]
+const START_FAULT_VAR: &str = "HYLLA_CORE_START_FAULT";
+
+/// The value of [`START_FAULT_VAR`] that makes the start panic.
+#[cfg(feature = "start-fault")]
+const START_FAULT_PANIC: &str = "panic";
+
+/// How the daemon starts its host.
+#[cfg(not(feature = "start-fault"))]
+fn daemon_spawn() -> SpawnFn {
+    Box::new(CoreHost::spawn_gated)
+}
+
+/// How the daemon starts its host, in a build with the `start-fault` feature: the start panics
+/// when [`START_FAULT_VAR`] is [`START_FAULT_PANIC`], inside the starter's catch. A shipped build
+/// is made without the feature, so it holds neither the variable's name nor this panic.
+#[cfg(feature = "start-fault")]
+fn daemon_spawn() -> SpawnFn {
+    Box::new(
+        |registry: CoreRegistry, config: HostConfig, gate: StartGate| {
+            if std::env::var_os(START_FAULT_VAR).is_some_and(|value| value == START_FAULT_PANIC) {
+                panic!("hylla-core: the start fault panics the host's start");
+            }
+            CoreHost::spawn_gated(registry, config, gate)
+        },
     )
 }
 

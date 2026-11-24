@@ -107,6 +107,9 @@ tauri-plugin-wdio-webdriver = { version = "=1.5.1", optional = true }
 # The real-app test tier: a WebDriver server inside the running app, which is the
 # only way to reach a real WKWebView on macOS. NEVER enable for a release build.
 wdio = ["dep:tauri-plugin-wdio-webdriver"]
+# The release proof that the daemon program serves on when its core's start panics: the core's
+# start panics when HYLLA_CORE_START_FAULT is "panic". NEVER enable for a build that ships.
+start-fault = ["hylla-core/start-fault"]
 
 [dev-dependencies]
 # WHY: decodes the rendered QR so a test proves it carries exactly the link the panel shows.

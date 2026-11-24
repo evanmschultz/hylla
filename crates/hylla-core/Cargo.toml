@@ -16,6 +16,12 @@ hylla-runtime = { path = "../hylla-runtime" }
 # The reasons an open-and-type call gives.
 thiserror = { workspace = true }
 
+[features]
+# A panic at the host's start, on when HYLLA_CORE_START_FAULT is "panic": the proof that a release
+# daemon serves on when its core's start panics. Off by default. NEVER enable it for a build that
+# ships.
+start-fault = []
+
 [dev-dependencies]
 tempfile = { workspace = true }
 # kqueue, to watch a daemon that is no child of the test exit. Same pin hylla-sessions takes, so
