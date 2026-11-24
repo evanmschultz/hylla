@@ -164,7 +164,29 @@ pub fn kept_host(
         limits,
         BACKOFF,
         KEEP_WAIT,
-        Box::new(CoreHost::spawn_gated),
+        daemon_spawn(),
+    )
+}
+
+/// How the daemon starts its host.
+#[cfg(not(feature = "start-fault"))]
+fn daemon_spawn() -> SpawnFn {
+    Box::new(CoreHost::spawn_gated)
+}
+
+/// How the daemon starts its host, in a build with the `start-fault` feature: the start panics
+/// when [`hylla_config::sessions_env::core_start_fault_panics`] says so, inside the starter's
+/// catch. A shipped build is made without the feature, so it holds neither the variable's name
+/// nor this panic.
+#[cfg(feature = "start-fault")]
+fn daemon_spawn() -> SpawnFn {
+    Box::new(
+        |registry: CoreRegistry, config: HostConfig, gate: StartGate| {
+            if hylla_config::sessions_env::core_start_fault_panics() {
+                panic!("hylla-core: the start fault panics the host's start");
+            }
+            CoreHost::spawn_gated(registry, config, gate)
+        },
     )
 }
 

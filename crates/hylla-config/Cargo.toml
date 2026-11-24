@@ -21,6 +21,11 @@ url = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.186"
 
+[features]
+# The reader of the variable that makes the core's start panic, for hylla-core's `start-fault`
+# proof build. Off by default. NEVER enable it for a build that ships.
+start-fault = []
+
 [dev-dependencies]
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
