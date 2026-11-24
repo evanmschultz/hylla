@@ -118,8 +118,8 @@ pub enum BoardNameClaimError {
     /// An agent Hylla started holds the name, or another spelling of it, in
     /// its record.
     #[error(
-        "--board-channel {name} is held by an agent Hylla started, recorded as {record_name} \
-         (short id {short_id}). End that agent first, or start this one under another name"
+        "the board name {name} is held by an agent Hylla started, recorded as {record_name} \
+         (short id {short_id}). End that agent first"
     )]
     HeldByRecord {
         /// The name asked for.
