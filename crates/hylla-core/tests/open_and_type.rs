@@ -16,8 +16,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_core::{Outcome, Reason, open_and_type};
-use hylla_sessions::proto::{self, ProtoError, Refused, Tag};
-use hylla_sessions::{Attached, Client, ClientError, Config, Daemon, Event, Exited, Open, list};
+use hylla_sessions::proto::{self, InputStalled, Mismatch, ProtoError, Refused, Tag};
+use hylla_sessions::{
+    Attached, Client, ClientError, Config, Daemon, Event, Exited, Listed, Open, Watch, list, watch,
+};
 
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
@@ -42,6 +44,8 @@ const VARIABLE: &str = "HYLLA_START_HANDOFF";
 const SECRET: &str = "word-7f3a9c1e-secret";
 /// The session every check opens.
 const SESSION: &str = "agent-1";
+/// The space a session made for an agent belongs to.
+const SPACE: &str = "space-7";
 /// The variable that names the test faults a debug daemon plays.
 const FAULT_VAR: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
 
@@ -173,20 +177,25 @@ fn call(socket: &Path, open: Open, line: &[u8], within: Duration) -> (Outcome, D
     }
 }
 
-/// No text `outcome` gives holds the secret word or the line.
+/// No text `outcome` gives holds the secret word or the line. A line of only spaces is in any
+/// text with a space, so it is not looked for.
 fn says_nothing_secret(outcome: Outcome, line: &[u8]) {
+    let blank = line.iter().all(|byte| *byte == b' ');
     let line = String::from_utf8_lossy(line);
     let mut texts = vec![
         format!("{outcome:?}"),
         format!("{outcome:#?}"),
         outcome.to_string(),
     ];
-    if let Outcome::NotCreated(why) | Outcome::Unknown(why) = outcome {
+    if let Outcome::NotTried(why) | Outcome::NotCreated(why) | Outcome::Unknown(why) = outcome {
         texts.extend([format!("{why:?}"), why.to_string()]);
     }
     for text in texts {
         assert!(!text.contains(SECRET), "the secret word is in {text:?}");
-        assert!(!text.contains(line.as_ref()), "the line is in {text:?}");
+        assert!(
+            blank || !text.contains(line.as_ref()),
+            "the line is in {text:?}"
+        );
     }
 }
 
@@ -295,6 +304,92 @@ fn after_the_line_the_session_lives_is_listed_and_takes_a_second_client() {
     end_shell(second);
 }
 
+/// `shell`, made for [`SPACE`], as the start of an agent makes its terminal.
+fn in_space(session: &str, folder: &Path) -> Open {
+    Open {
+        space: Some(SPACE.into()),
+        ..shell(session, folder)
+    }
+}
+
+/// The next session `watching` hears of, which must come within the bound.
+fn news(watching: &mut Watch) -> Listed {
+    match watching.next_opened(BOUND) {
+        Ok(Some(news)) => news,
+        other => panic!("waited {BOUND:?} for news of a session: {other:?}"),
+    }
+}
+
+/// It fails when a session made for a space stays hidden once the call is typed, because the
+/// call never let go of it, or when it shows without its space. A watcher there before the call
+/// hears of it once the call has returned, and the listing then shows it. That the session stays
+/// hidden while the call still holds it is the daemon's rule, which the sessions crate's watch
+/// tests prove: a call returns only once it let go, so this check cannot see inside that time.
+#[test]
+fn a_session_made_for_a_space_is_visible_once_the_call_is_typed() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let _daemon = Started::new(&socket);
+    let mut watching = watch(&socket, CALL).expect("watch the daemon");
+
+    let (outcome, _) = call(&socket, in_space(SESSION, &folder), b"true", CALL);
+    assert_eq!(outcome, Outcome::Typed);
+
+    let heard = news(&mut watching);
+    assert_eq!(
+        (heard.session.as_str(), heard.space.as_deref()),
+        (SESSION, Some(SPACE))
+    );
+    let listed = list(&socket, CALL).expect("list the sessions");
+    let ours: Vec<_> = listed.iter().filter(|s| s.session == SESSION).collect();
+    assert_eq!(ours.len(), 1, "{listed:#?}");
+    assert_eq!(ours[0].space.as_deref(), Some(SPACE), "{listed:#?}");
+    let second = shell_has_run_what_it_got(&socket, SESSION);
+    end_shell(second);
+}
+
+/// It fails when a call that ends unknown after the daemon created its session leaves that
+/// session hidden, where a person could never see or dismiss it, or when the line reaches it.
+/// Under its test fault the daemon, once it has created the session, waits for a handover that
+/// never comes, for longer than the call's bound, so the call ends unanswered with the session
+/// made. The call's bound ends before any answer, so this drops the connection inside the
+/// create and never reaches the call's own let-go after an answer; reaching that against a real
+/// daemon needs an answer inside the bound that the caller has already given up on, which no
+/// fault of the daemon makes. The other unknown ends that follow a created session (the line's write failed, the
+/// connection was lost, the shell ended, the line was dropped or not shown in time) are reached
+/// only by stand-ins here, which keep no listing; each of them closes its connection as this one
+/// does. A release build reads no test fault.
+#[cfg(debug_assertions)]
+#[test]
+fn a_session_made_for_a_space_is_visible_after_a_call_that_ends_unanswered() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let out = folder.join("told");
+    let fault = hylla_sessions::daemon::OPEN_WAITS_FOR_HANDOVER_FAULT;
+    let _daemon = Started::with_fault(&socket, Some(fault));
+    let mut watching = watch(&socket, CALL).expect("watch the daemon");
+    let line = telling_line(&out);
+
+    let (outcome, _) = call(&socket, in_space(SESSION, &folder), &line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unanswered));
+    says_nothing_secret(outcome, &line);
+
+    let heard = news(&mut watching);
+    assert_eq!(
+        (heard.session.as_str(), heard.space.as_deref()),
+        (SESSION, Some(SPACE))
+    );
+    let listed = list(&socket, CALL).expect("list the sessions");
+    let ours: Vec<_> = listed.iter().filter(|s| s.session == SESSION).collect();
+    assert_eq!(ours.len(), 1, "{listed:#?}");
+    assert_eq!(ours[0].space.as_deref(), Some(SPACE), "{listed:#?}");
+    let second = shell_has_run_what_it_got(&socket, SESSION);
+    assert!(!out.exists(), "the shell ran the call's line");
+    end_shell(second);
+}
+
 /// It fails when a line is typed into a session that was already there, or when the call does
 /// not say the session was there.
 #[test]
@@ -375,14 +470,15 @@ fn a_daemon_from_before_the_create_request_is_unknown_and_creates_or_takes_nothi
     end_shell(first);
 }
 
-/// It fails when a line that is not one plain line, or a zero bound, is sent to the daemon
-/// instead of refused first.
+/// It fails when a line that is not one plain line, a line with no character but spaces, or a
+/// zero bound is sent to the daemon instead of refused first, or when such a refusal is told as
+/// anything but not tried, which a caller could read as "no daemon".
 #[test]
 fn a_line_that_is_not_plain_or_a_zero_bound_is_refused_before_anything_is_sent() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
     let listener = UnixListener::bind(&socket).expect("bind a listener");
-    let cases: [(&[u8], Duration, Reason); 10] = [
+    let cases: [(&[u8], Duration, Reason); 13] = [
         (b"echo one\necho two", CALL, Reason::ManyLines),
         (b"echo one\r", CALL, Reason::ManyLines),
         (b"echo \x03", CALL, Reason::ControlByte),
@@ -393,10 +489,13 @@ fn a_line_that_is_not_plain_or_a_zero_bound_is_refused_before_anything_is_sent()
         (b"echo \xc2\x85", CALL, Reason::ControlByte),
         (b"echo \xe2\x80\xa8", CALL, Reason::ControlByte),
         (b"echo typed", Duration::ZERO, Reason::NoTime),
+        (b"", CALL, Reason::Blank),
+        (b"   ", CALL, Reason::Blank),
+        (b"", Duration::ZERO, Reason::NoTime),
     ];
     for (line, within, why) in cases {
         let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, within);
-        assert_eq!(outcome, Outcome::NotCreated(why));
+        assert_eq!(outcome, Outcome::NotTried(why));
         says_nothing_secret(outcome, line);
     }
     listener
@@ -703,4 +802,422 @@ fn a_line_whose_write_fails_is_unknown_and_is_not_written_again() {
         line.len() + 1,
         "the input frame is not the line and its end"
     );
+}
+
+/// It fails when a bound that ends after the line's write began is told as anything but
+/// unfinished, when the call outruns its bound, or when the line is written a second time on the
+/// connection or on a new one. The stand-in takes the line and never shows it back.
+#[test]
+fn a_bound_that_ends_after_the_line_was_written_is_unfinished_and_nothing_is_written_again() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"echo typed";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        frames_until_closed(&mut stream)
+    });
+
+    let (outcome, took) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
+    assert!(
+        took >= SHORT && took < SHORT + LATE,
+        "a call bounded by {SHORT:?} took {took:?}"
+    );
+    says_nothing_secret(outcome, line);
+    assert_eq!(
+        recorded(&seen),
+        vec![(Tag::Input, b"echo typed\r".to_vec())],
+        "frames after the open request"
+    );
+}
+
+/// It fails when output that holds the line's bytes in order, but with other bytes between them,
+/// proves the line. The stand-in shows that output after it took the line.
+#[test]
+fn the_line_s_bytes_with_others_between_them_do_not_prove_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"echo typed";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        proto::write_frame(&mut stream, Tag::Output, b"$ e-c-h-o- -t-y-p-e-d\r\n")
+            .expect("show the line with bytes between");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, b"echo typed\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
+/// It fails when the line's end shown as one run, split across two frames, does not prove the
+/// line, or when the call writes more than the line.
+#[test]
+fn the_line_s_end_in_one_run_across_frames_proves_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"echo typed";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        for part in [&b"$ echo t"[..], &b"yped\r\n"[..]] {
+            proto::write_frame(&mut stream, Tag::Output, part).expect("show the line");
+        }
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::Typed);
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, b"echo typed\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
+/// It fails when colour, a window title or a carriage return that the terminal puts inside the
+/// line's end keeps the line from being proven. The stand-in shows the line as a shell that
+/// colours what is typed does.
+#[test]
+fn the_line_s_end_shown_in_colour_proves_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"echo typed";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        let shown = b"$ \x1b[31me\x1b[0mcho ty\x1b]0;title\x07ped\x1b[K\r\n";
+        proto::write_frame(&mut stream, Tag::Output, shown).expect("show the line in colour");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::Typed);
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, b"echo typed\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
+/// It fails when a long line that the terminal wraps inside its last bytes is not proven, or
+/// when the call writes more than the line. The stand-in shows the line as a line editor does
+/// at the terminal's right edge: a space, a carriage return and an erase to the end of the line
+/// inside the line's end, and the rest of the line in a frame of its own.
+#[test]
+fn a_long_line_wrapped_inside_its_end_proves_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut line = b"echo ".to_vec();
+    line.extend((0..195).map(|at| b'a' + at % 26));
+    let shown = line.clone();
+    let seen = stand_in(&socket, move |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        let mut head = b"$ ".to_vec();
+        head.extend_from_slice(&shown[..190]);
+        head.extend_from_slice(b" \r\x1b[K");
+        let mut tail = shown[190..].to_vec();
+        tail.extend_from_slice(b"\r\n");
+        for part in [head, tail] {
+            proto::write_frame(&mut stream, Tag::Output, &part).expect("show the wrapped line");
+        }
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), &line, CALL);
+    assert_eq!(outcome, Outcome::Typed);
+    let mut typed = line;
+    typed.push(b'\r');
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, typed)));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
+/// It fails when a prompt that holds a short line's bytes, shown before the daemon read the
+/// line, proves the line. The stand-in shows the prompt `$ ` before it reads the line `$`,
+/// and shows nothing after.
+#[test]
+fn a_prompt_that_holds_a_short_line_does_not_prove_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"$";
+    let seen = stand_in(&socket, |mut stream| {
+        let mut answer = created_answer();
+        proto::write_frame(&mut answer, Tag::Output, b"$ ").expect("frame the prompt");
+        stream.write_all(&answer).expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, b"$\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
+/// It fails when the caller does not end the connection at its bound while the talking thread
+/// is stuck inside a frame, which holds that thread and the connection until the daemon closes
+/// it. The stand-in takes the line, then sends a frame's header and none of its body.
+#[test]
+fn a_bound_that_ends_inside_a_frame_is_unfinished_and_the_caller_ends_the_connection() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"echo typed";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        let header = [Tag::Output as u8, 0, 0, 0, 16];
+        stream.write_all(&header).expect("begin a frame");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, took) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
+    assert!(
+        took >= SHORT && took < SHORT + LATE,
+        "a call bounded by {SHORT:?} took {took:?}"
+    );
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, b"echo typed\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
+/// It fails when a daemon of another protocol is told as anything but unknown for that reason,
+/// or when the call writes anything after the open request.
+#[test]
+fn a_daemon_of_another_protocol_is_unknown_and_gets_no_line() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let seen = stand_in(&socket, |mut stream| {
+        let theirs = Mismatch {
+            protocol: proto::PROTOCOL + 1,
+            pid: 1,
+        };
+        proto::write_json(&mut stream, Tag::Mismatch, &theirs).expect("say the protocol");
+        frames_until_closed(&mut stream)
+    });
+    let line = b"echo typed";
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::Unknown(Reason::ProtocolMismatch));
+    says_nothing_secret(outcome, line);
+    let frames = recorded(&seen);
+    assert!(
+        frames.is_empty(),
+        "frames after the open request: {frames:?}"
+    );
+}
+
+/// It fails when an answer to the open that the call cannot read is told as anything but an
+/// open that failed, when a line follows it, or when the answer's bytes, which here hold the
+/// secret word, reach the outcome's text.
+#[test]
+fn an_answer_the_call_cannot_read_is_unknown_and_gets_no_line() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let seen = stand_in(&socket, |mut stream| {
+        proto::write_frame(&mut stream, Tag::Output, SECRET.as_bytes()).expect("answer wrongly");
+        frames_until_closed(&mut stream)
+    });
+    let line = b"echo typed";
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::Unknown(Reason::OpenFailed));
+    says_nothing_secret(outcome, line);
+    let frames = recorded(&seen);
+    assert!(
+        frames.is_empty(),
+        "frames after the open request: {frames:?}"
+    );
+}
+
+/// It fails when a connection that ends after the line was written is told as typed or as
+/// anything but unchecked, or when the call connects again to write the line a second time.
+#[test]
+fn a_connection_lost_after_the_line_is_unchecked_and_the_line_is_not_written_again() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"echo typed";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        // Leaving once the line is read ends the connection before the line is shown.
+        proto::read_frame(&mut stream).expect("read the line")
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unchecked));
+    says_nothing_secret(outcome, line);
+    assert_eq!(
+        recorded(&seen),
+        Some((Tag::Input, b"echo typed\r".to_vec()))
+    );
+}
+
+/// It fails when a line the daemon says the shell never took is told as typed or as anything but
+/// dropped, or when the line is written again. The client attaches again by itself after such a
+/// word, as the sessions client does for every caller; the stand-in reads that attach and leaves,
+/// and the test checks that it carries no line and that no third connection follows.
+#[test]
+fn a_line_the_shell_never_took_is_dropped_and_not_written_again() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let listener = UnixListener::bind(&socket).expect("bind the stand-in");
+    let line = b"echo typed";
+    let (returned, go) = mpsc::channel::<()>();
+    let (tx, seen) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut first, _) = listener.accept().expect("accept the call");
+        first
+            .set_read_timeout(Some(BOUND))
+            .expect("bound the stand-in's reads");
+        for wanted in [Tag::Hello, Tag::Create] {
+            let frame = proto::read_frame(&mut first).expect("read a frame");
+            assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
+        }
+        first.write_all(&created_answer()).expect("answer the open");
+        let input = proto::read_frame(&mut first).expect("read the line");
+        let stalled = InputStalled {
+            undelivered: 11,
+            waited_ms: 10,
+        };
+        proto::write_json(&mut first, Tag::InputStalled, &stalled).expect("say the line stalled");
+        // The client ends its side before it attaches again.
+        let after = frames_until_closed(&mut first);
+        drop(first);
+        let (mut second, _) = listener.accept().expect("accept the attach again");
+        second
+            .set_read_timeout(Some(BOUND))
+            .expect("bound the stand-in's reads");
+        let mut again = Vec::new();
+        for _ in 0..2 {
+            let frame = proto::read_frame(&mut second).expect("read a frame of the attach");
+            again.extend(frame.map(|(tag, _)| tag));
+        }
+        // Leaving fails the attach again.
+        drop(second);
+        go.recv_timeout(BOUND)
+            .expect("the call returned and the test said so");
+        listener
+            .set_nonblocking(true)
+            .expect("ask the listener without waiting");
+        let third = listener.accept().is_ok();
+        // The receiver is gone only when the test already failed.
+        let _ = tx.send((input, after, again, third));
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::Unknown(Reason::LineDropped));
+    says_nothing_secret(outcome, line);
+    returned
+        .send(())
+        .expect("tell the stand-in the call returned");
+    let (input, after, again, third) = seen
+        .recv_timeout(BOUND * 2)
+        .unwrap_or_else(|e| panic!("waited for the stand-in to see the call end ({e})"));
+    assert_eq!(input, Some((Tag::Input, b"echo typed\r".to_vec())));
+    assert!(after.is_empty(), "frames after the stall: {after:?}");
+    assert_eq!(again, [Tag::Hello, Tag::Attach], "the attach again");
+    assert!(!third, "the call connected a third time");
+}
+
+/// The answer of a daemon that attached a call again from where it was, with an empty replay.
+fn resumed_answer() -> Vec<u8> {
+    let attached = Attached {
+        pid: 1,
+        created: false,
+        truncated: false,
+        replay_bytes: 0,
+        cols: 80,
+        rows: 24,
+        offset: 0,
+        resumed: true,
+        sizes: Vec::new(),
+        input_timeout_ms: None,
+        space: None,
+    };
+    let mut answer = Vec::new();
+    proto::write_json(&mut answer, Tag::Attached, &attached).expect("frame the answer");
+    proto::write_frame(&mut answer, Tag::Replay, &[]).expect("frame the replay");
+    answer
+}
+
+/// It fails when output that comes after the daemon said it dropped the line proves the line,
+/// or when the line is written again. The client attaches again by itself after such a word, and
+/// here that attach works: the stand-in answers it and then shows the line on the new
+/// connection.
+#[test]
+fn a_line_dropped_and_then_shown_on_the_joined_connection_is_still_dropped() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let listener = UnixListener::bind(&socket).expect("bind the stand-in");
+    let line = b"echo typed";
+    let (tx, seen) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut first, _) = listener.accept().expect("accept the call");
+        first
+            .set_read_timeout(Some(BOUND))
+            .expect("bound the stand-in's reads");
+        for wanted in [Tag::Hello, Tag::Create] {
+            let frame = proto::read_frame(&mut first).expect("read a frame");
+            assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
+        }
+        first.write_all(&created_answer()).expect("answer the open");
+        let input = proto::read_frame(&mut first).expect("read the line");
+        let stalled = InputStalled {
+            undelivered: 11,
+            waited_ms: 10,
+        };
+        proto::write_json(&mut first, Tag::InputStalled, &stalled).expect("say the line stalled");
+        // The client ends its side before it attaches again.
+        let after = frames_until_closed(&mut first);
+        drop(first);
+        let (mut second, _) = listener.accept().expect("accept the attach again");
+        second
+            .set_read_timeout(Some(BOUND))
+            .expect("bound the stand-in's reads");
+        let mut again = Vec::new();
+        for _ in 0..2 {
+            let frame = proto::read_frame(&mut second).expect("read a frame of the attach");
+            again.extend(frame.map(|(tag, _)| tag));
+        }
+        second
+            .write_all(&resumed_answer())
+            .expect("answer the attach again");
+        proto::write_frame(&mut second, Tag::Output, b"$ echo typed\r\n")
+            .expect("show the line on the new connection");
+        let later = frames_until_closed(&mut second);
+        listener
+            .set_nonblocking(true)
+            .expect("ask the listener without waiting");
+        let third = listener.accept().is_ok();
+        // The receiver is gone only when the test already failed.
+        let _ = tx.send((input, after, again, later, third));
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::Unknown(Reason::LineDropped));
+    says_nothing_secret(outcome, line);
+    let (input, after, again, later, third) = seen
+        .recv_timeout(BOUND * 2)
+        .unwrap_or_else(|e| panic!("waited for the stand-in to see the call end ({e})"));
+    assert_eq!(input, Some((Tag::Input, b"echo typed\r".to_vec())));
+    assert!(after.is_empty(), "frames after the stall: {after:?}");
+    assert_eq!(again, [Tag::Hello, Tag::Attach], "the attach again");
+    assert!(later.is_empty(), "frames after the attach again: {later:?}");
+    assert!(!third, "the call connected a third time");
 }
