@@ -43,7 +43,7 @@ use std::time::{Duration, SystemTime};
 
 use hylla_config::DataDirs;
 use hylla_harness::GateProgram;
-use hylla_settings::launcher_arguments::Values;
+use hylla_settings::launcher_arguments::{VALUE_LIMIT, Values};
 use hylla_settings::{
     AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey, AgentTypeStartLine,
     AgentTypeStartLineError, LineSource, LineWord, SettingsDb, SettingsError, ShortId,
@@ -674,6 +674,12 @@ pub enum PromptFileFault {
     /// The file is not UTF-8 text.
     #[error("is not UTF-8 text")]
     NotText,
+    /// The file holds more bytes than one value of a start line may hold.
+    #[error(
+        "holds more than {} bytes, the most one value of a start line may hold",
+        VALUE_LIMIT
+    )]
+    TooLarge,
     /// The file was read and could not be removed, so the prompt is not used.
     #[error("was read, but could not be removed ({0})")]
     NotRemoved(#[source] std::io::Error),
@@ -810,7 +816,8 @@ fn program_path(spec: &ChildSpec, search_path: Option<&OsStr>) -> Result<PathBuf
 ///
 /// The file must be a regular file, not a link, with one name only, owned by the owner of
 /// `owner_of`, and closed to group and others: its mode bits for them are zero. It is checked
-/// before it is opened and again on the open handle. A refused file is left where it is.
+/// before it is opened and again on the open handle. It may hold at most [`VALUE_LIMIT`] bytes,
+/// the most one value of a start line may hold. A refused file is left where it is.
 ///
 /// # Errors
 /// [`PromptFileError`], naming the path and the reason, never the contents:
@@ -818,8 +825,8 @@ fn program_path(spec: &ChildSpec, search_path: Option<&OsStr>) -> Result<PathBuf
 /// [`PromptFileFault::NotAFile`], [`PromptFileFault::OwnerUnknown`],
 /// [`PromptFileFault::NotYours`], [`PromptFileFault::OpenToOthers`],
 /// [`PromptFileFault::Linked`], [`PromptFileFault::Changed`], [`PromptFileFault::Read`],
-/// [`PromptFileFault::NotText`], or [`PromptFileFault::NotRemoved`] when it was read and could
-/// not be removed.
+/// [`PromptFileFault::TooLarge`], [`PromptFileFault::NotText`], or
+/// [`PromptFileFault::NotRemoved`] when it was read and could not be removed.
 pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, PromptFileError> {
     use std::io::Read as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -842,7 +849,13 @@ pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, P
         Err(err) => return Err(fail(PromptFileFault::Read(err))),
     };
     private_file(&seen, owner).map_err(fail)?;
-    let mut file = std::fs::File::open(path).map_err(|err| fail(PromptFileFault::Read(err)))?;
+    let file = open_prompt(path).map_err(|err| {
+        fail(if err.raw_os_error() == Some(libc::ELOOP) {
+            PromptFileFault::Changed
+        } else {
+            PromptFileFault::Read(err)
+        })
+    })?;
     let opened = file
         .metadata()
         .map_err(|err| fail(PromptFileFault::Read(err)))?;
@@ -850,12 +863,31 @@ pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, P
         return Err(fail(PromptFileFault::Changed));
     }
     private_file(&opened, owner).map_err(fail)?;
+    let limit = VALUE_LIMIT as u64;
+    if opened.len() > limit {
+        return Err(fail(PromptFileFault::TooLarge));
+    }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
         .map_err(|err| fail(PromptFileFault::Read(err)))?;
+    if bytes.len() as u64 > limit {
+        return Err(fail(PromptFileFault::TooLarge));
+    }
     let text = String::from_utf8(bytes).map_err(|_| fail(PromptFileFault::NotText))?;
     std::fs::remove_file(path).map_err(|err| fail(PromptFileFault::NotRemoved(err)))?;
     Ok(text)
+}
+
+/// Opens the prompt file at `path` for reading.
+fn open_prompt(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // O_NOFOLLOW refuses a link swapped in after the check; O_NONBLOCK keeps a swapped-in pipe
+    // from holding the open until a writer comes.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
 }
 
 /// Refuses a file that is not regular, not `owner`'s, open to group or others, or with a
@@ -2527,6 +2559,73 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let err = take_prompt_file(Path::new("prompt"), temp.path()).expect_err("relative");
         assert!(matches!(err.why, PromptFileFault::NotAbsolute), "{err:?}");
+    }
+
+    /// The prompt file's open does not follow a link, even to a regular file.
+    ///
+    /// Red: in `open_prompt`, change `.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)` to
+    /// `.custom_flags(libc::O_NONBLOCK)`.
+    #[test]
+    fn a_link_at_the_prompt_file_open_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("prompt");
+        private_text(&target, b"hello", 0o600);
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("the link");
+        let err = open_prompt(&link).expect_err("a link");
+        assert_eq!(err.raw_os_error(), Some(libc::ELOOP), "{err:?}");
+    }
+
+    /// The prompt file's open of a named pipe returns at once, with no writer, so a pipe swapped
+    /// in cannot hold the launch.
+    ///
+    /// Red: in `open_prompt`, change `.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)` to
+    /// `.custom_flags(libc::O_NOFOLLOW)`.
+    #[test]
+    fn a_prompt_file_open_of_a_pipe_returns_at_once() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let pipe = temp.path().join("pipe");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).expect("no NUL");
+        // SAFETY: name is a NUL-terminated path that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(open_prompt(&pipe).is_ok());
+        });
+        let opened = got
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the open returns with no writer");
+        assert!(opened, "the pipe opens with no writer");
+    }
+
+    /// A prompt file one byte over the limit is refused and left with its bytes.
+    ///
+    /// Red: in `take_prompt_file`, change `let limit = VALUE_LIMIT as u64;` to
+    /// `let limit = VALUE_LIMIT as u64 + 1;`.
+    #[test]
+    fn a_prompt_file_over_the_limit_is_refused_and_left() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        let text = vec![b'a'; VALUE_LIMIT + 1];
+        private_text(&path, &text, 0o600);
+        let err = take_prompt_file(&path, temp.path()).expect_err("too large");
+        assert!(matches!(err.why, PromptFileFault::TooLarge), "{err:?}");
+        assert_eq!(std::fs::read(&path).expect("the file is left"), text);
+    }
+
+    /// A prompt file of exactly the limit is taken.
+    ///
+    /// Red: in `take_prompt_file`, change `if opened.len() > limit {` to
+    /// `if opened.len() >= limit {`.
+    #[test]
+    fn a_prompt_file_at_the_limit_is_taken() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        private_text(&path, &vec![b'a'; VALUE_LIMIT], 0o600);
+        let taken = take_prompt_file(&path, temp.path()).expect("the prompt");
+        assert_eq!(taken.len(), VALUE_LIMIT);
+        assert!(!path.exists(), "the file is removed");
     }
 
     /// A prompt file that is not UTF-8 is refused and left.
