@@ -153,6 +153,9 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   his terminal notifies him. Write nothing else there, and put it on the board when the connection
   is back. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
   "if any agent loses its connection to the board channel it should try to notify me through chat.")
+- A ruling about what a name, an id or a record means goes to the developer as a question first.
+  "No user sees it" is not a reason to decide alone. (Developer, 2026-11-24, "Yes" on card
+  q-orch-i-ruled-the-name-lock-without-asking-you-do-you-agree-with-what-i-change-2026-11-24.)
 - Write the Karpathy way: short sentences, one idea each, common words, active voice.
 - Write no clock time or date of writing in a card or comment: the board stamps every entry. Write
   a time only for a goal or an estimate, when needed.
