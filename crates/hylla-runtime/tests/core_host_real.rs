@@ -761,6 +761,39 @@ fn the_fork_lock_given_is_the_one_handed_out() {
 }
 
 #[test]
+fn a_fork_lock_over_a_static_holds_that_very_mutex() {
+    static PROCESS_LOCK: Mutex<()> = Mutex::new(());
+    let lock = ForkLock::over(&PROCESS_LOCK);
+
+    let guard = lock.hold();
+    let taken_while_held = PROCESS_LOCK.try_lock().is_ok();
+    drop(guard);
+    let taken_after = PROCESS_LOCK.try_lock().is_ok();
+
+    assert!(
+        !taken_while_held,
+        "the static was free while the fork lock was held"
+    );
+    assert!(
+        taken_after,
+        "the static stayed taken after the guard was dropped"
+    );
+}
+
+#[test]
+fn two_fork_locks_over_one_static_are_the_same_lock_and_a_new_one_is_not() {
+    static PROCESS_LOCK: Mutex<()> = Mutex::new(());
+    let first = ForkLock::over(&PROCESS_LOCK);
+    let second = ForkLock::over(&PROCESS_LOCK);
+    let own = ForkLock::new();
+
+    assert!(first.is_same(&second));
+    assert!(first.is_same(&first.clone()));
+    assert!(!first.is_same(&own));
+    assert!(!own.is_same(&first));
+}
+
+#[test]
 fn after_the_wall_clock_jumps_back_the_tick_comes_at_once_and_limits_count_from_the_new_time() {
     let clock = FakeClock::new(at(T0));
     let (back_gate, back_keys) = gate();

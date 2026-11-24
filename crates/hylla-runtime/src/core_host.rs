@@ -384,8 +384,27 @@ impl HostClock for SystemClock {
 /// terminal's descriptor. So the code that opens such a file and the code that starts a process
 /// both hold this lock: a piece that starts a process holds it across the fork. Clones share one
 /// lock. The lock guards no data, so a poisoned lock is still taken.
-#[derive(Debug, Clone, Default)]
-pub struct ForkLock(Arc<Mutex<()>>);
+///
+/// A process that already has such a lock, as the session daemon does, gives it with
+/// [`ForkLock::over`]. [`ForkLock::new`] makes a lock of its own, for a host in a process with
+/// no other.
+#[derive(Debug, Clone)]
+pub struct ForkLock(LockHome);
+
+/// Where a [`ForkLock`]'s mutex lives.
+#[derive(Debug, Clone)]
+enum LockHome {
+    /// A lock of the host's own, shared by its clones.
+    Own(Arc<Mutex<()>>),
+    /// The process's own lock, which every fork in it already holds.
+    Process(&'static Mutex<()>),
+}
+
+impl Default for ForkLock {
+    fn default() -> Self {
+        Self(LockHome::Own(Arc::new(Mutex::new(()))))
+    }
+}
 
 impl ForkLock {
     /// A new lock, shared by its clones only.
@@ -394,15 +413,29 @@ impl ForkLock {
         Self::default()
     }
 
+    /// The process's own lock `lock`: [`Self::hold`] takes that very mutex, so the host's
+    /// pieces and the code that already holds it exclude each other.
+    #[must_use]
+    pub fn over(lock: &'static Mutex<()>) -> Self {
+        Self(LockHome::Process(lock))
+    }
+
     /// Takes the lock, waiting while another holder has it.
     pub fn hold(&self) -> MutexGuard<'_, ()> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.mutex().lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether `other` is the same lock as this one.
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        std::ptr::eq(self.mutex(), other.mutex())
+    }
+
+    fn mutex(&self) -> &Mutex<()> {
+        match &self.0 {
+            LockHome::Own(lock) => lock,
+            LockHome::Process(lock) => lock,
+        }
     }
 }
 
