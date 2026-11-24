@@ -6,12 +6,19 @@
 //! daemon, and it reaches neither the runtime nor this crate.
 //!
 //! Today the hook starts the core's host on an empty registry: no piece is registered, so the host
-//! only says it started, wakes and stops. Nothing outside this crate's tests calls its entries yet.
+//! only says it started, wakes and stops. The hook returns at once and starts the host on a thread
+//! of its own. A start that fails is one line in the daemon's log and is tried again a bounded
+//! number of times, as [`core_hook`] says; then one line says the daemon serves without a core
+//! host until it restarts. Limits the host refuses end the tries at the first.
+//!
+//! Nothing outside this crate's tests calls its entries yet.
 //! The installed app and its daemon program keep the terminal daemon's own entry until the
 //! developer has seen the panic measure: in a build with `panic = "abort"`, a panic in the core
 //! ends the daemon and every terminal with it.
 //!
 //! The daemon is unix only, so this crate is too.
+//!
+//! [`core_hook`]: crate::core_hook
 
 #[cfg(unix)]
 mod entry;
@@ -21,4 +28,4 @@ pub use entry::{app_entry, core_hook, main_from};
 
 #[cfg(unix)]
 #[doc(hidden)]
-pub use entry::{core_hook_with, kept_host};
+pub use entry::{Backoff, HostState, KeptHost, SpawnFn, core_hook_with, kept_host, kept_host_with};

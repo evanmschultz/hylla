@@ -27,9 +27,9 @@ use hylla_sessions::{Handover, handover};
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The bound on a daemon's start, up to the line a check waits for.
 const STARTED: Duration = Duration::from_secs(10);
-/// How long a check's own client waits on a daemon that may not answer.
+/// The start of the line in which the old daemon of a take-over names its new daemon's pid.
 #[cfg(target_os = "macos")]
-const UNANSWERED: Duration = Duration::from_millis(300);
+const HANDING_LINE: &str = "hylla-sessions: handing over to pid ";
 /// The test that a copy of this binary runs to be a daemon.
 const DAEMON_TEST: &str = "a_copy_of_this_binary_runs_a_daemon_here";
 /// Marks a copy of this binary as a daemon; the entry and the socket follow.
@@ -407,33 +407,66 @@ fn proc_exit(pid: u32, flags: u16) -> libc::kevent {
 /// The daemon a take-over started. No child of this check, so it is killed when the check
 /// leaves, unless its watch saw it exit.
 #[cfg(target_os = "macos")]
-struct Successor(Watch);
+struct Successor {
+    pid: u32,
+    /// None only while the watch is taken, or when taking it failed.
+    watch: Option<Watch>,
+}
+
+#[cfg(target_os = "macos")]
+impl Successor {
+    /// Guards `pid` first, so a failed watch still ends it.
+    fn new(pid: u32) -> Self {
+        let mut successor = Self { pid, watch: None };
+        successor.watch = Some(Watch::new(pid));
+        successor
+    }
+}
 
 #[cfg(target_os = "macos")]
 impl Drop for Successor {
     fn drop(&mut self) {
-        let watch = &self.0;
-        let exited = watch.exited.is_some() || watch.exit_event(Duration::ZERO).is_some();
-        if watch.gone_unwatched || exited {
-            // Exited: its pid may already be another process's.
-            return;
+        if let Some(watch) = &self.watch {
+            let exited = watch.exited.is_some() || watch.exit_event(Duration::ZERO).is_some();
+            if watch.gone_unwatched || exited {
+                // Exited: its pid may already be another process's.
+                return;
+            }
         }
-        // SAFETY: kill(2) on the pid a take-over named as its new daemon, which the watch says
-        // has not exited.
-        unsafe { libc::kill(watch.pid as libc::pid_t, libc::SIGKILL) };
+        // SAFETY: kill(2) on the pid the old daemon named as its new daemon, which no watch saw
+        // exit.
+        unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
     }
 }
 
-/// Kills the daemon that serves `socket` when it is not `old`: a new daemon that a failed
-/// take-over left serving this check's own socket.
+/// Asks the daemon `old` runs on `socket` to hand over to a copy of this binary, and returns the
+/// new daemon's pid with its guard. The guard is taken from the old daemon's line that names the
+/// new daemon, before the handover's result is checked, so a new daemon is ended on every path.
 #[cfg(target_os = "macos")]
-fn end_a_left_successor(socket: &Path, old: u32) {
-    if let Ok(identity) = identify(socket, UNANSWERED)
-        && identity.pid != old
-    {
-        // SAFETY: kill(2) on the pid that just answered on this check's socket.
-        unsafe { libc::kill(identity.pid as libc::pid_t, libc::SIGKILL) };
-    }
+fn take_over(old: &Started, socket: &Path, log: &mut Vec<String>) -> (u32, Successor) {
+    let exe = std::env::current_exe().expect("this binary's path");
+    let request = Handover {
+        exe: exe.display().to_string(),
+        timeout_ms: 5000,
+        client_write_timeout_ms: None,
+        open_timeout_ms: None,
+        input_timeout_ms: None,
+    };
+    let handed = handover(socket, &request, STARTED);
+    log.extend(old.log_until(HANDING_LINE));
+    let named: u32 = log
+        .last()
+        .and_then(|l| l.split(HANDING_LINE).nth(1))
+        .and_then(|pid| pid.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no new daemon's pid in the old daemon's log: {log:#?}"));
+    let successor = Successor::new(named);
+    let pid = handed.unwrap_or_else(|e| panic!("the take-over: {e}: {log:#?}"));
+    assert_eq!(
+        pid, named,
+        "the handover named another daemon than its log: {log:#?}"
+    );
+    assert_ne!(pid, old.child.id(), "the old daemon named itself");
+    (pid, successor)
 }
 
 /// A real take-over whose new daemon runs this crate's import entry: the new daemon starts its
@@ -446,20 +479,7 @@ fn the_new_daemon_of_a_take_over_starts_its_host_after_the_take() {
     let old = Started::new(OLD, &socket);
     let mut log = old.log_until(OLD_LINE);
     let mut old_exit = Watch::new(old.child.id());
-    let exe = std::env::current_exe().expect("this binary's path");
-    let request = Handover {
-        exe: exe.display().to_string(),
-        timeout_ms: 5000,
-        client_write_timeout_ms: None,
-        open_timeout_ms: None,
-        input_timeout_ms: None,
-    };
-    let pid = handover(&socket, &request, STARTED).unwrap_or_else(|e| {
-        end_a_left_successor(&socket, old.child.id());
-        panic!("the take-over: {e}")
-    });
-    let successor = Successor(Watch::new(pid));
-    assert_ne!(pid, old.child.id(), "the old daemon named itself");
+    let (pid, successor) = take_over(&old, &socket, &mut log);
     log.extend(old.log_until(HOST_STARTED));
     let identity = identify(&socket, TIMEOUT).expect("served after the take-over");
     assert_eq!(identity.pid, pid);

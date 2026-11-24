@@ -1,8 +1,11 @@
 //! The daemon's entries with the core's host, and the hook that starts the host.
 
 use std::ffi::OsString;
+use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hylla_runtime::core_host::{
@@ -35,6 +38,45 @@ const LINE_START: &str = "hylla-core: host";
 /// daemon's log.
 const LINE_CAP: usize = 1000;
 
+/// How long the starter waits after the host's first failed start before it tries again.
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+
+/// What each wait between two starts is multiplied by for the next one.
+const WAIT_FACTOR: u32 = 2;
+
+/// The longest wait between two starts.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+/// The most starts the starter tries. The waits between them are 1, 2, 4, 8, 16, 32 and 60 s, so
+/// the last try comes about two minutes after the first.
+const TRIES: u32 = 8;
+
+/// How the daemon tries the host's start again.
+const BACKOFF: Backoff = Backoff {
+    first: FIRST_WAIT,
+    factor: WAIT_FACTOR,
+    cap: LONGEST_WAIT,
+    tries: TRIES,
+};
+
+/// How often, and how far apart, the host's start is tried.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff {
+    /// The wait after the first failed try.
+    pub first: Duration,
+    /// What each wait is multiplied by for the next one.
+    pub factor: u32,
+    /// The longest wait.
+    pub cap: Duration,
+    /// The most tries. 0 counts as 1.
+    pub tries: u32,
+}
+
+/// The function that starts the host: `CoreHost::spawn` in the daemon, another in a test.
+#[doc(hidden)]
+pub type SpawnFn = Box<dyn FnMut(CoreRegistry, HostConfig) -> io::Result<CoreHost> + Send>;
+
 /// The daemon's command line with the core's host: [`hylla_sessions::serve::main_from`], with
 /// [`core_hook`] run before the daemon serves.
 ///
@@ -53,8 +95,18 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
     app_entry_with(argv, Some(core_hook()))
 }
 
-/// The hook that starts the core's host inside the daemon. What it keeps is the host's handle;
-/// dropping that tells the host to stop and does not wait.
+/// The hook that starts the core's host inside the daemon. It returns at once with what the
+/// daemon keeps, and the host starts on a thread of its own.
+///
+/// A start that fails is one line in the daemon's log and is tried again after a wait. The wait
+/// is 1 s at first, doubles after each try, and is at most 60 s. There are at most 8 tries, about
+/// two minutes in all. After the last one, one line says the daemon serves without a core host
+/// until it restarts, and nothing is tried again. Limits the host refuses never pass, so that
+/// error ends the tries at the first. Dropping what the daemon keeps stops the tries and tells a
+/// started host to stop, and waits for neither.
+///
+/// Only this crate's tests run this hook yet. The installed app and its daemon program still call
+/// the terminal daemon's own entries.
 #[must_use]
 pub fn core_hook() -> ServeHook {
     core_hook_with(LIMITS)
@@ -65,21 +117,19 @@ pub fn core_hook() -> ServeHook {
 #[must_use]
 pub fn core_hook_with(limits: HostLimits) -> ServeHook {
     ServeHook::new(move |context| {
-        kept_host(
+        let kept: Kept = Box::new(kept_host(
             context.start(),
             context.fork_lock(),
             context.log_sink(),
             limits,
-        )
+        ));
+        Some(kept)
     })
 }
 
 /// Starts the core's host in a daemon that came in by `start` and whose forks hold
-/// `fork_lock`. The host writes one line to `sink` for each thing it reports.
-///
-/// The kept value is the host's handle, a [`CoreHost`]. Dropping it tells the host to stop and
-/// returns at once, as a kept value's drop must. A host that cannot start is one line to `sink`
-/// and nothing kept, so the daemon serves without it.
+/// `fork_lock`, with the daemon's own tries. The host writes one line to `sink` for each thing
+/// it reports; see [`kept_host_with`].
 #[doc(hidden)]
 #[must_use]
 pub fn kept_host(
@@ -87,28 +137,250 @@ pub fn kept_host(
     fork_lock: &'static Mutex<()>,
     sink: fn(&str),
     limits: HostLimits,
-) -> Option<Kept> {
-    let config = HostConfig {
+) -> KeptHost {
+    kept_host_with(
+        start,
+        fork_lock,
+        sink,
         limits,
-        clock: Arc::new(SystemClock),
-        report: Box::new(move |report| {
-            if let Some(line) = report_line(start, &report) {
-                sink(&line);
-            }
-        }),
-        fork_lock: ForkLock::over(fork_lock),
+        BACKOFF,
+        Box::new(CoreHost::spawn),
+    )
+}
+
+/// Starts a thread that starts the host through `spawn`, tried as `backoff` says, and returns
+/// the handle at once, before the first try.
+///
+/// Each failed try is one line to `sink`. An `InvalidInput` error means the host refused its
+/// limits or its registry, which no later try changes: its line says the daemon serves without the
+/// host, and the tries end. Any other error, a runtime or a thread that could not be made, is tried
+/// again until the tries run out; then one last line says so. A thread for the tries that cannot
+/// be made is one line too, and no host.
+#[doc(hidden)]
+#[must_use]
+pub fn kept_host_with(
+    start: Start,
+    fork_lock: &'static Mutex<()>,
+    sink: fn(&str),
+    limits: HostLimits,
+    backoff: Backoff,
+    spawn: SpawnFn,
+) -> KeptHost {
+    let shared = Arc::new(Shared::default());
+    let starter = Starter {
+        shared: Arc::clone(&shared),
+        start,
+        fork_lock,
+        sink,
+        limits,
+        backoff,
+        spawn,
     };
-    match CoreHost::spawn(registry(), config) {
-        Ok(host) => {
-            let kept: Kept = Box::new(host);
-            Some(kept)
+    let spawned = thread::Builder::new()
+        .name("hylla-core-host-start".to_owned())
+        .spawn(move || starter.run());
+    if let Err(error) = spawned {
+        sink(&log_line(&format!(
+            "did not start; serving without it: no thread to start it on: {error}"
+        )));
+        shared.end();
+    }
+    KeptHost { shared }
+}
+
+/// What the core's hook gives the daemon to keep: the host once it has started, and a stop for
+/// the tries while it has not.
+///
+/// Dropping it returns at once. It stops the tries: no try starts after it, and a try already
+/// running writes at most its own line. It tells a host it holds to stop, and waits for neither.
+/// A host that a try running at the drop starts writes its started and stopped lines: it stops as
+/// the starter's thread ends.
+#[doc(hidden)]
+pub struct KeptHost {
+    shared: Arc<Shared>,
+}
+
+/// Where the host's start stands, as [`KeptHost::settled_within`] sees it.
+#[doc(hidden)]
+pub enum HostState {
+    /// The start is still being tried.
+    Trying,
+    /// The host runs, over this fork lock.
+    Hosting(ForkLock),
+    /// The tries ended with no host.
+    Without,
+}
+
+impl KeptHost {
+    /// Where the start stands once the tries have ended, or [`HostState::Trying`] when they have
+    /// not ended within `limit`.
+    #[must_use]
+    pub fn settled_within(&self, limit: Duration) -> HostState {
+        let (state, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(self.shared.lock(), limit, |state| !state.ended)
+            .unwrap_or_else(PoisonError::into_inner);
+        match (&state.host, state.ended) {
+            (Some(host), _) => HostState::Hosting(host.fork_lock()),
+            (None, true) => HostState::Without,
+            (None, false) => HostState::Trying,
         }
-        Err(error) => {
-            sink(&format!(
-                "{LINE_START} did not start; serving without it: {error}"
-            ));
-            None
+    }
+}
+
+impl Drop for KeptHost {
+    fn drop(&mut self) {
+        let host = {
+            let mut state = self.shared.lock();
+            state.dropped = true;
+            state.host.take()
+        };
+        self.shared.changed.notify_all();
+        // Dropping the host tells it to stop and does not wait.
+        drop(host);
+    }
+}
+
+/// What the handle and the starter's thread share. Every choice between them is made under its
+/// one lock: the drop sets `dropped` and takes the host; the starter reads `dropped` before each
+/// try and after each failed one, and keeps a started host in [`Shared::keep`]. So a host
+/// started before the drop is held for the drop to stop, and one started after it stops when the
+/// starter's thread ends and lets go of the last share.
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    /// Told when the handle is dropped and when the tries end.
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    /// The handle is gone: no more tries, and no host is kept.
+    dropped: bool,
+    /// The tries are over, with a host or without.
+    ended: bool,
+    host: Option<CoreHost>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn dropped(&self) -> bool {
+        self.lock().dropped
+    }
+
+    /// Keeps `host` for the handle. When the handle is gone, the starter's thread holds the last
+    /// share, so the host stops as that thread ends.
+    fn keep(&self, host: CoreHost) {
+        let mut state = self.lock();
+        state.ended = true;
+        state.host = Some(host);
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Marks the tries over with no host.
+    fn end(&self) {
+        self.lock().ended = true;
+        self.changed.notify_all();
+    }
+
+    /// Whether the handle is dropped within `wait`. A drop wakes this at once.
+    fn dropped_within(&self, wait: Duration) -> bool {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), wait, |state| !state.dropped)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.dropped
+    }
+}
+
+/// What the starter's thread owns.
+struct Starter {
+    shared: Arc<Shared>,
+    start: Start,
+    fork_lock: &'static Mutex<()>,
+    sink: fn(&str),
+    limits: HostLimits,
+    backoff: Backoff,
+    spawn: SpawnFn,
+}
+
+impl Starter {
+    /// Tries the host's start until it starts, the tries run out or the handle is dropped. Lines
+    /// are written outside the lock, so a slow log never holds the drop.
+    fn run(mut self) {
+        let tries = self.backoff.tries.max(1);
+        let mut wait = self.backoff.first.min(self.backoff.cap);
+        for tried in 1..=tries {
+            if self.shared.dropped() {
+                return;
+            }
+            let config = self.config();
+            let spawn = &mut self.spawn;
+            let error = match panic::catch_unwind(AssertUnwindSafe(|| spawn(registry(), config))) {
+                Ok(Ok(host)) => {
+                    self.shared.keep(host);
+                    return;
+                }
+                Ok(Err(error)) => error,
+                // A start that panicked would panic again, so it ends the tries like a refusal.
+                Err(_) => {
+                    if !self.shared.dropped() {
+                        self.say("did not start; serving without it: the start panicked");
+                    }
+                    self.shared.end();
+                    return;
+                }
+            };
+            // The daemon serves no more, so nobody needs another line or try.
+            if self.shared.dropped() {
+                return;
+            }
+            if error.kind() == io::ErrorKind::InvalidInput {
+                self.say(&format!("did not start; serving without it: {error}"));
+                self.shared.end();
+                return;
+            }
+            self.say(&format!("did not start (try {tried} of {tries}): {error}"));
+            if tried < tries {
+                if self.shared.dropped_within(wait) {
+                    return;
+                }
+                wait = wait
+                    .saturating_mul(self.backoff.factor)
+                    .min(self.backoff.cap);
+            }
         }
+        if self.shared.dropped() {
+            return;
+        }
+        self.say(&format!(
+            "gave up after {tries} tries; the daemon serves without a core host until it restarts"
+        ));
+        self.shared.end();
+    }
+
+    /// A new config for one try. The host writes one line to the sink for each thing it reports.
+    fn config(&self) -> HostConfig {
+        let (start, sink) = (self.start, self.sink);
+        HostConfig {
+            limits: self.limits,
+            clock: Arc::new(SystemClock),
+            report: Box::new(move |report| {
+                if let Some(line) = report_line(start, &report) {
+                    sink(&line);
+                }
+            }),
+            fork_lock: ForkLock::over(self.fork_lock),
+        }
+    }
+
+    fn say(&self, said: &str) {
+        (self.sink)(&log_line(said));
     }
 }
 
@@ -119,8 +391,6 @@ fn registry() -> CoreRegistry {
 
 /// The one line the daemon's log gets for `report`, from a daemon that came in by `start`, or
 /// none for a wake, which each call's own line already dates.
-/// A line break in a piece's own words becomes a space, so each report stays one line, and the
-/// report is cut at [`LINE_CAP`] characters.
 fn report_line(start: Start, report: &HostReport) -> Option<String> {
     let said = match report {
         HostReport::Started { at } => {
@@ -171,12 +441,26 @@ fn report_line(start: Start, report: &HostReport) -> Option<String> {
         ),
         HostReport::Stopped => "stopped".to_owned(),
     };
-    let said = said.replace(['\n', '\r'], " ");
-    let said = match said.char_indices().nth(LINE_CAP) {
-        Some((end, _)) => format!("{} [cut]", &said[..end]),
-        None => said,
+    Some(log_line(&said))
+}
+
+/// `said` as one line of the daemon's log, after [`LINE_START`]. A line break becomes a space
+/// and any other control character its escaped form, so each line stays one line and holds
+/// nothing a terminal acts on. It is cut at [`LINE_CAP`] characters.
+fn log_line(said: &str) -> String {
+    let mut shown = String::with_capacity(said.len());
+    for c in said.chars() {
+        match c {
+            '\n' | '\r' => shown.push(' '),
+            c if c.is_control() => shown.extend(c.escape_default()),
+            c => shown.push(c),
+        }
+    }
+    let shown = match shown.char_indices().nth(LINE_CAP) {
+        Some((end, _)) => format!("{} [cut]", &shown[..end]),
+        None => shown,
     };
-    Some(format!("{LINE_START} {said}"))
+    format!("{LINE_START} {shown}")
 }
 
 fn start_label(start: Start) -> &'static str {
@@ -217,6 +501,23 @@ mod tests {
         assert_eq!(
             line.as_deref(),
             Some("hylla-core: host scan tick panicked: first second  third")
+        );
+    }
+
+    #[test]
+    fn a_control_character_is_written_in_a_visible_form() {
+        let line = report_line(
+            Start::Serve,
+            &HostReport::Panicked {
+                piece: "scan",
+                call: CallKind::Tick,
+                message: Some("red\u{1b}[31m\0end".to_owned()),
+            },
+        );
+
+        assert_eq!(
+            line.as_deref(),
+            Some("hylla-core: host scan tick panicked: red\\u{1b}[31m\\u{0}end")
         );
     }
 
