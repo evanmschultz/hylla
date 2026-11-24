@@ -510,6 +510,41 @@ async fn a_reason_with_a_newline_stays_on_the_line() {
     );
 }
 
+/// The run id and the line of a pass over one live run whose mark fails with `reason`.
+async fn line_with_reason(reason: &'static str) -> (Uuid, String) {
+    let held = stored(CommandRunState::Running, "/work/a");
+    let store = TestStore {
+        replace_fails_for: Some(held.run_id),
+        replace_failure_text: Some(reason),
+        ..TestStore::default()
+    };
+    store.put_new(&held).expect("stored");
+    let (_, line) = pass_line(store).await;
+    (held.run_id, line)
+}
+
+#[tokio::test]
+async fn a_reason_with_a_backslash_and_n_reads_apart_from_one_with_a_newline() {
+    let (slash_id, slash_line) = line_with_reason("the disk is full\\nforged").await;
+    let (newline_id, newline_line) = line_with_reason("the disk is full\nforged").await;
+
+    let expected = |run_id: Uuid, escaped: &str| {
+        format!(
+            "command runs at start: 0 marked lost, 1 not marked, 0 unreadable; not marked \
+             {run_id}: {}: the disk is full{escaped}forged",
+            replace_failure_place(run_id).display(),
+        )
+    };
+    assert_eq!(slash_line, expected(slash_id, "\\\\n"));
+    assert_eq!(newline_line, expected(newline_id, "\\n"));
+    let without_id = |line: &str, run_id: Uuid| line.replace(&run_id.to_string(), "<id>");
+    assert_ne!(
+        without_id(&slash_line, slash_id),
+        without_id(&newline_line, newline_id),
+        "a backslash and n reads like a newline"
+    );
+}
+
 fn unreadable_places(count: usize) -> Vec<PathBuf> {
     (0..count)
         .map(|index| PathBuf::from(format!("/runs/broken-{index:03}")))

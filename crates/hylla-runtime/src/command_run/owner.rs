@@ -224,8 +224,9 @@ impl StartUpPass {
 /// One line for a log: the three counts, then each run marked Lost by id, each run not marked by
 /// id with its reason, and each unreadable record by place with its reason. Each kind lists at
 /// most [`StartUpPass::LINE_LIST_CAP`] entries, then says how many more there are. A place is
-/// written in its quoted, escaped form and a reason with its control characters escaped, so a
-/// folder's name cannot break the line or forge another.
+/// written in its quoted, escaped form and a reason with its backslashes and control characters
+/// escaped, so a folder's name cannot break the line or forge another, and an escape in a reason
+/// cannot pass for an escaped character.
 impl fmt::Display for StartUpPass {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -326,8 +327,8 @@ fn write_capped<T>(
     Ok(())
 }
 
-/// A text written with every control character and each line or paragraph separator escaped, so
-/// it stays on one line.
+/// A text written with every backslash, every control character and each line or paragraph
+/// separator escaped, so it stays on one line and each escape in it reads one way only.
 struct OneLine<T>(T);
 
 impl<T: fmt::Display> fmt::Display for OneLine<T> {
@@ -343,7 +344,7 @@ struct Escaping<'a, 'b>(&'a mut fmt::Formatter<'b>);
 impl fmt::Write for Escaping<'_, '_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         for c in text.chars() {
-            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            if c.is_control() || matches!(c, '\\' | '\u{2028}' | '\u{2029}') {
                 write!(self.0, "{}", c.escape_default())?;
             } else {
                 fmt::Write::write_char(self.0, c)?;

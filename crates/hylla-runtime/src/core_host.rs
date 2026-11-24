@@ -385,6 +385,10 @@ impl HostClock for SystemClock {
 /// both hold this lock: a piece that starts a process holds it across the fork. Clones share one
 /// lock. The lock guards no data, so a poisoned lock is still taken.
 ///
+/// Hold it only from making a descriptor to its close-on-exec mark, or to the fork. Never hold
+/// it across I/O or a call to the daemon. A thread still running after the daemon's hook bound
+/// must not hold it: every terminal open and every hand-over waits on it.
+///
 /// A process that already has such a lock, as the session daemon does, gives it with
 /// [`ForkLock::over`]. [`ForkLock::new`] makes a lock of its own, for a host in a process with
 /// no other.
@@ -526,7 +530,8 @@ pub type ReportFn = Box<dyn Fn(HostReport) + Send>;
 
 /// The least time the real host leaves between two rounds of tick calls, whatever wake times the
 /// calls ask for, so no piece can make the host call it, and every other free tick piece, without
-/// pause. A backward jump of the wall clock past the last round still starts a round at once.
+/// pause. A backward jump of the wall clock past the last round, however small, starts a round at
+/// the host's next wake without waiting for this gap, once every start has settled.
 pub const LEAST_ROUND_GAP: Duration = Duration::from_millis(100);
 
 /// The real host's time limits.
@@ -597,8 +602,10 @@ pub struct LoopDied {
 /// [`HostLimits::longest_sleep`]. A wake time a call asks for counts only when it is later than
 /// the time that call was given, and two rounds are at least [`LEAST_ROUND_GAP`] apart, so a
 /// piece cannot make the host call it without pause. When the wall clock jumps back past the last
-/// wake, the host wakes at once, and a running call's limit counts from no later than the time
-/// after the jump. A start once reported overdue stays settled after such a jump.
+/// round, the host's next wake, at most [`HostLimits::longest_sleep`] later, starts a round
+/// without waiting for the least gap, once every start has settled. A running call's limit then
+/// counts from no later than the time after the jump. A start once reported overdue stays settled
+/// after such a jump.
 ///
 /// Each call runs as its own task. A call past [`HostLimits::piece_limit`] is reported overdue
 /// and the host goes on; it does not stop the call. A piece whose last call is still running is
@@ -688,8 +695,7 @@ impl CoreHost {
     }
 
     /// How the host's loop died, when a panic in its report function or its clock ended it.
-    /// `None` while the loop runs or after it ended by the stop. A panic in the report of the stop
-    /// itself counts as a death.
+    /// `None` while the loop runs or after it ended by the stop.
     #[must_use]
     pub fn died(&self) -> Option<LoopDied> {
         self.death.get().cloned()
