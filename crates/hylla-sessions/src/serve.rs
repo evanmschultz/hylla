@@ -9,6 +9,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -36,7 +38,9 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 }
 
 /// [`app_entry`], with `hook` run inside the daemon before it serves; see
-/// [`ServeHook`].
+/// [`ServeHook`]. It runs only on `serve`: on `import` this process becomes
+/// the daemon's own program before the hook could run, so `hook` never runs
+/// on that path. A host for a take-over is wired in the daemon's own program.
 pub fn app_entry_with(argv: &[OsString], hook: Option<ServeHook>) -> Option<ExitCode> {
     if argv.get(1).is_some_and(|a| a == APP_ARG) {
         return Some(main_from_with(argv.iter().skip(1).cloned(), hook));
@@ -53,7 +57,8 @@ pub enum Start {
     Import,
 }
 
-/// What a [`ServeHook`] is told about the daemon process it runs in.
+/// What a [`ServeHook`] is told about the daemon process it runs in. What it
+/// points to lives for as long as the hook runs, even past [`HOOK_BOUND`].
 pub struct HookContext<'a> {
     socket: &'a Path,
     start: Start,
@@ -88,31 +93,64 @@ impl HookContext<'_> {
 /// What a [`ServeHook`] gives the daemon to keep while it serves.
 pub type Kept = Box<dyn Any + Send>;
 
+/// How long the serving thread waits for the start-up hook before it serves
+/// without it. Until then no client is answered. On a take-over the timer
+/// that releases each moved client's held session is already running, so
+/// there the wait is also at most a quarter of the handover's timeout.
+pub const HOOK_BOUND: Duration = Duration::from_secs(2);
+
+/// How long a daemon that serves no more waits for the drop of what the
+/// start-up hook gave it to keep. Past it the drop runs on alone: after a
+/// handover this daemon must still tell the asker and exit, since its copies
+/// of the terminals keep every shell open until it does.
+pub const KEPT_DROP_BOUND: Duration = Duration::from_secs(1);
+
 /// Code run inside the daemon's process, once, after the daemon holds its
 /// socket and before it answers any client: after the bind on `serve`, after
 /// the take-over on `import`. A process that only re-executes the daemon's
-/// own program, and every client command, never runs it.
+/// own program, and every client command, never runs it. So a host is wired
+/// in the daemon's own program: a hook given to [`app_entry_with`] never runs
+/// on the take-over of a daemon an app ran from its own executable.
 ///
-/// It is called on the thread that goes on to serve, so serving waits for it:
-/// it must return at once, starting a thread for any longer work.
+/// It runs on a thread of its own, and the serving thread waits for it at
+/// most [`HOOK_BOUND`]. Past that the daemon logs one line and serves without
+/// it, so a hook must return at once, starting a thread for any longer work.
+/// A hook still running then runs on to its end. What it returns after the
+/// bound is dropped on its own thread, never kept.
+///
+/// On `import` the timer that releases each moved client's held session is
+/// already running when the hook is called. It runs for the handover's own
+/// timeout from the take, and a moved client that has not come back by then
+/// loses its resume (its shell goes on). The wait for the hook spends at most
+/// [`HOOK_BOUND`] of it, and never more than a quarter of that timeout.
+///
+/// A hook, and any thread it starts, keeps [`crate::fork_lock`]'s limits. A
+/// hook still running past its bound must not hold that lock: every session
+/// open and every handover waits on it.
 ///
 /// What it returns is kept for as long as the daemon serves. It is dropped
 /// when [`crate::Daemon::serve`] returns, before the entry returns. A daemon
 /// serving its own socket never returns from `serve`: it serves until a
 /// signal ends the process, which drops nothing, or until a handover to a
-/// newer daemon works. Then the value is dropped on the thread that ran the
-/// handover, before the asker is told and before this process exits with
-/// status 0. By then the newer daemon holds the socket and may already have
-/// run its own hook, so a host must bear a second host for that moment. A
-/// handover that fails keeps the value, and this daemon serves on. Its drop
-/// must not block or join: it signals the host and returns, since this
-/// daemon's copies of the terminals keep every shell open until it exits. A
-/// drop that panics is logged and the exit goes on.
+/// newer daemon works. Then the drop starts on a thread of its own before the
+/// asker is told. By then the newer daemon holds the socket and may already
+/// have run its own hook, so a host must bear a second host for that moment.
+/// A handover that fails keeps the value, and this daemon serves on.
+///
+/// Either way the drop is waited for at most [`KEPT_DROP_BOUND`]; then the
+/// daemon goes on, and after a handover tells the asker and exits with status
+/// 0, which ends a drop still running. Its drop must not block or join: it
+/// signals the host and returns, since this daemon's copies of the terminals
+/// keep every shell open until it exits. A drop that panics is logged and the
+/// exit goes on.
 ///
 /// A hook that fails says so through [`HookContext::log_sink`] and returns
-/// `None`. A hook that panics is caught, logged as one line, and the daemon
-/// serves without it: the terminals come first. A build with
-/// `panic = "abort"` cannot catch the panic, and it ends the daemon.
+/// `None`. A hook that panics is caught, logged in one line of the daemon's
+/// own, and the daemon serves without it: the terminals come first. The
+/// standard panic hook also writes its own lines. These catches hold only in a
+/// build whose panics unwind. A build with `panic = "abort"`, as the release
+/// profiles are, cannot catch a panic in the hook or in the kept value's drop,
+/// and it ends the daemon with every terminal.
 pub struct ServeHook(HookFn);
 
 /// The function a [`ServeHook`] holds.
@@ -124,8 +162,9 @@ impl ServeHook {
         Self(Box::new(hook))
     }
 
-    /// Runs the hook; a panic is logged and leaves nothing to keep.
-    fn call(self, context: &HookContext<'_>) -> Option<Kept> {
+    /// Runs the hook; a panic is logged to `log` and leaves nothing to keep.
+    /// The catch holds only in a build whose panics unwind.
+    fn call(self, context: &HookContext<'_>, log: fn(&str)) -> Option<Kept> {
         match panic::catch_unwind(AssertUnwindSafe(|| (self.0)(context))) {
             Ok(kept) => kept,
             Err(payload) => {
@@ -134,7 +173,7 @@ impl ServeHook {
                     .copied()
                     .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                     .unwrap_or("no message");
-                crate::daemon::log_line(&format!(
+                log(&format!(
                     "hylla-sessions: the start-up hook panicked; serving without it: {why}"
                 ));
                 None
@@ -143,16 +182,150 @@ impl ServeHook {
     }
 }
 
+/// How long serving waits for the start-up hook, and where the lines about
+/// that wait go.
+#[derive(Clone, Copy)]
+struct HookWait {
+    bound: Duration,
+    log: fn(&str),
+}
+
+/// Runs `hook` on a thread of its own, waits for it at most `wait.bound`,
+/// and returns what it gave to keep. A hook that returns later has its value
+/// dropped on its own thread.
+fn run_hook(hook: ServeHook, socket: &Path, start: Start, wait: HookWait) -> Option<Kept> {
+    let log = wait.log;
+    // No room in the channel: once the wait has given up, the hook's send
+    // fails and hands its value back, so nothing is left in a buffer here.
+    let (answer, answered) = mpsc::sync_channel::<Option<Kept>>(0);
+    let socket = socket.to_owned();
+    let spawned = thread::Builder::new()
+        .name("hylla-sessions-hook".into())
+        .spawn(move || {
+            let kept = hook.call(
+                &HookContext {
+                    socket: &socket,
+                    start,
+                },
+                log,
+            );
+            if let Err(mpsc::SendError(late)) = answer.send(kept) {
+                log(
+                    "hylla-sessions: the start-up hook returned after serving began; \
+                     what it gave is dropped",
+                );
+                if let Some(late) = late {
+                    drop_logged(late, log);
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        log(&format!(
+            "hylla-sessions: cannot start the start-up hook's thread ({e}); serving without it"
+        ));
+        return None;
+    }
+    match answered.recv_timeout(wait.bound) {
+        Ok(kept) => kept,
+        Err(RecvTimeoutError::Timeout) => {
+            log(&format!(
+                "hylla-sessions: the start-up hook did not return within {:?}; serving without it",
+                wait.bound
+            ));
+            None
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+            log(
+                "hylla-sessions: the start-up hook's thread ended without an answer; serving \
+                 without it",
+            );
+            None
+        }
+    }
+}
+
+/// Drops `kept`, logging a panic in its drop to `log` instead of passing it
+/// on. The catch holds only in a build whose panics unwind.
+fn drop_logged(kept: Kept, log: fn(&str)) {
+    if panic::catch_unwind(AssertUnwindSafe(|| drop(kept))).is_err() {
+        log("hylla-sessions: what the start-up hook left to keep panicked as it was dropped");
+    }
+}
+
+/// Drops `kept` on a thread of its own and waits for that drop at most
+/// `bound`. A drop still running then runs on alone, and the caller goes on.
+pub(crate) fn drop_within(kept: Kept, bound: Duration, log: fn(&str)) {
+    let (give, take) = mpsc::channel::<Kept>();
+    let (done, finished) = mpsc::channel::<()>();
+    let spawned = thread::Builder::new()
+        .name("hylla-sessions-kept".into())
+        .spawn(move || {
+            if let Ok(kept) = take.recv() {
+                drop_logged(kept, log);
+            }
+            // The waiter is gone only once its bound has passed.
+            let _ = done.send(());
+        });
+    if let Err(e) = spawned {
+        // Dropping it here could block this daemon without limit.
+        log(&format!(
+            "hylla-sessions: cannot start a thread to drop what the start-up hook left to keep \
+             ({e}); it is left undropped"
+        ));
+        std::mem::forget(kept);
+        return;
+    }
+    if let Err(mpsc::SendError(kept)) = give.send(kept) {
+        // The thread is gone before it took the value.
+        log(
+            "hylla-sessions: the thread to drop what the start-up hook left to keep ended \
+             before it took it; it is left undropped",
+        );
+        std::mem::forget(kept);
+        return;
+    }
+    if matches!(finished.recv_timeout(bound), Err(RecvTimeoutError::Timeout)) {
+        log(&format!(
+            "hylla-sessions: what the start-up hook left to keep was still dropping after \
+             {bound:?}; going on"
+        ));
+    }
+}
+
 /// Runs `hook` on `daemon`, which holds `socket`, keeps what it returns, and
-/// serves.
-fn serve_with(
+/// serves; see [`ServeHook`]. The entries call this; it is public so that a
+/// test can serve a daemon it bound itself, with its own relaunch line.
+#[doc(hidden)]
+pub fn serve_with(
     daemon: crate::Daemon,
     socket: &Path,
     start: Start,
     hook: Option<ServeHook>,
 ) -> Result<(), crate::DaemonError> {
+    let wait = HookWait {
+        bound: HOOK_BOUND,
+        log: crate::daemon::log_line,
+    };
+    serve_waiting(daemon, socket, start, hook, wait)
+}
+
+/// The wait for the hook on a take-over whose handover timeout is `timeout`:
+/// [`HOOK_BOUND`], or a quarter of `timeout` when that is less, so the hook
+/// spends at most a quarter of the time each moved client has to come back.
+fn import_hook_bound(timeout: Duration) -> Duration {
+    HOOK_BOUND.min(timeout / 4)
+}
+
+/// [`serve_with`], waiting for the hook as `wait` says.
+fn serve_waiting(
+    daemon: crate::Daemon,
+    socket: &Path,
+    start: Start,
+    hook: Option<ServeHook>,
+    wait: HookWait,
+) -> Result<(), crate::DaemonError> {
     if let Some(hook) = hook
-        && let Some(kept) = hook.call(&HookContext { socket, start })
+        && let Some(kept) = run_hook(hook, socket, start, wait)
     {
         daemon.keep(kept);
     }
@@ -338,9 +511,10 @@ fn run(
             let channel = unsafe { OwnedFd::from_raw_fd(channel_fd) };
             let relaunch =
                 relaunch.ok_or_else(|| anyhow::anyhow!("this program's own path is unknown"))?;
+            let timeout = Duration::from_millis(timeout_ms);
             let (daemon, socket) = crate::handover::take(crate::handover::Import {
                 channel,
-                timeout: Duration::from_millis(timeout_ms),
+                timeout,
                 client_write_timeout: Duration::from_millis(bounds.client_write_timeout_ms),
                 open_timeout: Duration::from_millis(bounds.open_timeout_ms),
                 input_timeout: Duration::from_millis(bounds.input_timeout_ms),
@@ -351,7 +525,11 @@ fn run(
                 "hylla-sessions: serving {} (taken over)",
                 socket.display()
             );
-            serve_with(daemon, &socket, Start::Import, hook)?;
+            let wait = HookWait {
+                bound: import_hook_bound(timeout),
+                log: crate::daemon::log_line,
+            };
+            serve_waiting(daemon, &socket, Start::Import, hook, wait)?;
         }
         Command::Handover {
             socket,
@@ -389,7 +567,7 @@ fn run(
 mod tests {
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, mpsc};
+    use std::sync::{Arc, PoisonError, mpsc};
     use std::thread;
 
     use super::*;
@@ -398,6 +576,36 @@ mod tests {
     /// How long the hook's own client waits on the bound daemon, where no
     /// answer may come before the hook returns.
     const UNANSWERED: Duration = Duration::from_millis(300);
+    /// The hook's bound in the check that lets a hook run past it.
+    const SHORT: Duration = Duration::from_millis(200);
+    /// The bound on a hook or a drop a check holds, so a failed check still
+    /// lets it go.
+    const HELD: Duration = Duration::from_secs(30);
+    /// The start of the daemon's line for a hook past its bound.
+    const PAST_LINE: &str = "hylla-sessions: the start-up hook did not return within";
+    /// The start of the daemon's line for a hook that returned past its bound.
+    const LATE_LINE: &str = "hylla-sessions: the start-up hook returned after serving began";
+
+    /// Every line [`captured`] was given, for the one check that logs there.
+    static CAPTURED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A log sink a check reads back.
+    fn captured(line: &str) {
+        CAPTURED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(line.to_owned());
+    }
+
+    /// How many captured lines start with `start`.
+    fn captured_count(start: &str) -> usize {
+        CAPTURED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|l| l.starts_with(start))
+            .count()
+    }
 
     #[derive(Debug)]
     enum Seen {
@@ -408,6 +616,7 @@ mod tests {
             answered: bool,
             own_lock: bool,
         },
+        Dropping,
         Dropped,
         Returned(Result<(), String>),
     }
@@ -419,6 +628,23 @@ mod tests {
         fn drop(&mut self) {
             // WHY: the receiver is gone only once the test has already failed.
             let _ = self.0.send(Seen::Dropped);
+        }
+    }
+
+    /// Says when its drop starts, blocks until the check lets it go, then
+    /// says its drop ended.
+    struct Stuck {
+        seen: mpsc::Sender<Seen>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl Drop for Stuck {
+        fn drop(&mut self) {
+            // WHY: the receiver is gone only once the test has already failed.
+            let _ = self.seen.send(Seen::Dropping);
+            // A check that failed drops its sender, which lets this go too.
+            let _ = self.release.recv_timeout(HELD);
+            let _ = self.seen.send(Seen::Dropped);
         }
     }
 
@@ -451,6 +677,22 @@ mod tests {
             .prefix("hk")
             .tempdir()
             .expect("tempdir")
+    }
+
+    /// On a take-over the hook's wait is [`HOOK_BOUND`] or a quarter of the
+    /// handover's timeout, whichever is less.
+    #[test]
+    fn the_hook_waits_on_a_take_over_at_most_a_quarter_of_the_handover_timeout() {
+        assert_eq!(import_hook_bound(Duration::from_secs(15)), HOOK_BOUND);
+        assert_eq!(import_hook_bound(HOOK_BOUND * 4), HOOK_BOUND);
+        assert_eq!(
+            import_hook_bound(Duration::from_secs(4)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            import_hook_bound(Duration::from_millis(1)),
+            Duration::from_micros(250)
+        );
     }
 
     /// Serves `daemon` with `hook` on a thread of its own, saying on `seen`
@@ -546,7 +788,8 @@ mod tests {
     }
 
     /// A hook that panics costs only itself: the daemon serves, and returns
-    /// as usual once stopped.
+    /// as usual once stopped. This holds only where panics unwind, as in a
+    /// test build; a build with `panic = "abort"` ends the daemon.
     #[test]
     fn a_hook_that_panics_leaves_the_daemon_serving() {
         let dir = socket_dir();
@@ -565,7 +808,8 @@ mod tests {
     }
 
     /// A kept value whose drop panics still lets serving end as usual, as the
-    /// exit after a handover must.
+    /// exit after a handover must. This holds only where panics unwind, as in
+    /// a test build; a build with `panic = "abort"` ends the daemon.
     #[test]
     fn a_kept_value_that_panics_as_it_drops_still_lets_serve_return() {
         let dir = socket_dir();
@@ -583,6 +827,106 @@ mod tests {
             seen.recv_timeout(TIMEOUT),
             Ok(Seen::Returned(Ok(())))
         ));
+        server.join().expect("the serving thread");
+    }
+
+    /// A hook that blocks past its bound costs only that wait: the daemon
+    /// answers a client while the hook still runs, one line says it serves
+    /// without the hook, and what the hook returns once let go is dropped at
+    /// once on the hook's own thread, never kept.
+    #[test]
+    fn a_hook_that_blocks_past_its_bound_leaves_the_daemon_serving() {
+        let dir = socket_dir();
+        let (daemon, socket) = bound(dir.path());
+        let stop = daemon.stopper();
+        let (tx, seen) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let hook = {
+            let tx = tx.clone();
+            ServeHook::new(move |_| {
+                // A check that failed drops its sender, which lets this go too.
+                let _ = released.recv_timeout(HELD);
+                let kept: Kept = Box::new(Held(tx));
+                Some(kept)
+            })
+        };
+        let server = {
+            let socket = socket.clone();
+            thread::spawn(move || {
+                let wait = HookWait {
+                    bound: SHORT,
+                    log: captured,
+                };
+                let served = serve_waiting(daemon, &socket, Start::Import, Some(hook), wait);
+                // WHY: the receiver is gone only once the test has already failed.
+                let _ = tx.send(Seen::Returned(served.map_err(|e| e.to_string())));
+            })
+        };
+        crate::identify(&socket, TIMEOUT).expect("serving while the hook still runs");
+        assert_eq!(
+            captured_count(PAST_LINE),
+            1,
+            "one line for the hook past its bound"
+        );
+        assert!(
+            matches!(seen.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "something happened before the hook was let go"
+        );
+        release.send(()).expect("the hook still runs");
+        assert!(
+            matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropped)),
+            "the late value was not dropped as the hook returned"
+        );
+        assert_eq!(captured_count(LATE_LINE), 1, "one line for the late return");
+        crate::identify(&socket, TIMEOUT).expect("serving after the late return");
+        stop();
+        assert!(
+            matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Returned(Ok(())))),
+            "the late value was kept, or serve did not return"
+        );
+        server.join().expect("the serving thread");
+        assert_eq!(captured_count(PAST_LINE), 1);
+    }
+
+    /// A kept value whose drop blocks holds the end of serving no longer than
+    /// the drop's bound: `serve_with` returns while the drop still runs, and
+    /// the drop ends on its own thread once let go.
+    #[test]
+    fn a_kept_value_whose_drop_blocks_does_not_hold_serve_past_its_bound() {
+        let dir = socket_dir();
+        let (daemon, socket) = bound(dir.path());
+        let stop = daemon.stopper();
+        let (tx, seen) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let hook = {
+            let tx = tx.clone();
+            ServeHook::new(move |_| {
+                let kept: Kept = Box::new(Stuck {
+                    seen: tx,
+                    release: released,
+                });
+                Some(kept)
+            })
+        };
+        let server = serving(daemon, &socket, Start::Serve, hook, tx);
+        crate::identify(&socket, TIMEOUT).expect("serving");
+        stop();
+        assert!(
+            matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropping)),
+            "the kept value's drop did not start as serving ended"
+        );
+        assert!(
+            matches!(
+                seen.recv_timeout(KEPT_DROP_BOUND + TIMEOUT),
+                Ok(Seen::Returned(Ok(())))
+            ),
+            "serve waited on a drop that blocks"
+        );
+        release.send(()).expect("the drop still runs");
+        assert!(
+            matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropped)),
+            "the drop did not end once let go"
+        );
         server.join().expect("the serving thread");
     }
 }

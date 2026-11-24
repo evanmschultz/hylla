@@ -15,7 +15,7 @@ use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use hylla_runtime::core_host::{
     CallKind, CoreHost, CoreRegistry, ForkLock, HostClock, HostConfig, HostLimits, HostReport,
-    LEAST_ROUND_GAP, PieceOutcome, ReportFn, ShutdownOutcome,
+    LEAST_ROUND_GAP, LoopDied, PieceOutcome, ReportFn, ShutdownOutcome, StartGate,
 };
 
 /// The failure bound of every wait. A passing test never waits this long.
@@ -761,6 +761,39 @@ fn the_fork_lock_given_is_the_one_handed_out() {
 }
 
 #[test]
+fn a_fork_lock_over_a_static_holds_that_very_mutex() {
+    static PROCESS_LOCK: Mutex<()> = Mutex::new(());
+    let lock = ForkLock::over(&PROCESS_LOCK);
+
+    let guard = lock.hold();
+    let taken_while_held = PROCESS_LOCK.try_lock().is_ok();
+    drop(guard);
+    let taken_after = PROCESS_LOCK.try_lock().is_ok();
+
+    assert!(
+        !taken_while_held,
+        "the static was free while the fork lock was held"
+    );
+    assert!(
+        taken_after,
+        "the static stayed taken after the guard was dropped"
+    );
+}
+
+#[test]
+fn two_fork_locks_over_one_static_are_the_same_lock_and_a_new_one_is_not() {
+    static PROCESS_LOCK: Mutex<()> = Mutex::new(());
+    let first = ForkLock::over(&PROCESS_LOCK);
+    let second = ForkLock::over(&PROCESS_LOCK);
+    let own = ForkLock::new();
+
+    assert!(first.is_same(&second));
+    assert!(first.is_same(&first.clone()));
+    assert!(!first.is_same(&own));
+    assert!(!own.is_same(&first));
+}
+
+#[test]
 fn after_the_wall_clock_jumps_back_the_tick_comes_at_once_and_limits_count_from_the_new_time() {
     let clock = FakeClock::new(at(T0));
     let (back_gate, back_keys) = gate();
@@ -1259,4 +1292,382 @@ fn two_starts_or_two_ticks_under_one_name_are_refused() {
         refused_ticks.to_string(),
         r#"two tick functions are registered under the name "again""#
     );
+}
+
+/// Which half of a `ShimClock` panics once the test breaks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Half {
+    Now,
+    Sleep,
+}
+
+/// A `FakeClock` seen through a shim: its first reading can be one of its own, and the test can
+/// make one half panic.
+struct ShimClock {
+    inner: Arc<FakeClock>,
+    /// The time the first `now` gives instead of the fake clock's, once.
+    first_now: Mutex<Option<SystemTime>>,
+    broken: Mutex<Option<Half>>,
+}
+
+impl ShimClock {
+    fn new(inner: &Arc<FakeClock>, first_now: Option<SystemTime>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::clone(inner),
+            first_now: Mutex::new(first_now),
+            broken: Mutex::new(None),
+        })
+    }
+
+    fn breaks(&self, half: Half) {
+        *self.broken.lock().expect("no test thread panicked") = Some(half);
+    }
+
+    /// Panics when `half` is the broken one. No lock is held when it panics.
+    fn panic_if_broken(&self, half: Half) {
+        let broken = *self.broken.lock().expect("no test thread panicked");
+        if broken == Some(half) {
+            panic!("the clock broke");
+        }
+    }
+}
+
+impl HostClock for ShimClock {
+    fn now(&self) -> SystemTime {
+        self.panic_if_broken(Half::Now);
+        let first = self
+            .first_now
+            .lock()
+            .expect("no test thread panicked")
+            .take();
+        first.unwrap_or_else(|| self.inner.now())
+    }
+
+    fn sleep_until(&self, wake: SystemTime) -> BoxFuture<'static, ()> {
+        self.panic_if_broken(Half::Sleep);
+        self.inner.sleep_until(wake)
+    }
+}
+
+/// Starts a host over `registry` that reads `clock` and reports through a channel.
+fn spawn_on(
+    registry: CoreRegistry,
+    clock: Arc<ShimClock>,
+    limits: HostLimits,
+) -> (CoreHost, Reports) {
+    let (tx, rx) = mpsc::channel();
+    let config = HostConfig {
+        limits,
+        clock: clock as Arc<dyn HostClock>,
+        report: Box::new(move |report| {
+            // The test may have stopped reading; the report is then dropped.
+            let _ = tx.send(report);
+        }),
+        fork_lock: ForkLock::new(),
+    };
+    let host = CoreHost::spawn(registry, config).expect("the host starts");
+    (host, Reports(rx))
+}
+
+/// Waits until the host's loop has died: its report function is dropped, then the handle says
+/// so. Returns how it died and every report it gave first.
+fn wait_for_death(host: &CoreHost, reports: &Reports) -> (LoopDied, Vec<HostReport>) {
+    let mut seen_reports = Vec::new();
+    loop {
+        match reports.0.recv_timeout(BOUND) {
+            Ok(report) => seen_reports.push(report),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+                "waited {BOUND:?} for the dead loop to drop its reports; saw {seen_reports:?}"
+            ),
+        }
+    }
+    let deadline = Instant::now() + BOUND;
+    loop {
+        if let Some(died) = host.died() {
+            return (died, seen_reports);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waited {BOUND:?} for the handle to say its loop died"
+        );
+        thread::yield_now();
+    }
+}
+
+/// Breaks `half` of the clock while the host sleeps, wakes it, and checks that the loop died.
+fn a_clock_that_panics_ends_the_loop(half: Half) {
+    let clock = FakeClock::new(at(T0));
+    let shim = ShimClock::new(&clock, None);
+    let mut registry = CoreRegistry::new();
+    record_tick(&mut registry, "idle", &seen(), None);
+    let (host, reports) = spawn_on(registry, Arc::clone(&shim), limits());
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    assert_eq!(host.died(), None, "the loop runs");
+
+    shim.breaks(half);
+    clock.set(at(T0 + LONGEST));
+    let (died, seen_reports) = wait_for_death(&host, &reports);
+
+    assert_eq!(died.message.as_deref(), Some("the clock broke"), "{half:?}");
+    assert_eq!(host.shutdown(), ShutdownOutcome::Died, "{half:?}");
+    assert!(
+        !seen_reports
+            .iter()
+            .any(|r| matches!(r, HostReport::Stopped)),
+        "a dead loop does not report a stop; saw {seen_reports:?}"
+    );
+}
+
+#[test]
+fn a_clock_whose_now_panics_ends_the_loop_and_the_handle_says_it_died() {
+    a_clock_that_panics_ends_the_loop(Half::Now);
+}
+
+#[test]
+fn a_clock_whose_sleep_panics_ends_the_loop_and_the_handle_says_it_died() {
+    a_clock_that_panics_ends_the_loop(Half::Sleep);
+}
+
+#[test]
+fn a_report_that_panics_on_the_stop_makes_shutdown_say_died() {
+    let clock = FakeClock::new(at(T0));
+    let mut registry = CoreRegistry::new();
+    record_tick(&mut registry, "idle", &seen(), None);
+    let report: ReportFn = Box::new(|report| {
+        if matches!(report, HostReport::Stopped) {
+            panic!("the stop report broke");
+        }
+    });
+    let host =
+        CoreHost::spawn(registry, config(&clock, limits(), report)).expect("the host starts");
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    assert_eq!(host.died(), None, "the loop runs");
+
+    // A panic in the report of the stop makes shutdown say Died, not Finished.
+    assert_eq!(host.shutdown(), ShutdownOutcome::Died);
+}
+
+/// The longest whole number of seconds that can still be added to `from`.
+fn longest_addable(from: SystemTime) -> Duration {
+    assert!(
+        from.checked_add(Duration::from_secs(u64::MAX)).is_none(),
+        "this platform's time reaches past u64::MAX seconds"
+    );
+    let (mut fits, mut overflows) = (0_u64, u64::MAX);
+    while overflows - fits > 1 {
+        let mid = fits + (overflows - fits) / 2;
+        if from.checked_add(Duration::from_secs(mid)).is_some() {
+            fits = mid;
+        } else {
+            overflows = mid;
+        }
+    }
+    Duration::from_secs(fits)
+}
+
+#[test]
+fn a_start_with_no_deadline_counts_as_settled() {
+    // `spawn` checks the limit at the shim's first reading, T0. The loop begins one second
+    // later, where the same limit reaches past the end of time, so the start has no deadline.
+    let clock = FakeClock::new(at(T0 + 1));
+    let shim = ShimClock::new(&clock, Some(at(T0)));
+    let piece_limit = longest_addable(at(T0));
+    assert!(at(T0 + 1).checked_add(piece_limit).is_none());
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    let (key, wait) = oneshot::channel::<()>();
+    let wait = Arc::new(Mutex::new(Some(wait)));
+    registry.on_start("endless", move |_| {
+        let wait = wait.lock().expect("no test thread panicked").take();
+        async move {
+            if let Some(wait) = wait {
+                // A dropped key ends the wait too.
+                let _ = wait.await;
+            }
+            Ok::<_, StoreClosed>(None)
+        }
+    });
+    record_tick(&mut registry, "other", &ticks, None);
+    let limits = HostLimits {
+        piece_limit,
+        ..limits()
+    };
+    let (host, reports) = spawn_on(registry, shim, limits);
+    let began = reports.until("the host to begin", |r| {
+        matches!(r, HostReport::Started { .. })
+    });
+    assert!(
+        matches!(began.last(), Some(HostReport::Started { at: b }) if *b == at(T0 + 1)),
+        "saw {began:?}"
+    );
+    clock.wait_for_sleep_until(at(T0 + 1 + LONGEST));
+
+    clock.set(at(T0 + 1 + LONGEST));
+    let round = reports.until("the first tick while the start still runs", |r| {
+        ran(r, "other", CallKind::Tick)
+    });
+
+    assert!(
+        round.iter().any(|r| woke(r, T0 + 1 + LONGEST)),
+        "saw {round:?}"
+    );
+    assert!(
+        !round.iter().any(|r| matches!(
+            r,
+            HostReport::Overdue { .. }
+                | HostReport::Ran {
+                    call: CallKind::Start,
+                    ..
+                }
+        )),
+        "the start still runs and is never overdue; saw {round:?}"
+    );
+    assert_eq!(read(&ticks), vec![at(T0 + 1 + LONGEST)]);
+    key.send(()).expect("the start still waits");
+    reports.until("the start to return", |r| {
+        ran(r, "endless", CallKind::Start)
+    });
+    stop(host);
+}
+
+/// A host started with a gate, with its reports read as [`spawn`] reads them.
+fn spawn_gated(
+    registry: CoreRegistry,
+    clock: &Arc<FakeClock>,
+    gate: StartGate,
+) -> (CoreHost, Reports) {
+    let (tx, rx) = mpsc::channel();
+    let report: ReportFn = Box::new(move |report| {
+        // The test may have stopped reading; the report is then dropped.
+        let _ = tx.send(report);
+    });
+    let host = CoreHost::spawn_gated(registry, config(clock, limits(), report), gate)
+        .expect("the host starts");
+    (host, Reports(rx))
+}
+
+/// A gate that answers `answer`, counts its calls in `asked` and sends the name of the thread
+/// that asked it on `asker`.
+fn answering(answer: bool, asked: &Arc<AtomicUsize>, asker: Sender<Option<String>>) -> StartGate {
+    let asked = Arc::clone(asked);
+    Box::new(move || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        // The test has already failed when nobody hears this.
+        let _ = asker.send(thread::current().name().map(str::to_owned));
+        answer
+    })
+}
+
+/// Registers a start under `piece` that records each time it is given and wants no wake.
+fn record_start(registry: &mut CoreRegistry, piece: &'static str, seen: &Seen) {
+    let seen = Arc::clone(seen);
+    registry.on_start(piece, move |now| {
+        let seen = Arc::clone(&seen);
+        async move {
+            seen.lock().expect("no test thread panicked").push(now);
+            Ok::<_, StoreClosed>(None)
+        }
+    });
+}
+
+#[test]
+fn a_host_whose_gate_says_no_calls_nothing_and_says_it_did_not_start() {
+    let clock = FakeClock::new(at(T0));
+    let starts = seen();
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    record_start(&mut registry, "reminders", &starts);
+    record_tick(&mut registry, "reminders", &ticks, None);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (asker, asking) = mpsc::channel();
+
+    let (host, reports) = spawn_gated(registry, &clock, answering(false, &asked, asker));
+    let seen_reports = reports.until("the host's end", |r| matches!(r, HostReport::NotStarted));
+    let asking_thread = asking
+        .recv_timeout(BOUND)
+        .expect("the gate was asked within the bound");
+
+    assert!(
+        matches!(seen_reports.as_slice(), [HostReport::NotStarted]),
+        "{seen_reports:?}"
+    );
+    assert_eq!(asking_thread.as_deref(), Some("core-host"));
+    stop(host);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(read(&starts).is_empty(), "a start ran: {:?}", read(&starts));
+    assert!(read(&ticks).is_empty(), "a tick ran: {:?}", read(&ticks));
+    assert_eq!(clock.asks(), 0, "the host's loop ran past its gate");
+    let after = reports.drain();
+    assert!(after.is_empty(), "{after:?}");
+}
+
+#[test]
+fn a_host_whose_gate_says_yes_starts_and_ticks_as_before() {
+    let clock = FakeClock::new(at(T0));
+    let starts = seen();
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    record_start(&mut registry, "reminders", &starts);
+    record_tick(&mut registry, "reminders", &ticks, None);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (asker, asking) = mpsc::channel();
+
+    let (host, reports) = spawn_gated(registry, &clock, answering(true, &asked, asker));
+    let first = reports.until("the start's return", |r| {
+        ran(r, "reminders", CallKind::Start)
+    });
+    assert!(
+        matches!(first[0], HostReport::Started { at: began } if began == at(T0)),
+        "{first:?}"
+    );
+    assert_eq!(read(&starts), [at(T0)]);
+    assert!(read(&ticks).is_empty());
+
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    clock.set(at(T0 + LONGEST));
+    reports.until("the first tick", |r| ran(r, "reminders", CallKind::Tick));
+    assert_eq!(read(&ticks), [at(T0 + LONGEST)]);
+    assert_eq!(
+        asking
+            .recv_timeout(BOUND)
+            .expect("the gate was asked")
+            .as_deref(),
+        Some("core-host")
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    stop(host);
+}
+
+#[test]
+fn a_stop_while_the_gate_is_asked_ends_the_host_before_its_start_round() {
+    let clock = FakeClock::new(at(T0));
+    let starts = seen();
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    record_start(&mut registry, "reminders", &starts);
+    record_tick(&mut registry, "reminders", &ticks, None);
+    let (asked, asking) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let gate: StartGate = Box::new(move || {
+        // The test has already failed when nobody hears this.
+        let _ = asked.send(());
+        released.recv_timeout(BOUND).is_ok()
+    });
+
+    let (host, reports) = spawn_gated(registry, &clock, gate);
+    asking
+        .recv_timeout(BOUND)
+        .expect("the gate was asked within the bound");
+    drop(host);
+    release.send(()).expect("the gate still waits for the test");
+    let seen_reports = reports.until("the host's end", |r| matches!(r, HostReport::NotStarted));
+
+    assert!(
+        matches!(seen_reports.as_slice(), [HostReport::NotStarted]),
+        "{seen_reports:?}"
+    );
+    assert!(read(&starts).is_empty(), "a start ran: {:?}", read(&starts));
+    assert!(read(&ticks).is_empty(), "a tick ran: {:?}", read(&ticks));
+    assert_eq!(clock.asks(), 0, "the host's loop ran past its gate");
 }

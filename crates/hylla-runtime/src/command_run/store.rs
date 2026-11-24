@@ -2,8 +2,13 @@
 //!
 //! A store keeps records and nothing else: the owner decides every state change. One owner is
 //! the only writer of a store.
+//!
+//! A record the store cannot read is never dropped from a list: it is named with the folder its
+//! bytes name, when they name one, so the owner can hold that folder. Only a person's word sets
+//! such a record aside, and setting it aside keeps every byte.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -22,14 +27,24 @@ const RECORD_NEXT: &str = "record.json.next";
 const OUTPUT_FILE: &str = "output.log";
 /// The name start of a new run's folder while it is filled. No run id starts with it.
 const STAGING_PREFIX: &str = ".staging-";
+/// The name start of a run folder a person set aside. No run id starts with it, and a list
+/// skips it.
+const SET_ASIDE_PREFIX: &str = ".set-aside-";
+/// The end of the name of the note beside a set-aside folder: the folder's name, then this.
+const SET_ASIDE_NOTE_SUFFIX: &str = ".json";
 
-/// A run whose record could not be read, named with where it lies and why.
+/// A run whose record could not be read, named with where it lies, why, and the folder its
+/// bytes name.
 #[derive(Debug)]
 pub struct UnreadableRun {
-    /// The run's folder.
+    /// The run's folder in the store.
     pub place: PathBuf,
     /// Why its record could not be read.
     pub reason: RecordReadError,
+    /// The folder the run works in, read leniently from the record's bytes: the file is a JSON
+    /// object whose `folder` is an absolute path. Nothing else in it is trusted. `None` when
+    /// even that cannot be read.
+    pub folder: Option<PathBuf>,
 }
 
 /// What a list found: the readable records, and each run whose record could not be read.
@@ -37,8 +52,23 @@ pub struct UnreadableRun {
 pub struct CommandRunListing {
     /// The readable records, oldest asked first, then by run id.
     pub records: Vec<CommandRunRecord>,
-    /// Each run whose record could not be read. A broken record never stops a list.
+    /// Each run whose record could not be read, by place. A broken record never stops a list
+    /// and is never ignored: the owner holds the folder it names, and refuses every ask while
+    /// one names no folder that can be read.
     pub unreadable: Vec<UnreadableRun>,
+}
+
+/// A run folder whose record could not be read, set aside on a person's word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAside {
+    /// Where the run's folder lay.
+    pub place: PathBuf,
+    /// Where the run's folder lies now, every byte kept.
+    pub moved_to: PathBuf,
+    /// Who set it aside.
+    pub by: String,
+    /// When, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
 }
 
 /// Why a store call failed.
@@ -97,6 +127,27 @@ pub enum CommandRunStoreError {
         /// The root given.
         root: PathBuf,
     },
+    /// A record asked to be set aside reads, so its run's folder is released by its run.
+    #[error(
+        "the record of run {run_id} at {} reads, so it is not set aside: release its run's \
+         folder instead",
+        .place.display()
+    )]
+    SetAsideReadable {
+        /// The run's id.
+        run_id: Uuid,
+        /// The run's folder in the store.
+        place: PathBuf,
+    },
+    /// The place is no run folder of this store, and none was set aside from there.
+    #[error(
+        "{} is no run folder of this store, and none was set aside from there",
+        .place.display()
+    )]
+    NothingToSetAside {
+        /// The place given.
+        place: PathBuf,
+    },
 }
 
 /// Keeps command run records. Every call is one whole step: a reader never sees half a record.
@@ -128,6 +179,26 @@ pub trait CommandRunStore: Send + Sync {
 
     /// Where the output of `run_id` is to be written, or `None` when this store keeps no output.
     fn output_path(&self, run_id: Uuid) -> Option<PathBuf>;
+
+    /// Sets aside the run folder at `place`, whose record cannot be read: it leaves the listed
+    /// set with every byte kept, and the store notes who set it aside and when. A second call
+    /// writes nothing and returns the first call's note. A store that never lists an unreadable
+    /// record has nothing to set aside.
+    ///
+    /// # Errors
+    /// [`CommandRunStoreError::SetAsideReadable`] when the record at `place` reads;
+    /// [`CommandRunStoreError::NothingToSetAside`] when `place` is no run folder of this store
+    /// and none was set aside from there; a read or write failure.
+    fn set_aside(
+        &self,
+        place: &Path,
+        _by: &str,
+        _at_ms: u64,
+    ) -> Result<SetAside, CommandRunStoreError> {
+        Err(CommandRunStoreError::NothingToSetAside {
+            place: place.to_path_buf(),
+        })
+    }
 }
 
 impl<S: CommandRunStore + ?Sized> CommandRunStore for Arc<S> {
@@ -149,6 +220,15 @@ impl<S: CommandRunStore + ?Sized> CommandRunStore for Arc<S> {
 
     fn output_path(&self, run_id: Uuid) -> Option<PathBuf> {
         (**self).output_path(run_id)
+    }
+
+    fn set_aside(
+        &self,
+        place: &Path,
+        by: &str,
+        at_ms: u64,
+    ) -> Result<SetAside, CommandRunStoreError> {
+        (**self).set_aside(place, by, at_ms)
     }
 }
 
@@ -225,6 +305,10 @@ impl CommandRunStore for MemoryCommandRunStore {
 /// `output.log`. A new run's folder is filled under a staging name and renamed into place, so a
 /// run folder always holds a record. The store chooses no root itself, and it never removes a
 /// stored file.
+///
+/// A run folder whose record cannot be read is set aside by renaming it `.set-aside-<name>`
+/// under the root, every byte kept. Who set it aside and when is the JSON note
+/// `.set-aside-<name>.json` beside it, written before the rename. A list skips both.
 #[derive(Debug, Clone)]
 pub struct FileCommandRunStore {
     root: PathBuf,
@@ -360,6 +444,7 @@ impl CommandRunStore for FileCommandRunStore {
                     listing.unreadable.push(UnreadableRun {
                         place: self.root.clone(),
                         reason: RecordReadError::Io(error),
+                        folder: None,
                     });
                     continue;
                 }
@@ -371,18 +456,14 @@ impl CommandRunStore for FileCommandRunStore {
                     listing.unreadable.push(UnreadableRun {
                         place,
                         reason: RecordReadError::Io(error),
+                        folder: None,
                     });
                     continue;
                 }
             };
-            // Only folders are runs: a stray file under the root holds no record, and a staging
-            // folder holds a run not yet stored.
-            if !is_folder
-                || entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with(STAGING_PREFIX))
-            {
+            // Only folders are runs: a stray file under the root holds no record, a staging
+            // folder holds a run not yet stored, and a set-aside folder is out of the set.
+            if !is_folder || is_not_listed(&entry.file_name()) {
                 continue;
             }
             let read = run_id_of_folder(&entry.file_name())
@@ -390,7 +471,14 @@ impl CommandRunStore for FileCommandRunStore {
                 .and_then(|run_id| read_record(&place, run_id));
             match read {
                 Ok(record) => listing.records.push(record),
-                Err(reason) => listing.unreadable.push(UnreadableRun { place, reason }),
+                Err(reason) => {
+                    let folder = folder_of_unreadable(&place);
+                    listing.unreadable.push(UnreadableRun {
+                        place,
+                        reason,
+                        folder,
+                    });
+                }
             }
         }
         sort_records(&mut listing.records);
@@ -401,10 +489,118 @@ impl CommandRunStore for FileCommandRunStore {
     fn output_path(&self, run_id: Uuid) -> Option<PathBuf> {
         Some(self.run_folder(run_id).join(OUTPUT_FILE))
     }
+
+    /// The note is written beside the folder's new place before the rename, so a crash leaves
+    /// the folder listed (a second call writes the note again) or set aside with its note.
+    fn set_aside(
+        &self,
+        place: &Path,
+        by: &str,
+        at_ms: u64,
+    ) -> Result<SetAside, CommandRunStoreError> {
+        let nothing = || CommandRunStoreError::NothingToSetAside {
+            place: place.to_path_buf(),
+        };
+        let name = match (place.parent(), place.file_name()) {
+            (Some(parent), Some(name)) if parent == self.root && !is_not_listed(name) => name,
+            _ => return Err(nothing()),
+        };
+        let mut aside_name = OsString::from(SET_ASIDE_PREFIX);
+        aside_name.push(name);
+        let moved_to = self.root.join(&aside_name);
+        aside_name.push(SET_ASIDE_NOTE_SUFFIX);
+        let note = self.root.join(aside_name);
+        if !self.is_stored(place)? {
+            if self.is_stored(&moved_to)? {
+                return read_set_aside_note(place, moved_to, &note);
+            }
+            return Err(nothing());
+        }
+        if let Some(run_id) = run_id_of_folder(name)
+            && read_record(place, run_id).is_ok()
+        {
+            return Err(CommandRunStoreError::SetAsideReadable {
+                run_id,
+                place: place.to_path_buf(),
+            });
+        }
+        if self.is_stored(&moved_to)? {
+            return Err(CommandRunStoreError::Io {
+                place: moved_to,
+                source: io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "a folder set aside earlier has this name",
+                ),
+            });
+        }
+        let text = serde_json::json!({
+            "place": place.to_string_lossy(),
+            "by": by,
+            "at_ms": at_ms,
+        });
+        let bytes = serde_json::to_vec_pretty(&text)
+            .map_err(|error| io_at(&note)(io::Error::from(error)))?;
+        let mut file = File::create(&note).map_err(io_at(&note))?;
+        file.write_all(&bytes).map_err(io_at(&note))?;
+        file.sync_all().map_err(io_at(&note))?;
+        drop(file);
+        fs::rename(place, &moved_to).map_err(io_at(place))?;
+        sync_folder(&self.root)?;
+        Ok(SetAside {
+            place: place.to_path_buf(),
+            moved_to,
+            by: by.to_owned(),
+            at_ms,
+        })
+    }
+}
+
+/// Whether a folder under the root is left out of a list: a staging folder or a set-aside one.
+fn is_not_listed(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with(STAGING_PREFIX) || name.starts_with(SET_ASIDE_PREFIX))
+}
+
+/// The folder an unreadable record names, read leniently from its bytes: the file is a JSON
+/// object whose `folder` is an absolute path, kept as an ask keeps its folder. Nothing else in
+/// it is trusted.
+fn folder_of_unreadable(place: &Path) -> Option<PathBuf> {
+    let bytes = fs::read(place.join(RECORD_FILE)).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let folder = Path::new(value.get("folder")?.as_str()?);
+    folder.is_absolute().then(|| folder.components().collect())
+}
+
+/// The note of a folder set aside earlier: who set it aside and when.
+fn read_set_aside_note(
+    place: &Path,
+    moved_to: PathBuf,
+    note: &Path,
+) -> Result<SetAside, CommandRunStoreError> {
+    let broken = || CommandRunStoreError::Io {
+        place: note.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the set-aside note cannot be read",
+        ),
+    };
+    let bytes = fs::read(note).map_err(io_at(note))?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| broken())?;
+    let by = value.get("by").and_then(Value::as_str).ok_or_else(broken)?;
+    let at_ms = value
+        .get("at_ms")
+        .and_then(Value::as_u64)
+        .ok_or_else(broken)?;
+    Ok(SetAside {
+        place: place.to_path_buf(),
+        moved_to,
+        by: by.to_owned(),
+        at_ms,
+    })
 }
 
 /// The run id a folder is named for. Only the hyphenated lowercase form the store writes counts.
-fn run_id_of_folder(name: &std::ffi::OsStr) -> Option<Uuid> {
+fn run_id_of_folder(name: &OsStr) -> Option<Uuid> {
     let name = name.to_str()?;
     let run_id = Uuid::parse_str(name).ok()?;
     (run_id.hyphenated().to_string() == name).then_some(run_id)
