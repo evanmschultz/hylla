@@ -29,7 +29,7 @@ pub struct LaunchArgs {
     /// Starts a new agent of this stored agent type in this folder. Its short id is drawn, and
     /// its name too unless --name gives it, by the type's naming rule. With none of TYPE,
     /// --name and --saved, a screen opens to pick the type, write the first prompt and the extra
-    /// words, and read the whole call first.
+    /// words, give the name or leave it to the naming rule, and read the whole call first.
     #[arg(value_name = "TYPE")]
     pub agent_type: Option<String>,
     /// The new agent's name. Without it the name is drawn by the type's naming rule.
