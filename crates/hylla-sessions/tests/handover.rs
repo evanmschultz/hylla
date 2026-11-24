@@ -1411,6 +1411,76 @@ fn a_failed_handover_leaves_the_daemon_free_to_hand_over_next_time() {
     assert!(alive(pid));
 }
 
+/// A handover that panics in the old daemon while it carries the sessions,
+/// with every terminal paused and every client told to move, rolls back as a
+/// failed one does: the asker hears the panic, the old daemon lists every
+/// session, a moved client's terminal echoes a line, and the next handover in
+/// the same daemon, with no fault, carries every session. It fails when the
+/// panic leaves the handover marked as running, so the next one is refused,
+/// when it leaves a terminal paused or a moved client unserved, or when it
+/// ends the old daemon. A release build reads no test fault.
+#[test]
+fn a_handover_that_panics_rolls_back_and_the_next_one_carries_every_session() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, Some("old-panics-once-while-carrying"));
+    let count = counter(&socket, "count");
+    let (mut typing, pid) = prompt(&socket, "typing");
+    let before = list(&socket, TIMEOUT).expect("list");
+    let ticks_before = last_tick(&count.text());
+
+    match hand_over(&socket, 10_000) {
+        Err(ClientError::HandoverFailed(why)) => {
+            assert!(why.contains("panicked"), "not said as a panic: {why}");
+        }
+        other => panic!("the handover that panics: {other:?}"),
+    }
+    assert!(
+        old.gone_within(Duration::from_millis(200)).is_none(),
+        "the old daemon exited after the panic"
+    );
+    let serving = identify(&socket, TIMEOUT).expect("identify").pid;
+    assert_eq!(serving, old.pid(), "another daemon serves after the panic");
+    assert!(
+        imports_of(old.pid()).is_empty(),
+        "a new daemon was left running after the panic"
+    );
+    assert_eq!(
+        carried(list(&socket, TIMEOUT).expect("list after the panic")),
+        carried(before.clone())
+    );
+    typing
+        .writer
+        .send(b"echo back$((3+4))here\n")
+        .expect("send after the panic");
+    typing.wait_for("the echo after the panic", |t| t.contains("back7here"));
+    count.wait_for("ticks after the panic", |t| {
+        last_tick(t) > ticks_before + 100
+    });
+    assert_unbroken(&count.text());
+
+    let new_pid = hand_over(&socket, 10_000).expect("the handover after the one that panicked");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    assert_eq!(
+        carried(list(&socket, TIMEOUT).expect("list in the new daemon")),
+        carried(before.clone())
+    );
+    typing
+        .writer
+        .send(b"echo new$((5+6))one\n")
+        .expect("send to the new daemon");
+    typing.wait_for("the echo in the new daemon", |t| t.contains("new11one"));
+    let at = last_tick(&count.text());
+    count.wait_for("ticks in the new daemon", |t| last_tick(t) > at + 50);
+    assert_unbroken(&count.text());
+    assert!(count.ended().is_none(), "{:?}", count.ended());
+    for listed in before {
+        assert!(alive(listed.pid), "{} died", listed.session);
+    }
+    assert!(alive(pid));
+}
+
 /// Input a client sent before its session moved reaches the shell before any
 /// it sends after, and none is lost: an 8 MB paste across three handovers
 /// arrives byte for byte. Each handover starts with the reading program

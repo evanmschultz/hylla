@@ -51,7 +51,9 @@ pub enum Outcome {
     /// the line's end back with a line feed after it, which the call takes as its sign that the
     /// daemon passed the line on. A wrap that a line editor puts inside that end, where a long
     /// line meets the terminal's edge, does not break the proof, and a line feed counts as such a
-    /// wrap, so the end can show on more than one line. Then the call let go. A session made for
+    /// wrap, so the end can show on more than one line. The end may hold no more wraps than a
+    /// terminal of the session's width can put in it; where they fall is not checked. Then the
+    /// call let go. A session made for
     /// a space becomes visible to a listing and a watcher once the daemon has read that close,
     /// which can be just after the call returns: a caller who must see it waits for the
     /// watcher's news.
@@ -191,7 +193,7 @@ impl Typing {
 }
 
 /// Why `line` and `within` are not sent at all, or `None` when they can be.
-fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
+pub(crate) fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
     if within.is_zero() {
         return Some(Reason::NoTime);
     }
@@ -305,6 +307,8 @@ fn talk(
     if left.is_zero() || state.load(Ordering::SeqCst) != WAITING {
         return Outcome::Unknown(Reason::Unanswered);
     }
+    // The width bounds how many wraps the terminal can put inside the line's end.
+    let cols = open.cols;
     let opened = Client::create(socket, &open, left);
     // The environment is held no longer than the open needs it.
     drop(open);
@@ -336,7 +340,7 @@ fn talk(
     let writer = Arc::new(parts.writer);
     // A split reader waits without a bound, so the caller holds the way to end its read.
     let _ = tx.send(Word::Armed(Arc::clone(&writer)));
-    let heard = shown_back(&mut reader, &typing.echo, deadline);
+    let heard = shown_back(&mut reader, &typing.echo, cols, deadline);
     // Ends this connection only. The daemon detaches it, and the session keeps running.
     let _ = writer.disconnect();
     heard.map_or(Outcome::Typed, Outcome::Unknown)
@@ -377,6 +381,11 @@ fn let_go(client: Client) {
 /// - Between two of the echo's bytes at most one wrap may come, as a line editor puts one where a
 ///   long line meets the terminal's right edge: a line feed, or one space followed by a carriage
 ///   return, a line feed or both. A space the line itself has there may be read either way.
+/// - The whole run holds at most [`wraps_allowed`] wraps for the echo's length and the
+///   session's width `cols`: one for each `cols` gaps between the echo's bytes, rounded up,
+///   and never fewer than one. That is the most a terminal of that width can put in the echo.
+///   A width of zero allows one. So an echo of [`ECHO_PROOF`] bytes at a width of one less than
+///   that or more allows exactly one wrap.
 /// - Nothing else may come in the run. A second line feed between the same two bytes breaks it,
 ///   and so does a space after the echo's last byte.
 ///
@@ -389,9 +398,13 @@ fn let_go(client: Client) {
 ///   bound. So does a terminal that does not show what is typed.
 /// - The daemon marks no output as coming after an input. So output it sent before it read the
 ///   line can still be read after the write, and output that already holds the run proves the
-///   line early. A line feed in the run is read as a wrap, so such a run can span lines.
-fn shown_back(reader: &mut Reader, echo: &[u8], deadline: Instant) -> Option<Reason> {
-    let mut seen = Echo::new(echo);
+///   line early. A line feed in the run is read as a wrap, so such a run can span as many lines
+///   as the width allows wraps.
+/// - Only the count of wraps is checked, not the distance between them. A terminal puts its
+///   wraps `cols` bytes apart, so on a narrow terminal output with wraps closer together can
+///   still prove the line.
+fn shown_back(reader: &mut Reader, echo: &[u8], cols: u16, deadline: Instant) -> Option<Reason> {
+    let mut seen = Echo::new(echo, cols);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -423,35 +436,57 @@ fn shown_back(reader: &mut Reader, echo: &[u8], deadline: Instant) -> Option<Rea
 // The echo has at most `ECHO_PROOF` bytes, and each reading of it is one bit of a `u32`.
 const _: () = assert!(ECHO_PROOF < u32::BITS as usize);
 
+/// The most wraps the run of [`shown_back`] may hold, for an echo of `len` bytes on a terminal
+/// `cols` columns wide. A wrap comes only in a gap between two of the echo's bytes, and a
+/// terminal wraps once in each `cols` columns, so it allows one for each `cols` gaps, rounded
+/// up, and never fewer than one. A terminal reports a width of zero when it does not know its
+/// width, and that allows one.
+fn wraps_allowed(len: usize, cols: u16) -> usize {
+    match cols {
+        0 => 1,
+        cols => len.saturating_sub(1).div_ceil(usize::from(cols)).max(1),
+    }
+}
+
+/// Bit sets of readings, one for each count of wraps a reading holds. A reading holds at most
+/// one wrap in each gap between two of the echo's bytes, so fewer than [`ECHO_PROOF`] in all.
+type ByWraps = [u32; ECHO_PROOF];
+
 /// Looks for one run of the echo's bytes and a line feed, by the rule of [`shown_back`], in
 /// output that comes a frame at a time. It keeps every way the output so far can be read as the
-/// start of the run, one bit for each, so its memory does not grow with the output.
+/// start of the run, one bit for each, under the count of wraps that reading holds, so its
+/// memory does not grow with the output.
 struct Echo<'a> {
     /// Never empty, at most [`ECHO_PROOF`] bytes, and every byte of it printable.
     echo: &'a [u8],
-    /// Bit `i` is set when the output so far ends with the echo's first `i` bytes, as the rule
-    /// reads them, and no wrap since. Bit 0 is never stored in any set: a run can start at any
-    /// byte.
-    at: u32,
+    /// The most wraps a reading may hold. Always below [`ECHO_PROOF`].
+    most: usize,
+    /// In set `k`, bit `i` is set when the output so far ends with the echo's first `i` bytes,
+    /// as the rule reads them, with `k` wraps among them and no wrap since. Bit 0 is never
+    /// stored in any set: a run can start at any byte.
+    at: ByWraps,
     /// As `at`, then a space that can start a wrap. Only a carriage return or a line feed may
-    /// follow it.
-    spaced: u32,
-    /// As `at`, then a space and a carriage return: a wrap, which a line feed may still end.
-    returned: u32,
-    /// As `at`, then a wrap that held a line feed. Another line feed ends the reading.
-    fed: u32,
+    /// follow it. The wrap is not counted yet.
+    spaced: ByWraps,
+    /// As `at`, then a space and a carriage return: a wrap, counted, which a line feed may
+    /// still end.
+    returned: ByWraps,
+    /// As `at`, then a wrap that held a line feed, counted. Another line feed ends the reading.
+    fed: ByWraps,
     /// Where the output so far stands in an escape sequence, which can span frames.
     escape: Escape,
 }
 
 impl<'a> Echo<'a> {
-    fn new(echo: &'a [u8]) -> Self {
+    /// Looks for `echo` on a terminal `cols` columns wide.
+    fn new(echo: &'a [u8], cols: u16) -> Self {
         Self {
             echo,
-            at: 0,
-            spaced: 0,
-            returned: 0,
-            fed: 0,
+            most: wraps_allowed(echo.len(), cols).min(ECHO_PROOF - 1),
+            at: [0; ECHO_PROOF],
+            spaced: [0; ECHO_PROOF],
+            returned: [0; ECHO_PROOF],
+            fed: [0; ECHO_PROOF],
             escape: Escape::Plain,
         }
     }
@@ -469,40 +504,62 @@ impl<'a> Echo<'a> {
     }
 
     /// Moves every reading on by one byte that is not part of an escape sequence, and gives
-    /// whether that byte ends the run.
+    /// whether that byte ends the run. A reading that would hold more than [`Echo::most`] wraps
+    /// ends.
     fn step(&mut self, byte: u8) -> bool {
         let whole = 1_u32 << self.echo.len();
         match byte {
-            b'\n' if self.at & whole != 0 => return true,
+            b'\n' if self.at.iter().any(|set| set & whole != 0) => return true,
             // A carriage return keeps every reading, and makes a wrap of a space before it.
             b'\r' => {
-                self.returned |= self.spaced;
-                self.spaced = 0;
+                let spaced = std::mem::take(&mut self.spaced);
+                for (into, from) in self.returned[1..=self.most].iter_mut().zip(spaced) {
+                    *into |= from;
+                }
             }
-            // A line feed is the one wrap a gap may hold, or ends the wrap a space began. A
-            // reading that already had a line feed in this gap ends.
+            // A line feed is the one wrap a gap may hold, or ends the wrap a space and a carriage
+            // return began, which is counted already. A reading that already had a line feed in
+            // this gap ends.
             b'\n' => {
-                self.fed = self.at | self.spaced | self.returned;
-                self.at = 0;
-                self.spaced = 0;
-                self.returned = 0;
+                let mut fed = std::mem::take(&mut self.returned);
+                let at = std::mem::take(&mut self.at);
+                let spaced = std::mem::take(&mut self.spaced);
+                let begun = at.into_iter().zip(spaced).map(|(at, spaced)| at | spaced);
+                for (into, from) in fed[1..=self.most].iter_mut().zip(begun) {
+                    *into |= from;
+                }
+                self.fed = fed;
             }
             _ => {
-                let from = self.at | self.returned | self.fed | 1;
-                let mut at = 0;
-                for (i, &want) in self.echo.iter().enumerate() {
-                    if from & (1 << i) != 0 && want == byte {
-                        at |= 1 << (i + 1);
-                    }
+                let mut at = [0; ECHO_PROOF];
+                for (wraps, next) in at.iter_mut().enumerate().take(self.most + 1) {
+                    let from = self.at[wraps] | self.returned[wraps] | self.fed[wraps];
+                    // A new reading, with no wrap yet, can start at this byte.
+                    *next = self.advance(from | u32::from(wraps == 0), byte);
                 }
                 // A space can begin a wrap only between two of the echo's bytes.
-                self.spaced = if byte == b' ' { self.at & !whole } else { 0 };
+                self.spaced = if byte == b' ' {
+                    self.at.map(|set| set & !whole)
+                } else {
+                    [0; ECHO_PROOF]
+                };
                 self.at = at;
-                self.returned = 0;
-                self.fed = 0;
+                self.returned = [0; ECHO_PROOF];
+                self.fed = [0; ECHO_PROOF];
             }
         }
         false
+    }
+
+    /// The readings in `from` that `byte` moves on by one of the echo's bytes.
+    fn advance(&self, from: u32, byte: u8) -> u32 {
+        let mut at = 0;
+        for (i, &want) in self.echo.iter().enumerate() {
+            if from & (1 << i) != 0 && want == byte {
+                at |= 1 << (i + 1);
+            }
+        }
+        at
     }
 }
 
@@ -685,9 +742,17 @@ mod tests {
         assert_eq!(Typing::new(b"ok").typed, b"ok\r");
     }
 
-    /// Whether `frames`, in order, show the echo `aab` and a new line.
+    /// The width of the terminal the tests read output from, unless a test names its own.
+    const COLS: u16 = 80;
+
+    /// Whether `frames`, in order, show the echo `aab` and a new line at a width of [`COLS`].
     fn shown(frames: &[&[u8]]) -> bool {
-        let mut seen = Echo::new(b"aab");
+        shown_at(COLS, frames)
+    }
+
+    /// Whether `frames`, in order, show the echo `aab` and a new line at a width of `cols`.
+    fn shown_at(cols: u16, frames: &[&[u8]]) -> bool {
+        let mut seen = Echo::new(b"aab", cols);
         frames.iter().any(|frame| seen.shown(frame))
     }
 
@@ -749,12 +814,12 @@ mod tests {
             for at in line.len() - ECHO_PROOF + 1..line.len() {
                 let out = wrapped(&line, at, wrap, true);
                 assert!(
-                    Echo::new(&typing.echo).shown(&out),
+                    Echo::new(&typing.echo, COLS).shown(&out),
                     "a wrap after byte {at}"
                 );
                 let cut = wrapped(&line, at, wrap, false);
                 assert!(
-                    !Echo::new(&typing.echo).shown(&cut),
+                    !Echo::new(&typing.echo, COLS).shown(&cut),
                     "no line end, wrap after {at}"
                 );
             }
@@ -772,7 +837,7 @@ mod tests {
             for wrap in [&b" \r"[..], b"\r\n"] {
                 let out = wrapped(&line, at, wrap, true);
                 assert!(
-                    Echo::new(&typing.echo).shown(&out),
+                    Echo::new(&typing.echo, COLS).shown(&out),
                     "a wrap after byte {at}"
                 );
             }
@@ -797,12 +862,14 @@ mod tests {
     /// It fails when a gap between two of the echo's bytes may hold more than one wrap: two line
     /// feeds, a blank line, two wraps of a space and a carriage return, or a space after a line
     /// feed. It also fails when a space, a carriage return and a line feed are not read as one
-    /// wrap, or when each gap cannot hold a wrap of its own.
+    /// wrap, or when a wrap in each gap proves the line at a width that allows only one, or does
+    /// not prove it at a width that allows two.
     #[test]
     fn at_most_one_wrap_comes_between_two_of_the_echo_s_bytes() {
         assert!(shown(&[b"a \r\nab\n"]));
         assert!(shown(&[b"a\n\rab\n"]));
-        assert!(shown(&[b"a\na\nb\n"]));
+        assert!(!shown(&[b"a\na\nb\n"]));
+        assert!(shown_at(1, &[b"a\na\nb\n"]));
         assert!(!shown(&[b"a\n\nab\n"]));
         assert!(!shown(&[b"a\r\n\r\nab\n"]));
         assert!(!shown(&[b"a \r \rab\n"]));
@@ -813,7 +880,7 @@ mod tests {
             for at in line.len() - ECHO_PROOF + 1..line.len() {
                 let out = wrapped(&line, at, wrap, true);
                 assert!(
-                    !Echo::new(&typing.echo).shown(&out),
+                    !Echo::new(&typing.echo, COLS).shown(&out),
                     "two wraps after byte {at}"
                 );
             }
@@ -830,7 +897,7 @@ mod tests {
             let out = wrapped(&line, at, b" \x1b[K\r", true);
             // The prompt, the line's first `at` bytes, and the wrap's space, escape byte and `[`.
             let cut = 2 + at + 3;
-            let mut seen = Echo::new(&typing.echo);
+            let mut seen = Echo::new(&typing.echo, COLS);
             assert!(
                 !seen.shown(&out[..cut]),
                 "proven before the wrap, after byte {at}"
@@ -850,6 +917,163 @@ mod tests {
         assert!(shown(&[b"aa\x1b]0;title\x1b[mb\n"]));
         assert!(shown(&[b"a\x1b[3\x18ab\n"]));
         assert!(!shown(&[b"a\x1b[3\x07mab\n"]));
+    }
+
+    /// The line of 200 bytes the wrap tests type, and the bytes the terminal shows back for it.
+    fn long_line() -> (Vec<u8>, Typing) {
+        let line: Vec<u8> = (0..200).map(|at| b'a' + at % 26).collect();
+        let typing = Typing::new(&line);
+        (line, typing)
+    }
+
+    /// `line` as a terminal shows it with `wrap` put in after each of its first `ats` bytes,
+    /// after a prompt, and with the line feed of its end. `ats` rise.
+    fn wrapped_at(line: &[u8], ats: &[usize], wrap: &[u8]) -> Vec<u8> {
+        let mut out = b"$ ".to_vec();
+        let mut from = 0;
+        for &at in ats {
+            out.extend_from_slice(&line[from..at]);
+            out.extend_from_slice(wrap);
+            from = at;
+        }
+        out.extend_from_slice(&line[from..]);
+        out.extend_from_slice(b"\r\n");
+        out
+    }
+
+    /// Every place a wrap can come inside the echo of a line of `len` bytes: after each of the
+    /// line's bytes but the echo's last.
+    fn gaps(len: usize) -> std::ops::Range<usize> {
+        len - ECHO_PROOF + 1..len
+    }
+
+    /// It fails when the wraps allowed are not one for each `cols` gaps between the echo's bytes,
+    /// rounded up, at least one, and one for a width of zero; or when a narrow width lets a
+    /// reading hold more wraps than its sets can count.
+    #[test]
+    fn the_wraps_allowed_are_one_for_each_width_of_the_echo() {
+        for (len, cols, most) in [
+            (16, 16, 1),
+            (16, 80, 1),
+            (16, 15, 1),
+            (16, 14, 2),
+            (16, 8, 2),
+            (16, 7, 3),
+            (16, 5, 3),
+            (16, 3, 5),
+            (16, 1, 15),
+            (16, 0, 1),
+            (3, 80, 1),
+            (3, 2, 1),
+            (3, 1, 2),
+            (1, 1, 1),
+        ] {
+            assert_eq!(
+                wraps_allowed(len, cols),
+                most,
+                "{len} bytes at a width of {cols}"
+            );
+        }
+        let (_, typing) = long_line();
+        assert_eq!(Echo::new(&typing.echo, 1).most, ECHO_PROOF - 1);
+    }
+
+    /// It fails when start-up text that shows the line's end broken over many lines proves the
+    /// line at a width that allows fewer wraps, or when one wrap in it does not prove the line.
+    #[test]
+    fn the_line_s_end_broken_over_many_lines_does_not_prove_it() {
+        for cols in [COLS, 16, 4, 2, 0] {
+            for text in [
+                &b"t\nr\nu\ne\n"[..],
+                b"t\r\nr\r\nu\r\ne\r\n",
+                b"t \rr \ru \re\r\n",
+            ] {
+                assert!(
+                    !Echo::new(b"true", cols).shown(text),
+                    "at a width of {cols}"
+                );
+            }
+            assert!(
+                Echo::new(b"true", cols).shown(b"tr\r\nue\r\n"),
+                "one wrap at a width of {cols}"
+            );
+        }
+        // A width of one wraps after every byte.
+        assert!(Echo::new(b"true", 1).shown(b"t\nr\nu\ne\n"));
+    }
+
+    /// It fails when one wrap in any gap of the echo does not prove the line at any width.
+    #[test]
+    fn one_wrap_anywhere_in_the_echo_proves_it_at_any_width() {
+        let (line, typing) = long_line();
+        for cols in [0, 1, 8, 15, 16, COLS, u16::MAX] {
+            for wrap in [&b" \r"[..], b"\r\n"] {
+                for at in gaps(line.len()) {
+                    let out = wrapped_at(&line, &[at], wrap);
+                    assert!(
+                        Echo::new(&typing.echo, cols).shown(&out),
+                        "a wrap after byte {at} at a width of {cols}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// It fails when two wraps in two gaps of the echo prove the line at a width that allows one,
+    /// or do not prove it at a width that allows two; or when three prove it at a width that
+    /// allows two, or do not at a width that allows more.
+    #[test]
+    fn more_wraps_prove_the_line_only_at_a_width_that_allows_them() {
+        let (line, typing) = long_line();
+        for wrap in [&b" \r"[..], b"\r\n", b" \x1b[K\r\n"] {
+            for first in gaps(line.len()) {
+                for second in first + 1..line.len() {
+                    let out = wrapped_at(&line, &[first, second], wrap);
+                    let at = format!("wraps after bytes {first} and {second}");
+                    for cols in [0, 16, COLS] {
+                        assert!(
+                            !Echo::new(&typing.echo, cols).shown(&out),
+                            "{at}, width {cols}"
+                        );
+                    }
+                    for cols in [8, 14] {
+                        assert!(
+                            Echo::new(&typing.echo, cols).shown(&out),
+                            "{at}, width {cols}"
+                        );
+                    }
+                }
+            }
+            let at = gaps(line.len()).start;
+            let out = wrapped_at(&line, &[at, at + 5, at + 10], wrap);
+            assert!(
+                !Echo::new(&typing.echo, 8).shown(&out),
+                "three wraps at a width of 8"
+            );
+            assert!(
+                Echo::new(&typing.echo, 7).shown(&out),
+                "three wraps at a width of 7"
+            );
+        }
+    }
+
+    /// It fails when wraps that the width allows stop counting once a frame ends: two wraps, each
+    /// in its own frame, prove the line at a width that allows two and not at one that allows one.
+    #[test]
+    fn the_count_of_wraps_is_carried_across_frames() {
+        let (line, typing) = long_line();
+        let first = gaps(line.len()).start;
+        let out = wrapped_at(&line, &[first, first + 7], b" \r");
+        // The prompt, the line's bytes before the second wrap, and the second wrap's space.
+        let cut = 2 + first + 7 + 2 + 1;
+        for (cols, proven) in [(14, true), (15, false)] {
+            let mut seen = Echo::new(&typing.echo, cols);
+            assert!(
+                !seen.shown(&out[..cut]),
+                "proven early at a width of {cols}"
+            );
+            assert_eq!(seen.shown(&out[cut..]), proven, "at a width of {cols}");
+        }
     }
 
     /// It fails when an escape sequence with an intermediate byte, such as the one that picks a
