@@ -1024,6 +1024,36 @@ mod tests {
         assert_taken(&err, "short_id");
     }
 
+    /// A failed start's removal deletes only the record it names: another
+    /// starting record stays, and keeps its name.
+    ///
+    /// Red: in `agent_record_remove_failed_start`, change
+    /// `WHERE short_id = ?1 AND state = ?2` to
+    /// `WHERE (short_id = ?1 OR 1) AND state = ?2`.
+    #[tokio::test]
+    async fn agent_record_remove_failed_start_leaves_another_starting_record() {
+        let (db, type_id) = db_with_type().await;
+        let failed = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&failed).await.expect("save");
+        let other = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
+        db.agent_record_save(&other).await.expect("save");
+        db.agent_record_remove_failed_start(&failed.short_id)
+            .await
+            .expect("removed");
+        let kept = db
+            .agent_record_get(&other.short_id)
+            .await
+            .expect("get")
+            .expect("the other record is kept");
+        assert_eq!(kept.state, AgentState::Starting);
+        let holder = db
+            .agent_record_holding_name("builder-2")
+            .await
+            .expect("get")
+            .expect("the other record still holds its name");
+        assert_eq!(holder.agent.short_id, other.short_id);
+    }
+
     /// A removal of a living agent, an ended agent or an unknown id is
     /// refused, and the row is unchanged.
     #[tokio::test]

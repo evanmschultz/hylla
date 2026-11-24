@@ -242,7 +242,7 @@ async fn the_plain_way_starts_the_picked_type_with_the_prompt_as_one_argument() 
         stderr_of(&launched)
     );
     for line in [
-        "hylla launch, 4 of 5: the whole call",
+        "hylla launch, 4 of 4: the whole call",
         "agent type builder",
         "the name and the short id are made when you start it",
         "before: ",
@@ -319,7 +319,7 @@ async fn picking_a_type_with_no_start_profile_stops_and_saves_nothing() {
     let launched = root.launch(&format!("{orch}\n{PROMPT}\n.\n.\ny\n"));
     let stdout = stdout_of(&launched);
     assert!(
-        !stdout.contains("2 of 5"),
+        !stdout.contains("2 of 4"),
         "the prompt was not asked:\n{stdout}"
     );
     assert_stopped(&root, &launched, "stopped at the start line: ").await;
@@ -341,13 +341,13 @@ async fn a_type_with_no_place_for_a_prompt_skips_the_prompt_step() {
     for line in [
         "The first prompt is skipped: ",
         "no place for a first prompt",
-        "hylla launch, 4 of 5: the whole call",
+        "hylla launch, 4 of 4: the whole call",
         "claude-program: claude",
     ] {
         assert!(stdout.contains(line), "{line:?} in:\n{stdout}");
     }
     assert!(
-        !stdout.contains("2 of 5"),
+        !stdout.contains("2 of 4"),
         "the prompt was not asked:\n{stdout}"
     );
     assert_stopped(&root, &launched, "stopped: not started; nothing was saved").await;

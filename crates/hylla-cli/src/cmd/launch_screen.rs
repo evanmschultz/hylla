@@ -72,10 +72,10 @@ impl Step {
     /// The step's number and name.
     fn title(self) -> &'static str {
         match self {
-            Self::Pick => "1 of 5: pick an agent type",
-            Self::Prompt => "2 of 5: the first prompt",
-            Self::Extra => "3 of 5: extra words",
-            Self::Call => "4 of 5: the whole call",
+            Self::Pick => "1 of 4: pick an agent type",
+            Self::Prompt => "2 of 4: the first prompt",
+            Self::Extra => "3 of 4: extra words",
+            Self::Call => "4 of 4: the whole call",
         }
     }
 }
@@ -128,7 +128,7 @@ pub enum Next {
 #[derive(Debug, Clone)]
 pub enum Answer {
     /// The call the launch would make.
-    Call(LaunchPreview),
+    Call(Box<LaunchPreview>),
     /// The core's words for a refusal.
     Refused(String),
 }
@@ -521,9 +521,9 @@ impl Screen {
         }
     }
 
-    /// The type and its naming rule, then every word of `call` in order with its source, the
-    /// extra words at their place, and the prompt, in the word the core names, as its first
-    /// line and its size.
+    /// The type, its naming rule and the core's line for the program, then every word of `call`
+    /// in order with its source, the extra words at their place, and the prompt, in the word the
+    /// core names, as its first line and its size.
     fn call_view(&self, call: &LaunchPreview) -> Vec<Row> {
         let mut rows = vec![
             Row::new(Kind::Head, format!("agent type {}", call.type_name)),
@@ -531,6 +531,7 @@ impl Screen {
                 Kind::Head,
                 format!("naming rule {}: {MADE_AT_START}", call.naming_rule),
             ),
+            Row::new(Kind::Head, call.program_line()),
             Row::new(
                 Kind::Hint,
                 "every word of the call, in order, with where it comes from:",
@@ -545,7 +546,7 @@ impl Screen {
                 rows.extend(yours(&extra));
             }
             let prompt = prompt.filter(|_| prompt_at == Some(at));
-            rows.push(word_row(word, &call.made_at_save, prompt));
+            rows.push(word_row(word, call.made_at.contains(&at), prompt));
         }
         if extra_at.is_none() {
             rows.extend(yours(&extra));
@@ -797,8 +798,9 @@ impl Row {
     }
 }
 
-/// The row of one word, with its source; `prompt` is the prompt when this word holds it.
-fn word_row(word: &LineWord, made_at_save: &[&str], prompt: Option<&str>) -> Row {
+/// The row of one word, with its source; `made` when the core lists it among the words the save
+/// makes, and `prompt` is the prompt when this word holds it.
+fn word_row(word: &LineWord, made: bool, prompt: Option<&str>) -> Row {
     let source = match &word.source {
         LineSource::Before => "before".to_owned(),
         LineSource::Component(name) => name.as_str().to_owned(),
@@ -811,9 +813,6 @@ fn word_row(word: &LineWord, made_at_save: &[&str], prompt: Option<&str>) -> Row
             format!("{head}{}", prompt_summary(prompt)),
         );
     }
-    let made = made_at_save
-        .iter()
-        .any(|slot| word.text.contains(&format!("{{{slot}}}")));
     let kind = if made { Kind::Made } else { Kind::Word };
     Row::from_source(kind, source, word.text.clone())
 }
@@ -1026,7 +1025,7 @@ impl Core<'_> {
     async fn preview(&self, request: Request) -> anyhow::Result<Answer> {
         let ask = self.ask(request)?;
         Ok(match launch_preview(&ask).await {
-            Ok(call) => Answer::Call(call),
+            Ok(call) => Answer::Call(Box::new(call)),
             Err(err) => Answer::Refused(err.to_string()),
         })
     }
@@ -1295,7 +1294,9 @@ async fn plain_call(core: &Core<'_>, screen: &Screen) -> anyhow::Result<LaunchRe
 
 #[cfg(test)]
 mod tests {
-    use hylla_runtime::{LaunchPreview, LaunchType};
+    use std::path::PathBuf;
+
+    use hylla_runtime::{LaunchPreview, LaunchType, PreviewProgram};
     use hylla_settings::{LineSource, LineWord, ProfileName};
     use ratatui_core::backend::TestBackend;
     use ratatui_core::terminal::Terminal;
@@ -1305,6 +1306,9 @@ mod tests {
 
     /// A first prompt of two lines: 17 bytes.
     const PROMPT: &str = "line one\nline two";
+
+    /// The file the core's previews in these tests say would start.
+    const PROGRAM: &str = "/fixture/bin/claude";
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -1354,6 +1358,7 @@ mod tests {
     /// the prompt last, in the word the core names. Extra words go before the prompt.
     fn call(prompt: &str) -> LaunchPreview {
         LaunchPreview {
+            type_id: "type-builder".to_owned(),
             type_name: "builder".to_owned(),
             naming_rule: "{type}{n}".to_owned(),
             words: vec![
@@ -1367,7 +1372,9 @@ mod tests {
             has_prompt_place: true,
             prompt_at: Some(4),
             made_at_save: vec!["name", "id"],
+            made_at: vec![3],
             prompt_from_file: None,
+            program: PreviewProgram::Found(PathBuf::from(PROGRAM)),
         }
     }
 
@@ -1375,6 +1382,7 @@ mod tests {
     /// alone.
     fn call_with_no_prompt_place() -> LaunchPreview {
         LaunchPreview {
+            type_id: "type-quiet".to_owned(),
             type_name: "quiet".to_owned(),
             naming_rule: "{type}{n}".to_owned(),
             words: vec![word(Some("claude-program"), "claude")],
@@ -1382,7 +1390,9 @@ mod tests {
             has_prompt_place: false,
             prompt_at: None,
             made_at_save: vec!["name", "id"],
+            made_at: Vec::new(),
             prompt_from_file: None,
+            program: PreviewProgram::Found(PathBuf::from(PROGRAM)),
         }
     }
 
@@ -1391,7 +1401,7 @@ mod tests {
         let mut screen = screen();
         let asked = screen.on_key(key(KeyCode::Enter));
         assert!(matches!(asked, Next::Preview(_)), "{asked:?}");
-        screen.on_answer(Answer::Call(call("")));
+        screen.on_answer(Answer::Call(Box::new(call(""))));
         assert_eq!(screen.step(), Step::Prompt);
         screen
     }
@@ -1484,7 +1494,7 @@ mod tests {
     /// `Step::Call => return Next::Leave,`.
     #[test]
     fn esc_goes_back_one_step_and_q_leaves() {
-        let mut walked = at_call(Answer::Call(call(PROMPT)));
+        let mut walked = at_call(Answer::Call(Box::new(call(PROMPT))));
         for back_to in [Step::Extra, Step::Prompt, Step::Pick] {
             assert_eq!(walked.on_key(key(KeyCode::Esc)), Next::Stay);
             assert_eq!(walked.step(), back_to);
@@ -1492,7 +1502,7 @@ mod tests {
         assert_eq!(walked.on_key(key(KeyCode::Esc)), Next::Leave);
 
         assert_eq!(screen().on_key(letter('q')), Next::Leave);
-        let mut call_step = at_call(Answer::Call(call(PROMPT)));
+        let mut call_step = at_call(Answer::Call(Box::new(call(PROMPT))));
         assert_eq!(call_step.on_key(letter('q')), Next::Leave);
 
         let mut prompt = at_prompt();
@@ -1521,7 +1531,7 @@ mod tests {
             screen.on_key(key(KeyCode::Enter)),
             Next::Preview(_)
         ));
-        screen.on_answer(Answer::Call(call));
+        screen.on_answer(Answer::Call(Box::new(call)));
         assert_eq!(screen.step(), Step::Extra);
         let shown = drawn(&screen, 200, 24);
         assert!(shown.contains(&words), "{shown}");
@@ -1574,21 +1584,24 @@ mod tests {
     }
 
     /// The call frame holds the type, its naming rule and the sentence on what the start makes,
-    /// every word with its source, the mark on a word the save makes, the extra word at the
-    /// place the core names, and only the first line and the size of the prompt.
+    /// the core's line for the program, every word with its source, the mark on a word the save
+    /// makes, the extra word at the place the core names, and only the first line and the size
+    /// of the prompt.
     ///
     /// Red: in `Screen::call_view`, change `if extra_at == Some(at) {` to `if false {`, so
     /// the extra word is not shown at its place. Also red: there, change
     /// `let prompt_at = call.prompt_at;` to `let prompt_at = None;`, so the prompt is shown
-    /// whole.
+    /// whole. Also red: there, change `Row::new(Kind::Head, call.program_line()),` to
+    /// `Row::new(Kind::Head, ""),`.
     #[test]
     fn the_call_frame_shows_every_word_with_its_source() {
-        let screen = at_call(Answer::Call(call(PROMPT)));
+        let screen = at_call(Answer::Call(Box::new(call(PROMPT))));
         let shown = drawn(&screen, 80, 24);
         for line in [
-            "4 of 5: the whole call",
+            "4 of 4: the whole call",
             "agent type builder",
             "naming rule {type}{n}: the name and the short id are made when you start it",
+            "program: /fixture/bin/claude",
             "before: A=1",
             "claude-program: claude",
             "claude-name: --name",
@@ -1605,6 +1618,35 @@ mod tests {
         assert!(
             yours < prompt,
             "the extra word stands before the prompt:\n{shown}"
+        );
+    }
+
+    /// The mark follows the words the core lists, not the text: a word that holds `{name}` and
+    /// is not listed has no mark, and a listed word has one. A program the core did not find is
+    /// shown in the core's words.
+    ///
+    /// Red: in `Screen::call_view`, change
+    /// `rows.push(word_row(word, call.made_at.contains(&at), prompt));` to
+    /// `rows.push(word_row(word, word.text.contains("{name}"), prompt));`.
+    #[test]
+    fn the_made_mark_follows_the_words_the_core_lists() {
+        let missing = "no program \"claude\" was found on the search path given";
+        let mut listed = call(PROMPT);
+        listed.made_at = vec![2];
+        listed.program = PreviewProgram::NoProgram(missing.to_owned());
+        let shown = drawn(&at_call(Answer::Call(Box::new(listed))), 100, 24);
+        let program = format!("program: {missing}");
+        for line in [
+            "claude-name: --name  (made when you start it)",
+            program.as_str(),
+        ] {
+            assert!(shown.contains(line), "{line:?} in:\n{shown}");
+        }
+        assert!(!shown.contains("{name}  (made"), "{shown}");
+        assert_eq!(
+            shown.matches("(made when you start it)").count(),
+            1,
+            "{shown}"
         );
     }
 
@@ -1634,9 +1676,10 @@ mod tests {
         long.words
             .extend((0..30).map(|n| word(Some("claude-program"), &format!("--flag-{n}"))));
         long.words.extend(tail);
+        long.made_at = vec![long.words.len() - 2];
         long.extra_at = Some(long.words.len() - 1);
         long.prompt_at = long.extra_at;
-        let mut screen = at_call(Answer::Call(long));
+        let mut screen = at_call(Answer::Call(Box::new(long)));
         let shown = drawn(&screen, 60, 16);
         assert!(shown.contains("more below"), "{shown}");
         assert!(!shown.contains("more above"), "{shown}");

@@ -289,7 +289,10 @@ fn previewed_args(report: &Value, extra: &[&str], name: &str, short_id: &str) ->
 /// Red: in `child_spec` in `crates/hylla-runtime/src/launch.rs`, change
 /// `let mut args: Vec<String> = after.iter().map(|word| word.text.clone()).collect();` to
 /// `let mut args: Vec<String> = after.iter().flat_map(|word| word.text.split(' ').map(str::to_owned).collect::<Vec<_>>()).collect();`,
-/// which splits the prompt into several arguments.
+/// which splits the prompt into several arguments. Also red: in `preview` in
+/// `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `PreviewProgram::Found(path) => (Some(path), None),` to
+/// `PreviewProgram::Found(_path) => (None, None),`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     let root = Root::new().await;
@@ -309,6 +312,10 @@ async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     assert!(preview.status.success(), "{}", stderr_of(&preview));
     let report: Value = serde_json::from_slice(&preview.stdout).expect("the preview is JSON");
     assert_eq!(report["outcome"], "preview", "{report}");
+    let program = root.bin().join("claude");
+    let program = program.to_str().expect("a text path");
+    assert_eq!(report["program"], program, "{report}");
+    assert!(report["no_program"].is_null(), "{report}");
 
     let launched = root.run(&[
         "launch", "builder", "--prompt", PROMPT, "--", extra[0], extra[1],
@@ -547,6 +554,240 @@ async fn ctrl_c_reaches_the_program_not_only_the_parent() {
     root.the_one_ended_record().await;
 }
 
+/// The longest the record-step test waits for each thing: the launch's host claim, the
+/// stopping line, and the end once the test lets go of the settings store.
+const STEP_CEILING: Duration = Duration::from_secs(60);
+
+/// How long the record-step test watches the launch stay alive after its second interrupt.
+const ALIVE_WATCH: Duration = Duration::from_millis(500);
+
+/// The line a launch prints at once when an interrupt arrives while its record step runs.
+const STOPPING_AT_RECORD: &str = "hylla launch: stopping after the agent record";
+
+/// The start of the stop line of a launch an interrupt stopped at its record step.
+const STOPPED_AT_RECORD: &str = "hylla launch: stopped at the agent record: interrupted";
+
+/// Holds the write lock of `root`'s settings store through a connection of the test's own,
+/// until that connection commits or is dropped. Every write to the store waits on it; reads go
+/// on beside it, since the store keeps a write-ahead log.
+fn hold_settings_writes(root: &Root) -> rusqlite::Connection {
+    let held = rusqlite::Connection::open(root.data_dir().join("settings.db"))
+        .expect("open the settings store");
+    let mode: String = held
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("the journal mode");
+    assert_eq!(mode, "wal", "reads go on beside the held lock only in WAL");
+    held.execute_batch("BEGIN IMMEDIATE")
+        .expect("take the settings store's write lock");
+    held
+}
+
+/// Whether a launch has claimed its place as a host of agents in `root`: a published `host-`
+/// folder is there.
+fn host_claimed(root: &Root) -> bool {
+    std::fs::read_dir(root.data_dir().join("agent-hosts")).is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .any(|name| name.to_string_lossy().starts_with("host-"))
+    })
+}
+
+/// Reads `stderr` line by line on a thread of its own, so the test can wait for one line while
+/// the launch still runs. The thread ends when the stream closes.
+fn stderr_lines(stderr: std::process::ChildStderr) -> std::sync::mpsc::Receiver<String> {
+    use std::io::BufRead as _;
+
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    lines
+}
+
+/// Moves every line `lines` holds now into `seen`.
+fn drain(lines: &std::sync::mpsc::Receiver<String>, seen: &mut Vec<String>) {
+    seen.extend(lines.try_iter());
+}
+
+/// Ends the group `group` the test made, and fails the test with `what` and the launch's
+/// stderr read so far.
+fn give_up(child: &mut std::process::Child, group: &str, what: &str, seen: &[String]) -> ! {
+    // WHY ignored: the panic below says what failed; these only end and reap the group.
+    let _ = kill_group("-KILL", group);
+    let _ = child.wait();
+    panic!("{what}:\n{}", seen.join("\n"));
+}
+
+/// Sends an interrupt to the group `group` the test made, or fails the test.
+fn send_interrupt(
+    child: &mut std::process::Child,
+    group: &str,
+    lines: &std::sync::mpsc::Receiver<String>,
+    seen: &mut Vec<String>,
+) {
+    if !kill_group("-INT", group).is_ok_and(|sent| sent.success()) {
+        drain(lines, seen);
+        give_up(child, group, "the interrupt was not sent", seen);
+    }
+}
+
+/// Waits up to `ceiling` for a line from `lines` that holds `want`, and keeps every line read
+/// in `seen`.
+async fn wait_for_line(
+    lines: &std::sync::mpsc::Receiver<String>,
+    seen: &mut Vec<String>,
+    want: &str,
+    ceiling: Duration,
+) -> bool {
+    let began = Instant::now();
+    loop {
+        for line in lines.try_iter() {
+            let found = line.contains(want);
+            seen.push(line);
+            if found {
+                return true;
+            }
+        }
+        if began.elapsed() > ceiling {
+            return false;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// A real interrupt while the record step runs, sent to the launch's own process group as a
+/// terminal sends Ctrl-C, gets the stopping line on stderr at once, before the step ends. A
+/// second interrupt changes nothing: the launch stays alive. When the step ends, the launch
+/// stops with exit 130, its stop line says the record was removed, and no record, no run
+/// folder and no sign of the program are left.
+///
+/// The test holds the record step open: it holds the settings store's write lock through its
+/// own connection, so the draw's save waits until the test lets go. The launch's reads before
+/// the save go on beside the lock: the store keeps a write-ahead log, and the seeds of a store
+/// already seeded only read. The first interrupt goes once the launch has claimed its place as
+/// a host of agents, which comes after the signal streams are made and right before the draw.
+///
+/// Red: in `crates/hylla-runtime/src/launch.rs`, make the signal streams after the record step.
+/// In `launch_agent`, change the first statement and the call after it,
+/// `let signals = Signals::take().map_err(|err| { ... })?;` and
+/// `Box::pin(launch_watched(ask, calls, signals)).await`, to
+/// `Box::pin(launch_watched(ask, calls, Late(None))).await`, and add a `Late(Option<Signals>)`
+/// whose `arrived` makes the streams with `Signals::take()` when asked after
+/// `LaunchStep::Record`, whose `next_signal` waits forever while it has none, and which
+/// passes every call on to the streams once made. The interrupt during the draw then ends the
+/// process by its default action: no stopping line and no exit 130. Also red: in
+/// `print_stopping` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `"hylla launch: {words}"` to `"{words}"`, or to `"hylla launch: {words}."`.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupt_during_the_record_step_says_so_at_once_and_ends_with_130() {
+    let root = Root::new().await;
+    let marker = root.out().join("started");
+    Root::stand_in(&root.bin(), &format!(": > '{}'", marker.display()));
+    let held = hold_settings_writes(&root);
+    let mut command = root.hylla(&["launch", "builder"]);
+    command
+        .process_group(0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("start hylla");
+    // The group this test made: its id is the id of the process the test started.
+    let group = format!("-{}", child.id());
+    let lines = stderr_lines(child.stderr.take().expect("the launch's stderr"));
+    let mut seen = Vec::new();
+    let began = Instant::now();
+    while !host_claimed(&root) {
+        let ended = child.try_wait().expect("the launch's state").is_some();
+        if ended || began.elapsed() > STEP_CEILING {
+            drain(&lines, &mut seen);
+            give_up(
+                &mut child,
+                &group,
+                "the launch never reached the draw",
+                &seen,
+            );
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    send_interrupt(&mut child, &group, &lines, &mut seen);
+    if !wait_for_line(&lines, &mut seen, STOPPING_AT_RECORD, STEP_CEILING).await {
+        give_up(
+            &mut child,
+            &group,
+            "no stopping line while the draw waited",
+            &seen,
+        );
+    }
+    send_interrupt(&mut child, &group, &lines, &mut seen);
+    let watched = Instant::now();
+    while watched.elapsed() < ALIVE_WATCH {
+        if child.try_wait().expect("the launch's state").is_some() {
+            drain(&lines, &mut seen);
+            give_up(
+                &mut child,
+                &group,
+                "the second interrupt ended the launch",
+                &seen,
+            );
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    held.execute_batch("COMMIT")
+        .expect("let go of the settings store");
+    drop(held);
+    let let_go = Instant::now();
+    while child.try_wait().expect("the launch's state").is_none() {
+        if let_go.elapsed() > STEP_CEILING {
+            drain(&lines, &mut seen);
+            give_up(
+                &mut child,
+                &group,
+                "the launch did not end after the draw",
+                &seen,
+            );
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    let status = child.wait().expect("the launch's end");
+    // The process has ended. Read what its stderr still holds, up to the ceiling, since a process
+    // it left behind could keep the stream open.
+    let ended = Instant::now();
+    let mut left = STEP_CEILING;
+    while let Ok(line) = lines.recv_timeout(left) {
+        seen.push(line);
+        left = STEP_CEILING.saturating_sub(ended.elapsed());
+    }
+    let stderr = seen.join("\n");
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    let stopping = seen
+        .iter()
+        .filter(|line| line.contains("stopping after"))
+        .count();
+    assert_eq!(stopping, 1, "one stopping line:\n{stderr}");
+    // The whole line, as read with its line end dropped: the command's prefix and the core's
+    // words, and nothing after them.
+    let first = seen
+        .iter()
+        .position(|line| line == STOPPING_AT_RECORD)
+        .unwrap_or_else(|| panic!("no stopping line:\n{stderr}"));
+    let stop = seen
+        .iter()
+        .position(|line| line.starts_with(STOPPED_AT_RECORD))
+        .unwrap_or_else(|| panic!("no stop line:\n{stderr}"));
+    assert!(first < stop, "the stopping line came first:\n{stderr}");
+    assert!(seen[stop].contains("record: removed"), "{stderr}");
+    let (given, kept) = root.records().await;
+    assert_eq!(given, 1, "the draw gave one short id");
+    assert!(kept.is_empty(), "no record is left: {kept:?}");
+    assert!(!root.has_run_folder(), "no run folder is left");
+    assert!(!marker.exists(), "the program never ran");
+}
+
 /// A board name another serve holds stops the launch at the board entry, in words that say it
 /// is already connected. The program never starts, and the saved record is removed.
 ///
@@ -577,11 +818,14 @@ async fn another_serve_holding_the_name_shows_already_connected() {
     drop(held);
 }
 
-/// A preview shows every word of the line with the row it came from, the before text too, and
-/// what only the save makes. It saves nothing, mints nothing and starts nothing.
+/// A preview shows every word of the line with the row it came from, the before text too, what
+/// only the save makes, and the file that would start. It saves nothing, mints nothing and
+/// starts nothing.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/launch.rs`, change `if preview {` to
-/// `if false {`.
+/// `if false {`. Also red: in `LaunchReport::human` there, change
+/// `Self::Preview { lines, .. } => format!("hylla launch: {}", lines.join("\n")),` to
+/// `Self::Preview { lines, .. } => lines.join("\n"),`.
 #[tokio::test(flavor = "multi_thread")]
 async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
     let root = Root::new().await;
@@ -594,7 +838,8 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
         stderr_of(&previewed)
     );
     let shown = String::from_utf8(previewed.stdout).expect("utf8");
-    for line in [
+    let program = format!("program: {}", root.bin().join("claude").display());
+    let lines = [
         "hylla launch: preview of agent type builder (naming rule {type}{n}). Nothing is saved or \
          started.",
         "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
@@ -602,18 +847,49 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
         "claude-program: \"claude\"",
         "claude-board-connection: \"--mcp-config\"",
         "claude-board-connection: \"{board_config}\"",
+        "claude-channels: \"--dangerously-load-development-channels\"",
+        "claude-channels: \"server:hylla_board\"",
         "claude-name: \"--name\"",
         "claude-name: \"{name}\"",
+        "claude-permission-mode: \"--permission-mode\"",
+        "claude-permission-mode: \"auto\"",
         "claude-agent-type: \"--append-system-prompt\"",
+        "claude-agent-type: \"Your Hylla agent type is builder.\"",
         "claude-first-prompt: \"hello\"",
-        "extra words go before word ",
+        "extra words go before word 10, \"--append-system-prompt\"",
         "made at the save: name, id, board_config",
-    ] {
-        assert!(shown.contains(line), "{line:?} in:\n{shown}");
-    }
+        program.as_str(),
+    ];
+    assert_eq!(shown, format!("{}\n", lines.join("\n")));
     assert_eq!(root.records().await.0, 0, "no short id was given");
     assert!(!root.has_run_folder(), "nothing was minted");
     assert!(!root.out().join("args").exists(), "nothing started");
+}
+
+/// A preview with no `claude` on the search path shows the core's words for the miss, in the
+/// text and in the JSON, exits 1, and saves nothing.
+///
+/// Red: in `preview` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `let exit = previewed.exit_status();` to `let exit = 0;`.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_with_no_program_on_the_search_path_says_so_and_exits_1() {
+    let root = Root::new().await;
+    let words = "no program \"claude\" was found on the search path given. Install it, or put its \
+                 folder on PATH";
+    let previewed = root.run(&["launch", "builder", "--preview"]);
+    let shown = String::from_utf8(previewed.stdout).expect("utf8");
+    assert_eq!(previewed.status.code(), Some(1), "{shown}");
+    let line = format!("\nprogram: {words}\n");
+    assert!(shown.ends_with(&line), "{line:?} at the end of:\n{shown}");
+
+    let json = root.run(&["--json", "launch", "builder", "--preview"]);
+    assert_eq!(json.status.code(), Some(1), "{}", stderr_of(&json));
+    let report: Value = serde_json::from_slice(&json.stdout).expect("the preview is JSON");
+    assert_eq!(report["outcome"], "preview", "{report}");
+    assert!(report["program"].is_null(), "{report}");
+    assert_eq!(report["no_program"], words, "{report}");
+    assert_eq!(root.records().await.0, 0, "no short id was given");
+    assert!(!root.has_run_folder(), "nothing was minted");
 }
 
 /// A before word that sets `PATH` does not change which program runs: the stand-in on the
