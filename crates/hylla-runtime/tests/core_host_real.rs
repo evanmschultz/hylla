@@ -703,6 +703,182 @@ fn a_failing_piece_is_reported_with_its_error_and_the_others_still_run() {
     stop(host);
 }
 
+/// An error whose `Display` panics.
+#[derive(Debug)]
+struct DisplayBreaks;
+
+impl std::fmt::Display for DisplayBreaks {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        panic!("the error's display broke")
+    }
+}
+
+impl std::error::Error for DisplayBreaks {}
+
+fn display_breaks() -> Result<Option<SystemTime>, DisplayBreaks> {
+    Err(DisplayBreaks)
+}
+
+/// An error whose `Drop` panics.
+#[derive(Debug, thiserror::Error)]
+#[error("the store is closed")]
+struct DropBreaks;
+
+impl Drop for DropBreaks {
+    fn drop(&mut self) {
+        panic!("the error's drop broke")
+    }
+}
+
+fn drop_breaks() -> Result<Option<SystemTime>, DropBreaks> {
+    Err(DropBreaks)
+}
+
+/// The host's reports as plain lines, read with a bounded wait.
+struct Lines(Receiver<String>);
+
+impl Lines {
+    /// Every line up to the point where one line is `first` and one is `second`, in any order.
+    fn until_both(&self, what: &str, first: &str, second: &str) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        while !(seen.iter().any(|line| line == first) && seen.iter().any(|line| line == second)) {
+            match self.0.recv_timeout(BOUND) {
+                Ok(line) => seen.push(line),
+                Err(_) => panic!("waited {BOUND:?} for {what}; saw {seen:?}"),
+            }
+        }
+        seen
+    }
+}
+
+/// What `report` says, as one line, formatted as the core's own report formats it.
+fn line_of(report: &HostReport) -> String {
+    match report {
+        HostReport::Ran { piece, call, .. } => format!("{piece} {call:?} ran"),
+        HostReport::Failed { piece, call, error } => format!("{piece} {call:?} failed: {error}"),
+        HostReport::Panicked {
+            piece,
+            call,
+            message,
+        } => format!(
+            "{piece} {call:?} panicked: {}",
+            message.as_deref().unwrap_or("no message")
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+/// A host whose report function formats each report and drops it on the host's own loop thread,
+/// as the core's report does, and passes on only the line.
+fn spawn_lined(registry: CoreRegistry, clock: &Arc<FakeClock>) -> (CoreHost, Lines) {
+    let (tx, rx) = mpsc::channel();
+    let report: ReportFn = Box::new(move |report| {
+        let line = line_of(&report);
+        drop(report);
+        // The test may have stopped reading; the line is then dropped.
+        let _ = tx.send(line);
+    });
+    let config = config(clock, limits(), report);
+    let host = CoreHost::spawn(registry, config).expect("the host starts");
+    (host, Lines(rx))
+}
+
+#[test]
+fn an_error_whose_display_panics_is_that_calls_panic_and_the_host_goes_on() {
+    let clock = FakeClock::new(at(T0));
+    let after = seen();
+    let mut registry = CoreRegistry::new();
+    registry.on_tick("boom", |_| async { display_breaks() });
+    record_tick(&mut registry, "after", &after, None);
+    let (host, lines) = spawn_lined(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    let panicked = "boom Tick panicked: the error's display broke";
+
+    clock.set(at(T0 + LONGEST));
+    let round = lines.until_both("the panic and the other tick", panicked, "after Tick ran");
+    assert!(
+        !round
+            .iter()
+            .any(|line| line.starts_with("boom Tick failed")),
+        "saw {round:?}"
+    );
+    assert_eq!(host.died(), None, "the loop runs");
+    clock.set(at(T0 + 2 * LONGEST));
+    lines.until_both("both pieces' next calls", panicked, "after Tick ran");
+
+    assert_eq!(read(&after), vec![at(T0 + LONGEST), at(T0 + 2 * LONGEST)]);
+    assert_eq!(host.died(), None, "the loop runs");
+    stop(host);
+}
+
+#[test]
+fn an_error_whose_drop_panics_is_that_calls_panic_and_the_host_goes_on() {
+    let clock = FakeClock::new(at(T0));
+    let after = seen();
+    let mut registry = CoreRegistry::new();
+    registry.on_tick("boom", |_| async { drop_breaks() });
+    record_tick(&mut registry, "after", &after, None);
+    let (host, lines) = spawn_lined(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    let panicked = "boom Tick panicked: the error's drop broke";
+
+    clock.set(at(T0 + LONGEST));
+    lines.until_both("the panic and the other tick", panicked, "after Tick ran");
+    assert_eq!(host.died(), None, "the loop runs");
+    clock.set(at(T0 + 2 * LONGEST));
+    lines.until_both("both pieces' next calls", panicked, "after Tick ran");
+
+    assert_eq!(read(&after), vec![at(T0 + LONGEST), at(T0 + 2 * LONGEST)]);
+    assert_eq!(host.died(), None, "the loop runs");
+    stop(host);
+}
+
+#[test]
+fn a_panicking_start_is_named_with_its_kind_and_the_others_still_start_and_tick() {
+    let clock = FakeClock::new(at(T0));
+    let starts = seen();
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    registry.on_start("boom", |_| async { broke() });
+    record_start(&mut registry, "after", &starts);
+    record_tick(&mut registry, "after", &ticks, None);
+    let (host, reports) = spawn(registry, &clock);
+
+    let round = reports.until_both(
+        "a report on the panicking start and the other piece's start",
+        |r| {
+            matches!(
+                r,
+                HostReport::Panicked { .. } | HostReport::Ran { piece: "boom", .. }
+            )
+        },
+        |r| ran(r, "after", CallKind::Start),
+    );
+    let panicked: Vec<_> = round
+        .iter()
+        .filter(|r| matches!(r, HostReport::Panicked { .. }))
+        .collect();
+    assert!(
+        matches!(
+            panicked.as_slice(),
+            [HostReport::Panicked { piece: "boom", call: CallKind::Start, message: Some(message) }]
+                if message == "the piece broke"
+        ),
+        "saw {round:?}"
+    );
+    assert_eq!(host.died(), None, "the loop runs");
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    clock.set(at(T0 + LONGEST));
+    reports.until("the other piece's tick", |r| {
+        ran(r, "after", CallKind::Tick)
+    });
+
+    assert_eq!(read(&starts), vec![at(T0)]);
+    assert_eq!(read(&ticks), vec![at(T0 + LONGEST)]);
+    assert_eq!(host.died(), None, "the loop runs");
+    stop(host);
+}
+
 #[test]
 fn shutdown_returns_within_its_bound_while_a_piece_still_blocks() {
     let clock = FakeClock::new(at(T0));

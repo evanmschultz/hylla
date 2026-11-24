@@ -13,7 +13,10 @@ pub mod daemon;
 mod exits;
 #[cfg(unix)]
 pub mod handover;
+pub mod ids;
 pub mod modes;
+#[cfg(unix)]
+mod place;
 #[cfg(unix)]
 mod process;
 #[cfg(unix)]

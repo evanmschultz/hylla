@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "8c83df3b59568e2998208f80269c261fa0ea05e095e8244c2c1d65fff0107c5d",
+  "digest": "038ed4f25a89123c434582d30c604061a478335aa2825aae25d8b1017c773934",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -45,7 +45,7 @@
         {
           "id": "shared-communicate-through-the-board-only",
           "title": "shared: communicate through the board only",
-          "body": "All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. SendMessage and ListAgents remain denied.\n\nAcknowledge addressed channel items after reading them.\n\nImmediately before dispatching a code-only helper, the parent reads its current assignment and gives the helper its assignment, version and scope. The helper uses the parent’s check and makes no board calls. The parent rechecks the assignment before accepting the result.\n\nSource: developer answer A on f3f1bf26-c5de-4616-a01d-ef50db1c5c17.\n\nSource: developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph).",
+          "body": "All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. In board text, every mention of a card, comment, question, answer or file is a link, every time: pass it in the item's `links` and write its title as the link's words. A bare key or a bare title is a fault. SendMessage and ListAgents remain denied.\n\nAcknowledge addressed channel items after reading them.\n\nImmediately before dispatching a code-only helper, the parent reads its current assignment and gives the helper its assignment, version and scope. The helper uses the parent’s check and makes no board calls. The parent rechecks the assignment before accepting the result.\n\nSource: developer answer A on f3f1bf26-c5de-4616-a01d-ef50db1c5c17.\n\nSource: developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph).",
           "source": "card constitution-shared-board-draft"
         },
         {
@@ -177,7 +177,7 @@
         {
           "id": "shared-everything-works-under-load",
           "title": "shared: a failing test means we built something wrong",
-          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. Never raise a timeout or wait for a quiet machine.",
+          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. In a gate round, the round then goes on: its remaining jobs run on the same commit, and it may land, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its round stays red. Never raise a timeout or wait for a quiet machine.",
           "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; the rerun count: developer's answer A, 2026-11-23, on card answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23"
         },
         {
@@ -224,7 +224,7 @@
         {
           "id": "orch-pool-lanes-and-queue-heavy-work",
           "title": "Orch: pool lanes and limit heavy runs",
-          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results.\n\nNo cold builds: a worktree is standing and keeps its warm build folder for the next branch. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.\n\nWhen the developer's window manager stops parking test apps, launch every test app in the background at once, never in focus. Do not wait for an answer. Tell the developer on the board to restart it. After he says it is restarted, run one parked control launch, then park again in every lane. Never restart or change it yourself. The manager's name and the launch command are in the machine file.\n\nSource: developer on the 2026-10-25 window-manager restart question (\"make a standing constitutional rule\").",
+          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results.\n\nNo cold builds: a worktree is standing and keeps its warm build folder for the next branch. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.\n\nWhen the developer's window manager stops parking test apps, launch every test app in the background at once, never in focus. Do not wait for an answer. Tell the developer on the board to restart it. After he says it is restarted, run one parked control launch, then park again in every lane. Never restart or change it yourself. The manager's name and the launch command are in the machine file.\n\nBefore and after every gate round, read the free space of the build volume and the gate volume and write both numbers on the progress card.\n\nSource: developer on the 2026-10-25 window-manager restart question (\"make a standing constitutional rule\").\n\nSource: developer's \"Yes\" on card rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.",
           "source": "card constitution-orch-capacity-draft"
         },
         {
@@ -236,7 +236,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.",
+          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. A round whose only failures are timeouts that then pass twice alone, with every job the round skipped then run on the same commit, counts as passed. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.\n\nBefore every gate round, run the format check and the lock-file check of all three cargo workspaces (the repository root, `app/src-tauri` and `mobile/src-tauri`), so a round never fails late on formatting or a stale lock file. This line goes when the gate does it itself.\n\nSource: developer's \"Yes\" on card rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.",
           "source": "card constitution-orch-land-draft"
         },
         {
@@ -278,7 +278,7 @@
         {
           "id": "orch-two-orchs-split-the-load",
           "title": "Orch: two orchs split the load",
-          "body": "Two orchs split the load; AGENTS.md, section \"Talking\", gives each its part. A session named orch2 loads these orch rules and reads each one with this rule. Where a rule here gives orch a developer's question or answer, a queue row or the daily audit, that is orch2's, except a view orch adds to a Q card on a question asked of it. Git, the gate, landing, installs and the build disks stay with orch alone.\n\nSource: developer, 2026-11-24, on card f64edf49-d0d3-4f01-a8c0-faea038a7afc (\"Both of you work together and find a good division on responsibilities. Get cards and queues split right\").",
+          "body": "Two orchs split the load; AGENTS.md, section \"Talking\", gives each its part. A session named orch2 loads these orch rules and reads each one with this rule. Where a rule here gives orch a developer's question or answer, a queue row or the daily audit, that is orch2's, except a view orch adds to a Q card on a question asked of it. Git, the gate, landing, installs and the build disks stay with orch alone.\n\nEach orch reads the other's newest board entries once an hour and writes what it sees missing on the progress card, addressed to the other.\n\nSource: developer, 2026-11-24, on card f64edf49-d0d3-4f01-a8c0-faea038a7afc (\"Both of you work together and find a good division on responsibilities. Get cards and queues split right\").\n\nSource: developer's \"Yes\" on card rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.",
           "source": "card f64edf49-d0d3-4f01-a8c0-faea038a7afc; card split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24"
         }
       ]
@@ -388,7 +388,7 @@
         {
           "id": "verifier-stay-read-only",
           "title": "Verifier: stay read-only",
-          "body": "A verifier changes no file, git state, app or user data, and uses read-only git. One exception: a mutation or hand break its duty names, in a lane orch gave it, under `cargo xtask heavy-run`, restored and shown restored before it reports. On the board it writes only its own verdicts, finding cards, comments, Q cards and acks. A review never grants cleanup or delete authority.",
+          "body": "A verifier changes no file, git state, app or user data, and uses read-only git. One exception: a mutation or hand break its duty names, in a lane orch gave it, as a heavy run sent the way `.hylla/MACHINE.md` says, restored and shown restored before it reports. On the board it writes only its own verdicts, finding cards, comments, Q cards and acks. A review never grants cleanup or delete authority.",
           "source": "developer, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca, question 3: \"Verifiers are their own type with their own constitutions\"; shared rule \"non-orch agents use read-only git\"; review skill rule \"review: judge mutation results and blind spots\""
         },
         {

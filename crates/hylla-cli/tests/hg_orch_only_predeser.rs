@@ -881,6 +881,16 @@ fn every_sm_op_refuses_before_deserialization() {
             valid["agent_type"]["lagom_limit"] = json!("builder");
             valid["agent_type"]["profile"] = json!("");
         }
+        if wire_name == "hylla_admin_agent_type_start_line" {
+            // Both keys are optional, but the handler takes exactly one of them. The shipped
+            // builder type's start profile fills only with a value for each required slot.
+            valid["name"] = json!("builder");
+            valid["values"] = json!({
+                "name": "builder-1",
+                "type": "builder",
+                "board_config": "/s/board.json",
+            });
+        }
         if wire_name == "hylla_admin_declared_run_get" {
             // Both keys are optional, but the handler takes exactly one of them.
             valid["name"] = json!("summaries");

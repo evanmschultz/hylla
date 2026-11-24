@@ -61,21 +61,31 @@ pub(super) fn nextest_junit(root: &Path) -> PathBuf {
     root.join("target/nextest").join(profile).join("junit.xml")
 }
 
-/// The command a step's action runs, with `args` in place of its own.
-pub(super) fn command(step: &Step, args: &[String]) -> Result<Command> {
+/// The build folder a step's commands get as `CARGO_TARGET_DIR`: the step's own, else
+/// `child_target`, the one its job gives every child.
+pub(super) fn target_dir<'a>(step: &'a Step, child_target: Option<&'a Path>) -> Option<&'a Path> {
+    match &step.action {
+        Action::Cmd { target_dir, .. } => target_dir.as_deref().or(child_target),
+        Action::Task(_) => None,
+    }
+}
+
+/// The command a step's action runs, with `args` in place of its own, in the build folder
+/// [`target_dir`] names.
+pub(super) fn command(
+    step: &Step,
+    args: &[String],
+    child_target: Option<&Path>,
+) -> Result<Command> {
     let Action::Cmd {
-        program,
-        cwd,
-        target_dir,
-        env,
-        ..
+        program, cwd, env, ..
     } = &step.action
     else {
         bail!("`{}` runs no command", step.label);
     };
     let mut c = Command::new(program);
     c.args(args).current_dir(cwd).envs(env.iter().copied());
-    if let Some(dir) = target_dir {
+    if let Some(dir) = target_dir(step, child_target) {
         c.env("CARGO_TARGET_DIR", dir);
     }
     Ok(c)
@@ -90,7 +100,11 @@ fn step_args(step: &Step) -> Result<&[String]> {
 
 /// The failed nextest step's own command, run on `id` alone. Its partition, its filterset and
 /// its `--no-tests` go, and the one-test filterset takes their place: two `-E` are joined by OR.
-pub(super) fn nextest_alone(step: &Step, id: &TestId) -> Result<Command> {
+pub(super) fn nextest_alone(
+    step: &Step,
+    id: &TestId,
+    child_target: Option<&Path>,
+) -> Result<Command> {
     let filter =
         gate_flakes::nextest_alone_filter(id).with_context(|| format!("{id}: no nextest test"))?;
     let mut args = Vec::new();
@@ -107,19 +121,23 @@ pub(super) fn nextest_alone(step: &Step, id: &TestId) -> Result<Command> {
         }
     }
     args.extend(["-E".to_owned(), filter]);
-    command(step, &args)
+    command(step, &args, child_target)
 }
 
 /// The failed vitest step's own program, folder and environment, run on `id` alone.
-pub(super) fn vitest_alone(step: &Step, id: &TestId) -> Result<Command> {
+pub(super) fn vitest_alone(
+    step: &Step,
+    id: &TestId,
+    child_target: Option<&Path>,
+) -> Result<Command> {
     let args =
         gate_flakes::vitest_alone_args(id).with_context(|| format!("{id}: no vitest test"))?;
-    command(step, &args)
+    command(step, &args, child_target)
 }
 
 /// The nextest step's own selection as a test list: the same profile, features, filterset and
 /// partition, so it names every test the run should have run.
-pub(super) fn nextest_list(step: &Step) -> Result<Command> {
+pub(super) fn nextest_list(step: &Step, child_target: Option<&Path>) -> Result<Command> {
     let mut args = Vec::new();
     let mut listed = false;
     let mut it = step_args(step)?.iter();
@@ -141,7 +159,7 @@ pub(super) fn nextest_list(step: &Step) -> Result<Command> {
         bail!("`{}` is no nextest run", step.label);
     }
     args.extend(["--message-format".to_owned(), "json".to_owned()]);
-    command(step, &args)
+    command(step, &args, child_target)
 }
 
 /// Every test a `cargo nextest list --message-format json` output says the run selects.
@@ -286,11 +304,12 @@ fn remove_if_there(path: &Path) -> Result<()> {
 /// timeout) leaves tests out of its report, and those never ran at all.
 fn every_listed_test_ran(
     step: &Step,
+    child_target: Option<&Path>,
     ran: &BTreeSet<TestId>,
     runner: &mut CommandRunner<'_>,
 ) -> std::result::Result<(), Vec<String>> {
     let fail = |why: String| vec![format!("`{}`: {why}; nothing is rerun", step.label)];
-    let mut c = nextest_list(step).map_err(|e| fail(format!("{e:#}")))?;
+    let mut c = nextest_list(step, child_target).map_err(|e| fail(format!("{e:#}")))?;
     let out =
         (runner.output)(&mut c).map_err(|e| fail(format!("its test list did not start: {e}")))?;
     if !out.status.success() {
@@ -325,10 +344,12 @@ fn every_listed_test_ran(
 /// A failed reported step, read: the tests it passed only by their reruns, or every reason it
 /// fails. `status` is how the step's run ended: its report counts only when the runner ended
 /// with its own test-failure exit code. Each rerun is its own process with one test, run one
-/// after another.
+/// after another, and it and the test list build where the step did: in `child_target` when the
+/// step has no build folder of its own.
 pub(super) fn settle_timeouts(
     root: &Path,
     step: &Step,
+    child_target: Option<&Path>,
     kind: Reported,
     status: ExitStatus,
     reports: &Reports,
@@ -349,7 +370,7 @@ pub(super) fn settle_timeouts(
         .unwrap_or_default();
     let units = gate_flakes::timeouts_alone(&step.label, false, first)?;
     if kind == Reported::Nextest {
-        every_listed_test_ran(step, &ran, runner)?;
+        every_listed_test_ran(step, child_target, &ran, runner)?;
     }
     // vitest names files by absolute path; the summary and the receipt name them from the root.
     let prefix = format!("{}/", root.display());
@@ -369,8 +390,8 @@ pub(super) fn settle_timeouts(
         n += 1;
         let name = format!("rerun-{n}");
         let mut c = match kind {
-            Reported::Nextest => nextest_alone(step, &unit.first.id)?,
-            Reported::Vitest => vitest_alone(step, &unit.first.id)?,
+            Reported::Nextest => nextest_alone(step, &unit.first.id, child_target)?,
+            Reported::Vitest => vitest_alone(step, &unit.first.id, child_target)?,
         };
         reports.prepare(&mut c, &name)?;
         let label = shown(unit.label());
@@ -542,7 +563,9 @@ mod tests {
         plan: Vec<Planned>,
         list: &[u8],
     ) -> (Result<Vec<Rerun>>, Vec<Ran>, Vec<Ran>) {
-        drive_with(root, plan, list, |runner| run_step(root, step, runner))
+        drive_with(root, plan, list, |runner| {
+            run_step(root, step, None, runner)
+        })
     }
 
     /// [`drive`] for any call that takes the runner: `go` gets it and its result comes back.
@@ -678,6 +701,58 @@ mod tests {
         }
     }
 
+    /// A step with no build folder of its own runs in the one its job gives every child, and so
+    /// do its test list and each rerun alone, nextest and vitest alike.
+    #[test]
+    fn the_test_list_and_every_rerun_build_in_the_jobs_child_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let build = d.path().join("gate-build");
+        let target = |r: &Ran| {
+            r.env
+                .iter()
+                .find(|(k, _)| k == "CARGO_TARGET_DIR")
+                .map(|(_, v)| PathBuf::from(v))
+        };
+        let step = nextest_step(d.path());
+        let alone = || nextest(junit(&[("slow", None)]), 0);
+        let (got, runs, lists) = drive_with(
+            d.path(),
+            vec![
+                nextest(junit(&[("slow", Some(TIMEOUT)), ("quick", None)]), 100),
+                alone(),
+                alone(),
+            ],
+            &listing(&["slow", "quick"]),
+            |runner| run_step(d.path(), &step, Some(&build), runner),
+        );
+        assert_eq!(got.unwrap().len(), 1);
+        assert_eq!((runs.len(), lists.len()), (3, 1));
+        for r in runs.iter().chain(&lists) {
+            assert_eq!(target(r).as_deref(), Some(build.as_path()), "{r:?}");
+        }
+        let step = vitest_step(d.path());
+        let planned = |key: &str, code| Planned {
+            report: vitest_probe(key),
+            extra: Some(vitest_probe(&format!("{key}-extra"))),
+            code,
+        };
+        let (got, runs, _) = drive_with(
+            d.path(),
+            vec![
+                planned("timeout-once-first", 1),
+                planned("timeout-once-rerun", 0),
+                planned("timeout-once-rerun", 0),
+            ],
+            b"",
+            |runner| run_step(d.path(), &step, Some(&build), runner),
+        );
+        assert_eq!(got.unwrap().len(), 1);
+        assert_eq!(runs.len(), 3);
+        for r in &runs {
+            assert_eq!(target(r).as_deref(), Some(build.as_path()), "{r:?}");
+        }
+    }
+
     /// The rerun drops the step's own filterset and `--no-tests`: two `-E` are joined by OR, so a
     /// kept one would run every test it selects beside the one rerun.
     #[test]
@@ -706,7 +781,7 @@ mod tests {
             binary: BIN.to_owned(),
             test: "slow".to_owned(),
         };
-        let a = ran(&nextest_alone(&step, &id).unwrap()).args;
+        let a = ran(&nextest_alone(&step, &id, None).unwrap()).args;
         assert_eq!(
             a,
             [
@@ -723,7 +798,7 @@ mod tests {
             .chain([slow_alone()])
             .collect::<Vec<_>>()
         );
-        let l = ran(&nextest_list(&step).unwrap()).args;
+        let l = ran(&nextest_list(&step, None).unwrap()).args;
         assert_eq!(
             l,
             [
