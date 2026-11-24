@@ -40,6 +40,12 @@ product feature. This file holds what must be in view at every start.
   the home of a decision. Whenever you touch a file, clean its `DL-` citations the same way: name
   the rule or the board answer that holds it now, or drop the bare pointer and keep the sentence
   true.
+- Docs match code and decisions. When a number, a path or a rule changes, the same turn changes
+  every file that states it; whoever changes it reads those files back and says so on the
+  card of the change.
+  (Developer, 2026-11-24, on card
+  order-gate-only-on-the-gate-volume-and-every-heavy-run-through-the-run-service-find-the-gap-and-fix-it-2026-11-24:
+  "docs need to ALWASY match code and decisions!")
 
 ## Architecture: no new debt, and moves apart from improvements
 
@@ -264,7 +270,11 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   script's own tests run first, and a verifier reads it. (Developer, 2026-11-21.)
 - Neither of those two changes lands while a gate round runs: a moved main voids the round. After
   a docs or rules change lands, orch merges main into every worktree in the same turn and tells
-  every session the new words.
+  every session the new words. After the merge into each lane, orch runs the constitution install
+  there, runs that lane's session start hook, and writes on the rules change's card the list of
+  checkouts whose start hook loads the new rules.
+  (Developer, 2026-11-24, "Yes" on card
+  rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.)
 - A tooling change lands through its gate round: `xtask/`, `.claude/hooks/`, and `scripts/` other
   than the install script named above. After it lands, orch merges main into every open worktree
   in the same turn, so every session has the fix at once. (Developer, 2026-11-23, on card
@@ -295,6 +305,8 @@ keys and his data folder.
   file names, unpacked in your scratch folder and removed when the work is done; never from
   `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
   (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23.)
+- Every card, comment, question, answer or file named in board text is a link. Nothing checks it;
+  you do.
 
 <!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->
 
@@ -326,7 +338,7 @@ No agent accepts a surface it has not run and used in the real app or simulator,
 
 ## shared: communicate through the board only
 
-All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. SendMessage and ListAgents remain denied.
+All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. In board text, every mention of a card, comment, question, answer or file is a link, every time: pass it in the item's `links` and write its title as the link's words. A bare key or a bare title is a fault. SendMessage and ListAgents remain denied.
 
 Acknowledge addressed channel items after reading them.
 
@@ -472,7 +484,7 @@ Source: developer, 2026-10-24 ("What the fuck else are we stupidly queueing when
 
 ## shared: a failing test means we built something wrong
 
-Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. Never raise a timeout or wait for a quiet machine.
+Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. In a gate round, the round then goes on: its remaining jobs run on the same commit, and it may land, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its round stays red. Never raise a timeout or wait for a quiet machine.
 
 ## shared: build what a good engineer would
 
