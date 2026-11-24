@@ -5549,6 +5549,69 @@ mod tests {
         assert_unknown_end_then_refused(&stores, &counts, run_id, 1).await;
     }
 
+    #[tokio::test]
+    async fn recovery_after_an_interrupted_typed_start_reports_unknown_without_restarting() {
+        use tokio::sync::{mpsc, oneshot};
+        use tokio::time::timeout;
+
+        struct InterruptedStart {
+            counts: OfTypeCounts,
+            calls: mpsc::UnboundedSender<oneshot::Sender<AgentOutcome>>,
+        }
+
+        impl AgentSpawner for InterruptedStart {
+            async fn spawn(
+                &self,
+                _: AgentSpawnRequest,
+                _: CancelToken,
+            ) -> Result<AgentOutcome, AgentSpawnError> {
+                panic!("typed step called the route spawner")
+            }
+
+            async fn start_of_type(
+                &self,
+                _: AgentSpawnRequest,
+                _: CancelToken,
+            ) -> Result<AgentOutcome, AgentSpawnError> {
+                self.counts.starts.fetch_add(1, Ordering::SeqCst);
+                let (reply, result) = oneshot::channel();
+                self.calls.send(reply).expect("observer still present");
+                Ok(result.await.expect("no result before interruption"))
+            }
+        }
+
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-interrupted-typed-start";
+        let (calls, mut observed) = mpsc::unbounded_channel();
+        let limit = Duration::from_secs(10);
+        let mut reply = {
+            let spawner = InterruptedStart {
+                counts: counts.clone(),
+                calls,
+            };
+            let engine = stores.engine(spawner, 0);
+            let drive = engine.drive(spec(run_id, of_type_def("wf-of-type")), CancelToken::new());
+            tokio::select! {
+                driven = drive => panic!("first drive returned before interruption: {:?}", driven.result),
+                call = timeout(limit, observed.recv()) => call.expect("typed start timed out").expect("typed start"),
+            }
+        };
+        // Dropping the drive aborts its JoinSet. Wait for the leaf to drop its result receiver
+        // before recovery, so the first engine cannot still finish the step.
+        timeout(limit, reply.closed()).await.expect("leaf stopped");
+
+        let recovered = timeout(limit, drive_of_type(&stores, &counts, run_id))
+            .await
+            .expect("recovery returned");
+        assert_eq!(counts.starts(), 1, "recovery started a second agent");
+        assert_eq!(counts.spawns(), 0, "recovery called the route spawner");
+        assert_driven(&recovered, RunStatus::Failed);
+        let rows = all_rows(&stores.db, run_id).await;
+        let failed = row_for(&rows, "step_failed", "build");
+        assert_eq!(failed.payload[END_UNKNOWN_KEY], json!(true), "{failed:?}");
+    }
+
     /// An open start whose result reached the cache (an engine stopped after the cache write and
     /// before `step_completed`) replays that result: nothing starts, the step completes cached,
     /// and the run is not refused after. Once the cache entry is gone the finished task is not
