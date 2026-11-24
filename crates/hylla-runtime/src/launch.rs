@@ -6,10 +6,13 @@
 //! step. Either way the name and the short id come from that one record, so the two never part.
 //!
 //! The order, and what each stop leaves:
-//! 1. The start line is checked with stand-ins for what the save makes, and the program word is
-//!    found on the caller's search path. On a saved start the record is read first.
-//! 2. A prompt given as a private file is read whole and removed.
-//! 3. A new start draws and saves its record.
+//! 1. On a new start, a name the person gave is checked first. The start line is checked, with
+//!    that name or a stand-in in the name's place and stand-ins for the rest the save makes, and
+//!    the program word is found on the caller's search path. On a saved start the record is read
+//!    first.
+//! 2. A new start draws and saves its record: its short id, and the name given or one drawn by
+//!    the type's rule. So a name that is taken never costs the prompt file.
+//! 3. A prompt given as a private file is read whole and removed.
 //! 4. The board entry is minted from the record, when the line has a `{board_config}` slot.
 //! 5. The line is filled with the record's values, and the caller is told what starts.
 //! 6. The program starts with no shell, in the record's start folder, with the terminal's input
@@ -52,7 +55,9 @@ use hylla_settings::{
 use futures::FutureExt as _;
 use tokio::sync::oneshot;
 
-use crate::agent_start::{AgentStartError, DrawAgent, board_admission, draw_agent};
+use crate::agent_start::{
+    AgentStartError, DrawAgent, TakenBy, board_admission, draw_agent, given_name_valid,
+};
 use crate::board_connection::{FolderLeft, MintSaved, MintSavedError, RecordLeft, mint_saved};
 
 /// The key of the board entry under `mcpServers`: the server the shipped start line's channel
@@ -89,13 +94,16 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 /// Which agent a launch starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchWho {
-    /// A new agent of a stored agent type. Its name and short id are drawn and saved by the
-    /// launch.
+    /// A new agent of a stored agent type. The launch checks a given name first, then saves the
+    /// name and a new short id in one record, and only then takes the prompt file.
     Type {
         /// The agent type's name.
         name: String,
         /// The folder the agent starts in: an absolute path in UTF-8.
         start_folder: PathBuf,
+        /// The name the person gives the new agent; `None` draws one by the type's naming rule.
+        /// A name that is not a board name stops the launch before anything is saved.
+        agent_name: Option<String>,
     },
     /// The starting record that holds an agent name, saved before by another step.
     Saved {
@@ -169,8 +177,8 @@ pub struct LaunchPreview {
     pub has_prompt_place: bool,
     /// The index in `words` of the word that holds the prompt, when a prompt was given.
     pub prompt_at: Option<usize>,
-    /// The slots whose values the launch makes when it saves: `name` and `id` on a new start,
-    /// and `board_config` when the line has that slot.
+    /// The slots whose values the launch makes when it saves: `id` on a new start, `name` too
+    /// when no name was given, and `board_config` when the line has that slot.
     pub made_at_save: Vec<&'static str>,
     /// The indexes in `words` of the words that hold a stand-in for a value the launch makes
     /// when it saves, in order. The word that holds the prompt is never one of them.
@@ -181,6 +189,9 @@ pub struct LaunchPreview {
     /// The file the launch would start, found on the caller's search path as the launch finds
     /// it, or the core's words for why none would start.
     pub program: PreviewProgram,
+    /// The name the person gave a new start; `None` when the save draws it by the naming rule,
+    /// and on a saved start.
+    pub given_name: Option<String>,
 }
 
 /// The file a launch would start, as its preview finds it.
@@ -434,7 +445,7 @@ impl std::fmt::Display for LaunchStep {
 pub enum RecordState {
     /// No record of this launch was saved.
     NoneSaved,
-    /// The starting record was removed, and its name is free. Its short id stays given.
+    /// The starting record was removed. Its short id stays given.
     Removed,
     /// The record was left as it was found.
     LeftAsFound,
@@ -998,16 +1009,28 @@ fn folder_text(folder: &Path) -> Result<&str, LaunchFault> {
     folder.to_str().ok_or_else(|| refuse("is not UTF-8 text"))
 }
 
+/// Checks the name a person gave a new start, when one was given.
+///
+/// # Errors
+/// [`LaunchFault::Draw`] with [`AgentStartError::GivenNameInvalid`] when it is not a board
+/// name, or [`AgentStartError::GivenNameHyphen`] when it starts with a hyphen.
+fn check_given(agent_name: Option<&str>) -> Result<(), LaunchFault> {
+    agent_name.map_or(Ok(()), |name| {
+        given_name_valid(name).map_err(|err| LaunchFault::Draw(Box::new(err)))
+    })
+}
+
 /// The line a new start of the type `type_name` makes in `start_folder`, with stand-ins for
-/// what the save makes.
+/// what the save makes. A given `agent_name` fills the name's slot; with none, a stand-in does.
 async fn type_line(
     settings: &SettingsDb,
     prompt: Option<&PromptFrom>,
     type_name: &str,
     start_folder: &str,
+    agent_name: Option<&str>,
 ) -> Result<AgentTypeStartLine, LaunchFault> {
     let facts = Facts {
-        name: NAME_STAND_IN,
+        name: agent_name.unwrap_or(NAME_STAND_IN),
         id: ID_STAND_IN,
         start_folder,
         working_folder: None,
@@ -1067,17 +1090,22 @@ async fn saved_record(settings: &SettingsDb, name: &str) -> Result<AgentRecord, 
     Ok(record)
 }
 
-/// The preview of a filled `line` and its `program`. A `new_start` makes the name and the
-/// short id at the save; the board entry is made when the line has its slot.
+/// The preview of a filled `line` and its `program`. A `new_start` makes the short id at the
+/// save, and the name too unless `given_name` gives it; the board entry is made when the line
+/// has its slot.
 fn preview_of(
     line: AgentTypeStartLine,
     new_start: bool,
+    given_name: Option<&str>,
     prompt: Option<&PromptFrom>,
     program: PreviewProgram,
 ) -> LaunchPreview {
     let mut made: Vec<(&'static str, &'static str)> = Vec::new();
     if new_start {
-        made.extend([("name", NAME_STAND_IN), ("id", ID_STAND_IN)]);
+        if given_name.is_none() {
+            made.push(("name", NAME_STAND_IN));
+        }
+        made.push(("id", ID_STAND_IN));
     }
     if line.uses_board_config {
         made.push(("board_config", BOARD_CONFIG_STAND_IN));
@@ -1116,6 +1144,7 @@ fn preview_of(
         made_at,
         prompt_from_file,
         program,
+        given_name: given_name.map(str::to_owned),
     }
 }
 
@@ -1194,15 +1223,40 @@ impl LaunchPreview {
         }
     }
 
-    /// The lines a person reads, in order: the type and its naming rule, every word with the
-    /// row it came from, where the extra words go, what the save makes, the prompt's file when
-    /// one holds it, and the program.
+    /// The line a person reads of how a new start gets its name: by the naming rule when the
+    /// save draws it, or the name given. It is for a new start only: on a saved start the name
+    /// and the short id are already in the record, and this line does not say so.
+    #[must_use]
+    pub fn name_line(&self) -> String {
+        match &self.given_name {
+            Some(name) => format!(
+                "name {name}, given: the short id is made when you start it, and the start \
+                 stops if the name is taken then"
+            ),
+            None => format!(
+                "naming rule {}: the name and the short id are made when you start it",
+                self.naming_rule
+            ),
+        }
+    }
+
+    /// The lines a person reads, in order: the type and its naming rule or the name given,
+    /// every word with the row it came from, where the extra words go, what the save makes, the
+    /// prompt's file when one holds it, and the program.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![format!(
-            "preview of agent type {} (naming rule {}). Nothing is saved or started.",
-            self.type_name, self.naming_rule
-        )];
+        let head = match &self.given_name {
+            Some(name) => format!(
+                "preview of agent type {}, named {name} (given; the naming rule is not used). \
+                 Nothing is saved or started.",
+                self.type_name
+            ),
+            None => format!(
+                "preview of agent type {} (naming rule {}). Nothing is saved or started.",
+                self.type_name, self.naming_rule
+            ),
+        };
+        let mut lines = vec![head];
         for word in &self.words {
             let source = match &word.source {
                 LineSource::Before => "before",
@@ -1287,31 +1341,42 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// What a launch would start, with nothing saved, and nothing read beyond the rows it needs.
 ///
 /// On [`LaunchWho::Saved`] the record holding the name is read first, and its type, name and
-/// short id fill the line. On [`LaunchWho::Type`] the name and short id are stand-ins. The
-/// board entry's path is a stand-in on both, and so is a prompt that comes from a file: the
-/// preview never reads or removes that file, and checks only that the line has a place for a
-/// prompt. A preview with no prompt is not refused for a profile with no place for one: it says
-/// so in [`LaunchPreview::has_prompt_place`]. The program is looked for on the ask's search
-/// path as a launch looks for it; a program not found, or a line that gives no child, is no
-/// refusal: the preview says so in [`LaunchPreview::program`]. A refusal leaves everything as
-/// found.
+/// short id fill the line. On [`LaunchWho::Type`] a given name is checked first, as the launch
+/// checks it, and fills the line; the short id is a stand-in, and so is the name when none is
+/// given. Whether a given name is taken is decided only by the launch's save, so the preview
+/// never says it. The board entry's path is a stand-in on both, and so is a prompt that comes
+/// from a file: the preview never reads or removes that file, and checks only that the line has
+/// a place for a prompt. A preview with no prompt is not refused for a profile with no place
+/// for one: it says so in [`LaunchPreview::has_prompt_place`]. The program is looked for on the
+/// ask's search path as a launch looks for it; a program not found, or a line that gives no
+/// child, is no refusal: the preview says so in [`LaunchPreview::program`]. A refusal leaves
+/// everything as found.
 ///
 /// # Errors
 /// [`LaunchError`] at [`LaunchStep::Record`] when the saved record cannot be read, is missing
-/// or is not starting; at [`LaunchStep::Line`] for a start folder that is not absolute UTF-8,
-/// a line the type does not give or the values do not fill (the program rule, a missing value,
-/// the prompt's position, the size), or [`LaunchFault::NoPlaceForPrompt`].
+/// or is not starting; at [`LaunchStep::Line`] for a given name that is not a board name
+/// or starts with a hyphen ([`LaunchFault::Draw`] with
+/// [`AgentStartError::GivenNameInvalid`] or [`AgentStartError::GivenNameHyphen`]), a start
+/// folder that is
+/// not absolute UTF-8, a line the type does not give or the values do not fill (the program
+/// rule, a missing value, the prompt's position, the size), or [`LaunchFault::NoPlaceForPrompt`].
 pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchError> {
     let prompt = ask.prompt.as_ref();
     match &ask.who {
-        LaunchWho::Type { name, start_folder } => {
+        LaunchWho::Type {
+            name,
+            start_folder,
+            agent_name,
+        } => {
             let none = |fault| stop(LaunchStep::Line, RecordState::NoneSaved, fault);
+            let given = agent_name.as_deref();
+            check_given(given).map_err(none)?;
             let folder = folder_text(start_folder).map_err(none)?;
-            let line = type_line(&ask.settings, prompt, name, folder)
+            let line = type_line(&ask.settings, prompt, name, folder, given)
                 .await
                 .map_err(none)?;
             let program = preview_program(&line, ask);
-            Ok(preview_of(line, true, prompt, program))
+            Ok(preview_of(line, true, given, prompt, program))
         }
         LaunchWho::Saved { name } => {
             let record = saved_record(&ask.settings, name).await?;
@@ -1319,7 +1384,7 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
                 .await
                 .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
             let program = preview_program(&line, ask);
-            Ok(preview_of(line, false, prompt, program))
+            Ok(preview_of(line, false, None, prompt, program))
         }
     }
 }
@@ -1358,11 +1423,12 @@ struct Begun {
 
 /// Starts one agent's program in this terminal under one record, and waits for its end.
 ///
-/// On [`LaunchWho::Type`] the line is checked and the program found before anything is saved;
-/// then a prompt file is taken, this process claims its place as a host of agents, and the
-/// record is drawn and saved with no name given and no terminal. On [`LaunchWho::Saved`] the
-/// starting record that holds the name is read; then the line is checked, the program found
-/// and a prompt file taken. Then, on both: the board entry is minted from the record when the
+/// On [`LaunchWho::Type`] a given name is checked first; then the line is checked and the
+/// program found, all before anything is saved; then this process claims its place as a host
+/// of agents, the record is drawn and saved with the given name, or one the type's rule draws,
+/// and no terminal, and only then a prompt file is taken. On [`LaunchWho::Saved`] the starting
+/// record that holds the name is read; then the line is checked, the program found and a
+/// prompt file taken. Then, on both: the board entry is minted from the record when the
 /// line has a `{board_config}` slot; the line is filled with the record's values; `starting`
 /// is called; the program starts with no shell, by its absolute path, in the record's start
 /// folder, with the terminal's input and output; one owner task takes the program, marks the
@@ -1371,16 +1437,18 @@ struct Begun {
 ///
 /// The streams that take in those three signals are made first, before any step, and are the
 /// ones the owner task takes. Before the program starts, the launch asks between its steps,
-/// without waiting, whether one of them has arrived: at the start, right before the prompt file
-/// is taken, after the prompt file, after the record, after the mint, after the fill, and right
-/// before the program starts. A stop before the prompt file is taken leaves the file unread,
-/// where it was. While a step runs it watches them beside the step. A step is never cut off in
-/// the middle: a signal that arrives while a step runs hands `calls.stopping` one line at once,
-/// the step runs to its end, and then the launch stops with [`LaunchFault::Signalled`]. A
-/// Ctrl-C during the mint so takes effect when the mint has answered, at most its probe's bound
-/// later. Further signals are taken in and change nothing. The stop follows the same rule as
-/// every other: before a record exists nothing is saved; after, the starting record and the run
-/// folder are removed, or the mint's own stop says what it left when the mint failed.
+/// without waiting, whether one of them has arrived: at the start; on a new start after the
+/// program is found, after the record and after the prompt file; on a saved start after the
+/// record, after the program is found and after the prompt file; then after the mint, after
+/// the fill, and right before the program starts. A stop before the prompt file is taken leaves
+/// the file unread, where it was. While a step runs it watches them beside the step. A step is
+/// never cut off in the middle: a signal that arrives while a step runs hands `calls.stopping`
+/// one line at once, the step runs to its end, and then the launch stops with
+/// [`LaunchFault::Signalled`]. A Ctrl-C during the mint so takes effect when the mint has
+/// answered, at most its probe's bound later. Further signals are taken in and change nothing.
+/// The stop follows the same rule as every other: before a record exists nothing is saved;
+/// after, the starting record and the run folder are removed, or the mint's own stop says what
+/// it left when the mint failed.
 ///
 /// Every stop after a record of this launch exists removes it, as a starting record only, and
 /// removes the run folder the mint made. A saved start stopped by [`LaunchFault::NoHome`]
@@ -1456,13 +1524,18 @@ async fn launch_watched<W: SignalWatch>(
         search_path: search_path.as_deref(),
     };
     let begun = match who {
-        LaunchWho::Type { name, start_folder } => {
+        LaunchWho::Type {
+            name,
+            start_folder,
+            agent_name,
+        } => {
             Box::pin(new_start(
                 &context,
                 &mut watch,
                 prompt,
                 &name,
                 &start_folder,
+                agent_name.as_deref(),
             ))
             .await?
         }
@@ -1473,35 +1546,36 @@ async fn launch_watched<W: SignalWatch>(
     Box::pin(run_begun(&context, begun, starting, watch)).await
 }
 
-/// Checks the line, finds the program and takes the prompt, then draws and saves a new record of
-/// the type `type_name`. Every stop before the draw leaves no record of this launch saved; a
-/// signal that `watch` sees right before the prompt file is taken leaves the file unread; a
-/// signal it sees during or after the draw removes the record drawn.
+/// Checks a given `agent_name`, checks the line and finds the program, then draws and saves a
+/// new record of the type `type_name`, and only then takes the prompt. Every stop before the
+/// draw leaves no record of this launch saved, and leaves the prompt file unread. A failed draw
+/// says what it left, as [`draw_stop_record`] reads it. Every stop after the draw removes the
+/// record drawn: a signal that `watch` sees during or after the draw, a prompt file that is
+/// refused, and a signal seen after the prompt file.
 async fn new_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
     prompt: Option<PromptFrom>,
     type_name: &str,
     start_folder: &Path,
+    agent_name: Option<&str>,
 ) -> Result<Begun, LaunchError> {
     let none = |(step, fault): (LaunchStep, LaunchFault)| stop(step, RecordState::NoneSaved, fault);
+    check_given(agent_name).map_err(|fault| none((LaunchStep::Line, fault)))?;
     let folder = folder_text(start_folder).map_err(|fault| none((LaunchStep::Line, fault)))?;
-    let line = type_line(context.settings, prompt.as_ref(), type_name, folder)
-        .await
-        .map_err(|fault| none((LaunchStep::Line, fault)))?;
+    let line = type_line(
+        context.settings,
+        prompt.as_ref(),
+        type_name,
+        folder,
+        agent_name,
+    )
+    .await
+    .map_err(|fault| none((LaunchStep::Line, fault)))?;
     context.check_program(&line).map_err(none)?;
-    // Asked before the prompt file is taken, so a stop here leaves the file where it was.
     if let Some(signal) = watch.arrived(LaunchStep::Program) {
         return Err(none((
             LaunchStep::Program,
-            LaunchFault::Signalled { signal },
-        )));
-    }
-    let prompt =
-        prompt_text(prompt, context.dirs).map_err(|fault| none((LaunchStep::PromptFile, fault)))?;
-    if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {
-        return Err(none((
-            LaunchStep::PromptFile,
             LaunchFault::Signalled { signal },
         )));
     }
@@ -1514,7 +1588,7 @@ async fn new_start<W: SignalWatch>(
         settings: context.settings.clone(),
         admission,
         type_id: line.agent_type.id.clone(),
-        name: None,
+        name: agent_name.map(str::to_owned),
         terminal: None,
         start_folder: folder.to_owned(),
         hylla_made_start_folder: false,
@@ -1525,21 +1599,25 @@ async fn new_start<W: SignalWatch>(
     let drawn = match watch.during(LaunchStep::Record, draw).await {
         Ok(drawn) => drawn,
         Err(err) => {
-            // These two may leave the draw's record; its own error says why.
-            let record = if matches!(
-                err,
-                AgentStartError::RemoveRefusedStart { .. } | AgentStartError::OwnerLost
-            ) {
-                RecordState::NotConfirmed
-            } else {
-                RecordState::NoneSaved
-            };
+            let record = draw_stop_record(&err);
             let fault = watch.fault(LaunchStep::Record, LaunchFault::Draw(Box::new(err)));
             return Err(stop(LaunchStep::Record, record, fault));
         }
     };
+    // Asked before the prompt file is taken, so a stop here leaves the file where it was.
     if let Some(signal) = watch.arrived(LaunchStep::Record) {
         let step = LaunchStep::Record;
+        return Err(signalled(context.settings, &drawn.short_id, None, step, signal).await);
+    }
+    let prompt = match prompt_text(prompt, context.dirs) {
+        Ok(prompt) => prompt,
+        Err(fault) => {
+            let step = LaunchStep::PromptFile;
+            return Err(undone(context.settings, &drawn.short_id, None, step, fault).await);
+        }
+    };
+    if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {
+        let step = LaunchStep::PromptFile;
         return Err(signalled(context.settings, &drawn.short_id, None, step, signal).await);
     }
     Ok(Begun {
@@ -1553,6 +1631,22 @@ async fn new_start<W: SignalWatch>(
         uses_board_config: line.uses_board_config,
         host: Some(host),
     })
+}
+
+/// What a failed draw left of its record, as the draw's error `err` says it. Two errors may
+/// leave the record, and their own words say why. Two come only after the draw saved the record
+/// and removed it again. Every other error gives none saved: most come before any save or from
+/// a refused save, and the few that can follow a save the draw then removed are not told apart.
+fn draw_stop_record(err: &AgentStartError) -> RecordState {
+    use AgentStartError::{NameTaken, NotAdmitted, OwnerLost, RemoveRefusedStart};
+    match err {
+        RemoveRefusedStart { .. } | OwnerLost => RecordState::NotConfirmed,
+        NameTaken {
+            by: TakenBy::Board, ..
+        }
+        | NotAdmitted { .. } => RecordState::Removed,
+        _ => RecordState::NoneSaved,
+    }
 }
 
 /// Reads the starting record that holds `name`, then checks its line, finds the program and
@@ -2224,6 +2318,7 @@ mod tests {
 
     use hylla_config::{Cascade, DATA_DIR_VAR, Layer, resolve_data_dirs};
     use hylla_settings::{NewAgentRecord, ProfileName, StartEntry};
+    use hylla_work::queue_holder::HolderUnknown;
 
     use super::*;
 
@@ -2796,6 +2891,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "quiet".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let prompt = Some(PromptFrom::Text("hello".to_owned()));
         let mut started = false;
@@ -2821,8 +2917,8 @@ mod tests {
     /// A draw refused by the type's rule stops the launch with nothing saved and nothing
     /// started: the rule has no counter, and its one name is held.
     ///
-    /// Red: in `new_start`, change the draw's `RecordState::NoneSaved` (the `else` branch) to
-    /// `RecordState::NotConfirmed`.
+    /// Red: in `draw_stop_record`, change `_ => RecordState::NoneSaved,` to
+    /// `_ => RecordState::NotConfirmed,`.
     #[tokio::test]
     async fn a_failed_draw_starts_nothing() {
         let f = fixture().await;
@@ -2831,6 +2927,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "solo".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let mut started = false;
         let err = launch_agent(f.ask(who, None), noting(&mut started))
@@ -2952,6 +3049,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let mut ask = f.ask(who, None);
         ask.search_path = None;
@@ -3009,6 +3107,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "coder".to_owned(),
             start_folder: f.temp.path().join("gone"),
+            agent_name: None,
         };
         let mut started = false;
         let err = launch_agent(f.ask(who, None), noting(&mut started))
@@ -3090,6 +3189,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let mut ask = f.ask(who, None);
         ask.home = None;
@@ -3394,6 +3494,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "coder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let (told, heard) = std::sync::mpsc::channel();
         let calls = LaunchCalls {
@@ -3588,6 +3689,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: None,
@@ -3629,8 +3731,8 @@ mod tests {
     }
 
     /// An interrupt found at the question after the draw, on a line with no board entry, so no
-    /// mint, removes the record drawn, and nothing is started. A signal found between steps
-    /// hands over no line: the stop follows at once.
+    /// mint, removes the record drawn, leaves the prompt file unread, byte for byte, and starts
+    /// nothing. A signal found between steps hands over no line: the stop follows at once.
     ///
     /// Red: in `new_start`, change `if let Some(signal) = watch.arrived(LaunchStep::Record) {`
     /// to `if let Some(signal) = None::<StopSignal> {`.
@@ -3640,9 +3742,12 @@ mod tests {
         f.add_type("coder", "codex", "{type}{n}").await;
         let marker = f.temp.path().join("started");
         marking_stand_in(&f.bin, "codex", &marker);
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
         let who = LaunchWho::Type {
             name: "coder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: Some(LaunchStep::Record),
@@ -3655,7 +3760,8 @@ mod tests {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
         };
-        let err = launch_watched(f.ask(who, None), calls, signals)
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let err = launch_watched(f.ask(who, prompt), calls, signals)
             .await
             .expect_err("interrupted");
         assert_eq!(
@@ -3671,6 +3777,8 @@ mod tests {
         assert!(told.is_empty(), "{told:?}");
         assert!(!started, "the caller was not told of a start");
         assert!(!marker.exists(), "no program was started");
+        let left = std::fs::read(&path).expect("the prompt file is left");
+        assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
         let (_, stored) = the_one_short_id(&f).await;
         assert!(!stored, "the record is gone");
     }
@@ -3687,6 +3795,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: Some(LaunchStep::Signals),
@@ -3708,14 +3817,14 @@ mod tests {
         assert!(given.is_empty(), "no short id was given");
     }
 
-    /// An interrupt found at the question after the prompt file, on a new start, saves nothing:
-    /// no record and no short id given.
+    /// An interrupt found at the question after the prompt file, on a new start, removes the
+    /// record drawn, and nothing is started. Its short id stays given.
     ///
     /// Red: in `new_start`, change
     /// `if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {` to
     /// `if let Some(signal) = None::<StopSignal> {`.
     #[tokio::test]
-    async fn an_interrupt_after_the_prompt_file_saves_nothing() {
+    async fn an_interrupt_after_the_prompt_file_on_a_new_start_removes_the_record() {
         let f = fixture().await;
         f.add_type("coder", "codex", "{type}{n}").await;
         let marker = f.temp.path().join("started");
@@ -3723,6 +3832,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "coder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: Some(LaunchStep::PromptFile),
@@ -3735,17 +3845,17 @@ mod tests {
             .expect_err("interrupted");
         assert_eq!(
             (err.step, &err.record),
-            (LaunchStep::PromptFile, &RecordState::NoneSaved),
+            (LaunchStep::PromptFile, &RecordState::Removed),
             "{err}"
         );
         assert!(!started, "nothing started");
         assert!(!marker.exists(), "no program was started");
-        let given = f.settings.agent_short_ids_given().await.expect("ids");
-        assert!(given.is_empty(), "no short id was given");
+        let (_, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone");
     }
 
-    /// An interrupt found at the question right before the prompt file is taken, on a new start,
-    /// saves nothing and leaves the file where it was, unread, byte for byte.
+    /// An interrupt found at the question after the program search, on a new start, saves
+    /// nothing and leaves the prompt file where it was, unread, byte for byte.
     ///
     /// Red: in `new_start`, change
     /// `if let Some(signal) = watch.arrived(LaunchStep::Program) {` to
@@ -3758,6 +3868,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: Some(LaunchStep::Program),
@@ -3891,6 +4002,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "coder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: Some(LaunchStep::Spawn),
@@ -3930,6 +4042,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "coder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: Some(LaunchStep::Fill),
@@ -4041,6 +4154,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "coder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: None,
@@ -4099,6 +4213,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "solo".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let signals = StandInSignals {
             after: None,
@@ -4272,6 +4387,7 @@ mod tests {
             let who = LaunchWho::Type {
                 name: "plain".to_owned(),
                 start_folder: f.temp.path().to_path_buf(),
+                agent_name: None,
             };
             f.ask(who, Some(PromptFrom::File(path)))
         };
@@ -4429,6 +4545,7 @@ mod tests {
             let who = LaunchWho::Type {
                 name: type_name.to_owned(),
                 start_folder: f.temp.path().to_path_buf(),
+                agent_name: None,
             };
             f.ask(who, prompt.map(|text| PromptFrom::Text(text.to_owned())))
         };
@@ -4471,6 +4588,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let call = launch_preview(&f.ask(who, None)).await.expect("a preview");
         assert_eq!(call.program, PreviewProgram::Found(f.bin.join("claude")));
@@ -4488,6 +4606,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let mut ask = f.ask(who, None);
         ask.search_path = None;
@@ -4503,8 +4622,8 @@ mod tests {
 
     /// A preview of a saved name looks for the program too.
     ///
-    /// Red: in `launch_preview`, change `Ok(preview_of(line, false, prompt, program))` to
-    /// `Ok(preview_of(line, false, prompt, PreviewProgram::NoProgram(String::new())))`.
+    /// Red: in `launch_preview`, change `Ok(preview_of(line, false, None, prompt, program))` to
+    /// `Ok(preview_of(line, false, None, prompt, PreviewProgram::NoProgram(String::new())))`.
     #[tokio::test]
     async fn a_preview_of_a_saved_name_shows_its_program() {
         let f = fixture().await;
@@ -4528,6 +4647,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let mut ask = f.ask(who, None);
         ask.home = None;
@@ -4556,6 +4676,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let new = launch_preview(&f.ask(who, prompt.clone()))
             .await
@@ -4584,6 +4705,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let prompt = Some(PromptFrom::Text("hello".to_owned()));
         let call = launch_preview(&f.ask(who, prompt))
@@ -4639,6 +4761,7 @@ mod tests {
         let who = LaunchWho::Type {
             name: "orch".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
         };
         let err = launch_preview(&f.ask(who, None))
             .await
@@ -4648,5 +4771,301 @@ mod tests {
         let builder = found("builder");
         assert_eq!(builder.profile.as_deref(), Some("claude-code"));
         assert_eq!(builder.not_startable, None);
+    }
+
+    /// Puts a stand-in for the program `word` in `folder` that writes the agent's name it was
+    /// given into the file `written`.
+    fn naming_stand_in(folder: &Path, word: &str, written: &Path) {
+        let written = written.to_str().expect("utf8");
+        let program = folder.join(word);
+        let script =
+            format!("#!/bin/sh\nprintf '%s' \"${AGENT_NAME_VAR}\" > '{written}'\nexit 0\n");
+        std::fs::write(&program, script).expect("the stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in's mode");
+    }
+
+    /// A name the person gives is the agent's name: the record holds it, and the program gets
+    /// it as `HYLLA_AGENT_NAME`.
+    ///
+    /// Red: in `new_start`, change `name: agent_name.map(str::to_owned),` to `name: None,`.
+    #[tokio::test]
+    async fn a_given_name_is_the_agents_name() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let written = f.temp.path().join("name");
+        naming_stand_in(&f.bin, "codex", &written);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: Some("ana".to_owned()),
+        };
+        let launched = launch_agent(f.ask(who, None), quiet())
+            .await
+            .expect("the launch");
+        assert_eq!(launched.name, "ana");
+        let record = f.record(&launched.short_id).await.expect("the record");
+        assert_eq!(record.agent.name, "ana");
+        let got = std::fs::read_to_string(&written).expect("the program wrote its name");
+        assert_eq!(got, "ana");
+    }
+
+    /// A given name that is not a board name stops a new start at the line, before anything is
+    /// saved: no short id is given, and the prompt file stays where it was, byte for byte.
+    ///
+    /// Red: in `new_start`, change
+    /// `check_given(agent_name).map_err(|fault| none((LaunchStep::Line, fault)))?;` to
+    /// `let _ = agent_name;`.
+    #[tokio::test]
+    async fn a_given_name_that_is_no_board_name_stops_at_the_line_and_keeps_the_prompt_file() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: Some("Builder 1".to_owned()),
+        };
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let mut started = false;
+        let err = launch_agent(f.ask(who, prompt), noting(&mut started))
+            .await
+            .expect_err("not a board name");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Line, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                &err.source,
+                LaunchFault::Draw(draw) if matches!(
+                    &**draw,
+                    AgentStartError::GivenNameInvalid { name } if name == "Builder 1"
+                )
+            ),
+            "{err:?}"
+        );
+        let left = std::fs::read(&path).expect("the prompt file is left");
+        assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A given name that another starting agent holds stops the draw in words that say it is
+    /// taken. Nothing of this launch is saved, and the prompt file stays where it was, byte for
+    /// byte, since the draw comes before the file is taken.
+    ///
+    /// Red: in `draw_and_save` in `agent_start.rs`, change the `if naming.given.is_some() {`
+    /// right after `Err(SettingsError::AgentRecordTaken { field: "name", .. }) =>` to
+    /// `if false {`: the draw then ends with
+    /// `SavesUsedUp`, whose words do not say the name is taken.
+    #[tokio::test]
+    async fn a_given_name_another_agent_holds_stops_the_draw_and_keeps_the_prompt_file() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let held = f.save("coder", "ana").await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: Some("ana".to_owned()),
+        };
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let mut started = false;
+        let err = launch_agent(f.ask(who, prompt), noting(&mut started))
+            .await
+            .expect_err("the name is taken");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(
+            err.to_string()
+                .contains("the name ana is held by another agent Hylla started"),
+            "{err}"
+        );
+        let left = std::fs::read(&path).expect("the prompt file is left");
+        assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert_eq!(given.into_iter().collect::<Vec<_>>(), [held]);
+    }
+
+    /// A prompt file refused on a new start comes after the draw, so the stop removes the record
+    /// drawn and leaves the file. Its short id stays given.
+    ///
+    /// Red: in `new_start`, change
+    /// `return Err(undone(context.settings, &drawn.short_id, None, step, fault).await);` to
+    /// `return Err(stop(step, RecordState::NoneSaved, fault));`.
+    #[tokio::test]
+    async fn a_refused_prompt_file_on_a_new_start_removes_the_record_drawn() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, b"hello", 0o644);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let mut started = false;
+        let err = launch_agent(f.ask(who, prompt), noting(&mut started))
+            .await
+            .expect_err("a refused file");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::PromptFile, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(err.to_string().contains("record: removed"), "{err}");
+        assert!(path.exists(), "the refused file is left");
+        assert!(!started, "nothing started");
+        let (_, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone");
+    }
+
+    /// What a failed draw left of the record is read from its error alone, one case each.
+    ///
+    /// Red: in `draw_stop_record`, change `| NotAdmitted { .. } => RecordState::Removed,` to
+    /// `| NotAdmitted { .. } => RecordState::NoneSaved,`.
+    #[test]
+    fn a_failed_draw_says_what_it_left_of_the_record() {
+        let name = || "ana".to_owned();
+        let refused = SettingsError::AgentRecordTaken {
+            field: "name",
+            value: name(),
+        };
+        let cases = [
+            (AgentStartError::OwnerLost, RecordState::NotConfirmed),
+            (
+                AgentStartError::RemoveRefusedStart {
+                    name: name(),
+                    refusal: None,
+                    source: Box::new(refused),
+                },
+                RecordState::NotConfirmed,
+            ),
+            (
+                AgentStartError::NameTaken {
+                    name: name(),
+                    by: TakenBy::Board,
+                },
+                RecordState::Removed,
+            ),
+            (
+                AgentStartError::NotAdmitted {
+                    name: name(),
+                    spelling: None,
+                    why: HolderUnknown::NotRegular,
+                },
+                RecordState::Removed,
+            ),
+            (
+                AgentStartError::NameTaken {
+                    name: name(),
+                    by: TakenBy::Agent,
+                },
+                RecordState::NoneSaved,
+            ),
+            (
+                AgentStartError::GivenNameInvalid { name: name() },
+                RecordState::NoneSaved,
+            ),
+            (AgentStartError::Cancelled, RecordState::NoneSaved),
+        ];
+        for (err, want) in cases {
+            assert_eq!(draw_stop_record(&err), want, "{err:?}");
+        }
+    }
+
+    /// A preview with a given name puts the name in the line with no mark, lists only the short
+    /// id and the board entry as made at the save, and names it in its first line and its
+    /// naming line. With no name, the naming line names the rule.
+    ///
+    /// Red: in `type_line`, change `name: agent_name.unwrap_or(NAME_STAND_IN),` to
+    /// `name: NAME_STAND_IN,`.
+    #[tokio::test]
+    async fn a_preview_with_a_given_name_shows_the_name() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: Some("ana".to_owned()),
+        };
+        let call = launch_preview(&f.ask(who, None)).await.expect("a preview");
+        let at = call
+            .words
+            .iter()
+            .position(|word| word.text == "ana")
+            .expect("the name's word");
+        assert!(!call.made_at.contains(&at), "{call:?}");
+        let made: Vec<&str> = call
+            .made_at
+            .iter()
+            .map(|at| call.words[*at].text.as_str())
+            .collect();
+        assert_eq!(made, [BOARD_CONFIG_STAND_IN]);
+        assert_eq!(call.made_at_save, ["id", "board_config"]);
+        assert_eq!(call.given_name.as_deref(), Some("ana"));
+        assert_eq!(
+            call.lines()[0],
+            "preview of agent type builder, named ana (given; the naming rule is not used). \
+             Nothing is saved or started."
+        );
+        assert_eq!(
+            call.name_line(),
+            "name ana, given: the short id is made when you start it, and the start stops if \
+             the name is taken then"
+        );
+
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let drawn = launch_preview(&f.ask(who, None)).await.expect("a preview");
+        assert_eq!(
+            drawn.name_line(),
+            "naming rule {type}{n}: the name and the short id are made when you start it"
+        );
+    }
+
+    /// A preview with a given name that is not a board name is refused at the line, as the
+    /// launch is, and saves nothing.
+    ///
+    /// Red: in `launch_preview`, change `check_given(given).map_err(none)?;` to
+    /// `let _ = given;`.
+    #[tokio::test]
+    async fn a_preview_with_a_given_name_that_is_no_board_name_is_refused() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: Some("Builder 1".to_owned()),
+        };
+        let err = launch_preview(&f.ask(who, None))
+            .await
+            .expect_err("not a board name");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Line, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                &err.source,
+                LaunchFault::Draw(draw)
+                    if matches!(&**draw, AgentStartError::GivenNameInvalid { .. })
+            ),
+            "{err:?}"
+        );
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
     }
 }
