@@ -70,10 +70,10 @@ pub enum LaunchReport {
         made_at_save: Vec<&'static str>,
         /// The file the prompt is read from when the launch runs, when one was given.
         prompt_from_file: Option<PathBuf>,
-        /// The absolute path of the file the launch would start; `None` when none was found.
+        /// The absolute path of the file the launch would start; `None` when none would start.
         program: Option<PathBuf>,
         /// The core's words for why no program was found; `None` when one was.
-        program_not_found: Option<String>,
+        no_program: Option<String>,
         /// The lines a person reads, in the core's words.
         #[serde(skip)]
         lines: Vec<String>,
@@ -275,9 +275,9 @@ pub(crate) mod unix {
     pub(super) fn preview(previewed: LaunchPreview) -> LaunchReport {
         let lines = previewed.lines();
         let exit = previewed.exit_status();
-        let (program, program_not_found) = match previewed.program {
+        let (program, no_program) = match previewed.program {
             PreviewProgram::Found(path) => (Some(path), None),
-            PreviewProgram::NotFound(words) => (None, Some(words)),
+            PreviewProgram::NoProgram(words) => (None, Some(words)),
         };
         let words = previewed
             .words
@@ -298,7 +298,7 @@ pub(crate) mod unix {
             made_at_save: previewed.made_at_save,
             prompt_from_file: previewed.prompt_from_file,
             program,
-            program_not_found,
+            no_program,
             lines,
             exit,
         }

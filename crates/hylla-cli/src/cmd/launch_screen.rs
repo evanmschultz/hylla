@@ -1633,7 +1633,7 @@ mod tests {
         let missing = "no program \"claude\" was found on the search path given";
         let mut listed = call(PROMPT);
         listed.made_at = vec![2];
-        listed.program = PreviewProgram::NotFound(missing.to_owned());
+        listed.program = PreviewProgram::NoProgram(missing.to_owned());
         let shown = drawn(&at_call(Answer::Call(Box::new(listed))), 100, 24);
         let program = format!("program: {missing}");
         for line in [

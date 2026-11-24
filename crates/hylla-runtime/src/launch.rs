@@ -179,7 +179,7 @@ pub struct LaunchPreview {
     /// and shows `{prompt}` in its place.
     pub prompt_from_file: Option<PathBuf>,
     /// The file the launch would start, found on the caller's search path as the launch finds
-    /// it, or the core's words for why none was found.
+    /// it, or the core's words for why none would start.
     pub program: PreviewProgram,
 }
 
@@ -188,9 +188,9 @@ pub struct LaunchPreview {
 pub enum PreviewProgram {
     /// The absolute path of the file the launch would start.
     Found(PathBuf),
-    /// The core's words for why no file was found: the program is not on the search path, or
-    /// the line gives no child.
-    NotFound(String),
+    /// The core's words for why the launch would start no program: the program is not on the
+    /// search path, or the line gives no child.
+    NoProgram(String),
 }
 
 /// What the caller is told just before the program starts.
@@ -1120,12 +1120,12 @@ fn preview_of(
 }
 
 /// What a preview of the filled `line` shows for its program: the file the launch `ask`
-/// would start, or the core's words for why none was found.
+/// would start, or the core's words for why none would start.
 fn preview_program(line: &AgentTypeStartLine, ask: &LaunchAsk) -> PreviewProgram {
     let extra = &ask.extra;
     match line_program(line, extra, ask.home.as_deref(), ask.search_path.as_deref()) {
         Ok(path) => PreviewProgram::Found(path),
-        Err((_step, fault)) => PreviewProgram::NotFound(fault.to_string()),
+        Err((_step, fault)) => PreviewProgram::NoProgram(fault.to_string()),
     }
 }
 
@@ -1190,7 +1190,7 @@ impl LaunchPreview {
     pub fn program_line(&self) -> String {
         match &self.program {
             PreviewProgram::Found(path) => format!("program: {}", path.display()),
-            PreviewProgram::NotFound(words) => format!("program: {words}"),
+            PreviewProgram::NoProgram(words) => format!("program: {words}"),
         }
     }
 
@@ -1237,7 +1237,7 @@ impl LaunchPreview {
     pub fn exit_status(&self) -> u8 {
         match self.program {
             PreviewProgram::Found(_) => 0,
-            PreviewProgram::NotFound(_) => 1,
+            PreviewProgram::NoProgram(_) => 1,
         }
     }
 }
@@ -4464,7 +4464,7 @@ mod tests {
     /// does, and shows the absolute path of the file that would start.
     ///
     /// Red: in `preview_program`, change `Ok(path) => PreviewProgram::Found(path),` to
-    /// `Ok(_path) => PreviewProgram::NotFound(String::new()),`.
+    /// `Ok(_path) => PreviewProgram::NoProgram(String::new()),`.
     #[tokio::test]
     async fn a_preview_shows_the_absolute_path_of_the_program_it_found() {
         let f = fixture().await;
@@ -4480,8 +4480,8 @@ mod tests {
     /// A preview whose program is not on the search path is no refusal: it carries the core's
     /// words for the miss, and its exit status is 1.
     ///
-    /// Red: in `LaunchPreview::exit_status`, change `PreviewProgram::NotFound(_) => 1,` to
-    /// `PreviewProgram::NotFound(_) => 0,`.
+    /// Red: in `LaunchPreview::exit_status`, change `PreviewProgram::NoProgram(_) => 1,` to
+    /// `PreviewProgram::NoProgram(_) => 0,`.
     #[tokio::test]
     async fn a_preview_with_no_program_on_the_search_path_says_so_and_gives_1() {
         let f = fixture().await;
@@ -4496,7 +4496,7 @@ mod tests {
             word: "claude".to_owned(),
         }
         .to_string();
-        assert_eq!(call.program, PreviewProgram::NotFound(words.clone()));
+        assert_eq!(call.program, PreviewProgram::NoProgram(words.clone()));
         assert_eq!(call.program_line(), format!("program: {words}"));
         assert_eq!(call.exit_status(), 1);
     }
@@ -4504,7 +4504,7 @@ mod tests {
     /// A preview of a saved name looks for the program too.
     ///
     /// Red: in `launch_preview`, change `Ok(preview_of(line, false, prompt, program))` to
-    /// `Ok(preview_of(line, false, prompt, PreviewProgram::NotFound(String::new())))`.
+    /// `Ok(preview_of(line, false, prompt, PreviewProgram::NoProgram(String::new())))`.
     #[tokio::test]
     async fn a_preview_of_a_saved_name_shows_its_program() {
         let f = fixture().await;
@@ -4520,8 +4520,8 @@ mod tests {
     /// daemon may ask, it carries the core's words for the fault, and its exit status is 1.
     ///
     /// Red: in `preview_program`, change
-    /// `Err((_step, fault)) => PreviewProgram::NotFound(fault.to_string()),` to
-    /// `Err((_step, _fault)) => PreviewProgram::NotFound(String::new()),`.
+    /// `Err((_step, fault)) => PreviewProgram::NoProgram(fault.to_string()),` to
+    /// `Err((_step, _fault)) => PreviewProgram::NoProgram(String::new()),`.
     #[tokio::test]
     async fn a_preview_whose_line_gives_no_child_says_so_and_gives_1() {
         let f = fixture().await;
@@ -4533,7 +4533,7 @@ mod tests {
         ask.home = None;
         let call = launch_preview(&ask).await.expect("no child is no refusal");
         let words = LaunchFault::NoHome.to_string();
-        assert_eq!(call.program, PreviewProgram::NotFound(words));
+        assert_eq!(call.program, PreviewProgram::NoProgram(words));
         assert_eq!(call.exit_status(), 1);
     }
 

@@ -315,7 +315,7 @@ async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     let program = root.bin().join("claude");
     let program = program.to_str().expect("a text path");
     assert_eq!(report["program"], program, "{report}");
-    assert!(report["program_not_found"].is_null(), "{report}");
+    assert!(report["no_program"].is_null(), "{report}");
 
     let launched = root.run(&[
         "launch", "builder", "--prompt", PROMPT, "--", extra[0], extra[1],
@@ -887,7 +887,7 @@ async fn preview_with_no_program_on_the_search_path_says_so_and_exits_1() {
     let report: Value = serde_json::from_slice(&json.stdout).expect("the preview is JSON");
     assert_eq!(report["outcome"], "preview", "{report}");
     assert!(report["program"].is_null(), "{report}");
-    assert_eq!(report["program_not_found"], words, "{report}");
+    assert_eq!(report["no_program"], words, "{report}");
     assert_eq!(root.records().await.0, 0, "no short id was given");
     assert!(!root.has_run_folder(), "nothing was minted");
 }
