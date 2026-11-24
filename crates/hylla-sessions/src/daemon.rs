@@ -1962,6 +1962,13 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         };
         check_name(name, max_chars)?;
     }
+    // A space is an id another program made: it is kept as given and never shaped. It goes into
+    // listing and log lines, which are one line each, so it cannot be empty or break a line.
+    if let Some(space) = &open.space
+        && (space.is_empty() || space.chars().any(char::is_control))
+    {
+        return Err("a terminal's space must not be empty or hold a control character".into());
+    }
     let pty::Pty { master, mut child } =
         pty::spawn(open).map_err(|e| format!("cannot start {:?}: {e}", open.argv))?;
     let about = About {

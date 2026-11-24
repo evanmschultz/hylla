@@ -758,6 +758,40 @@ fn an_open_whose_name_breaks_the_rename_rule_is_refused_and_opens_nothing() {
     );
 }
 
+/// It fails when an empty space, or one that holds a control character, opens a terminal by
+/// either request; or when a space of any other shape is refused or changed.
+#[test]
+fn a_space_that_is_empty_or_breaks_a_line_is_refused_and_any_other_is_kept_as_given() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    for (session, space) in [("empty", ""), ("broken", "sp-1\nsp-2"), ("bell", "sp\u{7}")] {
+        let open = in_space(session, work.path(), space, "fine");
+        match Client::open(&daemon.socket, &open, TIMEOUT) {
+            Err(ClientError::Refused(why)) => assert!(why.contains("space"), "{why}"),
+            Ok(_) => panic!("{session} opened"),
+            Err(e) => panic!("{session}: {e}"),
+        }
+        match Client::create(&daemon.socket, &open, TIMEOUT) {
+            Err(ClientError::Refused(why)) => assert!(why.contains("space"), "{why}"),
+            Ok(_) => panic!("{session} was created"),
+            Err(e) => panic!("{session}: {e}"),
+        }
+    }
+    assert_eq!(
+        list(&daemon.socket, TIMEOUT).expect("list"),
+        Vec::<Listed>::new()
+    );
+    let odd = "Équipe 7 / sp-ü!";
+    let client = Client::open(
+        &daemon.socket,
+        &in_space("odd", work.path(), odd, "fine"),
+        TIMEOUT,
+    )
+    .expect("a space of any other shape opens");
+    assert_eq!(client.attached().space.as_deref(), Some(odd));
+}
+
 /// It fails when a request that only creates attaches to a session already there, takes it
 /// from its client, or does not say it was there; or when it does not create a new one.
 #[test]
