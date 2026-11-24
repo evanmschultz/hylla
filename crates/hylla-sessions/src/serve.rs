@@ -433,7 +433,7 @@ pub fn main_from_with(
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // Not `eprintln!`, which panics when stderr's reader has gone.
-            let _ = writeln!(io::stderr(), "hylla-sessions: {e:#}");
+            crate::daemon::log_line(&format!("hylla-sessions: {e:#}"));
             ExitCode::FAILURE
         }
     }
@@ -491,7 +491,7 @@ fn run(
             })?;
             // A daemon already bound must go on to serve whether or not this
             // line can be written.
-            let _ = writeln!(io::stderr(), "hylla-sessions: serving {}", socket.display());
+            crate::daemon::log_line(&format!("hylla-sessions: serving {}", socket.display()));
             serve_with(daemon, &socket, Start::Serve, hook)?;
         }
         Command::Import {
@@ -521,11 +521,12 @@ fn run(
                 input_timeout: Duration::from_millis(bounds.input_timeout_ms),
                 relaunch,
             })?;
-            let _ = writeln!(
-                io::stderr(),
+            // One write for the whole line: the daemon that started this one shares its
+            // stderr, and a line sent in parts is cut by the other's lines.
+            crate::daemon::log_line(&format!(
                 "hylla-sessions: serving {} (taken over)",
                 socket.display()
-            );
+            ));
             let wait = HookWait {
                 bound: import_hook_bound(timeout),
                 log: crate::daemon::log_line,
