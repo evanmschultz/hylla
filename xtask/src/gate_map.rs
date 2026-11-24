@@ -3653,6 +3653,10 @@ GATE_FAILURES=''
         ),
         ("real_app_board", "not yet chosen for the tier"),
         (
+            "real_app_asset_frames",
+            "diagnostic for the partial asset fix only; the full repair must require this suite",
+        ),
+        (
             "real_app_phone_smoke",
             "opt-in: it wants an owned, booted simulator and a person driving the phone",
         ),

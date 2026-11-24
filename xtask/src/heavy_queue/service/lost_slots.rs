@@ -64,24 +64,27 @@
 //! no reading refuses that proof for good. That covers a run a restart found admitting, one a
 //! restart found spawning or running with its spawn recorded, one that ended with its slot kept
 //! for its group (`group-live`, `cancelled`, a stop at the output bound or at its run limit), and
-//! one that ended under this service with its slot kept because its output stayed open (`no-eof`,
-//! alone or after `cancelled; `) while this service keeps the read end of its held pipe.
-//! A process table reading that fails keeps it waiting, since the tick reads again.
+//! one that ended with its slot kept because its output stayed open (`no-eof`, alone or after
+//! `cancelled; `). A process table reading that fails keeps it waiting, since the tick reads
+//! again. So does a process outside the run's group that keeps its output or hold file locked, or
+//! its held pipe open: the tick frees the claim once that process ends.
 //!
 //! Every other counted claim is lost: only an operator's act frees it. That is a claim with no
 //! recorded proof, a spawn never recorded, a claim with no exact slot and lock line, a release that
 //! failed, an end the store could not record, a claim kept for `no-eof` whose held pipe this
-//! service keeps no read end of (its watch failed at its end, or the service started again since),
-//! and every claim while the tick is off. A claim the
+//! service keeps no read end of (its watch failed at its end, or the service started again since)
+//! and that was started with no hold file, a claim kept for its group that was started with no
+//! hold file, and every claim while the tick is off. A claim the
 //! tick refuses for a reason no end of the run's own processes lifts is lost too, while that reason
 //! stands: a recorded lock line not in the run's holder form, a recorded pid or group that cannot
 //! be a run's child, a group whose leader's pid has another start time while the group lists
 //! members (the kernel gave the group's number to a new process, whose end nothing ties to the
-//! run), a restart-left run or one kept for `no-eof` whose child and group are gone while a
-//! process outside its group holds its output or the probe cannot prove that file free, or, for
-//! one kept for `no-eof`, while its held pipe does not read end of file (only
-//! `reconcile <run id> attest` frees it then, or the tick once that process ends), and a
-//! restart-left admitting run whose lock no search of the slot locks names or reads whole.
+//! run), a restart-left run or one kept for `no-eof` or for its group whose child and group are
+//! gone while a probe of its output or hold file, or of its held pipe, fails or the file at a
+//! path is not shown to be the one its child got (a failed probe is read again at each tick, and
+//! the claim waits again once it passes; only `reconcile <run id> attest` frees a file not shown
+//! to be the child's), and a restart-left admitting run whose lock no search of the slot locks
+//! names or reads whole.
 //!
 //! A run whose record does not parse is set aside by the store: its state is unknown, so its slot
 //! may be held. Unless it is a live run this service started, it counts as lost while a slot's
@@ -202,7 +205,7 @@
 //! old. A forward step of the clock, or a machine that slept, makes every folder look old at once;
 //! the cost is refusals only, since the limit frees nothing, and they lift as the folders go.
 
-use super::console::output_kept;
+use super::console::{Short, kept_of, rest_of_proof, without_hold_file};
 use super::leftovers::{Proof, proof_of};
 use super::*;
 use crate::heavy_queue::lock_slots::is_all_busy;
@@ -1158,41 +1161,37 @@ impl Shared {
                     || matches!(self.find_holder_line(meta, mine), Ok(Ok(Some(_))))
             }
             Some(Proof::ChildGone) => {
-                let probes_output = meta.interrupted.is_some() || output_kept(meta.held.as_deref());
-                !self.group_refused_for_good(meta)
-                    && !(probes_output && self.output_held_outside(inner, meta))
+                !self.group_refused_for_good(meta) && !self.rest_lost(inner, meta)
             }
         }
     }
 
-    /// Whether a process outside run `meta`'s group holds its output now, or, for a run kept for
-    /// `no-eof`, keeps its held pipe open, while its recorded child is gone and its group lists
-    /// empty. The tick refuses a restart-left run, or one kept for `no-eof`, then, and only the
-    /// attested reconcile frees it until that process ends. An output the probe cannot prove free
-    /// (replaced, or with no identity file), or a pipe that cannot be read, counts the same: the
-    /// tick refuses it every time.
-    fn output_held_outside(&self, inner: &Inner, meta: &Meta) -> bool {
+    /// Whether a reading of what run `meta`'s child inherited keeps its claim lost now, so only an
+    /// operator's act frees it while that reading stands. At any time: the run was started with no
+    /// hold file and its kept reason has no older proof. Once its recorded child is gone and its
+    /// group lists empty: a probe of its output or hold file, or of its held pipe, failed (the tick
+    /// reads it again, and a later read may pass), or the file at a path is not shown to be the one
+    /// its child got. A process that still keeps its output or hold file locked, or its held pipe
+    /// open, keeps the claim waiting instead: the tick frees it once that process ends, and past
+    /// the waiting limit it counts as lost for admission only.
+    fn rest_lost(&self, inner: &Inner, meta: &Meta) -> bool {
+        let output = inner.store.output_path(meta.id);
+        let Some(kept) = kept_of(inner, meta, &output) else {
+            return false;
+        };
         let (Some(pid), Some(pgid), Some(start)) =
             (meta.child_pid, meta.pgid, meta.child_start_time)
         else {
             return false;
         };
         let leader_gone = matches!(self.processes.start_time(pid), Ok(now) if now != Some(start));
-        let pipe_open = || {
-            meta.interrupted.is_none()
-                && output_kept(meta.held.as_deref())
-                && !inner
-                    .held_pipes
-                    .get(&meta.id)
-                    .is_some_and(|pipe| matches!(pipe.at_eof(), Ok(true)))
-        };
-        leader_gone
-            && self.processes.group_is_empty(pgid) == Some(true)
-            && (!matches!(
-                self.processes
-                    .output_free(&inner.store.output_path(meta.id)),
-                Ok(true)
-            ) || pipe_open())
+        if !(leader_gone && self.processes.group_is_empty(pgid) == Some(true)) {
+            return without_hold_file(self, meta.id, kept).is_some();
+        }
+        matches!(
+            rest_of_proof(self, meta.id, kept),
+            Err(Short::Unread(_) | Short::Attest(_))
+        )
     }
 
     /// Whether the plain proof that run `meta`'s recorded child is gone can never hold: its pid or
@@ -1287,7 +1286,8 @@ impl Shared {
         for meta in &gone_kept {
             unlocated += usize::from(unlocated_by(meta));
             let by_tick = self.frees_leftovers
-                && super::leftovers::proof_of_claim(self, inner, meta).is_some();
+                && super::leftovers::proof_of_claim(self, inner, meta).is_some()
+                && !self.rest_lost(inner, meta);
             if !by_tick {
                 claims.lost.push(meta.id);
             } else if now

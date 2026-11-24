@@ -37,10 +37,10 @@
         ],
         [
           {
-            "text": "Your Hylla agent type id is "
+            "text": "Your Hylla agent type is "
           },
           {
-            "slot": "type_id"
+            "slot": "type"
           },
           {
             "text": "."
