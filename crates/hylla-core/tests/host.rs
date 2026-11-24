@@ -51,6 +51,8 @@ const GAVE_UP: &str = concat!(
     "hylla-core: host gave up after 3 tries; ",
     "the daemon serves without a core host until it restarts"
 );
+/// The one line of a start that panicked.
+const PANICKED: &str = "hylla-core: host did not start; serving without it: the start panicked";
 /// The error each failing try gives.
 const NO_RUNTIME: &str = "no runtime";
 /// Three tries, with waits of a few milliseconds.
@@ -178,6 +180,18 @@ fn recording(called: &Arc<AtomicU32>) -> CoreRegistry {
         async { Ok::<_, io::Error>(None) }
     });
     registry
+}
+
+/// A start function that panics on every call, counting its calls in `tried`. The receiver
+/// disconnects as in [`failing`].
+fn panicking(tried: Arc<AtomicU32>) -> (SpawnFn, mpsc::Receiver<()>) {
+    let (alive, ended) = mpsc::channel::<()>();
+    let spawn: SpawnFn = Box::new(move |_, _, _| {
+        let _alive = &alive;
+        tried.fetch_add(1, Ordering::SeqCst);
+        panic!("the test's start panics");
+    });
+    (spawn, ended)
 }
 
 /// Waits for the starter's thread to end, which drops its start function.
@@ -359,6 +373,38 @@ fn a_start_that_always_fails_is_tried_three_times_then_given_up() {
     // The starter has ended and no host ran, so nothing more can come.
     let log = LOG.lines().clone();
     assert_eq!(log, [failed(1), failed(2), failed(3), GAVE_UP.to_owned()]);
+}
+
+/// A start that panicked would panic again: one line, no host, and no second try, though the
+/// tries left would come within milliseconds.
+#[test]
+fn a_start_that_panics_is_one_line_and_no_host_with_no_second_try() {
+    static LOG: Log = Log::new();
+    fn sink(line: &str) {
+        LOG.push(line);
+    }
+    let tried = Arc::new(AtomicU32::new(0));
+    let (spawn, ended) = panicking(Arc::clone(&tried));
+
+    let kept = kept_host_with(
+        Start::Serve,
+        socket(),
+        hylla_sessions::fork_lock(),
+        sink,
+        LIMITS,
+        QUICK,
+        KEEP,
+        spawn,
+    );
+    LOG.until("the panicked start's line", PANICKED);
+    let state = kept.settled_within(BOUND);
+    starter_ended(&ended);
+
+    assert!(matches!(state, HostState::Without), "{:#?}", *LOG.lines());
+    assert_eq!(tried.load(Ordering::SeqCst), 1, "{:#?}", *LOG.lines());
+    // The starter has ended and no host ran, so nothing more can come.
+    let log = LOG.lines().clone();
+    assert_eq!(log, [PANICKED.to_owned()]);
 }
 
 #[test]
