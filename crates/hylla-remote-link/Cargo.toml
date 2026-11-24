@@ -3,7 +3,7 @@
 [package]
 name = "hylla-remote-link"
 description = "Encrypted, mutually authenticated phone-desktop link (Noise) for Hylla"
-version.workspace = true
+version = "0.0.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
