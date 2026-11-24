@@ -2,28 +2,40 @@
 //!
 //! A piece of the core registers a function to call at start, a function to call on a tick, or
 //! both. A host calls them with a time. Each function returns the next time it wants to be woken,
-//! or `None`, so a host can sleep until then instead of polling.
+//! or `None`, so a host can sleep until then instead of polling. A function registered with a
+//! noting form ([`CoreRegistry::on_start_noting`], [`CoreRegistry::on_tick_noting`]) may also
+//! return a [`PieceNote`]: what it found, for its host to pass on. [`TestHost`] returns each note
+//! in its [`HostCall`]; [`CoreHost`] gives each one to its report function.
 //!
-//! [`TestHost`](crate::core_host::TestHost) reads no clock, sets no timer and starts no thread: a
-//! test gives it each time and it calls the pieces one after another.
-//! [`CoreHost`](crate::core_host::CoreHost) is the real host. It runs on its own thread with its
-//! own runtimes, reads the time from the [`HostClock`](crate::core_host::HostClock) it is given,
-//! runs each call as its own task with a time limit, and says everything through one report
-//! function. Nothing in this module starts a process:
-//! [`ForkLock`](crate::core_host::ForkLock) names the lock a piece that does must hold.
+//! [`TestHost`] reads no clock, sets no timer and starts no thread: a test gives it each time and
+//! it calls the pieces one after another. [`CoreHost`] is the real host. It runs on its own
+//! thread with its own runtimes, reads the time from the [`HostClock`] it is given, runs each call
+//! as its own task with a time limit, and says everything through one report function. Nothing
+//! in this module starts a process: [`ForkLock`] names the lock a piece that does must hold.
 //!
 //! A piece's name is a `&'static str`: pieces are fixed parts of the core, named in its code.
+//!
+//! [`CoreRegistry::on_start_noting`]: crate::core_host::CoreRegistry::on_start_noting
+//! [`CoreRegistry::on_tick_noting`]: crate::core_host::CoreRegistry::on_tick_noting
+//! [`PieceNote`]: crate::core_host::PieceNote
+//! [`TestHost`]: crate::core_host::TestHost
+//! [`HostCall`]: crate::core_host::HostCall
+//! [`CoreHost`]: crate::core_host::CoreHost
+//! [`HostClock`]: crate::core_host::HostClock
+//! [`ForkLock`]: crate::core_host::ForkLock
 
 use std::any::Any;
 use std::error::Error;
+use std::fmt;
 use std::future::Future;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
+use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::runtime::Handle;
@@ -33,11 +45,117 @@ use tokio::task::JoinError;
 /// The error a piece's function returned, kept whole.
 type PieceError = Box<dyn Error + Send + Sync + 'static>;
 
-/// What a registered function gives back: the next time it wants to be woken, or `None`.
-type PieceResult = Result<Option<SystemTime>, PieceError>;
+/// What a registered function gives back: its wake time and its note, if any.
+type PieceResult = Result<PieceOutcome, PieceError>;
 
 /// A registered function. Shared, so the real host can call it inside a task of its own.
 type PieceFn = Arc<dyn Fn(SystemTime) -> BoxFuture<'static, PieceResult> + Send + Sync>;
+
+/// What a piece tells its host besides its wake time, such as what a start-up pass found.
+///
+/// It keeps the line a log writes and the value itself, so a reader that knows the piece can take
+/// the typed value back. The host itself never reads the value.
+pub struct PieceNote {
+    line: String,
+    value: Box<dyn Any + Send + Sync>,
+}
+
+impl PieceNote {
+    /// A note holding `value`. Its line is `value`'s `Display`, taken now.
+    #[must_use]
+    pub fn new<T>(value: T) -> Self
+    where
+        T: fmt::Display + Send + Sync + 'static,
+    {
+        Self {
+            line: value.to_string(),
+            value: Box::new(value),
+        }
+    }
+
+    /// The note as one line, for a log.
+    #[must_use]
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+
+    /// The value, when it is a `T`.
+    #[must_use]
+    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+        self.value.downcast_ref()
+    }
+
+    /// The value, when it is a `T`.
+    ///
+    /// # Errors
+    ///
+    /// The note itself, unchanged, when its value is not a `T`.
+    pub fn downcast<T: Any>(self) -> Result<T, Self> {
+        match self.value.downcast::<T>() {
+            Ok(value) => Ok(*value),
+            Err(value) => Err(Self {
+                line: self.line,
+                value,
+            }),
+        }
+    }
+}
+
+impl fmt::Display for PieceNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.line)
+    }
+}
+
+impl fmt::Debug for PieceNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PieceNote")
+            .field("line", &self.line)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a function registered with a noting form returns: its wake time and, when it has
+/// something to say, a note for its host.
+#[derive(Debug, Default)]
+pub struct PieceOutcome {
+    /// The next time the piece wants to be woken, or `None`.
+    pub wake_at: Option<SystemTime>,
+    /// What the piece tells its host, or `None`.
+    pub note: Option<PieceNote>,
+}
+
+impl PieceOutcome {
+    /// An outcome that wants `wake_at` and carries `note`.
+    #[must_use]
+    pub fn noted<T>(wake_at: Option<SystemTime>, note: T) -> Self
+    where
+        T: fmt::Display + Send + Sync + 'static,
+    {
+        Self {
+            wake_at,
+            note: Some(PieceNote::new(note)),
+        }
+    }
+}
+
+impl From<Option<SystemTime>> for PieceOutcome {
+    fn from(wake_at: Option<SystemTime>) -> Self {
+        Self {
+            wake_at,
+            note: None,
+        }
+    }
+}
+
+/// A note a piece returned, named with the piece.
+#[derive(Debug)]
+pub struct PieceNoted {
+    /// The name the piece registered under.
+    pub piece: &'static str,
+    /// What the piece said.
+    pub note: PieceNote,
+}
 
 /// A piece whose function failed, named with the error it returned.
 #[derive(Debug, thiserror::Error)]
@@ -58,11 +176,15 @@ pub struct PieceRan {
     pub wake_at: Option<SystemTime>,
 }
 
-/// What one host call did: each piece it called, in registration order, with its result.
+/// What one host call did: each piece it called, in registration order, with its result, and
+/// each note a piece returned.
 #[derive(Debug, Default)]
 pub struct HostCall {
     /// One entry per piece called. Empty when nothing ran.
     pub results: Vec<Result<PieceRan, PieceFailed>>,
+    /// One entry per note a piece returned, in registration order. A piece that failed or said
+    /// nothing has none.
+    pub notes: Vec<PieceNoted>,
 }
 
 impl HostCall {
@@ -117,6 +239,28 @@ impl CoreRegistry {
         self.ticks.push((piece, piece_fn(f)));
     }
 
+    /// Registers `f` to run once when the core starts, like [`Self::on_start`], where `f` may
+    /// also return a note for the host.
+    pub fn on_start_noting<F, Fut, E>(&mut self, piece: &'static str, f: F)
+    where
+        F: Fn(SystemTime) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<PieceOutcome, E>> + Send + 'static,
+        E: Error + Send + Sync + 'static,
+    {
+        self.starts.push((piece, piece_fn(f)));
+    }
+
+    /// Registers `f` to run on each tick, like [`Self::on_tick`], where `f` may also return a
+    /// note for the host.
+    pub fn on_tick_noting<F, Fut, E>(&mut self, piece: &'static str, f: F)
+    where
+        F: Fn(SystemTime) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<PieceOutcome, E>> + Send + 'static,
+        E: Error + Send + Sync + 'static,
+    {
+        self.ticks.push((piece, piece_fn(f)));
+    }
+
     /// Calls every start function once, in registration order, with `now`.
     pub(crate) async fn call_starts(&self, now: SystemTime) -> HostCall {
         call_each(&self.starts, now).await
@@ -128,36 +272,47 @@ impl CoreRegistry {
     }
 }
 
-fn piece_fn<F, Fut, E>(f: F) -> PieceFn
+fn piece_fn<F, Fut, T, E>(f: F) -> PieceFn
 where
     F: Fn(SystemTime) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Option<SystemTime>, E>> + Send + 'static,
+    Fut: Future<Output = Result<T, E>> + Send + 'static,
+    T: Into<PieceOutcome> + Send + 'static,
     E: Error + Send + Sync + 'static,
 {
     Arc::new(move |now| {
         let fut = f(now);
-        Box::pin(async move { fut.await.map_err(PieceError::from) })
+        Box::pin(async move { fut.await.map(Into::into).map_err(PieceError::from) })
     })
 }
 
 /// Calls each function in turn. A returned error is recorded by name and the rest still run. A
 /// panic is not caught and ends the call.
 async fn call_each(pieces: &[(&'static str, PieceFn)], now: SystemTime) -> HostCall {
-    let mut results = Vec::with_capacity(pieces.len());
+    let mut call = HostCall {
+        results: Vec::with_capacity(pieces.len()),
+        notes: Vec::new(),
+    };
     for (piece, f) in pieces {
         let piece = *piece;
-        results.push(match f(now).await {
-            Ok(wake_at) => Ok(PieceRan { piece, wake_at }),
+        let result = match f(now).await {
+            Ok(PieceOutcome { wake_at, note }) => {
+                if let Some(note) = note {
+                    call.notes.push(PieceNoted { piece, note });
+                }
+                Ok(PieceRan { piece, wake_at })
+            }
             Err(error) => Err(PieceFailed { piece, error }),
-        });
+        };
+        call.results.push(result);
     }
-    HostCall { results }
+    call
 }
 
 /// A host for tests: no process, no timer, no clock. The test drives it with the times it builds.
 ///
-/// It runs the start functions on its first `start` only. It does not check that `start` came
-/// before `tick`: [`CoreHost`] owns that order.
+/// It runs the start functions on its first `start` only. A note a piece returns is kept in the
+/// [`HostCall`] of that call. It does not check that `start` came before `tick`: [`CoreHost`]
+/// owns that order.
 pub struct TestHost {
     registry: CoreRegistry,
     started: bool,
@@ -254,9 +409,11 @@ impl ForkLock {
 /// Which registered function a report is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallKind {
-    /// The function registered with [`CoreRegistry::on_start`].
+    /// The function registered with [`CoreRegistry::on_start`] or
+    /// [`CoreRegistry::on_start_noting`].
     Start,
-    /// The function registered with [`CoreRegistry::on_tick`].
+    /// The function registered with [`CoreRegistry::on_tick`] or
+    /// [`CoreRegistry::on_tick_noting`].
     Tick,
 }
 
@@ -282,6 +439,15 @@ pub enum HostReport {
         /// The next time the piece wants to be woken, or `None`.
         wake_at: Option<SystemTime>,
     },
+    /// A call returned a note. It comes just before that call's [`HostReport::Ran`].
+    Noted {
+        /// The name the piece registered under.
+        piece: &'static str,
+        /// Which of its functions returned the note.
+        call: CallKind,
+        /// What the piece said.
+        note: PieceNote,
+    },
     /// A call returned an error.
     Failed {
         /// The name the piece registered under.
@@ -301,7 +467,9 @@ pub enum HostReport {
         message: Option<String>,
     },
     /// A call is still running past [`HostLimits::piece_limit`]. It is not stopped: it goes on
-    /// until it returns, and the piece is not called again before then.
+    /// until it returns, and the piece is not called again before then. The limit is measured on
+    /// the wall clock, so after a forward step of that clock a call that did not run long is
+    /// reported here too.
     Overdue {
         /// The name the piece registered under.
         piece: &'static str,
@@ -310,21 +478,38 @@ pub enum HostReport {
         /// The time the call was given.
         called_at: SystemTime,
     },
-    /// The host saw its stop and calls nothing more.
+    /// The host saw its stop and calls nothing more. Each call whose result is ready is reported
+    /// before this, as usual; a call that ends at the moment of the stop may go unreported, and a
+    /// call still running is left and never reported.
     Stopped,
 }
 
 /// The function the real host says everything through. The host itself never prints.
+///
+/// The host calls it inline, on its loop's own thread, so it must return at once: a report that
+/// blocks stalls all scheduling, overdue reports included. A report that panics ends the loop; the
+/// handle then says so through [`CoreHost::died`] and [`ShutdownOutcome::Died`].
 pub type ReportFn = Box<dyn Fn(HostReport) + Send>;
+
+/// The least time the real host leaves between two rounds of tick calls, whatever wake times the
+/// calls ask for, so no piece can make the host call it, and every other free tick piece, without
+/// pause. A backward jump of the wall clock past the last round still starts a round at once.
+pub const LEAST_ROUND_GAP: Duration = Duration::from_millis(100);
 
 /// The real host's time limits.
 #[derive(Debug, Clone, Copy)]
 pub struct HostLimits {
     /// The longest the host sleeps at once, even when no piece asked for a time. It is also the
     /// most the host is late after the wall clock jumps forward, as when the machine sleeps. It
-    /// must be above zero: [`CoreHost::spawn`] refuses zero.
+    /// must be at least [`LEAST_ROUND_GAP`]: [`CoreHost::spawn`] refuses less.
     pub longest_sleep: Duration,
     /// How long one call may run before the host reports it overdue.
+    ///
+    /// It is measured on the host's clock, the wall clock. A forward step of that clock (a wake
+    /// from sleep, a time correction) brings every running call to its limit early: a call that
+    /// did not run long is reported overdue, and a start counts as settled early. After a
+    /// backward step a running call's limit counts from no later than the time after the step.
+    /// [`CoreHost::spawn`] refuses a limit that cannot be added to the clock's time.
     pub piece_limit: Duration,
     /// How long shutdown waits for the runtime's tasks. [`CoreHost::shutdown`] waits at most
     /// twice this.
@@ -352,6 +537,17 @@ pub enum ShutdownOutcome {
     Finished,
     /// The host's thread did not end within the bound. It is left to end by itself.
     TimedOut,
+    /// The host's loop or its thread ended by a panic. [`CoreHost::died`] gives the message
+    /// when the panic was in the loop's report function or its clock, even in the report of its
+    /// stop.
+    Died,
+}
+
+/// How the real host's loop ended when a panic, in its report function or its clock, ended it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopDied {
+    /// The panic's message, when it was a string.
+    pub message: Option<String>,
 }
 
 /// The core's real host: one per process that hosts the core, started once.
@@ -366,14 +562,20 @@ pub enum ShutdownOutcome {
 /// start call has returned or passed the piece limit. Then the host calls every tick function at
 /// the earliest time any call asked for, and at least once every
 /// [`HostLimits::longest_sleep`]. A wake time a call asks for counts only when it is later than
-/// the time that call was given, so a piece cannot make the host call it without pause. When the
-/// wall clock jumps back past the last wake, the host wakes at once, and a running call's limit
-/// counts from no later than the time after the jump.
+/// the time that call was given, and two rounds are at least [`LEAST_ROUND_GAP`] apart, so a
+/// piece cannot make the host call it without pause. When the wall clock jumps back past the last
+/// wake, the host wakes at once, and a running call's limit counts from no later than the time
+/// after the jump. A start once reported overdue stays settled after such a jump.
 ///
 /// Each call runs as its own task. A call past [`HostLimits::piece_limit`] is reported overdue
 /// and the host goes on; it does not stop the call. A piece whose last call is still running is
 /// not called again. At each later wake it is reported overdue again, until it returns. A piece
 /// whose own start is still running gets no tick call until that start returns.
+///
+/// A panic in the report function or the clock while the loop runs ends the loop, and no call is
+/// made after it. The handle then says so: [`CoreHost::died`] gives the panic's message, and
+/// [`CoreHost::shutdown`] returns [`ShutdownOutcome::Died`]. The panic itself goes to the
+/// process's panic hook.
 ///
 /// A panicking call is reported through its task's join error, and the other pieces go on. This
 /// works only where panics unwind. A build with `panic = "abort"`, as the shipped app's release
@@ -381,14 +583,18 @@ pub enum ShutdownOutcome {
 /// developer's open decision.
 ///
 /// Dropping the host tells it to stop and does not wait. [`CoreHost::shutdown`] stops it and
-/// waits within a bound. Either way a call still running is left: a task is dropped when the
-/// runtime shuts down, and work that blocks its thread goes on until it returns.
+/// waits within a bound. Either way the host first reports each call whose result is ready, with
+/// its note, then [`HostReport::Stopped`]. A call that ends at the moment of the stop may go
+/// unreported. A call still running is left and never reported:
+/// a task is dropped when the runtime shuts down, and work that blocks its thread goes on until it
+/// returns.
 pub struct CoreHost {
     stop: Option<oneshot::Sender<()>>,
     done: mpsc::Receiver<()>,
     thread: JoinHandle<()>,
     shutdown_limit: Duration,
     fork_lock: ForkLock,
+    death: Arc<OnceLock<LoopDied>>,
 }
 
 impl CoreHost {
@@ -396,14 +602,16 @@ impl CoreHost {
     ///
     /// # Errors
     ///
-    /// When `longest_sleep` is zero, or a runtime or the thread cannot be made.
+    /// [`io::ErrorKind::InvalidInput`] when `longest_sleep` is under [`LEAST_ROUND_GAP`], when
+    /// `piece_limit` cannot be added to the clock's time, or when two start functions, or two
+    /// tick functions, are registered under one name. Any other error when a runtime or the
+    /// thread cannot be made.
+    ///
+    /// # Panics
+    ///
+    /// When the clock panics while `spawn` reads it to check the piece limit.
     pub fn spawn(registry: CoreRegistry, config: HostConfig) -> io::Result<Self> {
-        if config.limits.longest_sleep.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the core host's longest sleep must be above zero",
-            ));
-        }
+        check(&registry, &config)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("core-host-worker")
@@ -416,15 +624,22 @@ impl CoreHost {
         let (done_tx, done) = mpsc::channel();
         let shutdown_limit = config.limits.shutdown_limit;
         let fork_lock = config.fork_lock.clone();
+        let death = Arc::new(OnceLock::new());
+        let death_seen = Arc::clone(&death);
         let host = HostLoop::new(registry, config, runtime.handle().clone());
         let thread = std::thread::Builder::new()
             .name("core-host".to_owned())
             .spawn(move || {
-                // A panic in the report function ends the loop. It is caught so the runtime
-                // still shuts down within its limit and the handle still hears the end.
-                let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                // A panic in the report function or the clock ends the loop. It is caught so
+                // the handle can say the loop died and the runtime still shuts down in time.
+                let ended = panic::catch_unwind(AssertUnwindSafe(|| {
                     loop_runtime.block_on(host.run(stop_seen));
                 }));
+                if let Err(payload) = ended {
+                    let message = panic_message(payload);
+                    // Only this thread sets it, once.
+                    let _ = death_seen.set(LoopDied { message });
+                }
                 runtime.shutdown_timeout(shutdown_limit);
                 // The handle may be gone already; then nobody waits for this.
                 let _ = done_tx.send(());
@@ -435,7 +650,16 @@ impl CoreHost {
             thread,
             shutdown_limit,
             fork_lock,
+            death,
         })
+    }
+
+    /// How the host's loop died, when a panic in its report function or its clock ended it.
+    /// `None` while the loop runs or after it ended by the stop. A panic in the report of the stop
+    /// itself counts as a death.
+    #[must_use]
+    pub fn died(&self) -> Option<LoopDied> {
+        self.death.get().cloned()
     }
 
     /// The process's fork lock, the one the host was given.
@@ -445,7 +669,8 @@ impl CoreHost {
     }
 
     /// Stops the host and waits at most twice [`HostLimits::shutdown_limit`]: once for its loop
-    /// to see the stop, once for its runtime's tasks. It never waits for a call that blocks.
+    /// to see the stop, once for its runtime's tasks. It never waits for a call that blocks. A
+    /// loop a panic had ended gives [`ShutdownOutcome::Died`], never `Finished`.
     pub fn shutdown(mut self) -> ShutdownOutcome {
         drop(self.stop.take());
         match self
@@ -454,8 +679,12 @@ impl CoreHost {
         {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 // The thread has ended or sent its last message, so this join returns at once.
-                let _ = self.thread.join();
-                ShutdownOutcome::Finished
+                let joined = self.thread.join();
+                if joined.is_err() || self.death.get().is_some() {
+                    ShutdownOutcome::Died
+                } else {
+                    ShutdownOutcome::Finished
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => ShutdownOutcome::TimedOut,
         }
@@ -465,7 +694,8 @@ impl CoreHost {
 /// A call that has not returned yet.
 struct Running {
     called_at: SystemTime,
-    /// `None` when the limit is past the end of time: the call is never overdue.
+    /// `None` when the limit is past the end of time: the call is never overdue, and a start
+    /// with none counts as settled, so it cannot hold every tick.
     deadline: Option<SystemTime>,
     /// Whether it was reported overdue at least once.
     overdue_seen: bool,
@@ -543,6 +773,11 @@ impl HostLoop {
                 () = sleep => {}
             }
         }
+        // The stop wins the select, so a call that returned just before it is still waiting here.
+        // It is reported; a call still running is not waited for.
+        while let Some(Some(finished)) = self.in_flight.next().now_or_never() {
+            self.finish(finished);
+        }
         (self.report)(HostReport::Stopped);
     }
 
@@ -584,20 +819,24 @@ impl HostLoop {
         }
     }
 
+    /// The time of the next round, never sooner than [`LEAST_ROUND_GAP`] after the last.
     fn next_round(&self) -> Option<SystemTime> {
-        earliest(
+        let next = earliest(
             later(self.last_round, self.limits.longest_sleep),
             self.asked,
-        )
+        )?;
+        let floor = later(self.last_round, LEAST_ROUND_GAP);
+        Some(floor.map_or(next, |floor| next.max(floor)))
     }
 
-    /// Whether every start call has returned or passed the piece limit.
+    /// Whether every start call has returned, passed the piece limit, or has no deadline. A
+    /// start once reported overdue stays settled, even when a backward jump of the wall clock
+    /// moves its deadline out again.
     fn starts_settled(&self, now: SystemTime) -> bool {
         self.starts.iter().all(|piece| {
-            piece
-                .running
-                .as_ref()
-                .is_none_or(|running| running.deadline.is_some_and(|at| at <= now))
+            piece.running.as_ref().is_none_or(|running| {
+                running.overdue_seen || running.deadline.is_none_or(|at| at <= now)
+            })
         })
     }
 
@@ -626,8 +865,9 @@ impl HostLoop {
             .any(|start| start.name == name && start.running.is_some())
     }
 
-    /// Reports each call past its deadline: every one when `again`, else only those not yet
-    /// reported.
+    /// Reports each call past its deadline or reported overdue before: every one when `again`,
+    /// else only those not yet reported. A call once overdue stays overdue, even when a backward
+    /// jump of the wall clock moves its deadline out again.
     fn report_overdue(&mut self, now: SystemTime, again: bool) {
         let kinds = [
             (CallKind::Start, &mut self.starts),
@@ -636,7 +876,7 @@ impl HostLoop {
         for (call, pieces) in kinds {
             for piece in pieces.iter_mut() {
                 if let Some(running) = &mut piece.running
-                    && running.deadline.is_some_and(|at| at <= now)
+                    && (running.overdue_seen || running.deadline.is_some_and(|at| at <= now))
                     && (again || !running.overdue_seen)
                 {
                     running.overdue_seen = true;
@@ -671,9 +911,12 @@ impl HostLoop {
         let called_at = piece.running.take().map(|running| running.called_at);
         let piece = piece.name;
         let report = match outcome {
-            Ok(Ok(wake_at)) => {
+            Ok(Ok(PieceOutcome { wake_at, note })) => {
                 let asked = wake_at.filter(|at| called_at.is_none_or(|given| *at > given));
                 self.asked = earliest(self.asked, asked);
+                if let Some(note) = note {
+                    (self.report)(HostReport::Noted { piece, call, note });
+                }
                 HostReport::Ran {
                     piece,
                     call,
@@ -698,6 +941,40 @@ impl HostLoop {
             CallKind::Tick => &mut self.ticks,
         }
     }
+}
+
+/// Refuses limits and registries the host cannot run as its docs say.
+fn check(registry: &CoreRegistry, config: &HostConfig) -> io::Result<()> {
+    let refuse = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+    if config.limits.longest_sleep < LEAST_ROUND_GAP {
+        return Err(refuse(format!(
+            "the core host's longest sleep must be at least {LEAST_ROUND_GAP:?}"
+        )));
+    }
+    if later(config.clock.now(), config.limits.piece_limit).is_none() {
+        return Err(refuse(format!(
+            "the core host's piece limit of {:?} reaches past the end of time",
+            config.limits.piece_limit
+        )));
+    }
+    for (kind, list) in [("start", &registry.starts), ("tick", &registry.ticks)] {
+        if let Some(name) = repeated_name(list) {
+            return Err(refuse(format!(
+                "two {kind} functions are registered under the name {name:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A name two entries of `list` share, if any.
+fn repeated_name(list: &[(&'static str, PieceFn)]) -> Option<&'static str> {
+    list.iter().enumerate().find_map(|(index, (name, _))| {
+        list[..index]
+            .iter()
+            .any(|(earlier, _)| earlier == name)
+            .then_some(*name)
+    })
 }
 
 /// `at` plus `by`, or `None` past the end of time.

@@ -18,6 +18,7 @@
 //! The declared run's `folder_rule` is not read here: the ask names the folder.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,7 +30,7 @@ use uuid::Uuid;
 
 use super::record::{COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState};
 use super::store::{CommandRunStore, CommandRunStoreError, UnreadableRun};
-use crate::core_host::CoreRegistry;
+use crate::core_host::{CoreRegistry, PieceOutcome};
 
 /// The longest timeout a run may ask for.
 pub const COMMAND_RUN_TIMEOUT_CEILING: Duration = Duration::from_secs(24 * 60 * 60);
@@ -194,6 +195,84 @@ pub struct StartUpPass {
     pub not_marked: Vec<NotMarkedRun>,
     /// Each run whose record could not be read. The pass went on past them.
     pub unreadable: Vec<UnreadableRun>,
+}
+
+impl StartUpPass {
+    /// The most entries of each kind the log line lists. The counts stay exact, and the pass
+    /// itself keeps every entry.
+    pub const LINE_LIST_CAP: usize = 20;
+}
+
+/// One line for a log: the three counts, then each run marked Lost by id, each run not marked by
+/// id with its reason, and each unreadable record by place with its reason. Each kind lists at
+/// most [`StartUpPass::LINE_LIST_CAP`] entries, then says how many more there are. A place is
+/// written in its quoted, escaped form and a reason with its control characters escaped, so a
+/// folder's name cannot break the line or forge another.
+impl fmt::Display for StartUpPass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "command runs at start: {} marked lost, {} not marked, {} unreadable",
+            self.marked_lost.len(),
+            self.not_marked.len(),
+            self.unreadable.len()
+        )?;
+        write_capped(f, "marked lost", &self.marked_lost, |f, record| {
+            write!(f, "{}", record.run_id)
+        })?;
+        write_capped(f, "not marked", &self.not_marked, |f, run| {
+            write!(f, "{}: {}", run.run_id, OneLine(&run.reason))
+        })?;
+        write_capped(f, "unreadable", &self.unreadable, |f, run| {
+            write!(f, "{:?}: {}", run.place, OneLine(&run.reason))
+        })
+    }
+}
+
+/// Writes `; <label> <entry>` for at most [`StartUpPass::LINE_LIST_CAP`] entries, then
+/// `; and <M> more <label>` when there are more.
+fn write_capped<T>(
+    f: &mut fmt::Formatter<'_>,
+    label: &str,
+    entries: &[T],
+    entry: impl Fn(&mut fmt::Formatter<'_>, &T) -> fmt::Result,
+) -> fmt::Result {
+    for item in entries.iter().take(StartUpPass::LINE_LIST_CAP) {
+        write!(f, "; {label} ")?;
+        entry(f, item)?;
+    }
+    let more = entries.len().saturating_sub(StartUpPass::LINE_LIST_CAP);
+    if more > 0 {
+        write!(f, "; and {more} more {label}")?;
+    }
+    Ok(())
+}
+
+/// A text written with every control character and each line or paragraph separator escaped, so
+/// it stays on one line.
+struct OneLine<T>(T);
+
+impl<T: fmt::Display> fmt::Display for OneLine<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write as _;
+        write!(Escaping(f), "{}", self.0)
+    }
+}
+
+/// Passes text on to a formatter with the characters [`OneLine`] names escaped.
+struct Escaping<'a, 'b>(&'a mut fmt::Formatter<'b>);
+
+impl fmt::Write for Escaping<'_, '_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for c in text.chars() {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                write!(self.0, "{}", c.escape_default())?;
+            } else {
+                fmt::Write::write_char(self.0, c)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A live run the start-up pass could not mark Lost, and why.
@@ -590,15 +669,19 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
 
 /// Puts the owner's start-up pass on `registry` under [`COMMAND_RUN_PIECE`]. The pass runs on a
 /// blocking thread, since the store is sync. It wants no wake time.
+///
+/// The pass's [`StartUpPass`] goes to the host as the call's note, every time the pass succeeds,
+/// even when it found nothing, so a log shows the pass ran. A pass that fails is the piece's
+/// failure and carries no note.
 pub fn register_command_runs<S>(registry: &mut CoreRegistry, owner: Arc<CommandRunOwner<S>>)
 where
     S: CommandRunStore + 'static,
 {
-    registry.on_start(COMMAND_RUN_PIECE, move |now| {
+    registry.on_start_noting(COMMAND_RUN_PIECE, move |now| {
         let owner = Arc::clone(&owner);
         async move {
-            tokio::task::spawn_blocking(move || owner.mark_lost_at_start(now)).await??;
-            Ok::<_, StartUpPassError>(None)
+            let pass = tokio::task::spawn_blocking(move || owner.mark_lost_at_start(now)).await??;
+            Ok::<_, StartUpPassError>(PieceOutcome::noted(None, pass))
         }
     });
 }

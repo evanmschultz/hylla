@@ -1,6 +1,7 @@
 //! The daemon: owns every session's PTY, so a shell keeps running while no
 //! client is connected, and hands the next client what it missed.
 
+use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
@@ -322,6 +323,8 @@ pub(crate) struct Core {
     /// goes, from one whose shell ended some other way, whose tab stays and
     /// says so. Taken off again when a new session takes the name.
     pub(crate) closed: Mutex<BTreeSet<String>>,
+    /// What the start-up hook gave this daemon to keep while it serves.
+    kept: Mutex<Option<Box<dyn Any + Send>>>,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -342,6 +345,19 @@ impl Core {
             frozen: AtomicBool::new(false),
             host,
             closed: Mutex::default(),
+            kept: Mutex::default(),
+        }
+    }
+
+    /// Drops what the start-up hook gave this daemon to keep, once it serves
+    /// no more. A panic in that drop is logged, never passed on: the caller is
+    /// on its way out and must still get there.
+    pub(crate) fn release_kept(&self) {
+        let kept = lock(&self.kept).take();
+        if let Some(kept) = kept
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(kept))).is_err()
+        {
+            log!("hylla-sessions: what the start-up hook left to keep panicked as it was dropped");
         }
     }
 
@@ -512,70 +528,97 @@ impl Daemon {
 
     /// Runs until killed or handed over. A failure to accept or to start
     /// one connection's thread costs that one connection, never the daemon:
-    /// exiting here would take every shell it holds down with it.
+    /// exiting here would take every shell it holds down with it. What the
+    /// start-up hook gave this daemon to keep is dropped as this returns.
     pub fn serve(self) -> Result<(), DaemonError> {
         let core = self.core;
-        let Some(host) = &core.host else {
+        let served = accept(&core);
+        core.release_kept();
+        served
+    }
+
+    /// Holds `value` for as long as this daemon serves: dropped once
+    /// [`Daemon::serve`] returns, or as a handover that worked ends this
+    /// process.
+    pub(crate) fn keep(&self, value: Box<dyn Any + Send>) {
+        *lock(&self.core.kept) = Some(value);
+    }
+
+    /// Stops the accept loop from another thread, so a test's
+    /// [`Daemon::serve`] returns.
+    #[cfg(test)]
+    pub(crate) fn stopper(&self) -> impl FnOnce() + Send + use<> {
+        let core = self.core.clone();
+        move || {
+            if let Some(host) = &core.host {
+                host.accept.stop();
+            }
+        }
+    }
+}
+
+/// The accept loop of [`Daemon::serve`]; it returns only once its gate stops.
+fn accept(core: &Arc<Core>) -> Result<(), DaemonError> {
+    let Some(host) = &core.host else {
+        return Ok(());
+    };
+    let mut next_id: u64 = 1;
+    loop {
+        // Paused by a handover, connections wait in the kernel's queue
+        // for whichever daemon serves next.
+        if !host.accept.checkpoint() {
             return Ok(());
-        };
-        let mut next_id: u64 = 1;
-        loop {
-            // Paused by a handover, connections wait in the kernel's queue
-            // for whichever daemon serves next.
-            if !host.accept.checkpoint() {
-                return Ok(());
-            }
-            match pty::wait_output(host.listener.as_fd(), host.accept.wake.fd()) {
-                Ok(Woke::Told) => {
-                    host.accept.wake.drain();
-                    continue;
-                }
-                Ok(Woke::Output) => {}
-                Err(e) => {
-                    log!("hylla-sessions: waiting on {}: {e}", host.socket.display());
-                    thread::sleep(ACCEPT_BACKOFF);
-                    continue;
-                }
-            }
-            let stream = match host.listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(e) => {
-                    log!(
-                        "hylla-sessions: accept on {} failed, sessions kept: {e}",
-                        host.socket.display()
-                    );
-                    if !matches!(
-                        e.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-                    ) {
-                        thread::sleep(ACCEPT_BACKOFF);
-                    }
-                    continue;
-                }
-            };
-            // The listener is non-blocking so a handover can wake this loop;
-            // on macOS an accepted socket inherits that, and a client's
-            // connection must block.
-            if let Err(e) = stream.set_nonblocking(false) {
-                log!("hylla-sessions: a connection could not be made blocking: {e}");
+        }
+        match pty::wait_output(host.listener.as_fd(), host.accept.wake.fd()) {
+            Ok(Woke::Told) => {
+                host.accept.wake.drain();
                 continue;
             }
-            let id = next_id;
-            next_id += 1;
-            let for_client = core.clone();
-            let builder = thread::Builder::new().name(format!("hylla-sessions-conn-{id}"));
-            spawn_or_refuse(
-                id,
-                stream,
-                |job| builder.spawn(job).map(drop),
-                move |stream| {
-                    if let Err(e) = serve_client(id, stream, &for_client) {
-                        log!("hylla-sessions: client {id}: {e}");
-                    }
-                },
-            );
+            Ok(Woke::Output) => {}
+            Err(e) => {
+                log!("hylla-sessions: waiting on {}: {e}", host.socket.display());
+                thread::sleep(ACCEPT_BACKOFF);
+                continue;
+            }
         }
+        let stream = match host.listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(e) => {
+                log!(
+                    "hylla-sessions: accept on {} failed, sessions kept: {e}",
+                    host.socket.display()
+                );
+                if !matches!(
+                    e.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                ) {
+                    thread::sleep(ACCEPT_BACKOFF);
+                }
+                continue;
+            }
+        };
+        // The listener is non-blocking so a handover can wake this loop;
+        // on macOS an accepted socket inherits that, and a client's
+        // connection must block.
+        if let Err(e) = stream.set_nonblocking(false) {
+            log!("hylla-sessions: a connection could not be made blocking: {e}");
+            continue;
+        }
+        let id = next_id;
+        next_id += 1;
+        let for_client = core.clone();
+        let builder = thread::Builder::new().name(format!("hylla-sessions-conn-{id}"));
+        spawn_or_refuse(
+            id,
+            stream,
+            |job| builder.spawn(job).map(drop),
+            move |stream| {
+                if let Err(e) = serve_client(id, stream, &for_client) {
+                    log!("hylla-sessions: client {id}: {e}");
+                }
+            },
+        );
     }
 }
 
@@ -991,6 +1034,11 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         Ok(Some(Greeting::Handover(request))) => {
             stream.set_write_timeout(Some(timeouts.client_write))?;
             let result = crate::handover::give(core, &request);
+            if result.new_pid.is_some() {
+                // The new daemon holds the socket now: this one's kept value
+                // goes before a slow asker can hold it alive any longer.
+                core.release_kept();
+            }
             let told = proto::write_json(&mut stream, Tag::HandoverResult, &result);
             if let Some(pid) = result.new_pid {
                 // Every session now lives in the new daemon, which owns the

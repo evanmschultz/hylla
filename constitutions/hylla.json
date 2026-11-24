@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "86dc4ef97d6215fa7f954da8725d0c7465877430ae15ce7e7028d0cb9857177e",
+  "digest": "24355dcedb7db0834acacc406e98a607a401e620167e0282b69184dc3323ff08",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -183,7 +183,7 @@
         {
           "id": "shared-the-core-daemon-owns-all-back-end-logic",
           "title": "shared: the core daemon owns all back-end logic; clients hold none",
-          "body": "One core, a daemon, is the back end and runs by itself. It owns ingest, the language servers, the MCP servers and everything of that kind. MCP, the command line, the front end and the iOS app are clients: they hold, run and manage no core logic, and no client depends on another. MCP calls the core daemon, never the CLI.\n\nPut no new logic into a client crate (`hylla-cli`, `hylla-mcp`, `hylla-fe-api`, the app's or the phone's Rust). If a piece must add logic and no core home exists yet, tell orch before building. A fix of an existing rule where it lives today is not held.\n\nThis is the crate map's target, which only the developer rules. It starts no refactor. Whether the session daemon joins the core or stays a second daemon is the developer's to rule; do not assume it.",
+          "body": "One core, a daemon, is the back end and runs by itself. It owns ingest, the language servers, the MCP servers and everything of that kind. MCP, the command line, the front end and the iOS app are clients: they hold, run and manage no core logic, and no client depends on another. MCP calls the core daemon, never the CLI.\n\nPut no new logic into a client crate (`hylla-cli`, `hylla-mcp`, `hylla-fe-api`, the app's or the phone's Rust). If a piece must add logic and no core home exists yet, tell orch before building. A fix of an existing rule where it lives today is not held.\n\nThis is the crate map's target, which only the developer rules. It starts no piece by itself: orch gives out each move. The session daemon is the core daemon: all core work moves into it, and it is renamed to core. (Developer, on card plan-one-core-daemon-what-you-decided-what-the-code-is-and-five-questions-2026-11-16.)",
           "source": "developer, 2026-11-15, on card q-ingest-speed-findings-and-four-decisions-2026-11-15; card ruling-the-core-daemon-owns-all-logic-clients-only-call-it-2026-11-15"
         },
         {
