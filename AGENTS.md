@@ -115,6 +115,16 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - The queue row reminds its owner, or orch, to bring him the question, the wayfinding or the
   grilling in time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
+- Orch gives the card of an answer of his its queue row in the same turn orch reads the answer. The
+  row names who does it (its assignee) and its rank: a row without both is never handed out. Orch
+  keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
+  sees its next piece at once; orch still cuts its branch.
+- The daily audit of his words (see "Board state") lists three more things: every queue row with no
+  rank or no assignee; every row blocked by a card that is Done or archived; every worktree or branch
+  that holds unlanded work and has no row. Orch fixes or cards each the same day. (Developer,
+  2026-11-23, on card
+  answer-the-load-balancer-in-hylla-and-work-queued-to-a-ready-agent-where-it-stands-2026-11-23:
+  "we NEED to make sure this shit NEVER happens again!")
 - An answer or a new idea of his does not change the order of work. He often speaks of things
   several steps ahead. It changes what we build, not when. Give it a card, as above; orch gives it
   its queue row. Keep the order. An answer unblocks its piece; the piece keeps its place in the
