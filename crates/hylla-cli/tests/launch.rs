@@ -569,7 +569,10 @@ async fn another_serve_holding_the_name_shows_already_connected() {
         "{stderr}"
     );
     assert!(stderr.contains("is already connected"), "{stderr}");
-    assert!(!root.out().join("args").exists(), "the program never started");
+    assert!(
+        !root.out().join("args").exists(),
+        "the program never started"
+    );
     assert!(root.records().await.1.is_empty(), "no record is left");
     drop(held);
 }
@@ -584,7 +587,12 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
     let root = Root::new().await;
     root.recording_stand_in();
     let previewed = root.run(&["launch", "builder", "--preview", "--prompt", "hello"]);
-    assert_eq!(previewed.status.code(), Some(0), "{}", stderr_of(&previewed));
+    assert_eq!(
+        previewed.status.code(),
+        Some(0),
+        "{}",
+        stderr_of(&previewed)
+    );
     let shown = String::from_utf8(previewed.stdout).expect("utf8");
     for line in [
         "hylla launch: preview of agent type builder (naming rule {type}{n}). Nothing is saved or \

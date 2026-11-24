@@ -99,7 +99,10 @@ impl std::fmt::Debug for Request {
             .field("type_name", &self.type_name)
             .field(
                 "prompt",
-                &self.prompt.as_ref().map(|text| format!("<{} bytes>", text.len())),
+                &self
+                    .prompt
+                    .as_ref()
+                    .map(|text| format!("<{} bytes>", text.len())),
             )
             .field("extra", &self.extra.len())
             .finish()
@@ -461,10 +464,8 @@ impl Screen {
             KeyCode::Enter => return self.start(),
             KeyCode::Char('q') => return Next::Leave,
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.scroll + 1 < self.call_rows().len() {
-                    self.scroll += 1;
-                }
+            KeyCode::Down | KeyCode::Char('j') if self.scroll + 1 < self.call_rows().len() => {
+                self.scroll += 1;
             }
             _ => {}
         }
@@ -1046,7 +1047,9 @@ fn stopped(why: &str) -> LaunchReport {
 /// terminal or the standard streams cannot be used, or the core's ask cannot be built.
 pub async fn run(env: &HostEnv, plain: bool) -> anyhow::Result<LaunchReport> {
     let settings = common::open_settings_db(env).await?;
-    let types = launch_types(&settings).await.context("read the agent types")?;
+    let types = launch_types(&settings)
+        .await
+        .context("read the agent types")?;
     let screen = Screen::new(types);
     let core = Core { env, settings };
     if plain || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -1221,7 +1224,10 @@ async fn plain_pick(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Opti
     screen.on_answer(core.preview(request).await?);
     if screen.step == Step::Pick {
         return Ok(Some(LaunchReport::Stopped {
-            stop: screen.note().unwrap_or("the core refused the type").to_owned(),
+            stop: screen
+                .note()
+                .unwrap_or("the core refused the type")
+                .to_owned(),
         }));
     }
     Ok(None)
@@ -1258,7 +1264,11 @@ async fn plain_texts(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Opt
 
 async fn plain_call(core: &Core<'_>, screen: &Screen) -> anyhow::Result<LaunchReport> {
     say(&format!("hylla launch, {}", Step::Call.title()))?;
-    for row in screen.call_rows().iter().filter(|row| row.kind != Kind::Keys) {
+    for row in screen
+        .call_rows()
+        .iter()
+        .filter(|row| row.kind != Kind::Keys)
+    {
         say(&row.plain())?;
     }
     let Next::Start(request) = screen.start() else {
@@ -1501,7 +1511,10 @@ mod tests {
         let call = call_with_no_prompt_place();
         let words = call.no_prompt_place().expect("the core's words");
         let mut screen = screen();
-        assert!(matches!(screen.on_key(key(KeyCode::Enter)), Next::Preview(_)));
+        assert!(matches!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Preview(_)
+        ));
         screen.on_answer(Answer::Call(call));
         assert_eq!(screen.step(), Step::Extra);
         let shown = drawn(&screen, 200, 24);
@@ -1583,7 +1596,10 @@ mod tests {
         assert!(!shown.contains("line two"), "{shown}");
         let yours = shown.find("yours: --x").expect("the extra word");
         let prompt = shown.find("claude-first-prompt").expect("the prompt");
-        assert!(yours < prompt, "the extra word stands before the prompt:\n{shown}");
+        assert!(
+            yours < prompt,
+            "the extra word stands before the prompt:\n{shown}"
+        );
     }
 
     /// A refusal by the core is drawn in the core's own words, with the way back, and Enter
@@ -1624,7 +1640,10 @@ mod tests {
         assert!(drawn(&screen, 60, 16).contains("more above"));
 
         let mut prompt = at_prompt();
-        assert_eq!(prompt.on_paste(&"a long line of the prompt ".repeat(40)), Next::Stay);
+        assert_eq!(
+            prompt.on_paste(&"a long line of the prompt ".repeat(40)),
+            Next::Stay
+        );
         assert_eq!(prompt.on_paste("\n".repeat(30).as_str()), Next::Stay);
         assert!(drawn(&prompt, 60, 16).contains("more above"));
     }

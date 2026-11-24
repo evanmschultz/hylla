@@ -697,7 +697,10 @@ mod tests {
             (&["hylla", "launch"][..], false),
             (&["hylla", "launch", "--plain"], true),
         ] {
-            match Cli::try_parse_from(argv).expect("the screen parses").command {
+            match Cli::try_parse_from(argv)
+                .expect("the screen parses")
+                .command
+            {
                 Commands::Launch(args) => {
                     assert_eq!((args.agent_type, args.name), (None, None), "{argv:?}");
                     assert_eq!(args.plain, plain, "{argv:?}");
@@ -707,7 +710,15 @@ mod tests {
         }
         for argv in [
             &["hylla", "launch", "builder", "--name", "builder1"][..],
-            &["hylla", "launch", "builder", "--prompt", "a", "--prompt-file", "/p"],
+            &[
+                "hylla",
+                "launch",
+                "builder",
+                "--prompt",
+                "a",
+                "--prompt-file",
+                "/p",
+            ],
             &["hylla", "launch", "builder", "--plain"],
             &["hylla", "launch", "--prompt", "a"],
             &["hylla", "launch", "--prompt-file", "/p"],

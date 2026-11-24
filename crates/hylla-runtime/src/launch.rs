@@ -579,7 +579,10 @@ pub fn child_spec(
         .min(args.len());
     args.splice(place..place, extra.iter().cloned());
     let mut envs = Vec::new();
-    for word in before.iter().filter(|word| word.source == LineSource::Before) {
+    for word in before
+        .iter()
+        .filter(|word| word.source == LineSource::Before)
+    {
         for pair in word.text.split(' ').filter(|pair| !pair.is_empty()) {
             let (name, value) = pair.split_once('=').ok_or(LaunchFault::BeforeWord)?;
             if name == AGENT_NAME_VAR || name == AGENT_TYPE_VAR {
@@ -680,7 +683,7 @@ pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, P
         }
         Err(err) => return Err(fail(PromptFileFault::Read(err))),
     };
-    private_file(&seen, owner).map_err(&fail)?;
+    private_file(&seen, owner).map_err(fail)?;
     let mut file = std::fs::File::open(path).map_err(|err| fail(PromptFileFault::Read(err)))?;
     let opened = file
         .metadata()
@@ -688,7 +691,7 @@ pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, P
     if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
         return Err(fail(PromptFileFault::Changed));
     }
-    private_file(&opened, owner).map_err(&fail)?;
+    private_file(&opened, owner).map_err(fail)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|err| fail(PromptFileFault::Read(err)))?;
@@ -1105,8 +1108,8 @@ async fn new_start(
         .await
         .map_err(|fault| none((LaunchStep::Line, fault)))?;
     context.check_program(&line).map_err(none)?;
-    let prompt = prompt_text(prompt, context.dirs)
-        .map_err(|fault| none((LaunchStep::PromptFile, fault)))?;
+    let prompt =
+        prompt_text(prompt, context.dirs).map_err(|fault| none((LaunchStep::PromptFile, fault)))?;
     let host = AgentHost::claim(context.dirs.agent_hosts().path.as_std_path())
         .map(Arc::new)
         .map_err(|err| none((LaunchStep::Host, LaunchFault::HostClaim(err))))?;
@@ -1787,7 +1790,10 @@ mod tests {
         let spec = child_spec(&line, &[], Some(Path::new(HOME)), "builder7").expect("a child");
         let found = program_path(&spec, Some(f.bin.as_os_str())).expect("the program");
         let command = command_of(&found, &spec, f.temp.path());
-        assert_eq!(command.as_std().get_program(), f.bin.join("claude").as_os_str());
+        assert_eq!(
+            command.as_std().get_program(),
+            f.bin.join("claude").as_os_str()
+        );
     }
 
     /// The extra words go at the end of the line when the line gives no place for them: here
@@ -1827,9 +1833,15 @@ mod tests {
         let here = std::env::current_dir().expect("the test's folder");
         let up: PathBuf = here.components().map(|_| "..").collect();
         let relative = up.join(relative.strip_prefix("/").expect("an absolute temp folder"));
-        assert!(relative.join("claude").is_file(), "control: the relative folder holds one");
+        assert!(
+            relative.join("claude").is_file(),
+            "control: the relative folder holds one"
+        );
         let search = std::env::join_paths([relative, closed, bin.clone()]).expect("a search path");
-        assert_eq!(find_program("claude", Some(search.as_os_str())), Some(bin.join("claude")));
+        assert_eq!(
+            find_program("claude", Some(search.as_os_str())),
+            Some(bin.join("claude"))
+        );
         assert_eq!(find_program("./claude", Some(bin.as_os_str())), None);
     }
 
@@ -1908,7 +1920,10 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).expect("the link");
         let err = take_prompt_file(&link, temp.path()).expect_err("a link");
         assert!(matches!(err.why, PromptFileFault::NotAFile), "{err:?}");
-        assert!(link.exists() && target.exists(), "the link and its target are left");
+        assert!(
+            link.exists() && target.exists(),
+            "the link and its target are left"
+        );
     }
 
     /// A prompt file with a second name is refused and left: removing one name would leave its
@@ -2297,7 +2312,10 @@ mod tests {
             (err.step, &err.record),
             (LaunchStep::Line, &RecordState::LeftAsFound)
         );
-        assert!(f.record(&short_id).await.is_some(), "the saved record is kept");
+        assert!(
+            f.record(&short_id).await.is_some(),
+            "the saved record is kept"
+        );
     }
 
     /// A cause under a fault's words.

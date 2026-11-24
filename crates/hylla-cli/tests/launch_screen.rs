@@ -255,13 +255,17 @@ async fn the_plain_way_starts_the_picked_type_with_the_prompt_as_one_argument() 
     }
     assert!(!stdout.contains("line two"), "{stdout}");
     let got = root.args().expect("the stand-in ran");
-    assert_eq!(got.iter().filter(|word| *word == PROMPT).count(), 1, "{got:?}");
+    assert_eq!(
+        got.iter().filter(|word| *word == PROMPT).count(),
+        1,
+        "{got:?}"
+    );
     assert!(got.iter().any(|word| word == "--extra-one"), "{got:?}");
     let settings = root.settings().await;
     let given = settings.agent_short_ids_given().await.expect("the ids");
     assert_eq!(given.len(), 1, "one record in all");
     let record = settings
-        .agent_record_get(&given[0])
+        .agent_record_get(given.first().expect("one short id"))
         .await
         .expect("a record")
         .expect("the record is kept");
@@ -314,7 +318,10 @@ async fn picking_a_type_with_no_start_profile_stops_and_saves_nothing() {
     let orch = root.number_of("orch").await;
     let launched = root.launch(&format!("{orch}\n{PROMPT}\n.\n.\ny\n"));
     let stdout = stdout_of(&launched);
-    assert!(!stdout.contains("2 of 5"), "the prompt was not asked:\n{stdout}");
+    assert!(
+        !stdout.contains("2 of 5"),
+        "the prompt was not asked:\n{stdout}"
+    );
     assert_stopped(&root, &launched, "stopped at the start line: ").await;
 }
 
@@ -339,6 +346,9 @@ async fn a_type_with_no_place_for_a_prompt_skips_the_prompt_step() {
     ] {
         assert!(stdout.contains(line), "{line:?} in:\n{stdout}");
     }
-    assert!(!stdout.contains("2 of 5"), "the prompt was not asked:\n{stdout}");
+    assert!(
+        !stdout.contains("2 of 5"),
+        "the prompt was not asked:\n{stdout}"
+    );
     assert_stopped(&root, &launched, "stopped: not started; nothing was saved").await;
 }

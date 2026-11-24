@@ -28,7 +28,12 @@ pub struct LaunchArgs {
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
     /// The first prompt. The program gets it as one argument.
-    #[arg(long, value_name = "TEXT", conflicts_with = "prompt_file", requires = "who")]
+    #[arg(
+        long,
+        value_name = "TEXT",
+        conflicts_with = "prompt_file",
+        requires = "who"
+    )]
     pub prompt: Option<String>,
     /// A file that holds the first prompt: yours, mode 600, with one name. It is read whole and
     /// removed.
