@@ -152,7 +152,7 @@ pub use board_fresh_or_kept::{
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
-    BoardIdentity, BoardNames, HeldBindError, shipped_board_aliases,
+    BoardIdentity, BoardNames, HeldBindError, StartBound, shipped_board_aliases,
 };
 pub use board_queue::{
     BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,

@@ -67,8 +67,11 @@ impl BoardNameClaim {
 }
 
 /// A board name claim made by the start that saved its agent record, holding that start's
-/// proof until the bind ([`SettingsDb::board_identity_bind_for_start`]) reads the record
-/// again. Dropping it lets the name go, as dropping a [`BoardNameClaim`] does.
+/// proof: the one permission to bind the name for that start. The bind
+/// ([`SettingsDb::board_identity_bind_for_start`]) takes it by value, spends the proof and
+/// gives back only the [`BoardNameClaim`], which grants no bind, so one claim admits one bind.
+/// Nothing outside this crate takes it apart or builds one from a [`BoardNameClaim`]. Dropping
+/// it lets the name go, as dropping a [`BoardNameClaim`] does.
 #[derive(Debug)]
 pub struct OwnStartClaim {
     claim: BoardNameClaim,
@@ -82,15 +85,10 @@ impl OwnStartClaim {
         self.claim.name()
     }
 
-    /// The proof of the start that made this claim.
-    pub(crate) fn start(&self) -> &crate::SavedStart {
-        &self.start
-    }
-}
-
-impl AsRef<OwnStartClaim> for OwnStartClaim {
-    fn as_ref(&self) -> &OwnStartClaim {
-        self
+    /// The name's hold, and the proof of the start that made this claim. Private to the crate:
+    /// a caller that could take the claim apart could keep the proof past its one bind.
+    pub(crate) fn into_parts(self) -> (BoardNameClaim, crate::SavedStart) {
+        (self.claim, self.start)
     }
 }
 
@@ -1154,6 +1152,27 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Barrier;
 
+    /// How long a test waits for a held task to reach its inside seam.
+    const INSIDE_BOUND: Duration = Duration::from_secs(10);
+
+    /// Meets `task` at `barrier`, which it waits at from its inside seam. Fails in plain words
+    /// when the task ends first, as one that skips the seam does, or reaches neither within
+    /// [`INSIDE_BOUND`], so a broken seam fails the test rather than hanging it.
+    async fn meet_inside<T: std::fmt::Debug>(
+        barrier: &Barrier,
+        task: &mut tokio::task::JoinHandle<T>,
+    ) {
+        tokio::select! {
+            _ = barrier.wait() => {}
+            ended = &mut *task => {
+                panic!("the task returned before it reached its inside seam: {ended:?}")
+            }
+            () = tokio::time::sleep(INSIDE_BOUND) => {
+                panic!("the task reached neither its inside seam nor its end in {INSIDE_BOUND:?}")
+            }
+        }
+    }
+
     /// Neither the name's lock nor the admission lock is held.
     fn both_let_go(dir: &Path, name: &str) {
         drop(claim_board_name(dir, name).expect("the name's lock is let go"));
@@ -1421,7 +1440,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let locked = Arc::new(Barrier::new(2));
         let go = Arc::new(Barrier::new(2));
-        let serve = {
+        let mut serve = {
             let (db, dir) = (db.clone(), dir.path().to_path_buf());
             let (locked, go) = (Arc::clone(&locked), Arc::clone(&go));
             tokio::spawn(async move {
@@ -1439,7 +1458,7 @@ mod tests {
                 .await
             })
         };
-        locked.wait().await;
+        meet_inside(&locked, &mut serve).await;
         held_by_record(&db, &type_id, "aaaaaa", "orch").await;
         go.wait().await;
         assert!(
@@ -1498,11 +1517,8 @@ mod tests {
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(bound.name(), name);
-            assert_eq!(
-                bound.start().short_id(),
-                &short_id,
-                "{name}: the proof is kept"
-            );
+            let (bound, proof) = bound.into_parts();
+            assert_eq!(proof.short_id(), &short_id, "{name}: the proof is kept");
             match claim_board_name(dir.path(), name) {
                 Err(BoardNameClaimError::Taken {
                     holder: Some(holder),
@@ -1533,7 +1549,7 @@ mod tests {
             drop(host);
             let locked = Arc::new(Barrier::new(2));
             let go = Arc::new(Barrier::new(2));
-            let claim = {
+            let mut claim = {
                 let (db, start) = (db.clone(), Arc::clone(&start));
                 let dir = dir.path().to_path_buf();
                 let (locked, go) = (Arc::clone(&locked), Arc::clone(&go));
@@ -1555,7 +1571,7 @@ mod tests {
                     .map(drop)
                 })
             };
-            locked.wait().await;
+            meet_inside(&locked, &mut claim).await;
             if lost {
                 let pass = db
                     .agent_records_lost_pass(hosts.path(), None)
@@ -2045,7 +2061,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let locked = Arc::new(Barrier::new(2));
         let go = Arc::new(Barrier::new(2));
-        let removal = {
+        let mut removal = {
             let (db, dir) = (db.clone(), dir.path().to_path_buf());
             let (locked, go) = (Arc::clone(&locked), Arc::clone(&go));
             tokio::spawn(async move {
@@ -2056,7 +2072,7 @@ mod tests {
                 .await
             })
         };
-        locked.wait().await;
+        meet_inside(&locked, &mut removal).await;
         held_by_record(&db, &type_id, "aaaaaa", "orch").await;
         go.wait().await;
         assert!(
@@ -2240,6 +2256,27 @@ pub(crate) mod testing {
             .clone()
     }
 
+    /// A starting agent of `type_id` with `short_id`, holding `name` and naming `host`.
+    pub(crate) fn new_record(
+        type_id: &str,
+        short_id: &str,
+        name: &str,
+        host: Option<AgentHostMark>,
+    ) -> NewAgentRecord {
+        let short_id = ShortId::parse(short_id).expect("a short id");
+        NewAgentRecord {
+            started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+            start_folder: Utf8PathBuf::from(format!("/agents/{short_id}")),
+            short_id,
+            name: name.to_owned(),
+            type_id: type_id.to_owned(),
+            terminal: None,
+            hylla_made_start_folder: true,
+            working_folder: None,
+            host,
+        }
+    }
+
     /// Saves a starting agent that holds `name` and names `host`, and answers its start's
     /// proof.
     pub(crate) async fn saved_start(
@@ -2249,22 +2286,8 @@ pub(crate) mod testing {
         name: &str,
         host: Option<AgentHostMark>,
     ) -> SavedStart {
-        let short_id = ShortId::parse(short_id).expect("a short id");
-        let (_, start) = db
-            .agent_record_save_start(&NewAgentRecord {
-                started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000)
-                    .expect("a time"),
-                start_folder: Utf8PathBuf::from(format!("/agents/{short_id}")),
-                short_id,
-                name: name.to_owned(),
-                type_id: type_id.to_owned(),
-                terminal: None,
-                hylla_made_start_folder: true,
-                working_folder: None,
-                host,
-            })
-            .await
-            .expect("saved");
+        let record = new_record(type_id, short_id, name, host);
+        let (_, start) = db.agent_record_save_start(&record).await.expect("saved");
         start
     }
 
