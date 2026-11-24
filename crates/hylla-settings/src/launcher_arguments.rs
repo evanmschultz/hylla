@@ -73,7 +73,8 @@ pub enum Location {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The first word is no plain command name: see [`Template::validate`].
+    /// The first word is not `claude` or `codex` as literal text: see
+    /// [`Template::validate`].
     Program,
     Nul,
     /// The before text is not plain `NAME=value` words: see
@@ -83,7 +84,7 @@ pub enum Failure {
     Missing,
     /// A first prompt with no literal `--` before it is not the last word of
     /// the line, starts with a dash, or does not follow the value of a flag
-    /// that takes one value.
+    /// listed as taking one value for the line's program.
     PromptPosition,
     ValueSize,
     TotalSize,
@@ -193,26 +194,18 @@ pub fn check_words(words: &[Argument<'_>]) -> Result<(), ArgumentError> {
     Ok(())
 }
 
-/// Claude Code flags that take every word after them up to the next option,
-/// so a prompt typed right after one of their values becomes one more value.
-/// It mirrors the variadic flags the claude adapter of `hylla-harness`
-/// records in `src/adapters/claude.rs` from `claude --help` at 2.1.282, with
-/// the camelCase spellings that adapter's tests name. It adds
-/// `--dangerously-load-development-channels`: no probe of the pinned Claude
-/// Code has settled how many values it takes, so it counts as many-valued
-/// until one does.
-const MANY_VALUED_FLAGS: &[&str] = &[
-    "--add-dir",
-    "--allowed-tools",
-    "--allowedTools",
-    "--betas",
-    "--dangerously-load-development-channels",
-    "--disallowed-tools",
-    "--disallowedTools",
-    "--file",
-    "--mcp-config",
-    "--tools",
-];
+/// The programs a start profile may run, spelled as their first word: the two Hylla knows.
+pub const PROGRAMS: &[&str] = &["claude", "codex"];
+
+/// The `(program, flag)` pairs whose flag takes exactly one value, so a first prompt typed
+/// right after that value is the program's prompt and no more of the flag. Each pair states
+/// what the program's own documentation shows; none was measured. A flag counts only for the
+/// program it is listed with.
+///
+/// - `claude`, `--append-system-prompt`: the Claude Code CLI reference shows one text after
+///   it and then the prompt: `claude -p --append-system-prompt-file ./style.md
+///   --append-system-prompt "Always reply in French" "Summarize README.md"`.
+const ONE_VALUE_FLAGS: &[(&str, &str)] = &[("claude", "--append-system-prompt")];
 
 /// The signs a before-text value may hold besides ASCII letters and digits.
 /// Typed in an assignment word, a shell reads each as plain text: none quotes,
@@ -257,82 +250,35 @@ fn check_before(before: &str) -> Result<(), ArgumentError> {
     Err(Location::Before.error(Failure::SetupText))
 }
 
-/// Shell builtins, precommand modifiers and reserved words of sh, bash and zsh
-/// that a plain command name could spell. Typed first, each reads the words
-/// after it as shell code or as a command of its own, so the prompt could run
-/// as shell, or it is syntax and no program starts.
-const SHELL_WORDS: &[&str] = &[
-    ".",
-    "builtin",
-    "case",
-    "command",
-    "coproc",
-    "declare",
-    "do",
-    "done",
-    "elif",
-    "else",
-    "esac",
-    "eval",
-    "exec",
-    "export",
-    "fc",
-    "fi",
-    "for",
-    "foreach",
-    "function",
-    "if",
-    "in",
-    "let",
-    "local",
-    "noglob",
-    "nocorrect",
-    "readonly",
-    "repeat",
-    "select",
-    "source",
-    "then",
-    "time",
-    "trap",
-    "typeset",
-    "until",
-    "while",
-];
-
-/// Whether `word` is a plain command name: literal text of ASCII letters,
-/// digits, `.`, `_`, `-` and `/` that does not start with a dash and is
-/// none of [`SHELL_WORDS`]. Typed after the before text, a `=` would make it
-/// one more assignment and the next word the command, and any other sign is
-/// shell syntax.
-fn program_word(word: Argument<'_>) -> bool {
-    let literal = word.iter().all(|part| matches!(part, Part::Text(_)));
-    let name: Vec<u8> = leading_literal_bytes(word).collect();
-    let plain = |b: &u8| b.is_ascii_alphanumeric() || b"._-/".contains(b);
-    let shell = SHELL_WORDS.iter().any(|w| w.as_bytes() == name);
-    literal && name.first().is_some_and(|b| *b != b'-') && name.iter().all(plain) && !shell
-}
-
-/// Whether `word` is a literal option that takes one value: it starts with a
-/// dash, is no `-` or `--`, holds no `=` and is not in [`MANY_VALUED_FLAGS`].
-fn one_value_flag(word: Argument<'_>) -> bool {
+/// The program `word` names: its literal text, when that is exactly one of [`PROGRAMS`].
+fn program_of(word: Argument<'_>) -> Option<&'static str> {
     if !word.iter().all(|part| matches!(part, Part::Text(_))) {
-        return false;
+        return None;
     }
-    let flag: Vec<u8> = leading_literal_bytes(word).collect();
-    let many = MANY_VALUED_FLAGS.iter().any(|f| f.as_bytes() == flag);
-    flag.len() > 1 && flag.starts_with(b"-") && flag != b"--" && !flag.contains(&b'=') && !many
+    PROGRAMS
+        .iter()
+        .copied()
+        .find(|program| leading_literal_bytes(word).eq(program.bytes()))
 }
 
-/// Whether `words[at]` is the value of a one-value flag in its own place: the
+/// Whether `word` is a literal flag that [`ONE_VALUE_FLAGS`] lists for `program`.
+fn one_value_flag(program: &str, word: Argument<'_>) -> bool {
+    word.iter().all(|part| matches!(part, Part::Text(_)))
+        && ONE_VALUE_FLAGS
+            .iter()
+            .any(|(p, flag)| *p == program && leading_literal_bytes(word).eq(flag.bytes()))
+}
+
+/// Whether `words[at]` is the value of a one-value flag of `program` in its own place: the
 /// word before it is a [`one_value_flag`], and it does not start with a dash.
-fn value_of_one_value_flag(words: &[Argument<'_>], at: usize) -> bool {
+fn value_of_one_value_flag(program: &str, words: &[Argument<'_>], at: usize) -> bool {
     let Some(flag) = at.checked_sub(1).and_then(|f| words.get(f)) else {
         return false;
     };
     let Some(value) = words.get(at) else {
         return false;
     };
-    one_value_flag(flag) && leading_literal_bytes(value).next() != Some(b'-')
+    one_value_flag(program, flag) && leading_literal_bytes(value).next() != Some(b'-')
 }
 
 fn charge(total: &mut usize, bytes: usize, at: Location) -> Result<(), ArgumentError> {
@@ -388,23 +334,30 @@ impl Template<'_> {
     }
 
     /// Whether the word typed right before word `w` of place `c` is always
-    /// the value of a one-value flag, so a prompt at `w` cannot become one
-    /// more value of a flag before it. The flag and its value stand in one
-    /// place, so no fill splits them. When `w` opens its place, each place
+    /// the value of a one-value flag of `program`, so a prompt at `w` cannot
+    /// become one more value of a flag before it. The flag and its value stand
+    /// in one place, so no fill splits them. When `w` opens its place, each place
     /// before it that a fill keeping place `c` may leave out is read too,
     /// back to one that every such fill keeps. `masks` holds each place's
     /// slots; `present`, the slots every fill that keeps place `c` has.
-    fn after_one_value_flag(&self, c: usize, w: usize, masks: &[u16], present: u16) -> bool {
+    fn after_one_value_flag(
+        &self,
+        program: &str,
+        c: usize,
+        w: usize,
+        masks: &[u16],
+        present: u16,
+    ) -> bool {
         if w > 0 {
             let place = self.components.get(c);
-            return place.is_some_and(|place| value_of_one_value_flag(place.words, w - 1));
+            return place.is_some_and(|place| value_of_one_value_flag(program, place.words, w - 1));
         }
         let earlier = self.components.iter().zip(masks).take(c).rev();
         for (place, mask) in earlier {
             let Some(last) = place.words.len().checked_sub(1) else {
                 continue;
             };
-            if !value_of_one_value_flag(place.words, last) {
+            if !value_of_one_value_flag(program, place.words, last) {
                 return false;
             }
             if *mask & !present == 0 {
@@ -421,17 +374,19 @@ impl Template<'_> {
     /// spaces: `NAME` is ASCII letters, digits and `_`, not led by a digit;
     /// `value` is ASCII letters, digits and `_ . / : , + @ -`, and may start
     /// with `$HOME` alone or before a `/`. The first place is required and
-    /// its first word is a plain command name: literal ASCII letters, digits,
-    /// `. _ - /`, not led by a dash, and no shell builtin or reserved word that
-    /// reads the words after it as code or as a command.
+    /// its first word is exactly one of [`PROGRAMS`], as literal text.
     ///
     /// A word that holds the first prompt needs a literal `--` before it, or
     /// is a `--flag=` word, or is the last word of the line, as a person types
     /// it, with no dash before its slot, since a filled word that starts with
     /// a dash is refused there. Such a last word follows, in its own place or
     /// at the end of each place before it that may be left out, a value word
-    /// right after a literal flag that takes one value: so no flag before it
+    /// right after a literal flag that the program's documentation shows taking
+    /// exactly one value, listed for that same program: so no flag before it
     /// can take the prompt as one more value.
+    ///
+    /// # Errors
+    /// The first failing check, at its place.
     pub fn validate(&self) -> Result<(), ArgumentError> {
         screen(self.before, Location::Before)?;
         for (c, component) in self.components.iter().enumerate() {
@@ -445,9 +400,9 @@ impl Template<'_> {
             .filter(|c| !c.optional)
             .and_then(|c| c.words.first())
             .copied();
-        if !program.is_some_and(program_word) {
+        let Some(program) = program.and_then(program_of) else {
             return Err(Location::Argument(0, 0).error(Failure::Program));
-        }
+        };
 
         let mut minimum = self.fixed_size()?;
         let mut dependencies = Vec::new();
@@ -479,7 +434,7 @@ impl Template<'_> {
                     && !guards.iter().any(guard_survives)
                     && (dash_led
                         || !self.ends_line(c, w)
-                        || !self.after_one_value_flag(c, w, &dependencies, present))
+                        || !self.after_one_value_flag(program, c, w, &dependencies, present))
                 {
                     return Err(at.error(Failure::PromptPosition));
                 }
@@ -560,18 +515,18 @@ impl Template<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::MANY_VALUED_FLAGS;
+    use super::{ONE_VALUE_FLAGS, PROGRAMS};
 
-    /// The many-valued flags, pinned as text: any change to the list, such as
-    /// one that follows the claude adapter's list, shows here in review.
-    /// Control: add or drop one name in `MANY_VALUED_FLAGS` and this fails.
+    /// The programs and the one-value pairs, pinned as text: any change to either list shows
+    /// here in review. Control: add or drop one entry in `PROGRAMS` or `ONE_VALUE_FLAGS` and
+    /// this fails.
     #[test]
-    fn the_many_valued_flags_are_pinned_as_text() {
-        assert_eq!(
-            MANY_VALUED_FLAGS.join(" "),
-            "--add-dir --allowed-tools --allowedTools --betas \
-             --dangerously-load-development-channels --disallowed-tools --disallowedTools \
-             --file --mcp-config --tools"
-        );
+    fn the_programs_and_one_value_flags_are_pinned_as_text() {
+        assert_eq!(PROGRAMS.join(" "), "claude codex");
+        let pairs: Vec<String> = ONE_VALUE_FLAGS
+            .iter()
+            .map(|(program, flag)| format!("{program} {flag}"))
+            .collect();
+        assert_eq!(pairs, ["claude --append-system-prompt"]);
     }
 }

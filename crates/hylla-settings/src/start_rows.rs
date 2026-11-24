@@ -31,7 +31,8 @@ use crate::agent_types::{AgentTypeKey, agent_type_on};
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::key_shape::{KeyRule, key_like};
 use crate::launcher_arguments::{
-    Argument, ArgumentError, Component, Failure, Location, Part, Template, Values, check_words,
+    Argument, ArgumentError, Component, Failure, Location, PROGRAMS, Part, Template, Values,
+    check_words,
 };
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
@@ -196,17 +197,19 @@ pub enum ProfileFault {
     /// The text before the command is not empty and not `NAME=value` words
     /// joined by single spaces, as [`Template::validate`] spells them.
     BeforeText,
-    /// The first place does not start with a plain program word: it is
-    /// missing, optional, holds a slot, is empty, starts with a dash, or holds
-    /// a sign other than ASCII letters, digits, `.`, `_`, `-` and `/`.
-    /// `component` is the first place's component, if there is one.
+    /// The first place does not start with the program word `claude` or
+    /// `codex` as literal text: it is missing, optional, has no words, holds a
+    /// slot, or names another program. `component` is the first place's
+    /// component, if there is one.
     Program {
         /// The component in the first place.
         component: Option<ProfileName>,
+        /// The literal first word of a required first place, when it has one.
+        word: Option<String>,
     },
     /// A word holds the first prompt with no literal `--` before it, is no
     /// `--flag=` word, and is not the last word of the line right after the
-    /// value of a flag that takes one value.
+    /// value of a flag listed as taking one value for the line's program.
     PromptPosition {
         /// The component that holds the word.
         component: ProfileName,
@@ -245,19 +248,84 @@ impl ProfileFault {
     /// The names and spellings this fault shows.
     fn texts(&self) -> Vec<&str> {
         match self {
-            Self::Program {
-                component: Some(component),
-            }
-            | Self::PromptPosition { component, .. }
+            Self::Program { component, word } => component
+                .iter()
+                .map(ProfileName::as_str)
+                .chain(word.as_deref())
+                .collect(),
+            Self::PromptPosition { component, .. }
             | Self::Nul { component }
             | Self::KeyLike { component, .. } => vec![component.as_str()],
             Self::UnknownSlot { component, slot } => vec![component.as_str(), slot],
-            Self::BeforeText
-            | Self::Program { component: None }
-            | Self::TooLong
-            | Self::BeforeKeyLike { .. } => Vec::new(),
+            Self::BeforeText | Self::TooLong | Self::BeforeKeyLike { .. } => Vec::new(),
         }
     }
+
+    /// Which rule this fault breaks, with no stored text.
+    #[must_use]
+    pub fn kind(&self) -> ProfileFaultKind {
+        match self {
+            Self::BeforeText => ProfileFaultKind::BeforeText,
+            Self::Program { .. } => ProfileFaultKind::Program,
+            Self::PromptPosition { .. } => ProfileFaultKind::PromptPosition,
+            Self::UnknownSlot { .. } => ProfileFaultKind::UnknownSlot,
+            Self::Nul { .. } => ProfileFaultKind::Nul,
+            Self::TooLong => ProfileFaultKind::TooLong,
+            Self::BeforeKeyLike { .. } => ProfileFaultKind::BeforeKeyLike,
+            Self::KeyLike { .. } => ProfileFaultKind::KeyLike,
+        }
+    }
+}
+
+/// Which rule a profile breaks: a [`ProfileFault`] with no stored text, so a log line can
+/// show it whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileFaultKind {
+    /// See [`ProfileFault::BeforeText`].
+    BeforeText,
+    /// See [`ProfileFault::Program`].
+    Program,
+    /// See [`ProfileFault::PromptPosition`].
+    PromptPosition,
+    /// See [`ProfileFault::UnknownSlot`].
+    UnknownSlot,
+    /// See [`ProfileFault::Nul`].
+    Nul,
+    /// See [`ProfileFault::TooLong`].
+    TooLong,
+    /// See [`ProfileFault::BeforeKeyLike`].
+    BeforeKeyLike,
+    /// See [`ProfileFault::KeyLike`].
+    KeyLike,
+}
+
+impl ProfileFaultKind {
+    /// The rule in plain words.
+    #[must_use]
+    pub fn rule(self) -> &'static str {
+        match self {
+            Self::BeforeText => "the text before the command is not plain NAME=value words",
+            Self::Program => "its program word is not \"claude\" or \"codex\"",
+            Self::PromptPosition => {
+                "its first prompt has no \"--\" before it and does not follow the value of a \
+                 flag known to take one value"
+            }
+            Self::UnknownSlot => "a component uses a slot that is not a known slot",
+            Self::Nul => "a component holds a NUL byte",
+            Self::TooLong => "its start line would be too long",
+            Self::BeforeKeyLike => "the text before the command looks like a key value",
+            Self::KeyLike => "a component holds a text that looks like a key value",
+        }
+    }
+}
+
+/// The programs a start profile may run, quoted and joined by "or".
+fn allowed_programs() -> String {
+    PROGRAMS
+        .iter()
+        .map(|program| format!("{program:?}"))
+        .collect::<Vec<_>>()
+        .join(" or ")
 }
 
 impl std::fmt::Display for ProfileFault {
@@ -268,20 +336,39 @@ impl std::fmt::Display for ProfileFault {
                  spaces, each value made of letters, digits and _ . / : , + @ -, and may start \
                  with $HOME",
             ),
-            Self::Program { component: None } => {
-                f.write_str("it names no component, so it has no program word")
-            }
-            Self::Program { component: Some(c) } => write!(
+            Self::Program {
+                component: None, ..
+            } => write!(
                 f,
-                "its first component {:?} must be required and start with a plain program \
-                 word: no slot, not empty, no leading dash, only letters, digits and . _ - /",
-                c.as_str()
+                "it names no component, so it has no program word; a start profile runs {}",
+                allowed_programs()
+            ),
+            Self::Program {
+                component: Some(c),
+                word: Some(word),
+            } => write!(
+                f,
+                "its first component {:?} starts with the program word {word:?}; a start \
+                 profile runs only {}, written exactly so",
+                c.as_str(),
+                allowed_programs()
+            ),
+            Self::Program {
+                component: Some(c),
+                word: None,
+            } => write!(
+                f,
+                "its first component {:?} must be required and start with the program word {}, \
+                 as plain text with no slot",
+                c.as_str(),
+                allowed_programs()
             ),
             Self::PromptPosition { component, word } => write!(
                 f,
                 "word {word} of component {:?} holds the first prompt with no \"--\" before \
                  it, is no --flag= word, and is not the last word of the line right after the \
-                 value of a flag that takes one value",
+                 value of a flag known to take one value for its program; put a \"--\" word \
+                 before the prompt",
                 component.as_str()
             ),
             Self::UnknownSlot { component, slot } => write!(
@@ -925,6 +1012,20 @@ fn profile_fault(
     }
 }
 
+/// The literal text of the first word of a required first place, when it has one.
+fn program_text(resolved: &[Resolved<'_>]) -> Option<String> {
+    let first = resolved.first().filter(|r| !r.optional)?;
+    first
+        .words
+        .first()?
+        .iter()
+        .map(|part| match part {
+            StartPart::Text(text) => Some(text.as_str()),
+            StartPart::Slot(_) => None,
+        })
+        .collect()
+}
+
 fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault, SettingsError> {
     let component = |c: usize| resolved.get(c).map(|r| r.component.clone());
     let fault = match (e.failure, e.location) {
@@ -935,6 +1036,7 @@ fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault,
         (Failure::SetupText | Failure::Nul, Location::Before) => Some(ProfileFault::BeforeText),
         (Failure::Program, _) => Some(ProfileFault::Program {
             component: component(0),
+            word: program_text(resolved),
         }),
         (Failure::PromptPosition, Location::Argument(c, word)) => {
             component(c).map(|component| ProfileFault::PromptPosition { component, word })
@@ -1811,7 +1913,7 @@ mod tests {
     #[tokio::test]
     async fn a_profile_may_name_one_component_twice_with_its_own_marks() {
         let (_dir, path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         component(&db, "verbose", &[vec![text("-v")]]).await;
         let places = vec![
             place("tool", false),
@@ -1900,7 +2002,7 @@ mod tests {
     #[tokio::test]
     async fn profile_naming_a_missing_component_is_refused_naming_it() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         let places = [
             place("tool", false),
             place("ghost", false),
@@ -1923,7 +2025,7 @@ mod tests {
     #[tokio::test]
     async fn profile_whose_before_text_holds_a_slot_is_refused() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         for before in ["cd {start_folder}", "a\rb", "a\0b"] {
             let refused = db
                 .start_profile_create(&name("p"), before, &[place("tool", false)])
@@ -1940,13 +2042,13 @@ mod tests {
         no_profiles(&db).await;
     }
 
-    /// The first place must be required and start with a plain program word.
+    /// The first place must be required and start with the program word `claude` or `codex`.
     #[tokio::test]
     async fn profile_with_a_bad_program_word_is_refused() {
         let (_dir, _path, db) = store().await;
         component(&db, "dash", &[vec![text("-x")]]).await;
         component(&db, "slotted", &[vec![slot("model")]]).await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         component(&db, "empty", &[]).await;
         component(&db, "assign", &[vec![text("A=1")], vec![text("tool")]]).await;
         let cases = [
@@ -1970,7 +2072,7 @@ mod tests {
                 matches!(
                     &refused,
                     Err(StartRowsError::Profile {
-                        fault: ProfileFault::Program { component },
+                        fault: ProfileFault::Program { component, .. },
                         ..
                     }) if *component == expected
                 ),
@@ -1980,12 +2082,64 @@ mod tests {
         no_profiles(&db).await;
     }
 
+    /// A profile runs `claude` or `codex`, written exactly so: both are saved; `sh`, `env`,
+    /// `Claude`, `/usr/bin/claude` and an empty word are refused, and each refusal names the
+    /// word and the two programs it may run. Control: add `"sh"` to `PROGRAMS` and `sh` is
+    /// saved; drop `allowed_programs` from the `Program` message and the words check fails.
+    #[tokio::test]
+    async fn a_profile_runs_only_claude_or_codex_and_the_refusal_names_both() {
+        let (_dir, _path, db) = store().await;
+        for (n, good) in ["claude", "codex"].into_iter().enumerate() {
+            let component_name = format!("good{n}");
+            component(&db, &component_name, &[vec![text(good)]]).await;
+            db.start_profile_create(
+                &name(&format!("p{n}")),
+                "",
+                &[place(&component_name, false)],
+            )
+            .await
+            .expect(good);
+        }
+        for (n, bad) in ["sh", "env", "Claude", "/usr/bin/claude", ""]
+            .into_iter()
+            .enumerate()
+        {
+            let component_name = format!("bad{n}");
+            component(&db, &component_name, &[vec![text(bad)]]).await;
+            let refused = db
+                .start_profile_create(&name("q"), "", &[place(&component_name, false)])
+                .await
+                .expect_err(bad);
+            assert!(
+                matches!(
+                    &refused,
+                    StartRowsError::Profile {
+                        fault: ProfileFault::Program { component: Some(c), word: Some(w) },
+                        ..
+                    } if *c == name(&component_name) && w == bad
+                ),
+                "{bad:?}: {refused:?}"
+            );
+            let shown = refused.to_string();
+            assert!(
+                shown.contains(&format!("{bad:?}"))
+                    && shown.contains("\"claude\"")
+                    && shown.contains("\"codex\""),
+                "{bad:?}: {shown}"
+            );
+        }
+        assert!(matches!(
+            db.start_profile_get(&name("q")).await,
+            Err(StartRowsError::ProfileNotFound { .. })
+        ));
+    }
+
     /// The first prompt needs a literal `--` before it, a `--flag=` word, or
     /// the last word of the line.
     #[tokio::test]
     async fn profile_with_prompt_outside_a_guard_is_refused() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         component(&db, "prompt", &[vec![slot("prompt")], vec![text("--last")]]).await;
         component(&db, "guard", &[vec![text("--")]]).await;
         let refused = db
@@ -2021,7 +2175,7 @@ mod tests {
     #[tokio::test]
     async fn profile_save_names_an_unknown_slot_from_the_stored_parts() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         component(&db, "extra", &[vec![text("x")]]).await;
         raw(
             &db,
@@ -2053,7 +2207,7 @@ mod tests {
     #[tokio::test]
     async fn component_named_by_a_profile_is_not_deleted_and_the_refusal_names_the_profile() {
         let (_dir, _path, db) = store().await;
-        let tool = component(&db, "tool", &[vec![text("tool")]]).await;
+        let tool = component(&db, "tool", &[vec![text("claude")]]).await;
         component(&db, "loose", &[vec![text("x")]]).await;
         db.start_profile_create(&name("q"), "", &[place("tool", false)])
             .await
@@ -2092,7 +2246,7 @@ mod tests {
     #[tokio::test]
     async fn component_change_that_breaks_a_naming_profile_is_refused_naming_the_profile() {
         let (_dir, _path, db) = store().await;
-        let tool = component(&db, "tool", &[vec![text("tool")]]).await;
+        let tool = component(&db, "tool", &[vec![text("claude")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
             .expect("p");
@@ -2106,13 +2260,13 @@ mod tests {
                 Err(StartRowsError::BreaksProfile {
                     component,
                     profile,
-                    fault: ProfileFault::Program { component: Some(first) },
+                    fault: ProfileFault::Program { component: Some(first), .. },
                 }) if *component == name("tool") && *profile == name("p") && *first == name("tool")
             ),
             "{refused:?}"
         );
         let unguarded = [
-            vec![text("tool")],
+            vec![text("claude")],
             vec![slot("prompt")],
             vec![text("--last")],
         ];
@@ -2133,7 +2287,7 @@ mod tests {
             tool
         );
 
-        let guarded = vec![vec![text("tool2")], vec![text("--")], vec![slot("prompt")]];
+        let guarded = vec![vec![text("codex")], vec![text("--")], vec![slot("prompt")]];
         let changed = db
             .start_component_update(&name("tool"), &guarded)
             .await
@@ -2147,7 +2301,7 @@ mod tests {
     #[tokio::test]
     async fn a_change_that_breaks_only_the_second_profile_names_it_and_writes_nothing() {
         let (_dir, path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         component(&db, "guard", &[vec![text("--")]]).await;
         let shared = component(&db, "shared", &[vec![text("x")]]).await;
         let a = db
@@ -2203,7 +2357,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_profile_update_leaves_the_stored_profile() {
         let (_dir, path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         component(&db, "dash", &[vec![text("-x")]]).await;
         let kept = db
             .start_profile_create(&name("p"), "A=1", &[place("tool", false)])
@@ -2264,7 +2418,7 @@ mod tests {
     #[tokio::test]
     async fn rows_that_do_not_read_stay_reachable_and_are_reported_by_name() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         component(&db, "loose", &[vec![text("x")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
@@ -2290,10 +2444,10 @@ mod tests {
             Err(StartRowsError::ComponentExists { .. })
         ));
         let repaired = db
-            .start_component_update(&name("tool"), &[vec![text("tool")]])
+            .start_component_update(&name("tool"), &[vec![text("claude")]])
             .await
             .expect("a row that does not read can be replaced");
-        assert_eq!(repaired.words, vec![vec![text("tool")]]);
+        assert_eq!(repaired.words, vec![vec![text("claude")]]);
 
         raw(
             &db,
@@ -2358,7 +2512,7 @@ mod tests {
         }
 
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
             .expect("p");
@@ -2393,7 +2547,7 @@ mod tests {
     #[tokio::test]
     async fn the_debug_form_of_a_row_shows_no_stored_text() {
         let (_dir, _path, db) = store().await;
-        let tool = component(&db, "tool", &[vec![text("tool"), text(STORED)]]).await;
+        let tool = component(&db, "tool", &[vec![text("claude")], vec![text(STORED)]]).await;
         let profile = db
             .start_profile_create(
                 &name("p"),
@@ -2420,7 +2574,7 @@ mod tests {
     #[tokio::test]
     async fn a_row_that_does_not_read_quotes_nothing_of_it() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
             .expect("p");
@@ -2631,7 +2785,7 @@ mod tests {
     #[tokio::test]
     async fn a_stored_key_like_word_is_named_by_its_component_when_a_profile_takes_it() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         let key = format!("sk_live_{}", fake(20));
         raw(
             &db,
@@ -2666,7 +2820,7 @@ mod tests {
     #[tokio::test]
     async fn a_stored_key_like_profile_name_is_not_shown_by_a_refused_component_update() {
         let (_dir, path, db) = store().await;
-        let kept = component(&db, "tool", &[vec![text("tool")]]).await;
+        let kept = component(&db, "tool", &[vec![text("claude")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
             .expect("p");
@@ -2702,7 +2856,7 @@ mod tests {
     #[tokio::test]
     async fn a_stored_key_like_component_name_is_not_shown_inside_a_fault() {
         let (_dir, path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         let guard = component(&db, "guard", &[vec![text("--")]]).await;
         component(&db, "prompt", &[vec![slot("prompt")], vec![text("--last")]]).await;
         db.start_profile_create(
@@ -2757,7 +2911,7 @@ mod tests {
     #[tokio::test]
     async fn a_stored_key_like_profile_name_is_not_shown_by_a_refused_delete() {
         let (_dir, _path, db) = store().await;
-        let kept = component(&db, "tool", &[vec![text("tool")]]).await;
+        let kept = component(&db, "tool", &[vec![text("claude")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
             .expect("p");
@@ -2792,7 +2946,7 @@ mod tests {
     #[tokio::test]
     async fn a_stored_key_like_profile_name_is_not_shown_with_its_missing_components() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
             .expect("p");
@@ -2854,7 +3008,7 @@ mod tests {
             Err(StartRowsError::ComponentNotFound { name: asked }) if asked == name("gone")
         ));
 
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
             .expect("p");
@@ -2898,7 +3052,7 @@ mod tests {
     #[tokio::test]
     async fn a_row_that_does_not_read_is_not_named_by_a_key_like_name() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         db.start_profile_create(&name("p"), "", &[place("tool", false)])
             .await
             .expect("p");
@@ -2966,7 +3120,7 @@ mod tests {
     #[tokio::test]
     async fn a_component_update_with_a_key_like_word_leaves_the_stored_row() {
         let (_dir, path, db) = store().await;
-        let kept = component(&db, "tool", &[vec![text("tool")]]).await;
+        let kept = component(&db, "tool", &[vec![text("claude")]]).await;
         let value = fake(20);
         let e = db
             .start_component_update(
@@ -2999,7 +3153,7 @@ mod tests {
     #[tokio::test]
     async fn a_before_text_that_assigns_a_key_is_refused_on_create_and_update() {
         let (_dir, path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         let value = fake(20);
         let before = format!("HYLLA_API_KEY={value}");
         let refused = |e: &StartRowsError| {
@@ -3039,7 +3193,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_that_looks_like_a_key_is_refused_without_showing_it() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         let key = format!("sk_live_{}", fake(20));
         let keyed = name(&key);
         let refusals = [
@@ -3113,12 +3267,12 @@ mod tests {
     /// saved before the rule, at the fill; so is a program word that holds a `=`. Typed,
     /// `export` would take every word as its argument, `eval` would run the prompt as shell,
     /// and `A=1` as the program word would run the next word. Control: make `check_before`
-    /// answer `Ok(())` and the before texts pass; drop the sign check of `program_word` and
+    /// answer `Ok(())` and the before texts pass; make `program_of` take any literal word and
     /// the stored `A=1` program fills.
     #[tokio::test]
     async fn a_before_text_or_program_word_a_shell_would_run_is_refused_at_save_and_fill() {
         let (_dir, _path, db) = store().await;
-        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "tool", &[vec![text("claude")]]).await;
         for before in ["export A=1", "A=1 eval", "eval", "A=$(date)", "A=1;B=2"] {
             let refused = db
                 .start_profile_create(&name("p"), before, &[place("tool", false)])
@@ -3172,7 +3326,7 @@ mod tests {
         assert!(
             matches!(
                 &refused,
-                Err(StartRowsError::Profile { fault: ProfileFault::Program { component }, .. })
+                Err(StartRowsError::Profile { fault: ProfileFault::Program { component, .. }, .. })
                     if *component == Some(name("tool"))
             ),
             "{refused:?}"

@@ -34,7 +34,9 @@ use crate::seed::{
     seed_record, shipped_row_id, unreadable, update_record,
 };
 use crate::util;
-use crate::{ProfileFault, ProfileName, SealDriverError, SettingsDb, SettingsError};
+use crate::{
+    ProfileFault, ProfileFaultKind, ProfileName, SealDriverError, SettingsDb, SettingsError,
+};
 
 /// The shipped start components: ordinary rows the user edits or removes like any other.
 const SEED_START_COMPONENTS: &str = include_str!("../../seed/start_components.json");
@@ -689,7 +691,7 @@ fn retire_components(
 /// The component a fault points at, when it points at one.
 fn fault_component(fault: &ProfileFault) -> Option<&ProfileName> {
     match fault {
-        ProfileFault::Program { component } => component.as_ref(),
+        ProfileFault::Program { component, .. } => component.as_ref(),
         ProfileFault::PromptPosition { component, .. }
         | ProfileFault::UnknownSlot { component, .. }
         | ProfileFault::Nul { component }
@@ -837,13 +839,15 @@ pub struct StartRowsSeed {
 /// Why the user's own rows refuse a seed of the shipped start rows. The only stored text it
 /// holds is the key of the profile it names, `start_profiles/<name>`: a refusal whose stored
 /// name looks like a key value is [`Self::StoredKeyLikeName`] instead, so a log line can show
-/// it whole.
+/// it whole. A fault kind holds no stored text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartRowsHeldBack {
     /// A change to a shipped component would break the start profile `profile` names.
     BreaksProfile {
         /// The key of the profile, `start_profiles/<name>`.
         profile: String,
+        /// The rule the profile would break.
+        fault: ProfileFaultKind,
     },
     /// The shipped start profile `profile` names cannot start with a component the user
     /// edited.
@@ -861,9 +865,10 @@ impl StartRowsHeldBack {
     pub fn warning(&self) -> String {
         let kept = "Your rows are kept; the next start tries again";
         match self {
-            Self::BreaksProfile { profile } => format!(
+            Self::BreaksProfile { profile, fault } => format!(
                 "this release's start rows are not seeded: one would break start profile \
-                 {profile}, which names it. {kept}"
+                 {profile}, which names it: {}. {kept}",
+                fault.rule()
             ),
             Self::ProfileCannotStart { profile } => format!(
                 "this release's start rows are not seeded: shipped start profile {profile} \
@@ -884,9 +889,12 @@ impl StartRowsHeldBack {
 fn held_back(refusal: StartRowsError) -> Result<StartRowsHeldBack, SettingsError> {
     let key = |p: &ProfileName| shipped_row_id(START_PROFILE_SEED_SET, p.as_str());
     match refusal {
-        StartRowsError::BreaksProfile { profile, .. } => Ok(StartRowsHeldBack::BreaksProfile {
-            profile: key(&profile),
-        }),
+        StartRowsError::BreaksProfile { profile, fault, .. } => {
+            Ok(StartRowsHeldBack::BreaksProfile {
+                profile: key(&profile),
+                fault: fault.kind(),
+            })
+        }
         StartRowsError::Profile { profile, .. } => Ok(StartRowsHeldBack::ProfileCannotStart {
             profile: key(&profile),
         }),
@@ -1240,7 +1248,7 @@ mod tests {
     /// The words release A ships for `component`.
     fn a_words(component: &str) -> Vec<StartWord> {
         match component {
-            "fx-program" => vec![vec![text("tool")]],
+            "fx-program" => vec![vec![text("claude")]],
             "fx-name" => vec![vec![text("--name="), slot("name")]],
             "fx-model" => vec![vec![text("--model="), slot("model")]],
             "fx-type" => vec![vec![text("--type="), slot("type")]],
@@ -1970,8 +1978,16 @@ mod tests {
         );
         let seeded = db.seed_default_start_rows().await.expect("held back");
         let held = seeded.held_back.expect("held back");
-        assert_eq!(held, kept_breaks("claude-code"));
-        assert!(held.warning().contains("start_profiles/claude-code"));
+        assert_eq!(
+            held,
+            kept_breaks("claude-code", ProfileFaultKind::BeforeText)
+        );
+        let warning = held.warning();
+        assert!(warning.contains("start_profiles/claude-code"), "{warning}");
+        assert!(
+            warning.contains("the text before the command is not plain NAME=value words"),
+            "{warning}"
+        );
         assert_eq!(seeded.report, ShippedSeedReport::default());
         assert_eq!(snapshot(&db).await, before);
         let kept = profile(&db, "claude-code").await.expect("kept");
@@ -1982,8 +1998,10 @@ mod tests {
     /// where the channels pair stands right before the first prompt. The unedited
     /// first-prompt component loses its `--` at this seed, and
     /// `--dangerously-load-development-channels` may take the prompt as one more value, so
-    /// the seed is held back, writes nothing and names the profile. Control: drop that flag
-    /// from `MANY_VALUED_FLAGS` and the seed lands.
+    /// the seed is held back, writes nothing, and its warning names the profile and the rule
+    /// it would break. Control: add `("claude", "--dangerously-load-development-channels")` to
+    /// `ONE_VALUE_FLAGS` and the seed lands; make `held_back` drop the fault kind and the
+    /// warning check fails.
     #[tokio::test]
     async fn a_kept_profile_whose_prompt_would_follow_the_channels_pair_holds_the_seed_back() {
         let db = memory().await;
@@ -2014,14 +2032,85 @@ mod tests {
             "{refused:?}"
         );
         let seeded = db.seed_default_start_rows().await.expect("held back");
-        assert_eq!(seeded.held_back, Some(kept_breaks("claude-code")));
+        let held = seeded.held_back.expect("held back");
+        assert_eq!(
+            held,
+            kept_breaks("claude-code", ProfileFaultKind::PromptPosition)
+        );
+        let warning = held.warning();
+        assert!(warning.contains("start_profiles/claude-code"), "{warning}");
+        assert!(
+            warning.contains(
+                "its first prompt has no \"--\" before it and does not follow the value of a \
+                 flag known to take one value"
+            ),
+            "{warning}"
+        );
         assert_eq!(snapshot(&db).await, before);
     }
 
-    /// The held-back seed that would break the kept profile `profile`.
-    fn kept_breaks(profile: &str) -> StartRowsHeldBack {
+    /// A claude-code profile the user edited under the release before, whose `claude-program`
+    /// component he also changed to a path, is kept at the next seed. Its program word is not
+    /// exactly one Hylla runs, so the seed is held back, writes nothing, and its warning names
+    /// the profile, the rule and every program a profile may run. Control: make
+    /// `ProfileFault::kind` answer `ProfileFaultKind::BeforeText` for `Program` and this
+    /// fails; add a program to `PROGRAMS` and leave `ProfileFaultKind::rule` as it is, and
+    /// the words check fails.
+    #[tokio::test]
+    async fn a_kept_profile_whose_program_word_is_a_path_holds_the_seed_back() {
+        let db = memory().await;
+        ran_the_release_before(&db).await;
+        edit_before(
+            &db,
+            "claude-code",
+            "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 MINE=1",
+        )
+        .await;
+        let path: Vec<StartWord> = vec![vec![text("/usr/local/bin/claude")]];
+        db.conn()
+            .execute(
+                "UPDATE start_components SET words = ?1 WHERE name = ?2",
+                [
+                    Value::Text(serde_json::to_string(&path).expect("words")),
+                    Value::Text("claude-program".to_owned()),
+                ],
+            )
+            .await
+            .expect("the user's edit");
+        let before = snapshot(&db).await;
+
+        let refused = db
+            .seed_start_rows(SEED_START_COMPONENTS, SEED_START_PROFILES)
+            .await
+            .expect_err("the kept profile cannot start");
+        assert!(
+            matches!(
+                &refused,
+                StartRowsError::BreaksProfile {
+                    profile,
+                    fault: ProfileFault::Program { .. },
+                    ..
+                } if *profile == name("claude-code")
+            ),
+            "{refused:?}"
+        );
+        let seeded = db.seed_default_start_rows().await.expect("held back");
+        let held = seeded.held_back.expect("held back");
+        assert_eq!(held, kept_breaks("claude-code", ProfileFaultKind::Program));
+        let warning = held.warning();
+        assert!(warning.contains("start_profiles/claude-code"), "{warning}");
+        assert!(warning.contains("its program word is not"), "{warning}");
+        for program in crate::launcher_arguments::PROGRAMS {
+            assert!(warning.contains(&format!("{program:?}")), "{warning}");
+        }
+        assert_eq!(snapshot(&db).await, before);
+    }
+
+    /// The held-back seed that would break the kept profile `profile` by the rule `fault`.
+    fn kept_breaks(profile: &str, fault: ProfileFaultKind) -> StartRowsHeldBack {
         StartRowsHeldBack::BreaksProfile {
             profile: shipped_row_id(PS, profile),
+            fault,
         }
     }
 
@@ -2183,7 +2272,7 @@ mod tests {
         assert_eq!(
             start_line(&db, "fx-line", &full).await,
             line(&[
-                "tool",
+                "claude",
                 "--type=builder",
                 "--name=b1",
                 "--model=opus",
@@ -2198,7 +2287,7 @@ mod tests {
         };
         assert_eq!(
             start_line(&db, "fx-line", &bare).await,
-            line(&["tool", "--type=builder", "--name=b1"])
+            line(&["claude", "--type=builder", "--name=b1"])
         );
     }
 
@@ -2696,8 +2785,8 @@ mod tests {
             .await
             .expect("the profile reset passes now");
 
-        let fast = [vec![text("fast")]];
-        db.start_component_update(&name("fx-model"), &fast)
+        let program = [vec![text("codex")]];
+        db.start_component_update(&name("fx-model"), &program)
             .await
             .expect("edit");
         db.start_profile_create(&name("mine"), "", &places(&[("fx-model", false)]))
@@ -2724,7 +2813,7 @@ mod tests {
             .await
             .expect("the user's own component");
         fresh
-            .start_component_create(&name("fx-program"), &[vec![text("mytool")]])
+            .start_component_create(&name("fx-program"), &[vec![text("codex")]])
             .await
             .expect("the user's own component");
         fresh
@@ -2904,7 +2993,7 @@ mod tests {
     #[test]
     fn a_release_whose_profile_cannot_start_with_its_own_components_is_refused() {
         let components = r#"[
-            {"name": "fx-program", "declaration": {"words": [[{"text": "fx"}]]}},
+            {"name": "fx-program", "declaration": {"words": [[{"text": "claude"}]]}},
             {"name": "fx-bare-prompt", "declaration": {"words": [
                 [{"slot": "prompt"}], [{"text": "--last"}]
             ]}}
