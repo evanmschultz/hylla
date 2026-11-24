@@ -11,6 +11,11 @@
 //! number of times, as [`core_hook`] says; then one line says the daemon serves without a core
 //! host until it restarts. Limits the host refuses end the tries at the first.
 //!
+//! The crate also holds the one step that needs both sides, the launch of an agent into a tab
+//! ([`launch_in_tab()`]): it saves the agent's record, writes its prompt to a private file, opens
+//! the tab in the daemon and types the launch command. [`SettingsStarts`] gives that launch the
+//! agents' records in the settings database (`hylla-settings`), through the runtime's own draw.
+//!
 //! The installed app and its daemon program call these entries. Both are built so panics unwind,
 //! and refuse to compile otherwise: in a build with `panic = "abort"`, a panic in the core ends
 //! the daemon and every terminal with it.
@@ -30,6 +35,8 @@ mod launch_in_tab;
 mod launch_line;
 #[cfg(unix)]
 mod open_and_type;
+#[cfg(unix)]
+mod settings_starts;
 
 #[cfg(unix)]
 pub use entry::{app_entry, core_hook, main_from};
@@ -42,6 +49,10 @@ pub use launch_in_tab::{
 pub use launch_line::{LaunchLineError, launch_line};
 #[cfg(unix)]
 pub use open_and_type::{Outcome, Reason, open_and_type};
+#[cfg(unix)]
+pub use settings_starts::{
+    OneStart, RecordJob, RunRecordJob, SettingsStarts, TellUnheard, Unheard,
+};
 
 #[cfg(unix)]
 #[doc(hidden)]

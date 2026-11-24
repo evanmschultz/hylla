@@ -2594,6 +2594,7 @@ dependencies = [
  "hylla-config",
  "hylla-runtime",
  "hylla-sessions",
+ "hylla-settings",
  "libc",
  "tempfile",
  "thiserror",

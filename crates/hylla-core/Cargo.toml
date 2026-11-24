@@ -13,6 +13,8 @@ authors.workspace = true
 hylla-sessions = { path = "../hylla-sessions" }
 # The core's host the hook starts.
 hylla-runtime = { path = "../hylla-runtime" }
+# The settings database a launch saves its agent's record in.
+hylla-settings = { path = "../hylla-settings" }
 # The reader of the start fault's variable, in a build with `start-fault` only: this crate reads
 # no environment itself.
 hylla-config = { path = "../hylla-config", optional = true }
@@ -26,6 +28,8 @@ thiserror = { workspace = true }
 start-fault = ["dep:hylla-config", "hylla-config/start-fault"]
 
 [dev-dependencies]
+# The data folders a test's board admission and host claim are made in.
+hylla-config = { path = "../hylla-config" }
 tempfile = { workspace = true }
 # kqueue, to watch a daemon that is no child of the test exit. Same pin hylla-sessions takes, so
 # the lock gains nothing.
