@@ -51,7 +51,8 @@ hylla-ingest = { path = "../hylla-ingest" }
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
 # the projection must name broadcast `Lagged` to recover from it, and runs beside the engine.
-tokio = { workspace = true }
+# A launch starts its agent's program as a child and takes the terminal's signals while it waits.
+tokio = { workspace = true, features = ["process", "signal"] }
 # storage reads are streams.
 futures = { workspace = true }
 

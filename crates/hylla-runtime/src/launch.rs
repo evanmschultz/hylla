@@ -1,0 +1,2435 @@
+//! Launch: one agent program started in this terminal, under one saved record that holds its
+//! name and short id.
+//!
+//! A launch has two ways in. [`LaunchWho::Type`] draws a new record from a stored agent type.
+//! [`LaunchWho::Saved`] takes the starting record that holds a name, saved before by another
+//! step. Either way the name and the short id come from that one record, so the two never part.
+//!
+//! The order, and what each stop leaves:
+//! 1. The start line is checked with stand-ins for what the save makes, and the program word is
+//!    found on the caller's search path. On a saved start the record is read first.
+//! 2. A prompt given as a private file is read whole and removed.
+//! 3. A new start draws and saves its record.
+//! 4. The board entry is minted from the record, when the line has a `{board_config}` slot.
+//! 5. The line is filled with the record's values, and the caller is told what starts.
+//! 6. The program starts with no shell, in the record's start folder, with the terminal's input
+//!    and output. The record is bound living, and the launch waits for the program's end.
+//! 7. The record is marked ended.
+//!
+//! Before a record of this launch exists, a stop leaves nothing but the host folder a new start
+//! claims, which no step of a launch removes. Once a record exists, every stop removes it while
+//! it is still starting, and removes the run folder the mint made. One stop keeps it: a saved
+//! start whose line needs a home folder and was given none leaves the record as found. Each stop
+//! says what it left in [`LaunchError`].
+//!
+//! While it waits, the launch takes in the terminal's interrupt, quit and hangup signals and
+//! keeps waiting: the terminal sends them to the program too, and the program decides.
+//!
+//! The runtime reads no environment variable. The caller hands in the home folder, the search
+//! path and its own Hylla program.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use hylla_config::DataDirs;
+use hylla_harness::GateProgram;
+use hylla_settings::launcher_arguments::Values;
+use hylla_settings::{
+    AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey, AgentTypeStartLine,
+    AgentTypeStartLineError, LineSource, LineWord, SettingsDb, SettingsError, ShortId,
+};
+
+use crate::agent_start::{AgentStartError, DrawAgent, board_admission, draw_agent};
+use crate::board_connection::{FolderLeft, MintSaved, MintSavedError, RecordLeft, mint_saved};
+
+/// The key of the board entry under `mcpServers`: the server the shipped start line's channel
+/// word names.
+pub const BOARD_SERVER: &str = "hylla_board";
+
+/// The variable that tells the started program its agent's name.
+pub const AGENT_NAME_VAR: &str = "HYLLA_AGENT_NAME";
+
+/// The variable that tells the started program its agent type's name.
+pub const AGENT_TYPE_VAR: &str = "HYLLA_AGENT_TYPE";
+
+/// The ceiling on the mint's live tool probe.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The one expansion a before word's value may start with, alone or before a `/`.
+const HOME_PREFIX: &str = "$HOME";
+
+/// What a preview shows in place of the agent's name, which the save draws.
+const NAME_STAND_IN: &str = "{name}";
+
+/// What a preview shows in place of the short id, which the save draws.
+const ID_STAND_IN: &str = "{id}";
+
+/// What a preview shows in place of the board entry's path, which the mint writes.
+const BOARD_CONFIG_STAND_IN: &str = "{board_config}";
+
+/// What a preview shows in place of a prompt that a launch reads from a file.
+const PROMPT_STAND_IN: &str = "{prompt}";
+
+/// Which agent a launch starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchWho {
+    /// A new agent of a stored agent type. Its name and short id are drawn and saved by the
+    /// launch.
+    Type {
+        /// The agent type's name.
+        name: String,
+        /// The folder the agent starts in: an absolute path in UTF-8.
+        start_folder: PathBuf,
+    },
+    /// The starting record that holds an agent name, saved before by another step.
+    Saved {
+        /// The agent's name, as its record holds it.
+        name: String,
+    },
+}
+
+/// Where the first prompt comes from.
+#[derive(Clone, PartialEq, Eq)]
+pub enum PromptFrom {
+    /// The prompt itself.
+    Text(String),
+    /// A private file that holds the prompt: an absolute path to a regular file of the data
+    /// folder's owner, with one name only, open to nobody else. A launch reads it whole and
+    /// removes it, and a later stop does not put it back.
+    File(PathBuf),
+}
+
+/// Shows the size of a prompt, never its text: a `Debug` form ends up in logs.
+impl std::fmt::Debug for PromptFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => f
+                .debug_tuple("Text")
+                .field(&format_args!("<{} bytes>", text.len()))
+                .finish(),
+            Self::File(path) => f.debug_tuple("File").field(path).finish(),
+        }
+    }
+}
+
+/// What one launch takes. Every value is the caller's.
+pub struct LaunchAsk {
+    /// The open `settings.db` the types, the start rows and the records are in.
+    pub settings: SettingsDb,
+    /// The resolved data root, with its run folder, its agent hosts and its board-name locks.
+    pub dirs: DataDirs,
+    /// Which agent starts.
+    pub who: LaunchWho,
+    /// The first prompt, when one is given.
+    pub prompt: Option<PromptFrom>,
+    /// Words the caller adds to the line, put where the line says they may go.
+    pub extra: Vec<String>,
+    /// The person's home folder, as the environment gives it: a before word's `$HOME` is this.
+    /// A line whose before words use `$HOME` is refused when it is `None` or empty.
+    pub home: Option<PathBuf>,
+    /// The host's own Hylla program, which the board entry launches.
+    pub program: GateProgram,
+    /// The caller's own search path, in the form of `PATH`. The program word is found through
+    /// it, and through nothing else; `None` finds no program.
+    pub search_path: Option<OsString>,
+}
+
+/// What a launch would start, read with nothing saved.
+#[derive(Debug, Clone)]
+pub struct LaunchPreview {
+    /// The agent type's name.
+    pub type_name: String,
+    /// The agent type's naming rule, as stored.
+    pub naming_rule: String,
+    /// Every word of the start line, each with the row it came from. A value the launch makes
+    /// later is shown as its slot name in braces.
+    pub words: Vec<LineWord>,
+    /// The index in `words` where the caller's extra words go; `None` puts them at the end.
+    pub extra_at: Option<usize>,
+    /// Whether the type's start profile has a place for a first prompt, given or not.
+    pub has_prompt_place: bool,
+    /// The index in `words` of the word that holds the prompt, when a prompt was given.
+    pub prompt_at: Option<usize>,
+    /// The slots whose values the launch makes when it saves: `name` and `id` on a new start,
+    /// and `board_config` when the line has that slot.
+    pub made_at_save: Vec<&'static str>,
+    /// The file the prompt is read from, when it comes from one. The preview does not read it,
+    /// and shows `{prompt}` in its place.
+    pub prompt_from_file: Option<PathBuf>,
+}
+
+/// What the caller is told just before the program starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Starting {
+    /// The record's short id.
+    pub short_id: ShortId,
+    /// The agent's name, as its record holds it.
+    pub name: String,
+    /// The agent type's name.
+    pub type_name: String,
+    /// The folder the program starts in.
+    pub folder: PathBuf,
+}
+
+/// A launch whose program ran and ended.
+#[derive(Debug)]
+pub struct Launched {
+    /// The record's short id.
+    pub short_id: ShortId,
+    /// The agent's name, as its record holds it.
+    pub name: String,
+    /// How the program ended.
+    pub end: ChildEnd,
+    /// Whether the record was marked ended. A failure here never hides how the program ended.
+    pub end_write: Result<(), SettingsError>,
+}
+
+/// How the started program ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChildEnd {
+    /// It exited with this code.
+    Exited(i32),
+    /// A signal of this number ended it.
+    Signalled(i32),
+    /// Neither an exit code nor a signal was read.
+    Unknown,
+}
+
+/// The exit status of a program whose end could not be read, or whose code is out of range.
+const UNREAD_END: u8 = 1;
+
+/// What a shell adds to a signal's number to make the exit status of a program it ended.
+const SIGNAL_BASE: i32 = 128;
+
+impl ChildEnd {
+    /// The exit status a command that ran the program gives: the program's own code, 128 and
+    /// the signal's number for a signal, and 1 for an end that could not be read.
+    #[must_use]
+    pub fn exit_status(&self) -> u8 {
+        match *self {
+            Self::Exited(code) => u8::try_from(code).unwrap_or(UNREAD_END),
+            Self::Signalled(signal) => u8::try_from(signal + SIGNAL_BASE).unwrap_or(u8::MAX),
+            Self::Unknown => UNREAD_END,
+        }
+    }
+}
+
+impl std::fmt::Display for ChildEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exited(code) => write!(f, "exit {code}"),
+            Self::Signalled(signal) => write!(f, "signal {signal}"),
+            Self::Unknown => f.write_str("no exit code or signal was read"),
+        }
+    }
+}
+
+/// The end line: the agent's name and how its program ended, and why its record was not
+/// marked ended when that write failed.
+impl std::fmt::Display for Launched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ended: {}", self.name, self.end)?;
+        if let Some(words) = self.end_write_words() {
+            write!(f, "; its record was not marked ended: {words}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Launched {
+    /// The words of the failed end write, with each cause under it; `None` when the record was
+    /// marked ended.
+    #[must_use]
+    pub fn end_write_words(&self) -> Option<String> {
+        self.end_write.as_ref().err().map(|err| chained(err))
+    }
+}
+
+/// The words of `err`, then the words of each cause under it that they do not already hold.
+fn chained(err: &dyn std::error::Error) -> String {
+    let mut words = err.to_string();
+    let mut cause = err.source();
+    while let Some(next) = cause {
+        let text = next.to_string();
+        if !words.contains(&text) {
+            words.push_str(": ");
+            words.push_str(&text);
+        }
+        cause = next.source();
+    }
+    words
+}
+
+/// The step at which a launch stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LaunchStep {
+    /// Reading the saved record, or drawing a new one.
+    Record,
+    /// Checking the start line before the record is used.
+    Line,
+    /// Finding the program word on the search path.
+    Program,
+    /// Reading and removing the prompt file.
+    PromptFile,
+    /// Claiming this process as a host of agents.
+    Host,
+    /// Minting the board entry.
+    Mint,
+    /// Filling the start line with the record's values.
+    Fill,
+    /// Making the streams that take in the terminal's signals.
+    Signals,
+    /// Starting the program.
+    Spawn,
+    /// Marking the record living.
+    Bind,
+    /// Waiting for the program's end.
+    Wait,
+}
+
+impl std::fmt::Display for LaunchStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Record => "the agent record",
+            Self::Line => "the start line",
+            Self::Program => "the program search",
+            Self::PromptFile => "the prompt file",
+            Self::Host => "the host claim",
+            Self::Mint => "the board entry",
+            Self::Fill => "the filled start line",
+            Self::Signals => "the signal streams",
+            Self::Spawn => "the program start",
+            Self::Bind => "marking the agent living",
+            Self::Wait => "the wait for the program",
+        })
+    }
+}
+
+/// What a stopped launch left of the agent's record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RecordState {
+    /// No record of this launch was saved.
+    NoneSaved,
+    /// The starting record was removed, and its name is free. Its short id stays given.
+    Removed,
+    /// The record was left as it was found.
+    LeftAsFound,
+    /// The starting record could not be removed. It may still hold its name.
+    NotRemoved {
+        /// The record's short id.
+        short_id: ShortId,
+    },
+    /// The draw may have left a record; its own error says why.
+    NotConfirmed,
+    /// The record was marked ended.
+    MarkedEnded,
+    /// The record could not be marked ended, and may still read as living.
+    LeftLiving {
+        /// The record's short id.
+        short_id: ShortId,
+    },
+}
+
+impl std::fmt::Display for RecordState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoneSaved => f.write_str("none saved"),
+            Self::Removed => f.write_str("removed"),
+            Self::LeftAsFound => f.write_str("left as found"),
+            Self::NotRemoved { short_id } => write!(f, "not removed (short id {short_id})"),
+            Self::NotConfirmed => f.write_str("not confirmed removed"),
+            Self::MarkedEnded => f.write_str("marked ended"),
+            Self::LeftLiving { short_id } => write!(f, "left living (short id {short_id})"),
+        }
+    }
+}
+
+/// Why a launch stopped, at which step, and what it left.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+#[error("stopped at {step}: {source}; record: {record}{}", folder_words(.folder.as_ref()))]
+pub struct LaunchError {
+    /// The step that stopped.
+    pub step: LaunchStep,
+    /// What was left of the agent's record.
+    pub record: RecordState,
+    /// What this stop did with the run folder the mint made: `Some` when it removed it or
+    /// tried to. `None` when it did not touch one: none was made, the mint's own stop cleaned
+    /// its folder up, or the folder is kept, as after a failed wait.
+    pub folder: Option<FolderLeft>,
+    /// Why it stopped.
+    pub source: LaunchFault,
+}
+
+/// The folder part of a stop's words.
+fn folder_words(folder: Option<&FolderLeft>) -> String {
+    folder.map(|left| format!("; {left}")).unwrap_or_default()
+}
+
+/// Why a launch stopped.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum LaunchFault {
+    /// The start folder of a new start is not an absolute path in UTF-8.
+    #[error("the start folder {folder:?} {why}")]
+    StartFolder {
+        /// The folder given.
+        folder: PathBuf,
+        /// What is wrong with it.
+        why: &'static str,
+    },
+    /// The agent type gives no start line, or the values do not fill it.
+    #[error("{}", chained(.0))]
+    Line(Box<AgentTypeStartLineError>),
+    /// A prompt was given, and the type's start profile has no place for one.
+    #[error(
+        "agent type {type_name:?}: its start profile has no place for a first prompt. Leave the \
+         prompt out, or add a component with a {{prompt}} slot to the profile"
+    )]
+    NoPlaceForPrompt {
+        /// The agent type's name.
+        type_name: String,
+    },
+    /// The start line names no program.
+    #[error("the start line names no program")]
+    LineHasNoProgram,
+    /// A before word is not `NAME=value`. Its text is not shown: it may hold a secret.
+    #[error("a word before the program is not NAME=value")]
+    BeforeWord,
+    /// A before word uses `$HOME`, and no home folder was given.
+    #[error("a word before the program uses $HOME, and no home folder was given: set HOME")]
+    NoHome,
+    /// The program word was not found as an executable file on the search path.
+    #[error(
+        "no program {word:?} was found on the search path given. Install it, or put its folder \
+         on PATH"
+    )]
+    ProgramNotFound {
+        /// The program word.
+        word: String,
+    },
+    /// The prompt file was refused or could not be taken.
+    #[error(transparent)]
+    PromptFile(#[from] PromptFileError),
+    /// This process could not claim its place as a host of agents.
+    #[error("this process could not claim its place as a host of agents: {}", chained(.0))]
+    HostClaim(AgentHostError),
+    /// The board sessions folder, where serves claim names, could not be made.
+    #[error("the board sessions folder could not be made: {}", chained(.0))]
+    SessionsFolder(std::io::Error),
+    /// The new agent's name and short id were not drawn and saved.
+    #[error("{}", chained(.0))]
+    Draw(Box<AgentStartError>),
+    /// The saved record could not be read.
+    #[error("the saved agent record could not be read: {}", chained(.0))]
+    ReadSaved(Box<SettingsError>),
+    /// No starting, living or lost agent holds the name.
+    #[error("no agent record holds the name {name:?}. Start the agent from its type")]
+    NoSavedAgent {
+        /// The name asked for.
+        name: String,
+    },
+    /// The record that holds the name is not starting, so its launch is over or under way.
+    #[error("agent {name} is {}, not starting, so it is not launched again", .state.as_str())]
+    NotStarting {
+        /// The name asked for.
+        name: String,
+        /// The state the record was found in.
+        state: AgentState,
+    },
+    /// The board entry was not minted.
+    #[error("{}", chained(.0))]
+    Mint(Box<MintSavedError>),
+    /// A path the fill needs is not UTF-8 text.
+    #[error("the {what} is not UTF-8 text")]
+    NotText {
+        /// Which path.
+        what: &'static str,
+    },
+    /// The streams that take in the terminal's signals could not be made.
+    #[error("the streams that take in the terminal's signals could not be made: {}", chained(.0))]
+    Signals(std::io::Error),
+    /// The program did not start.
+    #[error("the program {program:?} did not start: {}", chained(.cause))]
+    Spawn {
+        /// The program's absolute path.
+        program: PathBuf,
+        /// The start's own fault.
+        cause: std::io::Error,
+    },
+    /// The record could not be marked living. The program was stopped.
+    #[error("the agent could not be marked living, so its program was stopped: {}", chained(.0))]
+    Bind(Box<SettingsError>),
+    /// The wait for the program failed. The program was stopped.
+    #[error("the wait for the program failed, so it was stopped: {}", chained(.0))]
+    Wait(std::io::Error),
+}
+
+/// Why a prompt file was not taken. It names the path and the reason, never the contents.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+#[error("the prompt file {path:?} {why}")]
+pub struct PromptFileError {
+    /// The path given.
+    pub path: PathBuf,
+    /// What is wrong.
+    pub why: PromptFileFault,
+}
+
+/// What is wrong with a prompt file.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum PromptFileFault {
+    /// The path is not absolute.
+    #[error("is not an absolute path")]
+    NotAbsolute,
+    /// No file is at the path.
+    #[error("does not exist")]
+    Missing,
+    /// The path is not a regular file: a link, a folder or another kind.
+    #[error("is not a regular file")]
+    NotAFile,
+    /// The data folder's owner could not be read.
+    #[error("could not be checked, since the data folder's owner could not be read ({0})")]
+    OwnerUnknown(#[source] std::io::Error),
+    /// The file's owner is not the data folder's owner.
+    #[error("is not owned by the user who owns the data folder")]
+    NotYours,
+    /// Its group or others may read, write or run it.
+    #[error("is open to others: give it mode 600")]
+    OpenToOthers,
+    /// It has a second name, a hard link, so its removal would leave its text on disk.
+    #[error("has more than one name (a hard link): give it one name only")]
+    Linked,
+    /// The file changed between its check and its open.
+    #[error("changed while it was opened")]
+    Changed,
+    /// The file could not be read.
+    #[error("could not be read ({0})")]
+    Read(#[source] std::io::Error),
+    /// The file is not UTF-8 text.
+    #[error("is not UTF-8 text")]
+    NotText,
+    /// The file was read and could not be removed, so the prompt is not used.
+    #[error("was read, but could not be removed ({0})")]
+    NotRemoved(#[source] std::io::Error),
+}
+
+/// The program and its arguments and variables, as the child is started with them.
+pub struct ChildSpec {
+    /// The program word: the first word of the line after the before text.
+    pub program: String,
+    /// Every word after the program word, with the caller's extra words in their place.
+    pub args: Vec<String>,
+    /// The variables set on the child, in order: the before words, then the agent's name and
+    /// type.
+    pub envs: Vec<(String, OsString)>,
+}
+
+/// Shows the program, the count of arguments and the variable names, never a value: an
+/// argument may hold the prompt, and a variable a secret.
+impl std::fmt::Debug for ChildSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.envs.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("ChildSpec")
+            .field("program", &self.program)
+            .field("args", &format_args!("<{} words>", self.args.len()))
+            .field("envs", &names)
+            .finish()
+    }
+}
+
+/// The child that the filled `line` starts for the agent `agent_name`.
+///
+/// The program word is the first word after the before text. Each before word is split on
+/// `' '` and then on its first `=`; a value's leading `$HOME` is `home`. The caller's
+/// `extra` words go at the line's `extra_at`, or at the end when it is `None`, so the prompt
+/// keeps its place. [`AGENT_NAME_VAR`] and [`AGENT_TYPE_VAR`] are set last, from the agent's
+/// name and the line's type; a before word that sets either is left out, so each is set once.
+///
+/// # Errors
+/// [`LaunchFault::LineHasNoProgram`] when the line has no word after its before text;
+/// [`LaunchFault::BeforeWord`] when a before word is not `NAME=value`;
+/// [`LaunchFault::NoHome`] when a before word uses `$HOME` and `home` is `None` or empty.
+pub fn child_spec(
+    line: &AgentTypeStartLine,
+    extra: &[String],
+    home: Option<&Path>,
+    agent_name: &str,
+) -> Result<ChildSpec, LaunchFault> {
+    let at = line
+        .words
+        .iter()
+        .position(|word| matches!(word.source, LineSource::Component(_)))
+        .ok_or(LaunchFault::LineHasNoProgram)?;
+    let (before, rest) = line.words.split_at(at);
+    let Some((program, after)) = rest.split_first() else {
+        return Err(LaunchFault::LineHasNoProgram);
+    };
+    let mut args: Vec<String> = after.iter().map(|word| word.text.clone()).collect();
+    let place = line
+        .extra_at
+        .map_or(args.len(), |extra_at| extra_at.saturating_sub(at + 1))
+        .min(args.len());
+    args.splice(place..place, extra.iter().cloned());
+    let mut envs = Vec::new();
+    for word in before.iter().filter(|word| word.source == LineSource::Before) {
+        for pair in word.text.split(' ').filter(|pair| !pair.is_empty()) {
+            let (name, value) = pair.split_once('=').ok_or(LaunchFault::BeforeWord)?;
+            if name == AGENT_NAME_VAR || name == AGENT_TYPE_VAR {
+                continue;
+            }
+            envs.push((name.to_owned(), with_home(value, home)?));
+        }
+    }
+    envs.push((AGENT_NAME_VAR.to_owned(), OsString::from(agent_name)));
+    let type_name = line.agent_type.declaration.name.as_str();
+    envs.push((AGENT_TYPE_VAR.to_owned(), OsString::from(type_name)));
+    Ok(ChildSpec {
+        program: program.text.clone(),
+        args,
+        envs,
+    })
+}
+
+/// `value` with a leading `$HOME`, alone or before a `/`, made `home`. A value that uses
+/// `$HOME` is refused when no home folder is given, or an empty one.
+fn with_home(value: &str, home: Option<&Path>) -> Result<OsString, LaunchFault> {
+    match value.strip_prefix(HOME_PREFIX) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            let Some(home) = home.filter(|home| !home.as_os_str().is_empty()) else {
+                return Err(LaunchFault::NoHome);
+            };
+            let mut resolved = home.as_os_str().to_owned();
+            resolved.push(rest);
+            Ok(resolved)
+        }
+        _ => Ok(OsString::from(value)),
+    }
+}
+
+/// The absolute path of the executable file `word` names on `search_path`, a list in the form
+/// of `PATH`; `None` when no folder of it holds one.
+///
+/// Only absolute folders are searched, in order. A word that holds a `/` is no program word
+/// and finds nothing.
+#[must_use]
+pub(crate) fn find_program(word: &str, search_path: Option<&OsStr>) -> Option<PathBuf> {
+    if word.is_empty() || word.contains('/') {
+        return None;
+    }
+    std::env::split_paths(search_path?)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(word))
+        .find(|candidate| executable_file(candidate))
+}
+
+/// Whether `path` is a regular file, after links, that someone may run.
+fn executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+/// The file the child starts: `spec`'s program word found on the caller's `search_path`. A
+/// before word never changes it, whatever `PATH` it sets on the child.
+fn program_path(spec: &ChildSpec, search_path: Option<&OsStr>) -> Result<PathBuf, LaunchFault> {
+    find_program(&spec.program, search_path).ok_or_else(|| LaunchFault::ProgramNotFound {
+        word: spec.program.clone(),
+    })
+}
+
+/// Reads the prompt file at `path` whole as UTF-8 text, then removes it.
+///
+/// The file must be a regular file, not a link, with one name only, owned by the owner of
+/// `owner_of`, and closed to group and others: its mode bits for them are zero. It is checked
+/// before it is opened and again on the open handle. A refused file is left where it is.
+///
+/// # Errors
+/// [`PromptFileError`], naming the path and the reason, never the contents:
+/// [`PromptFileFault::NotAbsolute`], [`PromptFileFault::Missing`],
+/// [`PromptFileFault::NotAFile`], [`PromptFileFault::OwnerUnknown`],
+/// [`PromptFileFault::NotYours`], [`PromptFileFault::OpenToOthers`],
+/// [`PromptFileFault::Linked`], [`PromptFileFault::Changed`], [`PromptFileFault::Read`],
+/// [`PromptFileFault::NotText`], or [`PromptFileFault::NotRemoved`] when it was read and could
+/// not be removed.
+pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, PromptFileError> {
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let fail = |why| PromptFileError {
+        path: path.to_path_buf(),
+        why,
+    };
+    if !path.is_absolute() {
+        return Err(fail(PromptFileFault::NotAbsolute));
+    }
+    let owner = std::fs::metadata(owner_of)
+        .map_err(|err| fail(PromptFileFault::OwnerUnknown(err)))?
+        .uid();
+    let seen = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(fail(PromptFileFault::Missing));
+        }
+        Err(err) => return Err(fail(PromptFileFault::Read(err))),
+    };
+    private_file(&seen, owner).map_err(&fail)?;
+    let mut file = std::fs::File::open(path).map_err(|err| fail(PromptFileFault::Read(err)))?;
+    let opened = file
+        .metadata()
+        .map_err(|err| fail(PromptFileFault::Read(err)))?;
+    if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+        return Err(fail(PromptFileFault::Changed));
+    }
+    private_file(&opened, owner).map_err(&fail)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|err| fail(PromptFileFault::Read(err)))?;
+    let text = String::from_utf8(bytes).map_err(|_| fail(PromptFileFault::NotText))?;
+    std::fs::remove_file(path).map_err(|err| fail(PromptFileFault::NotRemoved(err)))?;
+    Ok(text)
+}
+
+/// Refuses a file that is not regular, not `owner`'s, open to group or others, or with a
+/// second name.
+fn private_file(meta: &std::fs::Metadata, owner: u32) -> Result<(), PromptFileFault> {
+    use std::os::unix::fs::MetadataExt as _;
+    if !meta.file_type().is_file() {
+        return Err(PromptFileFault::NotAFile);
+    }
+    if meta.uid() != owner {
+        return Err(PromptFileFault::NotYours);
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(PromptFileFault::OpenToOthers);
+    }
+    if meta.nlink() != 1 {
+        return Err(PromptFileFault::Linked);
+    }
+    Ok(())
+}
+
+/// The prompt as text: the text given, or the file read and removed. The data root's owner is
+/// the owner a prompt file must have.
+fn prompt_text(prompt: Option<PromptFrom>, dirs: &DataDirs) -> Result<Option<String>, LaunchFault> {
+    match prompt {
+        None => Ok(None),
+        Some(PromptFrom::Text(text)) => Ok(Some(text)),
+        Some(PromptFrom::File(path)) => take_prompt_file(&path, dirs.root.path.as_std_path())
+            .map(Some)
+            .map_err(LaunchFault::from),
+    }
+}
+
+/// The text a preview fills the prompt slot with: the prompt given, or a stand-in for a file.
+fn preview_prompt(prompt: Option<&PromptFrom>) -> Option<&str> {
+    match prompt? {
+        PromptFrom::Text(text) => Some(text),
+        PromptFrom::File(_) => Some(PROMPT_STAND_IN),
+    }
+}
+
+/// The values one fill takes.
+struct Facts<'a> {
+    name: &'a str,
+    id: &'a str,
+    start_folder: &'a str,
+    working_folder: Option<&'a str>,
+    board_config: Option<&'a str>,
+    prompt: Option<&'a str>,
+}
+
+/// The start line of the agent type `key` filled with `facts`. A prompt given to a line with no
+/// place for one is refused.
+async fn filled(
+    settings: &SettingsDb,
+    key: AgentTypeKey<'_>,
+    facts: &Facts<'_>,
+) -> Result<AgentTypeStartLine, LaunchFault> {
+    let values = Values {
+        name: Some(facts.name),
+        id: Some(facts.id),
+        start_folder: Some(facts.start_folder),
+        working_folder: facts.working_folder,
+        board_config: facts.board_config,
+        prompt: facts.prompt,
+        ..Values::default()
+    };
+    let line = settings
+        .agent_type_start_line(key, &values)
+        .await
+        .map_err(|err| LaunchFault::Line(Box::new(err)))?;
+    if facts.prompt.is_some() && !line.has_prompt_place {
+        return Err(LaunchFault::NoPlaceForPrompt {
+            type_name: line.agent_type.declaration.name,
+        });
+    }
+    Ok(line)
+}
+
+/// The start folder of a new start as text: it must be absolute and UTF-8.
+fn folder_text(folder: &Path) -> Result<&str, LaunchFault> {
+    let refuse = |why| LaunchFault::StartFolder {
+        folder: folder.to_path_buf(),
+        why,
+    };
+    if !folder.is_absolute() {
+        return Err(refuse("is not an absolute path"));
+    }
+    folder.to_str().ok_or_else(|| refuse("is not UTF-8 text"))
+}
+
+/// The line a new start of the type `type_name` makes in `start_folder`, with stand-ins for
+/// what the save makes.
+async fn type_line(
+    settings: &SettingsDb,
+    prompt: Option<&PromptFrom>,
+    type_name: &str,
+    start_folder: &str,
+) -> Result<AgentTypeStartLine, LaunchFault> {
+    let facts = Facts {
+        name: NAME_STAND_IN,
+        id: ID_STAND_IN,
+        start_folder,
+        working_folder: None,
+        board_config: Some(BOARD_CONFIG_STAND_IN),
+        prompt: preview_prompt(prompt),
+    };
+    filled(settings, AgentTypeKey::Name(type_name), &facts).await
+}
+
+/// The line the saved `record` makes, with a stand-in for the board entry.
+async fn saved_line(
+    settings: &SettingsDb,
+    prompt: Option<&PromptFrom>,
+    record: &AgentRecord,
+) -> Result<AgentTypeStartLine, LaunchFault> {
+    let agent = &record.agent;
+    let facts = Facts {
+        name: &agent.name,
+        id: agent.short_id.as_str(),
+        start_folder: agent.start_folder.as_str(),
+        working_folder: agent.working_folder.as_ref().map(AsRef::<str>::as_ref),
+        board_config: Some(BOARD_CONFIG_STAND_IN),
+        prompt: preview_prompt(prompt),
+    };
+    filled(settings, AgentTypeKey::Id(&agent.type_id), &facts).await
+}
+
+/// A stop at `step` that left `record` and made no run folder.
+fn stop(step: LaunchStep, record: RecordState, source: LaunchFault) -> LaunchError {
+    LaunchError {
+        step,
+        record,
+        folder: None,
+        source,
+    }
+}
+
+/// The starting record that holds `name`. A read that fails, no record, or a record that is
+/// not starting stops the launch and leaves the record as found.
+async fn saved_record(settings: &SettingsDb, name: &str) -> Result<AgentRecord, LaunchError> {
+    let as_found = |fault| stop(LaunchStep::Record, RecordState::LeftAsFound, fault);
+    let found = settings
+        .agent_record_holding_name(name)
+        .await
+        .map_err(|err| as_found(LaunchFault::ReadSaved(Box::new(err))))?;
+    let Some(record) = found else {
+        return Err(as_found(LaunchFault::NoSavedAgent {
+            name: name.to_owned(),
+        }));
+    };
+    if record.state != AgentState::Starting {
+        return Err(as_found(LaunchFault::NotStarting {
+            name: name.to_owned(),
+            state: record.state,
+        }));
+    }
+    Ok(record)
+}
+
+/// The preview of a filled `line`, with the stand-in slots `made` and those the line adds.
+fn preview_of(
+    line: AgentTypeStartLine,
+    made: &[&'static str],
+    prompt: Option<&PromptFrom>,
+) -> LaunchPreview {
+    let mut made_at_save = made.to_vec();
+    if line.uses_board_config {
+        made_at_save.push("board_config");
+    }
+    let prompt_from_file = match prompt {
+        Some(PromptFrom::File(path)) => Some(path.clone()),
+        Some(PromptFrom::Text(_)) | None => None,
+    };
+    let prompt_at = prompt_index(&line.words, line.extra_at);
+    let declared = line.agent_type.declaration;
+    LaunchPreview {
+        type_name: declared.name,
+        naming_rule: declared.naming_rule,
+        words: line.words,
+        extra_at: line.extra_at,
+        has_prompt_place: line.has_prompt_place,
+        prompt_at,
+        made_at_save,
+        prompt_from_file,
+    }
+}
+
+/// The literal word that ends a program's flags, so every word after it is plain text.
+const SEPARATOR: &str = "--";
+
+/// The index in `words` of the word that holds the prompt, read from `extra_at`: the first word
+/// of what guards the prompt. The start line's rules leave three cases:
+/// - the guard is the literal `--`, and the prompt is read as the word right after it;
+/// - the guard is a flag that takes one value: a literal flag with no `=`, then its value, then
+///   the prompt;
+/// - there is no guard, and the word is the prompt itself. An unguarded prompt word that starts
+///   with `-` is refused unless it is a `--name=` word, so it is never taken for a flag.
+///
+/// `None` when no word holds the prompt.
+fn prompt_index(words: &[LineWord], extra_at: Option<usize>) -> Option<usize> {
+    let at = extra_at?;
+    let guard = words.get(at)?.text.as_str();
+    let prompt_at = if guard == SEPARATOR {
+        at + 1
+    } else if guard.starts_with(SEPARATOR) && !guard.contains('=') {
+        at + 2
+    } else {
+        at
+    };
+    (prompt_at < words.len()).then_some(prompt_at)
+}
+
+impl LaunchPreview {
+    /// The core's words for a start profile with no place for a first prompt; `None` when it
+    /// has one.
+    #[must_use]
+    pub fn no_prompt_place(&self) -> Option<String> {
+        (!self.has_prompt_place).then(|| {
+            let fault = LaunchFault::NoPlaceForPrompt {
+                type_name: self.type_name.clone(),
+            };
+            fault.to_string()
+        })
+    }
+}
+
+/// One stored agent type, as a launch sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchType {
+    /// The type's name.
+    pub name: String,
+    /// The name of its start profile; `None` when it names none.
+    pub profile: Option<String>,
+    /// Its naming rule, as stored.
+    pub naming_rule: String,
+    /// The core's words for why the type cannot be started; `None` when it names a start
+    /// profile. A launch can still refuse a type whose profile is missing or does not fill.
+    pub not_startable: Option<String>,
+}
+
+/// Every stored agent type, by name, with whether a launch can start it.
+///
+/// # Errors
+/// [`SettingsError`] when the agent types cannot be read.
+pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, SettingsError> {
+    let listed = settings.agent_type_list(None).await?;
+    Ok(listed
+        .items
+        .into_iter()
+        .map(|row| {
+            let declared = row.declaration;
+            let startable = !declared.profile.is_empty();
+            let not_startable = (!startable).then(|| {
+                let fault = AgentTypeStartLineError::NoStartProfile {
+                    name: declared.name.clone(),
+                };
+                fault.to_string()
+            });
+            LaunchType {
+                name: declared.name,
+                profile: startable.then_some(declared.profile),
+                naming_rule: declared.naming_rule,
+                not_startable,
+            }
+        })
+        .collect())
+}
+
+/// What a launch would start, with nothing saved, and nothing read beyond the rows it needs.
+///
+/// On [`LaunchWho::Saved`] the record holding the name is read first, and its type, name and
+/// short id fill the line. On [`LaunchWho::Type`] the name and short id are stand-ins. The
+/// board entry's path is a stand-in on both, and so is a prompt that comes from a file: the
+/// preview never reads or removes that file, and checks only that the line has a place for a
+/// prompt. A preview with no prompt is not refused for a profile with no place for one: it says
+/// so in [`LaunchPreview::has_prompt_place`]. A refusal leaves everything as found.
+///
+/// # Errors
+/// [`LaunchError`] at [`LaunchStep::Record`] when the saved record cannot be read, is missing
+/// or is not starting; at [`LaunchStep::Line`] for a start folder that is not absolute UTF-8,
+/// a line the type does not give or the values do not fill (the program rule, a missing value,
+/// the prompt's position, the size), or [`LaunchFault::NoPlaceForPrompt`].
+pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchError> {
+    let prompt = ask.prompt.as_ref();
+    match &ask.who {
+        LaunchWho::Type { name, start_folder } => {
+            let none = |fault| stop(LaunchStep::Line, RecordState::NoneSaved, fault);
+            let folder = folder_text(start_folder).map_err(none)?;
+            let line = type_line(&ask.settings, prompt, name, folder)
+                .await
+                .map_err(none)?;
+            Ok(preview_of(line, &["name", "id"], prompt))
+        }
+        LaunchWho::Saved { name } => {
+            let record = saved_record(&ask.settings, name).await?;
+            let line = saved_line(&ask.settings, prompt, &record)
+                .await
+                .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
+            Ok(preview_of(line, &[], prompt))
+        }
+    }
+}
+
+/// What every step of one launch reads: the parts of its [`LaunchAsk`] but the agent and the
+/// prompt.
+struct Context<'a> {
+    settings: &'a SettingsDb,
+    dirs: &'a DataDirs,
+    extra: &'a [String],
+    home: Option<&'a Path>,
+    program: &'a GateProgram,
+    search_path: Option<&'a OsStr>,
+}
+
+impl Context<'_> {
+    /// Checks that the filled `line` gives a child, and that its program is on the search path.
+    fn check_program(&self, line: &AgentTypeStartLine) -> Result<(), (LaunchStep, LaunchFault)> {
+        let spec = child_spec(line, self.extra, self.home, NAME_STAND_IN)
+            .map_err(|fault| (LaunchStep::Line, fault))?;
+        program_path(&spec, self.search_path).map_err(|fault| (LaunchStep::Program, fault))?;
+        Ok(())
+    }
+}
+
+/// A launch whose record exists and is starting, with what the rest of the launch needs.
+struct Begun {
+    short_id: ShortId,
+    name: String,
+    type_id: String,
+    type_name: String,
+    start_folder: String,
+    working_folder: Option<String>,
+    prompt: Option<String>,
+    uses_board_config: bool,
+    /// The host claim a new record names, held until the launch ends.
+    host: Option<Arc<AgentHost>>,
+}
+
+/// Starts one agent's program in this terminal under one record, and waits for its end.
+///
+/// On [`LaunchWho::Type`] the line is checked and the program found before anything is saved;
+/// then a prompt file is taken, this process claims its place as a host of agents, and the
+/// record is drawn and saved with no name given and no terminal. On [`LaunchWho::Saved`] the
+/// starting record that holds the name is read; then the line is checked, the program found
+/// and a prompt file taken. Then, on both: the board entry is minted from the record when the
+/// line has a `{board_config}` slot; the line is filled with the record's values; `starting`
+/// is called; the program starts with no shell, by its absolute path, in the record's start
+/// folder, with the terminal's input and output; the record is marked living; the launch waits,
+/// taking in the terminal's interrupt, quit and hangup signals; and the record is marked ended.
+///
+/// Every stop after a record of this launch exists removes it, as a starting record only, and
+/// removes the run folder the mint made. A saved start stopped by [`LaunchFault::NoHome`]
+/// leaves its record as found: the fault is in the caller's environment, not in the record. A failed bind stops the program, waits for it, and
+/// then removes both.
+///
+/// # Errors
+/// [`LaunchError`], with the step, what was left of the record and the run folder, and the
+/// fault: every refusal [`launch_preview`] gives; [`LaunchFault::ProgramNotFound`];
+/// [`LaunchFault::PromptFile`]; [`LaunchFault::HostClaim`]; [`LaunchFault::SessionsFolder`];
+/// [`LaunchFault::Draw`]; [`LaunchFault::Mint`]; [`LaunchFault::Line`] at the fill;
+/// [`LaunchFault::NotText`]; [`LaunchFault::BeforeWord`]; [`LaunchFault::NoHome`];
+/// [`LaunchFault::Signals`];
+/// [`LaunchFault::Spawn`]; [`LaunchFault::Bind`]; [`LaunchFault::Wait`]. How the program
+/// ended is never an error: it is [`Launched::end`].
+pub async fn launch_agent(
+    ask: LaunchAsk,
+    starting: impl FnOnce(&Starting),
+) -> Result<Launched, LaunchError> {
+    let LaunchAsk {
+        settings,
+        dirs,
+        who,
+        prompt,
+        extra,
+        home,
+        program,
+        search_path,
+    } = ask;
+    let context = Context {
+        settings: &settings,
+        dirs: &dirs,
+        extra: &extra,
+        home: home.as_deref(),
+        program: &program,
+        search_path: search_path.as_deref(),
+    };
+    let begun = match who {
+        LaunchWho::Type { name, start_folder } => {
+            Box::pin(new_start(&context, prompt, &name, &start_folder)).await?
+        }
+        LaunchWho::Saved { name } => Box::pin(saved_start(&context, prompt, &name)).await?,
+    };
+    Box::pin(run_begun(&context, begun, starting)).await
+}
+
+/// Checks the line, finds the program and takes the prompt, then draws and saves a new record of
+/// the type `type_name`. Every stop here leaves no record of this launch saved.
+async fn new_start(
+    context: &Context<'_>,
+    prompt: Option<PromptFrom>,
+    type_name: &str,
+    start_folder: &Path,
+) -> Result<Begun, LaunchError> {
+    let none = |(step, fault): (LaunchStep, LaunchFault)| stop(step, RecordState::NoneSaved, fault);
+    let folder = folder_text(start_folder).map_err(|fault| none((LaunchStep::Line, fault)))?;
+    let line = type_line(context.settings, prompt.as_ref(), type_name, folder)
+        .await
+        .map_err(|fault| none((LaunchStep::Line, fault)))?;
+    context.check_program(&line).map_err(none)?;
+    let prompt = prompt_text(prompt, context.dirs)
+        .map_err(|fault| none((LaunchStep::PromptFile, fault)))?;
+    let host = AgentHost::claim(context.dirs.agent_hosts().path.as_std_path())
+        .map(Arc::new)
+        .map_err(|err| none((LaunchStep::Host, LaunchFault::HostClaim(err))))?;
+    let admission = board_admission(context.dirs)
+        .map_err(|err| none((LaunchStep::Record, LaunchFault::SessionsFolder(err))))?;
+    let drawn = draw_agent(DrawAgent {
+        settings: context.settings.clone(),
+        admission,
+        type_id: line.agent_type.id.clone(),
+        name: None,
+        terminal: None,
+        start_folder: folder.to_owned(),
+        hylla_made_start_folder: false,
+        working_folder: None,
+        started_at: SystemTime::now(),
+        host: Some(Arc::clone(&host)),
+    })
+    .await
+    .map_err(|err| {
+        // These two may leave the draw's record; its own error says why.
+        let record = if matches!(
+            err,
+            AgentStartError::RemoveRefusedStart { .. } | AgentStartError::OwnerLost
+        ) {
+            RecordState::NotConfirmed
+        } else {
+            RecordState::NoneSaved
+        };
+        stop(LaunchStep::Record, record, LaunchFault::Draw(Box::new(err)))
+    })?;
+    Ok(Begun {
+        short_id: drawn.short_id,
+        name: drawn.name,
+        type_id: line.agent_type.id,
+        type_name: line.agent_type.declaration.name,
+        start_folder: folder.to_owned(),
+        working_folder: None,
+        prompt,
+        uses_board_config: line.uses_board_config,
+        host: Some(host),
+    })
+}
+
+/// Reads the starting record that holds `name`, then checks its line, finds the program and
+/// takes the prompt. A stop at the read, or for a missing home folder, leaves the record as
+/// found; every other stop removes it.
+async fn saved_start(
+    context: &Context<'_>,
+    prompt: Option<PromptFrom>,
+    name: &str,
+) -> Result<Begun, LaunchError> {
+    let record = saved_record(context.settings, name).await?;
+    let short_id = record.agent.short_id.clone();
+    let checked = match saved_line(context.settings, prompt.as_ref(), &record).await {
+        Ok(line) => context.check_program(&line).map(|()| line),
+        Err(fault) => Err((LaunchStep::Line, fault)),
+    };
+    let checked = checked.and_then(|line| {
+        prompt_text(prompt, context.dirs)
+            .map(|prompt| (line, prompt))
+            .map_err(|fault| (LaunchStep::PromptFile, fault))
+    });
+    let (line, prompt) = match checked {
+        Ok(found) => found,
+        Err((step, fault @ LaunchFault::NoHome)) => {
+            return Err(stop(step, RecordState::LeftAsFound, fault));
+        }
+        Err((step, fault)) => {
+            return Err(undone(context.settings, &short_id, None, step, fault).await);
+        }
+    };
+    let agent = record.agent;
+    Ok(Begun {
+        short_id,
+        name: agent.name,
+        type_id: agent.type_id,
+        type_name: line.agent_type.declaration.name,
+        start_folder: String::from(agent.start_folder),
+        working_folder: agent.working_folder.map(String::from),
+        prompt,
+        uses_board_config: line.uses_board_config,
+        host: None,
+    })
+}
+
+/// Removes the starting record `short_id` and the run `folder`, when there is one, and gives
+/// the stop at `step` with what was left.
+async fn undone(
+    settings: &SettingsDb,
+    short_id: &ShortId,
+    folder: Option<&Path>,
+    step: LaunchStep,
+    source: LaunchFault,
+) -> LaunchError {
+    let folder = match folder {
+        Some(folder) => Some(remove_folder(folder).await),
+        None => None,
+    };
+    LaunchError {
+        step,
+        record: remove_record(settings, short_id).await,
+        folder,
+        source,
+    }
+}
+
+/// Removes the starting record `short_id`, and says what was done. A refused removal is logged
+/// with its cause, which the record state does not carry.
+async fn remove_record(settings: &SettingsDb, short_id: &ShortId) -> RecordState {
+    match settings.agent_record_remove_failed_start(short_id).await {
+        Ok(()) => RecordState::Removed,
+        Err(err) => {
+            tracing::warn!(
+                short_id = %short_id,
+                error = %err,
+                "the record of a stopped launch could not be removed; it may still hold its name"
+            );
+            RecordState::NotRemoved {
+                short_id: short_id.clone(),
+            }
+        }
+    }
+}
+
+/// Removes the run folder `folder`, and says what was done. A folder already gone counts as
+/// removed.
+async fn remove_folder(folder: &Path) -> FolderLeft {
+    match tokio::fs::remove_dir_all(folder).await {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => FolderLeft::NotRemoved(err),
+        _ => FolderLeft::Removed,
+    }
+}
+
+/// The record state a mint's `RecordLeft` says, for the record `short_id`.
+fn record_state(left: &RecordLeft, short_id: &ShortId) -> RecordState {
+    match left {
+        RecordLeft::Removed => RecordState::Removed,
+        RecordLeft::NotRemoved(_) => RecordState::NotRemoved {
+            short_id: short_id.clone(),
+        },
+        RecordLeft::LeftAsFound => RecordState::LeftAsFound,
+    }
+}
+
+/// A copy of what a mint left of its run folder. The error inside is copied by its kind and its
+/// words.
+fn folder_copy(left: &FolderLeft) -> FolderLeft {
+    match left {
+        FolderLeft::Removed => FolderLeft::Removed,
+        FolderLeft::NotRemoved(err) => {
+            FolderLeft::NotRemoved(std::io::Error::new(err.kind(), err.to_string()))
+        }
+    }
+}
+
+/// The stop a failed mint gives. The mint removed the record and its folder where its rule says
+/// so; a record it did not touch, after a read that failed, is removed here.
+async fn mint_stop(settings: &SettingsDb, short_id: &ShortId, err: MintSavedError) -> LaunchError {
+    let (record, folder) = match &err {
+        MintSavedError::Mint { record, .. } => (record_state(record, short_id), None),
+        MintSavedError::NameDiffers { record, folder, .. } => {
+            (record_state(record, short_id), Some(folder_copy(folder)))
+        }
+        MintSavedError::NotFound { .. } | MintSavedError::NotStarting { .. } => {
+            (RecordState::LeftAsFound, None)
+        }
+        MintSavedError::Read(_) => (remove_record(settings, short_id).await, None),
+    };
+    LaunchError {
+        step: LaunchStep::Mint,
+        record,
+        folder,
+        source: LaunchFault::Mint(Box::new(err)),
+    }
+}
+
+/// Mints the board entry when the line needs it, fills the line and makes the child, then
+/// starts it and waits for its end.
+async fn run_begun(
+    context: &Context<'_>,
+    begun: Begun,
+    starting: impl FnOnce(&Starting),
+) -> Result<Launched, LaunchError> {
+    let settings = context.settings;
+    let minted = if begun.uses_board_config {
+        let ask = MintSaved {
+            settings,
+            dirs: context.dirs,
+            short_id: &begun.short_id,
+            program: context.program,
+            server_name: BOARD_SERVER,
+            probe_timeout: PROBE_TIMEOUT,
+        };
+        match Box::pin(mint_saved(ask)).await {
+            Ok(minted) => Some(minted),
+            Err(err) => return Err(mint_stop(settings, &begun.short_id, err).await),
+        }
+    } else {
+        None
+    };
+    let board_config = minted
+        .as_ref()
+        .map(|minted| minted.connection.config_path.as_path());
+    let folder = minted
+        .as_ref()
+        .map(|minted| minted.connection.run.root().as_std_path());
+    let (spec, program) = match child_of(context, &begun, board_config).await {
+        Ok(child) => child,
+        Err((step, fault)) => {
+            return Err(undone(settings, &begun.short_id, folder, step, fault).await);
+        }
+    };
+    starting(&Starting {
+        short_id: begun.short_id.clone(),
+        name: begun.name.clone(),
+        type_name: begun.type_name.clone(),
+        folder: PathBuf::from(&begun.start_folder),
+    });
+    let end = run_child(context, &begun, &spec, program, folder).await?;
+    let end_write = settings
+        .agent_record_mark_ended(&begun.short_id, SystemTime::now().into())
+        .await
+        .map(|_ended| ());
+    // The host claim the record names is let go only once the record is marked ended.
+    drop(begun.host);
+    Ok(Launched {
+        short_id: begun.short_id,
+        name: begun.name,
+        end,
+        end_write,
+    })
+}
+
+/// Starts the child of `spec` from `program` in the record's start folder, binds the record
+/// living, and waits for the child's end. A stop before the bind holds removes the record and
+/// the run `folder`; a failed wait stops the child and marks the record ended.
+async fn run_child(
+    context: &Context<'_>,
+    begun: &Begun,
+    spec: &ChildSpec,
+    program: PathBuf,
+    folder: Option<&Path>,
+) -> Result<ChildEnd, LaunchError> {
+    let (settings, short_id) = (context.settings, &begun.short_id);
+    let mut signals = match Signals::take() {
+        Ok(signals) => signals,
+        Err(err) => {
+            let fault = LaunchFault::Signals(err);
+            return Err(undone(settings, short_id, folder, LaunchStep::Signals, fault).await);
+        }
+    };
+    let mut command = command_of(&program, spec, Path::new(&begun.start_folder));
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(cause) => {
+            let fault = LaunchFault::Spawn { program, cause };
+            return Err(undone(settings, short_id, folder, LaunchStep::Spawn, fault).await);
+        }
+    };
+    if let Err(err) = settings.agent_record_mark_living(short_id).await {
+        stop_child(&mut child).await;
+        let fault = LaunchFault::Bind(Box::new(err));
+        return Err(undone(settings, short_id, folder, LaunchStep::Bind, fault).await);
+    }
+    match signals.wait(&mut child).await {
+        Ok(status) => Ok(child_end(status)),
+        Err(err) => {
+            stop_child(&mut child).await;
+            let ended = settings
+                .agent_record_mark_ended(short_id, SystemTime::now().into())
+                .await;
+            let record = match ended {
+                Ok(_ended) => RecordState::MarkedEnded,
+                Err(_) => RecordState::LeftLiving {
+                    short_id: short_id.clone(),
+                },
+            };
+            Err(LaunchError {
+                step: LaunchStep::Wait,
+                record,
+                folder: None,
+                source: LaunchFault::Wait(err),
+            })
+        }
+    }
+}
+
+/// The command that starts the file `program` by its absolute path with `spec`'s arguments and
+/// variables, in `folder`, with the terminal's input and output. No shell reads it.
+fn command_of(program: &Path, spec: &ChildSpec, folder: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command.args(&spec.args);
+    for (name, value) in &spec.envs {
+        command.env(name, value);
+    }
+    command
+        .current_dir(folder)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    command
+}
+
+/// The line filled with the record's values and the board entry at `board_config`, made into
+/// the child, and the program's absolute path.
+async fn child_of(
+    context: &Context<'_>,
+    begun: &Begun,
+    board_config: Option<&Path>,
+) -> Result<(ChildSpec, PathBuf), (LaunchStep, LaunchFault)> {
+    let not_text = LaunchFault::NotText {
+        what: "board entry's path",
+    };
+    let board_config = match board_config {
+        Some(path) => Some(path.to_str().ok_or((LaunchStep::Fill, not_text))?),
+        None => None,
+    };
+    let facts = Facts {
+        name: &begun.name,
+        id: begun.short_id.as_str(),
+        start_folder: &begun.start_folder,
+        working_folder: begun.working_folder.as_deref(),
+        board_config,
+        prompt: begun.prompt.as_deref(),
+    };
+    let line = filled(context.settings, AgentTypeKey::Id(&begun.type_id), &facts)
+        .await
+        .map_err(|fault| (LaunchStep::Fill, fault))?;
+    let spec = child_spec(&line, context.extra, context.home, &begun.name)
+        .map_err(|fault| (LaunchStep::Fill, fault))?;
+    let program =
+        program_path(&spec, context.search_path).map_err(|fault| (LaunchStep::Program, fault))?;
+    Ok((spec, program))
+}
+
+/// Stops a started child and waits for it, so it is gone before its record is removed.
+async fn stop_child(child: &mut tokio::process::Child) {
+    // WHY ignored: a child that already ended cannot be stopped, and the wait after it reaps it
+    // either way; the stop's own result says nothing the caller acts on.
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+}
+
+/// How `status` says the child ended.
+fn child_end(status: std::process::ExitStatus) -> ChildEnd {
+    use std::os::unix::process::ExitStatusExt as _;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => ChildEnd::Exited(code),
+        (None, Some(signal)) => ChildEnd::Signalled(signal),
+        (None, None) => ChildEnd::Unknown,
+    }
+}
+
+/// The streams that take in the terminal's interrupt, quit and hangup signals while the launch
+/// waits. Made before the child starts, so no signal in between ends the launch first. A
+/// caught signal goes back to its default in the child when it starts its program.
+struct Signals {
+    interrupt: tokio::signal::unix::Signal,
+    quit: tokio::signal::unix::Signal,
+    hangup: tokio::signal::unix::Signal,
+}
+
+impl Signals {
+    /// Makes the three streams.
+    fn take() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            quit: signal(SignalKind::quit())?,
+            hangup: signal(SignalKind::hangup())?,
+        })
+    }
+
+    /// Waits for `child`'s end. A signal is taken in and the wait goes on: the terminal gives
+    /// it to the child too, and the child decides whether it ends.
+    async fn wait(
+        &mut self,
+        child: &mut tokio::process::Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        loop {
+            tokio::select! {
+                status = child.wait() => return status,
+                _ = self.interrupt.recv() => {}
+                _ = self.quit.recv() => {}
+                _ = self.hangup.recv() => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use hylla_config::{Cascade, DATA_DIR_VAR, Layer, resolve_data_dirs};
+    use hylla_settings::{NewAgentRecord, ProfileName, StartEntry};
+
+    use super::*;
+
+    /// The home folder the child-spec tests resolve `$HOME` to.
+    const HOME: &str = "/home/someone";
+
+    /// A data root under a temp folder that is removed when this is dropped; its settings with
+    /// the shipped start rows and agent types; and a folder holding a stand-in `claude` and a
+    /// stand-in `codex`.
+    struct Fixture {
+        temp: tempfile::TempDir,
+        settings: SettingsDb,
+        dirs: DataDirs,
+        bin: PathBuf,
+    }
+
+    async fn fixture() -> Fixture {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(std::iter::once((
+            DATA_DIR_VAR.to_owned(),
+            temp.path().to_str().expect("utf8").to_owned(),
+        ))));
+        let dirs = resolve_data_dirs(&cascade, None).expect("data dirs");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_start_rows()
+            .await
+            .expect("the shipped start rows");
+        settings
+            .seed_default_agent_types()
+            .await
+            .expect("the shipped agent types");
+        let bin = temp.path().join("bin");
+        stand_in(&bin, "claude");
+        stand_in(&bin, "codex");
+        Fixture {
+            temp,
+            settings,
+            dirs,
+            bin,
+        }
+    }
+
+    /// Puts an executable stand-in for the program `word` in `folder`. No test runs it.
+    fn stand_in(folder: &Path, word: &str) {
+        std::fs::create_dir_all(folder).expect("the stand-in's folder");
+        let program = folder.join(word);
+        std::fs::write(&program, "#!/bin/sh\nexit 3\n").expect("the stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in's mode");
+    }
+
+    /// Writes `text` to `path` with `mode`.
+    fn private_text(path: &Path, text: &[u8], mode: u32) {
+        std::fs::write(path, text).expect("the prompt file");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the prompt file's mode");
+    }
+
+    impl Fixture {
+        /// What a launch of `who` with `prompt` takes in this fixture.
+        fn ask(&self, who: LaunchWho, prompt: Option<PromptFrom>) -> LaunchAsk {
+            LaunchAsk {
+                settings: self.settings.clone(),
+                dirs: self.dirs.clone(),
+                who,
+                prompt,
+                extra: Vec::new(),
+                home: Some(self.temp.path().join("home")),
+                program: GateProgram::new("/fixture/hylla").expect("an absolute program"),
+                search_path: Some(self.bin.clone().into_os_string()),
+            }
+        }
+
+        /// The id of the stored agent type `name`.
+        async fn type_id(&self, name: &str) -> String {
+            self.settings
+                .agent_type_list(None)
+                .await
+                .expect("the types")
+                .items
+                .into_iter()
+                .find(|row| row.declaration.name == name)
+                .expect("the type is stored")
+                .id
+        }
+
+        /// Stores a copy of the shipped builder type as `name`, with `profile` and `rule`.
+        async fn add_type(&self, name: &str, profile: &str, rule: &str) {
+            let builder = self.type_id("builder").await;
+            let mut declared = self
+                .settings
+                .agent_type_get(&builder)
+                .await
+                .expect("the builder")
+                .expect("the builder is stored")
+                .declaration;
+            declared.name = name.to_owned();
+            declared.profile = profile.to_owned();
+            declared.naming_rule = rule.to_owned();
+            self.settings
+                .agent_type_upsert(None, &declared.stated())
+                .await
+                .expect("the type is stored");
+        }
+
+        /// Saves a starting record of the type `type_name` that holds `name`, and its short id.
+        async fn save(&self, type_name: &str, name: &str) -> ShortId {
+            let short_id = ShortId::parse("abcdef").expect("a short id");
+            let record = NewAgentRecord {
+                short_id: short_id.clone(),
+                name: name.to_owned(),
+                type_id: self.type_id(type_name).await,
+                terminal: None,
+                start_folder: self.temp.path().to_str().expect("utf8").into(),
+                hylla_made_start_folder: false,
+                working_folder: None,
+                started_at: SystemTime::now().into(),
+                host: None,
+            };
+            self.settings
+                .agent_record_save(&record)
+                .await
+                .expect("the record is saved");
+            short_id
+        }
+
+        /// The stored record of `short_id`, when there is one.
+        async fn record(&self, short_id: &ShortId) -> Option<AgentRecord> {
+            self.settings
+                .agent_record_get(short_id)
+                .await
+                .expect("the record read")
+        }
+    }
+
+    /// The shipped builder's line, filled as a launch of `builder7` fills it.
+    async fn builder_line(settings: &SettingsDb, prompt: Option<&str>) -> AgentTypeStartLine {
+        let values = Values {
+            name: Some("builder7"),
+            id: Some("abcdef"),
+            start_folder: Some("/work/start"),
+            board_config: Some("/runs/agent-abcdef/claude/board.json"),
+            prompt,
+            ..Values::default()
+        };
+        settings
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &values)
+            .await
+            .expect("the builder's line")
+    }
+
+    /// The variables of `spec` whose names start with `prefix`, in order.
+    fn envs_named<'a>(spec: &'a ChildSpec, prefix: &str) -> Vec<(&'a str, &'a OsStr)> {
+        spec.envs
+            .iter()
+            .filter(|(name, _)| name.starts_with(prefix))
+            .map(|(name, value)| (name.as_str(), value.as_os_str()))
+            .collect()
+    }
+
+    /// The prompt stays one word, spaces, quotes and a line break and all, and the caller's
+    /// extra words go before the prompt's guard, so the prompt still follows the value of
+    /// `--append-system-prompt`.
+    ///
+    /// Red: in `child_spec`, change
+    /// `.map_or(args.len(), |extra_at| extra_at.saturating_sub(at + 1))` to
+    /// `.map_or(args.len(), |_| args.len() - 1)`, which puts the extra words at the prompt.
+    #[tokio::test]
+    async fn child_spec_keeps_the_prompt_as_one_word_and_extra_words_before_its_guard() {
+        let f = fixture().await;
+        let prompt = "a b \"c\" 'd'\ne";
+        let line = builder_line(&f.settings, Some(prompt)).await;
+        let extra = vec!["--extra-one".to_owned(), "two".to_owned()];
+        let spec = child_spec(&line, &extra, Some(Path::new(HOME)), "builder7").expect("a child");
+        let guard = spec
+            .args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .expect("the guard");
+        assert_eq!(spec.program, "claude");
+        assert_eq!(
+            spec.args[guard - 2..],
+            [
+                "--extra-one",
+                "two",
+                "--append-system-prompt",
+                "Your Hylla agent type is builder.",
+                prompt
+            ]
+        );
+    }
+
+    /// Each before word is a variable on the child, its `$HOME` made the home folder given,
+    /// and no before word is an argument.
+    ///
+    /// Red: in `child_spec`, change
+    /// `envs.push((name.to_owned(), with_home(value, home)?));` to
+    /// `envs.push((name.to_owned(), OsString::from(value)));`.
+    #[tokio::test]
+    async fn child_spec_resolves_home_and_splits_before_words() {
+        let f = fixture().await;
+        let line = builder_line(&f.settings, None).await;
+        let spec = child_spec(&line, &[], Some(Path::new(HOME)), "builder7").expect("a child");
+        assert_eq!(
+            envs_named(&spec, "CLAUDE_"),
+            [
+                (
+                    "CLAUDE_CONFIG_DIR",
+                    OsStr::new("/home/someone/.claude-hylla")
+                ),
+                ("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", OsStr::new("1")),
+                ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", OsStr::new("733000")),
+            ]
+        );
+        assert_eq!(spec.program, "claude");
+        assert_eq!(spec.args.first().map(String::as_str), Some("--mcp-config"));
+        assert!(
+            !spec.args.iter().any(|arg| arg.starts_with("CLAUDE_")),
+            "a before word is no argument"
+        );
+    }
+
+    /// The child gets the agent's name and type as variables, each set once from the record and
+    /// the type, even when a before word sets them.
+    ///
+    /// Red: in `child_spec`, change
+    /// `if name == AGENT_NAME_VAR || name == AGENT_TYPE_VAR {` to `if name.is_empty() {`.
+    #[tokio::test]
+    async fn the_child_gets_the_agents_name_and_type_as_variables() {
+        let f = fixture().await;
+        let mut line = builder_line(&f.settings, None).await;
+        assert_eq!(line.words[0].source, LineSource::Before);
+        line.words[0]
+            .text
+            .push_str(" HYLLA_AGENT_NAME=someone-else HYLLA_AGENT_TYPE=other");
+        let spec = child_spec(&line, &[], Some(Path::new(HOME)), "builder7").expect("a child");
+        assert_eq!(
+            envs_named(&spec, "HYLLA_AGENT_"),
+            [
+                (AGENT_NAME_VAR, OsStr::new("builder7")),
+                (AGENT_TYPE_VAR, OsStr::new("builder")),
+            ]
+        );
+    }
+
+    /// The program is found on the caller's search path. A before word that sets `PATH` sets
+    /// it on the child and does not change which file starts.
+    ///
+    /// Red: in `program_path`, change
+    /// `find_program(&spec.program, search_path).ok_or_else(|| LaunchFault::ProgramNotFound {`
+    /// to `find_program(&spec.program, spec.envs.iter().find(|(name, _)| name == "PATH")
+    /// .map(|(_, path)| path.as_os_str())).ok_or_else(|| LaunchFault::ProgramNotFound {`.
+    #[tokio::test]
+    async fn the_program_is_found_through_the_callers_path_not_a_before_word() {
+        let f = fixture().await;
+        let elsewhere = f.temp.path().join("elsewhere");
+        stand_in(&elsewhere, "claude");
+        let mut line = builder_line(&f.settings, None).await;
+        line.words[0].text = format!("PATH={}", elsewhere.display());
+        let spec = child_spec(&line, &[], Some(Path::new(HOME)), "builder7").expect("a child");
+        assert_eq!(
+            envs_named(&spec, "PATH"),
+            [("PATH", elsewhere.as_os_str())],
+            "the before word still sets PATH on the child"
+        );
+        let found = program_path(&spec, Some(f.bin.as_os_str())).expect("the program");
+        assert_eq!(found, f.bin.join("claude"));
+    }
+
+    /// The child is started by the found file's absolute path, so the `PATH` a before word sets
+    /// on the child cannot choose another file.
+    ///
+    /// Red: in `command_of`, change `let mut command = tokio::process::Command::new(program);` to
+    /// `let mut command = tokio::process::Command::new(&spec.program);`.
+    #[tokio::test]
+    async fn the_child_is_started_by_the_found_files_absolute_path() {
+        let f = fixture().await;
+        let mut line = builder_line(&f.settings, None).await;
+        line.words[0].text = format!("PATH={}", f.temp.path().join("elsewhere").display());
+        let spec = child_spec(&line, &[], Some(Path::new(HOME)), "builder7").expect("a child");
+        let found = program_path(&spec, Some(f.bin.as_os_str())).expect("the program");
+        let command = command_of(&found, &spec, f.temp.path());
+        assert_eq!(command.as_std().get_program(), f.bin.join("claude").as_os_str());
+    }
+
+    /// The extra words go at the end of the line when the line gives no place for them: here
+    /// the prompt's part drops out, and with it the place.
+    ///
+    /// Red: in `child_spec`, change
+    /// `.map_or(args.len(), |extra_at| extra_at.saturating_sub(at + 1))` to
+    /// `.map_or(0, |extra_at| extra_at.saturating_sub(at + 1))`.
+    #[tokio::test]
+    async fn extra_words_go_at_the_end_when_the_line_gives_no_place() {
+        let f = fixture().await;
+        let line = builder_line(&f.settings, None).await;
+        assert_eq!(line.extra_at, None, "control: no prompt, no place");
+        let extra = vec!["--extra-one".to_owned(), "two".to_owned()];
+        let spec = child_spec(&line, &extra, Some(Path::new(HOME)), "builder7").expect("a child");
+        assert_eq!(spec.args[spec.args.len() - 2..], ["--extra-one", "two"]);
+        assert_eq!(spec.args.first().map(String::as_str), Some("--mcp-config"));
+    }
+
+    /// Only an executable file in an absolute folder of the search path is found, and a word
+    /// that holds a `/` finds nothing.
+    ///
+    /// Red: in `find_program`, change `.filter(|folder| folder.is_absolute())` to
+    /// `.filter(|_| true)`. The same test is red when `|| word.contains('/')` is dropped, or
+    /// when `meta.permissions().mode() & 0o111 != 0` is made `true`.
+    #[test]
+    fn the_program_search_skips_relative_folders_and_files_no_one_may_run() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let relative = temp.path().join("relative");
+        stand_in(&relative, "claude");
+        let closed = temp.path().join("closed");
+        stand_in(&closed, "claude");
+        let no_one_may_run = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(closed.join("claude"), no_one_may_run).expect("the mode");
+        let bin = temp.path().join("bin");
+        stand_in(&bin, "claude");
+        let here = std::env::current_dir().expect("the test's folder");
+        let up: PathBuf = here.components().map(|_| "..").collect();
+        let relative = up.join(relative.strip_prefix("/").expect("an absolute temp folder"));
+        assert!(relative.join("claude").is_file(), "control: the relative folder holds one");
+        let search = std::env::join_paths([relative, closed, bin.clone()]).expect("a search path");
+        assert_eq!(find_program("claude", Some(search.as_os_str())), Some(bin.join("claude")));
+        assert_eq!(find_program("./claude", Some(bin.as_os_str())), None);
+    }
+
+    /// A private prompt file is read whole, line breaks and all, and then removed.
+    ///
+    /// Red: in `take_prompt_file`, change
+    /// `std::fs::remove_file(path).map_err(|err| fail(PromptFileFault::NotRemoved(err)))?;` to
+    /// `let _ = path;`.
+    #[test]
+    fn a_prompt_file_is_read_whole_then_removed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        let text = "first line\nsecond: \u{fc} \"quoted\"\n";
+        private_text(&path, text.as_bytes(), 0o600);
+        let taken = take_prompt_file(&path, temp.path()).expect("the prompt");
+        assert_eq!(taken, text);
+        assert!(!path.exists(), "the file is removed");
+    }
+
+    /// A prompt file others may read is refused, left where it is, and its contents are not in
+    /// the words.
+    ///
+    /// Red: in `private_file`, change `if meta.mode() & 0o077 != 0 {` to
+    /// `if meta.mode() & 0o000 != 0 {`.
+    #[test]
+    fn a_prompt_file_open_to_others_is_refused_and_left() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        private_text(&path, b"secret-prompt-words", 0o644);
+        let err = take_prompt_file(&path, temp.path()).expect_err("open to others");
+        assert!(matches!(err.why, PromptFileFault::OpenToOthers), "{err:?}");
+        assert!(path.exists(), "a refused file is left");
+        let words = err.to_string();
+        assert!(words.contains("prompt"), "{words}");
+        assert!(!words.contains("secret-prompt-words"), "{words}");
+    }
+
+    /// A prompt file that is not there is refused as missing.
+    ///
+    /// Red: in `take_prompt_file`, change
+    /// `Err(err) if err.kind() == std::io::ErrorKind::NotFound => {` to `Err(_) if false => {`.
+    #[test]
+    fn a_missing_prompt_file_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("no-such-prompt");
+        let err = take_prompt_file(&path, temp.path()).expect_err("missing");
+        assert!(matches!(err.why, PromptFileFault::Missing), "{err:?}");
+        assert_eq!(err.path, path);
+    }
+
+    /// A prompt file whose owner is not the owner of the data folder is refused and left. The
+    /// root folder stands in for a data folder another user owns.
+    ///
+    /// Red: in `private_file`, change `if meta.uid() != owner {` to `if false {`.
+    #[test]
+    fn a_prompt_file_of_another_owner_is_refused_and_left() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        private_text(&path, b"hello", 0o600);
+        let err = take_prompt_file(&path, Path::new("/")).expect_err("not the owner's");
+        assert!(matches!(err.why, PromptFileFault::NotYours), "{err:?}");
+        assert!(path.exists(), "a refused file is left");
+    }
+
+    /// A link to a private file is refused as no regular file, and the link and its target
+    /// are both left.
+    ///
+    /// Red: in `take_prompt_file`, change `let seen = match std::fs::symlink_metadata(path) {`
+    /// to `let seen = match std::fs::metadata(path) {`.
+    #[test]
+    fn a_link_to_a_prompt_file_is_refused_and_left() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("prompt");
+        private_text(&target, b"hello", 0o600);
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("the link");
+        let err = take_prompt_file(&link, temp.path()).expect_err("a link");
+        assert!(matches!(err.why, PromptFileFault::NotAFile), "{err:?}");
+        assert!(link.exists() && target.exists(), "the link and its target are left");
+    }
+
+    /// A prompt file with a second name is refused and left: removing one name would leave its
+    /// text on disk.
+    ///
+    /// Red: in `private_file`, change `if meta.nlink() != 1 {` to `if false {`.
+    #[test]
+    fn a_prompt_file_with_a_second_name_is_refused_and_left() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        private_text(&path, b"hello", 0o600);
+        let second = temp.path().join("second");
+        std::fs::hard_link(&path, &second).expect("the second name");
+        let err = take_prompt_file(&path, temp.path()).expect_err("two names");
+        assert!(matches!(err.why, PromptFileFault::Linked), "{err:?}");
+        assert!(path.exists() && second.exists(), "both names are left");
+    }
+
+    /// A prompt file given by a relative path is refused.
+    ///
+    /// Red: in `take_prompt_file`, change `if !path.is_absolute() {` to `if false {`.
+    #[test]
+    fn a_relative_prompt_file_path_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let err = take_prompt_file(Path::new("prompt"), temp.path()).expect_err("relative");
+        assert!(matches!(err.why, PromptFileFault::NotAbsolute), "{err:?}");
+    }
+
+    /// A prompt file that is not UTF-8 is refused and left.
+    ///
+    /// Red: in `take_prompt_file`, change
+    /// `let text = String::from_utf8(bytes).map_err(|_| fail(PromptFileFault::NotText))?;` to
+    /// `let text = String::from_utf8_lossy(&bytes).into_owned();`.
+    #[test]
+    fn a_prompt_file_that_is_not_text_is_refused_and_left() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        private_text(&path, &[0xff, 0xfe, 0x00], 0o600);
+        let err = take_prompt_file(&path, temp.path()).expect_err("not text");
+        assert!(matches!(err.why, PromptFileFault::NotText), "{err:?}");
+        assert!(path.exists(), "a refused file is left");
+    }
+
+    /// A prompt for a type whose profile has no place for one is refused before anything is
+    /// saved: no record, no short id given, and nothing started.
+    ///
+    /// Red: in `filled`, change `if facts.prompt.is_some() && !line.has_prompt_place {` to
+    /// `if false {`.
+    #[tokio::test]
+    async fn a_prompt_with_no_place_is_refused_before_anything_is_saved() {
+        let f = fixture().await;
+        let only_program = StartEntry {
+            component: ProfileName::parse("claude-program").expect("a name"),
+            optional: false,
+        };
+        f.settings
+            .start_profile_create(
+                &ProfileName::parse("no-prompt").expect("a name"),
+                "",
+                &[only_program],
+            )
+            .await
+            .expect("the profile");
+        f.add_type("quiet", "no-prompt", "{type}{n}").await;
+        let who = LaunchWho::Type {
+            name: "quiet".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let prompt = Some(PromptFrom::Text("hello".to_owned()));
+        let mut started = false;
+        let err = launch_agent(f.ask(who, prompt), |_| started = true)
+            .await
+            .expect_err("no place for the prompt");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Line, &RecordState::NoneSaved)
+        );
+        assert!(
+            matches!(
+                &err.source,
+                LaunchFault::NoPlaceForPrompt { type_name } if type_name == "quiet"
+            ),
+            "{err:?}"
+        );
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A draw refused by the type's rule stops the launch with nothing saved and nothing
+    /// started: the rule has no counter, and its one name is held.
+    ///
+    /// Red: in `new_start`, change the draw's `RecordState::NoneSaved` (the `else` branch) to
+    /// `RecordState::NotConfirmed`.
+    #[tokio::test]
+    async fn a_failed_draw_starts_nothing() {
+        let f = fixture().await;
+        f.add_type("solo", "claude-code", "lead").await;
+        let held = f.save("solo", "lead").await;
+        let who = LaunchWho::Type {
+            name: "solo".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let mut started = false;
+        let err = launch_agent(f.ask(who, None), |_| started = true)
+            .await
+            .expect_err("no free name");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::NoneSaved)
+        );
+        assert!(
+            matches!(
+                &err.source,
+                LaunchFault::Draw(draw) if matches!(**draw, AgentStartError::Name(_))
+            ),
+            "{err:?}"
+        );
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert_eq!(given.into_iter().collect::<Vec<_>>(), [held]);
+    }
+
+    /// A saved name whose record is living is refused, and the record is left as found.
+    ///
+    /// Red: in `saved_record`, change `if record.state != AgentState::Starting {` to
+    /// `if false {`.
+    #[tokio::test]
+    async fn a_saved_name_that_is_living_is_refused() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        f.settings
+            .agent_record_mark_living(&short_id)
+            .await
+            .expect("living");
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let err = launch_agent(f.ask(who, None), |_| {})
+            .await
+            .expect_err("living");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::LeftAsFound)
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::NotStarting {
+                    state: AgentState::Living,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        let record = f.record(&short_id).await.expect("the record is kept");
+        assert_eq!(record.state, AgentState::Living);
+    }
+
+    /// A line refused after a saved name is read removes the starting record, and says so: the
+    /// prompt starts with a dash and has no `--` before it.
+    ///
+    /// Red: in `saved_start`, change
+    /// `return Err(undone(context.settings, &short_id, None, step, fault).await);` to
+    /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
+    #[tokio::test]
+    async fn a_refused_line_after_a_saved_name_is_read_removes_the_record() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let prompt = Some(PromptFrom::Text("-x".to_owned()));
+        let err = launch_agent(f.ask(who, prompt), |_| {})
+            .await
+            .expect_err("a refused line");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Line, &RecordState::Removed)
+        );
+        assert!(err.to_string().contains("record: removed"), "{err}");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+    }
+
+    /// A prompt file refused on the saved path removes the starting record, says so, and leaves
+    /// the file.
+    ///
+    /// Red: in `saved_start`, change
+    /// `return Err(undone(context.settings, &short_id, None, step, fault).await);` to
+    /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
+    #[tokio::test]
+    async fn a_refused_prompt_file_on_the_saved_path_removes_the_record() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, b"hello", 0o644);
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let err = launch_agent(f.ask(who, prompt), |_| {})
+            .await
+            .expect_err("a refused file");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::PromptFile, &RecordState::Removed)
+        );
+        assert!(err.to_string().contains("record: removed"), "{err}");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+        assert!(path.exists(), "the refused file is left");
+    }
+
+    /// A program word not on the search path stops a new start before anything is saved.
+    ///
+    /// Red: in `new_start`, change `context.check_program(&line).map_err(none)?;` to
+    /// `let _ = &line;`.
+    #[tokio::test]
+    async fn a_program_missing_on_a_new_start_saves_nothing() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let mut ask = f.ask(who, None);
+        ask.search_path = None;
+        let mut started = false;
+        let err = launch_agent(ask, |_| started = true)
+            .await
+            .expect_err("no program");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Program, &RecordState::NoneSaved)
+        );
+        assert!(
+            matches!(&err.source, LaunchFault::ProgramNotFound { word } if word == "claude"),
+            "{err:?}"
+        );
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A program word not on the search path, after a saved name is read, removes the starting
+    /// record and says so.
+    ///
+    /// Red: in `saved_start`, change
+    /// `Ok(line) => context.check_program(&line).map(|()| line),` to `Ok(line) => Ok(line),`.
+    #[tokio::test]
+    async fn a_program_missing_on_the_saved_path_removes_the_record() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let mut ask = f.ask(who, None);
+        ask.search_path = None;
+        let err = launch_agent(ask, |_| {}).await.expect_err("no program");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Program, &RecordState::Removed)
+        );
+        assert!(err.to_string().contains("record: removed"), "{err}");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+    }
+
+    /// A program that does not start removes the record its new start saved, and says so. The
+    /// `codex` line has no board entry, so no mint runs; the start folder is not there, so the
+    /// start fails and no program runs.
+    ///
+    /// Red: in `run_child`, change
+    /// `return Err(undone(settings, short_id, folder, LaunchStep::Spawn, fault).await);` to
+    /// `return Err(stop(LaunchStep::Spawn, RecordState::LeftAsFound, fault));`.
+    #[tokio::test]
+    async fn a_failed_spawn_removes_the_record() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().join("gone"),
+        };
+        let mut started = false;
+        let err = launch_agent(f.ask(who, None), |_| started = true)
+            .await
+            .expect_err("no start folder");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Spawn, &RecordState::Removed)
+        );
+        assert!(err.folder.is_none(), "no mint ran, so no run folder: {err}");
+        assert!(started, "the caller is told before the start");
+        let given: Vec<ShortId> = f
+            .settings
+            .agent_short_ids_given()
+            .await
+            .expect("ids")
+            .into_iter()
+            .collect();
+        assert_eq!(given.len(), 1, "one short id was given: {given:?}");
+        assert!(f.record(&given[0]).await.is_none(), "the record is gone");
+    }
+
+    /// A child's end says how the program ended, and gives the exit status the command ends
+    /// with: the program's own code, 128 and the number for a signal, and 1 for an end that
+    /// could not be read. The end line names the agent, and a failed end write after it.
+    ///
+    /// Red: in `ChildEnd::exit_status`, change
+    /// `Self::Signalled(signal) => u8::try_from(signal + SIGNAL_BASE).unwrap_or(u8::MAX),` to
+    /// `Self::Signalled(signal) => u8::try_from(signal).unwrap_or(u8::MAX),`.
+    #[test]
+    fn a_child_end_says_how_it_ended_and_gives_its_exit_status() {
+        for (end, words, status) in [
+            (ChildEnd::Exited(0), "exit 0", 0),
+            (ChildEnd::Exited(7), "exit 7", 7),
+            (ChildEnd::Signalled(15), "signal 15", 143),
+            (ChildEnd::Unknown, "no exit code or signal was read", 1),
+        ] {
+            assert_eq!(
+                (end.to_string(), end.exit_status()),
+                (words.to_owned(), status),
+                "{end:?}"
+            );
+        }
+        let short_id = ShortId::parse("abcdef").expect("a short id");
+        let mut launched = Launched {
+            short_id,
+            name: "builder7".to_owned(),
+            end: ChildEnd::Exited(7),
+            end_write: Ok(()),
+        };
+        assert_eq!(launched.to_string(), "builder7 ended: exit 7");
+        launched.end_write = Err(SettingsError::CorruptRow("the end".to_owned()));
+        let line = launched.to_string();
+        assert!(
+            line.starts_with("builder7 ended: exit 7; its record was not marked ended: "),
+            "{line}"
+        );
+        assert!(line.contains("the end"), "{line}");
+    }
+
+    /// A before word that uses `$HOME` is refused, in the core's words, when no home folder is
+    /// given, before anything is saved. A line with no `$HOME` needs no home folder. On a saved
+    /// start the record is left as found.
+    ///
+    /// Red: in `with_home`, change `return Err(LaunchFault::NoHome);` to
+    /// `return Ok(OsString::from(value));`. Also red: in `saved_start`, change
+    /// `Err((step, fault @ LaunchFault::NoHome)) => {` to
+    /// `Err((step, fault @ LaunchFault::NoHome)) if false => {`.
+    #[tokio::test]
+    async fn a_before_word_with_home_and_no_home_given_is_refused() {
+        let f = fixture().await;
+        let line = builder_line(&f.settings, None).await;
+        let err = child_spec(&line, &[], None, "builder7").expect_err("no home folder");
+        assert!(matches!(err, LaunchFault::NoHome), "{err:?}");
+        let mut plain = line.clone();
+        plain.words[0].text = "A=1".to_owned();
+        child_spec(&plain, &[], None, "builder7").expect("no $HOME, so no home folder is needed");
+
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let mut ask = f.ask(who, None);
+        ask.home = None;
+        let mut started = false;
+        let err = launch_agent(ask, |_| started = true)
+            .await
+            .expect_err("no home folder");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Line, &RecordState::NoneSaved)
+        );
+        assert!(matches!(err.source, LaunchFault::NoHome), "{err:?}");
+        assert!(err.to_string().contains("$HOME"), "{err}");
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+
+        let short_id = f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let mut ask = f.ask(who, None);
+        ask.home = None;
+        let err = launch_agent(ask, |_| {}).await.expect_err("no home folder");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Line, &RecordState::LeftAsFound)
+        );
+        assert!(f.record(&short_id).await.is_some(), "the saved record is kept");
+    }
+
+    /// A cause under a fault's words.
+    #[derive(Debug)]
+    struct Under(&'static str, Option<Box<Under>>);
+
+    impl std::fmt::Display for Under {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Under {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1
+                .as_deref()
+                .map(|under| under as &(dyn std::error::Error + 'static))
+        }
+    }
+
+    /// A fault's words carry its cause chain, and a cause whose words are already there is not
+    /// said twice.
+    ///
+    /// Red: in `chained`, change `words.push_str(&text);` to `words.push_str("");`. Also red:
+    /// in `LaunchFault`, change
+    /// `#[error("the program {program:?} did not start: {}", chained(.cause))]` to
+    /// `#[error("the program {program:?} did not start")]`.
+    #[test]
+    fn a_fault_says_its_cause_chain_once() {
+        let outer = Under("x-outer", Some(Box::new(Under("x-inner", None))));
+        assert_eq!(chained(&outer), "x-outer: x-inner");
+        let said = Under("x-outer: x-inner", Some(Box::new(Under("x-inner", None))));
+        assert_eq!(chained(&said), "x-outer: x-inner");
+
+        let fault = LaunchFault::Spawn {
+            program: PathBuf::from("/bin/x"),
+            cause: std::io::Error::other(outer),
+        };
+        let words = fault.to_string();
+        assert!(words.contains("x-outer: x-inner"), "{words}");
+        assert_eq!(words.matches("x-inner").count(), 1, "{words}");
+    }
+
+    /// A preview says whether the type's start profile has a place for a first prompt, and
+    /// which word holds the prompt: after the one-value flag and its value on the claude line,
+    /// after the `--` on the codex line. With no prompt there is no prompt word, and a profile
+    /// with no place is no refusal: the preview says so, in the core's words.
+    ///
+    /// Red: in `preview_of`, change `let prompt_at = prompt_index(&line.words, line.extra_at);`
+    /// to `let prompt_at = line.extra_at;`.
+    #[tokio::test]
+    async fn a_preview_says_whether_the_profile_has_a_prompt_place_and_where_the_prompt_is() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let only_program = StartEntry {
+            component: ProfileName::parse("claude-program").expect("a name"),
+            optional: false,
+        };
+        f.settings
+            .start_profile_create(
+                &ProfileName::parse("no-prompt").expect("a name"),
+                "",
+                &[only_program],
+            )
+            .await
+            .expect("the profile");
+        f.add_type("quiet", "no-prompt", "{type}{n}").await;
+        let preview = |type_name: &str, prompt: Option<&str>| {
+            let who = LaunchWho::Type {
+                name: type_name.to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+            };
+            f.ask(who, prompt.map(|text| PromptFrom::Text(text.to_owned())))
+        };
+        let prompt = "a b";
+        for (type_name, guard_words) in [("builder", 2), ("coder", 1)] {
+            let call = launch_preview(&preview(type_name, Some(prompt)))
+                .await
+                .expect("a preview");
+            assert!(call.has_prompt_place, "{type_name}");
+            let at = call.prompt_at.expect("the prompt's word");
+            assert_eq!(call.words[at].text, prompt, "{type_name}: {call:?}");
+            assert_eq!(call.extra_at, Some(at - guard_words), "{type_name}");
+            assert_eq!(call.no_prompt_place(), None, "{type_name}");
+        }
+
+        let unprompted = launch_preview(&preview("builder", None))
+            .await
+            .expect("a preview with no prompt");
+        assert!(unprompted.has_prompt_place);
+        assert_eq!(unprompted.prompt_at, None);
+
+        let quiet = launch_preview(&preview("quiet", None))
+            .await
+            .expect("no place and no prompt is no refusal");
+        assert!(!quiet.has_prompt_place);
+        assert_eq!(quiet.prompt_at, None);
+        let words = quiet.no_prompt_place().expect("the core's words");
+        assert!(words.contains("no place for a first prompt"), "{words}");
+    }
+
+    /// A type with no start profile is listed with the core's words for why it cannot be
+    /// started: the same words a preview of it stops with. A type with a profile has none.
+    ///
+    /// Red: in `launch_types`, change `let startable = !declared.profile.is_empty();` to
+    /// `let startable = true;`.
+    #[tokio::test]
+    async fn a_type_with_no_start_profile_is_listed_with_the_cores_words() {
+        let f = fixture().await;
+        let types = launch_types(&f.settings).await.expect("the types");
+        let found = |name: &str| {
+            types
+                .iter()
+                .find(|row| row.name == name)
+                .unwrap_or_else(|| panic!("the shipped type {name}"))
+                .clone()
+        };
+        let orch = found("orch");
+        assert_eq!(orch.profile, None);
+        let words = orch.not_startable.expect("orch cannot be started");
+        assert!(words.contains("names no start profile"), "{words}");
+        let who = LaunchWho::Type {
+            name: "orch".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let err = launch_preview(&f.ask(who, None))
+            .await
+            .expect_err("orch has no start line");
+        assert!(err.to_string().contains(&words), "{err}");
+
+        let builder = found("builder");
+        assert_eq!(builder.profile.as_deref(), Some("claude-code"));
+        assert_eq!(builder.not_startable, None);
+    }
+}
