@@ -90,8 +90,7 @@ pub type SpawnFn =
 /// The daemon's command line with the core's host: [`hylla_sessions::serve::main_from`], with
 /// [`core_hook`] run before the daemon serves.
 ///
-/// Only this crate's tests call it yet. The installed daemon keeps the terminal daemon's own entry
-/// until the developer has seen the panic measure.
+/// The daemon program the installed app carries calls it.
 pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     main_from_with(args, Some(core_hook()))
 }
@@ -99,8 +98,9 @@ pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 /// An app's entry with the core's host: [`hylla_sessions::serve::app_entry`], with
 /// [`core_hook`] run before the daemon serves.
 ///
-/// Only this crate's tests call it yet. The installed app keeps the terminal daemon's own entry
-/// until the developer has seen the panic measure.
+/// The installed app calls it first. Started as the daemon with `serve`, the app serves with the
+/// host. On a take-over it becomes the daemon's own program first, which starts the host through
+/// [`main_from`].
 pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
     app_entry_with(argv, Some(core_hook()))
 }
@@ -121,8 +121,8 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 /// error ends the tries at the first. Dropping what the daemon keeps stops the tries and tells a
 /// started host to stop, and waits for neither.
 ///
-/// Only this crate's tests run this hook yet. The installed app and its daemon program still call
-/// the terminal daemon's own entries.
+/// The installed app and its daemon program run this hook through [`main_from`] and
+/// [`app_entry`].
 #[must_use]
 pub fn core_hook() -> ServeHook {
     core_hook_with(LIMITS)
@@ -164,7 +164,29 @@ pub fn kept_host(
         limits,
         BACKOFF,
         KEEP_WAIT,
-        Box::new(CoreHost::spawn_gated),
+        daemon_spawn(),
+    )
+}
+
+/// How the daemon starts its host.
+#[cfg(not(feature = "start-fault"))]
+fn daemon_spawn() -> SpawnFn {
+    Box::new(CoreHost::spawn_gated)
+}
+
+/// How the daemon starts its host, in a build with the `start-fault` feature: the start panics
+/// when [`hylla_config::sessions_env::core_start_fault_panics`] says so, inside the starter's
+/// catch. A shipped build is made without the feature, so it holds neither the variable's name
+/// nor this panic.
+#[cfg(feature = "start-fault")]
+fn daemon_spawn() -> SpawnFn {
+    Box::new(
+        |registry: CoreRegistry, config: HostConfig, gate: StartGate| {
+            if hylla_config::sessions_env::core_start_fault_panics() {
+                panic!("hylla-core: the start fault panics the host's start");
+            }
+            CoreHost::spawn_gated(registry, config, gate)
+        },
     )
 }
 
