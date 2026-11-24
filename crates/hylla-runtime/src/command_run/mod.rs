@@ -28,5 +28,5 @@ pub use record::{
 };
 pub use store::{
     CommandRunListing, CommandRunStore, CommandRunStoreError, FileCommandRunStore,
-    MemoryCommandRunStore, UnreadableRun,
+    MemoryCommandRunStore, SetAside, UnreadableRun,
 };

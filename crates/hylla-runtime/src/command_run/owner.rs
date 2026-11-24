@@ -14,6 +14,14 @@
 //! of start-up passes keep it. Only `release_folder` frees a held folder. A spawner drives
 //! `started`, `start_failed` and `ended`, and writes the output to the record's output path.
 //!
+//! A record the store cannot read is held, never ignored: it may be a newer build's record of a
+//! run whose process still works in its folder. The owner holds the folder its bytes name, and
+//! while one names no folder that can be read it refuses every ask, keyed or not. Both holds are
+//! read again from the store at each load, so a restart and any number of passes keep them.
+//! `release_unreadable`, a person's word, ends them: it sets that record aside. Each also ends by
+//! itself once its entry in the store reads again: a block on every ask at the next ask, a
+//! folder's hold at the next load.
+//!
 //! Folders are compared as written: `.` parts, repeated separators and a trailing separator are
 //! dropped, and no link or `..` is resolved. So two spellings of one folder through a link or a
 //! `..` count as two folders.
@@ -34,8 +42,9 @@ use uuid::Uuid;
 use super::record::{
     COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState, FOLDER_FREED_NOTE, FolderHold,
 };
-use super::store::{CommandRunStore, CommandRunStoreError, UnreadableRun};
+use super::store::{CommandRunStore, CommandRunStoreError, SetAside, UnreadableRun};
 use crate::core_host::{CoreRegistry, PieceOutcome};
+use crate::one_line::OneLine;
 
 /// The longest timeout a run may ask for.
 pub const COMMAND_RUN_TIMEOUT_CEILING: Duration = Duration::from_secs(24 * 60 * 60);
@@ -179,6 +188,39 @@ pub enum CommandRunError {
         /// The state of the run that holds it.
         state: CommandRunState,
     },
+    /// A record the store cannot read names the folder, so the folder stays held until a person
+    /// sets that record aside ([`CommandRunOwner::release_unreadable`]) or, at the next load of
+    /// the store, the record reads again.
+    #[error(
+        "the record at {} cannot be read ({reason}) and names {}: the folder stays held until \
+         that record is set aside",
+        .place.display(),
+        .folder.display()
+    )]
+    FolderHeldByUnreadable {
+        /// The folder.
+        folder: PathBuf,
+        /// The unreadable record's run folder in the store.
+        place: PathBuf,
+        /// Why the record cannot be read.
+        reason: String,
+    },
+    /// A record the store cannot read names no folder that can be read, so it may hold any
+    /// folder: no ask is taken until a person sets it aside
+    /// ([`CommandRunOwner::release_unreadable`]) or it reads again. An entry of the store that
+    /// cannot be listed blocks every ask too. Its place is the store's root, which is never set
+    /// aside: that block ends by itself once the entry reads again.
+    #[error(
+        "the record at {} cannot be read ({reason}) and names no folder that can be read: no run \
+         is asked until that record is set aside or reads again",
+        .place.display()
+    )]
+    UnreadableBlocksEveryAsk {
+        /// The unreadable record's place in the store.
+        place: PathBuf,
+        /// Why the record cannot be read.
+        reason: String,
+    },
     /// A time passed in lies before the Unix epoch or past what milliseconds in a `u64` hold.
     #[error("the time given cannot be stored in milliseconds since the Unix epoch")]
     TimeOutOfRange,
@@ -224,9 +266,9 @@ impl StartUpPass {
 /// One line for a log: the three counts, then each run marked Lost by id, each run not marked by
 /// id with its reason, and each unreadable record by place with its reason. Each kind lists at
 /// most [`StartUpPass::LINE_LIST_CAP`] entries, then says how many more there are. A place is
-/// written in its quoted, escaped form and a reason with its backslashes and control characters
-/// escaped, so a folder's name cannot break the line or forge another, and an escape in a reason
-/// cannot pass for an escaped character.
+/// written in the quoted, escaped form of a path's `Debug`, which is not the rule of
+/// [`crate::one_line`]. A reason is written whole, by that rule. So a folder's name cannot break
+/// the line or forge another, and an escape in a reason cannot pass for an escaped character.
 impl fmt::Display for StartUpPass {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -240,10 +282,10 @@ impl fmt::Display for StartUpPass {
             write!(f, "{}", record.run_id)
         })?;
         write_capped(f, "not marked", &self.not_marked, |f, run| {
-            write!(f, "{}: {}", run.run_id, OneLine(&run.reason))
+            write!(f, "{}: {}", run.run_id, reason_line(&run.reason))
         })?;
         write_capped(f, "unreadable", &self.unreadable, |f, run| {
-            write!(f, "{:?}: {}", run.place, OneLine(&run.reason))
+            write!(f, "{:?}: {}", run.place, reason_line(&run.reason))
         })
     }
 }
@@ -296,13 +338,13 @@ impl fmt::Display for LostMarkRetry {
             write!(f, "{}", record.run_id)
         })?;
         write_capped(f, "not marked", &self.not_marked, |f, run| {
-            write!(f, "{}: {}", run.run_id, OneLine(&run.reason))
+            write!(f, "{}: {}", run.run_id, reason_line(&run.reason))
         })?;
         write_capped(f, "unreadable", &self.unreadable, |f, run| {
-            write!(f, "{:?}: {}", run.place, OneLine(&run.reason))
+            write!(f, "{:?}: {}", run.place, reason_line(&run.reason))
         })?;
         if let Some(reason) = &self.pass_failed {
-            write!(f, "; start-up pass failed again: {}", OneLine(reason))?;
+            write!(f, "; start-up pass failed again: {}", reason_line(reason))?;
         }
         Ok(())
     }
@@ -327,31 +369,11 @@ fn write_capped<T>(
     Ok(())
 }
 
-/// A text written with every backslash, every control character and each line or paragraph
-/// separator escaped, so it stays on one line and each escape in it reads one way only.
-struct OneLine<T>(T);
-
-impl<T: fmt::Display> fmt::Display for OneLine<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use fmt::Write as _;
-        write!(Escaping(f), "{}", self.0)
-    }
-}
-
-/// Passes text on to a formatter with the characters [`OneLine`] names escaped.
-struct Escaping<'a, 'b>(&'a mut fmt::Formatter<'b>);
-
-impl fmt::Write for Escaping<'_, '_> {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        for c in text.chars() {
-            if c.is_control() || matches!(c, '\\' | '\u{2028}' | '\u{2029}') {
-                write!(self.0, "{}", c.escape_default())?;
-            } else {
-                fmt::Write::write_char(self.0, c)?;
-            }
-        }
-        Ok(())
-    }
+/// A reason as the log line writes it: whole, on one line, by the rule of [`crate::one_line`].
+/// The line has no cap of characters for a reason: [`StartUpPass::LINE_LIST_CAP`] bounds how many
+/// it lists.
+fn reason_line(reason: &impl fmt::Display) -> String {
+    OneLine::whole(&reason.to_string()).to_string()
 }
 
 /// A live run the start-up pass could not mark Lost, and why.
@@ -384,7 +406,17 @@ struct Hold {
     asked_here: bool,
 }
 
-/// The folders held by a run, and the live runs the store failed to mark Lost.
+/// A record the store cannot read, as a refused ask names it.
+#[derive(Debug, Clone)]
+struct UnreadableHold {
+    /// Its place in the store.
+    place: PathBuf,
+    /// Why it cannot be read.
+    reason: String,
+}
+
+/// The folders held by a run or by an unreadable record, and the live runs the store failed to
+/// mark Lost.
 #[derive(Debug, Default)]
 struct Holds {
     /// Whether the held folders already in the store were read in.
@@ -392,6 +424,11 @@ struct Holds {
     by_folder: HashMap<PathBuf, Hold>,
     by_key: HashMap<Uuid, Uuid>,
     keys_uncertain: bool,
+    /// Each folder an unreadable record names, with the first such record by place.
+    unreadable_folders: HashMap<PathBuf, UnreadableHold>,
+    /// Each unreadable record that names no folder that can be read. While one stands, every
+    /// ask is refused.
+    blocks: Vec<UnreadableHold>,
     /// Each live run the last start-up pass or tick failed to mark Lost, for the tick to retry.
     not_marked: Vec<Uuid>,
     /// Whether a start-up pass began and did not finish, so the tick runs the whole pass.
@@ -408,8 +445,28 @@ impl Holds {
     /// such record in a held folder is not held until the first is released and the store is
     /// read again: a rare edge. Fix once the feature is built; card
     /// edge-two-live-run-records-in-one-folder-only-the-first-holds-it-2026-11-17.
+    ///
+    /// The unreadable records' holds are built again whole from the listing: each holds the
+    /// folder its bytes name, or blocks every ask when they name none. An unreadable record also
+    /// makes every request key uncertain.
     fn hold_live(&mut self, listing: &super::store::CommandRunListing) {
         self.keys_uncertain = !listing.unreadable.is_empty();
+        self.unreadable_folders.clear();
+        self.blocks.clear();
+        for run in &listing.unreadable {
+            let hold = UnreadableHold {
+                place: run.place.clone(),
+                reason: run.reason.to_string(),
+            };
+            match &run.folder {
+                Some(folder) => {
+                    self.unreadable_folders
+                        .entry(folder.clone())
+                        .or_insert(hold);
+                }
+                None => self.blocks.push(hold),
+            }
+        }
         self.by_key.clear();
         for record in &listing.records {
             if let Some(key) = record.request_key {
@@ -498,6 +555,8 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
     /// [`CommandRunError::AskerBlank`], [`CommandRunError::TimeoutZero`],
     /// [`CommandRunError::TimeoutOverCeiling`], [`CommandRunError::EnvKeyNameInvalid`],
     /// [`CommandRunError::TimeOutOfRange`],
+    /// [`CommandRunError::UnreadableBlocksEveryAsk`] while an unreadable record names no folder,
+    /// [`CommandRunError::FolderHeldByUnreadable`] when one names this folder,
     /// [`CommandRunError::FolderBusy`] with the run that holds the folder and its state, or a
     /// store failure.
     pub fn ask(
@@ -549,9 +608,24 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         let asked_at_ms = millis(now)?;
 
         let mut holds = self.lock();
-        if !holds.loaded {
+        // While a block stands the store is read again first, so a block whose entry reads
+        // again, or that a person set aside, ends at once.
+        if !holds.loaded || !holds.blocks.is_empty() {
             let listing = self.store.list()?;
             holds.hold_live(&listing);
+        }
+        if let Some(block) = holds.blocks.first() {
+            return Err(CommandRunError::UnreadableBlocksEveryAsk {
+                place: block.place.clone(),
+                reason: block.reason.clone(),
+            });
+        }
+        if let Some(hold) = holds.unreadable_folders.get(&folder) {
+            return Err(CommandRunError::FolderHeldByUnreadable {
+                place: hold.place.clone(),
+                reason: hold.reason.clone(),
+                folder,
+            });
         }
         if let Some(key) = key {
             if holds.keys_uncertain {
@@ -726,11 +800,11 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
     /// The start-up pass: every run still Asked or Running becomes Lost, ended at `now`, since
     /// its process died with the host that owned it. A Lost run keeps its folder held, since its
     /// process may still work there. A run this owner asked is left alone. A broken record is
-    /// named in the result and does not stop the pass. A live run the store fails to mark is
-    /// named in the result, still holds its folder, and does not stop the pass either; the tick
-    /// ([`Self::retry_lost_marks`]) and a later pass try it again. A second pass marks nothing
-    /// new and frees nothing: every folder a record holds stays held. A pass that fails is run
-    /// whole by the next tick.
+    /// named in the result, does not stop the pass, and holds as the module doc says. A live run
+    /// the store fails to mark is named in the result, still holds its folder, and does not stop
+    /// the pass either; the tick ([`Self::retry_lost_marks`]) and a later pass try it again. A
+    /// second pass marks nothing new and frees nothing: every folder a record holds stays held.
+    /// A pass that fails is run whole by the next tick.
     ///
     /// # Errors
     /// [`CommandRunError::TimeOutOfRange`], or a failure of the store's list.
@@ -824,8 +898,8 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
     }
 
     /// Frees the folder a final run holds, and writes on its record who released it and when.
-    /// The run's state does not change. This is the only way a held folder is freed: no restart,
-    /// start-up pass, tick, ask or time frees it. It ends nothing and signals nothing.
+    /// The run's state does not change. This is the only way a run's held folder is freed: no
+    /// restart, start-up pass, tick, ask or time frees it. It ends nothing and signals nothing.
     ///
     /// A run that does not hold its folder is returned as stored, with nothing written: a second
     /// release keeps the first one's name and time.
@@ -868,6 +942,39 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         // ask reads the store again, so that one holds it.
         holds.loaded = false;
         Ok(record)
+    }
+
+    /// Sets aside the run folder at `place`, whose record the store cannot read, on a person's
+    /// word: the store moves it out of the listed set with every byte kept, and notes who set it
+    /// aside and when (for the file store, see [`crate::command_run::FileCommandRunStore`]).
+    /// Then the folder the record named is free, and a block it put on every ask ends. While the
+    /// record stays unreadable, this is the only way its hold ends. It ends nothing and signals
+    /// nothing: a process of that run may still work in its folder.
+    ///
+    /// A second call writes nothing and returns the first call's note. A record that reads is
+    /// refused: its folder is released by [`Self::release_folder`].
+    ///
+    /// # Errors
+    /// [`CommandRunError::ReleaserBlank`], [`CommandRunError::TimeOutOfRange`],
+    /// [`CommandRunStoreError::SetAsideReadable`] for a record that reads,
+    /// [`CommandRunStoreError::NothingToSetAside`] for a place that is no run folder of the
+    /// store, or a store failure.
+    pub fn release_unreadable(
+        &self,
+        place: &Path,
+        by: &str,
+        now: SystemTime,
+    ) -> Result<SetAside, CommandRunError> {
+        if by.trim().is_empty() {
+            return Err(CommandRunError::ReleaserBlank);
+        }
+        let at_ms = millis(now)?;
+        let mut holds = self.lock();
+        let set_aside = self.store.set_aside(place, by, at_ms);
+        // The holds follow the records left: the next ask or pass reads the store again. A final
+        // sync can fail after the folder was moved, so this holds whatever the result.
+        holds.loaded = false;
+        Ok(set_aside?)
     }
 
     /// Marks one live record Lost, ended at `ended_at_ms`, with its folder held. A failed write

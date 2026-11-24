@@ -422,3 +422,91 @@ fn folder_names(folder: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+#[test]
+fn an_unreadable_record_names_the_absolute_folder_its_bytes_name_and_nothing_else() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let [not_json, unknown_version, missing] = break_three_runs(&store);
+    let mut expected = vec![
+        (not_json.1, None),
+        (unknown_version.1, Some(PathBuf::from("/work/tree"))),
+        (missing.1, None),
+    ];
+    let cases = [
+        (json!({ "schema_version": 99 }), None),
+        (json!({ "schema_version": 99, "folder": "work/tree" }), None),
+        (json!({ "schema_version": 99, "folder": 7 }), None),
+        (json!(["/work/tree"]), None),
+        (
+            json!({ "schema_version": 99, "folder": "/work/./tree//" }),
+            Some(PathBuf::from("/work/tree")),
+        ),
+        (
+            json!({ "folder": "/work/b" }),
+            Some(PathBuf::from("/work/b")),
+        ),
+    ];
+    for (value, folder) in cases {
+        let run = record(CommandRunState::Running, 1_000);
+        store.put_new(&run).expect("stored");
+        overwrite_json(&store, run.run_id, &value);
+        expected.push((store.run_folder(run.run_id), folder));
+    }
+    expected.sort();
+
+    let listing = store.list().expect("lists");
+
+    assert!(listing.records.is_empty(), "{:?}", listing.records);
+    let found: Vec<(PathBuf, Option<PathBuf>)> = listing
+        .unreadable
+        .iter()
+        .map(|run| (run.place.clone(), run.folder.clone()))
+        .collect();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_set_aside_run_folder_leaves_the_list_with_its_bytes_and_a_note_beside_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let good = record(CommandRunState::Passed, 500);
+    store.put_new(&good).expect("stored");
+    let [not_json, _, _] = break_three_runs(&store);
+    let name = not_json.0.hyphenated().to_string();
+    let before = fs::read(not_json.1.join("record.json")).expect("reads");
+
+    let set_aside = store
+        .set_aside(&not_json.1, "orch", 7_000)
+        .expect("set aside");
+
+    let moved_to = store.root().join(format!(".set-aside-{name}"));
+    assert_eq!(set_aside.moved_to, moved_to);
+    assert_eq!(
+        fs::read(moved_to.join("record.json")).expect("the bytes stay"),
+        before
+    );
+    assert!(
+        store
+            .root()
+            .join(format!(".set-aside-{name}.json"))
+            .is_file()
+    );
+    let listing = store.list().expect("lists");
+    assert_eq!(listing.records, vec![good.clone()]);
+    assert_eq!(listing.unreadable.len(), 2, "{:?}", listing.unreadable);
+    assert!(listing.unreadable.iter().all(|run| run.place != not_json.1));
+    assert!(matches!(store.get(not_json.0), Ok(None)));
+    assert_eq!(
+        store
+            .set_aside(&not_json.1, "someone else", 8_000)
+            .expect("twice is safe"),
+        set_aside
+    );
+    assert!(matches!(
+        store.set_aside(&store.run_folder(good.run_id), "orch", 9_000),
+        Err(CommandRunStoreError::SetAsideReadable { run_id, .. }) if run_id == good.run_id
+    ));
+}

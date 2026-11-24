@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hylla_runtime::command_run::{
-    COMMAND_RUN_PIECE, COMMAND_RUN_RETRY_INTERVAL, CommandRunAsk, CommandRunError,
-    CommandRunListing, CommandRunOutcome, CommandRunOutput, CommandRunOwner, CommandRunRecord,
-    CommandRunState, CommandRunStep, CommandRunStore, CommandRunStoreError, FOLDER_FREED_NOTE,
-    FileCommandRunStore, FolderHold, FreedWhy, HeldWhy, LostMarkRetry, MemoryCommandRunStore,
-    StartUpPass, register_command_runs,
+    COMMAND_RUN_PIECE, COMMAND_RUN_RETRY_INTERVAL, COMMAND_RUN_SCHEMA_VERSION, CommandRunAsk,
+    CommandRunError, CommandRunListing, CommandRunOutcome, CommandRunOutput, CommandRunOwner,
+    CommandRunRecord, CommandRunState, CommandRunStep, CommandRunStore, CommandRunStoreError,
+    FOLDER_FREED_NOTE, FileCommandRunStore, FolderHold, FreedWhy, HeldWhy, LostMarkRetry,
+    MemoryCommandRunStore, StartUpPass, register_command_runs,
 };
 use hylla_runtime::core_host::{CoreRegistry, HostCall, TestHost};
 use hylla_settings::{DeclaredRun, DeclaredRunRow};
@@ -61,10 +61,15 @@ fn file_owner(root: &Path) -> CommandRunOwner<FileCommandRunStore> {
 }
 
 /// Who holds a folder, as an ask in it finds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Folder {
     /// The ask was refused: this run holds the folder, in this state.
     HeldBy(Uuid, CommandRunState),
+    /// The ask was refused: the unreadable record at this place names the folder.
+    HeldByUnreadable(PathBuf),
+    /// The ask was refused, as every ask is: the unreadable record at this place names no folder
+    /// that can be read.
+    EveryAskRefused(PathBuf),
     /// The ask was taken.
     Free,
 }
@@ -88,6 +93,17 @@ fn probe<S: CommandRunStore>(owner: &CommandRunOwner<S>, folder: &str, now: Syst
         }) => {
             assert_eq!(busy, PathBuf::from(folder));
             Folder::HeldBy(run_id, state)
+        }
+        Err(CommandRunError::FolderHeldByUnreadable {
+            folder: busy,
+            place,
+            ..
+        }) => {
+            assert_eq!(busy, PathBuf::from(folder));
+            Folder::HeldByUnreadable(place)
+        }
+        Err(CommandRunError::UnreadableBlocksEveryAsk { place, .. }) => {
+            Folder::EveryAskRefused(place)
         }
         Err(other) => panic!("the probe in {folder} failed: {other:?}"),
     }
@@ -122,8 +138,40 @@ enum Made {
     },
     /// Written by the code before records stored their hold: no hold and no switch.
     Old(CommandRunState),
-    /// A record that cannot be read.
-    Unreadable,
+    /// A record of a live run in [`FOLDER`] that cannot be read.
+    Unreadable(Broken),
+}
+
+/// How an unreadable record is broken.
+#[derive(Debug, Clone, Copy)]
+enum Broken {
+    /// A schema version above this code's, every field still there: its folder reads.
+    NewerVersion,
+    /// Not JSON at all: not even its folder reads.
+    NotJson,
+}
+
+/// Breaks the record of `run_id` under `root` as `broken` says. Returns its place.
+fn break_record(root: &Path, run_id: Uuid, broken: Broken) -> PathBuf {
+    let store = FileCommandRunStore::open(root).expect("the root opens");
+    let place = store.run_folder(run_id);
+    let file = place.join("record.json");
+    match broken {
+        Broken::NewerVersion => {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).expect("reads")).expect("JSON");
+            value["schema_version"] = serde_json::json!(COMMAND_RUN_SCHEMA_VERSION + 1);
+            fs::write(&file, serde_json::to_vec(&value).expect("encodes")).expect("writes");
+        }
+        Broken::NotJson => fs::write(&file, b"{ not json").expect("breaks"),
+    }
+    place
+}
+
+/// A live run's record in [`FOLDER`] under `root`, broken as `broken` says. Returns its place.
+fn write_unreadable(root: &Path, broken: Broken) -> PathBuf {
+    let id = write_old(root, CommandRunState::Running);
+    break_record(root, id, broken)
 }
 
 /// One state a record can be in when a new owner starts over the store, and what follows.
@@ -286,7 +334,7 @@ fn write_old(root: &Path, state: CommandRunState) -> Uuid {
     run_id
 }
 
-fn make(root: &Path, made: Made) -> Option<Uuid> {
+fn make(root: &Path, made: Made) -> Uuid {
     match made {
         Made::Driven {
             state,
@@ -305,28 +353,55 @@ fn make(root: &Path, made: Made) -> Option<Uuid> {
                     assert_eq!(record, before, "a free folder has nothing to release");
                 }
             }
-            Some(id)
+            id
         }
-        Made::Old(state) => Some(write_old(root, state)),
-        Made::Unreadable => {
-            let store = FileCommandRunStore::open(root).expect("the root opens");
+        Made::Old(state) => write_old(root, state),
+        Made::Unreadable(broken) => {
             let id = write_old(root, CommandRunState::Running);
-            fs::write(store.run_folder(id).join("record.json"), b"{ not json").expect("breaks");
-            None
+            break_record(root, id, broken);
+            id
         }
     }
 }
 
+/// Another folder than [`FOLDER`], which no row's record names.
+const OTHER: &str = "/work/other";
+
 /// Makes the row's record, then starts a new owner over the store and walks it: a pass, a second
-/// pass, then a restart with a third pass, probing the folder after each.
+/// pass, then a restart with a third pass, probing the folder and another after each.
 fn walk(row: Row) {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("runs");
     let id = make(&root, row.made);
-    let expected = match (id, row.held_in) {
-        (Some(id), Some(state)) => Folder::HeldBy(id, state),
-        (_, None) => Folder::Free,
-        (None, Some(_)) => panic!("{row:?}: an unreadable record names no run"),
+    let place = FileCommandRunStore::open(&root)
+        .expect("the root opens")
+        .run_folder(id);
+    let (expected, other, named) = match (row.made, row.held_in) {
+        (Made::Unreadable(Broken::NewerVersion), _) => (
+            Folder::HeldByUnreadable(place.clone()),
+            Folder::Free,
+            Some(PathBuf::from(FOLDER)),
+        ),
+        (Made::Unreadable(Broken::NotJson), _) => (
+            Folder::EveryAskRefused(place.clone()),
+            Folder::EveryAskRefused(place.clone()),
+            None,
+        ),
+        (_, Some(state)) => (Folder::HeldBy(id, state), Folder::Free, None),
+        (_, None) => (Folder::Free, Folder::Free, None),
+    };
+    let unreadable = matches!(row.made, Made::Unreadable(_));
+    let checks = |owner: &CommandRunOwner<FileCommandRunStore>, now: u64, when: &str| {
+        assert_eq!(
+            probe(owner, FOLDER, at(now)),
+            expected,
+            "{row:?}: after {when}"
+        );
+        assert_eq!(
+            probe(owner, OTHER, at(now + 1)),
+            other,
+            "{row:?}: another folder after {when}"
+        );
     };
 
     let owner = file_owner(&root);
@@ -336,35 +411,28 @@ fn walk(row: Row) {
         .iter()
         .map(|record| record.run_id)
         .collect();
-    assert_eq!(
-        marked,
-        id.filter(|_| row.marked).into_iter().collect::<Vec<_>>(),
-        "{row:?}"
-    );
-    assert_eq!(first.unreadable.len(), usize::from(id.is_none()), "{row:?}");
-    assert_eq!(
-        probe(&owner, FOLDER, at(51)),
-        expected,
-        "{row:?}: after one pass"
-    );
+    let expected_marked = if row.marked { vec![id] } else { Vec::new() };
+    assert_eq!(marked, expected_marked, "{row:?}");
+    assert_eq!(first.unreadable.len(), usize::from(unreadable), "{row:?}");
+    if unreadable {
+        assert_eq!(first.unreadable[0].place, place, "{row:?}");
+        assert_eq!(first.unreadable[0].folder, named, "{row:?}");
+    }
+    checks(&owner, 51, "one pass");
 
     let second = owner.mark_lost_at_start(at(60)).expect("passes");
     assert!(second.marked_lost.is_empty(), "{row:?}");
-    assert_eq!(
-        probe(&owner, FOLDER, at(61)),
-        expected,
-        "{row:?}: after a second pass"
-    );
+    assert_eq!(second.unreadable.len(), usize::from(unreadable), "{row:?}");
+    checks(&owner, 61, "a second pass");
 
     drop(owner);
     let owner = file_owner(&root);
     let third = owner.mark_lost_at_start(at(70)).expect("passes");
     assert!(third.marked_lost.is_empty(), "{row:?}");
-    assert_eq!(
-        probe(&owner, FOLDER, at(71)),
-        expected,
-        "{row:?}: after a restart"
-    );
+    checks(&owner, 71, "a restart");
+
+    // A new owner whose first call is an ask finds the same.
+    checks(&file_owner(&root), 81, "a restart with no pass");
 }
 
 #[test]
@@ -372,12 +440,14 @@ fn every_state_a_record_can_be_in_at_a_restart_walks_as_its_row_says() {
     let states = states();
     assert_eq!(states.len(), 8);
     let mut rows: Vec<Row> = states.into_iter().flat_map(rows_for).collect();
-    rows.push(Row {
-        made: Made::Unreadable,
-        marked: false,
-        held_in: None,
-    });
-    assert_eq!(rows.len(), 40);
+    for broken in [Broken::NewerVersion, Broken::NotJson] {
+        rows.push(Row {
+            made: Made::Unreadable(broken),
+            marked: false,
+            held_in: None,
+        });
+    }
+    assert_eq!(rows.len(), 41);
     for row in rows {
         walk(row);
     }
@@ -933,4 +1003,299 @@ async fn a_start_up_pass_whose_list_failed_is_run_whole_by_the_tick() {
     let (wake, note) = tick_of(host.tick(at(180)).await);
     assert_eq!(wake, None);
     assert!(note.is_none(), "nothing left to try");
+}
+
+/// Asks with a key in `folder`: the error, or `None` when the ask was taken (then ended at once
+/// as never started, so the folder is as it was).
+fn keyed_refusal<S: CommandRunStore>(
+    owner: &CommandRunOwner<S>,
+    folder: &str,
+    now: SystemTime,
+) -> Option<CommandRunError> {
+    let row = declared();
+    match owner.ask_with_key(Uuid::new_v4(), &ask(&row, folder, false), now) {
+        Ok(taken) => {
+            owner
+                .start_failed(taken.run_id, now)
+                .expect("the keyed ask ends");
+            None
+        }
+        Err(refused) => Some(refused),
+    }
+}
+
+/// The reason a record of a version above this code's is named with.
+fn newer_version_reason() -> String {
+    format!(
+        "the record has schema version {}, and this reader knows versions 1 to {}",
+        COMMAND_RUN_SCHEMA_VERSION + 1,
+        COMMAND_RUN_SCHEMA_VERSION
+    )
+}
+
+#[tokio::test]
+async fn an_unreadable_records_folder_is_held_for_every_ask_there_and_names_the_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("runs");
+    // A readable record that holds the folder too, so its release must not free it.
+    let old = write_old(&root, CommandRunState::Passed);
+    let place = write_unreadable(&root, Broken::NewerVersion);
+    let held = Folder::HeldByUnreadable(place.clone());
+
+    let owner = Arc::new(file_owner(&root));
+    let refused = owner
+        .ask(&ask(&declared(), FOLDER, false), at(10))
+        .expect_err("the folder is held");
+    let text = refused.to_string();
+    assert!(text.contains(&place.display().to_string()), "{text}");
+    assert!(text.contains(&newer_version_reason()), "{text}");
+    assert!(text.contains(FOLDER), "{text}");
+    assert!(matches!(
+        keyed_refusal(&owner, FOLDER, at(11)),
+        Some(CommandRunError::FolderHeldByUnreadable { place: named, .. }) if named == place
+    ));
+    // Another folder is free for a keyless ask; a keyed one is still refused, since a key the
+    // unreadable record holds cannot be checked.
+    assert_eq!(probe(&owner, OTHER, at(12)), Folder::Free);
+    assert!(matches!(
+        keyed_refusal(&owner, OTHER, at(13)),
+        Some(CommandRunError::RequestKeysUncertain)
+    ));
+
+    // The start-up pass's note names it on its one line, as before.
+    let mut registry = CoreRegistry::new();
+    register_command_runs(&mut registry, Arc::clone(&owner));
+    let mut host = TestHost::new(registry);
+    let start = host.start(at(20)).await;
+    let line = start.notes[0].note.line().to_owned();
+    assert!(!line.contains('\n'), "{line}");
+    assert!(
+        line.ends_with(&format!(
+            "; unreadable {place:?}: {}",
+            newer_version_reason()
+        )),
+        "{line}"
+    );
+    assert_eq!(probe(&owner, FOLDER, at(21)), held);
+    // A tick, a second pass and the release of the readable record keep it held.
+    let tick = host.tick(at(30)).await;
+    assert!(tick.notes.is_empty(), "{:?}", tick.notes);
+    assert_eq!(probe(&owner, FOLDER, at(31)), held);
+    owner.mark_lost_at_start(at(40)).expect("passes");
+    assert_eq!(probe(&owner, FOLDER, at(41)), held);
+    owner.release_folder(old, "orch", at(42)).expect("released");
+    assert_eq!(probe(&owner, FOLDER, at(43)), held);
+
+    // A new owner: at its first ask, and after two passes.
+    let owner = file_owner(&root);
+    assert_eq!(probe(&owner, FOLDER, at(50)), held);
+    owner.mark_lost_at_start(at(51)).expect("passes");
+    owner.mark_lost_at_start(at(52)).expect("passes");
+    assert_eq!(probe(&owner, FOLDER, at(53)), held);
+    assert!(matches!(
+        keyed_refusal(&owner, FOLDER, at(54)),
+        Some(CommandRunError::FolderHeldByUnreadable { place: named, .. }) if named == place
+    ));
+    assert_eq!(probe(&owner, OTHER, at(55)), Folder::Free);
+
+    // Setting it aside frees the folder.
+    owner
+        .release_unreadable(&place, "orch", at(60))
+        .expect("set aside");
+    assert_eq!(probe(&owner, FOLDER, at(61)), Folder::Free);
+    assert_eq!(
+        keyed_refusal(&owner, FOLDER, at(62)).map(|e| e.to_string()),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_record_that_is_not_json_refuses_every_ask_until_it_is_set_aside() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("runs");
+    let place = write_unreadable(&root, Broken::NotJson);
+    let blocked = Folder::EveryAskRefused(place.clone());
+
+    let owner = Arc::new(file_owner(&root));
+    for folder in [FOLDER, OTHER] {
+        let refused = owner
+            .ask(&ask(&declared(), folder, false), at(10))
+            .expect_err("every ask is refused");
+        let text = refused.to_string();
+        assert!(text.contains(&place.display().to_string()), "{text}");
+        assert!(text.contains("the record is not JSON"), "{text}");
+        assert!(
+            text.ends_with("until that record is set aside or reads again"),
+            "{text}"
+        );
+        assert!(matches!(
+            keyed_refusal(&owner, folder, at(11)),
+            Some(CommandRunError::UnreadableBlocksEveryAsk { place: named, .. }) if named == place
+        ));
+    }
+
+    // The start-up pass, its tick, a second pass and a restart keep the block.
+    let mut registry = CoreRegistry::new();
+    register_command_runs(&mut registry, Arc::clone(&owner));
+    let mut host = TestHost::new(registry);
+    let start = host.start(at(20)).await;
+    let line = start.notes[0].note.line().to_owned();
+    assert!(!line.contains('\n'), "{line}");
+    assert!(
+        line.starts_with(&format!(
+            "command runs at start: 0 marked lost, 0 not marked, 1 unreadable; unreadable \
+             {place:?}: the record is not JSON (line 1, column "
+        )),
+        "{line}"
+    );
+    let tick = host.tick(at(30)).await;
+    assert!(tick.notes.is_empty(), "{:?}", tick.notes);
+    assert_eq!(probe(&owner, OTHER, at(31)), blocked);
+    owner.mark_lost_at_start(at(40)).expect("passes");
+    assert_eq!(probe(&owner, OTHER, at(41)), blocked);
+    let owner = file_owner(&root);
+    owner.mark_lost_at_start(at(50)).expect("passes");
+    owner.mark_lost_at_start(at(51)).expect("passes");
+    assert_eq!(probe(&owner, FOLDER, at(52)), blocked);
+    assert_eq!(probe(&owner, OTHER, at(53)), blocked);
+
+    // The way out: once it is set aside, every ask goes on, keyed ones too.
+    owner
+        .release_unreadable(&place, "a person", at(60))
+        .expect("set aside");
+    assert_eq!(probe(&owner, FOLDER, at(61)), Folder::Free);
+    assert_eq!(probe(&owner, OTHER, at(62)), Folder::Free);
+    assert_eq!(
+        keyed_refusal(&owner, OTHER, at(63)).map(|e| e.to_string()),
+        None
+    );
+    let owner = file_owner(&root);
+    let pass = owner.mark_lost_at_start(at(70)).expect("passes");
+    assert!(pass.unreadable.is_empty(), "{pass}");
+    assert_eq!(probe(&owner, FOLDER, at(71)), Folder::Free);
+}
+
+#[test]
+fn a_block_ends_by_itself_once_its_record_reads_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("runs");
+    let id = write_old(&root, CommandRunState::Running);
+    let file = FileCommandRunStore::open(&root)
+        .expect("the root opens")
+        .run_folder(id)
+        .join("record.json");
+    let readable = fs::read(&file).expect("reads");
+    let place = break_record(&root, id, Broken::NotJson);
+
+    let owner = file_owner(&root);
+    assert_eq!(probe(&owner, OTHER, at(10)), Folder::EveryAskRefused(place));
+
+    // The record reads again in place. No release and no pass follows: the ask reads the store.
+    fs::write(&file, readable).expect("mends");
+    assert_eq!(probe(&owner, OTHER, at(11)), Folder::Free);
+    assert_eq!(
+        probe(&owner, FOLDER, at(12)),
+        Folder::HeldBy(id, CommandRunState::Running)
+    );
+}
+
+#[test]
+fn setting_aside_keeps_the_bytes_says_who_and_when_and_is_safe_twice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("runs");
+    let place = write_unreadable(&root, Broken::NewerVersion);
+    let bytes = fs::read(place.join("record.json")).expect("reads");
+    let name = place
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a UTF-8 name")
+        .to_owned();
+
+    let owner = file_owner(&root);
+    let first = owner
+        .release_unreadable(&place, "orch", at(10))
+        .expect("set aside");
+    let moved_to = root.join(format!(".set-aside-{name}"));
+    assert_eq!(first.place, place);
+    assert_eq!(first.moved_to, moved_to);
+    assert_eq!(first.by, "orch");
+    assert_eq!(first.at_ms, 10_000);
+    assert!(!place.exists(), "the folder left its place");
+    assert_eq!(
+        fs::read(moved_to.join("record.json")).expect("the bytes stay"),
+        bytes
+    );
+    let note: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join(format!(".set-aside-{name}.json"))).expect("the note is beside it"),
+    )
+    .expect("the note is JSON");
+    assert_eq!(note["by"], "orch");
+    assert_eq!(note["at_ms"], 10_000);
+    assert_eq!(note["place"], place.to_str().expect("a UTF-8 place"));
+
+    // A second call writes nothing and returns the first note.
+    let again = owner
+        .release_unreadable(&place, "someone else", at(20))
+        .expect("twice is safe");
+    assert_eq!(again, first);
+    let store = FileCommandRunStore::open(&root).expect("the root opens");
+    let listing = store.list().expect("lists");
+    assert!(listing.unreadable.is_empty(), "{:?}", listing.unreadable);
+    assert!(listing.records.is_empty(), "{:?}", listing.records);
+    assert_eq!(probe(&owner, FOLDER, at(21)), Folder::Free);
+}
+
+#[test]
+fn only_an_unreadable_run_folder_of_the_store_is_set_aside() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("runs");
+    let readable = write_old(&root, CommandRunState::Lost);
+    let store = FileCommandRunStore::open(&root).expect("the root opens");
+    let owner = file_owner(&root);
+
+    let refused = owner
+        .release_unreadable(&store.run_folder(readable), "orch", at(10))
+        .expect_err("a readable record is released by its run");
+    assert!(
+        matches!(
+            refused,
+            CommandRunError::Store(CommandRunStoreError::SetAsideReadable { run_id, .. })
+                if run_id == readable
+        ),
+        "{refused:?}"
+    );
+    assert!(store.get(readable).expect("still reads").is_some());
+    assert_eq!(
+        probe(&owner, FOLDER, at(11)),
+        Folder::HeldBy(readable, CommandRunState::Lost)
+    );
+
+    for place in [
+        root.join(Uuid::new_v4().hyphenated().to_string()),
+        dir.path().join("elsewhere"),
+        root.clone(),
+    ] {
+        assert!(
+            matches!(
+                owner.release_unreadable(&place, "orch", at(12)),
+                Err(CommandRunError::Store(
+                    CommandRunStoreError::NothingToSetAside { .. }
+                ))
+            ),
+            "{place:?}"
+        );
+    }
+    for blank in ["", " \t"] {
+        assert!(matches!(
+            owner.release_unreadable(&store.run_folder(readable), blank, at(13)),
+            Err(CommandRunError::ReleaserBlank)
+        ));
+    }
+    let memory = CommandRunOwner::new(MemoryCommandRunStore::new());
+    assert!(matches!(
+        memory.release_unreadable(Path::new("/runs/x"), "orch", at(14)),
+        Err(CommandRunError::Store(
+            CommandRunStoreError::NothingToSetAside { .. }
+        ))
+    ));
 }

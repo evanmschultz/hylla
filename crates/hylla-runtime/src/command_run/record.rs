@@ -4,12 +4,14 @@
 //! checks the version first and refuses one it does not know, so a newer record is never read as
 //! an older one. A record that carries the folder's hold or its switch is written with version
 //! 3, whatever version it was read as, so a reader that does not know the hold refuses it instead
-//! of reading it without its hold and freeing a held folder. Every field
-//! must be present; an optional one is written and read as `null`. Two fields are the
-//! exception, the folder's hold and the switch that keeps it held until released: a record
-//! written before them lacks both, so each reads as its safe default, and each is left out of
-//! the JSON while it holds that default. Extra fields are ignored. No read
-//! error quotes the record, since serde's own messages may.
+//! of reading it without its hold. A refused record is held, never ignored: this code's owner holds
+//! the folder the record's bytes name, and refuses every ask while a refused record names no folder
+//! that can be read, until a person sets it aside or it reads again. A build whose owner does not
+//! hold what it refuses frees such a folder. Every field must be present; an optional one is
+//! written and read as `null`. Two fields are the exception, the folder's hold and the switch that
+//! keeps it held until released: a record written before them lacks both, so each reads as its
+//! safe default, and each is left out of the JSON while it holds that default. Extra fields are
+//! ignored. No read error quotes the record, since serde's own messages may.
 
 use std::path::{Path, PathBuf};
 
@@ -334,7 +336,8 @@ struct SchemaVersion {
 impl CommandRunRecord {
     /// The record as stored JSON. A record that carries the folder's hold or its switch is
     /// written with [`COMMAND_RUN_SCHEMA_VERSION`], so a reader that does not know the hold
-    /// refuses it.
+    /// refuses it rather than read it without its hold. A refused record is held, not ignored:
+    /// this code's owner holds the folder it names (see [`crate::command_run::owner`]).
     ///
     /// # Errors
     /// [`RecordEncodeError::PathNotText`] when the folder or the output path is not UTF-8.
