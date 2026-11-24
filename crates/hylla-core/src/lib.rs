@@ -33,8 +33,8 @@ mod open_and_type;
 pub use entry::{app_entry, core_hook, main_from};
 #[cfg(unix)]
 pub use launch_in_tab::{
-    AgentStarts, Launch, LaunchRequest, Receipt, Refusal, RemovalFailed, SaveRefused, Saved,
-    StartRefused, Terminal, Undone, Unstarted, WordFault, launch_in_tab,
+    AgentStarts, Launch, LaunchRequest, PROMPT_FOLDER, Receipt, Refusal, RemovalFailed,
+    SaveRefused, Saved, StartRefused, Terminal, Undone, Unstarted, WordFault, launch_in_tab,
 };
 #[cfg(unix)]
 pub use launch_line::{LaunchLineError, launch_line};

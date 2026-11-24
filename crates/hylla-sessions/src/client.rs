@@ -910,7 +910,8 @@ impl Writer {
 
 /// Every session the daemon on `socket` holds, running or ended but not yet
 /// reported. A session made for a space is listed once its opener lets go of
-/// it, whatever the opener typed into it.
+/// it, whatever the opener typed into it. In the daemon's order: see
+/// [`Tag::Listing`].
 pub fn list(socket: &Path, timeout: Duration) -> Result<Vec<Listed>, ClientError> {
     let mut conn = Conn::connect(socket, timeout)?;
     conn.write(Tag::List, &[])?;
