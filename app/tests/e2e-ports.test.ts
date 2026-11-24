@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +15,7 @@ import {
   cargoTargetDir,
   claimSlot,
   classifyCheckout,
+  declaredScratchRoot,
   type PortSet,
   portsFor,
   readCheckout,
@@ -225,6 +232,23 @@ describe("claiming", () => {
 });
 
 describe("cargo target dir, with a scratch root declared", () => {
+  it("accepts the configured gate target only under the marked scratch root", () => {
+    const fixture = mkdtempSync(join(tmpdir(), "gate-target-"));
+    cleanups.push(() => rmSync(fixture, { recursive: true, force: true }));
+    const root = join(realpathSync(fixture), "scratch");
+    mkdirSync(root);
+    writeFileSync(join(root, ".hylla-scratch-root"), root);
+    const select = (target: string) => {
+      const env = { CASCADE_SCRATCH_ROOT: root, CARGO_TARGET_DIR: target };
+      return cargoTargetDir(LANE, env, () => declaredScratchRoot(env));
+    };
+    const inside = join(root, "configured");
+    expect(select(inside)).toBe(inside);
+    expect(() => select(join(`${root}-other`, "configured"))).toThrow(
+      /is not inside the declared scratch root/,
+    );
+  });
+
   const root = () => "/Volumes/Scratch";
   const DECLARED = { CASCADE_SCRATCH_ROOT: "/Volumes/Scratch" };
 
