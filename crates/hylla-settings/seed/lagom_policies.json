@@ -192,6 +192,8 @@
             "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on. Each card carries its 3 best-scoring reasons, with more_reasons counting the rest; all_reasons true returns every reason."
           }
         },
+        "hylla_board_embed_failed": { "presence": "keep" },
+        "hylla_board_embed_retry": { "presence": "keep" },
         "hylla_board_pending": { "presence": "keep" },
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {

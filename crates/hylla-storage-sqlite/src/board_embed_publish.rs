@@ -7,7 +7,8 @@
 //! sets such rows aside as changed: their newer text has its own queue row.
 //! It takes only the content of a piece that waits in the queue; any other
 //! write is set aside, so no vector or queue row is made for a node the
-//! queue does not hold.
+//! queue does not hold. It is the one writer the file's guard lets store a
+//! board content vector in a claimed scope (`crate::board_embed_guard`).
 
 use hylla_model::{HashHex, Locator, NodeId, Scope, Snapshot};
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
@@ -51,8 +52,70 @@ pub struct BoardEmbedPublished {
     pub not_queued: u64,
 }
 
+/// The pieces of one page a worker did not send, by what becomes of each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoardEmbedSetAside {
+    /// Due again `retry_in_ms` past the write's time.
+    pub held: Vec<(NodeId, Snapshot)>,
+    pub retry_in_ms: i64,
+    /// Due again only after [`SqliteStorage::board_embed_unpark`].
+    pub parked: Vec<(NodeId, Snapshot)>,
+    /// Their queue rows are deleted.
+    pub gone: Vec<(NodeId, Snapshot)>,
+}
+
+/// How many waiting rows one set-aside changed, of each kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoardEmbedSetAsideCounts {
+    pub held: u64,
+    pub parked: u64,
+    pub gone: u64,
+}
+
+/// The next try of a parked row: no time is due at it, so the page read,
+/// which walks the due index, never reaches it. It is a value of the
+/// existing column, so a board file needs no migration.
+pub const BOARD_EMBED_PARKED_MS: i64 = i64::MAX;
+
 const QUEUE_KEY: &str =
     "scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4 AND version_start = ?5";
+
+/// Written in the due index's terms and held to it, so a seek on that index
+/// answers it: with no statistics the planner would walk the scope's whole
+/// primary key instead.
+const ANY_PARKED_SQL: &str = "SELECT EXISTS(SELECT 1
+    FROM board_embed_queue INDEXED BY idx_board_embed_queue_due
+    WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'waiting'
+      AND coalesce(next_try_ms, 0) = ?4)";
+
+const UNPARK_SQL: &str = "UPDATE board_embed_queue INDEXED BY idx_board_embed_queue_due
+    SET next_try_ms = NULL
+    WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'waiting'
+      AND coalesce(next_try_ms, 0) = ?4";
+
+/// Sets `next_try_ms` of each waiting row of `pieces`; how many it changed.
+fn wait_until(
+    tx: &Connection,
+    key: &ScopeKey,
+    pieces: &[(NodeId, Snapshot)],
+    next_try_ms: i64,
+) -> Result<u64, SqliteError> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "UPDATE board_embed_queue SET next_try_ms = ?6 WHERE {QUEUE_KEY} AND state = 'waiting'"
+    ))?;
+    let mut changed = 0;
+    for (node, version) in pieces {
+        changed += stmt.execute((
+            key.kind,
+            &key.artifact,
+            &key.branch,
+            node.as_str(),
+            version.value(),
+            next_try_ms,
+        ))? as u64;
+    }
+    Ok(changed)
+}
 
 /// Whether the open row of `node` is still at `version` with text of
 /// `fingerprint`, read and compared exactly as the vector write compares it.
@@ -273,7 +336,10 @@ impl SqliteStorage {
             let mut report = hylla_storage::EmbeddingApplyReport::default();
             if !kept.is_empty() {
                 this.prevalidate_embedding_outcomes(tx, &kept)?;
-                report = this.write_prevalidated_embedding_outcomes(tx, &owned_scope, &kept)?;
+                crate::board_embed_guard::ensure_guard(tx)?;
+                report = crate::board_embed_guard::with_pass(tx, key, || {
+                    this.write_prevalidated_embedding_outcomes(tx, &owned_scope, &kept)
+                })?;
                 if let Some(artifact) = artifact {
                     bump_mutation_epoch(tx, artifact)?;
                 }
@@ -290,11 +356,16 @@ impl SqliteStorage {
     }
 
     /// Counts one failed try of a waiting piece under `generation`: its error
-    /// and when it is due again. At `max_tries` tries it is marked failed and
-    /// waits for a person. A try of text that is no longer the piece's open
-    /// text, at its version and fingerprint, touches nothing: that text's
-    /// replacement has its own row. Returns whether a row was marked. Refused
-    /// when the scope's model is another.
+    /// and when it is due again. At `max_tries` tries it is marked failed,
+    /// and `next_try_ms` then holds the write's time, when it failed. A
+    /// failed piece comes back to waiting when its text or the model
+    /// changes, when someone asks
+    /// ([`Self::board_embed_retry_failed_keys`]), or by itself after the
+    /// worker's wait ([`Self::board_embed_retry_stale`]). A try of text
+    /// that is no longer the piece's open text, at its version and
+    /// fingerprint, touches nothing: that text's replacement has its own
+    /// row. Returns whether a row was marked. Refused when the scope's
+    /// model is another.
     ///
     /// # Errors
     /// Storage failure.
@@ -323,7 +394,8 @@ impl SqliteStorage {
             }
             let marked = tx.execute(
                 &format!(
-                    "UPDATE board_embed_queue SET tries = tries + 1, last_error = ?6, next_try_ms = ?7,
+                    "UPDATE board_embed_queue SET tries = tries + 1, last_error = ?6,
+                         next_try_ms = CASE WHEN tries + 1 >= ?8 THEN ?9 ELSE ?7 END,
                          state = CASE WHEN tries + 1 >= ?8 THEN 'failed' ELSE state END
                      WHERE {QUEUE_KEY} AND state = 'waiting'"
                 ),
@@ -336,6 +408,7 @@ impl SqliteStorage {
                     &failure.error,
                     now_ms.saturating_add(failure.retry_in_ms),
                     i64::from(failure.max_tries),
+                    now_ms,
                 ),
             )?;
             Ok(Ok(marked == 1))
@@ -343,22 +416,169 @@ impl SqliteStorage {
         .await
     }
 
-    /// Puts every failed piece of the scope back to waiting with no tries. A
-    /// person or an agent asks for it, so it takes no fence.
+    /// Sets a page's unsent pieces aside under `generation`, in one
+    /// transaction, with no try counted: their tries, last error and state
+    /// stay. Held rows are due again `retry_in_ms` past the write's time;
+    /// parked rows only after [`Self::board_embed_unpark`]; gone rows are
+    /// deleted, as their node, version or kind no longer gives the queue
+    /// text to embed. Needs no fingerprint: new text starts its row afresh.
+    /// A row that is not waiting, or no row, is left as it is. Refused when
+    /// the scope's model is another.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_embed_set_aside(
+        &self,
+        scope: &Scope,
+        fence: &BoardEmbedFence,
+        clock: &BoardEmbedClock,
+        generation: &str,
+        aside: &BoardEmbedSetAside,
+    ) -> Result<BoardEmbedResult<BoardEmbedSetAsideCounts>, SqliteError> {
+        let (aside, generation) = (aside.clone(), generation.to_owned());
+        self.board_embed_fenced(scope, fence, clock, move |tx, key, held, now_ms| {
+            if let Err(refused) = require_generation(held, &generation) {
+                return Ok(Err(refused));
+            }
+            let retry_at = now_ms.saturating_add(aside.retry_in_ms);
+            let mut counts = BoardEmbedSetAsideCounts {
+                held: wait_until(tx, key, &aside.held, retry_at)?,
+                parked: wait_until(tx, key, &aside.parked, BOARD_EMBED_PARKED_MS)?,
+                gone: 0,
+            };
+            let mut delete = tx.prepare_cached(&format!(
+                "DELETE FROM board_embed_queue WHERE {QUEUE_KEY} AND state = 'waiting'"
+            ))?;
+            for (node, version) in &aside.gone {
+                counts.gone += delete.execute((
+                    key.kind,
+                    &key.artifact,
+                    &key.branch,
+                    node.as_str(),
+                    version.value(),
+                ))? as u64;
+            }
+            Ok(Ok(counts))
+        })
+        .await
+    }
+
+    /// Holds one waiting piece back until `retry_in_ms` past the write's
+    /// time: a set-aside of that piece alone. Returns whether a row was
+    /// marked.
+    ///
+    /// # Errors
+    /// Storage failure.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn board_embed_defer(
+        &self,
+        scope: &Scope,
+        fence: &BoardEmbedFence,
+        clock: &BoardEmbedClock,
+        generation: &str,
+        node_id: &NodeId,
+        version_start: Snapshot,
+        retry_in_ms: i64,
+    ) -> Result<BoardEmbedResult<bool>, SqliteError> {
+        let aside = BoardEmbedSetAside {
+            held: vec![(node_id.clone(), version_start)],
+            retry_in_ms,
+            ..BoardEmbedSetAside::default()
+        };
+        let counts = self
+            .board_embed_set_aside(scope, fence, clock, generation, &aside)
+            .await?;
+        Ok(counts.map(|counts| counts.held == 1))
+    }
+
+    /// Makes every parked row of the scope due now, under `generation`, and
+    /// returns how many there were. It first reads, with no lock, whether
+    /// any row is parked; with none it writes nothing and takes no write
+    /// lock, so asking on every turn costs one index seek. Refused, when a
+    /// row is parked, as every fenced write is.
     ///
     /// # Errors
     /// A file with no queue; storage failure.
-    pub async fn board_embed_retry_failed(&self, scope: &Scope) -> Result<u64, SqliteError> {
+    pub async fn board_embed_unpark(
+        &self,
+        scope: &Scope,
+        fence: &BoardEmbedFence,
+        clock: &BoardEmbedClock,
+        generation: &str,
+    ) -> Result<BoardEmbedResult<u64>, SqliteError> {
         let key = ScopeKey::of(scope);
-        self.conn
-            .with_conn(move |conn| {
-                let count = conn.execute(
-                    "UPDATE board_embed_queue SET state = 'waiting', tries = 0, last_error = NULL, next_try_ms = NULL
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'failed'",
-                    (key.kind, &key.artifact, &key.branch),
+        let steps = self.conn.read_steps();
+        let any = self
+            .conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(ANY_PARKED_SQL)?;
+                let any: bool = statement.query_row(
+                    (key.kind, &key.artifact, &key.branch, BOARD_EMBED_PARKED_MS),
+                    |row| row.get(0),
                 )?;
-                Ok(count as u64)
+                steps.add(&statement);
+                Ok(any)
             })
-            .await
+            .await?;
+        if !any {
+            return Ok(Ok(0));
+        }
+        let generation = generation.to_owned();
+        self.board_embed_fenced(scope, fence, clock, move |tx, key, held, _| {
+            if let Err(refused) = require_generation(held, &generation) {
+                return Ok(Err(refused));
+            }
+            let woken = tx.execute(
+                UNPARK_SQL,
+                (key.kind, &key.artifact, &key.branch, BOARD_EMBED_PARKED_MS),
+            )?;
+            Ok(Ok(woken as u64))
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(sql: &str) -> Vec<String> {
+        let mut conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
+                 kind TEXT, name TEXT, version_start INTEGER, version_end INTEGER, content TEXT);",
+        )
+        .expect("nodes");
+        crate::board_embed_queue::ensure_board_embed_queue(&mut conn).expect("queue");
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("plan");
+        stmt.query_map(
+            rusqlite::params!["artifact", "hylla.work", "main", BOARD_EMBED_PARKED_MS],
+            |row| row.get(3),
+        )
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("plan rows")
+    }
+
+    /// The check asked on every turn, and the wake-up, seek the due index;
+    /// neither scans the queue.
+    #[test]
+    fn the_parked_check_and_the_unpark_use_the_due_index() {
+        for sql in [ANY_PARKED_SQL, UNPARK_SQL] {
+            let plan = plan(sql);
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("idx_board_embed_queue_due")),
+                "{sql}: {plan:?}"
+            );
+            assert!(
+                !plan
+                    .iter()
+                    .any(|line| line.starts_with("SCAN board_embed_queue")),
+                "{sql}: {plan:?}"
+            );
+        }
     }
 }

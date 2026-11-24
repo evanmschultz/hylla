@@ -12,6 +12,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
+/// `next_try_ms` has two meanings. On a waiting row it is when the row is
+/// due again. On a failed row it is when the row was marked failed, on the
+/// worker's clock: the failed list's order and the daily retry read it. A
+/// row marked failed before that time was kept holds the failure time plus
+/// its last short wait instead.
 const TABLE_SQL: &str = concat!(
     "CREATE TABLE IF NOT EXISTS board_embed_queue (
     scope_kind TEXT NOT NULL,
@@ -112,15 +117,33 @@ fn objects_present(conn: &Connection) -> Result<bool, SqliteError> {
 /// stores, so a current file compares equal.
 const DUE_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_due ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, version_start) WHERE state = 'waiting'";
 
-fn due_index_current(conn: &Connection) -> Result<bool, SqliteError> {
+pub(crate) const FAILED_INDEX: &str = "idx_board_embed_queue_failed";
+
+/// The failed list's and the daily retry's index: a scope's failed rows,
+/// oldest failure first.
+const FAILED_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_failed ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, version_start) WHERE state = 'failed'";
+
+/// The queue's indexes as `(name, definition)`.
+const INDEXES: [(&str, &str); 2] = [(DUE_INDEX, DUE_INDEX_SQL), (FAILED_INDEX, FAILED_INDEX_SQL)];
+
+fn index_current(conn: &Connection, name: &str, wanted: &str) -> Result<bool, SqliteError> {
     let stored: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
-            [DUE_INDEX],
+            [name],
             |row| row.get(0),
         )
         .optional()?;
-    Ok(stored.as_deref() == Some(DUE_INDEX_SQL))
+    Ok(stored.as_deref() == Some(wanted))
+}
+
+fn indexes_current(conn: &Connection) -> Result<bool, SqliteError> {
+    for (name, wanted) in INDEXES {
+        if !index_current(conn, name, wanted)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
@@ -132,31 +155,34 @@ pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(true)
 }
 
-/// Makes the queue and the worker's state table on a board file. A file that
-/// has both tables, the due index and every trigger as written takes no lock
+/// Makes the queue, the worker's state table and, on a file with vectors,
+/// the worker's guard on a board file. A file that has both tables, both
+/// indexes, every trigger as written and the guard in place takes no lock
 /// and no write. Otherwise one immediate transaction creates what is missing
-/// and remakes the index or a trigger whose text differs.
+/// and remakes an index or a trigger whose text differs.
 pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), SqliteError> {
     if objects_present(conn)?
         && crate::board_embed_state::table_present(conn)?
-        && due_index_current(conn)?
+        && indexes_current(conn)?
         && triggers_current(conn)?
+        && crate::board_embed_guard::guard_in_place(conn)?
     {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(TABLE_SQL)?;
     tx.execute_batch(crate::board_embed_state::TABLE_SQL)?;
-    if !due_index_current(&tx)? {
-        tx.execute_batch(&format!(
-            "DROP INDEX IF EXISTS {DUE_INDEX}; {DUE_INDEX_SQL};"
-        ))?;
+    for (name, wanted) in INDEXES {
+        if !index_current(&tx, name, wanted)? {
+            tx.execute_batch(&format!("DROP INDEX IF EXISTS {name}; {wanted};"))?;
+        }
     }
     for (name, wanted) in triggers() {
         if crate::schema::trigger_sql(&tx, name)?.as_deref() != Some(wanted.as_str()) {
             tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
         }
     }
+    crate::board_embed_guard::ensure_guard(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -166,6 +192,8 @@ pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), Sqli
 pub struct BoardEmbedWaiting {
     pub node_id: NodeId,
     pub version_start: Snapshot,
+    /// Failed tries so far, from which the worker sets its next wait.
+    pub tries: u32,
 }
 
 /// How many queued rows of a scope are in each state.
@@ -179,7 +207,7 @@ pub struct BoardEmbedCounts {
 /// Written in the due index's own terms, so SQLite walks that index in its
 /// order and stops at the first row not due. A row with no wait counts as
 /// due at 0.
-const PAGE_SQL: &str = "SELECT node_id, version_start FROM board_embed_queue
+const PAGE_SQL: &str = "SELECT node_id, version_start, tries FROM board_embed_queue
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'waiting'
       AND coalesce(next_try_ms, 0) <= ?4
     ORDER BY coalesce(next_try_ms, 0), node_id, version_start
@@ -198,8 +226,8 @@ impl SqliteStorage {
     /// by node id and version.
     ///
     /// # Errors
-    /// A file with no queue; a stored id that is not a node id; storage
-    /// failure.
+    /// A file with no queue; a stored id that is not a node id; a try count
+    /// past `u32`; storage failure.
     pub async fn board_embed_queue_page(
         &self,
         scope: &Scope,
@@ -221,9 +249,13 @@ impl SqliteStorage {
                 ])?;
                 let mut page = Vec::new();
                 while let Some(row) = rows.next()? {
+                    let tries: i64 = row.get(2)?;
                     page.push(BoardEmbedWaiting {
                         node_id: crate::reads::parse_node_id(&row.get::<_, String>(0)?)?,
                         version_start: Snapshot::new(row.get(1)?),
+                        tries: u32::try_from(tries).map_err(|_| {
+                            SqliteError::CorruptRow(format!("board_embed_queue tries {tries}"))
+                        })?,
                     });
                 }
                 drop(rows);

@@ -4515,7 +4515,7 @@ where
     let head = store.get_node(&scope, &close_id).await;
     assert!(
         matches!(head, Err(StorageError::NodeNotFound { .. })),
-        "a closed node (DL-11 delete) must be invisible at HEAD"
+        "a closed node must be invisible at HEAD"
     );
 }
 

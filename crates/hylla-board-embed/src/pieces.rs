@@ -21,8 +21,11 @@ pub enum Declared {
 pub enum PieceNow {
     /// Closed, deleted, or moved on to a newer version.
     Gone,
-    /// Policy holds it back, for example a private column.
+    /// Policy holds it back for a while, for example a private column.
     Held { reason: String },
+    /// Held until a setting changes, for example the switch for comments.
+    /// It is read again only after [`Pieces::parked_lifted`] turns true.
+    Parked { reason: String },
     /// The text that may be sent, and its fingerprint.
     Allowed { text: String, fingerprint: HashHex },
 }
@@ -34,5 +37,13 @@ pub trait Pieces: Send + Sync {
     /// The policy revision. Any change of who may see what moves it.
     async fn revision(&self) -> Result<u64, PortError>;
 
+    /// Checks permission with the same revision counter that cleared the text.
+    async fn still_allowed(&self, revision: u64, _generation: &str) -> Result<bool, PortError> {
+        Ok(self.revision().await? == revision)
+    }
+
     async fn read(&self, node_id: &NodeId, version_start: Snapshot) -> Result<PieceNow, PortError>;
+
+    /// Whether the setting that parks pieces now lets them be read again.
+    async fn parked_lifted(&self) -> Result<bool, PortError>;
 }

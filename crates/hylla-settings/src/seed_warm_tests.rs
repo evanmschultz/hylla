@@ -88,6 +88,7 @@ async fn start(db: &SettingsDb, composite: i64) -> Result<Start, SettingsError> 
         db.seed_default_unsent_upload_keep().await?,
         db.seed_default_board_search().await?,
         db.seed_default_board_catchup().await?,
+        db.seed_default_board_embed().await?,
         db.seed_default_board_delivery().await?,
         db.seed_default_board_settled().await?,
         db.seed_default_board_aliases().await?,

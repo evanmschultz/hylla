@@ -392,6 +392,7 @@ impl SqliteStorage {
 
         // After every rebuild above, which drops the table's triggers with it.
         conn.execute_batch(&crate::schema::snapshot_trigger_sql("node_embeddings"))?;
+        crate::board_embed_guard::ensure_guard_at_open(conn)?;
         Ok(())
     }
 
@@ -1745,16 +1746,58 @@ impl SqliteStorage {
         let embedding = embedding.to_vec();
         let scope = scope.cloned();
         self.conn
-            .with_read(move |conn| {
-                let (query, where_clause, scope_params) =
-                    this.vector_query_parts(conn, &embedding, scope.as_ref())?;
+            .with_read(move |conn| this.exact_top_k_on(conn, &embedding, k, scope.as_ref()))
+            .await
+            .map_err(StorageError::from)
+    }
 
-                // A node holding a content AND a summary vector is ranked once, at its
-                // nearer facet, so the `LIMIT` counts nodes rather than rows. `facet`
-                // then identity break distance ties so equal distances order the same
-                // on every run.
-                let sql = format!(
-                    "SELECT scored.node_id, scored.distance, scored.facet,
+    /// Scores only a compatible generation, in the same read transaction as its state.
+    /// `None` means the query's generation is unavailable, not an empty ranking.
+    ///
+    /// # Errors
+    /// Returns a storage error if the state or vector scan cannot be read.
+    pub async fn board_vector_snapshot(
+        &self,
+        scope: &Scope,
+        embedding: &[f32],
+        k: NonZeroU32,
+        generation: Option<&str>,
+    ) -> Result<Option<Vec<SearchHit>>, StorageError> {
+        let generation = generation.map(str::to_owned);
+        let this = self.clone();
+        let scope = scope.clone();
+        let embedding = embedding.to_vec();
+        self.conn
+            .with_read(move |conn| {
+                let state = crate::board_embed_state::scan_state(conn, &scope)?;
+                if let Some(stored) = state.generation.as_deref()
+                    && (!state.vectors_valid || generation.as_deref() != Some(stored))
+                {
+                    return Ok(None);
+                }
+                this.exact_top_k_on(conn, &embedding, k, Some(&scope))
+                    .map(Some)
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    fn exact_top_k_on(
+        &self,
+        conn: &Connection,
+        embedding: &[f32],
+        k: NonZeroU32,
+        scope: Option<&Scope>,
+    ) -> Result<Vec<SearchHit>, SqliteError> {
+        let (query, where_clause, scope_params) =
+            self.vector_query_parts(conn, embedding, scope)?;
+
+        // A node holding a content AND a summary vector is ranked once, at its
+        // nearer facet, so the `LIMIT` counts nodes rather than rows. `facet`
+        // then identity break distance ties so equal distances order the same
+        // on every run.
+        let sql = format!(
+            "SELECT scored.node_id, scored.distance, scored.facet,
                     scored.scope_kind, scored.artifact_id, scored.branch,
                     {NODE_PROJECTION}
              FROM (
@@ -1779,22 +1822,18 @@ impl SqliteStorage {
                       scored.scope_kind ASC, scored.artifact_id ASC, scored.branch ASC,
                       scored.node_id ASC
              LIMIT ?2",
-                    m_open = window_open!("m.")
-                );
-                let mut params: Vec<Value> =
-                    vec![Value::Blob(query), Value::Integer(i64::from(k.get()))];
-                params.extend(scope_params);
+            m_open = window_open!("m.")
+        );
+        let mut params: Vec<Value> = vec![Value::Blob(query), Value::Integer(i64::from(k.get()))];
+        params.extend(scope_params);
 
-                let mut stmt = conn.prepare(&sql)?;
-                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
-                let mut out = Vec::new();
-                while let Some(row) = rows.next()? {
-                    out.push(embedding_row_to_hit(row)?);
-                }
-                Ok(out)
-            })
-            .await
-            .map_err(StorageError::from)
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(embedding_row_to_hit(row)?);
+        }
+        Ok(out)
     }
 
     /// Validates the query width, and returns the query in its stored form

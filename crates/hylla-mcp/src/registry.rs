@@ -945,6 +945,24 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // The board text the embed worker failed, and putting it back in its
+    // queue. `Sm` like the board read: the board is the orchestrator's.
+    ToolSpec {
+        wire_name: "hylla_board_embed_failed",
+        summary: "Orch-only: lists board text the embed worker failed to embed after all its tries, so a search by meaning cannot find it. Each piece gives card_key, kind (card, comment, or entry for a question, answer or outcome), node_id, reason (the class of its last failure), tries and failed_at_ms. Oldest failure first. card_key keeps one card's pieces. limit is 50 when omitted and at most 200. A piece on a card in a private or undeclared column, or a card a pending decision moves into one, or whose card is gone, is neither listed nor counted. The worker tries each failed piece once more by itself after its declared wait, a day as shipped; hylla_board_embed_retry puts pieces back now.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_embed_retry",
+        summary: "Orch-only: puts failed board text back in the embed worker's queue with no tries counted, so the worker embeds it on a coming turn. Give card_key for one card's failed pieces, or all true for every one; not both. Only the pieces hylla_board_embed_failed would list go back: a card in a private or undeclared column stays as it is. Returns put_back, how many pieces went back. This call embeds nothing itself.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_settings_board_search_get",
         summary: "Orch-only: reads whether board embeddings are on, which model makes them, its \
@@ -963,8 +981,8 @@ pub const REGISTRY: &[ToolSpec] = &[
                   the board's vector index is made when the person approves, before the setting \
                   is applied, and a model gone by then applies nothing. Off by default. \
                   embed_comments also embeds comments for vector and mixed search; omitted, it \
-                  keeps the stored value (off when none is stored). The next such search \
-                  embeds any comment not embedded yet.",
+                  keeps the stored value (off when none is stored). The board's embed worker \
+                  embeds any comment not embedded yet; a search embeds only its query.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1769,6 +1787,8 @@ mod tests {
             "hylla_terminal_close",
             "hylla_board_get",
             "hylla_board_search",
+            "hylla_board_embed_failed",
+            "hylla_board_embed_retry",
             "hylla_settings_board_search_get",
             "hylla_settings_board_search_set",
             "hylla_settings_board_catchup_get",
@@ -1977,6 +1997,8 @@ mod tests {
             ("hylla_assignment_report", Wc),
             ("hylla_board_get", Sm),
             ("hylla_board_search", Sm),
+            ("hylla_board_embed_failed", Sm),
+            ("hylla_board_embed_retry", Sm),
             ("hylla_settings_board_search_get", Sm),
             ("hylla_settings_board_search_set", Sm),
             ("hylla_settings_board_catchup_get", Sm),

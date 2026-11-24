@@ -10,7 +10,9 @@ mod serve_embed;
 mod settings_approval;
 mod settings_rows;
 
-use serve_embed::{BOARD_WIRE_MODEL, CONTENT_WIRE_MODEL, DUMMY_TOKEN, ORCH};
+use serve_embed::{
+    BOARD_WIRE_MODEL, CONTENT_WIRE_MODEL, DUMMY_TOKEN, ORCH, card_embedded_by_a_serve,
+};
 
 const ARTIFACT: &str = "github.com/hylla-io/second-provider";
 
@@ -53,7 +55,8 @@ fn a_second_openai_compatible_provider_carries_every_embedding_surface() {
         "{hits}"
     );
 
-    // Board: a vector search embeds the card and the query.
+    // Board: the serve's embed worker embeds the card, and a vector search
+    // embeds the query.
     serve_embed::ok(
         dir,
         Some(DUMMY_TOKEN),
@@ -61,6 +64,7 @@ fn a_second_openai_compatible_provider_carries_every_embedding_surface() {
         json!({"card_id": "heron", "author": ORCH, "column": "backlog",
             "title": "heron", "body": "count the herons"}),
     );
+    card_embedded_by_a_serve(dir, "heron");
     let board = serve_embed::ok(
         dir,
         Some(DUMMY_TOKEN),

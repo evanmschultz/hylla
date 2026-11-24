@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+mod gated_embeddings;
+pub use gated_embeddings::{GatedEmbeddingsServer, HeldEmbeddingsCall};
+
 /// Drains request line, headers and body off `stream`.
 ///
 /// The body must leave the socket even where the reply ignores it: leftover
@@ -604,6 +607,43 @@ pub enum EmbeddingsReply {
     Status(u16, String),
 }
 
+fn decode_embeddings(request: &[u8]) -> Option<(String, Vec<String>)> {
+    let value: serde_json::Value = serde_json::from_slice(request).ok()?;
+    let inputs: Option<Vec<String>> = match &value["input"] {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(|text| text.as_str().map(str::to_owned))
+            .collect(),
+        serde_json::Value::String(text) => Some(vec![text.clone()]),
+        _ => None,
+    };
+    Some((
+        value["model"].as_str().unwrap_or_default().to_owned(),
+        inputs?,
+    ))
+}
+
+fn encode_embeddings(reply: EmbeddingsReply) -> (u16, String) {
+    match reply {
+        EmbeddingsReply::Vectors(vectors) => {
+            let data: Vec<serde_json::Value> = vectors
+                .into_iter()
+                .enumerate()
+                .map(|(index, embedding)| {
+                    serde_json::json!({
+                        "object": "embedding", "index": index, "embedding": embedding,
+                    })
+                })
+                .collect();
+            (
+                200,
+                serde_json::json!({ "object": "list", "data": data }).to_string(),
+            )
+        }
+        EmbeddingsReply::Status(status, body) => (status, body),
+    }
+}
+
 /// A MULTI-connection `POST /v1/embeddings` endpoint that answers each request
 /// with `answer`, recording every decoded request. Returns its `http://addr`
 /// base URL and the log, newest last.
@@ -631,19 +671,7 @@ where
             let (request_line, _headers, request) = read_request(&stream);
             let mut target = request_line.split_whitespace();
             let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
-            let decoded = serde_json::from_slice::<serde_json::Value>(&request)
-                .ok()
-                .and_then(|v| {
-                    let inputs: Option<Vec<String>> = match &v["input"] {
-                        serde_json::Value::Array(items) => items
-                            .iter()
-                            .map(|t| t.as_str().map(str::to_owned))
-                            .collect(),
-                        serde_json::Value::String(s) => Some(vec![s.clone()]),
-                        _ => None,
-                    };
-                    Some((v["model"].as_str().unwrap_or_default().to_owned(), inputs?))
-                });
+            let decoded = decode_embeddings(&request);
             let (status, body) = match (on_route, decoded) {
                 (false, _) => (
                     404,
@@ -666,26 +694,7 @@ where
                     if let Ok(mut entries) = log.lock() {
                         entries.push(call);
                     }
-                    match reply {
-                        EmbeddingsReply::Vectors(vectors) => {
-                            let data: Vec<serde_json::Value> = vectors
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, embedding)| {
-                                    serde_json::json!({
-                                        "object": "embedding",
-                                        "index": index,
-                                        "embedding": embedding,
-                                    })
-                                })
-                                .collect();
-                            (
-                                200,
-                                serde_json::json!({ "object": "list", "data": data }).to_string(),
-                            )
-                        }
-                        EmbeddingsReply::Status(status, body) => (status, body),
-                    }
+                    encode_embeddings(reply)
                 }
             };
             let header = format!(
