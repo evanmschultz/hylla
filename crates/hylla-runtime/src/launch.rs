@@ -1210,15 +1210,16 @@ struct Begun {
 ///
 /// The streams that take in those three signals are made first, before any step, and are the
 /// ones the owner task takes. Before the program starts, the launch asks between its steps,
-/// without waiting, whether one of them has arrived: at the start, after the prompt file, after
-/// the record, after the mint, after the fill, and right before the program starts. While a
-/// step runs it watches them beside the step. A step is never cut off in the middle: a signal
-/// that arrives while a step runs hands `calls.stopping` one line at once, the step runs to
-/// its end, and then the launch stops with [`LaunchFault::Signalled`]. A Ctrl-C during the mint
-/// so takes effect when the mint has answered, at most its probe's bound later. Further signals
-/// are taken in and change nothing. The stop follows the same rule as every other: before a
-/// record exists nothing is saved; after, the starting record and the run folder are removed,
-/// or the mint's own stop says what it left when the mint failed.
+/// without waiting, whether one of them has arrived: at the start, right before the prompt file
+/// is taken, after the prompt file, after the record, after the mint, after the fill, and right
+/// before the program starts. A stop before the prompt file is taken leaves the file unread,
+/// where it was. While a step runs it watches them beside the step. A step is never cut off in
+/// the middle: a signal that arrives while a step runs hands `calls.stopping` one line at once,
+/// the step runs to its end, and then the launch stops with [`LaunchFault::Signalled`]. A
+/// Ctrl-C during the mint so takes effect when the mint has answered, at most its probe's bound
+/// later. Further signals are taken in and change nothing. The stop follows the same rule as
+/// every other: before a record exists nothing is saved; after, the starting record and the run
+/// folder are removed, or the mint's own stop says what it left when the mint failed.
 ///
 /// Every stop after a record of this launch exists removes it, as a starting record only, and
 /// removes the run folder the mint made. A saved start stopped by [`LaunchFault::NoHome`]
@@ -1313,7 +1314,8 @@ async fn launch_watched<W: SignalWatch>(
 
 /// Checks the line, finds the program and takes the prompt, then draws and saves a new record of
 /// the type `type_name`. Every stop before the draw leaves no record of this launch saved; a
-/// signal that `watch` sees during or after the draw removes the record drawn.
+/// signal that `watch` sees right before the prompt file is taken leaves the file unread; a
+/// signal it sees during or after the draw removes the record drawn.
 async fn new_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
@@ -1327,6 +1329,13 @@ async fn new_start<W: SignalWatch>(
         .await
         .map_err(|fault| none((LaunchStep::Line, fault)))?;
     context.check_program(&line).map_err(none)?;
+    // Asked before the prompt file is taken, so a stop here leaves the file where it was.
+    if let Some(signal) = watch.arrived(LaunchStep::Program) {
+        return Err(none((
+            LaunchStep::Program,
+            LaunchFault::Signalled { signal },
+        )));
+    }
     let prompt =
         prompt_text(prompt, context.dirs).map_err(|fault| none((LaunchStep::PromptFile, fault)))?;
     if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {
@@ -1387,7 +1396,8 @@ async fn new_start<W: SignalWatch>(
 
 /// Reads the starting record that holds `name`, then checks its line, finds the program and
 /// takes the prompt. A stop at the read, or for a missing home folder, leaves the record as
-/// found; every other stop removes it, a signal that `watch` sees after the read too.
+/// found; every other stop removes it, a signal that `watch` sees after the read too. A signal
+/// it sees right before the prompt file is taken leaves the file unread.
 async fn saved_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
@@ -1411,17 +1421,24 @@ async fn saved_start<W: SignalWatch>(
         Ok(line) => context.check_program(&line).map(|()| line),
         Err(fault) => Err((LaunchStep::Line, fault)),
     };
-    let checked = checked.and_then(|line| {
-        prompt_text(prompt, context.dirs)
-            .map(|prompt| (line, prompt))
-            .map_err(|fault| (LaunchStep::PromptFile, fault))
-    });
-    let (line, prompt) = match checked {
-        Ok(found) => found,
+    let line = match checked {
+        Ok(line) => line,
         Err((step, fault @ LaunchFault::NoHome)) => {
             return Err(stop(step, RecordState::LeftAsFound, fault));
         }
         Err((step, fault)) => {
+            return Err(undone(context.settings, &short_id, None, step, fault).await);
+        }
+    };
+    // Asked before the prompt file is taken, so a stop here leaves the file where it was.
+    if let Some(signal) = watch.arrived(LaunchStep::Program) {
+        let step = LaunchStep::Program;
+        return Err(signalled(context.settings, &short_id, None, step, signal).await);
+    }
+    let prompt = match prompt_text(prompt, context.dirs) {
+        Ok(prompt) => prompt,
+        Err(fault) => {
+            let step = LaunchStep::PromptFile;
             return Err(undone(context.settings, &short_id, None, step, fault).await);
         }
     };
@@ -2023,13 +2040,15 @@ impl<W: SignalWatch> Watch<'_, W> {
     }
 }
 
-/// The line the caller is handed when a signal arrives while `step` runs.
+/// The line the caller is handed when a signal arrives while `step` runs. It says only where
+/// the launch stops: what the stop leaves is known only once the step ends, and the stop's own
+/// words say it.
 fn stopping_words(step: LaunchStep) -> &'static str {
     match step {
-        LaunchStep::Record => "stopping after the agent record; nothing is left",
-        LaunchStep::Mint => "stopping after the board entry; nothing is left",
-        LaunchStep::Fill => "stopping after the start line is filled; nothing is left",
-        _ => "stopping after this step; nothing is left",
+        LaunchStep::Record => "stopping after the agent record",
+        LaunchStep::Mint => "stopping after the board entry",
+        LaunchStep::Fill => "stopping after the start line is filled",
+        _ => "stopping after this step",
     }
 }
 
@@ -2044,6 +2063,10 @@ mod tests {
 
     /// The home folder the child-spec tests resolve `$HOME` to.
     const HOME: &str = "/home/someone";
+
+    /// The text of a prompt file a stopped launch must leave as it was: two lines and a
+    /// non-ASCII letter.
+    const PROMPT_BYTES: &[u8] = "first line\nsecond: \u{fc}ber".as_bytes();
 
     /// A data root under a temp folder that is removed when this is dropped; its settings with
     /// the shipped start rows and agent types; and a folder holding a stand-in `claude` and a
@@ -2635,8 +2658,8 @@ mod tests {
     /// A line refused after a saved name is read removes the starting record, and says so: the
     /// prompt starts with a dash and has no `--` before it.
     ///
-    /// Red: in `saved_start`, change
-    /// `return Err(undone(context.settings, &short_id, None, step, fault).await);` to
+    /// Red: in `saved_start`, in the `Err((step, fault))` arm of `let line = match checked {`,
+    /// change `return Err(undone(context.settings, &short_id, None, step, fault).await);` to
     /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
     #[tokio::test]
     async fn a_refused_line_after_a_saved_name_is_read_removes_the_record() {
@@ -2660,7 +2683,8 @@ mod tests {
     /// A prompt file refused on the saved path removes the starting record, says so, and leaves
     /// the file.
     ///
-    /// Red: in `saved_start`, change
+    /// Red: in `saved_start`, in the `Err(fault)` arm of
+    /// `let prompt = match prompt_text(prompt, context.dirs) {`, change
     /// `return Err(undone(context.settings, &short_id, None, step, fault).await);` to
     /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
     #[tokio::test]
@@ -3304,7 +3328,7 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.exit_status(), 130);
-        assert_eq!(told, ["stopping after the board entry; nothing is left"]);
+        assert_eq!(told, ["stopping after the board entry"]);
         assert!(!started, "the caller was not told of a start");
         assert!(!marker.exists(), "no program was started");
         let (short_id, stored) = the_one_short_id(&f).await;
@@ -3428,6 +3452,98 @@ mod tests {
         assert!(!marker.exists(), "no program was started");
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// An interrupt found at the question right before the prompt file is taken, on a new start,
+    /// saves nothing and leaves the file where it was, unread, byte for byte.
+    ///
+    /// Red: in `new_start`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::Program) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_before_the_prompt_file_on_a_new_start_leaves_the_file() {
+        let f = fixture().await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Program),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let err = launch_watched(f.ask(who, prompt), noting(&mut started), signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Program, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        let left = std::fs::read(&path).expect("the prompt file is left");
+        assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// An interrupt found at the question right before the prompt file is taken, on the saved
+    /// path, removes the starting record as every stop after the read does, and leaves the file
+    /// where it was, unread, byte for byte.
+    ///
+    /// Red: in `saved_start`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::Program) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_before_the_prompt_file_on_the_saved_path_leaves_the_file() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Program),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let err = launch_watched(f.ask(who, prompt), noting(&mut started), signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Program, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        let left = std::fs::read(&path).expect("the prompt file is left");
+        assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
+        assert!(!started, "nothing started");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
     }
 
     /// An interrupt found at the question after a saved record is read removes that record, and

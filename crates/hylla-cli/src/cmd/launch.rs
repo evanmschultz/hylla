@@ -287,10 +287,10 @@ pub(crate) mod unix {
     }
 
     /// Prints, at once, the core's line for a terminal signal that arrived before the program
-    /// started.
+    /// started, as the command's other lines are printed.
     fn print_stopping(words: &str) {
         // WHY ignored: a closed stderr must not stop the launch from stopping.
-        let _ = writeln!(std::io::stderr(), "{words}");
+        let _ = writeln!(std::io::stderr(), "hylla launch: {words}");
     }
 
     /// The report of a preview.
