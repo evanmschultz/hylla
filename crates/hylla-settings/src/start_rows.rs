@@ -162,8 +162,9 @@ pub struct StartProfile {
     pub uuid: String,
     /// The declared name, the row's key.
     pub name: ProfileName,
-    /// The shell text that stands before the program word on the line, as
-    /// written: it takes no slot, so no value is ever put into shell text.
+    /// The `NAME=value` words that stand before the program word on the
+    /// line, as written: they take no slot, so no value is ever put into
+    /// shell text.
     pub before: String,
     /// The components, in launch order; one may stand more than once.
     pub components: Vec<StartEntry>,
@@ -191,18 +192,20 @@ impl std::fmt::Debug for StartProfile {
 /// Why a whole profile cannot make a start line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileFault {
-    /// The text before the command holds a slot marker, a NUL byte or a
-    /// carriage return.
+    /// The text before the command is not empty and not `NAME=value` words
+    /// joined by single spaces, as [`Template::validate`] spells them.
     BeforeText,
     /// The first place does not start with a plain program word: it is
-    /// missing, optional, holds a slot, is empty or starts with a dash.
+    /// missing, optional, holds a slot, is empty, starts with a dash, or holds
+    /// a sign other than ASCII letters, digits, `.`, `_`, `-` and `/`.
     /// `component` is the first place's component, if there is one.
     Program {
         /// The component in the first place.
         component: Option<ProfileName>,
     },
     /// A word holds the first prompt with no literal `--` before it, is no
-    /// `--flag=` word and is not the last word of the line.
+    /// `--flag=` word, and is not the last word of the line right after the
+    /// value of a flag that takes one value.
     PromptPosition {
         /// The component that holds the word.
         component: ProfileName,
@@ -260,7 +263,9 @@ impl std::fmt::Display for ProfileFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BeforeText => f.write_str(
-                "the text before the command holds a slot, a NUL byte or a carriage return",
+                "the text before the command must be empty or NAME=value words joined by single \
+                 spaces, each value made of letters, digits and _ . / : , + @ -, and may start \
+                 with $HOME",
             ),
             Self::Program { component: None } => {
                 f.write_str("it names no component, so it has no program word")
@@ -268,13 +273,14 @@ impl std::fmt::Display for ProfileFault {
             Self::Program { component: Some(c) } => write!(
                 f,
                 "its first component {:?} must be required and start with a plain program \
-                 word: no slot, not empty, no leading dash",
+                 word: no slot, not empty, no leading dash, only letters, digits and . _ - /",
                 c.as_str()
             ),
             Self::PromptPosition { component, word } => write!(
                 f,
                 "word {word} of component {:?} holds the first prompt with no \"--\" before \
-                 it, is no --flag= word and is not the last word of the line",
+                 it, is no --flag= word, and is not the last word of the line right after the \
+                 value of a flag that takes one value",
                 component.as_str()
             ),
             Self::UnknownSlot { component, slot } => write!(
@@ -1601,10 +1607,10 @@ mod tests {
 
         let places = vec![place("tool", false), place("model", true)];
         let profile = db
-            .start_profile_create(&name("p"), "export A=1", &places)
+            .start_profile_create(&name("p"), "A=1", &places)
             .await
             .expect("profile");
-        assert_eq!(profile.before, "export A=1");
+        assert_eq!(profile.before, "A=1");
         assert_eq!(profile.components, places);
         assert_eq!(
             db.start_profile_get(&name("p")).await.expect("get"),
@@ -1617,11 +1623,11 @@ mod tests {
 
         let reordered = vec![place("tool", false), place("model", false)];
         let updated = db
-            .start_profile_update(&name("p"), ":", &reordered)
+            .start_profile_update(&name("p"), "B=2", &reordered)
             .await
             .expect("profile update");
         assert_eq!(updated.components, reordered);
-        assert_eq!(updated.before, ":");
+        assert_eq!(updated.before, "B=2");
         assert_eq!(updated.uuid, profile.uuid, "an update re-minted the uuid");
         assert_eq!(updated.created_at, profile.created_at);
 
@@ -1817,8 +1823,10 @@ mod tests {
         component(&db, "slotted", &[vec![slot("model")]]).await;
         component(&db, "tool", &[vec![text("tool")]]).await;
         component(&db, "empty", &[]).await;
+        component(&db, "assign", &[vec![text("A=1")], vec![text("tool")]]).await;
         let cases = [
             (vec![place("dash", false)], Some("dash")),
+            (vec![place("assign", false)], Some("assign")),
             (vec![place("slotted", false)], Some("slotted")),
             (
                 vec![place("tool", true), place("tool", false)],
@@ -2073,7 +2081,7 @@ mod tests {
         component(&db, "tool", &[vec![text("tool")]]).await;
         component(&db, "dash", &[vec![text("-x")]]).await;
         let kept = db
-            .start_profile_create(&name("p"), "export A=1", &[place("tool", false)])
+            .start_profile_create(&name("p"), "A=1", &[place("tool", false)])
             .await
             .expect("p");
         let missing = db
@@ -2264,7 +2272,7 @@ mod tests {
         let profile = db
             .start_profile_create(
                 &name("p"),
-                &format!("export A={STORED}"),
+                &format!("STORED_A={STORED}"),
                 &[place("tool", false)],
             )
             .await
@@ -2816,7 +2824,7 @@ mod tests {
             optional: false,
             words: &plain,
         }];
-        let before = format!("export X={key}");
+        let before = format!("X={key}");
         let in_before = Template {
             before: &before,
             components: &components,
@@ -2868,7 +2876,7 @@ mod tests {
         let (_dir, path, db) = store().await;
         component(&db, "tool", &[vec![text("tool")]]).await;
         let value = fake(20);
-        let before = format!("export HYLLA_API_KEY={value}");
+        let before = format!("HYLLA_API_KEY={value}");
         let refused = |e: &StartRowsError| {
             matches!(
                 e,
@@ -2887,7 +2895,7 @@ mod tests {
         no_profiles(&db).await;
 
         let kept = db
-            .start_profile_create(&name("p"), "export A=1", &[place("tool", false)])
+            .start_profile_create(&name("p"), "A=1", &[place("tool", false)])
             .await
             .expect("p");
         let e = db
@@ -2965,11 +2973,84 @@ mod tests {
         let profile = db
             .start_profile_create(
                 &name("p"),
-                "export HYLLA_MADE_UP_MODE=1",
+                "HYLLA_MADE_UP_MODE=1 HYLLA_HOME=$HOME/.hylla",
                 &[place("tool", false)],
             )
             .await
             .expect("an ordinary profile is saved");
-        assert_eq!(profile.before, "export HYLLA_MADE_UP_MODE=1");
+        assert_eq!(
+            profile.before,
+            "HYLLA_MADE_UP_MODE=1 HYLLA_HOME=$HOME/.hylla"
+        );
+    }
+
+    /// A before text that is not plain `NAME=value` words is refused at a save and, in a row
+    /// saved before the rule, at the fill; so is a program word that holds a `=`. Typed,
+    /// `export` would take every word as its argument, `eval` would run the prompt as shell,
+    /// and `A=1` as the program word would run the next word. Control: make `check_before`
+    /// answer `Ok(())` and the before texts pass; drop the sign check of `program_word` and
+    /// the stored `A=1` program fills.
+    #[tokio::test]
+    async fn a_before_text_or_program_word_a_shell_would_run_is_refused_at_save_and_fill() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        for before in ["export A=1", "A=1 eval", "eval", "A=$(date)", "A=1;B=2"] {
+            let refused = db
+                .start_profile_create(&name("p"), before, &[place("tool", false)])
+                .await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(StartRowsError::Profile {
+                        fault: ProfileFault::BeforeText,
+                        ..
+                    })
+                ),
+                "{before:?}: {refused:?}"
+            );
+        }
+        no_profiles(&db).await;
+
+        db.start_profile_create(&name("p"), "A=1", &[place("tool", false)])
+            .await
+            .expect("p");
+        raw(
+            &db,
+            "UPDATE start_profiles SET before_text = 'export A=1' WHERE name = 'p'",
+        )
+        .await;
+        let refused = db.start_line(&name("p"), &Values::default()).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::Profile { profile, fault: ProfileFault::BeforeText })
+                    if *profile == name("p")
+            ),
+            "{refused:?}"
+        );
+
+        raw(
+            &db,
+            "UPDATE start_profiles SET before_text = 'A=1' WHERE name = 'p'",
+        )
+        .await;
+        db.start_line(&name("p"), &Values::default())
+            .await
+            .expect("the mended row fills");
+        raw(
+            &db,
+            r#"UPDATE start_components SET words = '[[{"text":"A=1"}],[{"text":"tool"}]]'
+               WHERE name = 'tool'"#,
+        )
+        .await;
+        let refused = db.start_line(&name("p"), &Values::default()).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::Profile { fault: ProfileFault::Program { component }, .. })
+                    if *component == Some(name("tool"))
+            ),
+            "{refused:?}"
+        );
     }
 }

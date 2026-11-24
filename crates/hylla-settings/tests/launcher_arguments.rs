@@ -4,7 +4,14 @@ use hylla_settings::launcher_arguments::{
     Template, Values, check_words,
 };
 
-const SCRIPT: &str = "if ! (set -o pipefail) 2>/dev/null; then printf '%s\\n' 'launcher requires pipefail' >&2; exit 1; fi\nset -e\nset -o pipefail\nhylla_setup() { eval \"$1\"; }\nhylla_setup \"$1\"\nshift\nexec \"$@\"";
+/// The filled words of `template`, without the place each came from.
+fn typed(template: &Template<'_>, values: &Values<'_>) -> Result<Vec<String>, ArgumentError> {
+    Ok(template
+        .words(values)?
+        .into_iter()
+        .map(|(_, word)| word)
+        .collect())
+}
 
 const fn required<'a>(words: &'a [Argument<'a>]) -> Component<'a> {
     Component {
@@ -21,15 +28,15 @@ const fn optional<'a>(words: &'a [Argument<'a>]) -> Component<'a> {
 }
 
 #[test]
-fn literal_program_fragments_preserve_the_complete_vector() {
-    let expected = ["/bin/sh", "-c", SCRIPT, "hylla-launch", "", "tool", ""];
+fn literal_program_fragments_preserve_the_typed_words() {
+    let expected = ["tool", ""];
     for program in [&[Text("tool")][..], &[Text(""), Text("to"), Text("ol")]] {
         let words: [Argument<'_>; 2] = [program, &[Text("")]];
         let template = Template {
             before: "",
             components: &[required(&words)],
         };
-        assert_eq!(template.argv(&Values::default()).unwrap(), expected);
+        assert_eq!(typed(&template, &Values::default()).unwrap(), expected);
     }
 }
 
@@ -44,7 +51,7 @@ fn required_program_refuses_a_slot_even_when_it_completes_a_valid_name() {
         ..Values::default()
     };
     assert_eq!(
-        template.argv(&values).unwrap_err().failure,
+        typed(&template, &values).unwrap_err().failure,
         Failure::Program
     );
 }
@@ -52,7 +59,7 @@ fn required_program_refuses_a_slot_even_when_it_completes_a_valid_name() {
 #[test]
 fn author_profile_uses_positional_prompt() {
     let template = Template {
-        before: "export PROFILE=author",
+        before: "PROFILE=author",
         components: &[
             required(&[&[Text("writer")]]),
             optional(&[&[Text("--model")], &[Slot("model")]]),
@@ -65,26 +72,15 @@ fn author_profile_uses_positional_prompt() {
         ..Values::default()
     };
     assert_eq!(
-        template.argv(&values).unwrap(),
-        [
-            "/bin/sh",
-            "-c",
-            SCRIPT,
-            "hylla-launch",
-            "export PROFILE=author",
-            "writer",
-            "--model",
-            "large",
-            "--",
-            "two\nlines",
-        ]
+        typed(&template, &values).unwrap(),
+        ["writer", "--model", "large", "--", "two\nlines",]
     );
 }
 
 #[test]
 fn review_profile_attaches_prompt_to_literal_option() {
     let template = Template {
-        before: ":",
+        before: "",
         components: &[required(&[
             &[Text("checker")],
             &[Text("review")],
@@ -98,18 +94,8 @@ fn review_profile_attaches_prompt_to_literal_option() {
         ..Values::default()
     };
     assert_eq!(
-        template.argv(&values).unwrap(),
-        [
-            "/bin/sh",
-            "-c",
-            SCRIPT,
-            "hylla-launch",
-            ":",
-            "checker",
-            "review",
-            "project files",
-            "--prompt=-notes",
-        ]
+        typed(&template, &values).unwrap(),
+        ["checker", "review", "project files", "--prompt=-notes",]
     );
 }
 
@@ -126,10 +112,10 @@ fn optional_components_distinguish_empty_from_missing() {
         model: Some(""),
         ..Values::default()
     };
-    assert_eq!(&template.argv(&values).unwrap()[5..], ["tool"]);
+    assert_eq!(typed(&template, &values).unwrap(), ["tool"]);
     values.name = Some("name");
     assert_eq!(
-        &template.argv(&values).unwrap()[5..],
+        typed(&template, &values).unwrap(),
         ["tool", "--model", "", "name"]
     );
 }
@@ -163,7 +149,7 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
         ..Values::default()
     };
     assert_eq!(
-        &implied.argv(&values).unwrap()[5..],
+        typed(&implied, &values).unwrap(),
         ["tool", "m", "--", "p", "m"]
     );
     let partial_overlap = Template {
@@ -175,7 +161,7 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
         ],
     };
     assert_eq!(
-        partial_overlap.argv(&values).unwrap_err().failure,
+        typed(&partial_overlap, &values).unwrap_err().failure,
         Failure::PromptPosition
     );
     let together = Template {
@@ -185,7 +171,7 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
         ],
         ..implied
     };
-    assert_eq!(&together.argv(&Values::default()).unwrap()[5..], ["tool"]);
+    assert_eq!(typed(&together, &Values::default()).unwrap(), ["tool"]);
 }
 
 #[test]
@@ -205,7 +191,7 @@ fn data_cannot_supply_the_guard_or_program() {
         ])],
     };
     assert_eq!(
-        template.argv(&values).unwrap_err().failure,
+        typed(&template, &values).unwrap_err().failure,
         Failure::PromptPosition
     );
     for prefix in ["--", "--=", "---p=", "--p_q=", "--é=", "x--p="] {
@@ -292,7 +278,7 @@ fn omitted_component_cannot_hide_invalid_declarations() {
             components: &[required(&[&[Text("tool")]]), optional(&words)],
         };
         assert_eq!(
-            template.argv(&Values::default()).unwrap_err().failure,
+            typed(&template, &Values::default()).unwrap_err().failure,
             reason
         );
     }
@@ -306,7 +292,7 @@ fn mandatory_slots_and_setup_are_validated() {
         components: &components,
     };
     assert_eq!(
-        template.argv(&Values::default()).unwrap_err().failure,
+        typed(&template, &Values::default()).unwrap_err().failure,
         Failure::Missing
     );
     for before in ["x\ry", "{prompt}", "x\0"] {
@@ -315,21 +301,13 @@ fn mandatory_slots_and_setup_are_validated() {
 }
 
 #[test]
-fn limits_charge_value_bytes_and_the_entire_terminated_vector() {
-    let setup = " ".repeat(65_537);
+fn limits_charge_value_bytes_and_the_whole_typed_line() {
+    let setup = format!("A={}", "x".repeat(65_535));
     let value = "é".repeat(32_768);
-    let fixed: usize = [
-        "/bin/sh",
-        "-c",
-        SCRIPT,
-        "hylla-launch",
-        &setup,
-        "tool",
-        &value,
-    ]
-    .iter()
-    .map(|s| s.len() + 1)
-    .sum();
+    let fixed: usize = [setup.as_str(), "tool", value.as_str()]
+        .iter()
+        .map(|s| s.len() + 1)
+        .sum();
     let padding = "x".repeat(262_144 - fixed);
     let values = Values {
         model: Some(&value),
@@ -345,7 +323,7 @@ fn limits_charge_value_bytes_and_the_entire_terminated_vector() {
             before: &setup,
             components: &[required(&words)],
         };
-        let result = t.argv(&values);
+        let result = typed(&t, &values);
         if fits {
             assert!(result.is_ok());
         } else {
@@ -361,7 +339,7 @@ fn limits_charge_value_bytes_and_the_entire_terminated_vector() {
         before: "",
         components: &[required(&[&[Text("tool")]])],
     };
-    assert_eq!(t.argv(&unused).unwrap_err().failure, Failure::ValueSize);
+    assert_eq!(typed(&t, &unused).unwrap_err().failure, Failure::ValueSize);
 }
 
 #[test]
@@ -386,4 +364,372 @@ fn check_words_refuses_an_unknown_slot_and_a_nul_at_its_part() {
     // an unguarded prompt all pass here and are judged only inside a profile.
     let known: [Argument<'_>; 3] = [&[Text("-v")], &[Slot("prompt")], &[]];
     assert_eq!(check_words(&known), Ok(()));
+}
+
+/// The template `tool` with `before` in front of it.
+fn before_tool(before: &str) -> Result<(), ArgumentError> {
+    Template {
+        before,
+        components: &[required(&[&[Text("tool")]])],
+    }
+    .validate()
+}
+
+/// The before text is empty or `NAME=value` words joined by single spaces, and a value
+/// holds only signs a shell reads as plain text, or starts with `$HOME`. Control: make
+/// `check_before` answer `Ok(())` and every refused text passes.
+#[test]
+fn the_before_text_holds_only_plain_assignments() {
+    for good in [
+        "",
+        "A=1",
+        "A=",
+        "A=1 B=2",
+        "_X9=a.b/c:d,e+f@g-h",
+        "H=$HOME",
+        "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
+         CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000",
+    ] {
+        assert_eq!(before_tool(good), Ok(()), "{good:?}");
+    }
+    for bad in [
+        "export A=1",
+        "eval",
+        "A=1 eval",
+        ":",
+        "cd /tmp",
+        "A=1  B=2",
+        " A=1",
+        "A=1 ",
+        "1A=x",
+        "=x",
+        "A-B=x",
+        "A=$(date)",
+        "A=`date`",
+        "A=$PATH",
+        "A=$HOMEX",
+        "A=x$HOME",
+        "A=a;b",
+        "A=a|b",
+        "A=a&b",
+        "A='x'",
+        "A=\"x\"",
+        "A=~/x",
+        "A=a*b",
+        "A=a?b",
+        "A=[ab]",
+        "A={a,b}",
+        "A==b",
+        "A=x:=y",
+        "A=a\\b",
+        "A=a#b",
+        "A=b\tC=d",
+        "A=1\nB=2",
+        "A=é",
+    ] {
+        assert_eq!(
+            before_tool(bad),
+            Err(ArgumentError {
+                location: Location::Before,
+                failure: Failure::SetupText,
+            }),
+            "{bad:?}"
+        );
+    }
+}
+
+/// The program word is a plain command name: letters, digits, `.`, `_`, `-` and `/`,
+/// with no leading dash, and no shell word that reads its arguments as code. Typed after
+/// an assignment, `A=1` would be one more assignment and the next word would run; typed
+/// first, `eval` would run the prompt as shell. Control: drop the `name.iter().all(plain)`
+/// clause of `program_word` and the signed names pass; drop `"eval"` from `SHELL_WORDS`
+/// and `eval` passes.
+#[test]
+fn the_program_word_is_a_plain_command_name() {
+    for good in ["claude", "/usr/local/bin/claude", "./bin/my_tool-2.1"] {
+        let words: [Argument<'_>; 1] = [&[Text(good)]];
+        let template = Template {
+            before: "A=1",
+            components: &[required(&words)],
+        };
+        assert_eq!(template.validate(), Ok(()), "{good:?}");
+    }
+    for bad in [
+        "A=1", "to=ol", "tool;x", "to ol", "$tool", "tool&", "-tool", "", "tool\n", "~/tool",
+        "eval", ".", "source", "exec", "command", "builtin", "if",
+    ] {
+        let words: [Argument<'_>; 1] = [&[Text(bad)]];
+        let template = Template {
+            before: "A=1",
+            components: &[required(&words)],
+        };
+        assert_eq!(
+            template.validate(),
+            Err(ArgumentError {
+                location: Location::Argument(0, 0),
+                failure: Failure::Program,
+            }),
+            "{bad:?}"
+        );
+    }
+}
+
+/// Asserts that `template` is refused for its first prompt's place, at `at`.
+fn prompt_refused_at(template: &Template<'_>, at: Location) {
+    assert_eq!(
+        template.validate(),
+        Err(ArgumentError {
+            location: at,
+            failure: Failure::PromptPosition,
+        })
+    );
+}
+
+/// An unguarded last-word prompt stands right after the value of a flag that takes one
+/// value, both in one place: the shipped order, with the type sentence pair before the
+/// prompt, passes. Control: make `after_one_value_flag` answer `true` and every refused
+/// line passes.
+#[test]
+fn an_unguarded_prompt_follows_the_value_of_a_one_value_flag() {
+    let prompt: [Argument<'_>; 1] = [&[Slot("prompt")]];
+    let sentence = [Text("Your type is "), Slot("type"), Text(".")];
+    let shipped_pair: [Argument<'_>; 2] = [&[Text("--append-system-prompt")], &sentence];
+    let shipped = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("claude")]]),
+            required(&shipped_pair),
+            optional(&prompt),
+        ],
+    };
+    assert_eq!(shipped.validate(), Ok(()));
+    let in_one_place = Template {
+        before: "",
+        components: &[required(&[
+            &[Text("tool")],
+            &[Text("--name")],
+            &[Slot("name")],
+            &[Slot("prompt")],
+        ])],
+    };
+    assert_eq!(in_one_place.validate(), Ok(()));
+
+    for flag in [
+        "--dangerously-load-development-channels",
+        "--mcp-config",
+        "--add-dir",
+    ] {
+        let pair: [Argument<'_>; 2] = [&[Text(flag)], &[Text("server:hylla_board")]];
+        let template = Template {
+            before: "",
+            components: &[
+                required(&[&[Text("claude")]]),
+                required(&pair),
+                optional(&prompt),
+            ],
+        };
+        prompt_refused_at(&template, Location::Argument(2, 0));
+    }
+    let boolean = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("claude")], &[Text("--strict-mcp-config")]]),
+            optional(&prompt),
+        ],
+    };
+    prompt_refused_at(&boolean, Location::Argument(1, 0));
+    let split = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")], &[Text("--model")]]),
+            required(&[&[Slot("model")]]),
+            optional(&prompt),
+        ],
+    };
+    prompt_refused_at(&split, Location::Argument(2, 0));
+    let dashed_value = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")], &[Text("--level")], &[Text("-v")]]),
+            optional(&prompt),
+        ],
+    };
+    prompt_refused_at(&dashed_value, Location::Argument(1, 0));
+    let attached = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")], &[Text("--mcp-config=/b.json")]]),
+            optional(&prompt),
+        ],
+    };
+    prompt_refused_at(&attached, Location::Argument(1, 0));
+    let plain: [Argument<'_>; 3] = [&[Text("tool")], &[Text("x")], &[Slot("prompt")]];
+    let after_a_plain_word = Template {
+        before: "",
+        components: &[required(&plain)],
+    };
+    prompt_refused_at(&after_a_plain_word, Location::Argument(0, 2));
+    for flag in ["--x=a", "-"] {
+        let words: [Argument<'_>; 4] = [
+            &[Text("tool")],
+            &[Text(flag)],
+            &[Text("b")],
+            &[Slot("prompt")],
+        ];
+        let after_no_flag = Template {
+            before: "",
+            components: &[required(&words)],
+        };
+        prompt_refused_at(&after_no_flag, Location::Argument(0, 3));
+    }
+}
+
+/// A place that every fill keeps, here one with no slot, ends the left neighbour check:
+/// the place before it is not read. Control: drop the `*mask & !present == 0` stop in
+/// `after_one_value_flag` and the walk reads the boolean flag before it and refuses.
+#[test]
+fn a_place_every_fill_keeps_ends_the_left_neighbour_check() {
+    let prompt: [Argument<'_>; 1] = [&[Slot("prompt")]];
+    let fixed_name: [Argument<'_>; 2] = [&[Text("--name")], &[Text("fixed")]];
+    let template = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")], &[Text("--strict")]]),
+            optional(&fixed_name),
+            optional(&prompt),
+        ],
+    };
+    assert_eq!(template.validate(), Ok(()));
+}
+
+/// A place that a fill may leave out is no safe left neighbour on its own: the place
+/// before it is read too. Control: make `after_one_value_flag` stop at the first place
+/// with words, and the second line passes.
+#[test]
+fn a_place_that_may_be_left_out_does_not_end_the_left_neighbour_check() {
+    let prompt: [Argument<'_>; 1] = [&[Slot("prompt")]];
+    let model: [Argument<'_>; 2] = [&[Text("--model")], &[Slot("model")]];
+    let after_name = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")], &[Text("--name")], &[Slot("name")]]),
+            optional(&model),
+            optional(&prompt),
+        ],
+    };
+    assert_eq!(after_name.validate(), Ok(()));
+    let after_board = Template {
+        before: "",
+        components: &[
+            required(&[
+                &[Text("tool")],
+                &[Text("--mcp-config")],
+                &[Slot("board_config")],
+            ]),
+            optional(&model),
+            optional(&prompt),
+        ],
+    };
+    assert_eq!(
+        after_board.validate(),
+        Err(ArgumentError {
+            location: Location::Argument(2, 0),
+            failure: Failure::PromptPosition,
+        })
+    );
+}
+
+/// A last word of several slots whose first value starts with a dash is refused: the
+/// filled word would read as a flag. Control: drop the `arg.starts_with('-')` refusal in
+/// `Template::words` and the dash-led fill passes.
+#[test]
+fn a_last_word_of_several_slots_led_by_a_dashed_value_is_refused() {
+    let last = [Slot("name"), Slot("prompt")];
+    let words: [Argument<'_>; 1] = [&last];
+    let template = Template {
+        before: "",
+        components: &[
+            required(&[
+                &[Text("tool")],
+                &[Text("--append-system-prompt")],
+                &[Text("s")],
+            ]),
+            optional(&words),
+        ],
+    };
+    let mut values = Values {
+        name: Some("-n"),
+        prompt: Some("hi"),
+        ..Values::default()
+    };
+    assert_eq!(
+        template.words(&values).unwrap_err(),
+        ArgumentError {
+            location: Location::Argument(1, 0),
+            failure: Failure::PromptPosition,
+        }
+    );
+    values.name = Some("n");
+    assert_eq!(
+        typed(&template, &values).unwrap(),
+        ["tool", "--append-system-prompt", "s", "nhi"]
+    );
+}
+
+/// A `--` that comes from a value is no guard: a dash-led last prompt after it is still
+/// refused. Control: let `Template::words` count a filled `--` as the guard and the
+/// dash-led prompt passes.
+#[test]
+fn a_data_guard_does_not_let_a_dash_led_last_prompt_through() {
+    let prompt: [Argument<'_>; 1] = [&[Slot("prompt")]];
+    let template = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")], &[Text("--model")], &[Slot("model")]]),
+            optional(&prompt),
+        ],
+    };
+    let mut values = Values {
+        model: Some("--"),
+        prompt: Some("-p"),
+        ..Values::default()
+    };
+    assert_eq!(
+        template.words(&values).unwrap_err(),
+        ArgumentError {
+            location: Location::Argument(1, 0),
+            failure: Failure::PromptPosition,
+        }
+    );
+    values.prompt = Some("p");
+    assert_eq!(
+        typed(&template, &values).unwrap(),
+        ["tool", "--model", "--", "p"]
+    );
+}
+
+/// An empty prompt is a value: its place stays as one empty last word, while a missing
+/// prompt leaves the place out. Control: treat an empty value as missing in the optional
+/// check of `Template::words` and the empty word goes.
+#[test]
+fn an_empty_prompt_stays_as_an_empty_last_word() {
+    let prompt: [Argument<'_>; 1] = [&[Slot("prompt")]];
+    let template = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")], &[Text("--name")], &[Slot("name")]]),
+            optional(&prompt),
+        ],
+    };
+    let mut values = Values {
+        name: Some("b1"),
+        prompt: Some(""),
+        ..Values::default()
+    };
+    assert_eq!(
+        typed(&template, &values).unwrap(),
+        ["tool", "--name", "b1", ""]
+    );
+    values.prompt = None;
+    assert_eq!(typed(&template, &values).unwrap(), ["tool", "--name", "b1"]);
 }
