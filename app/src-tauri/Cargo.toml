@@ -83,7 +83,7 @@ hylla-recovery = { path = "../../crates/hylla-recovery" }
 # every replay restores.
 hylla-sessions = { path = "../../crates/hylla-sessions" }
 # `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP
-# server from this binary and a desktop-only install needs no `hylla` on PATH (DL-399).
+# server from this binary and a desktop-only install needs no `hylla` on PATH.
 hylla-cli = { path = "../../crates/hylla-cli" }
 # The notices a desktop sends to the phone go out through the same declared sink and wire format
 # as board questions; already in this graph through hylla-cli.
@@ -143,7 +143,7 @@ libc = "=0.2.186"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.4"
 # WHY: a promised or temporary dropped file is copied inside AppKit's drop callback, before
-# macOS removes it; the callback takes a block (DL-542). Already in the build through wry.
+# macOS removes it; the callback takes a block. Already in the build through wry.
 block2 = "=0.6.2"
 # NSUserNotification: a notice's click reaches our own delegate, which the notification plugin
 # drops (src/notices/macos.rs). NSProcessInfo: App Nap activity
@@ -186,11 +186,15 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# No `panic` key: this build unwinds, the default. The session daemon it bundles holds every
+# terminal, and a panic in one of the daemon's pieces must end only that piece, never the daemon.
+# Both programs refuse to compile when panics abort, and the xtask test
+# `the_desktop_release_build_unwinds_on_panic` fails when any profile here sets `panic = "abort"`.
+# The root workspace's release profile, which builds the `hylla` program, does abort.
 [profile.release]
 codegen-units = 1
 lto = "fat"
 opt-level = "s"
-panic = "abort"
 strip = true
 
 # WHY: stripping proc-macro dylibs breaks the dlopen rustc does at compile time

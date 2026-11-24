@@ -946,6 +946,7 @@ fn every_failed_handover_leaves_the_old_daemon_serving_with_nothing_lost() {
     for fault in [
         "exit-at-start",
         "unknown-version",
+        "reads-only-version-1",
         "hang-after-ready",
         "cut-fds",
         "exit-after-restored",
@@ -1012,6 +1013,71 @@ fn every_failed_handover_leaves_the_old_daemon_serving_with_nothing_lost() {
             assert!(alive(listed.pid), "{fault}: {} died", listed.session);
         }
     }
+}
+
+/// A downgrade: the new daemon reads only version 1, as the build before places
+/// does, and this daemon writes only version 2. No record is sent: the handover
+/// rolls back, says why, and every session stays here in its place. It fails
+/// when such a daemon takes the sessions, when the asker is not told the
+/// versions, or when a session or a place is lost.
+#[test]
+fn a_handover_to_a_version_1_reader_rolls_back_and_every_session_keeps_its_place() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let old = Daemon::start(&socket, Some("reads-only-version-1"));
+    for name in ["b", "a"] {
+        drop(Client::open(&socket, &shell(name), TIMEOUT).expect("open"));
+    }
+    let before = list(&socket, TIMEOUT).expect("list");
+    match hand_over(&socket, 10_000) {
+        Err(ClientError::HandoverFailed(why)) => {
+            assert!(why.contains("[1]") && why.contains("only 2"), "{why}");
+        }
+        other => panic!("a daemon that reads only version 1 took the sessions: {other:?}"),
+    }
+    assert_eq!(identify(&socket, TIMEOUT).expect("identify").pid, old.pid());
+    assert!(
+        imports_of(old.pid()).is_empty(),
+        "a new daemon was left running"
+    );
+    let after = list(&socket, TIMEOUT).expect("list");
+    assert_eq!(carried(after.clone()), carried(before));
+    let places: Vec<(&str, Option<u64>)> =
+        after.iter().map(|l| (l.session.as_str(), l.at)).collect();
+    assert_eq!(places, [("b", Some(0)), ("a", Some(1))]);
+}
+
+/// An update from the build before places: its record, version 1, carries
+/// none. The new daemon takes every session and places each as a tab of its
+/// own, by the number its id ends in, which is the order the app numbered them
+/// in. It fails when a session of a version 1 record is lost or listed without
+/// a place, or when its places are not whole.
+#[test]
+fn an_update_from_the_build_before_places_places_every_session_by_its_ids_number() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, Some("old-writes-version-1"));
+    for name in ["desktop-10", "desktop-2", "desktop-3"] {
+        drop(Client::open(&socket, &shell(name), TIMEOUT).expect("open"));
+    }
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    type Row = (String, Option<String>, Option<u64>, Option<u64>);
+    let rows: Vec<Row> = list(&socket, TIMEOUT)
+        .expect("list")
+        .into_iter()
+        .map(|l| (l.session, l.tab, l.at, l.pane))
+        .collect();
+    let row = |name: &str, at: u64| (name.to_owned(), Some(name.to_owned()), Some(at), Some(0));
+    assert_eq!(
+        rows,
+        [
+            row("desktop-2", 0),
+            row("desktop-3", 1),
+            row("desktop-10", 2)
+        ]
+    );
 }
 
 /// While a handover runs, the socket's lock is held throughout, so a third
@@ -1411,6 +1477,76 @@ fn a_failed_handover_leaves_the_daemon_free_to_hand_over_next_time() {
     assert!(alive(pid));
 }
 
+/// A handover that panics in the old daemon while it carries the sessions,
+/// with every terminal paused and every client told to move, rolls back as a
+/// failed one does: the asker hears the panic, the old daemon lists every
+/// session, a moved client's terminal echoes a line, and the next handover in
+/// the same daemon, with no fault, carries every session. It fails when the
+/// panic leaves the handover marked as running, so the next one is refused,
+/// when it leaves a terminal paused or a moved client unserved, or when it
+/// ends the old daemon. A release build reads no test fault.
+#[test]
+fn a_handover_that_panics_rolls_back_and_the_next_one_carries_every_session() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, Some("old-panics-once-while-carrying"));
+    let count = counter(&socket, "count");
+    let (mut typing, pid) = prompt(&socket, "typing");
+    let before = list(&socket, TIMEOUT).expect("list");
+    let ticks_before = last_tick(&count.text());
+
+    match hand_over(&socket, 10_000) {
+        Err(ClientError::HandoverFailed(why)) => {
+            assert!(why.contains("panicked"), "not said as a panic: {why}");
+        }
+        other => panic!("the handover that panics: {other:?}"),
+    }
+    assert!(
+        old.gone_within(Duration::from_millis(200)).is_none(),
+        "the old daemon exited after the panic"
+    );
+    let serving = identify(&socket, TIMEOUT).expect("identify").pid;
+    assert_eq!(serving, old.pid(), "another daemon serves after the panic");
+    assert!(
+        imports_of(old.pid()).is_empty(),
+        "a new daemon was left running after the panic"
+    );
+    assert_eq!(
+        carried(list(&socket, TIMEOUT).expect("list after the panic")),
+        carried(before.clone())
+    );
+    typing
+        .writer
+        .send(b"echo back$((3+4))here\n")
+        .expect("send after the panic");
+    typing.wait_for("the echo after the panic", |t| t.contains("back7here"));
+    count.wait_for("ticks after the panic", |t| {
+        last_tick(t) > ticks_before + 100
+    });
+    assert_unbroken(&count.text());
+
+    let new_pid = hand_over(&socket, 10_000).expect("the handover after the one that panicked");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    assert_eq!(
+        carried(list(&socket, TIMEOUT).expect("list in the new daemon")),
+        carried(before.clone())
+    );
+    typing
+        .writer
+        .send(b"echo new$((5+6))one\n")
+        .expect("send to the new daemon");
+    typing.wait_for("the echo in the new daemon", |t| t.contains("new11one"));
+    let at = last_tick(&count.text());
+    count.wait_for("ticks in the new daemon", |t| last_tick(t) > at + 50);
+    assert_unbroken(&count.text());
+    assert!(count.ended().is_none(), "{:?}", count.ended());
+    for listed in before {
+        assert!(alive(listed.pid), "{} died", listed.session);
+    }
+    assert!(alive(pid));
+}
+
 /// Input a client sent before its session moved reaches the shell before any
 /// it sends after, and none is lost: an 8 MB paste across three handovers
 /// arrives byte for byte. Each handover starts with the reading program
@@ -1794,18 +1930,20 @@ fn a_handover_ends_the_watch_and_the_new_daemon_lists_what_it_carried_with_no_ne
     }
 
     let mut after = hylla_sessions::watch(&socket, TIMEOUT).expect("watch the new daemon");
-    let rows: Vec<(String, Option<String>)> = list(&socket, TIMEOUT)
+    // Sorted by space, absent first; each session the old daemon kept hidden
+    // takes its place as the new daemon lists it.
+    let rows: Vec<(String, Option<String>, Option<u64>)> = list(&socket, TIMEOUT)
         .expect("list")
         .into_iter()
-        .map(|l| (l.session, l.space))
+        .map(|l| (l.session, l.space, l.at))
         .collect();
     let space = |s: &str| Some(s.to_owned());
     assert_eq!(
         rows,
         [
-            ("assigned".to_owned(), space("space-7")),
-            ("done".to_owned(), space("space-3")),
-            ("typed".to_owned(), None),
+            ("typed".to_owned(), None, Some(0)),
+            ("done".to_owned(), space("space-3"), Some(0)),
+            ("assigned".to_owned(), space("space-7"), Some(0)),
         ]
     );
     // News comes in order: the marker's first means none came for a carried
@@ -1889,7 +2027,8 @@ fn an_assigned_session_whose_moved_creator_never_comes_back_is_listed_at_the_dea
         (at_deadline.session.as_str(), at_deadline.space.as_deref()),
         ("assigned", Some("space-7"))
     );
-    assert_eq!(names(&socket), ["assigned", "mark"]);
+    // A terminal with no space lists before every space.
+    assert_eq!(names(&socket), ["mark", "assigned"]);
     let mut again = Client::attach(&socket, "assigned", TIMEOUT).expect("attach at the deadline");
     again.send(b"echo de$((1+1))adline\n").expect("send");
     read_until(&mut again, "de2adline");
