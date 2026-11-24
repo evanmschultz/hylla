@@ -36,6 +36,7 @@ hylla-sqlite = { path = "../hylla-sqlite" }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 camino = { workspace = true }
 time = { workspace = true }
