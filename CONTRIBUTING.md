@@ -16,7 +16,7 @@ doesn't fit the roadmap.
 ## Ground rules
 
 - **One PR = one logical change.** Only change what's needed; no drive-by refactors.
-- **Writing style: ASD-STE100, about 80% (DL-623 item 3, DL-672).** Short sentences, one idea
+- **Writing style: ASD-STE100, about 80%.** Short sentences, one idea
   each, common words, active voice. Formal compliance is not claimed.
 - **Core-subsystem changes must add an invariant-locking test.** The most common way a PR breaks
   Hylla is a local fix with global blast radius — storage `apply()`/versioning, GDD region
@@ -25,7 +25,7 @@ doesn't fit the roadmap.
 - **No behavioral mocks.** Storage paths test against real embedded SQLite; parsing against real
   bage; fixtures are real data. Fakes only as real-data providers or observation-only spies.
 - **Docstrings are mandatory and dense.** Every public item gets rustdoc (TSDoc in `app/`):
-  short sentences in our about-80% ASD-STE100 style (DL-672), why > what, zero filler. Missing or
+  short sentences in our about-80% ASD-STE100 style, why > what, zero filler. Missing or
   padded docstrings both fail review.
 - **DEPENDENCIES ARE THE MAINTAINER'S. A contributor never adds, updates, downgrades or removes
   one.**
@@ -73,7 +73,7 @@ doesn't fit the roadmap.
 - Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest and the storage contract
   suite are blocking. **The 70% coverage floor is NOT one of them locally**: with `cargo-llvm-cov`
   absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The weekly
-  `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured DL-111
+  `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured
   regression tripwire: its command may be red until the result is diagnosed and either fixed
   or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a
   permanent veto on required capability.
@@ -102,7 +102,7 @@ exec "$tracked" "$@"
 - Do not set `core.hooksPath` instead: git reads one hooks dir, so pointing it at `.githooks/`
   turns off every other hook in the clone.
 - The shim fails loud when the tracked hook is missing, so a commit is never silently unchecked.
-- There is no pre-push hook to install. Push after the local gate passes (`docs/constitution/gate.md` §2.1).
+- There is no pre-push hook to install. Push after the local gate passes (`docs/constitution/gate.md`, "Pre-push gate recipe").
 - A clone set up before the pre-push hook was retired may still hold its shim at
   `<git common dir>/hooks/pre-push`, which starts `# hylla-xtask-pre-push-shim`. It runs the
   deleted `.githooks/pre-push`, so every plain `git push` fails. Its own advice,
@@ -261,7 +261,7 @@ that fails when it did not.
 
 - Today, when a node's dependency changes, the node gets a new summary even if its own bytes did
   not change, and so does everything above it, up to the artifact. This costs model calls.
-- This is interim until the summary checker design (DL-666 item 5, DL-667, DL-668) is ruled and
+- This is interim until the summary checker design is ruled and
   built. A declared checker will judge whether a summary is still valid. It returns a verdict, a
   confidence and evidence. A summary is reused only on a confident "still valid".
 - We want help with the checker's design: how to test it for false "still valid" verdicts.
