@@ -1501,7 +1501,9 @@ async fn signalled(
 }
 
 /// Removes the starting record `short_id`, and says what was done. A refused removal is logged
-/// with its cause, which the record state does not carry.
+/// with its cause, which the record state does not carry. A short id is never given twice, so a
+/// record that another start saved under the same name is never removed here. Two launches that
+/// read the same starting record hold the same short id, so this cannot tell them apart.
 async fn remove_record(settings: &SettingsDb, short_id: &ShortId) -> RecordState {
     match settings.agent_record_remove_failed_start(short_id).await {
         Ok(()) => RecordState::Removed,
@@ -3206,6 +3208,42 @@ mod tests {
             f.temp.path().join("gate.seen").exists(),
             "the program ran on after the drop until it saw the gate"
         );
+    }
+
+    /// `signalled`, which every saved-path stop calls, removes only the short id it is given.
+    /// A short id is never given twice, so once that record is gone and another start holds the
+    /// same name under a new short id, the stop leaves the new record.
+    ///
+    /// Red: in `agent_record_remove_failed_start` in hylla-settings, change
+    /// `WHERE short_id = ?1 AND state = ?2` to `WHERE (short_id = ?1 OR 1) AND state = ?2`.
+    #[tokio::test]
+    async fn a_saved_stop_leaves_the_record_that_holds_the_name_now() {
+        let f = fixture().await;
+        let read = f.save("builder", "builder9").await;
+        let mut again = f.record(&read).await.expect("the read record").agent;
+        f.settings
+            .agent_record_remove_failed_start(&read)
+            .await
+            .expect("the read record goes");
+        again.short_id = ShortId::parse("ghjkmn").expect("a short id");
+        f.settings
+            .agent_record_save(&again)
+            .await
+            .expect("another start saves the name");
+
+        let step = LaunchStep::Record;
+        let err = signalled(&f.settings, &read, None, step, StopSignal::Interrupt).await;
+
+        let left = RecordState::NotRemoved {
+            short_id: read.clone(),
+        };
+        assert_eq!((err.step, &err.record), (step, &left), "{err}");
+        let now = f
+            .record(&again.short_id)
+            .await
+            .expect("the new record is kept");
+        assert_eq!(now.state, AgentState::Starting);
+        assert!(now.holds_name, "the new record still holds the name");
     }
 
     /// A stand-in for the signal streams. It sends no real signal: an interrupt is found at the
