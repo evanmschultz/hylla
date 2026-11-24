@@ -4,8 +4,9 @@
 //! before the id is used.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Holds the highest terminal id this data directory has handed out.
 const ID_FILE: &str = "terminal-ids";
@@ -19,9 +20,6 @@ const NAMESPACE_FILE: &str = "terminal-namespace";
 pub struct IdFile {
     path: PathBuf,
     namespace_path: PathBuf,
-    /// The highest id written, so a slower writer of a lower id never moves
-    /// the file backwards.
-    written: Mutex<u32>,
     namespace: OnceLock<String>,
 }
 
@@ -31,7 +29,6 @@ impl IdFile {
         Self {
             path: data_root.join(ID_FILE),
             namespace_path: data_root.join(NAMESPACE_FILE),
-            written: Mutex::new(0),
             namespace: OnceLock::new(),
         }
     }
@@ -102,10 +99,35 @@ impl IdFile {
         }
     }
 
+    /// The counter is replaced, so every allocator locks its permanent sibling instead.
+    fn lock(&self) -> Result<std::fs::File, String> {
+        let path = self.path.with_extension("lock");
+        let fail = |e| format!("terminal ids: {}: {e}", path.display());
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(fail)?;
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::Error(e)) => return Err(fail(e)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if start.elapsed() >= Duration::from_secs(2) {
+                        return Err(format!("terminal ids: {} is busy", path.display()));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+    }
+
     /// The highest id recorded; 0 when none ever was.
     fn highest(&self) -> Result<u32, String> {
-        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        let stored = match std::fs::read_to_string(&self.path) {
+        match std::fs::read_to_string(&self.path) {
             Ok(text) => text.trim().parse::<u32>().map_err(|e| {
                 format!(
                     "terminal ids: {} holds {:?}, not an id ({e}); remove it only once no \
@@ -113,48 +135,47 @@ impl IdFile {
                     self.path.display(),
                     text.trim()
                 )
-            })?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(e) => return Err(format!("terminal ids: {}: {e}", self.path.display())),
-        };
-        *written = (*written).max(stored);
-        Ok(*written)
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(format!("terminal ids: {}: {e}", self.path.display())),
+        }
     }
 
     /// Records `id` as handed out. Replaced whole, so a crash mid-write
     /// leaves the previous value, never a torn one.
     fn record(&self, id: u32) -> Result<(), String> {
-        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        if id <= *written {
-            return Ok(());
-        }
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, format!("{id}\n"))
             .and_then(|()| std::fs::rename(&tmp, &self.path))
             .map_err(|e| {
+                if let Err(cleanup) = std::fs::remove_file(&tmp)
+                    && cleanup.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("terminal ids: {} was left behind: {cleanup}", tmp.display());
+                }
                 format!(
                     "terminal ids: {} could not be written, so no terminal id can be handed out \
                      safely: {e}",
                     self.path.display()
                 )
-            })?;
-        *written = id;
-        Ok(())
+            })
     }
-}
-
-/// Lifts `next` above every id `ids` ever handed out.
-fn lift(next: &AtomicU32, ids: &IdFile) -> Result<(), String> {
-    let highest = ids.highest()?;
-    next.fetch_max(highest.saturating_add(1), Ordering::Relaxed);
-    Ok(())
 }
 
 /// The next id, above every id ever recorded, and recorded before it is
 /// returned. A record that cannot be read hands out nothing.
 pub fn allocate(next: &AtomicU32, ids: &IdFile) -> Result<u32, String> {
-    lift(next, ids)?;
-    let id = next.fetch_add(1, Ordering::Relaxed);
+    let _lock = ids.lock()?;
+    let exhausted = || format!("terminal ids: {} is exhausted", ids.path.display());
+    let floor = ids.highest()?.checked_add(1).ok_or_else(exhausted)?;
+    // The app can observe another live id while we read the record. Reserve
+    // against its latest observation, without overwriting a concurrent lift.
+    let previous = next
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |seen| {
+            seen.max(floor).checked_add(1)
+        })
+        .map_err(|_| exhausted())?;
+    let id = previous.max(floor);
     ids.record(id)?;
     Ok(id)
 }
@@ -179,15 +200,112 @@ mod tests {
         assert_eq!(allocate(&next, &ids).expect("id"), 4, "an id came back");
     }
 
-    /// Two opens racing: the one that finishes last may hold the lower id,
-    /// and must not move the record back under the higher.
     #[test]
-    fn a_lower_id_recorded_late_never_lowers_the_record() {
+    fn exhausted_floors_do_not_wrap_or_reissue_an_id() {
         let dir = tempfile::tempdir().expect("tempdir");
         let ids = IdFile::at(dir.path());
-        ids.record(6).expect("six");
-        ids.record(5).expect("five");
-        assert_eq!(IdFile::at(dir.path()).highest().expect("read"), 6);
+        let next = AtomicU32::new(u32::MAX);
+        assert!(allocate(&next, &ids).unwrap_err().contains("exhausted"));
+        assert_eq!(next.load(Ordering::Relaxed), u32::MAX);
+        std::fs::write(dir.path().join(ID_FILE), "4294967295\n").unwrap();
+        assert!(
+            allocate(&AtomicU32::new(1), &ids)
+                .unwrap_err()
+                .contains("exhausted")
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(ID_FILE)).unwrap(),
+            b"4294967295\n"
+        );
+    }
+
+    #[test]
+    fn a_busy_counter_refuses_then_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let ids = IdFile::at(dir.path());
+        let next = AtomicU32::new(14);
+        let held = ids.lock().unwrap();
+        assert!(allocate(&next, &ids).unwrap_err().contains("busy"));
+        drop(held);
+        assert_eq!(allocate(&next, &ids).unwrap(), 14);
+    }
+
+    fn wait_for_file(path: &Path) {
+        let start = Instant::now();
+        while !path.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "missing {path:?}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn independent_processes_share_one_high_water_mark() {
+        const WORKER_DIR: &str = "HYLLA_TEST_TERMINAL_ID_WORKER_DIR";
+        if let Some(home) = std::env::var_os(WORKER_DIR) {
+            let home = PathBuf::from(home);
+            assert!(home.is_absolute());
+            assert_eq!(home, std::env::current_dir().unwrap());
+            let root = home.parent().unwrap();
+            let ids = IdFile::at(root);
+            let next = AtomicU32::new(100);
+            assert!(allocate(&next, &ids).unwrap_err().contains("busy"));
+            std::fs::write(home.join("ready"), []).unwrap();
+            wait_for_file(&root.join("go"));
+            let mut issued = Vec::new();
+            for _ in 0..65 {
+                issued.push(allocate(&next, &ids).unwrap());
+            }
+            std::fs::write(home.join("issued"), serde_json::to_vec(&issued).unwrap()).unwrap();
+            return;
+        }
+
+        struct Worker(std::process::Child);
+        impl Drop for Worker {
+            fn drop(&mut self) {
+                if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let held = IdFile::at(dir.path()).lock().unwrap();
+        let mut workers = Vec::new();
+        for name in ["one", "two"] {
+            let home = dir.path().join(name);
+            std::fs::create_dir(&home).unwrap();
+            let worker = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ids::tests::independent_processes_share_one_high_water_mark",
+                ])
+                .env(WORKER_DIR, home.canonicalize().unwrap())
+                .current_dir(&home)
+                .spawn()
+                .unwrap();
+            workers.push((Worker(worker), home));
+        }
+        for (_, home) in &workers {
+            wait_for_file(&home.join("ready"));
+        }
+        drop(held);
+        std::fs::write(dir.path().join("go"), []).unwrap();
+        let mut all = Vec::<u32>::new();
+        for (mut worker, home) in workers {
+            assert!(worker.0.wait().unwrap().success());
+            let bytes = std::fs::read(home.join("issued")).unwrap();
+            all.extend(serde_json::from_slice::<Vec<u32>>(&bytes).unwrap());
+        }
+        all.sort_unstable();
+        assert_eq!(all, (100..230).collect::<Vec<_>>());
+        assert_eq!(
+            allocate(&AtomicU32::new(1), &IdFile::at(dir.path())).unwrap(),
+            230
+        );
     }
 
     /// A terminal's name holds its id, stays the same across launches on one
