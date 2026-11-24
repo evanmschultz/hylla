@@ -16,7 +16,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::board_claim::{LockSeen, NamesChanging, hold_names_changing};
+use crate::board_claim::{BoardNameClaim, LockSeen, NamesChanging, hold_names_changing};
 use crate::db::{Query as _, Transaction, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::seed::{SeedRow, seed_set};
@@ -673,6 +673,144 @@ impl SettingsDb {
             .await
     }
 
+    /// [`Self::board_identity_bind_holding`] for the start that made `claim`: it binds that
+    /// claim's name. Inside the same write transaction, once the row is written, the record the
+    /// claim's proof names is read again by its short id and judged by the claim's own rule: the
+    /// bind commits only while the proof comes from this store, and the record is starting or
+    /// living, holds the proof's name as a spelling of the bound name, and is of the proof's
+    /// type. Then `still_wanted` runs, as the last step before the commit. An end, a lost mark
+    /// or a removal of the record that landed after the claim read it refuses the bind, and
+    /// nothing is written. The check reads in the bind's own transaction, rather than handing
+    /// the caller that transaction, so no caller writes in it.
+    ///
+    /// The claim is the one permission to bind for its start, and this spends it. The claim's
+    /// name lock, its proof and `held` move into the database closure before the transaction
+    /// begins and stay there until the transaction has ended; the proof drops there. What comes
+    /// back is only the name's lock, as a [`BoardNameClaim`], which no bind for a start
+    /// takes, and `held`: on success and on refusal. A store error that stops the database
+    /// closure gives back neither, and its `held` is `None`. When nobody awaits any more,
+    /// both drop in the closure after the transaction, as
+    /// [`Self::board_identity_bind_holding`]'s held value does. A refusal made before the
+    /// closure runs (a name that is no board name, a blank id, a clock that cannot be read)
+    /// drops the proof as well, before any transaction begins.
+    ///
+    /// What comes back is the guard needed to finish publication, never a second permission:
+    ///
+    /// ```
+    /// use hylla_settings::{BoardNameClaim, OwnStartClaim, SettingsDb};
+    ///
+    /// async fn once(db: &SettingsDb, claim: OwnStartClaim) -> Option<BoardNameClaim> {
+    ///     match db.board_identity_bind_for_start("u-a", claim, (), || true).await {
+    ///         Ok((_identity, guard, ())) => Some(guard),
+    ///         Err(failed) => failed.held.map(|(guard, ())| guard),
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The guard a successful bind gave back cannot be given to a second bind:
+    ///
+    /// ```compile_fail
+    /// use hylla_settings::{OwnStartClaim, SettingsDb};
+    ///
+    /// async fn again(db: &SettingsDb, claim: OwnStartClaim) {
+    ///     let first = db.board_identity_bind_for_start("u-a", claim, (), || true).await;
+    ///     if let Ok((_, guard, ())) = first {
+    ///         let _ = db.board_identity_bind_for_start("u-b", guard, (), || true).await;
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Nor the guard a refused bind gave back:
+    ///
+    /// ```compile_fail
+    /// use hylla_settings::{OwnStartClaim, SettingsDb};
+    ///
+    /// async fn again(db: &SettingsDb, claim: OwnStartClaim) {
+    ///     let first = db.board_identity_bind_for_start("u-a", claim, (), || true).await;
+    ///     if let Err(failed) = first {
+    ///         if let Some((guard, ())) = failed.held {
+    ///             let _ = db.board_identity_bind_for_start("u-b", guard, (), || true).await;
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Cooperative: this check stops a mistake, not a hostile program of the same Mac user.
+    /// The full fix is card
+    /// core-a-trusted-core-process-owns-the-started-agents-board-connection-guard-2026-11-23.
+    ///
+    /// # Errors
+    /// As [`Self::board_identity_bind_holding`], and, in its [`HeldBindError`],
+    /// [`SettingsError::StartBindRefused`] naming what the record was found to be. The error's
+    /// `held` is the name's lock and `held`, never the claim.
+    pub async fn board_identity_bind_for_start<X, C>(
+        &self,
+        uuid: &str,
+        claim: crate::OwnStartClaim,
+        held: X,
+        still_wanted: C,
+    ) -> StartBound<X>
+    where
+        X: Send + 'static,
+        C: FnOnce() -> bool + Send + 'static,
+    {
+        self.board_identity_bind_for_start_with(uuid, claim, held, still_wanted, |_| Ok(()))
+            .await
+    }
+
+    /// [`Self::board_identity_bind_for_start`], running `inside` in its write transaction
+    /// just before the record is read again, so a test can change the record there.
+    pub(crate) async fn board_identity_bind_for_start_with<X, C, S>(
+        &self,
+        uuid: &str,
+        claim: crate::OwnStartClaim,
+        held: X,
+        still_wanted: C,
+        inside: S,
+    ) -> StartBound<X>
+    where
+        X: Send + 'static,
+        C: FnOnce() -> bool + Send + 'static,
+        S: FnOnce(&Transaction<'_>) -> Result<(), SettingsError> + Send + 'static,
+    {
+        let (guard, start) = claim.into_parts();
+        let name = guard.name().to_owned();
+        let short_id = start.short_id().as_str().to_owned();
+        let (proof_name, type_id) = (start.name().to_owned(), start.type_id().to_owned());
+        let same_store = start.issued_by(self);
+        let bound = name.clone();
+        let parts = (guard, held, start);
+        // The proof is spent: it drops where the transaction has ended, and only the lock and
+        // the caller's value come back.
+        let keep = |(guard, held, _spent): (_, X, crate::SavedStart)| (guard, held);
+        self.board_identity_bind_in(&name, uuid, parts, keep, move |tx| {
+            inside(tx)?;
+            let found = if same_store {
+                let record = crate::agent_records::agent_record_in(tx, &short_id)?;
+                let spellings = alias_names_in(tx)?.all_names_of(&bound);
+                crate::agent_records::start_refusal(
+                    record.as_ref(),
+                    &proof_name,
+                    &type_id,
+                    &spellings,
+                )
+            } else {
+                Some("from another store")
+            };
+            if let Some(found) = found {
+                return Err(SettingsError::StartBindRefused {
+                    name: bound,
+                    short_id,
+                    found,
+                });
+            }
+            Ok(still_wanted())
+        })
+        .await
+        .map(|(identity, (guard, held))| (identity, guard, held))
+        .map_err(Box::new)
+    }
+
     /// [`Self::board_identity_bind_holding`], running `before_commit` inside its
     /// write transaction once the row is written: `Ok(false)` rolls back
     /// unwanted, and an error fails the transaction, so a test can fail it
@@ -688,6 +826,28 @@ impl SettingsDb {
         H: Send + 'static,
         W: FnOnce() -> Result<bool, SettingsError> + Send + 'static,
     {
+        self.board_identity_bind_in(name, uuid, held, |held| held, move |_| before_commit())
+            .await
+    }
+
+    /// [`Self::board_identity_bind_hooked`] whose `before_commit` reads in the write
+    /// transaction it runs in, and which hands back `keep` of `held`: `keep` runs in the
+    /// database closure once the transaction has ended, so what it drops of `held` drops there.
+    /// On a refusal made before the closure runs, `keep` runs at once, before any transaction.
+    async fn board_identity_bind_in<H, R, K, W>(
+        &self,
+        name: &str,
+        uuid: &str,
+        held: H,
+        keep: K,
+        before_commit: W,
+    ) -> Result<(Option<BoardIdentity>, R), HeldBindError<R>>
+    where
+        H: Send + 'static,
+        R: Send + 'static,
+        K: FnOnce(H) -> R + Send + 'static,
+        W: FnOnce(&Transaction<'_>) -> Result<bool, SettingsError> + Send + 'static,
+    {
         if !hylla_config::is_board_name(name) {
             return Err(HeldBindError {
                 error: SettingsError::InvalidBoardNames {
@@ -695,7 +855,7 @@ impl SettingsDb {
                         "{name:?} holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
                     ),
                 },
-                held: Some(held),
+                held: Some(keep(held)),
             });
         }
         if uuid.trim().is_empty() {
@@ -703,7 +863,7 @@ impl SettingsDb {
                 error: SettingsError::InvalidBoardNames {
                     reason: format!("{name:?} was bound with a blank id"),
                 },
-                held: Some(held),
+                held: Some(keep(held)),
             });
         }
         let now = match util::now_rfc3339() {
@@ -711,7 +871,7 @@ impl SettingsDb {
             Err(error) => {
                 return Err(HeldBindError {
                     error,
-                    held: Some(held),
+                    held: Some(keep(held)),
                 });
             }
         };
@@ -720,9 +880,9 @@ impl SettingsDb {
             .conn()
             .with_conn(move |conn| {
                 // `bind_in` ends its transaction, by commit or by rollback, before it
-                // returns, so `held` is let go only after that.
+                // returns, so `keep` runs and `held` is let go only after that.
                 let answer = bind_in(conn, &name, fresh, now, before_commit);
-                Ok::<_, SettingsError>((answer, held))
+                Ok::<_, SettingsError>((answer, keep(held)))
             })
             .await;
         match ran {
@@ -931,6 +1091,12 @@ impl SettingsDb {
     }
 }
 
+/// What a bind for a start answers ([`SettingsDb::board_identity_bind_for_start`]): the
+/// identity, `None` when it was unwanted, with the name's lock and the caller's held value; or
+/// the failure, boxed since it carries those two back. Never the claim the bind spent.
+pub type StartBound<X> =
+    Result<(Option<BoardIdentity>, BoardNameClaim, X), Box<HeldBindError<(BoardNameClaim, X)>>>;
+
 /// A bind that failed, and the value it held.
 #[derive(Debug)]
 pub struct HeldBindError<H> {
@@ -944,9 +1110,9 @@ pub struct HeldBindError<H> {
 }
 
 /// Binds `name` in one write transaction on `conn`, and ends that
-/// transaction before it returns: committed when `before_commit` answers
-/// `true`, rolled back when it answers `false` (`Ok(None)`) or fails, and
-/// rolled back on every other failure.
+/// transaction before it returns: committed when `before_commit`, given that
+/// transaction to read in, answers `true`, rolled back when it answers `false`
+/// (`Ok(None)`) or fails, and rolled back on every other failure.
 fn bind_in<W>(
     conn: &rusqlite::Connection,
     name: &str,
@@ -955,7 +1121,7 @@ fn bind_in<W>(
     before_commit: W,
 ) -> Result<Option<BoardIdentity>, SettingsError>
 where
-    W: FnOnce() -> Result<bool, SettingsError>,
+    W: FnOnce(&Transaction<'_>) -> Result<bool, SettingsError>,
 {
     let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
     let names = alias_names_in(&tx)?;
@@ -997,7 +1163,7 @@ where
     )
     .seal()?;
     // The last step before the commit: nothing the transaction does comes after it.
-    if !before_commit()? {
+    if !before_commit(&tx)? {
         return Ok(None);
     }
     commit_with_lock_retry(tx)?;
@@ -1492,6 +1658,169 @@ mod tests {
         );
         assert!(again.last_seen >= before.last_seen, "{again:?}");
         assert_eq!(db.board_identity("orch").await.expect("read"), Some(again));
+    }
+
+    /// A start's record that ends, is marked lost or is removed inside the bind's own
+    /// transaction, after its claim read it and just before the record is read again, refuses
+    /// the bind: the refusal names what was found and ends with the trust words, the name's
+    /// lock and the caller's value come back, and no identity is stored. A record that still
+    /// holds its name binds, and its lock comes back with the identity. Fails when the bind
+    /// reads the record before its transaction begins, or not at all, as
+    /// `board_identity_bind_holding` does not, or admits a lost record: that start's identity
+    /// is stored.
+    #[tokio::test]
+    async fn a_starts_record_that_ends_inside_the_bind_stores_nothing() {
+        use crate::board_claim::testing::{saved_start, store_with_type};
+        use crate::claim_living_own_start;
+
+        let (db, type_id) = store_with_type().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ended = "UPDATE agent_records SET state = 'ended', holds_name = 0 WHERE short_id = ?1";
+        let lost = "UPDATE agent_records SET state = 'lost' WHERE short_id = ?1";
+        let removed = "DELETE FROM agent_records WHERE short_id = ?1";
+        for (short_id, name, change) in [
+            ("aaaaaa", "orch", Some((ended, "ended"))),
+            ("bbbbbb", "scout", Some((lost, "lost"))),
+            ("cccccc", "critic", Some((removed, "missing"))),
+            ("dddddd", "planner", None),
+        ] {
+            let start = saved_start(&db, &type_id, short_id, name, None).await;
+            let claim = claim_living_own_start(&db, dir.path(), name, name, start)
+                .await
+                .expect("the claim reads a starting record");
+            let (id, sql) = (short_id.to_owned(), change.map(|(sql, _)| sql));
+            let bound = db
+                .board_identity_bind_for_start_with(
+                    "u-fresh",
+                    claim,
+                    (),
+                    || true,
+                    move |tx| {
+                        if let Some(sql) = sql {
+                            tx.execute(sql, [Value::Text(id)]).seal()?;
+                        }
+                        Ok(())
+                    },
+                )
+                .await;
+            if let Some((_, want)) = change {
+                let failed = bound.expect_err("refused inside the transaction");
+                match &failed.error {
+                    SettingsError::StartBindRefused {
+                        name: refused,
+                        short_id: named,
+                        found,
+                    } => {
+                        assert_eq!((refused.as_str(), named.as_str()), (name, short_id));
+                        assert_eq!(*found, want, "{name}");
+                    }
+                    other => panic!("{name}: expected StartBindRefused, got {other:?}"),
+                }
+                let said = failed.error.to_string();
+                assert!(
+                    said.ends_with("board-connection-guard-2026-11-23."),
+                    "{said}"
+                );
+                assert!(
+                    matches!(&failed.held, Some((guard, ())) if guard.name() == name),
+                    "{name}: the name's lock comes back"
+                );
+                let read = db.board_identity(name).await.expect("read");
+                assert_eq!(read, None, "{name}");
+            } else {
+                let (identity, guard, ()) = bound.expect("bind");
+                let identity = identity.expect("wanted");
+                assert_eq!((identity.uuid.as_str(), guard.name()), ("u-fresh", name));
+                let read = db.board_identity(name).await.expect("read");
+                assert_eq!(read, Some(identity), "{name}");
+            }
+        }
+    }
+
+    /// A claim made on one store does not bind on another, though both hold a record with the
+    /// same short id, name and type: the bind is refused as from another store, and that store
+    /// stores no identity. Fails when the bind does not compare the proof's store: store B
+    /// binds the start store A saved.
+    #[tokio::test]
+    async fn a_start_claimed_on_one_store_does_not_bind_on_another() {
+        use crate::board_claim::testing::{
+            held_by_record, saved_start, store_with_type, store_with_type_id,
+        };
+        use crate::claim_living_own_start;
+
+        let (a, type_id) = store_with_type().await;
+        let b = store_with_type_id(&type_id).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let start = saved_start(&a, &type_id, "aaaaaa", "orch", None).await;
+        held_by_record(&b, &type_id, "aaaaaa", "orch").await;
+        let claim = claim_living_own_start(&a, dir.path(), "orch", "orch", start)
+            .await
+            .expect("store A's own proof");
+        let failed = b
+            .board_identity_bind_for_start("u-fresh", claim, (), || true)
+            .await
+            .expect_err("refused: the proof is store A's");
+        match &failed.error {
+            SettingsError::StartBindRefused { found, .. } => {
+                assert_eq!(*found, "from another store");
+            }
+            other => panic!("expected StartBindRefused, got {other:?}"),
+        }
+        assert_eq!(b.board_identity("orch").await.expect("read"), None);
+    }
+
+    /// After one bind for a start, its record is still starting and holds its name, as it was
+    /// when the claim and the bind read it, yet nothing mints a second permission for it: a second
+    /// save of the same short id is refused, so no second proof exists, and a serve's claim on
+    /// the name is still refused by the record's hold. What the bind gave back cannot itself be
+    /// given to a second bind; the `compile_fail` doc tests of
+    /// [`SettingsDb::board_identity_bind_for_start`] prove that part. Fails when a save mints
+    /// a proof for a short id it gave before, or a bind lets the record's hold go: then a
+    /// second bind for the same eligible record could follow.
+    #[tokio::test]
+    async fn a_bound_start_mints_no_second_proof_and_keeps_its_hold() {
+        use crate::board_claim::testing::{new_record, saved_start, store_with_type};
+        use crate::{BoardNameClaimError, claim_living_board_name, claim_living_own_start};
+
+        let (db, type_id) = store_with_type().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let start = saved_start(&db, &type_id, "aaaaaa", "orch", None).await;
+        let short_id = start.short_id().clone();
+        let claim = claim_living_own_start(&db, dir.path(), "orch", "orch", start)
+            .await
+            .expect("the claim reads a starting record");
+        let (identity, guard, ()) = db
+            .board_identity_bind_for_start("u-fresh", claim, (), || true)
+            .await
+            .expect("the first bind");
+        assert_eq!(identity.expect("wanted").uuid, "u-fresh");
+        assert_eq!(guard.name(), "orch");
+        drop(guard);
+
+        let record = db
+            .agent_record_get(&short_id)
+            .await
+            .expect("read")
+            .expect("the record stays");
+        assert_eq!(
+            (record.state, record.holds_name),
+            (crate::AgentState::Starting, true),
+            "the record is still eligible"
+        );
+        let again = db
+            .agent_record_save_start(&new_record(&type_id, "aaaaaa", "orch", None))
+            .await
+            .expect_err("a second save of the short id");
+        assert!(
+            matches!(&again, SettingsError::AgentRecordTaken { field, .. } if *field == "short_id"),
+            "{again:?}"
+        );
+        match claim_living_board_name(&db, dir.path(), "orch", "orch").await {
+            Err(BoardNameClaimError::HeldByRecord { short_id: held, .. }) => {
+                assert_eq!(held, "aaaaaa");
+            }
+            other => panic!("expected HeldByRecord, got {other:?}"),
+        }
     }
 
     /// Whether a second connection to the file at `path` can begin a write transaction now,

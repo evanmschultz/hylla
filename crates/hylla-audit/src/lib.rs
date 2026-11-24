@@ -123,31 +123,13 @@ impl AuditDb {
             database,
             policy: Some(policy),
         };
-        // The journal mode is written into the file, so a file a newer build
-        // wrote is refused first, by a read, and left untouched.
-        db.with_conn(|conn| migrate::refuse_newer(conn)).await?;
-        // Written ahead, synced only at a checkpoint: a tool call's two rows
-        // wait on no disk sync, which on a busy disk can take seconds, and a
-        // committed row survives the app or serve ending however it ends. Only
-        // an OS crash or power loss can lose the last rows before a checkpoint.
-        // The mode lives in the file, so every process that opens it afterwards
-        // shares it; a rival holding the file is waited out like any other lock.
-        db.with_conn(|conn| {
-            let observed: String = conn
-                .query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0))
-                .seal()?;
-            if !observed.eq_ignore_ascii_case("wal") {
-                return Err(AuditError::NotWriteAhead { observed });
-            }
-            conn.pragma_update(None, "synchronous", "NORMAL").seal()?;
-            Ok(())
-        })
-        .await?;
         // Several processes open this file at once whenever agents start
-        // together, and each must wait out a rival's migration rather than be
+        // together, and each must wait out a rival's upgrade rather than be
         // refused by its lock. Each migration step commits with its version
         // stamp or rolls back, so a refused attempt resumes at a step boundary.
-        db.with_conn(migrate::migrate).await?;
+        // A file a newer build wrote is refused by the first read, before the
+        // journal mode or anything else is written.
+        db.with_conn(migrate::migrate_file).await?;
         Ok(db)
     }
 
@@ -2588,6 +2570,28 @@ mod tests {
             .await
             .expect("an open behind a held lock waits for it");
         release.join().expect("the holder released");
+    }
+
+    /// A file already at this build's version is opened by reads alone, so a rival's write
+    /// lock, held for the whole open, does not refuse it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_current_file_opens_while_a_rival_holds_the_write_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("create");
+
+        let holder = Connection::open(path.as_std_path()).expect("second handle");
+        holder
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("take the write lock");
+        let short = hylla_sqlite::LockPolicy::from_millis(10, 2, 1, 1).expect("a valid policy");
+
+        AuditDb::open(&path, short)
+            .await
+            .expect("a current file needs no write lock to open");
+        holder.execute_batch("ROLLBACK").expect("release the lock");
     }
 
     /// Every row `sql` answers on the store's own connection, decoded.
