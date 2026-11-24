@@ -674,7 +674,9 @@ async fn wait_for_line(
 /// whose `arrived` makes the streams with `Signals::take()` when asked after
 /// `LaunchStep::Record`, whose `next_signal` waits forever while it has none, and which
 /// passes every call on to the streams once made. The interrupt during the draw then ends the
-/// process by its default action: no stopping line and no exit 130.
+/// process by its default action: no stopping line and no exit 130. Also red: in
+/// `print_stopping` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `"hylla launch: {words}"` to `"{words}"`, or to `"hylla launch: {words}."`.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupt_during_the_record_step_says_so_at_once_and_ends_with_130() {
     let root = Root::new().await;
@@ -760,9 +762,11 @@ async fn an_interrupt_during_the_record_step_says_so_at_once_and_ends_with_130()
         .filter(|line| line.contains("stopping after"))
         .count();
     assert_eq!(stopping, 1, "one stopping line:\n{stderr}");
+    // The whole line, as read with its line end dropped: the command's prefix and the core's
+    // words, and nothing after them.
     let first = seen
         .iter()
-        .position(|line| line.starts_with(STOPPING_AT_RECORD))
+        .position(|line| line == STOPPING_AT_RECORD)
         .unwrap_or_else(|| panic!("no stopping line:\n{stderr}"));
     let stop = seen
         .iter()

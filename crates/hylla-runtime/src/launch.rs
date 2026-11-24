@@ -3663,6 +3663,424 @@ mod tests {
         assert!(!stored, "the record is gone");
     }
 
+    /// An interrupt found at the question after the fill, on a line with no board entry, so no
+    /// mint and no run folder, removes the record, and the program is never started. A signal
+    /// found between steps hands over no line.
+    ///
+    /// Red: in `run_begun`, change `if let Some(signal) = watch.arrived(LaunchStep::Fill) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_after_the_fill_removes_the_record_and_starts_nothing() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Fill),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Fill, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert!(err.folder.is_none(), "no mint ran, so no run folder: {err}");
+        assert!(told.is_empty(), "{told:?}");
+        assert!(!started, "the caller was not told of a start");
+        assert!(!marker.exists(), "no program was started");
+        let (_, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone");
+    }
+
+    /// An interrupt found at the question after the prompt file, on the saved path, removes the
+    /// starting record, and nothing is started. The file was taken before the question, so it
+    /// is gone.
+    ///
+    /// Red: in `saved_start`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_after_the_prompt_file_on_the_saved_path_removes_the_record() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let short_id = f.save("coder", "coder9").await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
+        let who = LaunchWho::Saved {
+            name: "coder9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::PromptFile),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let err = launch_watched(f.ask(who, prompt), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::PromptFile, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert!(!path.exists(), "the prompt file was taken");
+        assert!(told.is_empty(), "{told:?}");
+        assert!(!started, "nothing started");
+        assert!(!marker.exists(), "no program was started");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+    }
+
+    /// An interrupt that arrives while the draw runs hands the caller the stopping line at once,
+    /// in the record step's words. Once the draw has answered, the launch stops at the record
+    /// step with the signal's fault: the record drawn is removed, so it holds no name, and
+    /// nothing is started.
+    ///
+    /// Red: in `new_start`, change
+    /// `let drawn = match watch.during(LaunchStep::Record, draw).await {` to
+    /// `let drawn = match draw.await {`.
+    #[tokio::test]
+    async fn an_interrupt_during_the_draw_removes_the_record_drawn() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Record),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        let words = err.to_string();
+        assert!(
+            words.contains("interrupted before the program started"),
+            "{err}"
+        );
+        assert!(words.contains("record: removed"), "{err}");
+        assert_eq!(told, ["stopping after the agent record"]);
+        assert!(!started, "the caller was not told of a start");
+        assert!(!marker.exists(), "no program was started");
+        let (_, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone, and its name with it");
+    }
+
+    /// A draw that fails after an interrupt arrived while it ran stops with the signal's fault,
+    /// not the draw's, and saves nothing: the type's rule has no counter, and its one name is
+    /// held.
+    ///
+    /// Red: in `new_start`, change
+    /// `let fault = watch.fault(LaunchStep::Record, LaunchFault::Draw(Box::new(err)));` to
+    /// `let fault = LaunchFault::Draw(Box::new(err));`.
+    #[tokio::test]
+    async fn an_interrupt_during_a_failed_draw_gives_the_signals_fault() {
+        let f = fixture().await;
+        f.add_type("solo", "claude-code", "lead").await;
+        let held = f.save("solo", "lead").await;
+        let who = LaunchWho::Type {
+            name: "solo".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Record),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert_eq!(told, ["stopping after the agent record"]);
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert_eq!(given.into_iter().collect::<Vec<_>>(), [held]);
+    }
+
+    /// An interrupt that arrives while a saved record is read hands the caller the stopping
+    /// line at once. Once the read has answered, the launch stops at the record step with the
+    /// signal's fault: the record read is removed, and nothing is started.
+    ///
+    /// Red: in `saved_start`, change
+    /// `let record = match watch.during(LaunchStep::Record, read).await {` to
+    /// `let record = match read.await {`.
+    #[tokio::test]
+    async fn an_interrupt_during_the_saved_read_removes_the_record() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let short_id = f.save("coder", "coder9").await;
+        let who = LaunchWho::Saved {
+            name: "coder9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Record),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert!(err.to_string().contains("record: removed"), "{err}");
+        assert_eq!(told, ["stopping after the agent record"]);
+        assert!(!started, "nothing started");
+        assert!(!marker.exists(), "no program was started");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+    }
+
+    /// A saved read that fails after an interrupt arrived while it ran stops with the signal's
+    /// fault, not the read's, and leaves the records as found: no record holds the name.
+    ///
+    /// Red: in `saved_start`, change `err.source = watch.fault(LaunchStep::Record, err.source);`
+    /// to `let _ = &mut err;`.
+    #[tokio::test]
+    async fn an_interrupt_during_a_failed_saved_read_gives_the_signals_fault() {
+        let f = fixture().await;
+        let who = LaunchWho::Saved {
+            name: "nobody9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Record),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::LeftAsFound),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert_eq!(told, ["stopping after the agent record"]);
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A fill that fails after an interrupt arrived while it ran stops at the fill with the
+    /// signal's fault, not the fill's, and removes the record. The profile puts the prompt last,
+    /// right after the agent type's one-value flag and its value, with no `--`, so it saves.
+    /// The check before the record fills a stand-in for a prompt from a file and passes; the
+    /// real fill fails, because the file's text starts with a dash. The control, with no
+    /// signal, shows the fill's own fault.
+    ///
+    /// Red: in `run_begun`, change `let fault = watch.fault(step, fault);` to
+    /// `let fault = fault;`.
+    #[tokio::test]
+    async fn an_interrupt_during_a_failed_fill_gives_the_signals_fault() {
+        let f = fixture().await;
+        let entries = [
+            ("claude-program", false),
+            ("claude-agent-type", false),
+            ("claude-first-prompt", true),
+        ]
+        .map(|(name, optional)| StartEntry {
+            component: ProfileName::parse(name).expect("a name"),
+            optional,
+        });
+        f.settings
+            .start_profile_create(
+                &ProfileName::parse("bare-prompt").expect("a name"),
+                "",
+                &entries,
+            )
+            .await
+            .expect("the profile");
+        f.add_type("plain", "bare-prompt", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "claude", &marker);
+        let dashed = |file: &str| {
+            let path = f.temp.path().join(file);
+            private_text(&path, b"-x", 0o600);
+            let who = LaunchWho::Type {
+                name: "plain".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+            };
+            f.ask(who, Some(PromptFrom::File(path)))
+        };
+
+        let unsignalled = StandInSignals {
+            after: None,
+            during: None,
+            count: 0,
+        };
+        let control = launch_watched(dashed("control"), quiet(), unsignalled)
+            .await
+            .expect_err("the fill refuses the prompt");
+        assert_eq!(
+            (control.step, &control.record),
+            (LaunchStep::Fill, &RecordState::Removed),
+            "{control}"
+        );
+        assert!(
+            matches!(control.source, LaunchFault::Line(_)),
+            "{control:?}"
+        );
+
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Fill),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(dashed("prompt"), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Fill, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert_eq!(told, ["stopping after the start line is filled"]);
+        assert!(!started, "the caller was not told of a start");
+        assert!(!marker.exists(), "no program was started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert_eq!(given.len(), 2, "each launch drew one short id: {given:?}");
+        for short_id in given {
+            assert!(f.record(&short_id).await.is_none(), "{short_id} is gone");
+        }
+    }
+
     /// A launch a terminal signal stopped gives 128 and the signal's number as its exit status,
     /// and names the signal in plain words. Every other stop gives 1.
     ///
