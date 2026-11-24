@@ -24,8 +24,12 @@
 //! started program whose end a stop could not confirm leaves the record, its name and the run
 //! folder in place. Each stop says what it left in [`LaunchError`].
 //!
-//! While it waits, the launch takes in the terminal's interrupt, quit and hangup signals and
-//! keeps waiting: the terminal sends them to the program too, and the program decides.
+//! The launch takes in the terminal's interrupt, quit and hangup signals from before its first
+//! step, so none of them ends it by default. Before the program starts, the first one stops the
+//! launch through the same stop as any other fault: the step that runs ends first, the caller is
+//! handed one line at once, and further signals change nothing. Once the program has started,
+//! the launch waits on: the terminal sends the signals to the program too, and the program
+//! decides.
 //!
 //! The runtime reads no environment variable. The caller hands in the home folder, the search
 //! path and its own Hylla program.
@@ -44,6 +48,7 @@ use hylla_settings::{
     AgentTypeStartLineError, LineSource, LineWord, SettingsDb, SettingsError, ShortId,
 };
 
+use futures::FutureExt as _;
 use tokio::sync::oneshot;
 
 use crate::agent_start::{AgentStartError, DrawAgent, board_admission, draw_agent};
@@ -179,6 +184,52 @@ pub struct Starting {
     pub type_name: String,
     /// The folder the program starts in.
     pub folder: PathBuf,
+}
+
+/// What a launch tells its caller. Each is called at most once.
+pub struct LaunchCalls<'a> {
+    /// Called once the start line is filled, just before the program starts, with what starts.
+    /// A terminal signal seen right after this call still stops the launch, and then no program
+    /// starts.
+    pub starting: Box<dyn FnOnce(&Starting) + Send + 'a>,
+    /// Called at once when a terminal signal arrives while a step of the launch runs, before the
+    /// program starts, with one line in the core's words. The step runs to its end, and then
+    /// the launch stops. A signal between two steps stops the launch at once, with no line.
+    pub stopping: StoppingCall<'a>,
+}
+
+/// One of the terminal's three signals a launch takes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopSignal {
+    /// The interrupt, as Ctrl-C sends it.
+    Interrupt,
+    /// The quit, as Ctrl-\ sends it.
+    Quit,
+    /// The hangup, as a closed terminal sends it.
+    Hangup,
+}
+
+impl StopSignal {
+    /// The signal's number, the same on macOS and Linux.
+    fn number(self) -> i32 {
+        match self {
+            Self::Hangup => 1,
+            Self::Interrupt => 2,
+            Self::Quit => 3,
+        }
+    }
+}
+
+/// What the signal did to the launch, in plain words.
+impl std::fmt::Display for StopSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Interrupt => "interrupted",
+            Self::Quit => "quit",
+            Self::Hangup => "hung up",
+        })
+    }
 }
 
 /// A launch whose program ran and ended.
@@ -329,7 +380,7 @@ pub enum LaunchStep {
     Mint,
     /// Filling the start line with the record's values.
     Fill,
-    /// Making the streams that take in the terminal's signals.
+    /// Making the streams that take in the terminal's signals, and the first look at them.
     Signals,
     /// Starting the program.
     Spawn,
@@ -428,6 +479,21 @@ pub struct LaunchError {
     pub source: LaunchFault,
 }
 
+/// The exit status of a launch stopped by anything but a terminal signal.
+const STOPPED: u8 = 1;
+
+impl LaunchError {
+    /// The exit status a command whose launch stopped gives: 128 and the signal's number for a
+    /// launch a terminal signal stopped, and 1 for every other stop.
+    #[must_use]
+    pub fn exit_status(&self) -> u8 {
+        if let LaunchFault::Signalled { signal } = &self.source {
+            return u8::try_from(signal.number() + SIGNAL_BASE).unwrap_or(u8::MAX);
+        }
+        STOPPED
+    }
+}
+
 /// The folder part of a stop's words.
 fn folder_words(folder: Option<&FolderLeft>) -> String {
     folder.map(|left| format!("; {left}")).unwrap_or_default()
@@ -516,6 +582,13 @@ pub enum LaunchFault {
     /// The streams that take in the terminal's signals could not be made.
     #[error("the streams that take in the terminal's signals could not be made: {}", chained(.0))]
     Signals(std::io::Error),
+    /// A terminal signal arrived before the program started, so the launch stopped and started
+    /// nothing.
+    #[error("{signal} before the program started, so nothing was started")]
+    Signalled {
+        /// The signal that arrived first.
+        signal: StopSignal,
+    },
     /// The program did not start.
     #[error("the program {program:?} did not start: {}", chained(.cause))]
     Spawn {
@@ -1134,6 +1207,18 @@ struct Begun {
 /// record living, waits, taking in the terminal's interrupt, quit and hangup signals, marks the
 /// record ended, and answers this function.
 ///
+/// The streams that take in those three signals are made first, before any step, and are the
+/// ones the owner task takes. Before the program starts, the launch asks between its steps,
+/// without waiting, whether one of them has arrived: at the start, after the prompt file, after
+/// the record, after the mint, after the fill, and right before the program starts. While a
+/// step runs it watches them beside the step. A step is never cut off in the middle: a signal
+/// that arrives while a step runs hands `calls.stopping` one line at once, the step runs to
+/// its end, and then the launch stops with [`LaunchFault::Signalled`]. A Ctrl-C during the mint
+/// so takes effect when the mint has answered, at most its probe's bound later. Further signals
+/// are taken in and change nothing. The stop follows the same rule as every other: before a
+/// record exists nothing is saved; after, the starting record and the run folder are removed,
+/// or the mint's own stop says what it left when the mint failed.
+///
 /// Every stop after a record of this launch exists removes it, as a starting record only, and
 /// removes the run folder the mint made. A saved start stopped by [`LaunchFault::NoHome`]
 /// leaves its record as found: the fault is in the caller's environment, not in the record. A
@@ -1157,17 +1242,38 @@ struct Begun {
 /// [`LaunchFault::PromptFile`]; [`LaunchFault::HostClaim`]; [`LaunchFault::SessionsFolder`];
 /// [`LaunchFault::Draw`]; [`LaunchFault::Mint`]; [`LaunchFault::Line`] at the fill;
 /// [`LaunchFault::NotText`]; [`LaunchFault::BeforeWord`]; [`LaunchFault::NoHome`];
-/// [`LaunchFault::Signals`];
+/// [`LaunchFault::Signals`]; [`LaunchFault::Signalled`];
 /// [`LaunchFault::Spawn`]; [`LaunchFault::Bind`]; [`LaunchFault::Wait`];
 /// [`LaunchFault::OwnerLost`] when the owner task ended before it answered. How the program
 /// ended is never an error: it is [`Launched::end`].
 ///
 /// # Panics
 /// When the owner task panicked before it answered: its panic is passed on.
-pub async fn launch_agent(
+pub async fn launch_agent(ask: LaunchAsk, calls: LaunchCalls<'_>) -> Result<Launched, LaunchError> {
+    let signals = Signals::take().map_err(|err| {
+        let fault = LaunchFault::Signals(err);
+        stop(LaunchStep::Signals, RecordState::NoneSaved, fault)
+    })?;
+    Box::pin(launch_watched(ask, calls, signals)).await
+}
+
+/// [`launch_agent`] with the signal streams `source` already made. A test hands in a stand-in
+/// that makes a signal arrive at a chosen step.
+async fn launch_watched<W: SignalWatch>(
     ask: LaunchAsk,
-    starting: impl FnOnce(&Starting),
+    calls: LaunchCalls<'_>,
+    source: W,
 ) -> Result<Launched, LaunchError> {
+    let LaunchCalls { starting, stopping } = calls;
+    let mut watch = Watch {
+        source,
+        stopping: Some(stopping),
+        seen: None,
+    };
+    if let Some(signal) = watch.arrived(LaunchStep::Signals) {
+        let fault = LaunchFault::Signalled { signal };
+        return Err(stop(LaunchStep::Signals, RecordState::NoneSaved, fault));
+    }
     let LaunchAsk {
         settings,
         dirs,
@@ -1188,17 +1294,28 @@ pub async fn launch_agent(
     };
     let begun = match who {
         LaunchWho::Type { name, start_folder } => {
-            Box::pin(new_start(&context, prompt, &name, &start_folder)).await?
+            Box::pin(new_start(
+                &context,
+                &mut watch,
+                prompt,
+                &name,
+                &start_folder,
+            ))
+            .await?
         }
-        LaunchWho::Saved { name } => Box::pin(saved_start(&context, prompt, &name)).await?,
+        LaunchWho::Saved { name } => {
+            Box::pin(saved_start(&context, &mut watch, prompt, &name)).await?
+        }
     };
-    Box::pin(run_begun(&context, begun, starting)).await
+    Box::pin(run_begun(&context, begun, starting, watch)).await
 }
 
 /// Checks the line, finds the program and takes the prompt, then draws and saves a new record of
-/// the type `type_name`. Every stop here leaves no record of this launch saved.
-async fn new_start(
+/// the type `type_name`. Every stop before the draw leaves no record of this launch saved; a
+/// signal that `watch` sees during or after the draw removes the record drawn.
+async fn new_start<W: SignalWatch>(
     context: &Context<'_>,
+    watch: &mut Watch<'_, W>,
     prompt: Option<PromptFrom>,
     type_name: &str,
     start_folder: &Path,
@@ -1211,12 +1328,18 @@ async fn new_start(
     context.check_program(&line).map_err(none)?;
     let prompt =
         prompt_text(prompt, context.dirs).map_err(|fault| none((LaunchStep::PromptFile, fault)))?;
+    if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {
+        return Err(none((
+            LaunchStep::PromptFile,
+            LaunchFault::Signalled { signal },
+        )));
+    }
     let host = AgentHost::claim(context.dirs.agent_hosts().path.as_std_path())
         .map(Arc::new)
         .map_err(|err| none((LaunchStep::Host, LaunchFault::HostClaim(err))))?;
     let admission = board_admission(context.dirs)
         .map_err(|err| none((LaunchStep::Record, LaunchFault::SessionsFolder(err))))?;
-    let drawn = draw_agent(DrawAgent {
+    let draw = draw_agent(DrawAgent {
         settings: context.settings.clone(),
         admission,
         type_id: line.agent_type.id.clone(),
@@ -1227,20 +1350,27 @@ async fn new_start(
         working_folder: None,
         started_at: SystemTime::now(),
         host: Some(Arc::clone(&host)),
-    })
-    .await
-    .map_err(|err| {
-        // These two may leave the draw's record; its own error says why.
-        let record = if matches!(
-            err,
-            AgentStartError::RemoveRefusedStart { .. } | AgentStartError::OwnerLost
-        ) {
-            RecordState::NotConfirmed
-        } else {
-            RecordState::NoneSaved
-        };
-        stop(LaunchStep::Record, record, LaunchFault::Draw(Box::new(err)))
-    })?;
+    });
+    let drawn = match watch.during(LaunchStep::Record, draw).await {
+        Ok(drawn) => drawn,
+        Err(err) => {
+            // These two may leave the draw's record; its own error says why.
+            let record = if matches!(
+                err,
+                AgentStartError::RemoveRefusedStart { .. } | AgentStartError::OwnerLost
+            ) {
+                RecordState::NotConfirmed
+            } else {
+                RecordState::NoneSaved
+            };
+            let fault = watch.fault(LaunchStep::Record, LaunchFault::Draw(Box::new(err)));
+            return Err(stop(LaunchStep::Record, record, fault));
+        }
+    };
+    if let Some(signal) = watch.arrived(LaunchStep::Record) {
+        let step = LaunchStep::Record;
+        return Err(signalled(context.settings, &drawn.short_id, None, step, signal).await);
+    }
     Ok(Begun {
         short_id: drawn.short_id,
         name: drawn.name,
@@ -1256,14 +1386,26 @@ async fn new_start(
 
 /// Reads the starting record that holds `name`, then checks its line, finds the program and
 /// takes the prompt. A stop at the read, or for a missing home folder, leaves the record as
-/// found; every other stop removes it.
-async fn saved_start(
+/// found; every other stop removes it, a signal that `watch` sees after the read too.
+async fn saved_start<W: SignalWatch>(
     context: &Context<'_>,
+    watch: &mut Watch<'_, W>,
     prompt: Option<PromptFrom>,
     name: &str,
 ) -> Result<Begun, LaunchError> {
-    let record = saved_record(context.settings, name).await?;
+    let read = saved_record(context.settings, name);
+    let record = match watch.during(LaunchStep::Record, read).await {
+        Ok(record) => record,
+        Err(mut err) => {
+            err.source = watch.fault(LaunchStep::Record, err.source);
+            return Err(err);
+        }
+    };
     let short_id = record.agent.short_id.clone();
+    if let Some(signal) = watch.arrived(LaunchStep::Record) {
+        let step = LaunchStep::Record;
+        return Err(signalled(context.settings, &short_id, None, step, signal).await);
+    }
     let checked = match saved_line(context.settings, prompt.as_ref(), &record).await {
         Ok(line) => context.check_program(&line).map(|()| line),
         Err(fault) => Err((LaunchStep::Line, fault)),
@@ -1282,6 +1424,10 @@ async fn saved_start(
             return Err(undone(context.settings, &short_id, None, step, fault).await);
         }
     };
+    if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {
+        let step = LaunchStep::PromptFile;
+        return Err(signalled(context.settings, &short_id, None, step, signal).await);
+    }
     let agent = record.agent;
     Ok(Begun {
         short_id,
@@ -1315,6 +1461,25 @@ async fn undone(
         folder,
         source,
     }
+}
+
+/// The stop at `step` for a terminal `signal`, through [`undone`]: the starting record
+/// `short_id` and the run `folder` are removed.
+async fn signalled(
+    settings: &SettingsDb,
+    short_id: &ShortId,
+    folder: Option<&Path>,
+    step: LaunchStep,
+    signal: StopSignal,
+) -> LaunchError {
+    undone(
+        settings,
+        short_id,
+        folder,
+        step,
+        LaunchFault::Signalled { signal },
+    )
+    .await
 }
 
 /// Removes the starting record `short_id`, and says what was done. A refused removal is logged
@@ -1368,7 +1533,14 @@ fn folder_copy(left: &FolderLeft) -> FolderLeft {
 
 /// The stop a failed mint gives. The mint removed the record and its folder where its rule says
 /// so; a record it did not touch, after a read that failed, is removed here.
-async fn mint_stop(settings: &SettingsDb, short_id: &ShortId, err: MintSavedError) -> LaunchError {
+///
+/// When `watch` saw a signal, the stop gives the signal's fault, and the mint's own is logged.
+async fn mint_stop<W: SignalWatch>(
+    settings: &SettingsDb,
+    short_id: &ShortId,
+    err: MintSavedError,
+    watch: &mut Watch<'_, W>,
+) -> LaunchError {
     let (record, folder) = match &err {
         MintSavedError::Mint { record, .. } => (record_state(record, short_id), None),
         MintSavedError::NameDiffers { record, folder, .. } => {
@@ -1383,16 +1555,19 @@ async fn mint_stop(settings: &SettingsDb, short_id: &ShortId, err: MintSavedErro
         step: LaunchStep::Mint,
         record,
         folder,
-        source: LaunchFault::Mint(Box::new(err)),
+        source: watch.fault(LaunchStep::Mint, LaunchFault::Mint(Box::new(err))),
     }
 }
 
 /// Mints the board entry when the line needs it, fills the line and makes the child, then
-/// starts it and waits for its end.
-async fn run_begun(
+/// starts it and waits for its end. A signal `watch` sees during or after the mint or the fill,
+/// or right before the start, removes the record and the run folder, or, after a failed mint,
+/// leaves what the mint's own stop left.
+async fn run_begun<W: SignalWatch>(
     context: &Context<'_>,
     begun: Begun,
-    starting: impl FnOnce(&Starting),
+    starting: Box<dyn FnOnce(&Starting) + Send + '_>,
+    mut watch: Watch<'_, W>,
 ) -> Result<Launched, LaunchError> {
     let settings = context.settings;
     let minted = if begun.uses_board_config {
@@ -1404,9 +1579,10 @@ async fn run_begun(
             server_name: BOARD_SERVER,
             probe_timeout: PROBE_TIMEOUT,
         };
-        match Box::pin(mint_saved(ask)).await {
+        let minting = watch.during(LaunchStep::Mint, Box::pin(mint_saved(ask)));
+        match minting.await {
             Ok(minted) => Some(minted),
-            Err(err) => return Err(mint_stop(settings, &begun.short_id, err).await),
+            Err(err) => return Err(mint_stop(settings, &begun.short_id, err, &mut watch).await),
         }
     } else {
         None
@@ -1417,44 +1593,54 @@ async fn run_begun(
     let folder = minted
         .as_ref()
         .map(|minted| minted.connection.run.root().as_std_path().to_path_buf());
-    let (spec, program) = match child_of(context, &begun, board_config).await {
+    let short_id = begun.short_id.clone();
+    let run_folder = folder.as_deref();
+    if minted.is_some()
+        && let Some(signal) = watch.arrived(LaunchStep::Mint)
+    {
+        return Err(signalled(settings, &short_id, run_folder, LaunchStep::Mint, signal).await);
+    }
+    let filled = watch.during(LaunchStep::Fill, child_of(context, &begun, board_config));
+    let (spec, program) = match filled.await {
         Ok(child) => child,
         Err((step, fault)) => {
-            return Err(undone(settings, &begun.short_id, folder.as_deref(), step, fault).await);
+            let fault = watch.fault(step, fault);
+            return Err(undone(settings, &short_id, run_folder, step, fault).await);
         }
     };
+    if let Some(signal) = watch.arrived(LaunchStep::Fill) {
+        return Err(signalled(settings, &short_id, run_folder, LaunchStep::Fill, signal).await);
+    }
     starting(&Starting {
         short_id: begun.short_id.clone(),
         name: begun.name.clone(),
         type_name: begun.type_name.clone(),
         folder: PathBuf::from(&begun.start_folder),
     });
-    Box::pin(run_child(settings, begun, &spec, program, folder)).await
+    if let Some(signal) = watch.arrived(LaunchStep::Spawn) {
+        return Err(signalled(settings, &short_id, run_folder, LaunchStep::Spawn, signal).await);
+    }
+    let signals = watch.source;
+    Box::pin(run_child(settings, begun, &spec, program, folder, signals)).await
 }
 
 /// Starts the child of `spec` from `program` in the record's start folder, and hands it to one
-/// spawned owner task, which binds the record living, waits for the child's end and marks the
-/// record ended. A stop before the child starts removes the record and the run `folder`. The
-/// owner runs on when this future is dropped, so the record is finished either way.
+/// spawned owner task, which binds the record living, waits for the child's end while it takes
+/// in the launch's own `signals`, and marks the record ended. A stop before the child starts
+/// removes the record and the run `folder`. The owner runs on when this future is dropped, so
+/// the record is finished either way.
 ///
 /// # Panics
 /// When the owner task panicked before it answered: its panic is passed on.
-async fn run_child(
+async fn run_child<W: SignalWatch>(
     settings: &SettingsDb,
     begun: Begun,
     spec: &ChildSpec,
     program: PathBuf,
     folder: Option<PathBuf>,
+    signals: W,
 ) -> Result<Launched, LaunchError> {
     let short_id = begun.short_id.clone();
-    let signals = match Signals::take() {
-        Ok(signals) => signals,
-        Err(err) => {
-            let fault = LaunchFault::Signals(err);
-            let step = LaunchStep::Signals;
-            return Err(undone(settings, &short_id, folder.as_deref(), step, fault).await);
-        }
-    };
     let mut command = command_of(&program, spec, Path::new(&begun.start_folder));
     let child = match command.spawn() {
         Ok(child) => child,
@@ -1493,7 +1679,7 @@ async fn run_child(
 }
 
 /// What the owner of a started child holds until the child's end.
-struct Owned {
+struct Owned<W> {
     settings: SettingsDb,
     short_id: ShortId,
     name: String,
@@ -1502,13 +1688,14 @@ struct Owned {
     folder: Option<PathBuf>,
     /// The host claim a new record names, held while the owner runs.
     host: Option<Arc<AgentHost>>,
-    signals: Signals,
+    /// The streams the launch made first, which take in the terminal's signals while it waits.
+    signals: W,
 }
 
 /// Owns one started child from the bind to its end, and answers the caller through `reply`.
 /// It runs to its end whether or not the caller still listens.
-async fn own(
-    owned: Owned,
+async fn own<W: SignalWatch>(
+    owned: Owned<W>,
     child: tokio::process::Child,
     reply: oneshot::Sender<Result<Launched, LaunchError>>,
 ) {
@@ -1519,8 +1706,8 @@ async fn own(
 /// Binds the record living, waits for `child`'s end, and marks the record ended. A failed bind
 /// or a failed wait stops the child, and acts on the record only as far as the stop confirms
 /// the child's end.
-async fn own_child(
-    owned: Owned,
+async fn own_child<W: SignalWatch>(
+    owned: Owned<W>,
     mut child: tokio::process::Child,
 ) -> Result<Launched, LaunchError> {
     let Owned {
@@ -1534,7 +1721,7 @@ async fn own_child(
     if let Err(err) = settings.agent_record_mark_living(&short_id).await {
         return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
     }
-    let status = match signals.wait(&mut child).await {
+    let status = match signals.wait_child(&mut child).await {
         Ok(status) => status,
         Err(err) => return Err(wait_failed(&settings, &short_id, &mut child, err).await),
     };
@@ -1718,9 +1905,10 @@ fn child_end(status: std::process::ExitStatus) -> ChildEnd {
     }
 }
 
-/// The streams that take in the terminal's interrupt, quit and hangup signals while the launch
-/// waits. Made before the child starts, so no signal in between ends the launch first. A
-/// caught signal goes back to its default in the child when it starts its program.
+/// The streams that take in the terminal's interrupt, quit and hangup signals. Made at the start
+/// of a launch, before its first step, so from then on none of the three ends the launch by its
+/// default action. The same streams go on to the owner of the started child. A caught signal
+/// goes back to its default in the child when it starts its program.
 struct Signals {
     interrupt: tokio::signal::unix::Signal,
     quit: tokio::signal::unix::Signal,
@@ -1752,6 +1940,116 @@ impl Signals {
                 _ = self.hangup.recv() => {}
             }
         }
+    }
+}
+
+/// Where a launch learns of the terminal's signals. It is private so a test can make a signal
+/// arrive at a chosen step without sending a real one; [`Signals`] is the one real
+/// implementation. Each step is named so a stand-in can choose; the real streams do not look.
+trait SignalWatch: Send + 'static {
+    /// The signal that has arrived by the end of `after`, asked without waiting; `None` when
+    /// none has.
+    fn arrived(&mut self, after: LaunchStep) -> Option<StopSignal>;
+
+    /// Waits for the next signal while `step` runs.
+    fn next_signal(&mut self, step: LaunchStep) -> impl Future<Output = StopSignal> + Send;
+
+    /// Waits for `child`'s end. Every signal is taken in and changes nothing.
+    fn wait_child(
+        &mut self,
+        child: &mut tokio::process::Child,
+    ) -> impl Future<Output = std::io::Result<std::process::ExitStatus>> + Send;
+}
+
+impl SignalWatch for Signals {
+    fn arrived(&mut self, after: LaunchStep) -> Option<StopSignal> {
+        self.next_signal(after).now_or_never()
+    }
+
+    async fn next_signal(&mut self, _step: LaunchStep) -> StopSignal {
+        tokio::select! {
+            Some(()) = self.interrupt.recv() => StopSignal::Interrupt,
+            Some(()) = self.quit.recv() => StopSignal::Quit,
+            Some(()) = self.hangup.recv() => StopSignal::Hangup,
+            // A closed stream brings no signal, so the watch waits on with none.
+            else => std::future::pending().await,
+        }
+    }
+
+    fn wait_child(
+        &mut self,
+        child: &mut tokio::process::Child,
+    ) -> impl Future<Output = std::io::Result<std::process::ExitStatus>> + Send {
+        self.wait(child)
+    }
+}
+
+/// The caller's call for the one line a launch hands over when a signal stops it.
+type StoppingCall<'a> = Box<dyn FnOnce(&str) + Send + 'a>;
+
+/// The signals a launch has seen before its program starts, and the caller's one line.
+struct Watch<'a, W> {
+    /// Where the signals come from.
+    source: W,
+    /// The caller's line for a signal that arrives while a step runs; taken when it is used.
+    stopping: Option<StoppingCall<'a>>,
+    /// The first signal seen. Once one is seen, the launch stops after the step it is in.
+    seen: Option<StopSignal>,
+}
+
+impl<W: SignalWatch> Watch<'_, W> {
+    /// The first signal seen by the end of `after`: one seen before, or one asked for now,
+    /// without waiting.
+    fn arrived(&mut self, after: LaunchStep) -> Option<StopSignal> {
+        if self.seen.is_none() {
+            self.seen = self.source.arrived(after);
+        }
+        self.seen
+    }
+
+    /// Runs `work`, the step `step`, to its end while it watches the signals beside it. The
+    /// first signal hands the caller its line at once; the step is never cut off, and later
+    /// signals change nothing.
+    async fn during<T>(&mut self, step: LaunchStep, work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                signal = self.source.next_signal(step) => {
+                    if self.seen.is_none() {
+                        self.seen = Some(signal);
+                    }
+                    if let Some(stopping) = self.stopping.take() {
+                        stopping(stopping_words(step));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The fault a stop at `after` gives for `fault`: the signal's, when one was seen, since the
+    /// person asked the launch to stop and was told it would; else `fault` itself. A fault set
+    /// aside is logged.
+    fn fault(&mut self, after: LaunchStep, fault: LaunchFault) -> LaunchFault {
+        let Some(signal) = self.arrived(after) else {
+            return fault;
+        };
+        tracing::warn!(
+            step = %after,
+            error = %fault,
+            "a step failed while the launch was stopping for a signal"
+        );
+        LaunchFault::Signalled { signal }
+    }
+}
+
+/// The line the caller is handed when a signal arrives while `step` runs.
+fn stopping_words(step: LaunchStep) -> &'static str {
+    match step {
+        LaunchStep::Record => "stopping after the agent record; nothing is left",
+        LaunchStep::Mint => "stopping after the board entry; nothing is left",
+        LaunchStep::Fill => "stopping after the start line is filled; nothing is left",
+        _ => "stopping after this step; nothing is left",
     }
 }
 
@@ -1819,6 +2117,22 @@ mod tests {
         std::fs::write(path, text).expect("the prompt file");
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .expect("the prompt file's mode");
+    }
+
+    /// The calls of a launch whose caller notes only that the program was about to start.
+    fn noting(started: &mut bool) -> LaunchCalls<'_> {
+        LaunchCalls {
+            starting: Box::new(move |_| *started = true),
+            stopping: Box::new(|_| {}),
+        }
+    }
+
+    /// The calls of a launch whose caller notes nothing.
+    fn quiet() -> LaunchCalls<'static> {
+        LaunchCalls {
+            starting: Box::new(|_| {}),
+            stopping: Box::new(|_| {}),
+        }
     }
 
     impl Fixture {
@@ -2249,7 +2563,7 @@ mod tests {
         };
         let prompt = Some(PromptFrom::Text("hello".to_owned()));
         let mut started = false;
-        let err = launch_agent(f.ask(who, prompt), |_| started = true)
+        let err = launch_agent(f.ask(who, prompt), noting(&mut started))
             .await
             .expect_err("no place for the prompt");
         assert_eq!(
@@ -2283,7 +2597,7 @@ mod tests {
             start_folder: f.temp.path().to_path_buf(),
         };
         let mut started = false;
-        let err = launch_agent(f.ask(who, None), |_| started = true)
+        let err = launch_agent(f.ask(who, None), noting(&mut started))
             .await
             .expect_err("no free name");
         assert_eq!(
@@ -2317,7 +2631,7 @@ mod tests {
         let who = LaunchWho::Saved {
             name: "builder9".to_owned(),
         };
-        let err = launch_agent(f.ask(who, None), |_| {})
+        let err = launch_agent(f.ask(who, None), quiet())
             .await
             .expect_err("living");
         assert_eq!(
@@ -2352,7 +2666,7 @@ mod tests {
             name: "builder9".to_owned(),
         };
         let prompt = Some(PromptFrom::Text("-x".to_owned()));
-        let err = launch_agent(f.ask(who, prompt), |_| {})
+        let err = launch_agent(f.ask(who, prompt), quiet())
             .await
             .expect_err("a refused line");
         assert_eq!(
@@ -2379,7 +2693,7 @@ mod tests {
             name: "builder9".to_owned(),
         };
         let prompt = Some(PromptFrom::File(path.clone()));
-        let err = launch_agent(f.ask(who, prompt), |_| {})
+        let err = launch_agent(f.ask(who, prompt), quiet())
             .await
             .expect_err("a refused file");
         assert_eq!(
@@ -2405,7 +2719,7 @@ mod tests {
         let mut ask = f.ask(who, None);
         ask.search_path = None;
         let mut started = false;
-        let err = launch_agent(ask, |_| started = true)
+        let err = launch_agent(ask, noting(&mut started))
             .await
             .expect_err("no program");
         assert_eq!(
@@ -2435,7 +2749,7 @@ mod tests {
         };
         let mut ask = f.ask(who, None);
         ask.search_path = None;
-        let err = launch_agent(ask, |_| {}).await.expect_err("no program");
+        let err = launch_agent(ask, quiet()).await.expect_err("no program");
         assert_eq!(
             (err.step, &err.record),
             (LaunchStep::Program, &RecordState::Removed)
@@ -2460,7 +2774,7 @@ mod tests {
             start_folder: f.temp.path().join("gone"),
         };
         let mut started = false;
-        let err = launch_agent(f.ask(who, None), |_| started = true)
+        let err = launch_agent(f.ask(who, None), noting(&mut started))
             .await
             .expect_err("no start folder");
         assert_eq!(
@@ -2543,7 +2857,7 @@ mod tests {
         let mut ask = f.ask(who, None);
         ask.home = None;
         let mut started = false;
-        let err = launch_agent(ask, |_| started = true)
+        let err = launch_agent(ask, noting(&mut started))
             .await
             .expect_err("no home folder");
         assert_eq!(
@@ -2562,7 +2876,9 @@ mod tests {
         };
         let mut ask = f.ask(who, None);
         ask.home = None;
-        let err = launch_agent(ask, |_| {}).await.expect_err("no home folder");
+        let err = launch_agent(ask, quiet())
+            .await
+            .expect_err("no home folder");
         assert_eq!(
             (err.step, &err.record),
             (LaunchStep::Line, &RecordState::LeftAsFound)
@@ -2854,10 +3170,14 @@ mod tests {
             start_folder: f.temp.path().to_path_buf(),
         };
         let (told, heard) = std::sync::mpsc::channel();
-        let mut launch = Box::pin(launch_agent(f.ask(who, None), move |starting| {
-            // WHY ignored: the test reads the short id once; a closed channel fails it below.
-            let _ = told.send(starting.short_id.clone());
-        }));
+        let calls = LaunchCalls {
+            starting: Box::new(move |starting| {
+                // WHY ignored: the test reads the short id once; a closed channel fails it below.
+                let _ = told.send(starting.short_id.clone());
+            }),
+            stopping: Box::new(|_| {}),
+        };
+        let mut launch = Box::pin(launch_agent(f.ask(who, None), calls));
         let short_id = tokio::time::timeout(BOUND, async {
             let mut short_id = None;
             loop {
@@ -2893,6 +3213,355 @@ mod tests {
             f.temp.path().join("gate.seen").exists(),
             "the program ran on after the drop until it saw the gate"
         );
+    }
+
+    /// A stand-in for the signal streams. It sends no real signal: an interrupt is found at the
+    /// question after one chosen step, or arrives while one chosen step runs, as often as told.
+    struct StandInSignals {
+        /// The step after which the question finds an interrupt.
+        after: Option<LaunchStep>,
+        /// The step while which interrupts arrive.
+        during: Option<LaunchStep>,
+        /// How many interrupts arrive while that step runs.
+        count: usize,
+    }
+
+    impl SignalWatch for StandInSignals {
+        fn arrived(&mut self, after: LaunchStep) -> Option<StopSignal> {
+            (self.after == Some(after)).then_some(StopSignal::Interrupt)
+        }
+
+        fn next_signal(&mut self, step: LaunchStep) -> impl Future<Output = StopSignal> + Send {
+            let due = self.during == Some(step) && self.count > 0;
+            if due {
+                self.count -= 1;
+            }
+            async move {
+                if due {
+                    StopSignal::Interrupt
+                } else {
+                    std::future::pending().await
+                }
+            }
+        }
+
+        fn wait_child(
+            &mut self,
+            child: &mut tokio::process::Child,
+        ) -> impl Future<Output = std::io::Result<std::process::ExitStatus>> + Send {
+            child.wait()
+        }
+    }
+
+    /// Puts a stand-in for the program `word` in `folder` that leaves the file `marker` when it
+    /// runs.
+    fn marking_stand_in(folder: &Path, word: &str, marker: &Path) {
+        let marker = marker.to_str().expect("utf8");
+        let program = folder.join(word);
+        std::fs::write(&program, format!("#!/bin/sh\n: > '{marker}'\nexit 0\n"))
+            .expect("the stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in's mode");
+    }
+
+    /// The one short id given in `f`, and whether its record is still stored.
+    async fn the_one_short_id(f: &Fixture) -> (ShortId, bool) {
+        let given: Vec<ShortId> = f
+            .settings
+            .agent_short_ids_given()
+            .await
+            .expect("ids")
+            .into_iter()
+            .collect();
+        assert_eq!(given.len(), 1, "one short id was given: {given:?}");
+        let stored = f.record(&given[0]).await.is_some();
+        (given[0].clone(), stored)
+    }
+
+    /// An interrupt that arrives while the mint runs hands the caller the stopping line at once,
+    /// in the mint's words, and a second one hands over no other line. Once the mint has
+    /// answered, the launch stops at the mint's step with the signal's fault: the starting
+    /// record and the run folder are gone, and no program was started. In this fixture the mint
+    /// fails at its probe, which finds no Hylla program, so the stop is the mint's own, given
+    /// the signal's fault.
+    ///
+    /// What this test does not prove. The mint's own stop already removes the record and its run
+    /// folder, so those two checks hold without the signal code; only the fault and the line
+    /// tell the cases apart. No unit test reaches a mint that succeeded, since the fixture has no
+    /// stand-in Hylla program that answers the probe, so the check after a good mint and its
+    /// removal of the run folder are not covered here. That the line comes before the mint
+    /// answers, and that it comes once, hold by the design of `Watch::during`: the line is
+    /// taken once, and the step is polled to its end.
+    ///
+    /// Red: in `mint_stop`, change
+    /// `source: watch.fault(LaunchStep::Mint, LaunchFault::Mint(Box::new(err))),` to
+    /// `source: LaunchFault::Mint(Box::new(err)),`. Also red: in `Watch::during`, change
+    /// `stopping(stopping_words(step));` to `let _ = stopping;`.
+    #[tokio::test]
+    async fn an_interrupt_during_the_mint_removes_the_record_and_the_run_folder() {
+        let f = fixture().await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "claude", &marker);
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Mint),
+            count: 2,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Mint, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert_eq!(told, ["stopping after the board entry; nothing is left"]);
+        assert!(!started, "the caller was not told of a start");
+        assert!(!marker.exists(), "no program was started");
+        let (short_id, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone");
+        let runs = f.dirs.agent_runs();
+        let run = runs.path.as_std_path().join(format!("agent-{short_id}"));
+        assert!(!run.exists(), "the run folder is gone");
+    }
+
+    /// An interrupt found at the question after the draw, on a line with no board entry, so no
+    /// mint, removes the record drawn, and nothing is started. A signal found between steps
+    /// hands over no line: the stop follows at once.
+    ///
+    /// Red: in `new_start`, change `if let Some(signal) = watch.arrived(LaunchStep::Record) {`
+    /// to `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_after_the_draw_removes_the_record() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Record),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::Removed),
+            "{err}"
+        );
+        let words = err.to_string();
+        assert!(
+            words.contains("interrupted before the program started"),
+            "{err}"
+        );
+        assert!(told.is_empty(), "{told:?}");
+        assert!(!started, "the caller was not told of a start");
+        assert!(!marker.exists(), "no program was started");
+        let (_, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone");
+    }
+
+    /// An interrupt found at the first question, before any step, saves nothing: no record and
+    /// no short id given.
+    ///
+    /// Red: in `launch_watched`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::Signals) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_before_any_record_saves_nothing() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Signals),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let err = launch_watched(f.ask(who, None), noting(&mut started), signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Signals, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(err.to_string().contains("record: none saved"), "{err}");
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// An interrupt found at the question after the prompt file, on a new start, saves nothing:
+    /// no record and no short id given.
+    ///
+    /// Red: in `new_start`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_after_the_prompt_file_saves_nothing() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::PromptFile),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let err = launch_watched(f.ask(who, None), noting(&mut started), signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::PromptFile, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(!started, "nothing started");
+        assert!(!marker.exists(), "no program was started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// An interrupt found at the question after a saved record is read removes that record, and
+    /// nothing is started.
+    ///
+    /// Red: in `saved_start`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::Record) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_after_the_saved_read_removes_the_record() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Record),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let err = launch_watched(f.ask(who, None), noting(&mut started), signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(!started, "nothing started");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+    }
+
+    /// An interrupt found at the last question, after the caller was told of the start, removes
+    /// the record, and the program is not started.
+    ///
+    /// Red: in `run_begun`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::Spawn) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_right_before_the_start_removes_the_record() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Spawn),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let err = launch_watched(f.ask(who, None), noting(&mut started), signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Spawn, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            started,
+            "the caller was told of the start before the last question"
+        );
+        assert!(!marker.exists(), "no program was started");
+        let (_, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone");
+    }
+
+    /// A launch a terminal signal stopped gives 128 and the signal's number as its exit status,
+    /// and names the signal in plain words. Every other stop gives 1.
+    ///
+    /// Red: in `LaunchError::exit_status`, change
+    /// `if let LaunchFault::Signalled { signal } = &self.source {` to
+    /// `if let Some(signal) = None::<&StopSignal> {`.
+    #[test]
+    fn a_stop_by_signal_gives_128_plus_its_number() {
+        for (signal, status, words) in [
+            (StopSignal::Interrupt, 130, "interrupted"),
+            (StopSignal::Quit, 131, "quit"),
+            (StopSignal::Hangup, 129, "hung up"),
+        ] {
+            let fault = LaunchFault::Signalled { signal };
+            let err = stop(LaunchStep::Mint, RecordState::Removed, fault);
+            assert_eq!(err.exit_status(), status, "{signal:?}");
+            let said = format!("{words} before the program started, so nothing was started");
+            assert!(err.to_string().contains(&said), "{err}");
+        }
+        let fault = LaunchFault::LineHasNoProgram;
+        let ordinary = stop(LaunchStep::Line, RecordState::NoneSaved, fault);
+        assert_eq!(ordinary.exit_status(), 1);
     }
 
     /// A cause under a fault's words.

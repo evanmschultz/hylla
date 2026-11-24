@@ -90,6 +90,9 @@ pub enum LaunchReport {
     Stopped {
         /// The core's own words for the stop.
         stop: String,
+        /// This command's exit status, as the core gives it for the stop: 128 and the signal's
+        /// number for a launch a terminal signal stopped, 1 for every other stop.
+        exit: u8,
     },
 }
 
@@ -103,17 +106,15 @@ pub struct PreviewWord {
     pub text: String,
 }
 
-/// The exit status of a stopped launch.
-const STOPPED: u8 = 1;
-
 impl LaunchReport {
-    /// The process exit status: the program's own on an end, 1 on a stop, 0 for a preview.
+    /// The process exit status: the program's own on an end, the core's on a stop, 0 for a
+    /// preview.
     #[must_use]
     pub fn exit_status(&self) -> u8 {
         match self {
             Self::Preview { .. } => 0,
             Self::Ended { exit, .. } => *exit,
-            Self::Stopped { .. } => STOPPED,
+            Self::Stopped { exit, .. } => *exit,
         }
     }
 
@@ -163,7 +164,7 @@ impl LaunchReport {
                 lines.join("\n")
             }
             Self::Ended { words, .. } => format!("hylla launch: {words}"),
-            Self::Stopped { stop } => format!("hylla launch: {stop}"),
+            Self::Stopped { stop, .. } => format!("hylla launch: {stop}"),
         }
     }
 }
@@ -211,8 +212,8 @@ pub(crate) mod unix {
 
     use anyhow::Context as _;
     use hylla_runtime::{
-        LaunchAsk, LaunchError, LaunchPreview, LaunchWho, Launched, PromptFrom, Starting,
-        launch_agent,
+        LaunchAsk, LaunchCalls, LaunchError, LaunchPreview, LaunchWho, Launched, PromptFrom,
+        Starting, launch_agent,
     };
     use hylla_settings::{LineSource, SettingsDb};
 
@@ -262,7 +263,11 @@ pub(crate) mod unix {
     /// Starts what `ask` names in this terminal and reports how it ended, or why the core
     /// stopped it.
     pub(crate) async fn start(ask: LaunchAsk) -> LaunchReport {
-        match launch_agent(ask, print_starting).await {
+        let calls = LaunchCalls {
+            starting: Box::new(print_starting),
+            stopping: Box::new(print_stopping),
+        };
+        match launch_agent(ask, calls).await {
             Ok(launched) => ended(launched),
             Err(err) => stopped(&err),
         }
@@ -279,6 +284,13 @@ pub(crate) mod unix {
             starting.type_name,
             starting.folder.display()
         );
+    }
+
+    /// Prints, at once, the core's line for a terminal signal that arrived before the program
+    /// started.
+    fn print_stopping(words: &str) {
+        // WHY ignored: a closed stderr must not stop the launch from stopping.
+        let _ = writeln!(std::io::stderr(), "{words}");
     }
 
     /// The report of a preview.
@@ -320,6 +332,7 @@ pub(crate) mod unix {
     pub(super) fn stopped(err: &LaunchError) -> LaunchReport {
         LaunchReport::Stopped {
             stop: err.to_string(),
+            exit: err.exit_status(),
         }
     }
 }

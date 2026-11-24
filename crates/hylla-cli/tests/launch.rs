@@ -356,9 +356,9 @@ async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
 /// all, ended. The program runs in the record's start folder, not in the folder `hylla` was
 /// run from.
 ///
-/// Red: in `launch_agent` in `crates/hylla-runtime/src/launch.rs`, change
-/// `LaunchWho::Saved { name } => Box::pin(saved_start(&context, prompt, &name)).await?,` to
-/// `LaunchWho::Saved { .. } => Box::pin(new_start(&context, prompt, "builder", Path::new("/"))).await?,`,
+/// Red: in `launch_watched` in `crates/hylla-runtime/src/launch.rs`, change
+/// `Box::pin(saved_start(&context, &mut watch, prompt, &name)).await?` to
+/// `Box::pin(new_start(&context, &mut watch, prompt, "builder", Path::new("/"))).await?`,
 /// which draws a new record on the name path. And in `command_of` there, delete the line
 /// `.current_dir(folder)`, so the program runs in `hylla`'s own folder.
 #[tokio::test(flavor = "multi_thread")]

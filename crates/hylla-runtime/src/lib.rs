@@ -47,10 +47,10 @@ pub mod command_run;
 pub mod launch;
 #[cfg(unix)]
 pub use launch::{
-    AGENT_NAME_VAR, AGENT_TYPE_VAR, BOARD_SERVER, ChildEnd, ChildSpec, LaunchAsk, LaunchError,
-    LaunchFault, LaunchPreview, LaunchStep, LaunchType, LaunchWho, Launched, PromptFileError,
-    PromptFileFault, PromptFrom, RecordState, Starting, child_spec, launch_agent, launch_preview,
-    launch_types,
+    AGENT_NAME_VAR, AGENT_TYPE_VAR, BOARD_SERVER, ChildEnd, ChildSpec, LaunchAsk, LaunchCalls,
+    LaunchError, LaunchFault, LaunchPreview, LaunchStep, LaunchType, LaunchWho, Launched,
+    PromptFileError, PromptFileFault, PromptFrom, RecordState, Starting, StopSignal, child_spec,
+    launch_agent, launch_preview, launch_types,
 };
 pub mod one_line;
 

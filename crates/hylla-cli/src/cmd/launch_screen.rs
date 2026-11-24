@@ -1032,10 +1032,14 @@ impl Core<'_> {
     }
 }
 
+/// The exit status of a stop the screen makes, or of a preview the core refused.
+const SCREEN_STOP: u8 = 1;
+
 /// A stop the screen makes: nothing was saved or started.
 fn stopped(why: &str) -> LaunchReport {
     LaunchReport::Stopped {
         stop: format!("stopped: {why}"),
+        exit: SCREEN_STOP,
     }
 }
 
@@ -1228,6 +1232,7 @@ async fn plain_pick(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Opti
                 .note()
                 .unwrap_or("the core refused the type")
                 .to_owned(),
+            exit: SCREEN_STOP,
         }));
     }
     Ok(None)
@@ -1275,6 +1280,7 @@ async fn plain_call(core: &Core<'_>, screen: &Screen) -> anyhow::Result<LaunchRe
         return Ok(match &screen.answer {
             Some(Answer::Refused(words)) => LaunchReport::Stopped {
                 stop: words.clone(),
+                exit: SCREEN_STOP,
             },
             _ => stopped("the core gave no call to start"),
         });
