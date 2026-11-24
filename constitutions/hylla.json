@@ -1,11 +1,11 @@
 {
   "format": 1,
-  "digest": "038ed4f25a89123c434582d30c604061a478335aa2825aae25d8b1017c773934",
+  "digest": "4f8d5f241d311c5e88eeb91ede1d7bd7fc5405397b3e66aa7ed90b89f0765bfd",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
     "compact_window": 200000,
-    "hook_char_cap": 9000,
+    "hook_char_cap": 9600,
     "skill_description_cap": 1536
   },
   "roles": [
@@ -280,6 +280,12 @@
           "title": "Orch: two orchs split the load",
           "body": "Two orchs split the load; AGENTS.md, section \"Talking\", gives each its part. A session named orch2 loads these orch rules and reads each one with this rule. Where a rule here gives orch a developer's question or answer, a queue row or the daily audit, that is orch2's, except a view orch adds to a Q card on a question asked of it. Git, the gate, landing, installs and the build disks stay with orch alone.\n\nEach orch reads the other's newest board entries once an hour and writes what it sees missing on the progress card, addressed to the other.\n\nSource: developer, 2026-11-24, on card f64edf49-d0d3-4f01-a8c0-faea038a7afc (\"Both of you work together and find a good division on responsibilities. Get cards and queues split right\").\n\nSource: developer's \"Yes\" on card rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.",
           "source": "card f64edf49-d0d3-4f01-a8c0-faea038a7afc; card split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24"
+        },
+        {
+          "id": "orch-end-a-finished-agent-only-after-the-check",
+          "title": "Orch: end a finished agent only after the check",
+          "body": "Any orch may close a finished agent's tab and end its session. Before the close it confirms, and writes on each of the agent's ticket cards: every ticket of that agent is Done, or archived after Done; nothing the ticket asked for was missed; a verifier read the work and agreed. It then checks the terminal's name against the agent's record and closes through Hylla's own close tool; it signals no process itself.",
+          "source": "developer, 2026-11-24, his answer to Lifespans 3 of 7 on card agent-lifespans-what-is-still-needed-by-21-00-pst-and-seven-questions-2026-11-24"
         }
       ]
     },
