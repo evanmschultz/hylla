@@ -289,7 +289,10 @@ fn previewed_args(report: &Value, extra: &[&str], name: &str, short_id: &str) ->
 /// Red: in `child_spec` in `crates/hylla-runtime/src/launch.rs`, change
 /// `let mut args: Vec<String> = after.iter().map(|word| word.text.clone()).collect();` to
 /// `let mut args: Vec<String> = after.iter().flat_map(|word| word.text.split(' ').map(str::to_owned).collect::<Vec<_>>()).collect();`,
-/// which splits the prompt into several arguments.
+/// which splits the prompt into several arguments. Also red: in `preview` in
+/// `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `PreviewProgram::Found(path) => (Some(path), None),` to
+/// `PreviewProgram::Found(_path) => (None, None),`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     let root = Root::new().await;
@@ -309,6 +312,10 @@ async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     assert!(preview.status.success(), "{}", stderr_of(&preview));
     let report: Value = serde_json::from_slice(&preview.stdout).expect("the preview is JSON");
     assert_eq!(report["outcome"], "preview", "{report}");
+    let program = root.bin().join("claude");
+    let program = program.to_str().expect("a text path");
+    assert_eq!(report["program"], program, "{report}");
+    assert!(report["program_not_found"].is_null(), "{report}");
 
     let launched = root.run(&[
         "launch", "builder", "--prompt", PROMPT, "--", extra[0], extra[1],
@@ -811,11 +818,14 @@ async fn another_serve_holding_the_name_shows_already_connected() {
     drop(held);
 }
 
-/// A preview shows every word of the line with the row it came from, the before text too, and
-/// what only the save makes. It saves nothing, mints nothing and starts nothing.
+/// A preview shows every word of the line with the row it came from, the before text too, what
+/// only the save makes, and the file that would start. It saves nothing, mints nothing and
+/// starts nothing.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/launch.rs`, change `if preview {` to
-/// `if false {`.
+/// `if false {`. Also red: in `LaunchReport::human` there, change
+/// `Self::Preview { lines, .. } => format!("hylla launch: {}", lines.join("\n")),` to
+/// `Self::Preview { lines, .. } => lines.join("\n"),`.
 #[tokio::test(flavor = "multi_thread")]
 async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
     let root = Root::new().await;
@@ -828,7 +838,8 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
         stderr_of(&previewed)
     );
     let shown = String::from_utf8(previewed.stdout).expect("utf8");
-    for line in [
+    let program = format!("program: {}", root.bin().join("claude").display());
+    let lines = [
         "hylla launch: preview of agent type builder (naming rule {type}{n}). Nothing is saved or \
          started.",
         "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
@@ -836,18 +847,49 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
         "claude-program: \"claude\"",
         "claude-board-connection: \"--mcp-config\"",
         "claude-board-connection: \"{board_config}\"",
+        "claude-channels: \"--dangerously-load-development-channels\"",
+        "claude-channels: \"server:hylla_board\"",
         "claude-name: \"--name\"",
         "claude-name: \"{name}\"",
+        "claude-permission-mode: \"--permission-mode\"",
+        "claude-permission-mode: \"auto\"",
         "claude-agent-type: \"--append-system-prompt\"",
+        "claude-agent-type: \"Your Hylla agent type is builder.\"",
         "claude-first-prompt: \"hello\"",
-        "extra words go before word ",
+        "extra words go before word 10, \"--append-system-prompt\"",
         "made at the save: name, id, board_config",
-    ] {
-        assert!(shown.contains(line), "{line:?} in:\n{shown}");
-    }
+        program.as_str(),
+    ];
+    assert_eq!(shown, format!("{}\n", lines.join("\n")));
     assert_eq!(root.records().await.0, 0, "no short id was given");
     assert!(!root.has_run_folder(), "nothing was minted");
     assert!(!root.out().join("args").exists(), "nothing started");
+}
+
+/// A preview with no `claude` on the search path shows the core's words for the miss, in the
+/// text and in the JSON, exits 1, and saves nothing.
+///
+/// Red: in `preview` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `let exit = previewed.exit_status();` to `let exit = 0;`.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_with_no_program_on_the_search_path_says_so_and_exits_1() {
+    let root = Root::new().await;
+    let words = "no program \"claude\" was found on the search path given. Install it, or put its \
+                 folder on PATH";
+    let previewed = root.run(&["launch", "builder", "--preview"]);
+    let shown = String::from_utf8(previewed.stdout).expect("utf8");
+    assert_eq!(previewed.status.code(), Some(1), "{shown}");
+    let line = format!("\nprogram: {words}\n");
+    assert!(shown.ends_with(&line), "{line:?} at the end of:\n{shown}");
+
+    let json = root.run(&["--json", "launch", "builder", "--preview"]);
+    assert_eq!(json.status.code(), Some(1), "{}", stderr_of(&json));
+    let report: Value = serde_json::from_slice(&json.stdout).expect("the preview is JSON");
+    assert_eq!(report["outcome"], "preview", "{report}");
+    assert!(report["program"].is_null(), "{report}");
+    assert_eq!(report["program_not_found"], words, "{report}");
+    assert_eq!(root.records().await.0, 0, "no short id was given");
+    assert!(!root.has_run_folder(), "nothing was minted");
 }
 
 /// A before word that sets `PATH` does not change which program runs: the stand-in on the

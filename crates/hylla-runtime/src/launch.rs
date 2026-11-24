@@ -172,9 +172,25 @@ pub struct LaunchPreview {
     /// The slots whose values the launch makes when it saves: `name` and `id` on a new start,
     /// and `board_config` when the line has that slot.
     pub made_at_save: Vec<&'static str>,
+    /// The indexes in `words` of the words that hold a stand-in for a value the launch makes
+    /// when it saves, in order. The word that holds the prompt is never one of them.
+    pub made_at: Vec<usize>,
     /// The file the prompt is read from, when it comes from one. The preview does not read it,
     /// and shows `{prompt}` in its place.
     pub prompt_from_file: Option<PathBuf>,
+    /// The file the launch would start, found on the caller's search path as the launch finds
+    /// it, or the core's words for why none was found.
+    pub program: PreviewProgram,
+}
+
+/// The file a launch would start, as its preview finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewProgram {
+    /// The absolute path of the file the launch would start.
+    Found(PathBuf),
+    /// The core's words for why no file was found: the program is not on the search path, or
+    /// the line gives no child.
+    NotFound(String),
 }
 
 /// What the caller is told just before the program starts.
@@ -1051,21 +1067,41 @@ async fn saved_record(settings: &SettingsDb, name: &str) -> Result<AgentRecord, 
     Ok(record)
 }
 
-/// The preview of a filled `line`, with the stand-in slots `made` and those the line adds.
+/// The preview of a filled `line` and its `program`. A `new_start` makes the name and the
+/// short id at the save; the board entry is made when the line has its slot.
 fn preview_of(
     line: AgentTypeStartLine,
-    made: &[&'static str],
+    new_start: bool,
     prompt: Option<&PromptFrom>,
+    program: PreviewProgram,
 ) -> LaunchPreview {
-    let mut made_at_save = made.to_vec();
+    let mut made: Vec<(&'static str, &'static str)> = Vec::new();
+    if new_start {
+        made.extend([("name", NAME_STAND_IN), ("id", ID_STAND_IN)]);
+    }
     if line.uses_board_config {
-        made_at_save.push("board_config");
+        made.push(("board_config", BOARD_CONFIG_STAND_IN));
     }
     let prompt_from_file = match prompt {
         Some(PromptFrom::File(path)) => Some(path.clone()),
         Some(PromptFrom::Text(_)) | None => None,
     };
     let prompt_at = prompt_index(&line.words, line.extra_at);
+    // The prompt is the caller's text and may hold anything, and the before text takes no slot.
+    let made_at = line
+        .words
+        .iter()
+        .enumerate()
+        .filter(|(at, word)| {
+            Some(*at) != prompt_at
+                && matches!(word.source, LineSource::Component(_))
+                && made
+                    .iter()
+                    .any(|(_, stand_in)| word.text.contains(stand_in))
+        })
+        .map(|(at, _)| at)
+        .collect();
+    let made_at_save = made.iter().map(|(slot, _)| *slot).collect();
     let row = line.agent_type;
     let declared = row.declaration;
     LaunchPreview {
@@ -1077,8 +1113,37 @@ fn preview_of(
         has_prompt_place: line.has_prompt_place,
         prompt_at,
         made_at_save,
+        made_at,
         prompt_from_file,
+        program,
     }
+}
+
+/// What a preview of the filled `line` shows for its program: the file the launch `ask`
+/// would start, or the core's words for why none was found.
+fn preview_program(line: &AgentTypeStartLine, ask: &LaunchAsk) -> PreviewProgram {
+    let extra = &ask.extra;
+    match line_program(line, extra, ask.home.as_deref(), ask.search_path.as_deref()) {
+        Ok(path) => PreviewProgram::Found(path),
+        Err((_step, fault)) => PreviewProgram::NotFound(fault.to_string()),
+    }
+}
+
+/// The file the filled `line` starts: the line made into a child, with the caller's `extra`
+/// words and `home` folder, and its program word found on `search_path`.
+///
+/// # Errors
+/// At [`LaunchStep::Line`] every fault [`child_spec`] gives; at [`LaunchStep::Program`]
+/// [`LaunchFault::ProgramNotFound`].
+fn line_program(
+    line: &AgentTypeStartLine,
+    extra: &[String],
+    home: Option<&Path>,
+    search_path: Option<&OsStr>,
+) -> Result<PathBuf, (LaunchStep, LaunchFault)> {
+    let spec =
+        child_spec(line, extra, home, NAME_STAND_IN).map_err(|fault| (LaunchStep::Line, fault))?;
+    program_path(&spec, search_path).map_err(|fault| (LaunchStep::Program, fault))
 }
 
 /// The literal word that ends a program's flags, so every word after it is plain text.
@@ -1117,6 +1182,63 @@ impl LaunchPreview {
             };
             fault.to_string()
         })
+    }
+
+    /// The line a person reads for the program: its absolute path, or the core's words for why
+    /// none was found.
+    #[must_use]
+    pub fn program_line(&self) -> String {
+        match &self.program {
+            PreviewProgram::Found(path) => format!("program: {}", path.display()),
+            PreviewProgram::NotFound(words) => format!("program: {words}"),
+        }
+    }
+
+    /// The lines a person reads, in order: the type and its naming rule, every word with the
+    /// row it came from, where the extra words go, what the save makes, the prompt's file when
+    /// one holds it, and the program.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "preview of agent type {} (naming rule {}). Nothing is saved or started.",
+            self.type_name, self.naming_rule
+        )];
+        for word in &self.words {
+            let source = match &word.source {
+                LineSource::Before => "before",
+                LineSource::Component(name) => name.as_str(),
+            };
+            lines.push(format!("{source}: {:?}", word.text));
+        }
+        let place = self
+            .extra_at
+            .and_then(|at| self.words.get(at).map(|word| (at, &word.text)));
+        lines.push(place.map_or_else(
+            || "extra words go at the end".to_owned(),
+            |(at, text)| format!("extra words go before word {at}, {text:?}"),
+        ));
+        lines.push(if self.made_at_save.is_empty() {
+            "made at the save: nothing".to_owned()
+        } else {
+            format!("made at the save: {}", self.made_at_save.join(", "))
+        });
+        if let Some(path) = &self.prompt_from_file {
+            lines.push(format!(
+                "the prompt is read from {} when the launch runs",
+                path.display()
+            ));
+        }
+        lines.push(self.program_line());
+        lines
+    }
+
+    /// The exit status a command gives for this preview: 1 when no program was found, else 0.
+    #[must_use]
+    pub fn exit_status(&self) -> u8 {
+        match self.program {
+            PreviewProgram::Found(_) => 0,
+            PreviewProgram::NotFound(_) => 1,
+        }
     }
 }
 
@@ -1169,7 +1291,10 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// board entry's path is a stand-in on both, and so is a prompt that comes from a file: the
 /// preview never reads or removes that file, and checks only that the line has a place for a
 /// prompt. A preview with no prompt is not refused for a profile with no place for one: it says
-/// so in [`LaunchPreview::has_prompt_place`]. A refusal leaves everything as found.
+/// so in [`LaunchPreview::has_prompt_place`]. The program is looked for on the ask's search
+/// path as a launch looks for it; a program not found, or a line that gives no child, is no
+/// refusal: the preview says so in [`LaunchPreview::program`]. A refusal leaves everything as
+/// found.
 ///
 /// # Errors
 /// [`LaunchError`] at [`LaunchStep::Record`] when the saved record cannot be read, is missing
@@ -1185,14 +1310,16 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
             let line = type_line(&ask.settings, prompt, name, folder)
                 .await
                 .map_err(none)?;
-            Ok(preview_of(line, &["name", "id"], prompt))
+            let program = preview_program(&line, ask);
+            Ok(preview_of(line, true, prompt, program))
         }
         LaunchWho::Saved { name } => {
             let record = saved_record(&ask.settings, name).await?;
             let line = saved_line(&ask.settings, prompt, &record)
                 .await
                 .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
-            Ok(preview_of(line, &[], prompt))
+            let program = preview_program(&line, ask);
+            Ok(preview_of(line, false, prompt, program))
         }
     }
 }
@@ -1211,10 +1338,7 @@ struct Context<'a> {
 impl Context<'_> {
     /// Checks that the filled `line` gives a child, and that its program is on the search path.
     fn check_program(&self, line: &AgentTypeStartLine) -> Result<(), (LaunchStep, LaunchFault)> {
-        let spec = child_spec(line, self.extra, self.home, NAME_STAND_IN)
-            .map_err(|fault| (LaunchStep::Line, fault))?;
-        program_path(&spec, self.search_path).map_err(|fault| (LaunchStep::Program, fault))?;
-        Ok(())
+        line_program(line, self.extra, self.home, self.search_path).map(|_path| ())
     }
 }
 
@@ -4334,6 +4458,162 @@ mod tests {
         assert_eq!(quiet.prompt_at, None);
         let words = quiet.no_prompt_place().expect("the core's words");
         assert!(words.contains("no place for a first prompt"), "{words}");
+    }
+
+    /// A preview of a new start looks for the program on the ask's search path, as a launch
+    /// does, and shows the absolute path of the file that would start.
+    ///
+    /// Red: in `preview_program`, change `Ok(path) => PreviewProgram::Found(path),` to
+    /// `Ok(_path) => PreviewProgram::NotFound(String::new()),`.
+    #[tokio::test]
+    async fn a_preview_shows_the_absolute_path_of_the_program_it_found() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let call = launch_preview(&f.ask(who, None)).await.expect("a preview");
+        assert_eq!(call.program, PreviewProgram::Found(f.bin.join("claude")));
+        assert_eq!(call.exit_status(), 0);
+    }
+
+    /// A preview whose program is not on the search path is no refusal: it carries the core's
+    /// words for the miss, and its exit status is 1.
+    ///
+    /// Red: in `LaunchPreview::exit_status`, change `PreviewProgram::NotFound(_) => 1,` to
+    /// `PreviewProgram::NotFound(_) => 0,`.
+    #[tokio::test]
+    async fn a_preview_with_no_program_on_the_search_path_says_so_and_gives_1() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let mut ask = f.ask(who, None);
+        ask.search_path = None;
+        let call = launch_preview(&ask).await.expect("a miss is no refusal");
+        let words = LaunchFault::ProgramNotFound {
+            word: "claude".to_owned(),
+        }
+        .to_string();
+        assert_eq!(call.program, PreviewProgram::NotFound(words.clone()));
+        assert_eq!(call.program_line(), format!("program: {words}"));
+        assert_eq!(call.exit_status(), 1);
+    }
+
+    /// A preview of a saved name looks for the program too.
+    ///
+    /// Red: in `launch_preview`, change `Ok(preview_of(line, false, prompt, program))` to
+    /// `Ok(preview_of(line, false, prompt, PreviewProgram::NotFound(String::new())))`.
+    #[tokio::test]
+    async fn a_preview_of_a_saved_name_shows_its_program() {
+        let f = fixture().await;
+        f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let call = launch_preview(&f.ask(who, None)).await.expect("a preview");
+        assert_eq!(call.program, PreviewProgram::Found(f.bin.join("claude")));
+    }
+
+    /// A preview whose line gives no child is no refusal either: with no home folder, as the
+    /// daemon may ask, it carries the core's words for the fault, and its exit status is 1.
+    ///
+    /// Red: in `preview_program`, change
+    /// `Err((_step, fault)) => PreviewProgram::NotFound(fault.to_string()),` to
+    /// `Err((_step, _fault)) => PreviewProgram::NotFound(String::new()),`.
+    #[tokio::test]
+    async fn a_preview_whose_line_gives_no_child_says_so_and_gives_1() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let mut ask = f.ask(who, None);
+        ask.home = None;
+        let call = launch_preview(&ask).await.expect("no child is no refusal");
+        let words = LaunchFault::NoHome.to_string();
+        assert_eq!(call.program, PreviewProgram::NotFound(words));
+        assert_eq!(call.exit_status(), 1);
+    }
+
+    /// The core lists the words that hold a stand-in for what the save makes: the board entry
+    /// and the name on a new start, the board entry alone on a saved start. A prompt that holds
+    /// a stand-in's text is the caller's and is not listed.
+    ///
+    /// Red: in `preview_of`, change `.any(|(_, stand_in)| word.text.contains(stand_in))` to
+    /// `.any(|_| true)`.
+    #[tokio::test]
+    async fn a_preview_lists_the_words_the_save_makes() {
+        let f = fixture().await;
+        let prompt = Some(PromptFrom::Text(NAME_STAND_IN.to_owned()));
+        let made = |call: &LaunchPreview| -> Vec<String> {
+            call.made_at
+                .iter()
+                .map(|at| call.words[*at].text.clone())
+                .collect()
+        };
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let new = launch_preview(&f.ask(who, prompt.clone()))
+            .await
+            .expect("a preview");
+        assert_eq!(made(&new), [BOARD_CONFIG_STAND_IN, NAME_STAND_IN]);
+
+        f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let saved = launch_preview(&f.ask(who, prompt))
+            .await
+            .expect("a preview");
+        assert_eq!(made(&saved), [BOARD_CONFIG_STAND_IN]);
+        assert_eq!(saved.made_at_save, ["board_config"]);
+    }
+
+    /// The lines a person reads of a preview of the shipped builder, in order, with the program
+    /// last.
+    ///
+    /// Red: in `LaunchPreview::lines`, change `lines.push(self.program_line());` to
+    /// `let _ = self.program_line();`.
+    #[tokio::test]
+    async fn a_preview_gives_the_lines_a_person_reads() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let prompt = Some(PromptFrom::Text("hello".to_owned()));
+        let call = launch_preview(&f.ask(who, prompt))
+            .await
+            .expect("a preview");
+        let program = format!("program: {}", f.bin.join("claude").display());
+        assert_eq!(
+            call.lines(),
+            [
+                "preview of agent type builder (naming rule {type}{n}). Nothing is saved or \
+                 started.",
+                "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
+                 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
+                "claude-program: \"claude\"",
+                "claude-board-connection: \"--mcp-config\"",
+                "claude-board-connection: \"{board_config}\"",
+                "claude-channels: \"--dangerously-load-development-channels\"",
+                "claude-channels: \"server:hylla_board\"",
+                "claude-name: \"--name\"",
+                "claude-name: \"{name}\"",
+                "claude-permission-mode: \"--permission-mode\"",
+                "claude-permission-mode: \"auto\"",
+                "claude-agent-type: \"--append-system-prompt\"",
+                "claude-agent-type: \"Your Hylla agent type is builder.\"",
+                "claude-first-prompt: \"hello\"",
+                "extra words go before word 10, \"--append-system-prompt\"",
+                "made at the save: name, id, board_config",
+                program.as_str(),
+            ]
+        );
     }
 
     /// A type with no start profile is listed with the core's words for why it cannot be

@@ -39,7 +39,8 @@ pub struct LaunchArgs {
     /// removed.
     #[arg(long, value_name = "PATH", requires = "who")]
     pub prompt_file: Option<PathBuf>,
-    /// Prints every word of the start line with the row it came from. Saves and starts nothing.
+    /// Prints every word of the start line with the row it came from, and the program it would
+    /// start. Saves and starts nothing. Exits 1 when no program is found.
     #[arg(long, requires = "who")]
     pub preview: bool,
     /// Asks each step of the launch screen as a plain numbered line prompt: no cursor moves and
@@ -69,6 +70,16 @@ pub enum LaunchReport {
         made_at_save: Vec<&'static str>,
         /// The file the prompt is read from when the launch runs, when one was given.
         prompt_from_file: Option<PathBuf>,
+        /// The absolute path of the file the launch would start; `None` when none was found.
+        program: Option<PathBuf>,
+        /// The core's words for why no program was found; `None` when one was.
+        program_not_found: Option<String>,
+        /// The lines a person reads, in the core's words.
+        #[serde(skip)]
+        lines: Vec<String>,
+        /// This command's exit status, as the core gives it for the preview.
+        #[serde(skip)]
+        exit: u8,
     },
     /// The program ran and ended.
     Ended {
@@ -107,14 +118,14 @@ pub struct PreviewWord {
 }
 
 impl LaunchReport {
-    /// The process exit status: the program's own on an end, the core's on a stop, 0 for a
+    /// The process exit status: the program's own on an end, the core's on a stop or a
     /// preview.
     #[must_use]
     pub fn exit_status(&self) -> u8 {
         match self {
-            Self::Preview { .. } => 0,
-            Self::Ended { exit, .. } => *exit,
-            Self::Stopped { exit, .. } => *exit,
+            Self::Preview { exit, .. } | Self::Ended { exit, .. } | Self::Stopped { exit, .. } => {
+                *exit
+            }
         }
     }
 
@@ -129,40 +140,7 @@ impl LaunchReport {
     #[must_use]
     pub fn human(&self) -> String {
         match self {
-            Self::Preview {
-                type_name,
-                naming_rule,
-                words,
-                extra_at,
-                made_at_save,
-                prompt_from_file,
-            } => {
-                let mut lines = vec![format!(
-                    "hylla launch: preview of agent type {type_name} (naming rule {naming_rule}). \
-                     Nothing is saved or started."
-                )];
-                for word in words {
-                    let source = word.component.as_deref().unwrap_or("before");
-                    lines.push(format!("{source}: {:?}", word.text));
-                }
-                let place = extra_at.and_then(|at| words.get(at).map(|word| (at, &word.text)));
-                lines.push(place.map_or_else(
-                    || "extra words go at the end".to_owned(),
-                    |(at, text)| format!("extra words go before word {at}, {text:?}"),
-                ));
-                lines.push(if made_at_save.is_empty() {
-                    "made at the save: nothing".to_owned()
-                } else {
-                    format!("made at the save: {}", made_at_save.join(", "))
-                });
-                if let Some(path) = prompt_from_file {
-                    lines.push(format!(
-                        "the prompt is read from {} when the launch runs",
-                        path.display()
-                    ));
-                }
-                lines.join("\n")
-            }
+            Self::Preview { lines, .. } => format!("hylla launch: {}", lines.join("\n")),
             Self::Ended { words, .. } => format!("hylla launch: {words}"),
             Self::Stopped { stop, .. } => format!("hylla launch: {stop}"),
         }
@@ -212,8 +190,8 @@ pub(crate) mod unix {
 
     use anyhow::Context as _;
     use hylla_runtime::{
-        LaunchAsk, LaunchCalls, LaunchError, LaunchPreview, LaunchWho, Launched, PromptFrom,
-        Starting, launch_agent,
+        LaunchAsk, LaunchCalls, LaunchError, LaunchPreview, LaunchWho, Launched, PreviewProgram,
+        PromptFrom, Starting, launch_agent,
     };
     use hylla_settings::{LineSource, SettingsDb};
 
@@ -293,8 +271,14 @@ pub(crate) mod unix {
         let _ = writeln!(std::io::stderr(), "hylla launch: {words}");
     }
 
-    /// The report of a preview.
+    /// The report of a preview, with the core's lines and exit status.
     pub(super) fn preview(previewed: LaunchPreview) -> LaunchReport {
+        let lines = previewed.lines();
+        let exit = previewed.exit_status();
+        let (program, program_not_found) = match previewed.program {
+            PreviewProgram::Found(path) => (Some(path), None),
+            PreviewProgram::NotFound(words) => (None, Some(words)),
+        };
         let words = previewed
             .words
             .into_iter()
@@ -313,6 +297,10 @@ pub(crate) mod unix {
             extra_at: previewed.extra_at,
             made_at_save: previewed.made_at_save,
             prompt_from_file: previewed.prompt_from_file,
+            program,
+            program_not_found,
+            lines,
+            exit,
         }
     }
 
