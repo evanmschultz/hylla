@@ -13,6 +13,9 @@ authors.workspace = true
 hylla-sessions = { path = "../hylla-sessions" }
 # The core's host the hook starts.
 hylla-runtime = { path = "../hylla-runtime" }
+# The reader of the start fault's variable, in a build with `start-fault` only: this crate reads
+# no environment itself.
+hylla-config = { path = "../hylla-config", optional = true }
 # The reasons an open-and-type call gives.
 thiserror = { workspace = true }
 
@@ -20,7 +23,7 @@ thiserror = { workspace = true }
 # A panic at the host's start, on when HYLLA_CORE_START_FAULT is "panic": the proof that a release
 # daemon serves on when its core's start panics. Off by default. NEVER enable it for a build that
 # ships.
-start-fault = []
+start-fault = ["dep:hylla-config", "hylla-config/start-fault"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
