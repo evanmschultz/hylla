@@ -523,6 +523,8 @@ fn run(
     match cli.command {
         Command::Serve { socket, bounds } => {
             crate::leave_launcher_session()?;
+            #[cfg(debug_assertions)]
+            crate::fixture::adopt()?;
             let daemon = crate::Daemon::bind(crate::Config {
                 socket: socket.clone(),
                 client_write_timeout: Duration::from_millis(bounds.client_write_timeout_ms),
@@ -547,6 +549,8 @@ fn run(
             if let Some(args) = &own_program_args {
                 return Err(become_own_program(args));
             }
+            #[cfg(debug_assertions)]
+            crate::fixture::adopt()?;
             crate::leave_launcher_session()?;
             // SAFETY: the old daemon placed the channel on this descriptor
             // for this process alone, and nothing else here opened it.

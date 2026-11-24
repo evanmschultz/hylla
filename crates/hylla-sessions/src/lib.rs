@@ -11,6 +11,8 @@ pub mod client;
 pub mod daemon;
 #[cfg(unix)]
 mod exits;
+#[cfg(all(unix, debug_assertions))]
+mod fixture;
 #[cfg(unix)]
 pub mod handover;
 pub mod ids;
