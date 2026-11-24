@@ -856,10 +856,11 @@ async fn finish(
         .await
         .map_err(as_spawn)?;
     // A reaped leader means its group was seen empty after a normal exit, or was sent the kill
-    // at a timeout or cancel: a server run still open is closed as killed, since its server
-    // could not close it. An unconfirmed fate means a helper, the MCP server among them, may
-    // still live: its run stays open, which is all anyone knows of it, and the port answer is
-    // an unknown end. Closing such a row later is owned by card
+    // at a timeout or cancel. A server run still open then is closed as killed by rule: a server
+    // in that group could not close it. Nobody watched a server die, and a server that left the
+    // group may still live. An unconfirmed fate means a helper, the MCP server among them, may
+    // still live in the group: its run stays open, which is all anyone knows of it, and the port
+    // answer is an unknown end. Closing such a row later is owned by card
     // unsafe-an-agent-record-left-starting-or-living-is-never-cleaned-2026-11-21. A
     // never-started child left no server: the close finds no run of its fresh agent id.
     if fate != ChildFate::Unconfirmed {
