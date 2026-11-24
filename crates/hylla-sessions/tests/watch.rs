@@ -240,7 +240,8 @@ fn an_assigned_session_is_news_once_its_creator_lets_go_without_typing() {
     let news = next(&mut watching);
     assert_eq!(news.session, "a");
     assert_eq!(news.space.as_deref(), Some("space-7"));
-    assert_eq!(names(&daemon.socket), ["a", "mark"]);
+    // A terminal with no space lists before every space.
+    assert_eq!(names(&daemon.socket), ["mark", "a"]);
     let _second = marker(&daemon.socket, work.path(), &mut watching, "mark2");
 
     // The program takes its input in order, so anything sent before the

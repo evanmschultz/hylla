@@ -255,6 +255,25 @@ pub struct AgentTypeRow {
     pub updated_at: OffsetDateTime,
 }
 
+/// One agent type, found by its id or by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTypeKey<'a> {
+    /// The id Hylla made at create.
+    Id(&'a str),
+    /// The name a person finds the type by.
+    Name(&'a str),
+}
+
+impl AgentTypeKey<'_> {
+    /// The column the key matches and the value it matches there.
+    fn column(self) -> (&'static str, String) {
+        match self {
+            Self::Id(id) => ("uuid", id.to_owned()),
+            Self::Name(name) => ("name", name.to_owned()),
+        }
+    }
+}
+
 /// The `SELECT` column list, in the order [`row_to_agent_type`] reads.
 const COLUMNS: &str = "uuid, name, constitutions, lagom_limit, profile, prompt_parts, skills, \
      naming_rule, start_folder_rule, working_folder_rule, when_cut_off, fresh_or_kept, \
@@ -428,6 +447,21 @@ impl SettingsDb {
             .seal()?;
         rows.next().map(|row| row_to_agent_type(&row)).transpose()
     }
+}
+
+/// The type `key` finds, read in the caller's transaction; a miss is `None`.
+pub(crate) fn agent_type_on(
+    tx: &Transaction,
+    key: AgentTypeKey<'_>,
+) -> Result<Option<AgentTypeRow>, SettingsError> {
+    let (column, value) = key.column();
+    let mut rows = tx
+        .query(
+            &format!("SELECT {COLUMNS} FROM agent_types WHERE {column} = ?1"),
+            [Value::Text(value)],
+        )
+        .seal()?;
+    rows.next().map(|row| row_to_agent_type(&row)).transpose()
 }
 
 /// Refuses a name that is blank, or not identical to its trimmed form: a
