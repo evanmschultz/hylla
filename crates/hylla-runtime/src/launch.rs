@@ -1013,7 +1013,7 @@ fn folder_text(folder: &Path) -> Result<&str, LaunchFault> {
 ///
 /// # Errors
 /// [`LaunchFault::Draw`] with [`AgentStartError::GivenNameInvalid`] when it is not a board
-/// name.
+/// name, or [`AgentStartError::GivenNameHyphen`] when it starts with a hyphen.
 fn check_given(agent_name: Option<&str>) -> Result<(), LaunchFault> {
     agent_name.map_or(Ok(()), |name| {
         given_name_valid(name).map_err(|err| LaunchFault::Draw(Box::new(err)))
@@ -1355,7 +1355,9 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// # Errors
 /// [`LaunchError`] at [`LaunchStep::Record`] when the saved record cannot be read, is missing
 /// or is not starting; at [`LaunchStep::Line`] for a given name that is not a board name
-/// ([`LaunchFault::Draw`] with [`AgentStartError::GivenNameInvalid`]), a start folder that is
+/// or starts with a hyphen ([`LaunchFault::Draw`] with
+/// [`AgentStartError::GivenNameInvalid`] or [`AgentStartError::GivenNameHyphen`]), a start
+/// folder that is
 /// not absolute UTF-8, a line the type does not give or the values do not fill (the program
 /// rule, a missing value, the prompt's position, the size), or [`LaunchFault::NoPlaceForPrompt`].
 pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchError> {
