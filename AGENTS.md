@@ -149,6 +149,10 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 - All communication goes through the board. Chat is three to five words plus a card's title and
   column, unless the developer asks in chat.
+- If your board connection is lost, say so at once in chat, in one line that ends your turn, so
+  his terminal notifies him. Write nothing else there, and put it on the board when the connection
+  is back. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
+  "if any agent loses its connection to the board channel it should try to notify me through chat.")
 - Write the Karpathy way: short sentences, one idea each, common words, active voice.
 - Write no clock time or date of writing in a card or comment: the board stamps every entry. Write
   a time only for a goal or an estimate, when needed.
