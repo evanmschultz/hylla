@@ -15,10 +15,11 @@ use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,14 @@ pub(crate) fn fault(point: &str) -> bool {
 pub(crate) fn fault(_point: &str) -> bool {
     false
 }
+
+/// The test fault that panics the giving daemon while it carries its
+/// sessions. It fires in the first handover only, so the next one in the
+/// same daemon shows whether the panic left the daemon able to hand over.
+const PANIC_ONCE: &str = "old-panics-once-while-carrying";
+
+/// Set once [`PANIC_ONCE`] has fired in this process.
+static PANICKED_ONCE: AtomicBool = AtomicBool::new(false);
 
 /// Ends this process as a crash would, for a fault that stands for a death.
 /// The kernel may let the calling thread run on for a moment after a signal
@@ -208,25 +217,59 @@ fn failed(reason: impl Into<String>) -> HandoverResult {
     }
 }
 
-/// The old daemon's side, run on the connection that asked for it.
+/// The old daemon's side, run on the connection that asked for it. A panic
+/// in the give is a failed handover: the asker hears why, and the daemon
+/// serves on and may hand over again. The catch holds only in a build whose
+/// panics unwind.
 pub(crate) fn give(core: &Arc<Core>, request: &Handover) -> HandoverResult {
     if core.handing_over.swap(true, Ordering::AcqRel) {
         return failed("another handover is already running");
     }
-    let result = match give_to_new(core, request) {
-        Ok(pid) => HandoverResult {
-            new_pid: Some(pid),
-            failed: None,
-        },
+    let mut turn = Turn { core, kept: false };
+    // Unwind safe: a panic drops the give's `Handing` unkept, which starts
+    // again all it stopped, and every lock of the core is taken whether or
+    // not a panic poisoned it.
+    let given = panic::catch_unwind(AssertUnwindSafe(|| give_to_new(core, request)))
+        .unwrap_or_else(|payload| {
+            let why = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("no message");
+            Err(format!("the handover panicked: {why}"))
+        });
+    match given {
+        Ok(pid) => {
+            // This daemon exits now; the claim stays so no other handover
+            // starts meanwhile.
+            turn.kept = true;
+            HandoverResult {
+                new_pid: Some(pid),
+                failed: None,
+            }
+        }
         Err(reason) => {
             log!("hylla-sessions: handover failed, every session stays here: {reason}");
             failed(reason)
         }
-    };
-    if result.failed.is_some() {
-        core.handing_over.store(false, Ordering::Release);
     }
-    result
+}
+
+/// One handover's claim on [`Core::handing_over`]. Dropped unkept, on a
+/// failure or a panic alike, it lets the next handover run; a claim left in
+/// place would refuse every later one, and no update could take the
+/// terminals over again.
+struct Turn<'a> {
+    core: &'a Core,
+    kept: bool,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.core.handing_over.store(false, Ordering::Release);
+        }
+    }
 }
 
 fn give_to_new(core: &Arc<Core>, request: &Handover) -> Result<u32, String> {
@@ -477,6 +520,11 @@ fn run_give(
     let mut rings = Vec::with_capacity(sessions.len());
     for (name, session) in &sessions {
         let mut sink = lock(&session.sink);
+        if fault(PANIC_ONCE) && !PANICKED_ONCE.swap(true, Ordering::AcqRel) {
+            // Every terminal is paused and every client told to move, and the
+            // panic poisons this session's lock: the rollback must undo it all.
+            panic!("a test fault panicked the handover while it carried {name}");
+        }
         let bytes = sink.ring.contents().to_vec();
         carried.push(Carried {
             name: name.clone(),
@@ -579,6 +627,9 @@ fn run_give(
             String::from(e)
         )
     })?;
+    // The new daemon reads every terminal from here, and a rollback would
+    // kill it and lose what it read: nothing after this send may fail or
+    // panic.
     if fault("old-dies-after-released") {
         die();
     }

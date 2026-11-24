@@ -193,7 +193,7 @@ impl Typing {
 }
 
 /// Why `line` and `within` are not sent at all, or `None` when they can be.
-fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
+pub(crate) fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
     if within.is_zero() {
         return Some(Reason::NoTime);
     }

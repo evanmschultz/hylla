@@ -1299,3 +1299,78 @@ fn a_line_dropped_and_then_shown_on_the_joined_connection_is_still_dropped() {
     assert!(later.is_empty(), "frames after the attach again: {later:?}");
     assert!(!third, "the call connected a third time");
 }
+
+/// It fails when a launch line of several hundred bytes, built by the line builder and typed on a
+/// terminal 40 columns wide, is not proven typed, or when the program it starts does not run once
+/// with exactly its words: a word split, joined, expanded or run as a command, or the line run
+/// twice. The program is `/bin/sh` itself: its script word appends each word after its name to a
+/// file, on a line of its own. Each `!!` follows a lone quote, so a history scanner that took an
+/// escaped quote as opening a quoted run would find it outside quotes and expand it.
+#[test]
+fn a_launch_line_of_hundreds_of_bytes_is_typed_narrow_and_runs_once_with_its_words() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let out = folder.join("told");
+    let _daemon = Started::new(&socket);
+    let hostile = [
+        "'",
+        "!!",
+        "''",
+        r"\",
+        r"\'",
+        r"x\",
+        ";touch p;#",
+        "$(touch q)",
+        "`touch r`",
+        ";",
+        "*",
+        "~",
+        "-n",
+        " ",
+        r"a'\'b\\",
+        "   ",
+    ];
+    let words: Vec<&str> = hostile.into_iter().cycle().take(64).collect();
+    let script = format!(r#"printf '%s\n' "$@" >> '{}'"#, out.display());
+    let mut argv = vec!["-c", script.as_str(), "launch"];
+    argv.extend(&words);
+    let line = hylla_core::launch_line(Path::new("/bin/sh"), &argv).expect("build the line");
+    assert!(
+        (400..1000).contains(&line.len()),
+        "the line is {} bytes",
+        line.len()
+    );
+    let mut quoted = false;
+    let bare = line.iter().any(|byte| {
+        if *byte == b'\'' {
+            quoted = !quoted;
+        }
+        *byte == b'!' && !quoted
+    });
+    assert!(
+        bare,
+        "no `!` stands outside quotes when every quote is taken to open or close a run"
+    );
+    let mut open = shell(SESSION, &folder);
+    open.cols = 40;
+
+    let (outcome, _) = call(&socket, open, &line, CALL);
+    assert_eq!(outcome, Outcome::Typed);
+    says_nothing_secret(outcome, &line);
+
+    let second = shell_has_run_what_it_got(&socket, SESSION);
+    let told = fs::read_to_string(&out).expect("the program wrote its words");
+    let want: String = words.iter().map(|word| format!("{word}\n")).collect();
+    assert_eq!(
+        told, want,
+        "the program ran with other words, or more than once"
+    );
+    for made in ["p", "q", "r"] {
+        assert!(
+            !folder.join(made).exists(),
+            "a word ran as a command: it made {made}"
+        );
+    }
+    end_shell(second);
+}
