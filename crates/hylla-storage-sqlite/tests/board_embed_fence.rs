@@ -114,6 +114,53 @@ async fn a_lease_that_ends_while_a_write_waits_for_the_lock_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn admission_reads_the_current_fence_without_extending_it() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, _) = board(&dir, format).await;
+        let fence = ready(&store, "worker").await;
+        let end = fence.lease_until_ms;
+        let stale = BoardEmbedFence {
+            epoch: fence.epoch - 1,
+            ..fence.clone()
+        };
+        let other = BoardEmbedFence {
+            owner: "other".into(),
+            ..fence.clone()
+        };
+        let optimistic = BoardEmbedFence {
+            lease_until_ms: i64::MAX,
+            ..fence.clone()
+        };
+        for (candidate, generation, now, minimum, expected) in [
+            (&fence, MODEL, end - 6, 5, true),
+            (&fence, MODEL, end - 5, 5, true),
+            (&optimistic, MODEL, end - 4, 5, false),
+            (&other, MODEL, end - 5, 5, false),
+            (&stale, MODEL, end - 5, 5, false),
+            (&fence, "other-model", end - 5, 5, false),
+            (&optimistic, MODEL, end, 0, false),
+        ] {
+            let admitted = store
+                .board_embed_admits(&scope(), candidate, &fixed(now), generation, minimum)
+                .await
+                .expect("admission read");
+            assert_eq!(
+                admitted, expected,
+                "{format:?}: {candidate:?}, {generation}, {now}, {minimum}"
+            );
+        }
+        assert!(
+            store
+                .board_embed_claim(&scope(), "next", &fixed(end), LEASE)
+                .await
+                .expect("claim")
+                .is_some()
+        );
+    }
+}
+
 /// The same owner claims again after its lease ended: the task that held the
 /// old epoch is refused at every write, with nothing written.
 #[tokio::test]

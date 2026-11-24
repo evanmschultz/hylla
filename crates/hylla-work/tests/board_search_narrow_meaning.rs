@@ -1,9 +1,11 @@
 //! A search by meaning, vector or mixed, reads the board's thread edges and the
-//! rows of only what it embeds or returns, and answers exactly as the whole board
-//! read answers it ([`WorkGraph::search_board_whole_read_by_meaning`]), on a real
-//! `work.db` with text in every place a card holds it. Vectors come from a
-//! loopback provider that answers bag-of-words vectors. Card
-//! speed-3-card-scoped-reads-2026-11-12.
+//! rows of only the pieces that hold no vector and the cards it returns, and
+//! answers exactly as the whole board read answers it
+//! ([`WorkGraph::search_board_whole_read_by_meaning`]), on a real `work.db` with
+//! text in every place a card holds it. A search embeds its query alone, from a
+//! loopback provider that answers bag-of-words vectors; the pieces' vectors are
+//! stored first, as the board's embed worker stores them ([`store_pieces`]).
+//! Card speed-3-card-scoped-reads-2026-11-12.
 //!
 //! Not covered: a vector on a row written after the search's pin
 //! (`newer_than_view`), which needs a write between the pin and the scan.
@@ -23,7 +25,9 @@ use hylla_model::{ArtifactRef, EmbeddingFacet, Node, NodeId, NodeQuery, Scope, U
 use hylla_settings::SettingsDb;
 use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
-use hylla_test_support::fixture_server::{BagOfWordsServer, spawn_bag_of_words_embeddings_server};
+use hylla_test_support::fixture_server::{
+    BagOfWordsServer, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
+};
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage,
     BoardVectors, CardState, DeclaredColumns, MixedWeights, NewCard, NewQuestion, NewWorkNode,
@@ -135,6 +139,85 @@ async fn store_change_line_vectors(vectors: &BoardVectors, vector: &[f32]) -> Ve
         .await
         .expect("an old board's change-line vectors");
     lines
+}
+
+/// The cards [`seeded`] holds whose text the model refuses: one the provider
+/// refuses, one over the model's input cap.
+const REFUSED: [&str; 2] = ["r", "long"];
+
+/// Stores what the board's embed worker stores for each open piece of card text
+/// `wanted` names: the fixture's vector of the piece's text, or the model's
+/// refusal for a card in [`REFUSED`]. A board-change line, a run step and a file
+/// are never pieces. Returns how many it stored.
+async fn store_pieces(
+    work: &WorkGraph,
+    vectors: &BoardVectors,
+    wanted: impl Fn(&NodeId) -> bool,
+) -> usize {
+    let head = work.head().await.expect("head");
+    let rows: Vec<Node> = work
+        .storage()
+        .nodes(NodeQuery::default())
+        .try_collect()
+        .await
+        .expect("rows");
+    let refused: Vec<NodeId> = REFUSED
+        .iter()
+        .map(|key| work.id_for(WorkNodeKind::Card, key).expect("id"))
+        .collect();
+    let writes: Vec<EmbeddingWrite> = rows
+        .iter()
+        .filter(|row| wanted(&row.core.id))
+        .filter_map(|row| {
+            let id = &row.core.id;
+            let kind = WorkNodeKind::of_id(id)?;
+            if !matches!(
+                kind,
+                WorkNodeKind::Card
+                    | WorkNodeKind::Comment
+                    | WorkNodeKind::Outcome
+                    | WorkNodeKind::Question
+                    | WorkNodeKind::Answer
+            ) {
+                return None;
+            }
+            let node = head.node(id).expect("a board node");
+            if node.change.is_some() || (kind == WorkNodeKind::Card && node.column.is_none()) {
+                return None;
+            }
+            let outcome = if refused.contains(id) {
+                EmbeddingOutcome::RejectedOverCap
+            } else {
+                let text = match &node.title {
+                    Some(title) => format!("{title}\n\n{}", node.body),
+                    None => node.body.clone(),
+                };
+                EmbeddingOutcome::Embedded(bag_of_words_vector(&text, DIM as usize))
+            };
+            Some(EmbeddingWrite {
+                node_id: id.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_version_start: row.version.version_start,
+                expected_content_fingerprint: row.core.content_fingerprint(),
+                outcome,
+            })
+        })
+        .collect();
+    let stored = writes.len();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    hylla_search::vector::apply_embedding_outcomes(
+        vectors.graph().storage().as_ref(),
+        &scope,
+        writes,
+    )
+    .await
+    .expect("the pieces' vectors");
+    stored
+}
+
+/// Whether `id` is a comment's.
+fn is_comment(id: &NodeId) -> bool {
+    WorkNodeKind::of_id(id) == Some(WorkNodeKind::Comment)
 }
 
 fn mixed_weights() -> MixedWeights {
@@ -422,10 +505,10 @@ fn reply(page: &BoardSearchPage) -> String {
     serde_json::to_string(&page).expect("serialise")
 }
 
-/// Each search read whole, then read narrow; the narrow one saves what it embeds,
-/// so the next search of the list finds it embedded. Every page of each is read.
+/// Each search read whole, then read narrow. Every page of each is read.
+/// Returns the pieces the narrow pages counted as waiting for a vector.
 async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) -> usize {
-    let mut embedded = 0;
+    let mut waiting = 0;
     for (name, req) in searches() {
         let mut req = req;
         for page_no in 0..10 {
@@ -442,7 +525,11 @@ async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) 
                 .ok()
                 .and_then(|page| page.next_cursor.clone());
             if let Ok(page) = &narrow {
-                embedded += page.report.embedded_now;
+                assert_eq!(
+                    page.report.embedded_now, 0,
+                    "{name}: a search embeds its query alone"
+                );
+                waiting += page.report.not_embedded_yet;
             }
             let narrow = narrow.map(|page| reply(&page)).map_err(|e| e.to_string());
             assert_eq!(narrow, whole, "{name}, page {page_no}");
@@ -452,10 +539,10 @@ async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) 
             }
         }
     }
-    embedded
+    waiting
 }
 
-/// Comments off and on, before and after the first search embeds the board, and
+/// Comments off and on, before and after the board's pieces hold vectors, and
 /// after a card's text changes so its vector is no longer the text's, on both
 /// board-file formats.
 #[tokio::test]
@@ -471,23 +558,29 @@ async fn every_search_by_meaning_answers_as_the_whole_board_read_does_on(format:
     let (work, settings) = seeded(&dir, &files, format).await;
     let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
     let off = vectors(&work, &fixture, 64, KEEP_ALL).await;
-    let first = agree(&work, &off, &settings).await;
-    assert!(first > 0, "the first searches embedded the board");
+    assert!(
+        agree(&work, &off, &settings).await > 0,
+        "nothing holds a vector yet"
+    );
+    assert!(store_pieces(&work, &off, |id| !is_comment(id)).await > 0);
     assert_eq!(
         agree(&work, &off, &settings).await,
         0,
-        "nothing new to embed"
+        "every piece holds a vector or was refused"
     );
     let on = vectors(&work, &fixture, 64, KEEP_ALL)
         .await
         .embedding_comments(true);
-    assert!(
-        agree(&work, &on, &settings).await > 0,
-        "the comments, embedded"
+    assert!(agree(&work, &on, &settings).await > 0, "the comments wait");
+    assert!(store_pieces(&work, &on, is_comment).await > 0);
+    assert_eq!(
+        agree(&work, &on, &settings).await,
+        0,
+        "the comments, stored"
     );
     let above = vectors(&work, &fixture, 64, 0.5).await;
     agree(&work, &above, &settings).await;
-    // The card's new text has no vector: the next search embeds it again.
+    // The card's new text has no vector: it waits until one is stored.
     let a = work
         .node(&work.id_for(WorkNodeKind::Card, "a").expect("id"))
         .await
@@ -502,9 +595,12 @@ async fn every_search_by_meaning_answers_as_the_whole_board_read_does_on(format:
         )
         .await
         .expect("edit");
-    assert!(
-        agree(&work, &on, &settings).await > 0,
-        "the new text, embedded"
+    assert!(agree(&work, &on, &settings).await > 0, "the new text waits");
+    assert_eq!(store_pieces(&work, &on, |id| *id == a.id).await, 1);
+    assert_eq!(
+        agree(&work, &on, &settings).await,
+        0,
+        "the new text, stored"
     );
 
     // An old board's vector for each board-change line, the move's among them,
@@ -512,11 +608,7 @@ async fn every_search_by_meaning_answers_as_the_whole_board_read_does_on(format:
     let pull = vector_of(&fixture, "garden tomatoes").await;
     let lines = store_change_line_vectors(&on, &pull).await;
     assert!(!lines.is_empty(), "the board's change lines");
-    assert_eq!(
-        agree(&work, &on, &settings).await,
-        0,
-        "nothing new to embed: a line never is"
-    );
+    assert_eq!(agree(&work, &on, &settings).await, 0, "a line never waits");
     let on_above = vectors(&work, &fixture, 64, 0.5)
         .await
         .embedding_comments(true);
@@ -577,7 +669,8 @@ async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {
         // One card's number, a whole word, so the keyword leg's hits are that
         // card's rows on either board.
         let text = "00042 ".to_owned();
-        // The first search embeds the board; what is measured is a search after.
+        // Every card waits, then holds its vector; what is measured is a search
+        // after.
         let first = work
             .search_board_deciding(
                 &BoardSearch {
@@ -588,8 +681,12 @@ async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {
                 Some(&board.settings),
             )
             .await
-            .expect("embedding search");
-        assert_eq!(first.report.embedded_now, cards, "{:?}", first.report);
+            .expect("a search before the vectors");
+        assert_eq!(first.report.not_embedded_yet, cards, "{:?}", first.report);
+        assert_eq!(
+            store_pieces(work, &vectors, |id| !is_comment(id)).await,
+            cards
+        );
         let mut costs = Vec::new();
         for query in [
             BoardQuery::Vector(text.clone()),
@@ -609,7 +706,10 @@ async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {
                     .expect("search")
             })
             .await;
-            assert_eq!(page.report.embedded_now, 0, "nothing new to embed");
+            assert_eq!(
+                page.report.not_embedded_yet, 0,
+                "every card holds its vector"
+            );
             assert_eq!(page.cards.len(), 20);
             let (whole, whole_rows, whole_steps) = cost(work, async {
                 work.search_board_whole_read_by_meaning(&req, Some(&vectors), Some(&board.settings))
@@ -709,7 +809,8 @@ async fn search_by_meaning_with_comments_on(
     let vectors = vectors(work, fixture, 8192, KEEP_ALL)
         .await
         .embedding_comments(true);
-    // The first search embeds the board; what is measured is a search after.
+    // Every piece waits, then holds its vector; what is measured is a search
+    // after.
     let first = work
         .search_board_deciding(
             &BoardSearch {
@@ -720,10 +821,11 @@ async fn search_by_meaning_with_comments_on(
             Some(&board.settings),
         )
         .await
-        .expect("embedding search");
+        .expect("a search before the vectors");
     // Each card's text and its two comments that are no line.
     let report = &first.report;
-    assert_eq!(report.embedded_now, 3 * cards, "{report:?}");
+    assert_eq!(report.not_embedded_yet, 3 * cards, "{report:?}");
+    assert_eq!(store_pieces(work, &vectors, |_| true).await, 3 * cards);
     let lines = store_change_line_vectors(&vectors, &on_the_query).await;
     assert_eq!(lines.len(), cards, "one line a card");
     let mut costs = Vec::new();
@@ -745,7 +847,10 @@ async fn search_by_meaning_with_comments_on(
                 .expect("search")
         })
         .await;
-        assert_eq!(page.report.embedded_now, 0, "nothing new to embed");
+        assert_eq!(
+            page.report.not_embedded_yet, 0,
+            "every piece holds its vector"
+        );
         assert_eq!(page.cards.len(), 20);
         assert!(
             page.cards

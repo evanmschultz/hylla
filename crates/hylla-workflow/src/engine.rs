@@ -1444,7 +1444,7 @@ enum LoggedEnd {
     ResultLost { attempts: u64 },
 }
 
-/// What `run_id`'s log shows of the agent of a type at `step_key`, from one read of the log.
+/// What `run_id`'s log shows of the agent of a type at `step_key`, from one read of its events.
 ///
 /// [`LoggedEnd::Open`] comes first. Attempt `a` opens at its `agent_spawned` marked
 /// [`AGENT_OF_TYPE_KIND`], the last event before the port is called: a `step_started` alone (a
@@ -1461,7 +1461,8 @@ enum LoggedEnd {
 /// `step_failed` and an unmarked final one only end their attempt, so a later drive of the same
 /// run may start the step again.
 ///
-/// The read is this run's whole log, filtered here: the event log has no query by step key.
+/// The read is this step's events alone, in log order ([`SettingsDb::events_of_step`]): another
+/// step's events never open or end an attempt here.
 ///
 /// # Errors
 /// [`EngineError::EventLog`] when the log cannot be read.
@@ -1471,16 +1472,12 @@ async fn logged_end(
     step_key: &str,
 ) -> Result<LoggedEnd, EngineError> {
     let rows = settings
-        .events_after(None, Some(run_id), None)
+        .events_of_step(run_id, step_key)
         .await
-        .map_err(EngineError::EventLog)?
-        .items;
+        .map_err(EngineError::EventLog)?;
     let mut open: BTreeMap<u64, String> = BTreeMap::new();
     let mut lost: Option<u64> = None;
     for row in rows {
-        if row.step_key.as_deref() != Some(step_key) {
-            continue;
-        }
         let number = |key: &str| row.payload.get(key).and_then(Value::as_u64);
         let name = row.name.as_str();
         let cached = row.payload.get("cached").and_then(Value::as_bool) == Some(true);
@@ -5679,6 +5676,30 @@ mod tests {
         assert_driven(&driven, RunStatus::Failed);
         assert_eq!(counts.starts(), 0);
         assert_unknown_end_then_refused(&stores, &counts, run_id, 2).await;
+    }
+
+    /// Another step's events between this step's start and its end neither open nor end an
+    /// attempt here: `build` attempt 0 starts, another step logs a marked `agent_spawned` of
+    /// attempt 1 and a `step_completed` of attempt 0, then `build` attempt 0 ends cancelled, and
+    /// the next drive starts `build`'s agent and completes. Fails if the read takes events of
+    /// another step: the other step's spawn holds attempt 1 open, the step fails as an unknown
+    /// end and nothing starts.
+    #[tokio::test]
+    async fn another_steps_events_between_a_start_and_its_end_do_not_count() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-other-step-between";
+        log_open_start(&stores, run_id, 0).await;
+        let kind = AGENT_OF_TYPE_KIND;
+        let spawned = json!({ "agent_type": "researcher", "kind": kind, "attempt": 1 });
+        log_step_event(&stores, run_id, EventName::AgentSpawned, "other", spawned).await;
+        let done = json!({ "attempt": 0 });
+        log_step_event(&stores, run_id, EventName::StepCompleted, "other", done).await;
+        let cancelled = json!({ "attempts": 1, "cancelled": true, "error": "cancelled" });
+        log_step_event(&stores, run_id, EventName::StepFailed, "build", cancelled).await;
+        let driven = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&driven, RunStatus::Completed);
+        assert_eq!(counts.starts(), 1);
     }
 
     /// A `step_started` of an agent of a type with no `agent_spawned` (a cancel before the port)

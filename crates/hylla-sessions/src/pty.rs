@@ -27,6 +27,18 @@ pub(crate) fn opening() -> std::sync::MutexGuard<'static, ()> {
     OPENING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The lock every fork in this daemon holds while a descriptor may still be
+/// open without close-on-exec, for other code in the daemon's process that
+/// forks or makes such descriptors. A poisoned lock is still the lock: take
+/// it with `unwrap_or_else(PoisonError::into_inner)`, as the daemon does.
+///
+/// Every session's open and every handover waits on it, so hold it only from
+/// making a descriptor to its close-on-exec mark or to the fork, as the
+/// daemon does. Never hold it across I/O or a call to the daemon.
+pub fn fork_lock() -> &'static Mutex<()> {
+    &OPENING
+}
+
 pub struct Pty {
     pub master: File,
     pub child: Child,

@@ -812,6 +812,13 @@ pub enum SettingsError {
         name: String,
     },
 
+    /// A reset of a shipped start component or start profile was refused by the
+    /// start rows' own rules: the row is the user's own, a component the profile
+    /// names is missing, or the shipped body would break a profile. Nothing is
+    /// written. The refusal shows no stored text a key screen matches.
+    #[error(transparent)]
+    StartRowRefused(Box<crate::StartRowsError>),
+
     /// A fresh-or-kept value spelled as none of its field's values. The
     /// spelling is left out: it is caller content, and the field and its
     /// values say what to write.
@@ -904,6 +911,25 @@ pub enum SettingsError {
         action: &'static str,
         /// The state the agent is in.
         found: crate::AgentState,
+    },
+
+    /// The record a start's proof names does not admit the bind of its board name: it ended,
+    /// was marked lost or was removed after the claim read it, holds another name, is of
+    /// another type than the proof, or the proof comes from another store. Nothing is bound.
+    #[error(
+        "agent {short_id} cannot be bound to the board name {name}: it is {found}. \
+         Cooperative: this check stops a mistake, not a hostile program of the same Mac user. \
+         The full fix is card \
+         core-a-trusted-core-process-owns-the-started-agents-board-connection-guard-2026-11-23."
+    )]
+    StartBindRefused {
+        /// The board name the bind would have stored.
+        name: String,
+        /// The short id the start's proof names.
+        short_id: String,
+        /// What the record was found to be: `ended`, `lost`, `missing`, `holding another
+        /// name`, `of another type` or `from another store`.
+        found: &'static str,
     },
 
     /// A stored agent record holds a state word this build does not know.
@@ -1151,8 +1177,11 @@ impl SettingsError {
             | Self::BoardNamesBusy { .. }
             // The user's own rename, which a reset would undo.
             | Self::AgentTypeRenamed { .. }
+            // What is stored refuses the reset, not a value the caller declared.
+            | Self::StartRowRefused(_)
             // The agent's state, not a value the caller declared.
             | Self::AgentStateRefused { .. }
+            | Self::StartBindRefused { .. }
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }

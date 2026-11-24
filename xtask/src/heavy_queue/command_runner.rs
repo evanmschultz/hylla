@@ -28,7 +28,17 @@
 //! (below), and its slot is freed only on the evidence any cancelled run needs. A run whose
 //! identity those checks do not prove gets no signal and runs on; the audit says so once, and
 //! names the errno of a `killpg` that failed. A cancel accepted before the bound acts keeps its
-//! own end. The bound acts once per run.
+//! own end. The bound acts once per run. A try whose checks could not read the process table or
+//! the `SIGCHLD` setting sends nothing and is tried again every [`GROUP_POLL`], until one is
+//! sent, a check refuses for a cause a later try cannot change, or the run ends; the run limit
+//! does the same. A bound or a limit gets [`UNREAD_TRIES`] such tries at that pace, about 30 s: at
+//! the cap the run's output gets one line that says it could not be enforced because the process
+//! table could not be read, the console's `held` and the requester's `list` say so while the run
+//! lives, and the bound or the limit is tried again every [`UNENFORCED_RETRY`] for as long as the
+//! run lives, so a table read that clears later still sends the SIGTERM. The audit hears the first
+//! try, and a later one only when it has news: it sends, a check refuses, `killpg` fails, it finds
+//! the run's SIGTERM sent by another cause, or it reaches the cap, which the audit hears once with
+//! its count of tries as the `stop-unenforced` note.
 //!
 //! The file can still pass the bound by what the child writes between two reads and after the
 //! signal, and the child may write after the last line.
@@ -69,7 +79,26 @@
 //! still keeps the slot held. A path that is gone, or that names another file, counts as held.
 //! The output file's device and inode are written beside it before the spawn
 //! ([`store::output_id_path`]), so a service that did not start the run can tell the child's
-//! file from one put at the path later ([`output_free_at`]).
+//! file from one put at the path later ([`output_free_at`]). That probe compares the inode alone:
+//! the device number may change when the volume is mounted again.
+//!
+//! The hold file: the pipe has no name, so only the process that keeps its read end can see its
+//! end of file. The hold file gives a new process, such as a service started again, a reading of
+//! what the pipe sees. Before the spawn the service makes an empty file, [`store::HOLD_FILE`],
+//! beside the output, and writes its device and inode after the output's in the same identity
+//! file. The child inherits a read-only open of it on a descriptor at or above [`HELD_FD_FLOOR`],
+//! under a shared `flock`, as it inherits the held pipe ([`hold_for_child`]); the service closes
+//! both of its own descriptors of it after the spawn. A `flock` belongs to the open file, and
+//! every copy a dup, a fork or an exec makes shares it. So [`hold_free_at`] is granted an
+//! exclusive lock at once only when no open copy of the hold file holds a lock. Its limit: a
+//! holder can drop the lock and run on, by `LOCK_UN` or by a failed upgrade to exclusive, which
+//! gives up the shared lock first; a pipe's write end cannot be dropped that way. As with the
+//! pipe, a process that closes every descriptor it inherited, and an app started through launchd,
+//! are unseen. An identity file with two numbers records no hold file, so its run has none.
+//! The scheduler's tick and the console's reconcile read the hold file, beside the output's lock
+//! and the held pipe (`service::console`). The fixture runner passes its children no hold file: it
+//! spawns with `POSIX_SPAWN_CLOEXEC_DEFAULT`, so a fixture job that ever gets one needs
+//! `posix_spawn_file_actions_addinherit_np` for it (see `fixture_runner/spawn.rs`).
 //!
 //! The checks that make nothing outside the runner's own memory run first: the program is an
 //! absolute path to an executable regular file, the working directory is a folder, the kqueue can
@@ -99,20 +128,43 @@
 //! code, but the slot stays held (`group-live`); a held pipe still open at the bound does the
 //! same (`no-eof`). A death by signal reports 128 plus the signal, as a shell does.
 //!
+//! A run that ends `no-eof` while its watch read no error hands a read end of its held pipe to
+//! the service ([`KeptPipe`], through [`RunReport::keep_held_pipe`]) before it reports its end. So
+//! the scheduler's tick and a reconcile can read that pipe's end of file later, which a process
+//! that left the group and closed its stdout and stderr still keeps from them. That read end is a
+//! copy the runner made close-on-exec before the spawn, so no child inherits it; each live run
+//! holds one, and the service keeps at most one per claim kept for `no-eof`.
+//!
+//! A run that ends `no-eof` also gets one reading of which processes hold its output file, taken
+//! by its owner before it reports the end, with no lock of the service held, through the fixed
+//! program `/usr/sbin/lsof` ([`lsof_holders`]) within [`HOLDERS_BOUND`], in a process group of
+//! its own, and only while the output path still names the run's own file. The service writes it
+//! into the run's `ended` audit line and shows it in the console's `held` list: each holder's pid
+//! and its short program name, at most [`HOLDERS_SHOWN`] of them, never its arguments or its
+//! environment, which can carry secrets. This process is left out. It reads none only when `lsof`
+//! exits 0, or exits 1 with nothing on stdout or stderr; any other end says it was not read, with
+//! the first line of `lsof`'s stderr. A process that keeps only the held pipe is not named:
+//! the pipe has no path to look up, so the reading says that the held pipe's holders are not read.
+//! It is diagnostic only: no decision reads it.
+//!
 //! # Cancel
 //!
 //! [`Runner::cancel`] only posts to the run's owner, through the run's decision, as the fixture
 //! runner does: a cancel and the run's own completion race on one lock, and the first wins. A
 //! cancel of a run its owner already decided cancelled, at the output bound or the run limit, is
-//! posted too, so the owner still hears it. Only the owner signals. It sends one SIGTERM to the
+//! posted too, so the owner still hears it, and it sets a flag on the run, so an owner that polls
+//! for the exit tells it from its own decision. A cancel the decision accepted whose post then
+//! failed is still accepted ([`CANCEL_UNWOKEN`]): after the run's one SIGTERM, an owner whose
+//! SIGKILL is not armed looks at that flag every [`OUTPUT_POLL`], so it arms the cancel's SIGKILL
+//! at its next look. Only the owner signals. It sends one SIGTERM to the
 //! run's own process group, and only while every check holds: the leader is not yet reaped and no
 //! exit is pending, its pid is above 1 and not ours, its group is its own pid and not ours, and the
 //! process table still names us its parent, with the recorded start time and group. Once the
 //! leader is reaped, nothing is signalled, so a cancel that comes after the leader's exit still
 //! ends the run cancelled, its slot held, and sends nothing. A cancel, the output bound and the run
 //! limit are the only causes of a SIGTERM, and a run gets one SIGTERM at most. A run whose spawn
-//! could not be recorded is not signalled: it runs to its own end and ends held
-//! (`spawn-unrecorded`).
+//! could not be recorded is not signalled, by a cancel or anything else: it runs to its own end and
+//! ends held (`spawn-unrecorded`).
 //!
 //! # The run limit and the one SIGKILL
 //!
@@ -127,9 +179,11 @@
 //! - the run limit, and only when the config sets one;
 //! - an operator job's thread, after an operator's `stop-job`, through [`kill_proven_child`],
 //!   audited in one `job-kill` line; a job it kills ends with
-//!   [`super::operator_job::KILLED_BY_OPERATOR`] (see the operator job module's "A stop").
+//!   [`super::operator_job::KILLED_BY_OPERATOR`] (see the operator job module's "A stop");
+//! - a reading of who holds a run's output, to its own `lsof` child's process group and that
+//!   child alone, while the child is unreaped, once it outlives [`HOLDERS_BOUND`].
 //!
-//! The runner's two each wait [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit,
+//! The first two each wait [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit,
 //! after it found that SIGTERM already sent. Then the owner thread, which holds the child and alone
 //! reaps it, sends one SIGKILL to the run's own group, and only while every check of the SIGTERM
 //! holds again at that moment: the leader is not yet reaped and no exit is pending, its pid is
@@ -185,15 +239,15 @@ use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::durable;
 use super::fixture_runner::{
-    CANCELLED, Decision, Event, Final, GROUP_LIVE, Identity, Kqueue, NO_EOF, NOT_EXITED,
-    NOT_OUR_CHILD, OWNER_FAILED, ProcInfo, RealSys, Report, SPAWN_UNRECORDED, Sys, WATCH_UNCERTAIN,
-    Wait, Watch, cancelled_reason, check_children_kept,
+    Decision, Event, Final, HeldReason, Identity, Kqueue, ProcInfo, RealSys, Report, Sys, Wait,
+    Watch, cancelled_reason, check_children_kept,
 };
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::{self, RunId};
@@ -224,6 +278,13 @@ pub const RUN_LIMITED: &str = "stopped by one SIGTERM at its max_run_secs; it en
 /// The end reason of a run stopped at its run limit that outlived its SIGTERM by the grace.
 pub const RUN_LIMIT_KILLED: &str = "stopped at its max_run_secs; it outlived its SIGTERM, so its \
                                     group got one SIGKILL; it ended cancelled";
+/// How many tries of the output bound or the run limit that could not read the process table a
+/// run gets, [`GROUP_POLL`] apart: about 30 s. Past them the bound or the limit is tried only
+/// every [`UNENFORCED_RETRY`].
+const UNREAD_TRIES: u32 = 1500;
+/// How often the output bound or the run limit is tried again past [`UNREAD_TRIES`], for as long
+/// as the run lives, so a table read that clears later still stops the run.
+pub const UNENFORCED_RETRY: Duration = Duration::from_secs(60);
 /// How many pids the first group listing holds; a full buffer is read again four times larger.
 const SCAN_START: usize = 64;
 const SCAN_RETRIES: usize = 3;
@@ -238,7 +299,34 @@ const WATCH_BOUND: Duration = Duration::from_secs(1);
 
 /// Held from a run's held pipe to its spawn, across every runner in the process, so no child of
 /// this runner inherits another run's held pipe before close-on-exec is set on it.
-static SPAWNING: Mutex<()> = Mutex::new(());
+pub(super) static SPAWNING: Mutex<()> = Mutex::new(());
+
+/// The most bytes one reading of a [`KeptPipe`] drains before it answers kept, so a writer that
+/// never stops cannot hold the caller. A pipe whose writers are gone shows its end of file at a
+/// reading that finds at most this many bytes left in it; with more left, each reading drains a
+/// little more than this, so a later one shows it.
+const KEPT_PIPE_DRAIN: usize = 128 * 1024;
+
+/// How long one reading of who holds a run's output may take; past it the reading stops its
+/// `lsof` and says it was not read.
+pub const HOLDERS_BOUND: Duration = Duration::from_secs(2);
+/// The most holders one reading names; it counts the rest.
+pub const HOLDERS_SHOWN: usize = 8;
+/// The fixed program a reading of who holds a run's output runs.
+const LSOF: &str = "/usr/sbin/lsof";
+/// The most bytes a reading takes of `lsof`'s output.
+const HOLDERS_OUTPUT_MAX: u64 = 64 * 1024;
+/// The most bytes a reading takes of `lsof`'s stderr, for the reason it was not read.
+const HOLDERS_ERROR_MAX: u64 = 4 * 1024;
+/// The most characters of `lsof`'s first stderr line a reason keeps.
+const ERROR_LINE_MAX: usize = 200;
+/// The most characters of a holder's program name a reading keeps.
+const PROGRAM_MAX: usize = 32;
+
+/// The start of the error [`Runner::cancel`] gives for a cancel the run's decision accepted whose
+/// post to the run's owner then failed: the cancel stands, and the owner takes it at its next look.
+pub(super) const CANCEL_UNWOKEN: &str =
+    "the cancel is accepted, but its wake of the run's owner failed";
 
 /// A run's output bound: the most bytes its file may hold, and how often its owner reads the
 /// file's size.
@@ -259,6 +347,25 @@ impl OutputBound {
 /// The last line the service appends to a run's output once the bound stopped the run.
 pub fn bound_line(max: u64) -> String {
     format!("[heavy queue: output passed {max} bytes; the run was stopped]\n")
+}
+
+/// The line the service appends to a run's output once `stop` read nothing of the process table
+/// for [`UNREAD_TRIES`] tries, naming `pace`, the wait before each later try.
+fn unenforced_line(stop: Unenforced, pace: Duration) -> String {
+    let what = stop.named();
+    let every = pace.as_secs();
+    format!(
+        "[heavy queue: the {what} could not be enforced because the process table could not be \
+         read; the run goes on, and it is tried again every {every}s]\n"
+    )
+}
+
+/// How the operator's views name `stop` once `tries` tries of it read nothing of the process
+/// table: it is not enforced now, and is still tried every [`UNENFORCED_RETRY`]. The service holds
+/// no [`Limits`], so the text names the production pace.
+pub fn unenforced_text(stop: Unenforced, tries: u32) -> String {
+    let (word, every) = (stop.word(), UNENFORCED_RETRY.as_secs());
+    format!("{word} not enforced after {tries} unread tries; still tried every {every}s")
 }
 
 /// The end reason of a run the output bound stopped: [`OUTPUT_STOPPED_KILLED`] when it got its
@@ -300,6 +407,34 @@ impl KillCause {
     }
 }
 
+/// Which of a run's two stops reached its cap of tries because the process table could not be
+/// read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unenforced {
+    /// The output bound, which the config's output limit sets.
+    OutputBound,
+    /// The run limit, which the config's `max_run_secs` sets.
+    RunLimit,
+}
+
+impl Unenforced {
+    /// The word the `stop-unenforced` audit line names it by.
+    pub fn word(self) -> &'static str {
+        match self {
+            Unenforced::OutputBound => "output-bound",
+            Unenforced::RunLimit => "max_run_secs",
+        }
+    }
+
+    /// How the line in the run's output names it.
+    fn named(self) -> &'static str {
+        match self {
+            Unenforced::OutputBound => "output bound",
+            Unenforced::RunLimit => "run limit (max_run_secs)",
+        }
+    }
+}
+
 /// What a SIGKILL stood on: the run's leader, still unreaped, as the process table showed it just
 /// before the signal, beside what the start recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,32 +454,42 @@ pub struct KillProof {
 /// SIGKILL did.
 pub(crate) trait RunReport: Report {
     /// The run's output passed `bound` at `size` bytes; `signalled` says whether the run's one
-    /// SIGTERM was sent for it, and `errno` names a `killpg` that failed. Heard at most once per
-    /// run.
+    /// SIGTERM was sent for it, and `errno` names a `killpg` that failed. Heard once at the
+    /// bound's first try, and once more when a later try sends the SIGTERM.
     fn output_passed(&self, size: u64, bound: u64, signalled: bool, errno: Option<i32>);
     /// Reports the end of a run the output bound stopped: cancelled with `code`, `killed` when it
     /// got its SIGKILL; `held` as [`Report::finish`] has it.
     fn finish_output_stopped(
         self: Box<Self>,
         code: Option<i32>,
-        held: Option<&'static str>,
+        held: Option<HeldReason>,
         killed: bool,
     );
     /// The run reached its `limit`; `signalled` says whether the run's one SIGTERM was sent for
     /// it, `earlier` that another cause had sent it already, and `errno` names a `killpg` that
-    /// failed. Heard at most once per run.
+    /// failed. Heard once at the limit's first try, and once more when a later try sends the
+    /// SIGTERM.
     fn run_limit_passed(&self, limit: Duration, signalled: bool, earlier: bool, errno: Option<i32>);
     /// The owner's one try at the run's SIGKILL for `cause`: the proof it was sent on, or why its
     /// checks sent nothing. Heard at most once per run.
     fn killed(&self, cause: KillCause, tried: Result<KillProof, String>);
+    /// `stop` read nothing of the process table for `tries` tries, so the run goes on, and the
+    /// stop is tried only every [`UNENFORCED_RETRY`] from then on. Heard at most once per stop.
+    fn unenforced(&self, stop: Unenforced, tries: u32);
     /// Reports the end of a run the run limit stopped: cancelled with `code`, `killed` when it
     /// got its SIGKILL; `held` as [`Report::finish`] has it.
     fn finish_run_limited(
         self: Box<Self>,
         code: Option<i32>,
-        held: Option<&'static str>,
+        held: Option<HeldReason>,
         killed: bool,
     );
+    /// Keeps `pipe`, the read end of the held pipe of a run that ends `no-eof`, beside the run,
+    /// so a later reading can see its end of file. Heard at most once per run, before its end.
+    fn keep_held_pipe(&self, pipe: KeptPipe);
+    /// What one reading found holding the output of a run that ends `no-eof`. Heard at most once
+    /// per run, before its end.
+    fn holders_read(&self, reading: HoldersRead);
 }
 
 impl RunReport for Completion {
@@ -355,10 +500,10 @@ impl RunReport for Completion {
     fn finish_output_stopped(
         self: Box<Self>,
         code: Option<i32>,
-        held: Option<&'static str>,
+        held: Option<HeldReason>,
         killed: bool,
     ) {
-        (*self).output_stopped_held(code, killed, cancelled_reason(held));
+        (*self).output_stopped_held(code, killed, cancelled_reason(held.map(HeldReason::text)));
     }
 
     fn run_limit_passed(
@@ -375,13 +520,25 @@ impl RunReport for Completion {
         Completion::killed(self, cause, &tried);
     }
 
+    fn unenforced(&self, stop: Unenforced, tries: u32) {
+        Completion::unenforced(self, stop, tries);
+    }
+
+    fn keep_held_pipe(&self, pipe: KeptPipe) {
+        Completion::keep_held_pipe(self, pipe);
+    }
+
+    fn holders_read(&self, reading: HoldersRead) {
+        Completion::holders_read(self, reading);
+    }
+
     fn finish_run_limited(
         self: Box<Self>,
         code: Option<i32>,
-        held: Option<&'static str>,
+        held: Option<HeldReason>,
         killed: bool,
     ) {
-        (*self).run_limited_held(code, killed, cancelled_reason(held));
+        (*self).run_limited_held(code, killed, cancelled_reason(held.map(HeldReason::text)));
     }
 }
 
@@ -401,6 +558,8 @@ pub struct CommandRunner {
     unproven: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
     kills: Arc<AtomicUsize>,
+    /// Reads who holds the output of a run that ends `no-eof`.
+    read_holders: ReadHolders,
     /// Each child starts with SIGTERM ignored, so a test's child ignores it from its first moment.
     #[cfg(test)]
     term_ignored: bool,
@@ -431,6 +590,7 @@ impl CommandRunner {
             unproven: Arc::default(),
             signals: Arc::default(),
             kills: Arc::default(),
+            read_holders: lsof_holders,
             #[cfg(test)]
             term_ignored: false,
             #[cfg(test)]
@@ -449,6 +609,13 @@ impl CommandRunner {
     #[cfg(test)]
     pub(super) fn with_kill_grace(mut self, grace: Duration) -> Self {
         self.kill_grace = grace;
+        self
+    }
+
+    /// Another reading of who holds a run's output, so a test gives a reading that fails.
+    #[cfg(test)]
+    pub(super) fn with_holder_reader(mut self, read: ReadHolders) -> Self {
+        self.read_holders = read;
         self
     }
 
@@ -554,6 +721,7 @@ impl CommandRunner {
             StartError::SpawnNotAttempted(format!("{NOT_STARTED}: cannot make a kqueue: {e}"))
         })?);
         let decision = Arc::new(Decision::default());
+        let stop_run = Arc::new(AtomicBool::new(false));
         let mut sys = RealSys::new(Arc::clone(&kq), Arc::clone(&decision));
         // Before the spawn, so a kernel that would reap the child for us refuses with nothing
         // started.
@@ -561,12 +729,21 @@ impl CommandRunner {
             return Err(StartError::SpawnNotAttempted(format!("{NOT_STARTED}: {e}")));
         }
         // From here a folder, a file or a thread may exist, so every failure is uncertain. The
-        // output and its identity file are made before the spawn lock, so their syncs hold up no
-        // other start; std opens them close-on-exec, so no child of another start inherits them.
+        // output, its identity file and the hold file are made before the spawn lock, so their
+        // syncs hold up no other start. std opens them close-on-exec, so no child of another
+        // start keeps them past its exec. A child another start forks meanwhile holds a copy
+        // until that exec; such a copy takes no lock, so it can only make a probe read held.
         let out = open_output(&output)?;
+        let hold = hold_for_child(&output)?;
         let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         let HeldPipe { read, write } =
             HeldPipe::new().map_err(|e| format!("cannot make the held pipe: {e}"))?;
+        // A copy made close-on-exec in one step, which a run that ends `no-eof` hands to the
+        // service while the watch keeps its own.
+        let held_read = read
+            .try_clone()
+            .map(OwnedFd::from)
+            .map_err(|e| format!("cannot copy the held pipe's read end: {e}"))?;
         let err_out = out
             .try_clone()
             .map_err(|e| format!("cannot copy the output file: {e}"))?;
@@ -579,6 +756,7 @@ impl CommandRunner {
         // service's terminal do not reach it.
         own_session(&mut cmd);
         hold_in_child(&mut cmd, write.as_fd());
+        hold_in_child(&mut cmd, hold.as_fd());
         #[cfg(test)]
         if self.term_ignored {
             ignore_term(&mut cmd);
@@ -587,12 +765,13 @@ impl CommandRunner {
         let reader = spawn_held_watch(read, ended)
             .map_err(|e| format!("cannot start the held-pipe watch: {e}"))?;
         let spawned = cmd.spawn();
-        // The command holds our copies of the output file, and its pre-exec step names the held
-        // pipe's write end, so it goes first. Once our copies are closed, only the child's
-        // remain: the watch sees end of file, and the output's lock is free, once every holder
-        // of them is gone.
+        // The command holds our copies of the output file, and its pre-exec steps name the held
+        // pipe's write end and the hold file, so it goes first. Once our copies are closed, only
+        // the child's remain: the watch sees end of file, and the output's and the hold file's
+        // locks are free, once every holder of them is gone.
         drop(cmd);
         drop(write);
+        drop(hold);
         drop(spawning);
         // A spawn error stays uncertain: it is the OS's report, not a proof this runner holds, and
         // the output file and the watch already exist.
@@ -637,6 +816,7 @@ impl CommandRunner {
                 Live {
                     kq: Arc::clone(&kq),
                     decision,
+                    stop_run: Arc::clone(&stop_run),
                 },
             );
         // A failed record still returns ok: the owner then ends the run held, so no early end
@@ -657,6 +837,7 @@ impl CommandRunner {
             report,
             output_end,
             reader,
+            held_read: Some(held_read),
             output: held_output,
             limits: Limits {
                 group: self.group_bound,
@@ -664,8 +845,13 @@ impl CommandRunner {
                 run: self.run_limit,
                 grace: self.kill_grace,
                 kill: kill_group_now,
+                retry: GROUP_POLL,
+                tries: UNREAD_TRIES,
+                unenforced_retry: UNENFORCED_RETRY,
             },
+            read_holders: self.read_holders,
             live: Arc::clone(&self.live),
+            stop_run,
             detached: Arc::clone(&self.detached),
             unproven: Arc::clone(&self.unproven),
             signals: Arc::clone(&self.signals),
@@ -710,8 +896,11 @@ impl Runner for CommandRunner {
     }
 
     /// Ok only when the cancel won the run's decision, or found the run already decided
-    /// cancelled, so the run then ends cancelled; an error when the run is not live here, its
-    /// completion already won, or the post failed.
+    /// cancelled and posted to its owner, so the run then ends cancelled. An error that starts
+    /// with [`CANCEL_UNWOKEN`] ([`is_unwoken_cancel`]) is a cancel accepted all the same whose
+    /// post to the owner failed; any other error is a cancel refused: the run is not live here,
+    /// its completion already won, or the post that is the cancel itself failed. See
+    /// [`accept_cancel`].
     fn cancel(&self, id: RunId) -> Result<(), String> {
         let live = self
             .live
@@ -720,22 +909,48 @@ impl Runner for CommandRunner {
             .get(&id)
             .cloned()
             .ok_or_else(|| format!("run {id} is not live here"))?;
-        let posted = Cell::new(false);
-        live.decision
-            .cancel(|| {
-                posted.set(true);
-                live.kq.cancel()
-            })
-            .map_err(|e| format!("run {id}: {e}"))?;
-        // A run its owner already decided cancelled, at the output bound or the run limit, gets
-        // this cancel posted too, so its owner still arms the cancel's SIGKILL.
-        if !posted.get() {
-            live.kq
-                .cancel()
-                .map_err(|e| format!("run {id}: cannot post the cancel: {e}"))?;
+        match accept_cancel(&live.decision, &live.stop_run, || live.kq.cancel()) {
+            Ok(None) => Ok(()),
+            Ok(Some(e)) => Err(unwoken_cancel(id, &e)),
+            Err(e) => Err(format!("run {id}: {e}")),
         }
-        Ok(())
     }
+}
+
+/// The error [`Runner::cancel`] gives for run `id`'s accepted cancel whose post to the owner
+/// failed with `e`.
+pub(super) fn unwoken_cancel(id: RunId, e: &io::Error) -> String {
+    format!("{CANCEL_UNWOKEN}: run {id}: {e}")
+}
+
+/// Whether `why`, an error of [`Runner::cancel`], is a cancel accepted all the same whose post
+/// to the run's owner failed.
+pub(super) fn is_unwoken_cancel(why: &str) -> bool {
+    why.starts_with(CANCEL_UNWOKEN)
+}
+
+/// Puts an operator's cancel to the run's `decision` and, once it is accepted, sets `stop_run`.
+/// A run its owner already decided cancelled, at the output bound or the run limit, gets the
+/// cancel posted too, so an owner on the kqueue arms the cancel's SIGKILL at once. An owner that
+/// polls cannot read the post, so the flag tells it this cancel from its own decision; the flag is
+/// set before that second post, so a failed post still leaves the owner its SIGKILL, at its next
+/// look ([`Due::wait`]). Ok with that post's error when it failed: the cancel is accepted all the
+/// same. An error when the cancel is refused, the post that is the cancel itself among the causes.
+fn accept_cancel(
+    decision: &Decision,
+    stop_run: &AtomicBool,
+    post: impl Fn() -> io::Result<()>,
+) -> Result<Option<io::Error>, String> {
+    let posted = Cell::new(false);
+    decision.cancel(|| {
+        posted.set(true);
+        post()
+    })?;
+    stop_run.store(true, Ordering::SeqCst);
+    if posted.get() {
+        return Ok(None);
+    }
+    Ok(post().err())
 }
 
 /// A child started as this runner starts a run, for a caller that owns the child itself: the
@@ -807,11 +1022,12 @@ impl HeldPipe {
     }
 }
 
-/// Makes `cmd`'s child keep `write`, the held pipe's write end, across its exec, at the same
-/// descriptor number it has here. That number is open in this process while the spawn runs, so
-/// it is never one std uses in the child; the caller drops `cmd` before it closes `write`.
-fn hold_in_child(cmd: &mut Command, write: BorrowedFd<'_>) {
-    let fd = write.as_raw_fd();
+/// Makes `cmd`'s child keep `held`, the held pipe's write end or the hold file, across its exec,
+/// at the same descriptor number it has here. That number is open in this process while the
+/// spawn runs, so it is never one std uses in the child; the caller drops `cmd` before it closes
+/// `held`.
+fn hold_in_child(cmd: &mut Command, held: BorrowedFd<'_>) {
+    let fd = held.as_raw_fd();
     // SAFETY: `fcntl` is async-signal-safe and the closure touches nothing else, so it is sound
     // between the fork and the exec. It changes only the flags of the child's own copy of `fd`.
     unsafe {
@@ -825,9 +1041,373 @@ fn hold_in_child(cmd: &mut Command, write: BorrowedFd<'_>) {
     }
 }
 
+/// The read end of a run's held pipe that the service keeps after the run ended `no-eof`, so a
+/// later reading can see the pipe's end of file: once it reads end of file, no process keeps a
+/// write end, wherever it went and whatever it did with its stdout and stderr. Its descriptor is
+/// close-on-exec, so no child inherits it, and its reads never wait.
+#[derive(Debug)]
+pub(crate) struct KeptPipe(File);
+
+impl KeptPipe {
+    /// Keeps `read`, a pipe's read end that is close-on-exec, and makes its reads non-blocking.
+    /// The flag is on the pipe's open description, which only this process holds. A watch of the
+    /// same pipe that still runs is not woken by it; nothing hears that watch any more.
+    pub(crate) fn new(read: OwnedFd) -> io::Result<Self> {
+        let fd = read.as_raw_fd();
+        // SAFETY: `fcntl` with F_GETFL reads only the flags of the descriptor it is given, which
+        // `read` owns and keeps open for the call.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fcntl` with F_SETFL changes only the status flags of the open description of
+        // `fd`, which `read` keeps open for the call.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(File::from(read)))
+    }
+
+    /// Whether the pipe reads end of file now: true once no process keeps a write end. False
+    /// while one does, which a read that would block shows. Bytes some process wrote are read and
+    /// dropped, so the answer comes from the read that ends the drain. A drain that passes
+    /// [`KEPT_PIPE_DRAIN`] reads as kept, so a writer that never stops cannot hold the caller. An
+    /// error the read gave otherwise.
+    pub(crate) fn at_eof(&self) -> io::Result<bool> {
+        let mut buf = [0u8; 4096];
+        let mut drained = 0usize;
+        loop {
+            match (&self.0).read(&mut buf) {
+                Ok(0) => return Ok(true),
+                Ok(n) => {
+                    drained += n;
+                    if drained > KEPT_PIPE_DRAIN {
+                        return Ok(false);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// One process that held a run's output when its owner ended the run `no-eof`: its pid and its
+/// short program name, as `lsof`'s command field gives it, with no control character. Never its
+/// arguments or its environment, which can carry secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Holder {
+    pub(crate) pid: i32,
+    pub(crate) program: String,
+}
+
+/// What one reading found holding a run's output: at most [`HOLDERS_SHOWN`] holders, and how
+/// many more it found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Holders {
+    pub(crate) named: Vec<Holder>,
+    pub(crate) more: usize,
+}
+
+/// One reading of who holds a run's output, or why it was not read.
+pub(crate) type HoldersRead = Result<Holders, String>;
+
+/// Reads who holds the output file at a path, leaving out the process with the given pid: this
+/// one.
+pub(super) type ReadHolders = fn(&Path, i32) -> HoldersRead;
+
+/// What a reading that worked could not see: it looks up the output file by path, and the held
+/// pipe has none.
+const PIPE_UNREAD: &str = "holders of the held pipe are not read";
+
+/// A reading as the console and a person read it, with what it read:
+/// `holders of the output file: pid 4242 (sleep); holders of the held pipe are not read`, the
+/// same with `none`, or `holders: not read (<why>)`.
+pub(crate) fn holders_text(reading: &HoldersRead) -> String {
+    match reading {
+        Ok(holders) if holders.named.is_empty() => {
+            format!("holders of the output file: none; {PIPE_UNREAD}")
+        }
+        Ok(holders) => {
+            let named: Vec<String> = holders
+                .named
+                .iter()
+                .map(|holder| format!("pid {} ({})", holder.pid, holder.program))
+                .collect();
+            let more = if holders.more > 0 {
+                format!(" and {} more", holders.more)
+            } else {
+                String::new()
+            };
+            let named = named.join(", ");
+            format!("holders of the output file: {named}{more}; {PIPE_UNREAD}")
+        }
+        Err(why) => format!("holders: not read ({why})"),
+    }
+}
+
+/// Reads who holds the output file at `path` through `/usr/sbin/lsof -F pc -- <path>`, leaving
+/// out pid `own`, within [`HOLDERS_BOUND`]; see [`Reading`].
+pub(super) fn lsof_holders(path: &Path, own: i32) -> HoldersRead {
+    lsof_holders_within(path, own, HOLDERS_BOUND)
+}
+
+/// [`lsof_holders`] within `bound`.
+fn lsof_holders_within(path: &Path, own: i32, bound: Duration) -> HoldersRead {
+    if fs::symlink_metadata(path).is_err() {
+        return Err("the output path is gone".to_string());
+    }
+    let mut cmd = Command::new(LSOF);
+    cmd.args(["-F", "pc", "--"]).arg(path);
+    Reading::start(cmd, bound)?.holders(own)
+}
+
+/// One reading's program, started, with the time it may take. It runs with a cleared
+/// environment and stdin null, in a process group of its own that it leads, so what it starts
+/// ends with it; this process reads its stdout and its stderr. It reads only the pid and command
+/// fields of `-F pc` output.
+struct Reading {
+    child: Child,
+    program: String,
+    bound: Duration,
+    deadline: Instant,
+}
+
+/// What a thread that reads one of a reading's pipes answers: the bytes it read, or why not.
+type PipeRead = mpsc::Receiver<io::Result<Vec<u8>>>;
+
+impl Reading {
+    /// Starts `cmd`, a reading's program with its arguments, which may take `bound` from now.
+    fn start(mut cmd: Command, bound: Duration) -> Result<Self, String> {
+        let deadline = Instant::now() + bound;
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        cmd.env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let child = {
+            // No held pipe of a run being started is inherited.
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            cmd.spawn()
+                .map_err(|e| format!("{program} did not start: {e}"))?
+        };
+        Ok(Self {
+            child,
+            program,
+            bound,
+            deadline,
+        })
+    }
+
+    /// The holders the program's output names, leaving out pid `own`. Past the bound it kills
+    /// the program's group and the program, and says the output was not read. A reading counts
+    /// only when the program exits 0, or exits 1 with nothing on stdout or stderr, as `lsof` does
+    /// when no process has the file open; any other end says it was not read, with the first line
+    /// of its stderr. Output past [`HOLDERS_OUTPUT_MAX`] is not read: its reader stops, so the
+    /// program ends by SIGPIPE or at the bound.
+    fn holders(mut self, own: i32) -> HoldersRead {
+        let (Some(stdout), Some(stderr)) = (self.child.stdout.take(), self.child.stderr.take())
+        else {
+            end_reading(self.child);
+            return Err(format!("{} gave no output pipe", self.program));
+        };
+        let reads = read_pipe(stdout, HOLDERS_OUTPUT_MAX)
+            .and_then(|out| Ok((out, read_pipe(stderr, HOLDERS_ERROR_MAX)?)));
+        let (out, err) = match reads {
+            Ok(reads) => reads,
+            Err(e) => {
+                end_reading(self.child);
+                return Err(format!("cannot start the reading's thread: {e}"));
+            }
+        };
+        let heard = self
+            .answer(&out)
+            .and_then(|text| Ok((text, self.answer(&err)?)));
+        let (text, errors) = match heard {
+            Ok(heard) => heard,
+            Err(why) => {
+                end_reading(self.child);
+                return Err(why);
+            }
+        };
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < self.deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None) => {
+                    let why = self.late();
+                    end_reading(self.child);
+                    return Err(why);
+                }
+                Err(e) => {
+                    // The wait failed, so the program is not proven unreaped: its group is not
+                    // signalled.
+                    reap_reading(self.child);
+                    return Err(format!("cannot wait for {}: {e}", self.program));
+                }
+            }
+        };
+        let program = &self.program;
+        match status.code() {
+            Some(0) => {}
+            Some(1) if text.is_empty() && errors.is_empty() => {}
+            Some(code) => {
+                let line = first_line(&errors);
+                return Err(if line.is_empty() {
+                    format!("{program} exit {code}")
+                } else {
+                    format!("{program} exit {code}: {line}")
+                });
+            }
+            None => return Err(format!("{program} ended with {status}")),
+        }
+        Ok(parse_holders(&String::from_utf8_lossy(&text), own))
+    }
+
+    /// What `read` answers by the deadline: the bytes its pipe held, or why it was not read.
+    fn answer(&self, read: &PipeRead) -> Result<Vec<u8>, String> {
+        match read.recv_timeout(self.deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(e)) => Err(format!("reading {}'s output failed: {e}", self.program)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(self.late()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("the reading's thread ended with no answer".to_string())
+            }
+        }
+    }
+
+    /// Why a reading past its bound was not read.
+    fn late(&self) -> String {
+        format!("{} took longer than {:?}", self.program, self.bound)
+    }
+}
+
+/// Reads at most `max` bytes of `pipe`, to its end of file, on a thread of its own, so a reading
+/// waits for it only until its deadline.
+fn read_pipe(pipe: impl Read + Send + 'static, max: u64) -> io::Result<PipeRead> {
+    let (sent, heard) = mpsc::channel();
+    thread::Builder::new()
+        .name("hq-command-holders".into())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let read = pipe.take(max).read_to_end(&mut bytes).map(|_| bytes);
+            let _ = sent.send(read);
+        })?;
+    Ok(heard)
+}
+
+/// The first line of `bytes` that is not blank, with only characters that show as themselves, at
+/// most [`ERROR_LINE_MAX`] of them, trimmed.
+fn first_line(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let line: String = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| printable(*c))
+        .take(ERROR_LINE_MAX)
+        .collect();
+    line.trim().to_string()
+}
+
+/// Whether `c` shows as itself: it is no control character, and none of the common format or
+/// bidi control characters, which can hide or reorder the text around it.
+fn printable(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{ad}'
+                | '\u{600}'..='\u{605}'
+                | '\u{61c}'
+                | '\u{6dd}'
+                | '\u{70f}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+        )
+}
+
+/// The holders `lsof -F pc` output names, each process set as its `p` line and the `c` line
+/// after it, leaving out pid `own`; every other line is skipped.
+fn parse_holders(out: &str, own: i32) -> Holders {
+    let mut found: Vec<Holder> = Vec::new();
+    let mut current = false;
+    for line in out.lines() {
+        if let Some(pid) = line.strip_prefix('p') {
+            current = false;
+            if let Ok(pid) = pid.parse::<i32>()
+                && pid != own
+                && !found.iter().any(|holder| holder.pid == pid)
+            {
+                found.push(Holder {
+                    pid,
+                    program: String::new(),
+                });
+                current = true;
+            }
+        } else if let Some(program) = line.strip_prefix('c')
+            && current
+            && let Some(holder) = found.last_mut()
+        {
+            holder.program = program
+                .chars()
+                .filter(|c| printable(*c))
+                .take(PROGRAM_MAX)
+                .collect();
+        }
+    }
+    let more = found.len().saturating_sub(HOLDERS_SHOWN);
+    found.truncate(HOLDERS_SHOWN);
+    Holders { named: found, more }
+}
+
+/// Ends a reading's program, which this process spawned as the leader of a group of its own and
+/// has not reaped, so its pid, and with it the group's id, is still its own: one SIGKILL to that
+/// group, so what the program started cannot keep its pipes open, then [`reap_reading`].
+fn end_reading(child: Child) {
+    // SAFETY: getpgrp takes no arguments.
+    let ours = unsafe { libc::getpgrp() };
+    if let Ok(pgid) = i32::try_from(child.id())
+        && pgid > 1
+        && pgid != ours
+    {
+        // SAFETY: killpg takes a group id and a signal and no pointers; the group is led by our
+        // own unreaped child, so its id cannot have been reused.
+        let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    }
+    reap_reading(child);
+}
+
+/// One SIGKILL to a reading's program alone, which std sends only while it has not reaped it,
+/// then its reap. A program the kernel holds is reaped by a thread of its own, so the owner never
+/// waits on it.
+fn reap_reading(mut child: Child) {
+    let _ = child.kill();
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = thread::Builder::new()
+            .name("hq-command-holders-reap".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+}
+
 /// The output's lock: a shared `flock` on the open description of a run's output file, taken
 /// before the spawn; see the module doc. It names the file it locked, so a probe of another file
-/// at that path says held.
+/// at that path says held. It compares the device as well as the inode: it lives in one process,
+/// which keeps the file open, so its volume cannot be mounted again under it.
 #[derive(Debug)]
 pub(super) struct HeldOutput {
     path: PathBuf,
@@ -839,6 +1419,16 @@ pub(super) struct HeldOutput {
 }
 
 impl HeldOutput {
+    /// Whether the path still names this file, so a reading by path reads this file's holders. A
+    /// symlink there has an inode of its own, so it names another file.
+    fn still_named(&self) -> Result<(), String> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) if meta.dev() == self.dev && meta.ino() == self.ino => Ok(()),
+            Ok(_) => Err("the output path names another file".to_string()),
+            Err(_) => Err("the output path is gone".to_string()),
+        }
+    }
+
     /// Takes the shared lock on `out`, the output file opened at `path` that the child gets as
     /// its stdout and stderr.
     fn lock(path: &Path, out: &File) -> io::Result<Self> {
@@ -867,8 +1457,8 @@ impl HeldOutput {
     /// Whether no descriptor of the locked description is open in any process: an exclusive lock
     /// on a new open of the same file is granted at once. A path that cannot be opened without
     /// following a symlink, that names no regular file (a FIFO there opens at once and is
-    /// refused), or that names another file, says held. The probe's own lock goes with its
-    /// descriptor on return.
+    /// refused), or that names another file, says held. The probe gives its own lock back before
+    /// it returns ([`exclusive_at_once`]).
     pub(super) fn is_free(&self) -> bool {
         let Ok(file) = open_regular(&self.path, File::options().read(true)) else {
             return false;
@@ -876,9 +1466,7 @@ impl HeldOutput {
         let same = file
             .metadata()
             .is_ok_and(|meta| meta.dev() == self.dev && meta.ino() == self.ino);
-        // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
-        // call.
-        same && unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
+        same && matches!(exclusive_at_once(&file), Ok(true))
     }
 
     /// The locked file's size now, read through this lock's own descriptor of it, so a moved or
@@ -921,7 +1509,7 @@ fn open_regular(path: &Path, options: &mut fs::OpenOptions) -> io::Result<File> 
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other("the output path names no regular file"));
+        return Err(io::Error::other("the path names no regular file"));
     }
     Ok(file)
 }
@@ -932,40 +1520,171 @@ pub(super) const OUTPUT_REPLACED: &str =
 /// Why the output probe refuses a run whose output has no identity file beside it.
 pub(super) const OUTPUT_ID_MISSING: &str = "the run's output identity file is missing, so the file at its path is not shown to be the \
      one its child got";
-/// The most bytes an identity file is read for: two decimal numbers, a space and a newline.
-const OUTPUT_ID_MAX: u64 = 64;
+/// Why the output and hold probes refuse a run whose identity file does not parse.
+pub(super) const OUTPUT_ID_UNPARSED: &str =
+    "the run's output identity file does not hold a device and an inode";
+/// Why the hold probe refuses a run whose identity file records no hold file: no lock of its
+/// child can be asked for.
+pub(super) const HOLD_ID_ABSENT: &str =
+    "the run's output identity file records no hold file, so the run was started without one";
+/// Why the hold probe refuses a hold path that names another file than the run's child got.
+pub(super) const HOLD_REPLACED: &str =
+    "the run's hold path names another file than the one its child got";
+/// The widest identity line: four decimal numbers of at most 20 digits, three spaces and a
+/// newline. A read takes one byte more, so a longer file fails to parse.
+const OUTPUT_ID_MAX: u64 = 4 * 20 + 3 + 1;
 
 /// Whether no process holds a lock on the output file at `path`: an exclusive lock on a new
 /// open of it is granted at once. A run's child keeps the shared lock its service took on its
 /// stdout for as long as any process holds a descriptor of that open, so the lock outlives a
-/// restart of the service. The lock is asked for only once the file at the path has the device
-/// and inode its identity file records ([`store::output_id_path`]): a file put at the path later
-/// says nothing of the one the child got. `Ok(false)` when a lock is held; `Err` when the path is
-/// gone, is a symlink or names no regular file, when the identity file is missing, unreadable or
-/// names another file, or when the lock cannot be asked for. A gone file is not free: an unlinked
-/// file can still be held. The probe's own lock goes with its descriptor on return.
+/// restart of the service. The lock is asked for only once the file at the path has the inode its
+/// identity file records ([`store::output_id_path`]): a file put at the path later says nothing of
+/// the one the child got. Only the inode is compared. macOS gives a volume its device number when
+/// it mounts it, so the number may differ after a reboot or a remount. The run's folder is on one
+/// volume, and an inode in use is never given to another file there, so a file with the recorded
+/// inode is the child's file, and a reused inode means that file is gone. `Ok(false)` when a lock
+/// is held; `Err` when the path is gone, is a symlink or names no regular file, when the identity
+/// file is missing, unreadable or names another inode, or when the lock cannot be asked for. A
+/// gone file is not free: an unlinked file can still be held. The probe gives its own lock back
+/// before it returns ([`exclusive_at_once`]).
 pub(super) fn output_free_at(path: &Path) -> Result<bool, String> {
     let file = open_regular(path, File::options().read(true))
         .map_err(|e| format!("cannot open the run's output file: {e}"))?;
-    let (dev, ino) = read_output_id(path)?;
+    let ino = read_output_id(path)?.ino;
     let meta = file
         .metadata()
         .map_err(|e| format!("cannot read the run's output file: {e}"))?;
-    if meta.dev() != dev || meta.ino() != ino {
+    if meta.ino() != ino {
         return Err(OUTPUT_REPLACED.to_string());
     }
+    exclusive_at_once(&file)
+        .map_err(|e| format!("cannot ask for the lock on the run's output file: {e}"))
+}
+
+/// Whether no open copy of the hold file of the run whose output is at `output` holds a lock: an
+/// exclusive lock on a new open of [`store::hold_path`] is granted at once. The run's child
+/// inherits a shared lock on that file ([`hold_for_child`]), and every copy of its descriptor,
+/// wherever it went, keeps the lock, so the reading outlives a restart of the service. As with
+/// [`output_free_at`], the lock is asked for only once the file at the path has the inode the
+/// identity file records, and only the inode is compared. `Ok(false)` when a lock is held; `Err`
+/// when the identity file is missing, unparsed or records no hold file ([`HOLD_ID_ABSENT`]), when
+/// the path is gone, is a symlink, names no regular file or names another inode
+/// ([`HOLD_REPLACED`]), or when the lock cannot be asked for. The probe gives its own lock back
+/// before it returns ([`exclusive_at_once`]).
+pub(super) fn hold_free_at(output: &Path) -> Result<bool, String> {
+    let file = open_hold(output)?;
+    exclusive_at_once(&file)
+        .map_err(|e| format!("cannot ask for the lock on the run's hold file: {e}"))
+}
+
+/// A read-only open of the hold file beside `output`, through [`open_regular`], only while it has
+/// the inode the identity file records. The identity is read first, so a run started without a
+/// hold file gets [`HOLD_ID_ABSENT`]. A path that is gone, is a symlink or names no regular file
+/// gets [`HOLD_REPLACED`], as another inode does: no later reading of that path can pass.
+fn open_hold(output: &Path) -> Result<File, String> {
+    let ino = read_output_id(output)?
+        .hold_ino
+        .ok_or_else(|| HOLD_ID_ABSENT.to_string())?;
+    let file =
+        open_regular(&store::hold_path(output), File::options().read(true)).map_err(|e| {
+            // A path that is gone, is a symlink or names no regular file never reads free again.
+            let gone = e.kind() == io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ELOOP)
+                || e.raw_os_error().is_none();
+            if gone {
+                HOLD_REPLACED.to_string()
+            } else {
+                format!("cannot open the run's hold file: {e}")
+            }
+        })?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot read the run's hold file: {e}"))?;
+    if meta.ino() != ino {
+        return Err(HOLD_REPLACED.to_string());
+    }
+    Ok(file)
+}
+
+/// The run's hold file for its child: [`open_hold`]'s open moved to a descriptor at or above
+/// [`HELD_FD_FLOOR`], close-on-exec here, under a shared `flock` ([`share_within`]). The first
+/// open is closed before the return, and so is the moved one on an error. The caller passes the
+/// descriptor to the child through [`hold_in_child`] and closes it once the command is dropped
+/// after the spawn, so no descriptor of the service holds the lock after it. Only `flock`: an
+/// fcntl record lock belongs to a process, and no child inherits it.
+fn hold_for_child(output: &Path) -> Result<OwnedFd, String> {
+    #[cfg(test)]
+    hold_steps::seen(hold_steps::HoldStep::Open);
+    let file = open_hold(output)?;
+    // SAFETY: `fcntl` with F_DUPFD_CLOEXEC reads only the descriptor it is given, which `file`
+    // keeps open for the call.
+    let moved = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, HELD_FD_FLOOR) };
+    if moved == -1 {
+        let e = io::Error::last_os_error();
+        return Err(format!("cannot move the run's hold file: {e}"));
+    }
+    // SAFETY: `moved` is a new descriptor that nothing else owns.
+    let held = unsafe { OwnedFd::from_raw_fd(moved) };
+    drop(file);
+    share_within(&held, HOLD_SHARE_BOUND)
+        .map_err(|e| format!("cannot lock the run's hold file: {e}"))?;
+    Ok(held)
+}
+
+/// How long [`hold_for_child`] tries the hold file's shared lock while another holds it. A probe
+/// of the hold file ([`hold_free_at`]) holds its exclusive lock only between two calls
+/// ([`exclusive_at_once`]), so it is normally gone by the next try. The bound leaves room for a
+/// probing thread that the scheduler pauses between those calls, or for another probe that has
+/// just taken the lock again. It also keeps a process that holds the lock for good from holding up
+/// the start, which then fails as any other failed lock does.
+const HOLD_SHARE_BOUND: Duration = Duration::from_millis(50);
+/// The pause between two tries of the hold file's shared lock.
+const HOLD_SHARE_PAUSE: Duration = Duration::from_millis(1);
+
+/// Takes a shared `flock` on `held` without waiting, tried again every [`HOLD_SHARE_PAUSE`] while
+/// another open holds a lock or a signal cut the call, until `bound` has passed since the first
+/// refusal. Any other error, or the last try's, comes back.
+fn share_within(held: &OwnedFd, bound: Duration) -> io::Result<()> {
+    // Counted from the first refusal, so the try after it always comes.
+    let mut deadline = None;
+    loop {
+        #[cfg(test)]
+        hold_steps::seen(hold_steps::HoldStep::Share);
+        // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open for the
+        // call.
+        if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        let busy = matches!(e.raw_os_error(), Some(libc::EWOULDBLOCK | libc::EINTR));
+        let deadline = *deadline.get_or_insert_with(|| Instant::now() + bound);
+        if !busy || Instant::now() >= deadline {
+            return Err(e);
+        }
+        thread::sleep(HOLD_SHARE_PAUSE);
+    }
+}
+
+/// Whether an exclusive lock on `file` is granted at once, `Ok(false)` when another holds a lock.
+/// A granted lock is given back before the return. A lock belongs to the open file, and a child
+/// forked meanwhile holds a copy of its descriptor until its exec, so a close alone would leave
+/// the lock held through that copy and the next probe would read the file as held. A failed
+/// unlock leaves the close to free it.
+fn exclusive_at_once(file: &File) -> io::Result<bool> {
+    #[cfg(test)]
+    forked_copies::keep(file);
     // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
     // call.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        // SAFETY: as above.
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
         return Ok(true);
     }
     let e = io::Error::last_os_error();
     if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
         return Ok(false);
     }
-    Err(format!(
-        "cannot ask for the lock on the run's output file: {e}"
-    ))
+    Err(e)
 }
 
 /// The size now of the run output file at `path`, read through an open that follows no symlink
@@ -983,9 +1702,39 @@ pub(super) fn output_size_at(path: &Path) -> Result<Option<u64>, String> {
         .map_err(|e| format!("cannot read the size of the run's output file: {e}"))
 }
 
-/// The device and inode the identity file beside `output` records, read through an open that
-/// follows no symlink and never waits, only from a regular file.
-fn read_output_id(output: &Path) -> Result<(u64, u64), String> {
+/// What an identity file records: the output file's inode and, for a run started with a hold
+/// file, the hold file's inode. The devices are parsed but not kept; [`output_free_at`] says why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OutputId {
+    ino: u64,
+    hold_ino: Option<u64>,
+}
+
+/// Parses one whole identity line: `dev ino\n` for a run started without a hold file, or
+/// `dev ino hold_dev hold_ino\n` for one started with it. A line with no newline, with another
+/// count of numbers, or with anything that is not a number, is `None`.
+fn parse_output_id(text: &str) -> Option<OutputId> {
+    let numbers: Vec<u64> = text
+        .strip_suffix('\n')?
+        .split(' ')
+        .map(|word| word.parse().ok())
+        .collect::<Option<_>>()?;
+    match numbers[..] {
+        [_, ino] => Some(OutputId {
+            ino,
+            hold_ino: None,
+        }),
+        [_, ino, _, hold_ino] => Some(OutputId {
+            ino,
+            hold_ino: Some(hold_ino),
+        }),
+        _ => None,
+    }
+}
+
+/// What the identity file beside `output` records, read through an open that follows no symlink
+/// and never waits, only from a regular file ([`parse_output_id`]).
+fn read_output_id(output: &Path) -> Result<OutputId, String> {
     let path = store::output_id_path(output);
     let file = match open_regular(&path, File::options().read(true)) {
         Ok(file) => file,
@@ -993,25 +1742,23 @@ fn read_output_id(output: &Path) -> Result<(u64, u64), String> {
         Err(e) => return Err(format!("cannot open the run's output identity file: {e}")),
     };
     let mut text = String::new();
-    file.take(OUTPUT_ID_MAX)
+    file.take(OUTPUT_ID_MAX + 1)
         .read_to_string(&mut text)
         .map_err(|e| format!("cannot read the run's output identity file: {e}"))?;
-    let parsed = text
-        .strip_suffix('\n')
-        .and_then(|line| line.split_once(' '))
-        .and_then(|(dev, ino)| Some((dev.parse().ok()?, ino.parse().ok()?)));
-    parsed.ok_or_else(|| {
-        "the run's output identity file does not hold a device and an inode".to_string()
-    })
+    parse_output_id(&text).ok_or_else(|| OUTPUT_ID_UNPARSED.to_string())
 }
 
-/// Writes the device and inode of `out`, the output file just made at `output`, to the identity
-/// file beside it, made new with mode 0600, and syncs the file and its folder, so a later service
-/// reads it whatever happened since.
-fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
+/// Writes the device and inode of `out`, the output file just made at `output`, and of `hold`,
+/// the hold file just made beside it, to the identity file beside them, made new with mode 0600,
+/// and syncs the file and their folder, so a later service reads it whatever happened since. The
+/// folder's sync also makes the empty hold file's entry durable.
+fn write_output_id(output: &Path, out: &File, hold: &File) -> Result<(), String> {
     let meta = out
         .metadata()
         .map_err(|e| format!("cannot read the output file: {e}"))?;
+    let held = hold
+        .metadata()
+        .map_err(|e| format!("cannot read the hold file: {e}"))?;
     let path = store::output_id_path(output);
     let mut file = File::options()
         .create_new(true)
@@ -1020,8 +1767,15 @@ fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(&path)
         .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
-    file.write_all(format!("{} {}\n", meta.dev(), meta.ino()).as_bytes())
-        .and_then(|()| file.sync_all())
+    let line = format!(
+        "{} {} {} {}\n",
+        meta.dev(),
+        meta.ino(),
+        held.dev(),
+        held.ino()
+    );
+    file.write_all(line.as_bytes())
+        .and_then(|()| durable::sync_file(&file))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     match output.parent() {
         Some(dir) => store::sync_dir(dir).map_err(|e| format!("{e:#}")),
@@ -1029,9 +1783,13 @@ fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
     }
 }
 
-/// Opens a run's output file to append, made new with mode 0600; its folder is the run's own.
-/// A file or a symlink that already stands there is refused: it is not this run's. Its identity
-/// file is written and synced before it returns, so before any child can get the file.
+/// Makes the run's output file at `output` new and opens it to append, with mode 0600 less the
+/// umask, after making its folder when it is missing. Anything that already stands at the path, a
+/// symlink too, is refused. The hold file ([`store::hold_path`]) is made new beside it the same
+/// way, empty, and closed. `Ok` only once the identity file is made new beside them, written and
+/// synced, and their folder synced, so the identity stands before any child can get the file. An
+/// error after the output file is made leaves that file, and maybe the hold file and the identity
+/// file, behind.
 pub(super) fn open_output(output: &Path) -> Result<File, String> {
     if let Some(dir) = output.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -1042,17 +1800,27 @@ pub(super) fn open_output(output: &Path) -> Result<File, String> {
         .mode(0o600)
         .open(output)
         .map_err(|e| format!("cannot open {}: {e}", output.display()))?;
-    write_output_id(output, &file)?;
+    let hold_path = store::hold_path(output);
+    let hold = File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&hold_path)
+        .map_err(|e| format!("cannot make {}: {e}", hold_path.display()))?;
+    write_output_id(output, &file, &hold)?;
     Ok(file)
 }
 
 /// Spawns `cmd` with stdin null, in a session of its own (see [`own_session`]), with `out`, the
 /// output file opened at `path`, as its stdout and stderr under the output's lock, and the held
-/// pipe's write end kept, as [`CommandRunner`] starts a run.
+/// pipe's write end and the hold file kept ([`hold_for_child`]), as [`CommandRunner`] starts a
+/// run. `out` comes from [`open_output`], which made the hold file and the identity beside it.
 /// The held pipe and the spawn happen under [`SPAWNING`], so neither this child nor a run of the
 /// runner inherits the other's held pipe. The caller reaps the child. An error means no child is
 /// left: std reaps a child whose exec failed before it reports the error.
 pub(super) fn spawn_logged(mut cmd: Command, out: File, path: &Path) -> Result<Logged, String> {
+    let hold = hold_for_child(path)?;
     let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
     let HeldPipe { read, write } = match HeldPipe::new() {
         Ok(held) => held,
@@ -1065,15 +1833,17 @@ pub(super) fn spawn_logged(mut cmd: Command, out: File, path: &Path) -> Result<L
         HeldOutput::lock(path, &out).map_err(|e| format!("cannot lock the output file: {e}"))?;
     own_session(&mut cmd);
     hold_in_child(&mut cmd, write.as_fd());
+    hold_in_child(&mut cmd, hold.as_fd());
     cmd.stdin(Stdio::null()).stdout(out).stderr(err_out);
     let (ended, held_end) = mpsc::channel();
     let watch = spawn_held_watch(read, ended)
         .map_err(|e| format!("cannot start the held-pipe watch: {e}"))?;
     let spawned = cmd.spawn();
-    // The command goes before our write end, so only the child's copies of the output file and
-    // of the write end remain.
+    // The command goes before our write end and our hold file, so only the child's copies of
+    // the output file, the write end and the hold file remain.
     drop(cmd);
     drop(write);
+    drop(hold);
     drop(spawning);
     match spawned {
         Ok(child) => Ok(Logged {
@@ -1154,11 +1924,13 @@ fn spawn_held_watch(
         })
 }
 
-/// A live run as a cancel reaches it: its owner's kqueue and its decision.
+/// A live run as a cancel reaches it: its owner's kqueue, its decision, and the flag an accepted
+/// cancel sets.
 #[derive(Clone)]
 struct Live {
     kq: Arc<Kqueue>,
     decision: Arc<Decision>,
+    stop_run: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Default)]
@@ -1170,6 +1942,13 @@ struct Seen {
     kill_at: Option<(Instant, KillCause)>,
     /// The owner tried the run's SIGKILL, sent or not, so it never tries again.
     kill_tried: bool,
+    /// Set once an operator's `stop-run` was accepted ([`Runner::cancel`]), so an owner that
+    /// polls, or one whose post of that cancel was lost, tells it from a decision the output bound
+    /// or the run limit made itself.
+    stop_run: Arc<AtomicBool>,
+    /// [`prove_leader`] read a cancel's event while it drained the kqueue, so the owner's wait
+    /// loop takes it next, as if it had read the event itself.
+    cancel_heard: bool,
 }
 
 /// What an owner came to.
@@ -1178,9 +1957,11 @@ struct Ended {
     end: Final,
     /// Why the run's own evidence keeps the slot, whether or not a cancel won; `None` only for a
     /// run reaped with an empty group and a closed held pipe.
-    held: Option<&'static str>,
+    held: Option<HeldReason>,
     /// The held-pipe watch has stopped, at end of file or on a read error, so it can be joined.
     reader_done: bool,
+    /// The held-pipe watch read no error, so the pipe's read end can still show its end of file.
+    pipe_readable: bool,
     signals: u32,
     kills: u32,
     /// The output bound sent the run's one SIGTERM.
@@ -1193,7 +1974,10 @@ struct Ended {
 }
 
 /// How long an owner waits for the group after the reap, its run's output bound, its run limit
-/// (`None` for none), the grace before a SIGKILL, and the call that sends that SIGKILL.
+/// (`None` for none), the grace before a SIGKILL, the call that sends that SIGKILL, how soon a
+/// SIGTERM of the bound or the limit that a later try may still send is tried again, how many
+/// tries that read nothing of the process table each of them gets at that pace, and how soon it is
+/// tried again past them.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     group: Duration,
@@ -1201,6 +1985,9 @@ struct Limits {
     run: Option<Duration>,
     grace: Duration,
     kill: SendKill,
+    retry: Duration,
+    tries: u32,
+    unenforced_retry: Duration,
 }
 
 /// What an owner thread takes; held aside so a failed thread spawn can still run it in place.
@@ -1211,9 +1998,15 @@ struct OwnerTask {
     report: Box<dyn RunReport>,
     output_end: mpsc::Receiver<io::Result<()>>,
     reader: JoinHandle<()>,
+    /// The runner's own read end of the held pipe, handed to the service at a `no-eof` end.
+    held_read: Option<OwnedFd>,
     output: HeldOutput,
     limits: Limits,
+    /// Reads who holds the run's output at a `no-eof` end.
+    read_holders: ReadHolders,
     live: Arc<Mutex<HashMap<RunId, Live>>>,
+    /// The run's [`Live::stop_run`].
+    stop_run: Arc<AtomicBool>,
     detached: Arc<AtomicUsize>,
     unproven: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
@@ -1228,15 +2021,7 @@ impl OwnerTask {
         let report = &self.report;
         let max = self.limits.output.max;
         let limit = self.limits.run.unwrap_or_default();
-        let mut heard = |note: Note| match note {
-            Note::OutputPassed(size, signal) => {
-                report.output_passed(size, max, signal == Signal::Sent, signal.errno());
-            }
-            Note::RunLimit { signal, earlier } => {
-                report.run_limit_passed(limit, signal == Signal::Sent, earlier, signal.errno());
-            }
-            Note::Kill(cause, tried) => report.killed(cause, tried.map_err(Signal::withheld)),
-        };
+        let mut heard = |note: Note| tell(&**report, max, limit, &noted, note);
         let caught = panic::catch_unwind(AssertUnwindSafe(|| {
             own(
                 &mut self.sys,
@@ -1244,7 +2029,7 @@ impl OwnerTask {
                 &self.output_end,
                 &self.output,
                 self.limits,
-                &noted,
+                &self.stop_run,
                 &mut heard,
             )
         }));
@@ -1255,10 +2040,11 @@ impl OwnerTask {
                 end: if self.sys.decision().settle() {
                     Final::Cancelled(noted.get())
                 } else {
-                    Final::FailedHeld(OWNER_FAILED)
+                    Final::FailedHeld(HeldReason::OwnerFailed)
                 },
-                held: Some(OWNER_FAILED),
+                held: Some(HeldReason::OwnerFailed),
                 reader_done: false,
+                pipe_readable: false,
                 signals: 0,
                 kills: 0,
                 bounded: false,
@@ -1282,6 +2068,14 @@ impl OwnerTask {
         if ended.held.is_some() {
             self.unproven.fetch_add(1, Ordering::SeqCst);
         }
+        // One bounded reading, before the end, with no lock of the service held.
+        if ended.held == Some(HeldReason::NoEof) {
+            let reading = self
+                .output
+                .still_named()
+                .and_then(|()| (self.read_holders)(&self.output.path, self.sys.own_pid()));
+            self.report.holders_read(reading);
+        }
         self.signals
             .fetch_add(ended.signals as usize, Ordering::SeqCst);
         self.kills.fetch_add(ended.kills as usize, Ordering::SeqCst);
@@ -1289,6 +2083,15 @@ impl OwnerTask {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
+        // Before the end, so no reading of the kept claim finds it without its pipe. A read end
+        // that cannot be made non-blocking is dropped: only the attested form frees the claim.
+        if ended.held == Some(HeldReason::NoEof)
+            && ended.pipe_readable
+            && let Some(read) = self.held_read.take()
+            && let Ok(pipe) = KeptPipe::new(read)
+        {
+            self.report.keep_held_pipe(pipe);
+        }
         match ended.end {
             Final::Cancelled(code) if ended.bounded => {
                 let killed = ended.kills > 0;
@@ -1303,9 +2106,27 @@ impl OwnerTask {
     }
 }
 
-/// What an owner hears besides the end, each at most once per run: the output bound's act with
-/// its size, the run limit's act, and the try at the run's SIGKILL.
+/// Passes what the owner heard to the run's report: the reap's exit code goes to `noted`, every
+/// other note to its report method, with the output bound `max` and the run limit `limit`.
+fn tell(report: &dyn RunReport, max: u64, limit: Duration, noted: &Cell<Option<i32>>, note: Note) {
+    match note {
+        Note::Reaped(code) => noted.set(code),
+        Note::OutputPassed(size, signal) => {
+            report.output_passed(size, max, signal == Signal::Sent, signal.errno());
+        }
+        Note::RunLimit { signal, earlier } => {
+            report.run_limit_passed(limit, signal == Signal::Sent, earlier, signal.errno());
+        }
+        Note::Kill(cause, tried) => report.killed(cause, tried.map_err(Signal::withheld)),
+        Note::Unenforced(stop, tries) => report.unenforced(stop, tries),
+    }
+}
+
+/// What an owner hears besides the end: the reap's exit code, the output bound's act with its
+/// size, the run limit's act, and the try at the run's SIGKILL, each at most once per run; and
+/// each stop that reached its cap of unread tries with that count, at most once per stop.
 enum Note {
+    Reaped(Option<i32>),
     OutputPassed(u64, Signal),
     RunLimit {
         signal: Signal,
@@ -1313,15 +2134,59 @@ enum Note {
         earlier: bool,
     },
     Kill(KillCause, Result<KillProof, Signal>),
+    Unenforced(Unenforced, u32),
+}
+
+impl Note {
+    /// Whether a later try of the bound or the limit has news in this: anything but another try
+    /// that could not read the process table, or, for the limit, the run's SIGTERM found sent by
+    /// another cause since its first try.
+    fn told_again(&self) -> bool {
+        match self {
+            Note::OutputPassed(_, signal)
+            | Note::RunLimit {
+                signal,
+                earlier: false,
+            } => *signal != Signal::Unread,
+            Note::RunLimit { earlier: true, .. } | Note::Unenforced(..) => true,
+            Note::Reaped(_) | Note::Kill(..) => false,
+        }
+    }
+}
+
+/// `note` as a try of the bound or the limit hears it: all of a first try, and of a later try
+/// (`again`) only its news ([`Note::told_again`]), so the audit says each try's news once.
+fn heard_by(again: bool, note: &mut dyn FnMut(Note)) -> impl FnMut(Note) {
+    move |heard: Note| {
+        if !again || heard.told_again() {
+            note(heard);
+        }
+    }
+}
+
+/// What one try of the output bound's act or the run limit's act came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    /// It sent the run's one SIGTERM and decided the run cancelled.
+    Stopped,
+    /// Nothing was sent, by it or before it, and a later try may prove the run: it is tried again.
+    Again,
+    /// It is over: it stopped nothing, and no later try would change that.
+    Over,
 }
 
 /// An owner's timed acts: the next read of the output's size (`None` once the bound has acted),
-/// the run limit (`None` when there is none or once it has acted), and what the bound and the
-/// limit did.
+/// the run limit (`None` when there is none or once it has acted), whether each was tried, how
+/// many tries of each read nothing of the process table, and what the bound and the limit did. A
+/// try that may still send its SIGTERM sets its time again.
 #[derive(Debug)]
 struct Due {
     next_read: Option<Instant>,
     term_at: Option<Instant>,
+    bound_tried: bool,
+    limit_tried: bool,
+    bound_unread: u32,
+    limit_unread: u32,
     bounded: bool,
     limited: bool,
 }
@@ -1331,15 +2196,24 @@ impl Due {
         Self {
             next_read: from.checked_add(limits.output.poll),
             term_at: limits.run.and_then(|max| from.checked_add(max)),
+            bound_tried: false,
+            limit_tried: false,
+            bound_unread: 0,
+            limit_unread: 0,
             bounded: false,
             limited: false,
         }
     }
 
-    /// How long the owner may wait for an event before its next timed act; `None` blocks.
+    /// How long the owner may wait for an event before its next timed act; `None` blocks. After
+    /// the run's SIGTERM, with no SIGKILL armed or tried, it looks again every [`OUTPUT_POLL`], so
+    /// an operator's stop whose post to it failed still arms its SIGKILL ([`accept_cancel`]).
     fn wait(&self, seen: &Seen) -> Option<Duration> {
         let kill_at = seen.kill_at.map(|(at, _)| at);
-        let next = [self.next_read, self.term_at, kill_at]
+        let look = Instant::now()
+            .checked_add(OUTPUT_POLL)
+            .filter(|_| seen.signals > 0 && kill_at.is_none() && !seen.kill_tried);
+        let next = [self.next_read, self.term_at, kill_at, look]
             .into_iter()
             .flatten()
             .min()?;
@@ -1352,18 +2226,22 @@ impl Due {
 /// output bound or the run limit, and with one SIGKILL at most after the grace, for an accepted
 /// cancel or the run limit; reaps, waits for the group to empty and for no process to hold the
 /// output, and says how the run ends.
-/// `noted` gets the exit code as soon as the reap gives it, so an owner that panics after still
-/// reports it. `note` hears the bound's act, the limit's act and the SIGKILL's try.
+/// `stop_run` is the run's [`Live::stop_run`]. `note` hears the exit code as soon as the reap
+/// gives it, so an owner that panics after still reports it, and the bound's act, the limit's act
+/// and the SIGKILL's try.
 fn own(
     sys: &mut dyn Sys,
     w: &Watch,
     output_end: &mpsc::Receiver<io::Result<()>>,
     output: &HeldOutput,
     limits: Limits,
-    noted: &Cell<Option<i32>>,
+    stop_run: &Arc<AtomicBool>,
     note: &mut dyn FnMut(Note),
 ) -> Ended {
-    let mut seen = Seen::default();
+    let mut seen = Seen {
+        stop_run: Arc::clone(stop_run),
+        ..Seen::default()
+    };
     let mut uncertain = false;
     match w.watch {
         Ok(()) => {}
@@ -1372,7 +2250,12 @@ fn own(
     }
     let mut due = Due::new(limits, Instant::now());
     while !seen.exit && !uncertain {
-        match sys.next_event(due.wait(&seen)) {
+        let event = if std::mem::take(&mut seen.cancel_heard) {
+            Ok(Some(Event::Cancel))
+        } else {
+            sys.next_event(due.wait(&seen))
+        };
+        match event {
             Ok(Some(Event::Exit)) => seen.exit = true,
             // Signalled only for a cancel the decision accepted, never for the event alone.
             Ok(Some(Event::Cancel)) => {
@@ -1396,13 +2279,20 @@ fn own(
     };
     // From here on nothing is signalled: once reaped, the pid may be reused.
     let code = waited.ok().and_then(exit_code);
-    noted.set(code);
+    note(Note::Reaped(code));
     let pgid = match w.identity {
         Identity::Proven(info) if waited.is_ok() => Some(info.pgid),
         Identity::Proven(_) | Identity::Mismatch | Identity::Unreadable => None,
     };
-    let (eof, reader_done, group_empty) = settle(sys, pgid, output_end, output, limits.group);
-    let completed = completion(w, waited.is_ok(), code, uncertain, eof, group_empty);
+    let settled = settle(sys, pgid, output_end, output, limits.group);
+    let completed = completion(
+        w,
+        waited.is_ok(),
+        code,
+        uncertain,
+        settled.eof,
+        settled.group_empty,
+    );
     // Taken after all the evidence, so a cancel accepted at any moment before decides the end.
     let end = if sys.decision().settle() {
         Final::Cancelled(code)
@@ -1411,8 +2301,9 @@ fn own(
     };
     Ended {
         end,
-        held: held_reason(&completed),
-        reader_done,
+        held: completed.held(),
+        reader_done: settled.reader_done,
+        pipe_readable: settled.readable,
         signals: seen.signals,
         kills: seen.kills,
         bounded: due.bounded,
@@ -1427,8 +2318,10 @@ fn own(
 
 /// Waits for the exit when the kqueue cannot tell it: a reap that does not wait, every
 /// [`GROUP_POLL`], the one SIGTERM for a cancel the decision accepted, and the timed acts of
-/// `due` on their schedule. A decision the bound or the limit made itself is not a cancel's.
-/// Only this poll reaps, so the pid stays the run's while a signal's checks run. The reap's
+/// `due` on their schedule. A decision the bound or the limit made itself is not a cancel's; an
+/// operator's `stop-run` accepted after it is ([`Seen::stop_run`]), and gets its SIGKILL armed.
+/// Only this poll reaps, so the pid stays the run's while a signal's checks run, and once it has
+/// reaped, or its reap failed, the run counts as exited, so nothing after it signals. The reap's
 /// result.
 fn poll_exit(
     sys: &mut dyn Sys,
@@ -1441,12 +2334,15 @@ fn poll_exit(
 ) -> Result<Wait, i32> {
     let mut cancel_tried = false;
     loop {
-        match sys.try_reap(w.pid) {
-            Ok(Some(wait)) => return Ok(wait),
-            Ok(None) => {}
-            Err(e) => return Err(e),
+        if let Some(reaped) = sys.try_reap(w.pid).transpose() {
+            seen.exit = true;
+            return reaped;
         }
-        if !cancel_tried && !due.bounded && !due.limited && sys.decision().cancelled() {
+        let operator = seen.stop_run.load(Ordering::SeqCst);
+        if !cancel_tried
+            && (operator || (!due.bounded && !due.limited))
+            && sys.decision().cancelled()
+        {
             cancel_tried = true;
             signal_for_cancel(sys, w, seen, limits.grace);
         }
@@ -1456,7 +2352,11 @@ fn poll_exit(
 }
 
 /// Takes each of the owner's timed acts that is due, in order: the output's size read against the
-/// bound, the run limit, and the SIGKILL after the grace. It is called only before the reap.
+/// bound, the run limit, and the SIGKILL after the grace. A try of the bound or the limit that may
+/// still send its SIGTERM is due again `limits.retry` later, and past `limits.tries` tries that
+/// read nothing of the process table `limits.unenforced_retry` later, until the run ends
+/// ([`try_again`]). After the run's SIGTERM, an operator's stop accepted since arms its SIGKILL
+/// here too, so one whose post to this owner failed is not lost. It is called only before the reap.
 fn act_when_due(
     sys: &mut dyn Sys,
     w: &Watch,
@@ -1472,13 +2372,48 @@ fn act_when_due(
         if let Some(size) = output.size()
             && size > limits.output.max
         {
-            due.next_read = None;
-            due.bounded |= stop_at_output_bound(sys, w, seen, output, limits, size, note);
+            let act = {
+                let mut heard = heard_by(due.bound_tried, note);
+                stop_at_output_bound(sys, w, seen, output, limits, size, &mut heard)
+            };
+            due.bound_tried = true;
+            due.bounded |= act == Act::Stopped;
+            due.next_read = if act == Act::Again {
+                let unread = &mut due.bound_unread;
+                now.checked_add(try_again(
+                    unread,
+                    limits,
+                    output,
+                    Unenforced::OutputBound,
+                    note,
+                ))
+            } else {
+                None
+            };
         }
     }
     if !seen.exit && due.term_at.is_some_and(|at| now >= at) {
-        due.term_at = None;
-        due.limited |= stop_at_run_limit(sys, w, seen, limits.grace, note);
+        let act = {
+            let mut heard = heard_by(due.limit_tried, note);
+            stop_at_run_limit(sys, w, seen, limits.grace, &mut heard)
+        };
+        due.limit_tried = true;
+        due.limited |= act == Act::Stopped;
+        due.term_at = if act == Act::Again {
+            let unread = &mut due.limit_unread;
+            now.checked_add(try_again(
+                unread,
+                limits,
+                output,
+                Unenforced::RunLimit,
+                note,
+            ))
+        } else {
+            None
+        };
+    }
+    if seen.signals > 0 && !seen.exit && seen.stop_run.load(Ordering::SeqCst) {
+        arm_kill(seen, KillCause::StopRun, limits.grace);
     }
     if let Some((at, cause)) = seen.kill_at
         && !seen.exit
@@ -1494,12 +2429,37 @@ fn act_when_due(
     }
 }
 
-/// The output bound's one act, once the file's `size` passed `limits.output.max`: the run's one
-/// SIGTERM under the checks a cancel uses, and only for a recorded run; then the run is decided
-/// cancelled and its file gets the last line. A run the checks do not prove gets nothing and runs
-/// on. A cancel accepted first keeps its own end, and the SIGTERM sent here is that cancel's, so
-/// its SIGKILL is armed. `note` hears the act, unless a cancel won or the run had already exited.
-/// True when the bound stopped the run.
+/// Counts one more try of `stop` that read nothing of the process table, in `unread`, and says
+/// how soon the next try is due: `limits.retry` below `limits.tries` such tries,
+/// `limits.unenforced_retry` from the cap on, for as long as the run lives. At the cap it appends
+/// [`unenforced_line`] to the run's output and `note` hears [`Note::Unenforced`], once each.
+fn try_again(
+    unread: &mut u32,
+    limits: Limits,
+    output: &HeldOutput,
+    stop: Unenforced,
+    note: &mut dyn FnMut(Note),
+) -> Duration {
+    *unread = unread.saturating_add(1);
+    match (*unread).cmp(&limits.tries) {
+        std::cmp::Ordering::Less => limits.retry,
+        std::cmp::Ordering::Equal => {
+            // The run goes on either way; a line that cannot be written leaves the file.
+            let _ = output.append(&unenforced_line(stop, limits.unenforced_retry));
+            note(Note::Unenforced(stop, *unread));
+            limits.unenforced_retry
+        }
+        std::cmp::Ordering::Greater => limits.unenforced_retry,
+    }
+}
+
+/// One try of the output bound's act, once the file's `size` passed `limits.output.max`: the
+/// run's one SIGTERM under the checks a cancel uses, and only for a recorded run; then the run is
+/// decided cancelled and its file gets the last line. A run the checks do not prove gets nothing
+/// and runs on. A cancel accepted first keeps its own end, and the SIGTERM sent here is that
+/// cancel's, so its SIGKILL is armed. `note` hears the act, unless a cancel won or the run had
+/// already exited. [`Act::Again`] when the checks could not read the run now, so a later try may
+/// send it.
 fn stop_at_output_bound(
     sys: &mut dyn Sys,
     w: &Watch,
@@ -1508,13 +2468,13 @@ fn stop_at_output_bound(
     limits: Limits,
     size: u64,
     note: &mut dyn FnMut(Note),
-) -> bool {
+) -> Act {
     if seen.signals > 0 {
-        return false;
+        return Act::Over;
     }
     if sys.decision().cancelled() {
         signal_for_cancel(sys, w, seen, limits.grace);
-        return false;
+        return Act::Over;
     }
     let signal = if w.recorded {
         signal_group(sys, w, seen)
@@ -1523,47 +2483,57 @@ fn stop_at_output_bound(
     };
     match signal {
         // The run ended by itself: there is nothing to stop.
-        Signal::Exited => return false,
+        Signal::Exited => return Act::Over,
         Signal::Sent => {
             // A cancel accepted since the check above keeps its own end.
             if !sys.decision().cancel_if_open() {
                 arm_kill(seen, KillCause::StopRun, limits.grace);
-                return false;
+                return Act::Over;
             }
             // The run is stopped either way; a line that cannot be written leaves the file.
             let _ = output.append(&bound_line(limits.output.max));
         }
-        Signal::Refused | Signal::KillFailed(_) => {}
+        Signal::Refused | Signal::Unread | Signal::KillFailed(_) => {}
     }
     note(Note::OutputPassed(size, signal));
-    signal == Signal::Sent
+    act_of(signal)
 }
 
-/// The run limit's one act: the run's one SIGTERM under the checks a cancel uses, and only for a
-/// recorded run; then the run is decided cancelled and its SIGKILL armed after `grace`. A run that
-/// already had its SIGTERM, from the output bound or a cancel, gets no second one, but its SIGKILL
-/// is armed now if nothing armed it. A run the checks do not prove gets nothing and runs on. A
+/// What a try of the bound or the limit came to, from the SIGTERM it tried when nothing had
+/// signalled the run before.
+fn act_of(signal: Signal) -> Act {
+    match signal {
+        Signal::Sent => Act::Stopped,
+        Signal::Unread => Act::Again,
+        Signal::Exited | Signal::Refused | Signal::KillFailed(_) => Act::Over,
+    }
+}
+
+/// One try of the run limit's act: the run's one SIGTERM under the checks a cancel uses, and only
+/// for a recorded run; then the run is decided cancelled and its SIGKILL armed after `grace`. A
+/// run that already had its SIGTERM, from the output bound or a cancel, gets no second one, but its
+/// SIGKILL is armed now if nothing armed it. A run the checks do not prove gets nothing and runs on. A
 /// cancel accepted first keeps its own end, and the SIGTERM sent here is that cancel's. `note`
-/// hears the act, unless a cancel won or the run had already exited. True when the limit stopped
-/// the run.
+/// hears the act, unless a cancel won or the run had already exited. [`Act::Again`] when the
+/// checks could not read the run now, so a later try may send it.
 fn stop_at_run_limit(
     sys: &mut dyn Sys,
     w: &Watch,
     seen: &mut Seen,
     grace: Duration,
     note: &mut dyn FnMut(Note),
-) -> bool {
+) -> Act {
     if seen.signals > 0 {
         arm_kill(seen, KillCause::RunLimit, grace);
         note(Note::RunLimit {
             signal: Signal::Refused,
             earlier: true,
         });
-        return false;
+        return Act::Over;
     }
     if sys.decision().cancelled() {
         signal_for_cancel(sys, w, seen, grace);
-        return false;
+        return Act::Over;
     }
     let signal = if w.recorded {
         signal_group(sys, w, seen)
@@ -1571,21 +2541,21 @@ fn stop_at_run_limit(
         Signal::Refused
     };
     match signal {
-        Signal::Exited => return false,
+        Signal::Exited => return Act::Over,
         Signal::Sent => {
             if !sys.decision().cancel_if_open() {
                 arm_kill(seen, KillCause::StopRun, grace);
-                return false;
+                return Act::Over;
             }
             arm_kill(seen, KillCause::RunLimit, grace);
         }
-        Signal::Refused | Signal::KillFailed(_) => {}
+        Signal::Refused | Signal::Unread | Signal::KillFailed(_) => {}
     }
     note(Note::RunLimit {
         signal,
         earlier: false,
     });
-    signal == Signal::Sent
+    act_of(signal)
 }
 
 /// An accepted cancel's act: the run's one SIGTERM under its checks, and its SIGKILL armed after
@@ -1619,17 +2589,29 @@ fn exit_code(wait: Wait) -> Option<i32> {
     }
 }
 
+/// What [`settle`] found when it returned.
+struct Settled {
+    /// No process holds the output: the held pipe reached end of file and the output's lock is
+    /// free.
+    eof: bool,
+    /// The held-pipe watch has stopped, at end of file or on a read error.
+    reader_done: bool,
+    /// The last listing of the group read empty.
+    group_empty: bool,
+    /// The held-pipe watch read no error.
+    readable: bool,
+}
+
 /// Waits up to `bound` for no process to hold the output: the held pipe's end of file, then the
 /// output's lock free. When `pgid` is known it also waits for a listing of the group that reads
-/// empty, reading the group every [`GROUP_POLL`]. Whether no process holds the output, whether
-/// the watch has stopped, and whether the last listing read empty. It sends no signal.
+/// empty, reading the group every [`GROUP_POLL`]. It sends no signal.
 fn settle(
     sys: &mut dyn Sys,
     pgid: Option<i32>,
     output_end: &mpsc::Receiver<io::Result<()>>,
     output: &HeldOutput,
     bound: Duration,
-) -> (bool, bool, bool) {
+) -> Settled {
     let deadline = Instant::now() + bound;
     let mut closed = false;
     let mut reading = true;
@@ -1645,11 +2627,21 @@ fn settle(
         let eof = closed && output.is_free();
         let empty = pgid.is_some_and(|pgid| group_empty(sys, pgid) == Some(true));
         if eof && (empty || pgid.is_none()) {
-            return (eof, true, empty);
+            return Settled {
+                eof,
+                reader_done: true,
+                group_empty: empty,
+                readable: reading,
+            };
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return (eof, closed || !reading, empty);
+            return Settled {
+                eof,
+                reader_done: closed || !reading,
+                group_empty: empty,
+                readable: reading,
+            };
         }
         if closed || !reading {
             thread::sleep(left.min(GROUP_POLL));
@@ -1705,35 +2697,26 @@ fn completion(
     group_empty: bool,
 ) -> Final {
     if !reaped {
-        Final::FailedHeld(NOT_OUR_CHILD)
+        Final::FailedHeld(HeldReason::NotOurChild)
     } else if w.identity == Identity::Mismatch {
         match code {
-            Some(code) => Final::ExitHeld(code, NOT_OUR_CHILD),
-            None => Final::FailedHeld(NOT_OUR_CHILD),
+            Some(code) => Final::ExitHeld(code, HeldReason::NotOurChild),
+            None => Final::FailedHeld(HeldReason::NotOurChild),
         }
     } else if !w.recorded {
-        Final::FailedHeld(SPAWN_UNRECORDED)
+        Final::FailedHeld(HeldReason::SpawnUnrecorded)
     } else if let Some(code) = code {
         if uncertain {
-            Final::ExitHeld(code, WATCH_UNCERTAIN)
+            Final::ExitHeld(code, HeldReason::WatchUncertain)
         } else if !group_empty {
-            Final::ExitHeld(code, GROUP_LIVE)
+            Final::ExitHeld(code, HeldReason::GroupLive)
         } else if !eof {
-            Final::ExitHeld(code, NO_EOF)
+            Final::ExitHeld(code, HeldReason::NoEof)
         } else {
             Final::Released(code)
         }
     } else {
-        Final::FailedHeld(NOT_EXITED)
-    }
-}
-
-/// The reason `end` keeps the slot, or `None` for a release.
-fn held_reason(end: &Final) -> Option<&'static str> {
-    match end {
-        Final::Released(_) => None,
-        Final::ExitHeld(_, reason) | Final::FailedHeld(reason) => Some(*reason),
-        Final::Cancelled(_) => Some(CANCELLED),
+        Final::FailedHeld(HeldReason::NotExited)
     }
 }
 
@@ -1745,6 +2728,9 @@ enum Signal {
     Exited,
     /// A check did not hold, or the run already had that signal: nothing was sent.
     Refused,
+    /// The process table or the `SIGCHLD` setting could not be read now, for a cause other than a
+    /// pid the table no longer has: nothing was sent, and a later try may prove the run.
+    Unread,
     /// `killpg` failed with this errno: nothing was sent.
     KillFailed(i32),
 }
@@ -1754,7 +2740,7 @@ impl Signal {
     fn errno(self) -> Option<i32> {
         match self {
             Signal::KillFailed(e) => Some(e),
-            Signal::Sent | Signal::Exited | Signal::Refused => None,
+            Signal::Sent | Signal::Exited | Signal::Refused | Signal::Unread => None,
         }
     }
 
@@ -1768,16 +2754,21 @@ impl Signal {
                  child, or it already had this signal"
                     .to_string()
             }
+            Signal::Unread => "the process table could not be read now, so the run is not proven \
+                               to be this service's own unreaped child"
+                .to_string(),
             Signal::KillFailed(e) => format!("killpg failed with errno {e}"),
         }
     }
 }
 
-/// The proof a signal to the run's group stands on, read now: the leader is unreaped and no exit
-/// is pending, so its pid, and with it the group id, cannot have been reused; its pid is above 1
+/// The proof a signal to the run's group stands on, read now: the start recorded the run, as a
+/// spawn whose record failed is never signalled; the leader is unreaped and no exit is pending,
+/// so its pid, and with it the group id, cannot have been reused; its pid is above 1
 /// and not ours; its group is its own pid and not ours; and the process table still names us its
 /// parent, with the recorded start time and group. Only the run's owner, which alone reaps the
-/// child and has not yet, calls it. `Err` says why nothing may be sent.
+/// child and has not yet, calls it. A cancel's event read in its drain is kept in
+/// [`Seen::cancel_heard`]. `Err` says why nothing may be sent.
 fn prove_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillProof, Signal> {
     if seen.exit {
         return Err(Signal::Exited);
@@ -1785,13 +2776,19 @@ fn prove_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillPro
     let Identity::Proven(recorded) = w.identity else {
         return Err(Signal::Refused);
     };
+    if !w.recorded {
+        return Err(Signal::Refused);
+    }
     loop {
         match sys.next_event(Some(Duration::ZERO)) {
             Ok(Some(Event::Exit)) => {
                 seen.exit = true;
                 return Err(Signal::Exited);
             }
-            Ok(Some(Event::Cancel | Event::Eof)) => {}
+            // A cancel is kept for the owner's wait loop: a SIGTERM refused here leaves it the
+            // cancel's own try.
+            Ok(Some(Event::Cancel)) => seen.cancel_heard = true,
+            Ok(Some(Event::Eof)) => {}
             // A kqueue that cannot say leaves the reap as the proof: only this owner reaps, and it
             // has not yet, so the pid is still the run's.
             Ok(None) | Err(_) => break,
@@ -1809,10 +2806,14 @@ fn prove_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillPro
         Ok(now) if now.ppid == own && now.start == recorded.start && now.pgid == recorded.pgid => {
             now
         }
+        // ESRCH says the table no longer has the leader, which no later read changes.
+        Err(e) if e != libc::ESRCH => return Err(Signal::Unread),
         _ => return Err(Signal::Refused),
     };
-    if !matches!(sys.children_kept(), Ok(true)) {
-        return Err(Signal::Refused);
+    match sys.children_kept() {
+        Ok(true) => {}
+        Ok(false) => return Err(Signal::Refused),
+        Err(_) => return Err(Signal::Unread),
     }
     Ok(KillProof {
         pid: w.pid,
@@ -1958,8 +2959,91 @@ pub(super) mod counted_kills {
     }
 }
 
+/// A test's look into [`hold_for_child`] on its own thread: once armed, a hook hears each step
+/// just before it is taken, so the test can replace the hold file or lock it at that moment.
 #[cfg(test)]
-mod tests {
+mod hold_steps {
+    use std::cell::RefCell;
+
+    /// The step of [`super::hold_for_child`] that comes next.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum HoldStep {
+        /// The open of the hold file and the check of its inode.
+        Open,
+        /// One try of the shared lock.
+        Share,
+    }
+
+    type Hook = Box<dyn FnMut(HoldStep)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Disarms this thread's hook when dropped, so a test that fails leaves none armed.
+    pub(super) struct Armed;
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            HOOK.with_borrow_mut(|hook| *hook = None);
+        }
+    }
+
+    /// Arms `hook` on this thread until the returned guard is dropped.
+    pub(super) fn arm(hook: impl FnMut(HoldStep) + 'static) -> Armed {
+        HOOK.with_borrow_mut(|armed| *armed = Some(Box::new(hook)));
+        Armed
+    }
+
+    /// Tells this thread's hook, if one is armed, that `step` comes next.
+    pub(super) fn seen(step: HoldStep) {
+        HOOK.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(step);
+            }
+        });
+    }
+}
+
+/// A stand-in for a child forked during a probe: once a test arms it on its thread, each probe
+/// there leaves a duplicate of its descriptor open past its return. A duplicate shares the open
+/// file, as a forked copy does until its exec.
+#[cfg(test)]
+mod forked_copies {
+    use std::cell::RefCell;
+    use std::fs::File;
+
+    thread_local! {
+        static KEPT: RefCell<Option<Vec<File>>> = const { RefCell::new(None) };
+    }
+
+    /// Makes each probe on this thread keep a duplicate of its descriptor from now on.
+    pub(super) fn arm() {
+        KEPT.with_borrow_mut(|kept| *kept = Some(Vec::new()));
+    }
+
+    /// Keeps a duplicate of `file` when this thread is armed.
+    pub(super) fn keep(file: &File) {
+        KEPT.with_borrow_mut(|kept| {
+            if let Some(kept) = kept {
+                kept.push(file.try_clone().expect("a probe's descriptor duplicates"));
+            }
+        });
+    }
+
+    /// How many duplicates this thread keeps open.
+    pub(super) fn kept() -> usize {
+        KEPT.with_borrow(|kept| kept.as_ref().map_or(0, Vec::len))
+    }
+
+    /// Closes every duplicate this thread keeps and stops keeping them.
+    pub(super) fn release() {
+        KEPT.with_borrow_mut(|kept| *kept = None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     //! Real harmless children (`/bin/sh -c`) in owned temp folders, reported to a stand-in for the
     //! service's completion. Every wait is bounded, and every test waits for its owners and its
     //! children before its folder goes.
@@ -1977,7 +3061,55 @@ mod tests {
     const ID: RunId = RunId(1);
     const SH: &str = "/bin/sh";
 
-    type Heard = (Final, Option<&'static str>);
+    /// [`output_free_at`] read again while it says held, for up to 10 s, and its last reading. A
+    /// child that another test forks holds a copy of every open descriptor until its exec closes
+    /// it, so a lock on the output that a run or a test took and never gave back can read held for
+    /// a moment after its holder dropped. Only a held reading is tried again.
+    pub(crate) fn output_free_once_copies_close(path: &Path) -> Result<bool, String> {
+        let patience = Instant::now() + Duration::from_secs(10);
+        loop {
+            match output_free_at(path) {
+                Ok(false) if Instant::now() < patience => thread::sleep(Duration::from_millis(5)),
+                reading => return reading,
+            }
+        }
+    }
+
+    /// `probe` of the run whose output is at `output`, read again while it says held, within
+    /// [`PATIENCE`], and its last reading: for a holder a test just signalled to end, and for the
+    /// copies [`output_free_once_copies_close`] names.
+    fn free_within(
+        probe: fn(&Path) -> Result<bool, String>,
+        output: &Path,
+    ) -> Result<bool, String> {
+        let patience = Instant::now() + PATIENCE;
+        loop {
+            match probe(output) {
+                Ok(false) if Instant::now() < patience => thread::sleep(Duration::from_millis(5)),
+                reading => return reading,
+            }
+        }
+    }
+
+    /// Whether any descriptor of this process names the file at `path`: a check no other test's
+    /// fork can change.
+    fn this_process_has_open(path: &Path) -> bool {
+        let meta = fs::metadata(path).unwrap();
+        // SAFETY: `getdtablesize` only reads this process's descriptor limit.
+        let top = unsafe { libc::getdtablesize() };
+        (0..top).any(|fd| {
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: `fstat` only reads `fd` and, on success, fills the whole `stat`.
+            if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+                return false;
+            }
+            // SAFETY: `fstat` returned 0, so `stat` is filled.
+            let stat = unsafe { stat.assume_init() };
+            u64::try_from(stat.st_dev).ok() == Some(meta.dev()) && stat.st_ino == meta.ino()
+        })
+    }
+
+    type Heard = (Final, Option<HeldReason>);
     type Record = Arc<Mutex<Option<(i32, i32, u64)>>>;
     /// What a run's output bound did: each pass heard, as its size and whether it signalled, and
     /// whether the run ended as stopped by the bound.
@@ -1985,6 +3117,8 @@ mod tests {
     /// What the held pipe's watch tells an owner.
     type HeldEnd = mpsc::Receiver<io::Result<()>>;
     type Notes = Arc<Mutex<Noted>>;
+    /// The held pipe's read end a run handed over at its end, if it did.
+    type Kept = Arc<Mutex<Option<KeptPipe>>>;
 
     /// What a run's run limit and SIGKILL did, as its completion heard it.
     #[derive(Debug, Default)]
@@ -1994,10 +3128,14 @@ mod tests {
         limits: Vec<(bool, bool)>,
         /// Each try at the SIGKILL.
         kills: Vec<(KillCause, Result<KillProof, String>)>,
+        /// Each stop that reached its cap of unread tries, with that count.
+        unenforced: Vec<(Unenforced, u32)>,
         /// The end reason of a run the limit stopped, as the service would record it.
         limited_end: Option<&'static str>,
         /// The end reason of a run the output bound stopped, as the service would record it.
         stopped_end: Option<&'static str>,
+        /// Each reading of who held the output at a `no-eof` end.
+        holders: Vec<HoldersRead>,
     }
 
     /// Stands in for the service's [`Completion`]: it keeps the spawn record and what the output
@@ -2008,6 +3146,7 @@ mod tests {
         ended: mpsc::Sender<Heard>,
         bounded: Bounded,
         notes: Notes,
+        pipe: Kept,
     }
 
     impl Report for Probe {
@@ -2019,7 +3158,7 @@ mod tests {
             Ok(())
         }
 
-        fn finish(self: Box<Self>, end: Final, held: Option<&'static str>) {
+        fn finish(self: Box<Self>, end: Final, held: Option<HeldReason>) {
             let _ = self.ended.send((end, held));
         }
     }
@@ -2032,7 +3171,7 @@ mod tests {
         fn finish_output_stopped(
             self: Box<Self>,
             code: Option<i32>,
-            held: Option<&'static str>,
+            held: Option<HeldReason>,
             killed: bool,
         ) {
             self.notes.lock().unwrap().stopped_end = Some(output_stopped_reason(killed));
@@ -2054,14 +3193,28 @@ mod tests {
             self.notes.lock().unwrap().kills.push((cause, tried));
         }
 
+        fn unenforced(&self, stop: Unenforced, tries: u32) {
+            self.notes.lock().unwrap().unenforced.push((stop, tries));
+        }
+
         fn finish_run_limited(
             self: Box<Self>,
             code: Option<i32>,
-            held: Option<&'static str>,
+            held: Option<HeldReason>,
             killed: bool,
         ) {
             self.notes.lock().unwrap().limited_end = Some(run_limited_reason(killed));
             let _ = self.ended.send((Final::Cancelled(code), held));
+        }
+
+        fn keep_held_pipe(&self, pipe: KeptPipe) {
+            let mut kept = self.pipe.lock().unwrap();
+            assert!(kept.is_none(), "a run hands its pipe over once");
+            *kept = Some(pipe);
+        }
+
+        fn holders_read(&self, reading: HoldersRead) {
+            self.notes.lock().unwrap().holders.push(reading);
         }
     }
 
@@ -2073,6 +3226,7 @@ mod tests {
         output: PathBuf,
         bounded: Bounded,
         notes: Notes,
+        pipe: Kept,
     }
 
     impl Started {
@@ -2124,6 +3278,7 @@ mod tests {
         let spawned = Record::default();
         let bounded = Bounded::default();
         let notes = Notes::default();
+        let pipe = Kept::default();
         let (tx, ended) = mpsc::channel();
         let probe = Probe {
             spawned: Arc::clone(&spawned),
@@ -2131,6 +3286,7 @@ mod tests {
             ended: tx,
             bounded: Arc::clone(&bounded),
             notes: Arc::clone(&notes),
+            pipe: Arc::clone(&pipe),
         };
         let result = runner.launch(run, Box::new(probe));
         Started {
@@ -2140,6 +3296,7 @@ mod tests {
             output,
             bounded,
             notes,
+            pipe,
         }
     }
 
@@ -2217,8 +3374,10 @@ mod tests {
         let kernel = (OpenFilesOps::SYSTEM.kernel_max)().unwrap();
         // One above the soft limit where the hard limit and the kernel leave room, so the raise
         // acts; never below the soft limit, so nothing is lowered. Raising this process's own soft
-        // limit is harmless to the other tests in it: each may only open more descriptors, and
-        // none reads or counts the limit.
+        // limit is harmless to the other tests in it: each may only open more descriptors, and a
+        // test that reads the limit uses it only as the end of a scan of descriptors
+        // (`this_process_has_open`, or a child's loop that closes each one), which a higher
+        // limit only lengthens.
         let declared = before
             .soft
             .saturating_add(1)
@@ -2270,20 +3429,32 @@ mod tests {
             .env_clear()
             .env("PATH", "/usr/bin:/bin");
         let path = dir.path().join("out");
-        let out = File::create(&path).unwrap();
+        let out = open_output(&path).unwrap();
         let Logged {
             mut child, watch, ..
         } = spawn_logged(cmd, out, &path).unwrap();
+        let service_copy = this_process_has_open(&store::hold_path(&path));
         let pid = i32::try_from(child.id()).unwrap();
         // SAFETY: `getsid` and `getpgid` only read the process table.
         let (session, pgid, ours) =
             unsafe { (libc::getsid(pid), libc::getpgid(pid), libc::getsid(0)) };
+        let held = hold_free_at(&path);
         terminate_group(pid).unwrap();
         child.wait().unwrap();
         watch.join().unwrap();
         assert_eq!(session, pid, "the child leads its session");
         assert_eq!(pgid, pid, "and its group");
         assert_ne!(session, ours, "which is not the test's session");
+        assert!(
+            !service_copy,
+            "the service closed its descriptors of the hold file"
+        );
+        assert_eq!(held, Ok(false), "the child holds the hold file's lock");
+        assert_eq!(
+            free_within(hold_free_at, &path),
+            Ok(true),
+            "and nothing holds it once the child is gone"
+        );
     }
 
     #[test]
@@ -2346,7 +3517,10 @@ mod tests {
         started.result.as_ref().unwrap();
         assert_eq!(
             started.end(),
-            (Final::ExitHeld(5, GROUP_LIVE), Some(GROUP_LIVE))
+            (
+                Final::ExitHeld(5, HeldReason::GroupLive),
+                Some(HeldReason::GroupLive)
+            )
         );
         assert_eq!(
             runner.signals_sent(),
@@ -2472,21 +3646,24 @@ mod tests {
             ready = ready.display(),
             pid = pid_file.display(),
         );
+        let helper = LeftHelper::new(pid_file.clone());
         let bound = Duration::from_millis(500);
         let runner = CommandRunner::new().with_group_bound(bound);
         let started = start(&runner, &dir, &script);
         started.result.as_ref().unwrap();
         let ended = started.end();
-        let left: i32 = fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let left = helper.pid();
         // SAFETY: `getpgid` only reads the process table.
         let left_group = unsafe { libc::getpgid(left) };
-        terminate_group(left).unwrap();
+        drop(helper);
         assert_eq!(left_group, left, "the grandchild leads a group of its own");
-        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
         runner.join_owners(PATIENCE).unwrap();
         assert_eq!(runner.unproven_ends(), 1);
         assert_eq!(runner.detached_readers(), 1, "its watch runs on");
@@ -2510,26 +3687,437 @@ mod tests {
             ready = ready.display(),
             pid = pid_file.display(),
         );
+        let helper = LeftHelper::new(pid_file.clone());
         let bound = Duration::from_millis(500);
         let runner = CommandRunner::new().with_group_bound(bound);
         let started = start(&runner, &dir, &script);
         started.result.as_ref().unwrap();
         let ended = started.end();
-        let left: i32 = fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let left = helper.pid();
         // SAFETY: `getpgid` only reads the process table.
         let left_group = unsafe { libc::getpgid(left) };
-        terminate_group(left).unwrap();
+        drop(helper);
         assert_eq!(left_group, left, "the grandchild leads a group of its own");
-        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
         runner.join_owners(PATIENCE).unwrap();
         assert_eq!(runner.unproven_ends(), 1);
         assert_eq!(runner.detached_readers(), 0, "the held pipe closed");
         wait_group_empty(started.pgid());
         wait_group_empty(left);
+    }
+
+    /// A process that left a run's group, whose pid the run's script writes to `pid_file`, ended
+    /// with one SIGTERM to its own group when dropped, whatever the test does. A test makes it
+    /// before the run starts, so a panic at any later step still ends the helper once its pid is
+    /// written. A panic before the script writes the pid leaves the helper to its own 30 s end. It
+    /// is not this process's child, so its parent reaps it.
+    struct LeftHelper {
+        pid_file: PathBuf,
+    }
+
+    impl LeftHelper {
+        fn new(pid_file: PathBuf) -> Self {
+            Self { pid_file }
+        }
+
+        /// The helper's pid, which the run's script wrote before its end.
+        fn pid(&self) -> i32 {
+            self.written()
+                .expect("the run's script wrote the helper's pid")
+        }
+
+        /// The pid in the pid file, once one is written whole.
+        fn written(&self) -> Option<i32> {
+            fs::read_to_string(&self.pid_file).ok()?.trim().parse().ok()
+        }
+    }
+
+    impl Drop for LeftHelper {
+        fn drop(&mut self) {
+            if let Some(pid) = self.written() {
+                let _ = terminate_group(pid);
+            }
+        }
+    }
+
+    /// A run's script whose helper leads a session of its own, so it leaves the run's group, and
+    /// notes `ready` once it has; the child waits for that, then exits. With `keeps_output` the
+    /// helper becomes `/bin/sleep 30`, keeping its stdout and stderr, the run's output, and the
+    /// held pipe it inherited; without it, its stdout and stderr go to /dev/null and it keeps only
+    /// the held pipe. Its pid goes to `pid_file`.
+    fn helper_script(ready: &Path, pid_file: &Path, keeps_output: bool) -> String {
+        let (then, stdio) = if keeps_output {
+            ("exec \"/bin/sleep\", \"30\" or die", "")
+        } else {
+            ("sleep 30", " >/dev/null 2>&1")
+        };
+        format!(
+            "/usr/bin/perl -MPOSIX -e 'setsid() or die; open(my $f, \">\", $ARGV[0]) or die; \
+             close $f; {then}' '{ready}'{stdio} & echo $! > '{pid}'; i=0; \
+             while [ ! -e '{ready}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+            ready = ready.display(),
+            pid = pid_file.display(),
+        )
+    }
+
+    /// Starts `helper_script` on `runner` and waits for its end: the run, its end, and its
+    /// helper, ended when dropped.
+    fn run_with_a_helper(
+        runner: &CommandRunner,
+        dir: &TempDir,
+        keeps_output: bool,
+    ) -> (Started, Heard, LeftHelper) {
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        let helper = LeftHelper::new(pid_file.clone());
+        let script = helper_script(&ready, &pid_file, keeps_output);
+        let started = start(runner, dir, &script);
+        started.result.as_ref().unwrap();
+        let ended = started.end();
+        // Fails here, not later, when the script never wrote the helper's pid.
+        helper.pid();
+        (started, ended, helper)
+    }
+
+    #[test]
+    fn a_helper_that_left_the_group_and_keeps_only_the_held_pipe_is_seen_by_the_kept_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let bound = Duration::from_millis(500);
+        // The reading is asserted on, so its program gets the test's patience, not two seconds.
+        let runner = CommandRunner::new()
+            .with_group_bound(bound)
+            .with_holder_reader(|path, own| lsof_holders_within(path, own, PATIENCE));
+        let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
+        let left = helper.pid();
+        // SAFETY: `getpgid` only reads the process table.
+        let left_group = unsafe { libc::getpgid(left) };
+        assert_eq!(left_group, left, "the helper leads a group of its own");
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
+        // A child that another test forks holds a copy of this process's descriptor of the
+        // output until its exec closes it, and carries this program's name until then. The
+        // reading may name such a copy; it names no other program. The copy is shown gone below.
+        let own = std::env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_string_lossy().into_owned();
+        let readings = started.notes.lock().unwrap().holders.clone();
+        let [Ok(reading)] = readings.as_slice() else {
+            panic!("one reading that worked: {readings:?}");
+        };
+        let others: Vec<&Holder> = reading
+            .named
+            .iter()
+            .filter(|holder| holder.program.is_empty() || !own.starts_with(&holder.program))
+            .collect();
+        assert!(
+            others.is_empty() && reading.more == 0,
+            "no other program holds the output: {reading:?}"
+        );
+        assert_eq!(
+            output_free_once_copies_close(&started.output),
+            Ok(true),
+            "the output's probe alone reads free"
+        );
+        // Free proves only that no descriptor of the locked open is left. A copy of another open
+        // of the file, this process's lockless read or a probe's, holds no lock, so the probe
+        // cannot see it. The runner's own reader, read again until it names nobody, shows every
+        // holder the first reading excused by name is gone.
+        let own_pid = i32::try_from(std::process::id()).unwrap();
+        let patience = Instant::now() + PATIENCE;
+        loop {
+            match lsof_holders(&started.output, own_pid) {
+                Ok(holders) if holders.named.is_empty() && holders.more == 0 => break,
+                reading => assert!(
+                    Instant::now() < patience,
+                    "a holder of the output stays: {reading:?}"
+                ),
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let pipe = started
+            .pipe
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the run handed its held pipe's read end over");
+        assert!(!pipe.at_eof().unwrap(), "the helper keeps the held pipe");
+
+        drop(helper);
+        let deadline = Instant::now() + PATIENCE;
+        while !pipe.at_eof().unwrap() {
+            assert!(
+                Instant::now() < deadline,
+                "the held pipe never read end of file"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_run_kept_for_no_eof_names_the_pid_and_program_of_a_helper_that_holds_its_output() {
+        let dir = tempfile::tempdir().unwrap();
+        // The real lsof, with a bound no load on this machine reaches.
+        let runner = CommandRunner::new()
+            .with_group_bound(Duration::from_millis(500))
+            .with_holder_reader(|path, own| lsof_holders_within(path, own, PATIENCE));
+        let (started, ended, helper) = run_with_a_helper(&runner, &dir, true);
+        let left = helper.pid();
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
+        let holders = started.notes.lock().unwrap().holders.clone();
+        let named = vec![Holder {
+            pid: left,
+            program: "sleep".to_string(),
+        }];
+        assert_eq!(
+            holders,
+            [Ok::<_, String>(Holders { named, more: 0 })],
+            "the helper's pid and program name, and not this process"
+        );
+        assert_eq!(
+            holders_text(&holders[0]),
+            format!(
+                "holders of the output file: pid {left} (sleep); holders of the held pipe are not \
+                 read"
+            ),
+            "no argument of it"
+        );
+        drop(helper);
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_holders_reading_that_fails_or_times_out_says_not_read_and_the_end_is_unchanged() {
+        fn timed_out(_: &Path, _: i32) -> HoldersRead {
+            Err(format!("{LSOF} took longer than 2s"))
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new()
+            .with_group_bound(Duration::from_millis(500))
+            .with_holder_reader(timed_out);
+        let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
+        let left = helper.pid();
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
+        assert!(
+            started.pipe.lock().unwrap().is_some(),
+            "the held pipe is still handed over"
+        );
+        let holders = started.notes.lock().unwrap().holders.clone();
+        assert_eq!(holders.len(), 1, "one reading: {holders:?}");
+        assert_eq!(
+            holders_text(&holders[0]),
+            "holders: not read (/usr/sbin/lsof took longer than 2s)"
+        );
+        drop(helper);
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_holders_reading_keeps_pid_and_program_leaves_this_process_out_and_counts_past_eight() {
+        let mut out = String::from("p100\ncservice\nf3\n");
+        for pid in 200..210 {
+            out.push_str(&format!("p{pid}\ncsleep\nf1\n"));
+        }
+        // A pid that does not parse takes no command line of its own or of the one before.
+        out.push_str("pnone\ncghost\np300\nc\u{1b}[1mred\n");
+        let holders = parse_holders(&out, 100);
+        assert_eq!(holders.named.len(), HOLDERS_SHOWN);
+        let sleep = |pid| Holder {
+            pid,
+            program: "sleep".to_string(),
+        };
+        assert_eq!(holders.named, (200..208).map(sleep).collect::<Vec<_>>());
+        assert_eq!(holders.more, 3, "two more sleeps and pid 300");
+        let red = parse_holders("p300\nc\u{1b}[1mred\n", 100);
+        assert_eq!(
+            red.named[0].program, "[1mred",
+            "no control character is kept"
+        );
+        let hidden = parse_holders("p300\nc\u{202e}ev\u{200b}il\u{feff}\u{2066}\u{ad}\n", 100);
+        assert_eq!(
+            hidden.named[0].program, "evil",
+            "no format or bidi control character is kept"
+        );
+        assert_eq!(
+            parse_holders("p300\ncsleep-\u{e9}\n", 100).named[0].program,
+            "sleep-\u{e9}",
+            "a printable character outside ASCII is kept"
+        );
+        assert_eq!(parse_holders("", 100), Holders::default());
+        assert_eq!(
+            holders_text(&Ok(Holders::default())),
+            "holders of the output file: none; holders of the held pipe are not read"
+        );
+        let one_more = Holders {
+            named: vec![sleep(7)],
+            more: 1,
+        };
+        assert_eq!(
+            holders_text(&Ok(one_more)),
+            "holders of the output file: pid 7 (sleep) and 1 more; holders of the held pipe are \
+             not read"
+        );
+    }
+
+    /// Waits, within [`PATIENCE`], until no process has `pid`, so a reaped child is told from a
+    /// zombie: `kill` with signal 0 finds a zombie, and only its reap removes it.
+    fn wait_pid_gone(pid: i32) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            // SAFETY: `kill` with signal 0 sends nothing.
+            let found = unsafe { libc::kill(pid, 0) } == 0 || errno() != libc::ESRCH;
+            if !found {
+                return;
+            }
+            assert!(Instant::now() < deadline, "pid {pid} was never reaped");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// One reading by `/bin/sh -c <script>` as the program, within [`PATIENCE`].
+    fn read_by(script: &str) -> HoldersRead {
+        let mut cmd = Command::new(SH);
+        cmd.args(["-c", script]);
+        Reading::start(cmd, PATIENCE)?.holders(1)
+    }
+
+    #[test]
+    fn a_holders_reading_past_its_bound_kills_its_programs_group_and_reaps_it_in_time() {
+        const BOUND: Duration = Duration::from_millis(100);
+        // The program alone, a program whose own child keeps its pipes open, and a program that
+        // closes its pipes and lives on.
+        let programs: [(&str, &[&str], usize); 3] = [
+            ("/bin/sleep", &["30"], 1),
+            (SH, &["-c", "/bin/sleep 30 & wait"], 2),
+            // Its pipes close at once, so the reading waits for its exit until the deadline.
+            (SH, &["-c", "exec >/dev/null 2>&1; exec /bin/sleep 30"], 1),
+        ];
+        for (program, args, members) in programs {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            let reading = Reading::start(cmd, BOUND).unwrap();
+            let pid = i32::try_from(reading.child.id()).unwrap();
+            // Every process of the program is started before the reading waits, so the kill is
+            // what ends them; the deadline may pass meanwhile, and the reading still ends it.
+            let deadline = Instant::now() + PATIENCE;
+            while group_members(pid).is_none_or(|found| found.len() < members) {
+                assert!(
+                    Instant::now() < deadline,
+                    "{program} never started all of it"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            let asked = Instant::now();
+            let read = reading.holders(1);
+            assert!(
+                asked.elapsed() < Duration::from_secs(5),
+                "{program}: the reading returned at its bound, not at the program's end"
+            );
+            assert_eq!(read, Err(format!("{program} took longer than 100ms")));
+            assert_eq!(
+                holders_text(&read),
+                format!("holders: not read ({program} took longer than 100ms)")
+            );
+            // The sleep lasts 30 s, past this wait: only the group's SIGKILL empties it this soon.
+            wait_group_empty(pid);
+            wait_pid_gone(pid);
+        }
+    }
+
+    #[test]
+    fn a_holders_reading_says_none_only_on_exit_0_or_on_a_silent_exit_1() {
+        let sleep = |pid| Holder {
+            pid,
+            program: "sleep".to_string(),
+        };
+        let found = |named| Ok::<_, String>(Holders { named, more: 0 });
+        assert_eq!(read_by("exit 0"), found(Vec::new()));
+        assert_eq!(
+            read_by("exit 1"),
+            found(Vec::new()),
+            "lsof's exit 1 for no holder"
+        );
+        assert_eq!(read_by("printf 'p42\\ncsleep\\n'"), found(vec![sleep(42)]));
+        assert_eq!(
+            read_by("printf 'p42\\ncsleep\\n'; echo 'a warning' >&2"),
+            found(vec![sleep(42)]),
+            "exit 0 reads its output whatever stderr says"
+        );
+        assert_eq!(
+            read_by("echo 'lsof: status error on /x' >&2; echo more >&2; exit 1"),
+            Err(format!("{SH} exit 1: lsof: status error on /x")),
+            "the first stderr line"
+        );
+        assert_eq!(
+            read_by("printf 'p42\\ncsleep\\n'; exit 1"),
+            Err(format!("{SH} exit 1")),
+            "exit 1 with output is not a reading of none"
+        );
+        assert_eq!(read_by("exit 2"), Err(format!("{SH} exit 2")));
+        assert_eq!(
+            read_by("printf ' bad\\033[1m\\342\\200\\256x \\nsecond\\n' >&2; exit 3"),
+            Err(format!("{SH} exit 3: bad[1mx")),
+            "no control, format or bidi character is kept"
+        );
+        let long = "x".repeat(ERROR_LINE_MAX + 50);
+        assert_eq!(
+            read_by(&format!("echo {long} >&2; exit 4")),
+            Err(format!("{SH} exit 4: {}", &long[..ERROR_LINE_MAX])),
+            "the line is bounded"
+        );
+        let killed = read_by("kill -9 $$");
+        assert!(
+            killed
+                .as_ref()
+                .is_err_and(|why| why.starts_with(&format!("{SH} ended with signal: 9"))),
+            "a death by signal is not read: {killed:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_whose_held_pipe_closed_hands_no_pipe_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "exit 0");
+        started.result.as_ref().unwrap();
+        assert_eq!(started.end(), (Final::Released(0), None));
+        finish(&runner, &started);
+        assert!(
+            started.pipe.lock().unwrap().is_none(),
+            "a released run keeps no pipe"
+        );
+        assert!(
+            started.notes.lock().unwrap().holders.is_empty(),
+            "a released run takes no reading"
+        );
     }
 
     #[test]
@@ -2561,7 +4149,10 @@ mod tests {
         started.result.as_ref().unwrap();
         assert_eq!(
             started.end(),
-            (Final::FailedHeld(SPAWN_UNRECORDED), Some(SPAWN_UNRECORDED))
+            (
+                Final::FailedHeld(HeldReason::SpawnUnrecorded),
+                Some(HeldReason::SpawnUnrecorded)
+            )
         );
         assert!(
             began.elapsed() >= Duration::from_millis(900),
@@ -2911,16 +4502,20 @@ mod tests {
     const NO_PID: i32 = 0x3fff_fff0;
 
     /// A stand-in kernel for one owner: its events come in order, and it counts its timed waits.
-    /// Its process table gives `table` for every pid (none by default), its child runs for
-    /// `running` reaps that do not wait, and it never signals: the owner's SIGTERM goes to
-    /// `killpg`, which here could reach only [`NO_PID`], and its SIGKILL to the stand-in the test
-    /// gives it.
+    /// Its process table gives `first_table` at its first read when set, then `table` for every
+    /// pid (none by default), its child runs for `running` reaps that do not wait, and it never
+    /// signals: the owner's SIGTERM goes to `killpg`, which reaches only the group the test names
+    /// ([`NO_PID`] unless the test owns a real child), and its SIGKILL to the stand-in the test
+    /// gives it. With `operator` set, a cancel's event is read only after an operator's stop-run
+    /// was accepted on the decision, as [`accept_cancel`] posts it.
     struct Kernel {
         events: Vec<Option<Event>>,
         decision: Decision,
         timed_waits: usize,
+        first_table: Option<Result<ProcInfo, i32>>,
         table: Result<ProcInfo, i32>,
         running: usize,
+        operator: bool,
     }
 
     impl Kernel {
@@ -2929,8 +4524,10 @@ mod tests {
                 events: events.iter().rev().copied().collect(),
                 decision: Decision::default(),
                 timed_waits: 0,
+                first_table: None,
                 table: Err(libc::ESRCH),
                 running: 0,
+                operator: false,
             }
         }
     }
@@ -2953,7 +4550,11 @@ mod tests {
                 self.timed_waits += 1;
             }
             // A script that ran out fails the wait, so no test blocks.
-            self.events.pop().ok_or(libc::EIO)
+            let event = self.events.pop().ok_or(libc::EIO)?;
+            if self.operator && event == Some(Event::Cancel) {
+                self.decision.cancel(|| Ok(())).unwrap();
+            }
+            Ok(event)
         }
 
         fn reap(&mut self, _pid: i32) -> Result<Wait, i32> {
@@ -2969,7 +4570,7 @@ mod tests {
         }
 
         fn proc_info(&mut self, _pid: i32) -> Result<ProcInfo, i32> {
-            self.table
+            self.first_table.take().unwrap_or(self.table)
         }
 
         fn group_pids(&mut self, _pgid: i32, _capacity: usize) -> Result<Vec<i32>, i32> {
@@ -3015,15 +4616,18 @@ mod tests {
             run: None,
             grace: RUN_KILL_GRACE,
             kill: counted_kills::send,
+            retry: GROUP_POLL,
+            tries: UNREAD_TRIES,
+            unenforced_retry: UNENFORCED_RETRY,
         };
         let mut heard = Vec::new();
-        let noted = Cell::new(None);
         let mut hear = |note: Note| {
             if let Note::OutputPassed(size, signal) = note {
                 heard.push((size, signal == Signal::Sent));
             }
         };
-        let ended = own(sys, w, output_end, output, limits, &noted, &mut hear);
+        let stop_run = Arc::default();
+        let ended = own(sys, w, output_end, output, limits, &stop_run, &mut hear);
         (ended, heard)
     }
 
@@ -3044,7 +4648,7 @@ mod tests {
         assert!(!ended.bounded);
         assert_eq!(
             ended.end,
-            Final::FailedHeld(SPAWN_UNRECORDED),
+            Final::FailedHeld(HeldReason::SpawnUnrecorded),
             "it ran to its own end"
         );
         assert_eq!(sys.timed_waits, 1, "once the bound acted, the wait blocks");
@@ -3105,7 +4709,7 @@ mod tests {
     #[test]
     fn a_recorded_run_whose_identity_mismatched_is_not_signalled() {
         let ended = assert_bound_refused(Identity::Mismatch, Ok(INFO));
-        assert_eq!(ended.end, Final::ExitHeld(0, NOT_OUR_CHILD));
+        assert_eq!(ended.end, Final::ExitHeld(0, HeldReason::NotOurChild));
     }
 
     #[test]
@@ -3153,7 +4757,7 @@ mod tests {
             sys.running, 0,
             "the exit came from the reaps that do not wait"
         );
-        assert_eq!(ended.end, Final::ExitHeld(0, WATCH_UNCERTAIN));
+        assert_eq!(ended.end, Final::ExitHeld(0, HeldReason::WatchUncertain));
         assert_eq!(fs::read(&path).unwrap(), [b'x'; 100], "no line was added");
     }
 
@@ -3255,6 +4859,9 @@ mod tests {
         run: None,
         grace: RUN_KILL_GRACE,
         kill: counted_kills::send,
+        retry: GROUP_POLL,
+        tries: UNREAD_TRIES,
+        unenforced_retry: UNENFORCED_RETRY,
     };
 
     /// An owner's timed acts with only the armed SIGKILL left.
@@ -3262,6 +4869,10 @@ mod tests {
         Due {
             next_read: None,
             term_at: None,
+            bound_tried: false,
+            limit_tried: false,
+            bound_unread: 0,
+            limit_unread: 0,
             bounded: false,
             limited: false,
         }
@@ -3401,12 +5012,13 @@ mod tests {
             run: None,
             grace: RUN_KILL_GRACE,
             kill: counted_kills::send,
+            retry: GROUP_POLL,
+            tries: UNREAD_TRIES,
+            unenforced_retry: UNENFORCED_RETRY,
         };
         let mut due = Due {
-            next_read: None,
-            term_at: None,
             bounded: true,
-            limited: false,
+            ..kill_due_only()
         };
         let mut hear = |_: Note| {};
         let waited = poll_exit(
@@ -3416,6 +5028,879 @@ mod tests {
         assert!(seen.kill_at.is_none(), "no SIGKILL was armed: {seen:?}");
         assert!(!seen.kill_tried);
         assert_eq!(seen.signals, 1);
+    }
+
+    /// What an owner's `note` heard of its SIGKILL: each try, with its cause.
+    type HeardKills = Vec<(KillCause, Result<KillProof, Signal>)>;
+
+    /// The SIGKILL a refusing kernel would give: `killpg` fails, and nothing is sent.
+    fn refused_send(_pgid: i32) -> Result<(), i32> {
+        Err(libc::EPERM)
+    }
+
+    /// Polls a proven stand-in run that lives for `running` reaps after the output bound's
+    /// SIGTERM decided it cancelled, with the kqueue failed, and `stop_run` set when an operator's
+    /// stop-run was accepted after that. The SIGKILL waits `grace`. What the poll left in `seen`
+    /// and what `note` heard of the SIGKILL.
+    fn poll_after_the_bound(stop_run: bool, grace: Duration, running: usize) -> (Seen, HeardKills) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 100);
+        let mut sys = Kernel::new(&[]);
+        sys.running = running;
+        sys.table = Ok(INFO);
+        assert!(sys.decision.cancel_if_open(), "the bound decided the run");
+        let mut seen = Seen {
+            signals: 1,
+            stop_run: Arc::new(AtomicBool::new(stop_run)),
+            ..Seen::default()
+        };
+        let limits = Limits { grace, ..KILL_ONLY };
+        let mut due = Due {
+            bounded: true,
+            ..kill_due_only()
+        };
+        let mut heard = Vec::new();
+        let mut hear = |note: Note| {
+            if let Note::Kill(cause, tried) = note {
+                heard.push((cause, tried));
+            }
+        };
+        let waited = poll_exit(
+            &mut sys, &PROVEN, &mut seen, &output, limits, &mut due, &mut hear,
+        );
+        assert_eq!(waited, Ok(Wait::Exited(0)));
+        assert_eq!(seen.signals, 1, "no second SIGTERM");
+        assert!(seen.exit, "the reap counts as the exit");
+        (seen, heard)
+    }
+
+    #[test]
+    fn a_poll_arms_and_sends_the_sigkill_of_an_operators_stop_after_the_bounds_sigterm_once() {
+        // The run lives for two polls: the SIGKILL is due at the first, and never sent twice.
+        let (seen, heard) = poll_after_the_bound(true, Duration::ZERO, 2);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        let (cause, tried) = &heard[0];
+        assert_eq!(*cause, KillCause::StopRun, "the operator's SIGKILL");
+        let proof = tried.as_ref().expect("the SIGKILL was sent");
+        assert_eq!((proof.pid, proof.pgid, proof.ppid), (NO_PID, NO_PID, 100));
+        assert_eq!(
+            counted_kills::sent(),
+            [NO_PID],
+            "one SIGKILL, to the run's group"
+        );
+        assert_eq!(seen.kills, 1);
+        assert!(seen.kill_tried && seen.kill_at.is_none(), "{seen:?}");
+    }
+
+    #[test]
+    fn an_operators_stop_whose_post_fails_after_the_bound_still_gets_its_sigkill_on_the_poll() {
+        let failing = || Err(io::Error::from_raw_os_error(libc::EBADF));
+        // An open run: the post is the cancel itself, so its failure refuses the cancel.
+        let open = Decision::default();
+        let flag = AtomicBool::new(false);
+        let refused = accept_cancel(&open, &flag, failing).unwrap_err();
+        assert!(refused.contains("cannot post the cancel"), "{refused}");
+        assert!(!open.cancelled() && !flag.load(Ordering::SeqCst));
+        // A run the bound already decided: the cancel is accepted before the post fails.
+        let bounded = Decision::default();
+        assert!(bounded.cancel_if_open());
+        let posts = Cell::new(0);
+        let counted = || {
+            posts.set(posts.get() + 1);
+            failing()
+        };
+        let woke = accept_cancel(&bounded, &flag, counted).expect("the cancel is accepted");
+        let failed = woke.expect("its post to the owner failed");
+        assert_eq!(failed.raw_os_error(), Some(libc::EBADF));
+        let why = unwoken_cancel(ID, &failed);
+        assert!(
+            is_unwoken_cancel(&why),
+            "an accepted cancel's error says so: {why}"
+        );
+        assert_eq!(posts.get(), 1, "one post, after the bound's decision");
+        assert!(flag.load(Ordering::SeqCst), "set though the post failed");
+        let (seen, heard) = poll_after_the_bound(flag.load(Ordering::SeqCst), Duration::ZERO, 2);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(heard[0].0, KillCause::StopRun);
+        assert!(heard[0].1.is_ok(), "{heard:?}");
+        assert_eq!(seen.kills, 1);
+    }
+
+    #[test]
+    fn an_operators_stop_whose_post_failed_after_the_bound_is_armed_at_the_kqueue_owners_next_look()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        let mut sys = Kernel::new(&[]);
+        assert_eq!(
+            kill_due_only().wait(&Seen::default()),
+            None,
+            "before any SIGTERM, with nothing due, the wait blocks"
+        );
+        // After the bound's SIGTERM, with no SIGKILL armed, the owner on the kqueue still looks.
+        let mut seen = Seen {
+            signals: 1,
+            ..Seen::default()
+        };
+        let wait = kill_due_only().wait(&seen).expect("the wait is timed");
+        assert!(wait <= OUTPUT_POLL, "{wait:?}");
+        assert!(look_at_the_kill(&mut sys, &mut seen, &output).is_empty());
+        assert!(seen.kill_at.is_none(), "no stop, nothing armed: {seen:?}");
+        // The stop is accepted and its post to this owner is lost: the next look arms its SIGKILL.
+        seen.stop_run.store(true, Ordering::SeqCst);
+        let asked = Instant::now();
+        let heard = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert!(
+            heard.is_empty(),
+            "nothing is due before the grace: {heard:?}"
+        );
+        let (at, cause) = seen.kill_at.expect("the operator's SIGKILL is armed");
+        assert_eq!(cause, KillCause::StopRun, "the operator's SIGKILL");
+        assert!(at >= asked + RUN_KILL_GRACE, "it is due after its grace");
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    /// A real child of its own session that a SIGTERM may reach; killed and reaped when dropped,
+    /// also on a failed assertion, unless the test reaped it first.
+    struct Sleeper(Child);
+
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Owns a proven run over the output bound, or past its run limit when `by_limit`, whose one
+    /// SIGTERM the process table refuses at its first read. A cancel's event is in the kqueue when
+    /// that SIGTERM's checks drain it, and `operator` says whether an operator's stop-run was
+    /// accepted with it. The run is a real `sleep` in a session of its own, so a SIGTERM that is
+    /// sent reaches it; its SIGKILL goes to the counting stand-in after no grace. What the owner
+    /// came to, what `note` heard of the SIGKILL, and the signal that ended the child.
+    fn own_with_a_cancel_in_the_drain(
+        by_limit: bool,
+        operator: bool,
+    ) -> (Ended, HeardKills, Option<i32>) {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, output_end) = held_file(&dir, 100);
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        own_session(&mut cmd);
+        let mut child = {
+            // No held pipe of another test's run is inherited.
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            Sleeper(cmd.spawn().unwrap())
+        };
+        let pid = i32::try_from(child.0.id()).unwrap();
+        let info = ProcInfo { pgid: pid, ..INFO };
+        let w = Watch {
+            pid,
+            identity: Identity::Proven(info),
+            recorded: true,
+            watch: Ok(()),
+        };
+        let mut sys = Kernel::new(&[
+            None,
+            Some(Event::Cancel),
+            None,
+            None,
+            None,
+            Some(Event::Exit),
+        ]);
+        sys.operator = operator;
+        sys.first_table = Some(Err(libc::ESRCH));
+        sys.table = Ok(info);
+        let limits = Limits {
+            output: OutputBound {
+                max: if by_limit { u64::MAX } else { 10 },
+                poll: Duration::ZERO,
+            },
+            run: by_limit.then_some(Duration::ZERO),
+            grace: Duration::ZERO,
+            ..KILL_ONLY
+        };
+        let mut heard = Vec::new();
+        let mut hear = |note: Note| {
+            if let Note::Kill(cause, tried) = note {
+                heard.push((cause, tried));
+            }
+        };
+        let stop_run = Arc::new(AtomicBool::new(operator));
+        let ended = own(
+            &mut sys,
+            &w,
+            &output_end,
+            &output,
+            limits,
+            &stop_run,
+            &mut hear,
+        );
+        if ended.signals == 0 {
+            let _ = child.0.kill();
+        }
+        let status = child.0.wait().unwrap();
+        (ended, heard, status.signal())
+    }
+
+    #[test]
+    fn an_operators_stop_read_while_a_refused_sigterm_drains_the_kqueue_gets_its_sigkill_once() {
+        for by_limit in [false, true] {
+            let (ended, heard, signal) = own_with_a_cancel_in_the_drain(by_limit, true);
+            assert_eq!(ended.end, Final::Cancelled(Some(0)), "by_limit {by_limit}");
+            assert_eq!(ended.signals, 1, "the cancel's own SIGTERM: {ended:?}");
+            assert_eq!(signal, Some(libc::SIGTERM), "it reached the child");
+            assert!(!ended.bounded && !ended.limited, "{ended:?}");
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            let (cause, tried) = &heard[0];
+            assert_eq!(*cause, KillCause::StopRun, "the operator's SIGKILL");
+            assert!(tried.is_ok(), "{heard:?}");
+            assert_eq!(ended.kills, 1);
+        }
+        let pids = counted_kills::sent();
+        assert_eq!(pids.len(), 2, "one SIGKILL per run: {pids:?}");
+    }
+
+    #[test]
+    fn a_cancels_event_read_in_the_drain_with_no_operators_stop_arms_nothing() {
+        for by_limit in [false, true] {
+            let (ended, heard, signal) = own_with_a_cancel_in_the_drain(by_limit, false);
+            assert_eq!(ended.end, Final::Released(0), "by_limit {by_limit}");
+            assert_eq!(ended.signals, 0, "{ended:?}");
+            assert_eq!(
+                signal,
+                Some(libc::SIGKILL),
+                "only the test's own kill reached it"
+            );
+            assert!(heard.is_empty(), "{heard:?}");
+            assert_eq!(ended.kills, 0);
+        }
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    /// A real `/bin/sleep` in a session of its own, so a SIGTERM that is sent reaches it, and the
+    /// record a start would make of it.
+    fn sleeper() -> (Sleeper, Watch) {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        own_session(&mut cmd);
+        let child = {
+            // No held pipe of another test's run is inherited.
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            Sleeper(cmd.spawn().unwrap())
+        };
+        let pid = i32::try_from(child.0.id()).unwrap();
+        let w = Watch {
+            pid,
+            identity: Identity::Proven(ProcInfo { pgid: pid, ..INFO }),
+            recorded: true,
+            watch: Ok(()),
+        };
+        (child, w)
+    }
+
+    /// Limits under which a try of the bound or the limit that may still send is due again at
+    /// once.
+    const RETRY_NOW: Limits = Limits {
+        retry: Duration::ZERO,
+        ..KILL_ONLY
+    };
+
+    /// Takes the owner's due acts `times` times for the run `w`, over a stand-in kernel whose
+    /// first table read fails with `first` and whose later reads prove `w`'s record. What that
+    /// left in `seen`, and the signal of each act of the bound or the limit that `note` heard.
+    fn act_after_a_failed_read(
+        w: &Watch,
+        first: i32,
+        limits: Limits,
+        due: &mut Due,
+        output: &HeldOutput,
+        times: usize,
+    ) -> (Seen, Vec<Signal>) {
+        let mut sys = Kernel::new(&[]);
+        sys.first_table = Some(Err(first));
+        if let Identity::Proven(info) = w.identity {
+            sys.table = Ok(info);
+        }
+        let mut seen = Seen::default();
+        let mut heard = Vec::new();
+        {
+            let mut hear = |note: Note| match note {
+                Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => heard.push(signal),
+                Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
+            };
+            for _ in 0..times {
+                act_when_due(&mut sys, w, &mut seen, output, limits, due, &mut hear);
+            }
+        }
+        (seen, heard)
+    }
+
+    #[test]
+    fn a_bounds_sigterm_whose_table_read_failed_is_sent_on_the_retry_once() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (path, output, _) = held_file(&dir, 100);
+        let (mut child, w) = sleeper();
+        let limits = Limits {
+            output: OutputBound {
+                max: 10,
+                poll: Duration::ZERO,
+            },
+            ..RETRY_NOW
+        };
+        let mut due = Due {
+            next_read: Some(Instant::now()),
+            ..kill_due_only()
+        };
+        let (seen, heard) = act_after_a_failed_read(&w, libc::EIO, limits, &mut due, &output, 3);
+        assert_eq!(
+            heard,
+            [Signal::Unread, Signal::Sent],
+            "the first try, then the retry that sent it, and nothing after"
+        );
+        assert_eq!(seen.signals, 1, "one SIGTERM");
+        assert!(due.bounded && due.next_read.is_none(), "{due:?}");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with(&bound_line(10)),
+            "the bound line is the last"
+        );
+        assert_eq!(
+            text.matches(bound_line(10).as_str()).count(),
+            1,
+            "the line once"
+        );
+        assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn a_run_limits_sigterm_whose_table_read_failed_is_sent_on_the_retry_once() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        let (mut child, w) = sleeper();
+        let limits = Limits {
+            run: Some(Duration::ZERO),
+            ..RETRY_NOW
+        };
+        let mut due = Due {
+            term_at: Some(Instant::now()),
+            ..kill_due_only()
+        };
+        let (seen, heard) = act_after_a_failed_read(&w, libc::EIO, limits, &mut due, &output, 3);
+        assert_eq!(
+            heard,
+            [Signal::Unread, Signal::Sent],
+            "the first try, then the retry that sent it, and nothing after"
+        );
+        assert_eq!(seen.signals, 1, "one SIGTERM");
+        assert!(due.limited && due.term_at.is_none(), "{due:?}");
+        let (_, cause) = seen.kill_at.expect("the limit's SIGKILL is armed");
+        assert_eq!(cause, KillCause::RunLimit);
+        assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+        assert!(counted_kills::sent().is_empty(), "no SIGKILL was sent");
+    }
+
+    #[test]
+    fn a_sigterm_refused_because_the_table_no_longer_has_the_leader_is_not_tried_again() {
+        for by_limit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, output, _) = held_file(&dir, 100);
+            let limits = Limits {
+                output: OutputBound {
+                    max: if by_limit { u64::MAX } else { 10 },
+                    poll: Duration::ZERO,
+                },
+                run: by_limit.then_some(Duration::ZERO),
+                ..RETRY_NOW
+            };
+            let now = Instant::now();
+            let mut due = Due {
+                next_read: (!by_limit).then_some(now),
+                term_at: by_limit.then_some(now),
+                ..kill_due_only()
+            };
+            // A retry would reach killpg for a group no process has, and be heard.
+            let (seen, heard) =
+                act_after_a_failed_read(&PROVEN, libc::ESRCH, limits, &mut due, &output, 3);
+            assert_eq!(heard, [Signal::Refused], "by_limit {by_limit}: one try");
+            assert_eq!(seen.signals, 0);
+            assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
+            assert!(!due.bounded && !due.limited, "{due:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_read_that_never_clears_slows_the_retries_at_the_cap_with_one_line_and_no_signal() {
+        assert_eq!(
+            GROUP_POLL * UNREAD_TRIES,
+            Duration::from_secs(30),
+            "the cap is reached in about 30 s in production"
+        );
+        assert_eq!(
+            UNENFORCED_RETRY,
+            Duration::from_secs(60),
+            "tried every minute past the cap"
+        );
+        const CAP: u32 = 3;
+        const SLOW: Duration = Duration::from_secs(3600);
+        for by_limit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, output, _) = held_file(&dir, 100);
+            let limits = Limits {
+                output: OutputBound {
+                    max: if by_limit { u64::MAX } else { 10 },
+                    poll: Duration::ZERO,
+                },
+                run: by_limit.then_some(Duration::ZERO),
+                tries: CAP,
+                // So slow that no try past the cap is due again within the test.
+                unenforced_retry: SLOW,
+                ..RETRY_NOW
+            };
+            let now = Instant::now();
+            let mut due = Due {
+                next_read: (!by_limit).then_some(now),
+                term_at: by_limit.then_some(now),
+                ..kill_due_only()
+            };
+            // Every table read fails with an error a later read could clear, and none does.
+            let mut sys = Kernel::new(&[]);
+            sys.table = Err(libc::EIO);
+            let mut seen = Seen::default();
+            let mut heard = Vec::new();
+            // The cap goes to the report as the owner sends it, so the test reads what it heard.
+            let notes = Notes::default();
+            let (ended, _) = mpsc::channel();
+            let probe = Probe {
+                spawned: Record::default(),
+                refuse: false,
+                ended,
+                bounded: Bounded::default(),
+                notes: Arc::clone(&notes),
+                pipe: Kept::default(),
+            };
+            let noted = Cell::new(None);
+            {
+                let mut hear = |note: Note| match note {
+                    Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => {
+                        heard.push(signal);
+                    }
+                    note @ Note::Unenforced(..) => {
+                        tell(&probe, limits.output.max, Duration::ZERO, &noted, note);
+                    }
+                    Note::Reaped(_) | Note::Kill(..) => {}
+                };
+                for _ in 0..CAP * 2 {
+                    act_when_due(
+                        &mut sys, &PROVEN, &mut seen, &output, limits, &mut due, &mut hear,
+                    );
+                }
+            }
+            assert_eq!(
+                heard,
+                [Signal::Unread],
+                "by_limit {by_limit}: the audit hears the first"
+            );
+            let unread = if by_limit {
+                due.limit_unread
+            } else {
+                due.bound_unread
+            };
+            assert_eq!(
+                unread, CAP,
+                "by_limit {by_limit}: tried up to the cap, then not again before the slow pace"
+            );
+            let next = if by_limit { due.term_at } else { due.next_read };
+            assert!(
+                next.is_some_and(|at| at >= now + SLOW),
+                "by_limit {by_limit}: still due, at the slow pace: {due:?}"
+            );
+            assert!(!due.bounded && !due.limited, "{due:?}");
+            assert_eq!(seen.signals, 0, "no SIGTERM");
+            assert!(seen.kill_at.is_none() && !seen.kill_tried, "{seen:?}");
+            assert!(counted_kills::sent().is_empty(), "no SIGKILL");
+            let stop = if by_limit {
+                Unenforced::RunLimit
+            } else {
+                Unenforced::OutputBound
+            };
+            assert_eq!(
+                notes.lock().unwrap().unenforced,
+                [(stop, CAP)],
+                "by_limit {by_limit}: the report hears the cap once, with its tries"
+            );
+            let line = unenforced_line(stop, limits.unenforced_retry);
+            assert!(line.contains(if by_limit {
+                "the run limit (max_run_secs) could not"
+            } else {
+                "the output bound could not"
+            }));
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(
+                text.ends_with(&line),
+                "by_limit {by_limit}: the line is the last"
+            );
+            assert_eq!(text.matches(line.as_str()).count(), 1, "the line once");
+            assert!(!text.contains(&bound_line(10)), "nothing was stopped");
+        }
+    }
+
+    #[test]
+    fn a_table_read_that_clears_past_the_cap_still_sends_the_sigterm_on_a_slow_try() {
+        use std::os::unix::process::ExitStatusExt;
+
+        const CAP: u32 = 3;
+        for by_limit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, output, _) = held_file(&dir, 100);
+            let (mut child, w) = sleeper();
+            let limits = Limits {
+                output: OutputBound {
+                    max: if by_limit { u64::MAX } else { 10 },
+                    poll: Duration::ZERO,
+                },
+                run: by_limit.then_some(Duration::ZERO),
+                tries: CAP,
+                // Past the cap each try is due again at once, so the test chooses when it comes.
+                unenforced_retry: Duration::ZERO,
+                ..RETRY_NOW
+            };
+            let now = Instant::now();
+            let mut due = Due {
+                next_read: (!by_limit).then_some(now),
+                term_at: by_limit.then_some(now),
+                ..kill_due_only()
+            };
+            let mut sys = Kernel::new(&[]);
+            sys.table = Err(libc::EIO);
+            let mut seen = Seen::default();
+            let bounded = Bounded::default();
+            let notes = Notes::default();
+            let (ended, _) = mpsc::channel();
+            let probe = Probe {
+                spawned: Record::default(),
+                refuse: false,
+                ended,
+                bounded: Arc::clone(&bounded),
+                notes: Arc::clone(&notes),
+                pipe: Kept::default(),
+            };
+            let noted = Cell::new(None);
+            {
+                let max = limits.output.max;
+                let mut hear = |note: Note| tell(&probe, max, Duration::ZERO, &noted, note);
+                // Every read fails up to the cap and two tries past it.
+                for _ in 0..CAP + 2 {
+                    act_when_due(
+                        &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+                    );
+                }
+                assert_eq!(
+                    seen.signals, 0,
+                    "by_limit {by_limit}: nothing sent while unread"
+                );
+                let unread = if by_limit {
+                    due.limit_unread
+                } else {
+                    due.bound_unread
+                };
+                assert_eq!(unread, CAP + 2, "by_limit {by_limit}: tried past the cap");
+                let next = if by_limit { due.term_at } else { due.next_read };
+                assert!(next.is_some(), "by_limit {by_limit}: still due: {due:?}");
+                // Then the table reads again, and the next slow try proves the leader.
+                if let Identity::Proven(info) = w.identity {
+                    sys.table = Ok(info);
+                }
+                for _ in 0..2 {
+                    act_when_due(
+                        &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+                    );
+                }
+            }
+            assert_eq!(seen.signals, 1, "by_limit {by_limit}: one SIGTERM");
+            assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+            let stop = if by_limit {
+                Unenforced::RunLimit
+            } else {
+                Unenforced::OutputBound
+            };
+            let heard = notes.lock().unwrap();
+            assert_eq!(
+                heard.unenforced,
+                [(stop, CAP)],
+                "by_limit {by_limit}: the report hears the cap once"
+            );
+            if by_limit {
+                assert!(due.limited && due.term_at.is_none(), "{due:?}");
+                assert!(
+                    matches!(seen.kill_at, Some((_, KillCause::RunLimit))),
+                    "the late send arms the limit's SIGKILL: {:?}",
+                    seen.kill_at
+                );
+                assert!(!seen.kill_tried, "no SIGKILL was tried within the grace");
+                assert_eq!(
+                    heard.limits,
+                    [(false, false), (true, false)],
+                    "the first unread try, then the send, once each"
+                );
+            } else {
+                assert!(due.bounded && due.next_read.is_none(), "{due:?}");
+                // The send reads the size again, and by then the output holds the cap's line.
+                let heard_bound = bounded.lock().unwrap().0.clone();
+                assert_eq!(
+                    heard_bound.len(),
+                    2,
+                    "one unread try, one send: {heard_bound:?}"
+                );
+                assert_eq!(heard_bound[0], (100, false), "the first unread try");
+                assert!(
+                    heard_bound[1].0 > 100 && heard_bound[1].1,
+                    "the send: {heard_bound:?}"
+                );
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            let line = unenforced_line(stop, limits.unenforced_retry);
+            let once = text.matches(line.as_str()).count();
+            assert_eq!(once, 1, "by_limit {by_limit}: the line once");
+            assert!(counted_kills::sent().is_empty(), "no SIGKILL was sent");
+        }
+    }
+
+    #[test]
+    fn a_retry_that_a_check_refuses_or_whose_killpg_fails_is_heard_after_its_unread_try() {
+        let changed = ProcInfo { start: 2, ..INFO };
+        // A start time that changed fails a check; the proven record reaches killpg for a group
+        // no process has.
+        let tables = [
+            (Ok::<_, i32>(changed), Signal::Refused),
+            (Ok(INFO), Signal::KillFailed(libc::ESRCH)),
+        ];
+        for by_limit in [false, true] {
+            for (table, news) in tables {
+                let dir = tempfile::tempdir().unwrap();
+                let (_, output, _) = held_file(&dir, 100);
+                let limits = Limits {
+                    output: OutputBound {
+                        max: if by_limit { u64::MAX } else { 10 },
+                        poll: Duration::ZERO,
+                    },
+                    run: by_limit.then_some(Duration::ZERO),
+                    ..RETRY_NOW
+                };
+                let now = Instant::now();
+                let mut due = Due {
+                    next_read: (!by_limit).then_some(now),
+                    term_at: by_limit.then_some(now),
+                    ..kill_due_only()
+                };
+                let mut sys = Kernel::new(&[]);
+                sys.first_table = Some(Err(libc::EIO));
+                sys.table = table;
+                let mut seen = Seen::default();
+                let mut heard = Vec::new();
+                {
+                    let mut hear = |note: Note| match note {
+                        Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => {
+                            heard.push(signal);
+                        }
+                        Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
+                    };
+                    for _ in 0..3 {
+                        act_when_due(
+                            &mut sys, &PROVEN, &mut seen, &output, limits, &mut due, &mut hear,
+                        );
+                    }
+                }
+                assert_eq!(
+                    heard,
+                    [Signal::Unread, news],
+                    "by_limit {by_limit}: the first try, then the retry's news, once"
+                );
+                assert_eq!(seen.signals, 0, "no SIGTERM");
+                assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
+                assert!(!due.bounded && !due.limited, "{due:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_retry_that_finds_the_bounds_sigterm_sent_since_its_first_try_is_heard() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 100);
+        let (mut child, w) = sleeper();
+        let limits = Limits {
+            output: OutputBound {
+                max: 10,
+                poll: Duration::ZERO,
+            },
+            run: Some(Duration::ZERO),
+            ..RETRY_NOW
+        };
+        // The limit is due first, and its table read fails; the bound is due from the next look.
+        let mut due = Due {
+            term_at: Some(Instant::now()),
+            ..kill_due_only()
+        };
+        let mut sys = Kernel::new(&[]);
+        sys.first_table = Some(Err(libc::EIO));
+        if let Identity::Proven(info) = w.identity {
+            sys.table = Ok(info);
+        }
+        let mut seen = Seen::default();
+        let mut heard = Vec::new();
+        {
+            let mut hear = |note: Note| match note {
+                Note::OutputPassed(_, signal) => heard.push(("bound", signal, false)),
+                Note::RunLimit { signal, earlier } => heard.push(("limit", signal, earlier)),
+                Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
+            };
+            act_when_due(
+                &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+            );
+            due.next_read = Some(Instant::now());
+            for _ in 0..2 {
+                act_when_due(
+                    &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+                );
+            }
+        }
+        assert_eq!(
+            heard,
+            [
+                ("limit", Signal::Unread, false),
+                ("bound", Signal::Sent, false),
+                ("limit", Signal::Refused, true),
+            ],
+            "the limit's retry says the run had its SIGTERM from the bound"
+        );
+        assert_eq!(seen.signals, 1, "one SIGTERM");
+        assert!(due.bounded && !due.limited, "{due:?}");
+        assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
+        let (_, cause) = seen.kill_at.expect("the limit's SIGKILL is armed");
+        assert_eq!(cause, KillCause::RunLimit);
+        assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+        assert!(counted_kills::sent().is_empty(), "no SIGKILL was sent");
+    }
+
+    #[test]
+    fn a_poll_arms_an_operators_sigkill_after_the_bounds_sigterm_only_for_after_its_grace() {
+        let asked = Instant::now();
+        let (seen, heard) = poll_after_the_bound(true, RUN_KILL_GRACE, 1);
+        let (at, cause) = seen.kill_at.expect("the SIGKILL is armed");
+        assert_eq!(cause, KillCause::StopRun);
+        assert!(at >= asked + RUN_KILL_GRACE, "it is due after its grace");
+        assert!(heard.is_empty(), "nothing is tried before then: {heard:?}");
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_poll_with_no_operators_stop_after_the_bounds_sigterm_never_sends_a_sigkill() {
+        let (seen, heard) = poll_after_the_bound(false, Duration::ZERO, 2);
+        assert!(heard.is_empty(), "{heard:?}");
+        assert!(seen.kill_at.is_none() && !seen.kill_tried, "{seen:?}");
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_leader_the_poll_reaped_gets_no_sigkill_when_its_grace_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        // The wait returns at the first poll; the table still proves the leader, as it would for
+        // a pid reused at once, and the armed SIGKILL is due.
+        let mut sys = Kernel::new(&[]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            signals: 1,
+            kill_at: Some((Instant::now(), KillCause::StopRun)),
+            ..Seen::default()
+        };
+        let mut due = kill_due_only();
+        let mut notes = 0;
+        let mut hear = |_: Note| notes += 1;
+        let waited = poll_exit(
+            &mut sys, &PROVEN, &mut seen, &output, KILL_ONLY, &mut due, &mut hear,
+        );
+        assert_eq!(waited, Ok(Wait::Exited(0)));
+        assert_eq!(notes, 0, "nothing is heard after the reap");
+        assert!(seen.exit, "the reap counts as the exit");
+        // The grace ends after the reap: a look and a try send nothing.
+        let heard = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert!(heard.is_empty(), "{heard:?}");
+        assert_eq!(
+            kill_group(&mut sys, &PROVEN, &mut seen, counted_kills::send),
+            Err(Signal::Exited)
+        );
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_spawn_whose_record_failed_gets_no_sigterm_or_sigkill_from_a_cancel() {
+        let unrecorded = Watch {
+            recorded: false,
+            ..PROVEN
+        };
+        // The control: the same run recorded passes every check and reaches killpg, which fails
+        // for a group no process has.
+        let mut sys = Kernel::new(&[None]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen::default();
+        assert!(matches!(
+            signal_group(&mut sys, &PROVEN, &mut seen),
+            Signal::KillFailed(_)
+        ));
+        // Unrecorded, the cancel's SIGTERM is refused before killpg, and nothing is armed.
+        let mut sys = Kernel::new(&[None]);
+        sys.table = Ok(INFO);
+        assert!(sys.decision.cancel(|| Ok(())).is_ok());
+        let mut seen = Seen::default();
+        assert_eq!(
+            signal_group(&mut sys, &unrecorded, &mut seen),
+            Signal::Refused
+        );
+        signal_for_cancel(&mut sys, &unrecorded, &mut seen, Duration::ZERO);
+        assert_eq!(seen.signals, 0);
+        assert!(seen.kill_at.is_none(), "{seen:?}");
+        // Nor does a SIGKILL go, even with a SIGTERM counted.
+        let mut seen = Seen {
+            signals: 1,
+            ..Seen::default()
+        };
+        assert_eq!(
+            kill_group(&mut sys, &unrecorded, &mut seen, counted_kills::send),
+            Err(Signal::Refused)
+        );
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_sigkill_the_send_refuses_is_not_counted_as_sent() {
+        let mut sys = Kernel::new(&[None]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            signals: 1,
+            ..Seen::default()
+        };
+        assert_eq!(
+            kill_group(&mut sys, &PROVEN, &mut seen, refused_send),
+            Err(Signal::KillFailed(libc::EPERM))
+        );
+        assert_eq!(seen.kills, 0, "the end says killed only for a SIGKILL sent");
     }
 
     #[test]
@@ -3444,6 +5929,25 @@ mod tests {
     }
 
     #[test]
+    fn the_output_identity_with_real_syncs_flushes_the_file_and_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        drop(open_output(&output).unwrap());
+        assert_eq!(
+            durable::since(before),
+            durable::Counts {
+                real_files: 1,
+                real_dirs: 1,
+                ..durable::Counts::default()
+            }
+        );
+        assert!(store::output_id_path(&output).is_file());
+        assert!(store::hold_path(&output).is_file());
+    }
+
+    #[test]
     fn the_output_probe_counts_a_symlink_a_fifo_a_gone_file_and_a_held_file_as_not_free() {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
@@ -3458,10 +5962,19 @@ mod tests {
         );
 
         let held = File::open(&output).unwrap();
+        // A child that another test forks holds a copy of every open descriptor until its exec
+        // closes it, so the shared lock is tried until no such copy holds a lock on the file.
+        let patience = Instant::now() + Duration::from_secs(10);
         // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open.
+        let shared = || unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+        let mut locked = shared();
+        while locked != 0 && Instant::now() < patience {
+            thread::sleep(Duration::from_millis(5));
+            locked = shared();
+        }
         assert_eq!(
-            unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
-            0
+            locked, 0,
+            "the shared lock is taken once no copy holds the file"
         );
         assert_eq!(
             output_free_at(&output),
@@ -3469,13 +5982,8 @@ mod tests {
             "a held file is not free"
         );
         drop(held);
-        // A child that another test forks holds a copy of the descriptor until its exec closes it.
-        let patience = Instant::now() + Duration::from_secs(10);
-        while output_free_at(&output) != Ok(true) && Instant::now() < patience {
-            thread::sleep(Duration::from_millis(5));
-        }
         assert_eq!(
-            output_free_at(&output),
+            output_free_once_copies_close(&output),
             Ok(true),
             "its lock went with its descriptor"
         );
@@ -3511,6 +6019,45 @@ mod tests {
     }
 
     #[test]
+    fn an_output_probe_gives_its_lock_back_while_a_duplicate_stays_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (output, held, _end) = held_file(&dir, 0);
+        // A child that another test forked may still hold a copy of the ended run's lock.
+        assert_eq!(output_free_once_copies_close(&output), Ok(true));
+        // Each probe's descriptor stays open past its return, as in a child forked during it.
+        forked_copies::arm();
+        assert_eq!(output_free_at(&output), Ok(true), "a closed file is free");
+        assert_eq!(
+            forked_copies::kept(),
+            1,
+            "the output probe left its copy open"
+        );
+        let second = File::open(&output).unwrap();
+        assert!(
+            second.try_lock().is_ok(),
+            "a second open takes the lock at once"
+        );
+        second.unlock().unwrap();
+        drop(second);
+        assert_eq!(
+            output_free_at(&output),
+            Ok(true),
+            "a second probe reads it free"
+        );
+        assert!(held.is_free(), "and so does the held output's probe");
+        assert_eq!(
+            forked_copies::kept(),
+            3,
+            "the held output's probe left its copy open"
+        );
+        assert!(
+            held.is_free(),
+            "and so does its next probe, with every copy still open"
+        );
+        forked_copies::release();
+    }
+
+    #[test]
     fn the_output_identity_is_written_before_the_spawn_and_names_the_output_file() {
         let dir = tempfile::tempdir().unwrap();
         let runner = CommandRunner::new();
@@ -3521,7 +6068,16 @@ mod tests {
         started.end();
         runner.join_owners(PATIENCE).unwrap();
         let out = fs::metadata(&started.output).unwrap();
-        let recorded = format!("{} {}\n", out.dev(), out.ino());
+        let hold = fs::symlink_metadata(store::hold_path(&started.output)).unwrap();
+        assert!(hold.is_file());
+        assert_eq!(hold.permissions().mode() & 0o777, 0o600, "owner only");
+        let recorded = format!(
+            "{} {} {} {}\n",
+            out.dev(),
+            out.ino(),
+            hold.dev(),
+            hold.ino()
+        );
         assert!(
             started.output().contains(&recorded),
             "the child read the identity: {}",
@@ -3531,7 +6087,7 @@ mod tests {
         let id = fs::symlink_metadata(&id_path).unwrap();
         assert!(id.is_file());
         assert_eq!(id.permissions().mode() & 0o777, 0o600, "owner only");
-        assert_eq!(output_free_at(&started.output), Ok(true));
+        assert_eq!(output_free_once_copies_close(&started.output), Ok(true));
     }
 
     #[test]
@@ -3572,6 +6128,28 @@ mod tests {
     }
 
     #[test]
+    fn the_output_probe_compares_the_recorded_inode_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        drop(open_output(&output).unwrap());
+        let meta = fs::metadata(&output).unwrap();
+        let id_path = store::output_id_path(&output);
+        // The volume was mounted again under another device number; the file is the child's.
+        fs::write(&id_path, format!("{} {}\n", meta.dev() ^ 1, meta.ino())).unwrap();
+        assert_eq!(
+            output_free_at(&output),
+            Ok(true),
+            "another device, the same inode"
+        );
+        fs::write(&id_path, format!("{} {}\n", meta.dev(), meta.ino() ^ 1)).unwrap();
+        assert_eq!(
+            output_free_at(&output),
+            Err(OUTPUT_REPLACED.to_string()),
+            "another inode is another file"
+        );
+    }
+
+    #[test]
     fn is_free_on_a_fifo_at_the_output_path_says_held_at_once() {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
@@ -3591,5 +6169,586 @@ mod tests {
             .recv_timeout(PATIENCE)
             .expect("is_free blocked on a FIFO");
         assert!(!free, "a FIFO at the path is not the locked file");
+    }
+
+    #[test]
+    fn a_helper_that_left_the_group_and_keeps_only_descriptors_above_2_holds_the_hold_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new().with_group_bound(Duration::from_millis(500));
+        let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
+        let left = helper.pid();
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
+        // The runner lives on, and the service's side keeps no descriptor of the hold file.
+        assert_eq!(
+            hold_free_at(&started.output),
+            Ok(false),
+            "the helper keeps the hold file's lock"
+        );
+        assert_eq!(
+            output_free_once_copies_close(&started.output),
+            Ok(true),
+            "the output's probe alone reads free"
+        );
+        drop(helper);
+        assert_eq!(
+            free_within(hold_free_at, &started.output),
+            Ok(true),
+            "no copy holds a lock once the helper is gone"
+        );
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_helper_that_keeps_its_output_holds_both_the_hold_file_and_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new().with_group_bound(Duration::from_millis(500));
+        let (started, ended, helper) = run_with_a_helper(&runner, &dir, true);
+        let left = helper.pid();
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
+        assert_eq!(hold_free_at(&started.output), Ok(false), "the hold is held");
+        assert_eq!(
+            output_free_at(&started.output),
+            Ok(false),
+            "and so is the output"
+        );
+        drop(helper);
+        assert_eq!(free_within(hold_free_at, &started.output), Ok(true));
+        assert_eq!(free_within(output_free_at, &started.output), Ok(true));
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_descendant_that_closes_every_descriptor_above_2_frees_the_hold_and_keeps_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        // The grandchild leads a session of its own and closes every descriptor above 2, up to its
+        // limit, the hold file and the held pipe among them. Its stdout and stderr are still the
+        // run's output.
+        let script = format!(
+            "/usr/bin/perl -MPOSIX -e 'setsid() or die; \
+             POSIX::close($_) for 3..(POSIX::sysconf(POSIX::_SC_OPEN_MAX) - 1); \
+             open(my $f, \">\", $ARGV[0]) or die; close $f; sleep 30' '{ready}' & \
+             echo $! > '{pid}'; i=0; \
+             while [ ! -e '{ready}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+            ready = ready.display(),
+            pid = pid_file.display(),
+        );
+        let helper = LeftHelper::new(pid_file.clone());
+        let runner = CommandRunner::new().with_group_bound(Duration::from_millis(500));
+        let started = start(&runner, &dir, &script);
+        started.result.as_ref().unwrap();
+        let ended = started.end();
+        let left = helper.pid();
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
+        assert_eq!(
+            free_within(hold_free_at, &started.output),
+            Ok(true),
+            "no copy of the hold file is left"
+        );
+        assert_eq!(
+            output_free_at(&started.output),
+            Ok(false),
+            "the grandchild keeps the output as its stdout"
+        );
+        drop(helper);
+        assert_eq!(free_within(output_free_at, &started.output), Ok(true));
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_run_with_no_helper_leaves_its_hold_file_free_while_the_runner_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "exit 0");
+        started.result.as_ref().unwrap();
+        assert!(
+            !this_process_has_open(&store::hold_path(&started.output)),
+            "the service closed its descriptors of the hold file at the spawn"
+        );
+        assert_eq!(started.end(), (Final::Released(0), None));
+        // Only a child that another test forks can hold a copy for a moment, until its exec.
+        assert_eq!(
+            free_within(hold_free_at, &started.output),
+            Ok(true),
+            "the service keeps no descriptor of the hold file"
+        );
+        finish(&runner, &started);
+    }
+
+    #[test]
+    fn the_hold_probe_refuses_a_replaced_file_a_symlink_a_fifo_a_gone_file_and_a_bad_identity() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        drop(open_output(&output).unwrap());
+        let hold = store::hold_path(&output);
+        let id_path = store::output_id_path(&output);
+        assert_eq!(
+            free_within(hold_free_at, &output),
+            Ok(true),
+            "a closed hold file is free"
+        );
+
+        // Kept open, the old file keeps its inode, so the new one has another.
+        let old = File::open(&hold).unwrap();
+        fs::remove_file(&hold).unwrap();
+        fs::write(&hold, "").unwrap();
+        assert_eq!(hold_free_at(&output), Err(HOLD_REPLACED.to_string()));
+        drop(old);
+
+        fs::remove_file(&hold).unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, &hold).unwrap();
+        assert_eq!(
+            hold_free_at(&output),
+            Err(HOLD_REPLACED.to_string()),
+            "a symlink is not followed"
+        );
+
+        fs::remove_file(&hold).unwrap();
+        let name = CString::new(hold.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid C string that lives for the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // On a thread, so a probe that blocked on the FIFO fails here instead of hanging the test.
+        let (sent, got) = mpsc::channel();
+        let fifo_output = output.clone();
+        thread::spawn(move || {
+            let _ = sent.send(hold_free_at(&fifo_output));
+        });
+        let probed = got
+            .recv_timeout(PATIENCE)
+            .expect("the probe blocked on a FIFO");
+        assert_eq!(
+            probed,
+            Err(HOLD_REPLACED.to_string()),
+            "a FIFO opens at once and is refused"
+        );
+
+        fs::remove_file(&hold).unwrap();
+        assert_eq!(
+            hold_free_at(&output),
+            Err(HOLD_REPLACED.to_string()),
+            "a gone file is not proven free"
+        );
+
+        let line = fs::read_to_string(&id_path).unwrap();
+        let numbers: Vec<&str> = line.trim_end().split(' ').collect();
+        assert_eq!(numbers.len(), 4, "{line:?}");
+        let three = format!("{} {} {}\n", numbers[0], numbers[1], numbers[2]);
+        for damaged in [line.trim_end(), three.as_str(), "junk\n"] {
+            fs::write(&id_path, damaged).unwrap();
+            let probed = hold_free_at(&output);
+            assert!(
+                probed
+                    .as_ref()
+                    .is_err_and(|e| e.contains("does not hold a device")),
+                "a cut or damaged identity {damaged:?} is refused: {probed:?}"
+            );
+        }
+        fs::write(&id_path, format!("{} {}\n", numbers[0], numbers[1])).unwrap();
+        assert_eq!(hold_free_at(&output), Err(HOLD_ID_ABSENT.to_string()));
+        fs::remove_file(&id_path).unwrap();
+        assert_eq!(hold_free_at(&output), Err(OUTPUT_ID_MISSING.to_string()));
+    }
+
+    #[test]
+    fn the_identity_file_reads_both_forms_and_an_old_one_still_serves_the_output_probe() {
+        assert_eq!(
+            parse_output_id("1 2\n"),
+            Some(OutputId {
+                ino: 2,
+                hold_ino: None
+            })
+        );
+        assert_eq!(
+            parse_output_id("1 2 3 4\n"),
+            Some(OutputId {
+                ino: 2,
+                hold_ino: Some(4)
+            })
+        );
+        for damaged in [
+            "",
+            "\n",
+            "1 2",
+            "1 2 3 4",
+            "1 2 3\n",
+            "1 2 3 4 5\n",
+            "1 x\n",
+            "1  2\n",
+            "1 2\n\n",
+        ] {
+            assert_eq!(parse_output_id(damaged), None, "{damaged:?}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        drop(open_output(&output).unwrap());
+        let out = fs::metadata(&output).unwrap();
+        let hold = fs::metadata(store::hold_path(&output)).unwrap();
+        assert_eq!(
+            read_output_id(&output),
+            Ok(OutputId {
+                ino: out.ino(),
+                hold_ino: Some(hold.ino())
+            }),
+            "the written identity names both files"
+        );
+
+        // The widest line four numbers can make is read whole.
+        let id_path = store::output_id_path(&output);
+        let widest = format!("{m} {m} {m} {m}\n", m = u64::MAX);
+        assert_eq!(u64::try_from(widest.len()).unwrap(), OUTPUT_ID_MAX);
+        fs::write(&id_path, &widest).unwrap();
+        assert_eq!(
+            read_output_id(&output),
+            Ok(OutputId {
+                ino: u64::MAX,
+                hold_ino: Some(u64::MAX)
+            })
+        );
+        fs::write(&id_path, format!("{widest}x")).unwrap();
+        assert!(
+            read_output_id(&output)
+                .unwrap_err()
+                .contains("does not hold a device"),
+            "a byte past the widest line is refused"
+        );
+
+        // An identity with two numbers records no hold file.
+        fs::write(&id_path, format!("{} {}\n", out.dev(), out.ino())).unwrap();
+        assert_eq!(
+            read_output_id(&output),
+            Ok(OutputId {
+                ino: out.ino(),
+                hold_ino: None
+            })
+        );
+        assert_eq!(
+            output_free_at(&output),
+            Ok(true),
+            "an old identity still serves"
+        );
+    }
+
+    #[test]
+    fn a_hold_probe_gives_its_lock_back_while_a_duplicate_stays_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        drop(open_output(&output).unwrap());
+        assert_eq!(free_within(hold_free_at, &output), Ok(true));
+        // Each probe's descriptor stays open past its return, as in a child forked during it.
+        forked_copies::arm();
+        assert_eq!(hold_free_at(&output), Ok(true), "a closed file is free");
+        assert_eq!(forked_copies::kept(), 1, "the probe left its copy open");
+        let second = File::open(store::hold_path(&output)).unwrap();
+        assert!(
+            second.try_lock().is_ok(),
+            "a second open takes the lock at once"
+        );
+        second.unlock().unwrap();
+        drop(second);
+        assert_eq!(
+            hold_free_at(&output),
+            Ok(true),
+            "a second probe reads it free, with the first copy still open"
+        );
+        assert_eq!(forked_copies::kept(), 2);
+        forked_copies::release();
+    }
+
+    /// A thread that holds an exclusive lock on the file at its path from when it is told until it
+    /// is told again, and answers each, as a probe of the hold file in another thread does.
+    struct ProbeHolder {
+        tell: mpsc::Sender<Option<bool>>,
+        heard: mpsc::Receiver<()>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl ProbeHolder {
+        fn new(path: PathBuf) -> Self {
+            let (tell, told) = mpsc::channel::<Option<bool>>();
+            let (answer, heard) = mpsc::channel();
+            let thread = thread::spawn(move || {
+                let mut held: Option<File> = None;
+                while let Ok(Some(lock)) = told.recv() {
+                    if lock {
+                        let file = File::open(&path).unwrap();
+                        let fd = file.as_raw_fd();
+                        // SAFETY: `flock` reads only the descriptor it is given, which `file`
+                        // keeps open for the call.
+                        let locked = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+                        assert_eq!(locked, 0, "the probe's lock is granted");
+                        held = Some(file);
+                    } else if let Some(file) = held.take() {
+                        // Given back before the close, so a copy another test's fork made cannot
+                        // keep it.
+                        // SAFETY: as above.
+                        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+                    }
+                    if answer.send(()).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                tell,
+                heard,
+                thread: Some(thread),
+            }
+        }
+
+        fn say(&self, lock: bool) {
+            self.tell.send(Some(lock)).unwrap();
+            self.heard
+                .recv_timeout(PATIENCE)
+                .expect("the probe's thread answers");
+        }
+
+        /// Takes the exclusive lock, once the thread says it holds it.
+        fn lock(&self) {
+            self.say(true);
+        }
+
+        /// Gives the lock back and closes the file, once the thread says it did.
+        fn unlock(&self) {
+            self.say(false);
+        }
+    }
+
+    impl Drop for ProbeHolder {
+        fn drop(&mut self) {
+            let _ = self.tell.send(None);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// Arms a hook that counts the tries of the hold file's shared lock and calls `on_try` with
+    /// each try's number, from 1, just before it.
+    fn count_share_tries(
+        mut on_try: impl FnMut(u32) + 'static,
+    ) -> (hold_steps::Armed, std::rc::Rc<Cell<u32>>) {
+        let tries = std::rc::Rc::new(Cell::new(0));
+        let counted = std::rc::Rc::clone(&tries);
+        let armed = hold_steps::arm(move |step| {
+            if step == hold_steps::HoldStep::Share {
+                counted.set(counted.get() + 1);
+                on_try(counted.get());
+            }
+        });
+        (armed, tries)
+    }
+
+    /// Puts a new empty file at `path` in one rename, so it gets an inode of its own while the
+    /// old one is still allocated.
+    fn replace_file(path: &Path) {
+        let new = path.with_extension("new");
+        fs::write(&new, "").unwrap();
+        fs::rename(&new, path).unwrap();
+    }
+
+    /// Asserts that `started` failed uncertain with a reason `check` accepts, recorded no spawn,
+    /// ran nothing and left no descriptor of its output or its hold file open.
+    fn assert_uncertain_and_closed(dir: &TempDir, started: &Started, check: impl Fn(&str) -> bool) {
+        match &started.result {
+            Err(StartError::Uncertain(why)) => assert!(check(why), "{why}"),
+            other => panic!("not an uncertain start: {other:?}"),
+        }
+        assert!(
+            started.spawned.lock().unwrap().is_none(),
+            "no spawn was recorded"
+        );
+        assert!(!dir.path().join("ran").exists(), "the command never ran");
+        assert!(
+            !this_process_has_open(&store::hold_path(&started.output)),
+            "no descriptor of the hold file is left"
+        );
+        assert!(
+            !this_process_has_open(&started.output),
+            "nor of the output file"
+        );
+    }
+
+    #[test]
+    fn a_probe_that_holds_the_hold_file_for_a_moment_does_not_fail_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = store::hold_path(&dir.path().join("run").join("output.log"));
+        let holder = std::rc::Rc::new(ProbeHolder::new(hold));
+        let probe = std::rc::Rc::clone(&holder);
+        // A probe holds its lock at the first try and has given it back by the second.
+        let (armed, tries) = count_share_tries(move |tried| match tried {
+            1 => probe.lock(),
+            2 => probe.unlock(),
+            _ => {}
+        });
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "exit 0");
+        drop(armed);
+        drop(holder);
+        started.result.as_ref().unwrap();
+        assert_eq!(
+            tries.get(),
+            2,
+            "the first try found the probe's lock, and the second took the shared lock"
+        );
+        assert_eq!(started.end(), (Final::Released(0), None));
+        finish(&runner, &started);
+    }
+
+    #[test]
+    fn a_hold_file_locked_past_the_bound_fails_the_start_and_leaves_no_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = store::hold_path(&dir.path().join("run").join("output.log"));
+        let holder = std::rc::Rc::new(ProbeHolder::new(hold));
+        let probe = std::rc::Rc::clone(&holder);
+        // A working bound ends the tries within about bound / pause of the first refusal.
+        let most = 2 + (HOLD_SHARE_BOUND.as_millis() / HOLD_SHARE_PAUSE.as_millis()) as u32;
+        let (armed, tries) = count_share_tries(move |tried| {
+            if tried == 1 {
+                probe.lock();
+            }
+            assert!(tried <= most, "the tries outlived the bound");
+        });
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "touch ran");
+        drop(armed);
+        holder.unlock();
+        drop(holder);
+        assert!(tries.get() > 1, "the lock was tried again within the bound");
+        assert_uncertain_and_closed(&dir, &started, |why| {
+            why.starts_with("cannot lock the run's hold file: ")
+        });
+        runner.join_owners(PATIENCE).unwrap();
+    }
+
+    #[test]
+    fn a_start_whose_hold_file_already_stands_is_uncertain_and_spawns_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = store::hold_path(&dir.path().join("run").join("output.log"));
+        fs::create_dir_all(hold.parent().unwrap()).unwrap();
+        fs::write(&hold, "").unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "touch ran");
+        let named = hold.display().to_string();
+        assert_uncertain_and_closed(&dir, &started, |why| {
+            why.starts_with("cannot make ") && why.contains(&named)
+        });
+        runner.join_owners(PATIENCE).unwrap();
+    }
+
+    #[test]
+    fn a_start_whose_hold_file_is_replaced_before_the_hold_step_is_uncertain_and_spawns_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = store::hold_path(&dir.path().join("run").join("output.log"));
+        let replaced = hold.clone();
+        let armed = hold_steps::arm(move |step| {
+            if step == hold_steps::HoldStep::Open {
+                replace_file(&replaced);
+            }
+        });
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "touch ran");
+        drop(armed);
+        assert_uncertain_and_closed(&dir, &started, |why| why == HOLD_REPLACED);
+        runner.join_owners(PATIENCE).unwrap();
+    }
+
+    /// An operator job of `script` in `dir`, as the operator job's own tests make one.
+    fn job(dir: &Path, script: &str) -> crate::heavy_queue::operator_job::Prepared {
+        crate::heavy_queue::operator_job::Prepared {
+            program: PathBuf::from(SH),
+            args: vec!["-c".into(), script.into()],
+            cwd: dir.to_path_buf(),
+            env: BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]),
+            marker: None,
+            marker_wait: Duration::ZERO,
+            max_secs: None,
+            kill_grace: Duration::from_millis(200),
+        }
+    }
+
+    /// Runs `job` with its output at `output` to its end, and asserts that it did not start, for a
+    /// reason `check` accepts, heard no spawn, ran nothing and left no descriptor of its output or
+    /// its hold file open.
+    fn assert_job_not_started(dir: &TempDir, output: &Path, check: impl Fn(&str) -> bool) {
+        use crate::heavy_queue::operator_job::{JobEnd, run_to_end};
+        let job = job(dir.path(), "touch ran");
+        let heard = Cell::new(false);
+        let (end, open) = run_to_end(
+            &job,
+            output,
+            OutputBound::RUN,
+            |_| heard.set(true),
+            |_, _| {},
+            |_| panic!("nothing killed"),
+        );
+        match &end {
+            JobEnd::NotStarted(why) => assert!(check(why), "{why}"),
+            other => panic!("not a job that did not start: {other:?}"),
+        }
+        assert!(open.is_none());
+        assert!(!heard.get(), "no spawn was heard");
+        assert!(!dir.path().join("ran").exists(), "the job never ran");
+        assert!(
+            !this_process_has_open(&store::hold_path(output)),
+            "no descriptor of the hold file is left"
+        );
+        assert!(!this_process_has_open(output), "nor of the output file");
+    }
+
+    #[test]
+    fn an_operator_job_whose_hold_file_already_stands_does_not_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("job").join("output.log");
+        let hold = store::hold_path(&output);
+        fs::create_dir_all(hold.parent().unwrap()).unwrap();
+        fs::write(&hold, "").unwrap();
+        let named = hold.display().to_string();
+        assert_job_not_started(&dir, &output, |why| {
+            why.starts_with("cannot make ") && why.contains(&named)
+        });
+    }
+
+    #[test]
+    fn an_operator_job_whose_hold_file_is_replaced_before_the_hold_step_does_not_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("job").join("output.log");
+        let replaced = store::hold_path(&output);
+        let _armed = hold_steps::arm(move |step| {
+            if step == hold_steps::HoldStep::Open {
+                replace_file(&replaced);
+            }
+        });
+        assert_job_not_started(&dir, &output, |why| why == HOLD_REPLACED);
     }
 }

@@ -95,11 +95,12 @@ pub struct Config {
     /// add the key only after the binary swap.
     #[serde(default = "default_waiting_limit_secs")]
     pub waiting_limit_secs: u64,
-    /// The soft limit on open files every run and operator job starts with: [`OPEN_FILES_MIN`] to
-    /// [`OPEN_FILES_MAX`], [`DEFAULT_OPEN_FILES`] when absent. The service raises its own soft
-    /// limit to it at start, before anything spawns, so a run does not depend on the limit of the
-    /// shell that started the service (`heavy serve`). A binary older than this key refuses a
-    /// config that names it, as an unknown field: add the key only after the binary swap.
+    /// The least soft limit on open files every run and operator job starts with:
+    /// [`OPEN_FILES_MIN`] to [`OPEN_FILES_MAX`], [`DEFAULT_OPEN_FILES`] when absent. The service
+    /// (`heavy serve`) raises its own soft limit to it at start when lower, before anything spawns,
+    /// and never lowers one, so a run gets at least this value and a shell with a higher soft limit
+    /// passes that on. A binary older than this key refuses a config that names it, as an unknown
+    /// field: add the key only after the binary swap.
     #[serde(default = "default_open_files")]
     pub open_files: u64,
     /// What a run's environment is: sealed unless the operator's config says otherwise.
@@ -130,8 +131,9 @@ pub const MAX_RUN_SECS_MIN: u64 = 60;
 /// The longest `max_run_secs` a config may set: one day.
 pub const MAX_RUN_SECS_MAX: u64 = 86_400;
 
-/// The waiting limit a config that names none gets: one hour.
-pub const DEFAULT_WAITING_LIMIT_SECS: u64 = 3_600;
+/// The waiting limit a config that names none gets: one hour, heavy-run's own wait limit for
+/// the same kind of lock.
+pub const DEFAULT_WAITING_LIMIT_SECS: u64 = crate::heavy_run::STUCK_LIMIT.as_secs();
 /// The shortest `waiting_limit_secs` a config may set: a shorter one counts a run whose group is
 /// still ending as lost.
 pub const WAITING_LIMIT_SECS_MIN: u64 = 60;
@@ -588,6 +590,14 @@ card = "lane-bo"
         }
         let err = Config::parse(&format!("run_env = \"open\"\n{GOOD}")).unwrap_err();
         assert!(err.contains("run_env"), "{err}");
+    }
+
+    #[test]
+    fn a_durability_key_is_refused_as_unknown() {
+        for word in ["\"full\"", "\"tests-skip\""] {
+            let err = Config::parse(&format!("durability = {word}\n{GOOD}")).unwrap_err();
+            assert!(err.contains("durability"), "{word}: {err}");
+        }
     }
 
     #[test]

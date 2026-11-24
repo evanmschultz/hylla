@@ -3,19 +3,23 @@
 //! both files, the shipped lock policy, and the board model declared through
 //! the one embedding route to a loopback provider.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
+use futures::TryStreamExt;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WEIGHTS_DEFAULTS_TOML};
+use hylla_model::{ArtifactRef, EmbeddingFacet, Node, NodeQuery, Scope};
 use hylla_settings::{BoardSearchSettings, SettingsDb};
+use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use hylla_test_support::fixture_server::{
     BagOfWordsServer, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
 };
 use hylla_test_support::lock::HeldWriteLock;
 use hylla_work::{
-    Author, BoardSearchRequest, DeclaredColumns, NewCard, SearchMode, WorkGraph,
-    ready_declared_board_search, search_board_as_declared,
+    Author, BoardSearchAnswer, BoardSearchRequest, DeclaredColumns, NewCard, SearchMode, WorkGraph,
+    WorkNodeKind, ready_declared_board_search, search_board_as_declared,
 };
 
 const DIM: u32 = 16;
@@ -27,6 +31,9 @@ const AT_ONCE: Duration = Duration::from_secs(2);
 
 /// Past this the search is waiting out the lock, whatever it says after.
 const GIVE_UP: Duration = Duration::from_secs(15);
+
+/// What every card here says, as the board's embed worker sends it.
+const TITLE: &str = "bird";
 
 /// The shipped lock policy, the weights mixed search fuses under, and the
 /// board model routed to `fixture`.
@@ -56,7 +63,8 @@ struct World {
     _fixture: Arc<BagOfWordsServer>,
 }
 
-/// A board of plover cards with meaning search on and its index made.
+/// A board of plover cards with meaning search on, its index made and every
+/// card's vector stored.
 async fn world() -> World {
     let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, "providerrefuses");
     let cascade = declared(&fixture);
@@ -90,6 +98,7 @@ async fn world() -> World {
             .expect("index"),
         "the index is made here"
     );
+    store_card_vectors(&work, &cascade).await;
     World {
         _dir: dir,
         work_db,
@@ -105,7 +114,7 @@ async fn card(work: &WorkGraph, key: &str, body: &str) {
         NewCard {
             key: key.to_owned(),
             author: Author::new("person").expect("author"),
-            title: "bird".to_owned(),
+            title: TITLE.to_owned(),
             column: "backlog".to_owned(),
             body: body.to_owned(),
             to: Vec::new(),
@@ -116,6 +125,43 @@ async fn card(work: &WorkGraph, key: &str, body: &str) {
     .expect("card");
 }
 
+/// Stores every card's vector now on the board, as the board's embed worker
+/// stores it: the fixture's own vector of the card's title and body.
+async fn store_card_vectors(work: &WorkGraph, cascade: &Cascade) {
+    let index = work
+        .with_vectors(cascade, NonZeroU32::new(DIM).expect("non-zero"))
+        .await
+        .expect("the index");
+    let rows: Vec<Node> = work
+        .storage()
+        .nodes(NodeQuery::default())
+        .try_collect()
+        .await
+        .expect("rows");
+    let head = work.head().await.expect("head");
+    let writes = rows
+        .into_iter()
+        .filter(|row| WorkNodeKind::of_id(&row.core.id) == Some(WorkNodeKind::Card))
+        .map(|row| {
+            let body = head.node(&row.core.id).expect("a card").body;
+            EmbeddingWrite {
+                node_id: row.core.id.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_version_start: row.version.version_start,
+                expected_content_fingerprint: row.core.content_fingerprint(),
+                outcome: EmbeddingOutcome::Embedded(bag_of_words_vector(
+                    &format!("{TITLE}\n\n{body}"),
+                    DIM as usize,
+                )),
+            }
+        })
+        .collect();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    hylla_search::vector::apply_embedding_outcomes(index.storage().as_ref(), &scope, writes)
+        .await
+        .expect("card vectors");
+}
+
 fn asking(mode: SearchMode, words: &str) -> BoardSearchRequest {
     BoardSearchRequest {
         query: Some(words.to_owned()),
@@ -124,8 +170,14 @@ fn asking(mode: SearchMode, words: &str) -> BoardSearchRequest {
     }
 }
 
+fn keys(answer: &BoardSearchAnswer) -> Vec<String> {
+    let mut keys: Vec<String> = answer.cards.iter().map(|c| c.key.clone()).collect();
+    keys.sort();
+    keys
+}
+
 /// One search, timed; a search still waiting at [`GIVE_UP`] fails the test.
-async fn timed(w: &World, mode: SearchMode, words: &str) -> (Vec<String>, Duration) {
+async fn timed(w: &World, mode: SearchMode, words: &str) -> (BoardSearchAnswer, Duration) {
     let asked = Instant::now();
     let answer = tokio::time::timeout(
         GIVE_UP,
@@ -139,12 +191,10 @@ async fn timed(w: &World, mode: SearchMode, words: &str) -> (Vec<String>, Durati
     .await
     .unwrap_or_else(|_| panic!("a {mode:?} search waited past {GIVE_UP:?} on the held lock"))
     .unwrap_or_else(|e| panic!("a {mode:?} search failed under the held lock: {e}"));
-    let mut keys: Vec<String> = answer.cards.into_iter().map(|c| c.key).collect();
-    keys.sort();
-    (keys, asked.elapsed())
+    (answer, asked.elapsed())
 }
 
-/// With every card's vector saved, a search by meaning or by words and
+/// With every card's vector stored, a search by meaning or by words and
 /// meaning answers at once while another process holds the write lock, as a
 /// search by words does, and finds the same cards it finds unlocked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -152,9 +202,7 @@ async fn a_meaning_search_answers_at_once_while_work_db_is_held() {
     let w = world().await;
     let mut unlocked = Vec::new();
     for mode in [SearchMode::Vector, SearchMode::Mixed] {
-        // Saves every card's vector, so the held-lock searches below have
-        // nothing to write.
-        unlocked.push(timed(&w, mode, "plover").await.0);
+        unlocked.push(keys(&timed(&w, mode, "plover").await.0));
     }
     let all: Vec<String> = ["c0", "c1", "c2"].map(str::to_owned).to_vec();
     assert!(unlocked.iter().all(|keys| *keys == all), "{unlocked:?}");
@@ -163,102 +211,41 @@ async fn a_meaning_search_answers_at_once_while_work_db_is_held() {
         .into_iter()
         .zip(std::iter::once(all).chain(unlocked))
     {
-        let (keys, took) = timed(&w, mode, "plover").await;
+        let (answer, took) = timed(&w, mode, "plover").await;
         eprintln!("{mode:?} search under the held lock: {took:?}");
         assert!(
             took < AT_ONCE,
             "a {mode:?} search took {took:?} under the held lock"
         );
-        assert_eq!(keys, expected, "{mode:?}");
+        assert_eq!(keys(&answer), expected, "{mode:?}");
     }
     lock.release();
 }
 
-/// Cosine worked wholly in `f32`, the likeliest form of a second formula
-/// drifting from the store's; here only to show the card below tells the two
-/// apart.
-#[allow(clippy::cast_possible_truncation)]
-fn f32_score(query: &[f32], piece: &[f32]) -> f32 {
-    let (mut dot, mut left, mut right) = (0.0_f32, 0.0_f32, 0.0_f32);
-    for (l, r) in query.iter().zip(piece) {
-        dot += l * r;
-        left += l * l;
-        right += r * r;
-    }
-    dot / (left.sqrt() * right.sqrt())
-}
-
-/// A card added since the last search by meaning has no saved vector. Under
-/// a held lock the search still answers at once and finds it: its vector is
-/// made and scored now, and saved by a later search once the lock is gone.
+/// A card added since the vectors were stored has none. Under a held lock a
+/// search by meaning still answers at once: it counts the card as waiting and
+/// never ranks it by meaning, while a search by words and meaning finds it by
+/// its words.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_card_with_no_saved_vector_is_found_at_once_while_work_db_is_held() {
+async fn a_card_with_no_vector_waits_while_work_db_is_held() {
     let w = world().await;
-    timed(&w, SearchMode::Vector, "plover").await;
-    // Words whose cosine against "chick" comes out differently in `f32`
-    // arithmetic, so the score check below fails on a second formula.
-    const FRESH: &str = "plover chick chick";
-    card(&w.work, "fresh", FRESH).await;
+    card(&w.work, "fresh", "plover chick chick").await;
     let lock = HeldWriteLock::take(&w.work_db);
-    for mode in [SearchMode::Vector, SearchMode::Mixed] {
-        let (keys, took) = timed(&w, mode, "chick").await;
-        eprintln!("{mode:?} search with an unsaved vector under the held lock: {took:?}");
+    for (mode, found) in [(SearchMode::Vector, false), (SearchMode::Mixed, true)] {
+        let (answer, took) = timed(&w, mode, "chick").await;
+        eprintln!("{mode:?} search with a card waiting under the held lock: {took:?}");
         assert!(
             took < AT_ONCE,
             "a {mode:?} search took {took:?} under the held lock"
         );
-        assert!(keys.contains(&"fresh".to_owned()), "{mode:?}: {keys:?}");
+        assert_eq!(answer.filtered.not_embedded_yet, 1, "{mode:?}");
+        assert_eq!(answer.filtered.embedded_now, 0, "{mode:?}");
+        assert_eq!(
+            keys(&answer).contains(&"fresh".to_owned()),
+            found,
+            "{mode:?}: {:?}",
+            answer.cards
+        );
     }
-    let in_hand = search_board_as_declared(
-        &w.work,
-        Some(&w.settings),
-        Some(&w.cascade),
-        asking(SearchMode::Vector, "chick"),
-    )
-    .await
-    .expect("search");
-    assert_eq!(in_hand.filtered.embedded_now, 1, "nothing was saved");
     lock.release();
-    // Unlocked, the next search saves it, scored as it was in hand; the one
-    // after embeds nothing.
-    let saved = search_board_as_declared(
-        &w.work,
-        Some(&w.settings),
-        Some(&w.cascade),
-        asking(SearchMode::Vector, "chick"),
-    )
-    .await
-    .expect("search");
-    assert_eq!(saved.filtered.embedded_now, 1, "{:?}", saved.filtered);
-    let score = |answer: &hylla_work::BoardSearchAnswer| {
-        answer
-            .cards
-            .iter()
-            .find(|c| c.key == "fresh")
-            .and_then(|c| c.score)
-            .expect("fresh is found")
-    };
-    let (query, piece) = (
-        bag_of_words_vector("chick", DIM as usize),
-        bag_of_words_vector(&format!("bird\n\n{FRESH}"), DIM as usize),
-    );
-    assert_ne!(
-        f64::from(f32_score(&query, &piece)).to_bits(),
-        score(&saved).to_bits(),
-        "precondition: the scan's score for the fresh card differs from f32 arithmetic's"
-    );
-    assert_eq!(
-        score(&in_hand).to_bits(),
-        score(&saved).to_bits(),
-        "the score made in hand is the index's own"
-    );
-    let after = search_board_as_declared(
-        &w.work,
-        Some(&w.settings),
-        Some(&w.cascade),
-        asking(SearchMode::Vector, "chick"),
-    )
-    .await
-    .expect("search");
-    assert_eq!(after.filtered.embedded_now, 0, "{:?}", after.filtered);
 }

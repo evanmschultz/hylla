@@ -116,7 +116,11 @@
 //! column, a route's own turn limit, then [`PHONE_LINK_REPAINT_WAIT_STEP`] a
 //! `tuning.repaint_wait_limit_ms` no shorter than the row's own hold into a
 //! `phone_link` row that predates it, then [`START_ROWS_STEP`] `start_components`
-//! and `start_profiles`, the stored parts of a start line. Each future change
+//! and `start_profiles`, the stored parts of a start line, then
+//! [`AGENT_RECORD_HOST_STEP`] `agent_records.host` and `agent_records.host_lock`, the
+//! host process that saved a record and the file it holds locked, then
+//! [`EVENT_STEP_INDEX_STEP`] the `(run_id, step_key, id)` index on `workflow_events`, which
+//! answers the events of one step of one run. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -128,12 +132,39 @@ use serde_json::Value as JsonValue;
 
 use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
+use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 
 #[cfg(test)]
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = START_ROWS_STEP;
+pub const SCHEMA_VERSION: i64 = EVENT_STEP_INDEX_STEP;
+
+/// Each agent record names the host process that saved it, and the file that host holds
+/// locked for its whole life, so a later start can prove that host gone.
+pub(crate) const AGENT_RECORD_HOST_STEP: i64 = START_ROWS_STEP + 1;
+
+/// The [`AGENT_RECORD_HOST_STEP`] columns. `host` is the id of the host that saved the
+/// record; `host_lock` is the device and inode of that host's lock file, as `<dev>:<ino>`.
+/// Both are nullable: SQLite adds no `NOT NULL` column without a default, and a record no
+/// host claims holds neither. Each `ALTER` runs under its own [`column_exists`] probe.
+/// FROZEN once shipped.
+const DDL_AGENT_RECORD_HOST: &str = "ALTER TABLE agent_records ADD COLUMN host TEXT";
+
+/// The second [`AGENT_RECORD_HOST_STEP`] column, as [`DDL_AGENT_RECORD_HOST`] says.
+/// FROZEN once shipped.
+const DDL_AGENT_RECORD_HOST_LOCK: &str = "ALTER TABLE agent_records ADD COLUMN host_lock TEXT";
+
+/// The engine reads the events of one step of one run before it starts an agent of a type
+/// there, and the `(run_id, id)` index alone makes that read walk the run's whole log.
+pub(crate) const EVENT_STEP_INDEX_STEP: i64 = AGENT_RECORD_HOST_STEP + 1;
+
+/// The [`EVENT_STEP_INDEX_STEP`] index. Equality on `run_id` and `step_key`, then `id`
+/// in order, so [`crate::SettingsDb::events_of_step`] reads only that step's rows and needs
+/// no sort. `IF NOT EXISTS`, so it is self-idempotent. FROZEN once shipped.
+const DDL_EVENT_STEP_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_workflow_events_run_step ON workflow_events (run_id, step_key, id);
+"#;
 
 /// Start components and start profiles, the stored parts of a start line,
 /// need tables of their own.
@@ -2363,7 +2394,7 @@ fn record_dropped_env_names(conn: &rusqlite::Connection) -> Result<(), SettingsE
 ///
 /// [`migrate`]'s v10 arm calls this UNCONDITIONALLY, OUTSIDE the
 /// [`column_exists`] DROP guard, as a guard — **not** to close a crash window.
-/// The v10 step runs under the rollback journal: [`enable_wal`] is the only
+/// The v10 step runs under the rollback journal: [`switch_to_wal`] is the only
 /// thing that puts `settings.db` in WAL, and the openers call it only once
 /// every step has committed, so a file still at v9 has never been in WAL.
 /// There the pragma is a safe no-op: one row,
@@ -2404,7 +2435,7 @@ fn checkpoint_truncate(conn: &rusqlite::Connection) -> Result<(), SettingsError>
 /// read the last committed state while a writer works, so no read waits on a
 /// write.
 ///
-/// Called by the file openers only after [`migrate`] has committed every step,
+/// Run by [`migrate_file`] only after every step has committed,
 /// so the v10 `env` drop, the step that erases secret bytes, runs under the
 /// rollback journal, where `secure_delete` zeroes them in the main file at
 /// once. A step added later runs under WAL on a file already in it. The mode
@@ -2416,10 +2447,14 @@ fn checkpoint_truncate(conn: &rusqlite::Connection) -> Result<(), SettingsError>
 /// Converting needs a moment alone with the file, so a rival's lock is met
 /// through the shared budget like any other statement.
 ///
+/// It changes the file, so it takes the leave only
+/// [`hylla_sqlite::upgrade::guarded`] makes: production reaches it through
+/// [`migrate_file`] alone.
+///
 /// # Errors
 /// Driver failures, [`SettingsError::LockRetryExhausted`], or
 /// [`SettingsError::WriteAheadLogUnavailable`] naming the mode in force.
-pub(crate) fn enable_wal(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+fn switch_to_wal(conn: &rusqlite::Connection, _leave: &UpgradeLeave) -> Result<(), SettingsError> {
     let observed: String = retry::run_in_turn_with_lock_retry(
         || conn.query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0)),
         |_| (),
@@ -2427,6 +2462,22 @@ pub(crate) fn enable_wal(conn: &rusqlite::Connection) -> Result<(), SettingsErro
     if !observed.eq_ignore_ascii_case("wal") {
         return Err(SettingsError::WriteAheadLogUnavailable { observed });
     }
+    Ok(())
+}
+
+/// [`switch_to_wal`] and [`ready_for_checkpoint`] alone, for a test that
+/// switches a file it made itself.
+#[cfg(test)]
+pub(crate) fn enable_wal(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+    switch_to_wal(conn, &UpgradeLeave::for_test())?;
+    ready_for_checkpoint(conn)
+}
+
+/// One read on a connection whose file is in WAL, at every file open.
+///
+/// # Errors
+/// Driver failures or [`SettingsError::LockRetryExhausted`].
+fn ready_for_checkpoint(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
     // A checkpoint that is this connection's first statement after the switch
     // is refused with SQLITE_LOCKED, while one after any read runs. One read
     // here leaves the handle ready for every statement, a checkpoint included.
@@ -2503,7 +2554,7 @@ fn reject_stored_key_var_names(conn: &rusqlite::Connection) -> Result<(), Settin
 /// step's COMMIT, which under the rollback journal upgrades to EXCLUSIVE and is
 /// refused while any other connection holds SHARED — so a concurrent READER
 /// contends it. A file not yet in WAL migrates under that journal, since
-/// [`enable_wal`] runs only after every step; in WAL no reader refuses a commit.
+/// [`switch_to_wal`] runs only after every step; in WAL no reader refuses a commit.
 /// The commit acquires through the same budget in
 /// [`commit_migration_tx`]. The statements BETWEEN the two run under the write
 /// lock this call already holds, so no rival writer can make them busy and a
@@ -2670,7 +2721,7 @@ fn stamp_sql(version: i64) -> String {
 /// steps a file one version at a time stands for one open per version.
 #[cfg(test)]
 fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
-    apply_step_on(tx, from, from == 0)
+    apply_step_on(tx, from, from == 0, &UpgradeLeave::for_test())
 }
 
 /// Applies the ONE step that leaves `from`, inside the step's transaction.
@@ -2680,7 +2731,16 @@ fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
 /// Takes the transaction, never the connection: a step running in autocommit
 /// would commit its DDL ahead of the version stamp, and a step opening its own
 /// transaction would be a nested `BEGIN`, which is a driver error.
-fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), SettingsError> {
+///
+/// Takes the leave [`hylla_sqlite::upgrade::guarded`] makes, so production
+/// reaches a step only through the guarded upgrade; a test that runs one step
+/// alone makes its own.
+fn apply_step_on(
+    tx: &Transaction,
+    from: i64,
+    fresh: bool,
+    _leave: &UpgradeLeave,
+) -> Result<(), SettingsError> {
     match from {
         0 => {
             tx.execute_batch(DDL_V1).seal()?;
@@ -3391,6 +3451,23 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&start_rows_ddl()).seal()?;
         }
+        from if from == AGENT_RECORD_HOST_STEP - 1 => {
+            if table_exists(tx, "agent_records")? {
+                if !column_exists(tx, "agent_records", "host")? {
+                    tx.execute_batch(DDL_AGENT_RECORD_HOST).seal()?;
+                }
+                if !column_exists(tx, "agent_records", "host_lock")? {
+                    tx.execute_batch(DDL_AGENT_RECORD_HOST_LOCK).seal()?;
+                }
+            }
+        }
+        from if from == EVENT_STEP_INDEX_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            // TABLE guard: a file with no events table has nothing to index.
+            if table_exists(tx, "workflow_events")? {
+                tx.execute_batch(DDL_EVENT_STEP_INDEX).seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3436,6 +3513,51 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     migrate_with_stamp(conn, stamp_sql).await
 }
 
+/// [`migrate`] for a file the openers leave in WAL: the pending steps, then
+/// the switch to WAL, as ONE guarded upgrade on one turn. The file is changed only when
+/// a step is due or its journal mode is not WAL; a current file already in WAL
+/// is opened by reads alone.
+///
+/// # Errors
+/// As [`migrate`], or [`SettingsError::WriteAheadLogUnavailable`].
+pub(crate) async fn migrate_file(conn: &Connection) -> Result<(), SettingsError> {
+    conn.with_conn(|conn| {
+        enable_secure_delete(conn)?;
+        enable_foreign_keys(conn)?;
+        upgrade::guarded(conn, probe_file, |conn, steps_from, leave| {
+            if let Some(found) = steps_from {
+                apply_pending(conn, found, stamp_sql, leave)?;
+            }
+            switch_to_wal(conn, leave)
+        })?;
+        ready_for_checkpoint(conn)
+    })
+    .await
+}
+
+/// [`probe`], and for a file with no step due whether its journal mode is
+/// still to be switched. `Due` carries the version the steps start from, or
+/// `None` when only the mode is due.
+///
+/// # Errors
+/// As [`probe`].
+fn probe_file(conn: &rusqlite::Connection) -> Result<Probe<Option<i64>>, SettingsError> {
+    if let Probe::Due(found) = probe(conn)? {
+        return Ok(Probe::Due(Some(found)));
+    }
+    // The first statement of an open that needs the file's pages, so a rival's
+    // brief lock is met through the shared budget, as the switch itself is.
+    let mode: String = retry::run_in_turn_with_lock_retry(
+        || conn.query_row("PRAGMA journal_mode", (), |row| row.get(0)),
+        |_| (),
+    )?;
+    Ok(if mode.eq_ignore_ascii_case("wal") {
+        Probe::Current
+    } else {
+        Probe::Due(None)
+    })
+}
+
 /// [`migrate_on`] as ONE operation on `conn`: the pragmas, the version read and
 /// every pending step run on one turn, so no other caller of the handle can run
 /// a statement between two steps.
@@ -3446,20 +3568,8 @@ async fn migrate_with_stamp(
     conn.with_conn(move |conn| migrate_on(conn, stamp)).await
 }
 
-/// THE STEP RUNNER: one transaction per step, carrying that step's DDL and the
-/// `user_version` stamp that records it, so neither can be observed without the
-/// other. `stamp` is the injectable half — production passes [`stamp_sql`].
-///
-/// ONE RUN OF EACH STEP, however many connections migrate the file at once: each step reads
-/// `user_version` again under its write lock and runs the step THAT version calls for, so a
-/// rival's finished step never runs twice and the stamp never goes below the file's. The first
-/// read takes no lock, so a current file opens without one.
-///
-/// CONTENTION COST IS PER ACQUISITION, and a step has TWO: `BEGIN` through [`begin_migration_tx`]
-/// and `COMMIT` through [`commit_migration_tx`], each one budget of
-/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts (63 ms of waits, plus SQLite's own wait per
-/// attempt). A lock held THROUGHOUT does not multiply: the first acquisition exhausts and the
-/// open fails loud with [`SettingsError::LockRetryExhausted`].
+/// The per-connection pragmas, then the guarded upgrade: [`probe`] reads the version with no
+/// lock, and [`apply_pending`] runs only on a file it found below [`SCHEMA_VERSION`].
 fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(), SettingsError> {
     // FIRST, ahead of the version read: `secure_delete` is per-connection, so an ALREADY-CURRENT
     // file (which skips every step below) needs it just as much as an upgrading one, and it must
@@ -3467,9 +3577,57 @@ fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(
     enable_secure_delete(conn)?;
     // Same reasoning, same place: per-connection, and it must hold before any route write lands.
     enable_foreign_keys(conn)?;
-    // `fresh` is fixed at this first read: right when every opener is this build. An older build
+    upgrade::guarded(conn, probe, |conn, found, leave| {
+        apply_pending(conn, found, stamp, leave)
+    })
+}
+
+/// Whether the file is below [`SCHEMA_VERSION`], and the version found. It
+/// takes no lock, so a current file opens without one.
+///
+/// # Errors
+/// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
+fn probe(conn: &rusqlite::Connection) -> Result<Probe<i64>, SettingsError> {
+    let found = user_version(conn)?;
+    if found > SCHEMA_VERSION {
+        return Err(SettingsError::UnsupportedSchemaVersion {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(if found == SCHEMA_VERSION {
+        Probe::Current
+    } else {
+        Probe::Due(found)
+    })
+}
+
+/// THE STEP RUNNER: one transaction per step, carrying that step's DDL and the
+/// `user_version` stamp that records it, so neither can be observed without the
+/// other. `stamp` is the injectable half — production passes [`stamp_sql`].
+///
+/// ONE RUN OF EACH STEP, however many connections migrate the file at once: each step reads
+/// `user_version` again under its write lock and runs the step THAT version calls for, so a
+/// rival's finished step never runs twice and the stamp never goes below the file's. `found`
+/// is what [`probe`] read with no lock.
+///
+/// CONTENTION COST IS PER ACQUISITION, and a step has TWO: `BEGIN` through [`begin_migration_tx`]
+/// and `COMMIT` through [`commit_migration_tx`], each one budget of
+/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts (63 ms of waits, plus SQLite's own wait per
+/// attempt). A lock held THROUGHOUT does not multiply: the first acquisition exhausts and the
+/// open fails loud with [`SettingsError::LockRetryExhausted`].
+///
+/// # Errors
+/// As [`migrate`].
+fn apply_pending(
+    conn: &rusqlite::Connection,
+    found: i64,
+    stamp: fn(i64) -> String,
+    leave: &UpgradeLeave,
+) -> Result<(), SettingsError> {
+    // `fresh` is fixed at the probe's read: right when every opener is this build. An older build
     // seeding in between is rare, card edge-settings-migration-freshness-mixed-builds-2026-11-14.
-    let mut v = user_version(conn)?;
+    let mut v = found;
     let fresh = v == 0;
     // Step-wise from the on-disk version to SCHEMA_VERSION, ONE TRANSACTION PER STEP: the DDL and
     // the stamp that records it commit together, so no crash and no reader can see a migrated
@@ -3486,7 +3644,7 @@ fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(
         let tx = begin_migration_tx(conn)?;
         v = user_version(&tx)?;
         if v < SCHEMA_VERSION {
-            apply_step_on(&tx, v, fresh)?;
+            apply_step_on(&tx, v, fresh, leave)?;
             tx.execute_batch(&stamp(v + 1)).seal()?;
             commit_migration_tx(tx)?;
             if v == 9 {
@@ -3635,6 +3793,133 @@ mod tests {
             commit_migration_tx(tx)
         })
         .await
+    }
+
+    /// Over a made-up file of every earlier format: the probe says due; after
+    /// the apply it says current; and a second apply, on the now current file,
+    /// leaves its bytes as they were.
+    #[tokio::test]
+    async fn every_earlier_format_is_due_once_and_a_current_file_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ladder_path = dir.path().join("ladder.db");
+        let ladder = Connection::open(&ladder_path).await.expect("open");
+        for format in 0..=SCHEMA_VERSION {
+            // The ladder file is at `format` and idle, so its bytes are a whole file.
+            let path = dir.path().join(format!("format-{format}.db"));
+            if ladder_path.exists() {
+                std::fs::copy(&ladder_path, &path).expect("copy the earlier format");
+            }
+            let conn = Connection::open(&path).await.expect("open");
+            let due = conn.with_conn(probe).await.expect("probe");
+            assert_eq!(
+                due,
+                if format < SCHEMA_VERSION {
+                    Probe::Due(format)
+                } else {
+                    Probe::Current
+                },
+                "format {format}"
+            );
+
+            migrate(&conn).await.expect("upgrade");
+            assert_eq!(
+                conn.with_conn(probe).await.expect("probe"),
+                Probe::Current,
+                "format {format}: still due after its apply"
+            );
+
+            let before = std::fs::read(&path).expect("read the file");
+            conn.with_conn(move |conn| {
+                // The stale version an opener read before a rival finished the upgrade: the
+                // apply takes its write lock, reads the version again and must then write nothing.
+                apply_pending(conn, format, stamp_sql, &UpgradeLeave::for_test())
+            })
+            .await
+            .expect("apply on a current file");
+            let after = std::fs::read(&path).expect("read the file");
+            assert!(
+                before == after,
+                "format {format}: an apply changed a current file"
+            );
+
+            if format < SCHEMA_VERSION {
+                advance(&ladder, format).await.expect("the next format");
+            }
+        }
+    }
+
+    /// The public open upgrades a made-up file of every earlier format: the
+    /// handle it returns reads a phone link saved before the newest step with
+    /// that step's value, and a second, plain connection reads this build's
+    /// version from the file.
+    #[tokio::test]
+    async fn the_public_open_upgrades_every_earlier_format() {
+        /// The first step makes the `settings` table.
+        const FIRST_FORMAT_WITH_SETTINGS: i64 = 1;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ladder_path = dir.path().join("ladder.db");
+        let ladder = Connection::open(&ladder_path).await.expect("open");
+        for format in 0..SCHEMA_VERSION {
+            // The ladder file is at `format` and idle, so its bytes are a whole file.
+            let path = dir.path().join(format!("format-{format}.db"));
+            if ladder_path.exists() {
+                std::fs::copy(&ladder_path, &path).expect("copy the earlier format");
+            }
+            let utf8 = camino::Utf8PathBuf::from_path_buf(path.clone()).expect("utf8");
+            // Before the repaint step, the wait must be derived from this long hold.
+            // From that step on, later migrations must preserve an explicit wait.
+            let mut saved =
+                serde_json::to_value(crate::shipped_phone_link().expect("shipped")).expect("json");
+            let tuning = saved["tuning"].as_object_mut().expect("tuning");
+            let expected_wait = if format < PHONE_LINK_REPAINT_WAIT_STEP {
+                tuning.remove("repaint_wait_limit_ms").expect("the field");
+                3_600_000
+            } else {
+                tuning.insert("repaint_wait_limit_ms".to_owned(), 3_700_000.into());
+                3_700_000
+            };
+            tuning.insert("repaint_hold_ms".to_owned(), 3_600_000.into());
+            let seeded = rusqlite::Connection::open(&path)
+                .expect("a plain connection")
+                .execute(
+                    "INSERT INTO settings (key, value, updated_at) \
+                     VALUES ('phone_link', ?1, '2020-01-01T00:00:00Z')",
+                    [saved.to_string()],
+                )
+                .is_ok();
+            assert_eq!(
+                seeded,
+                format >= FIRST_FORMAT_WITH_SETTINGS,
+                "format {format}: whether the earlier file can hold a settings row"
+            );
+
+            let db = crate::SettingsDb::open(&utf8)
+                .await
+                .unwrap_or_else(|e| panic!("format {format}: the open failed: {e}"));
+            let link = db.phone_link().await.unwrap_or_else(|e| {
+                panic!("format {format}: the phone link could not be read: {e}")
+            });
+            assert_eq!(
+                link.map(|link| (
+                    link.tuning.repaint_hold_ms,
+                    link.tuning.repaint_wait_limit_ms
+                )),
+                seeded.then_some((3_600_000, expected_wait)),
+                "format {format}: the phone link read through the opened handle"
+            );
+            drop(db);
+
+            let seen = rusqlite::Connection::open(&path).expect("a plain connection");
+            let version: i64 = seen
+                .query_row("PRAGMA user_version", (), |row| row.get(0))
+                .expect("the version");
+            assert_eq!(
+                version, SCHEMA_VERSION,
+                "format {format}: the open left the file at an earlier format"
+            );
+
+            advance(&ladder, format).await.expect("the next format");
+        }
     }
 
     #[tokio::test]
@@ -4048,7 +4333,7 @@ mod tests {
             );
         }
         advance(&conn, START_ROWS_STEP - 1).await.expect("the step");
-        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        assert_eq!(user_version(&conn).await.expect("version"), START_ROWS_STEP);
         async fn count(conn: &Connection, table: &str) -> i64 {
             let mut rows = conn
                 .query(&format!("SELECT count(*) FROM {table}"), ())
@@ -4078,6 +4363,122 @@ mod tests {
             "the replay lost the row"
         );
         assert_eq!(count(&conn, "start_profiles").await, 0);
+    }
+
+    /// A file the previous build left has agent records with no host columns; the step adds
+    /// both, a stored record reads them as NULL and keeps every other cell, the file is stamped
+    /// at the new version, and a replay adds no column twice. Fails when the step is missing,
+    /// or when either `ALTER` runs without its guard.
+    #[tokio::test]
+    async fn agent_record_host_step_adds_both_columns_and_keeps_rows() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..AGENT_RECORD_HOST_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(user_version(&conn).await.expect("version"), START_ROWS_STEP);
+        for column in ["host", "host_lock"] {
+            assert!(
+                !column_exists(&conn, "agent_records", column)
+                    .await
+                    .expect("table_info"),
+                "the previous build's file must lack {column}, or this test proves nothing"
+            );
+        }
+        conn.execute(
+            "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name)
+             VALUES ('abcdef', 'builder-1', 'type-id', NULL, '/start', 1, NULL,
+                 '2026-01-01T00:00:00Z', 'living', NULL, 1)",
+            (),
+        )
+        .await
+        .expect("a stored record");
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        for column in ["host", "host_lock"] {
+            assert!(
+                column_exists(&conn, "agent_records", column)
+                    .await
+                    .expect("table_info"),
+                "{column} missing"
+            );
+        }
+        run_step(&conn, AGENT_RECORD_HOST_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let mut rows = conn
+            .query(
+                "SELECT short_id, name, state, holds_name, host, host_lock FROM agent_records",
+                (),
+            )
+            .await
+            .expect("query");
+        let row = rows.next().expect("the stored record stays");
+        assert_eq!(row.get::<String>(0).expect("short_id"), "abcdef");
+        assert_eq!(row.get::<String>(1).expect("name"), "builder-1");
+        assert_eq!(row.get::<String>(2).expect("state"), "living");
+        assert_eq!(row.get::<i64>(3).expect("holds_name"), 1);
+        assert_eq!(row.get::<Option<String>>(4).expect("host"), None);
+        assert_eq!(row.get::<Option<String>>(5).expect("host_lock"), None);
+        assert!(rows.next().is_none(), "the step wrote a record");
+    }
+
+    /// A file the previous build left lacks the run-and-step index on `workflow_events`; the
+    /// step adds it, a stored event stays, and a replay makes no index twice. Fails if the step
+    /// arm is missing (the migration refuses the version) or makes another index.
+    #[tokio::test]
+    async fn event_step_index_step_adds_the_index_and_keeps_events() {
+        async fn index_present(conn: &Connection) -> bool {
+            let mut rows = conn
+                .query(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    ["idx_workflow_events_run_step"],
+                )
+                .await
+                .expect("query index");
+            rows.next().is_some()
+        }
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..EVENT_STEP_INDEX_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        let version = user_version(&conn).await.expect("version");
+        assert_eq!(version, AGENT_RECORD_HOST_STEP);
+        assert!(
+            !index_present(&conn).await,
+            "the previous build's file must lack the index, or this test proves nothing"
+        );
+        conn.execute(
+            "INSERT INTO workflow_events
+                 (id, ts_ms, scope, run_id, workflow, step_key, name, payload)
+             VALUES ('e1', 1, 'step', 'r', 'wf', 's', 'step_started', '{}')",
+            (),
+        )
+        .await
+        .expect("stored event");
+
+        advance(&conn, EVENT_STEP_INDEX_STEP - 1)
+            .await
+            .expect("the step");
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            EVENT_STEP_INDEX_STEP
+        );
+        assert!(index_present(&conn).await, "index missing");
+
+        run_step(&conn, EVENT_STEP_INDEX_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let mut rows = conn
+            .query("SELECT id FROM workflow_events", ())
+            .await
+            .expect("query");
+        let first = rows.next().expect("the stored event stays");
+        assert_eq!(first.get::<String>(0).expect("id"), "e1");
+        assert!(rows.next().is_none(), "one event only");
     }
 
     /// A replay of the agent-record step changes nothing: a stored record and
@@ -5195,7 +5596,7 @@ mod tests {
     /// under the rollback journal, where `secure_delete` zeroes the value in
     /// the main file at once; only then does the file go to WAL.
     ///
-    /// The openers run [`migrate`] and then [`enable_wal`], so this drives
+    /// The openers' `migrate_file` runs the steps and then the switch. This drives
     /// those two halves on a real v9 file and looks BETWEEN them: the whole
     /// migration, v10 included, leaves the mode `delete` and no `-wal` file,
     /// with the value already gone from every artifact. A step run under WAL
@@ -7845,10 +8246,12 @@ mod tests {
                 ROUTE_MAX_TURNS_STEP,
                 PHONE_LINK_REPAINT_WAIT_STEP,
                 START_ROWS_STEP,
+                AGENT_RECORD_HOST_STEP,
+                EVENT_STEP_INDEX_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -8092,7 +8495,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, START_ROWS_STEP);
+        assert_eq!(SCHEMA_VERSION, EVENT_STEP_INDEX_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

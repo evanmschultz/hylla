@@ -543,13 +543,18 @@ unsafe fn drop_on_webview(
     }
     // AppKit asks before it performs; a refusal here ends a person's drop.
     let prepared: Bool = msg_send![webview, prepareForDragOperation: &*info];
-    let performed: Bool = msg_send![webview, performDragOperation: &*info];
+    let performed = if prepared.as_bool() {
+        let performed: Bool = msg_send![webview, performDragOperation: &*info];
+        performed.as_bool()
+    } else {
+        false
+    };
     let _: () = msg_send![&*pasteboard, releaseGlobally];
     serde_json::json!({
         "entered": entered,
         "updated": updated,
         "prepared": prepared.as_bool(),
-        "performed": performed.as_bool(),
+        "performed": performed,
     })
 }
 

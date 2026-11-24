@@ -239,7 +239,7 @@ pub struct Rename {
 
 /// Record which device has control of `session`, or that nobody has used it
 /// with `None`. Kept by the daemon because control belongs to the terminal: it
-/// must outlive every app and link that draws it (DL-660).
+/// must outlive every app and link that draws it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Own {
     pub session: String,

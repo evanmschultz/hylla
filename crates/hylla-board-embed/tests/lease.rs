@@ -3,12 +3,256 @@
 
 mod support;
 
-use hylla_board_embed::{Declared, Phase, Prepared, Refused, Turn};
+use hylla_board_embed::{Declared, PROBE_TEXT, Phase, Prepared, Refused, Settings, Turn};
 use pretty_assertions::assert_eq;
 use support::{Rig, assert_calls_end_inside_the_lease, settings};
 
+/// Answers only the second slot before the worker's deterministic timer fires.
+struct InterruptedBatch(Option<support::FakeStore>);
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Model for InterruptedBatch {
+    async fn prepare(&self, _: &str) -> Result<Prepared, hylla_board_embed::PortError> {
+        Ok(Prepared::Ready)
+    }
+
+    async fn embed(
+        &self,
+        _: &str,
+        _: Vec<String>,
+        _: i64,
+        _: &dyn hylla_board_embed::Admission,
+    ) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+        panic!("the worker must retain the output slots")
+    }
+
+    async fn embed_into(
+        &self,
+        _: &str,
+        texts: Vec<String>,
+        _: i64,
+        permission: &dyn hylla_board_embed::Admission,
+        slots: &mut [Option<hylla_board_embed::TextResult>],
+    ) -> Result<(), hylla_board_embed::ModelFailure> {
+        assert!(permission.admit().await && permission.dispatch());
+        assert_eq!(texts, ["a", "b"]);
+        slots[1] = Some(hylla_board_embed::TextResult::Vector(vec![1.0]));
+        if let Some(store) = &self.0 {
+            let mut row = store.row();
+            row.owner = Some("w2".into());
+            row.epoch += 1;
+        }
+        std::future::pending().await
+    }
+}
+
+async fn interrupted_turn(rig: &Rig, takeover: bool) -> Turn {
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    hylla_board_embed::Worker::new(
+        rig.store.clone(),
+        rig.pieces.clone(),
+        InterruptedBatch(takeover.then(|| rig.store.clone())),
+        rig.timer.clone(),
+        settings(),
+        "w1",
+    )
+    .turn()
+    .await
+}
+
+#[tokio::test]
+async fn failed_admission_reads_and_policy_denial_send_nothing_for_distinct_reasons() {
+    use hylla_board_embed::PortError;
+
+    for (store, policy, expected) in [
+        (
+            Some(PortError::new("lease unreadable")),
+            None,
+            Turn::PortError {
+                message: "lease unreadable".into(),
+            },
+        ),
+        (
+            None,
+            Some(Err(PortError::new("policy unreadable"))),
+            Turn::PortError {
+                message: "policy unreadable".into(),
+            },
+        ),
+        (None, Some(Ok(false)), Turn::PolicyMoving),
+    ] {
+        let rig = Rig::new();
+        rig.piece("a", 1);
+        rig.store.row().admission_error = store;
+        rig.pieces.row().admission = policy;
+        assert_eq!(rig.worker("w1").turn().await, expected);
+        assert!(rig.model.texts().is_empty());
+        assert!(rig.published().is_empty());
+        assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
+    }
+}
+
+#[tokio::test]
+async fn worker_timeout_publishes_only_the_completed_slot() {
+    let rig = Rig::new();
+    assert!(matches!(
+        interrupted_turn(&rig, false).await,
+        Turn::PortError { .. }
+    ));
+    assert_eq!(rig.published(), vec![vec!["b".to_owned()]]);
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
+}
+
+#[tokio::test]
+async fn lease_takeover_before_timeout_rejects_the_completed_slot() {
+    let rig = Rig::new();
+    assert_eq!(interrupted_turn(&rig, true).await, Turn::FenceLost);
+    assert!(rig.published().is_empty());
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0), ("b".to_owned(), 0)]);
+}
+
+/// Scripts transport attempts at the external model boundary. The initial
+/// batch needs three attempts, the probe one, and the first singleton one.
+struct SplitThenRecover;
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Model for SplitThenRecover {
+    async fn prepare(&self, _: &str) -> Result<Prepared, hylla_board_embed::PortError> {
+        Ok(Prepared::Ready)
+    }
+
+    async fn embed(
+        &self,
+        _: &str,
+        texts: Vec<String>,
+        _: i64,
+        permission: &dyn hylla_board_embed::Admission,
+    ) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+        use hylla_board_embed::{ModelFailure, TextResult};
+        // A locally cancelled attempt passes policy but never dispatches.
+        if !permission.admit().await {
+            return Err(ModelFailure::NotSent);
+        }
+        for _ in 0..if texts.len() == 2 { 3 } else { 1 } {
+            if !permission.admit().await || !permission.dispatch() {
+                return Err(ModelFailure::NotSent);
+            }
+        }
+        if texts.len() == 2 {
+            return Err(ModelFailure::ProviderWide {
+                reason: "unavailable".into(),
+            });
+        }
+        Ok(vec![TextResult::Vector(vec![1.0])])
+    }
+}
+
+#[tokio::test]
+async fn split_probe_and_singletons_share_one_allowance_until_next_turn() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    let mut worker = hylla_board_embed::Worker::new(
+        rig.store.clone(),
+        rig.pieces.clone(),
+        SplitThenRecover,
+        rig.timer.clone(),
+        settings(),
+        "w1",
+    );
+    assert_eq!(worker.turn().await, Turn::RequestLimit);
+    assert_eq!(rig.published(), vec![vec!["a".to_owned()]]);
+    assert_eq!(rig.tries(), vec![("b".to_owned(), 0)]);
+    assert!(matches!(
+        worker.turn().await,
+        Turn::Published {
+            embedded: 1,
+            failed: 0,
+            ..
+        }
+    ));
+    assert!(rig.tries().is_empty());
+}
+
+struct SplitWithCompletedSlot;
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Model for SplitWithCompletedSlot {
+    async fn prepare(&self, _: &str) -> Result<Prepared, hylla_board_embed::PortError> {
+        Ok(Prepared::Ready)
+    }
+
+    async fn embed(
+        &self,
+        _: &str,
+        _: Vec<String>,
+        _: i64,
+        _: &dyn hylla_board_embed::Admission,
+    ) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+        unreachable!("worker uses caller-owned slots")
+    }
+
+    async fn embed_into(
+        &self,
+        _: &str,
+        _: Vec<String>,
+        _: i64,
+        permission: &dyn hylla_board_embed::Admission,
+        slots: &mut [Option<hylla_board_embed::TextResult>],
+    ) -> Result<(), hylla_board_embed::ModelFailure> {
+        for _ in 0..5 {
+            assert!(permission.admit().await && permission.dispatch());
+        }
+        slots[1] = Some(hylla_board_embed::TextResult::Vector(vec![1.0]));
+        assert!(!permission.admit().await);
+        Err(hylla_board_embed::ModelFailure::NotSent)
+    }
+}
+
+#[tokio::test]
+async fn exhausted_sub_batch_publishes_only_completed_slots() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    let turn = hylla_board_embed::Worker::new(
+        rig.store.clone(),
+        rig.pieces.clone(),
+        SplitWithCompletedSlot,
+        rig.timer.clone(),
+        settings(),
+        "w1",
+    )
+    .turn()
+    .await;
+    assert_eq!(turn, Turn::RequestLimit);
+    assert_eq!(rig.published(), vec![vec!["b".to_owned()]]);
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
+}
+
 fn timeouts(rig: &Rig) -> Vec<i64> {
     rig.model.row().calls.iter().map(|(_, t)| *t).collect()
+}
+
+/// Every request the fake model saw carried exactly the request timeout.
+fn assert_full_timeouts(rig: &Rig) {
+    let full = settings().request_timeout_ms;
+    let calls = rig.model.row().calls.clone();
+    for (texts, timeout_ms) in &calls {
+        assert_eq!(*timeout_ms, full, "{texts:?} in {calls:?}");
+    }
+}
+
+/// Steps the wall clock forward by `ms` inside the first renewal only,
+/// after the store has set the lease's new end.
+fn step_forward_in_first_renewal(rig: &Rig, ms: i64) {
+    let timer = rig.timer.clone();
+    let mut done = false;
+    rig.store.row().on_renew = Some(Box::new(move || {
+        if !std::mem::replace(&mut done, true) {
+            timer.step_forward(ms);
+        }
+    }));
 }
 
 fn renews(rig: &Rig) -> usize {
@@ -63,28 +307,126 @@ async fn prepare_runs_once_per_claim_and_not_per_batch() {
     );
 }
 
+/// The store calls so far: none means no claim and no write.
+fn no_store_calls(rig: &Rig, when: &str) {
+    assert_eq!(rig.log.store_calls(), Vec::<String>::new(), "{when}");
+}
+
 #[tokio::test]
-async fn no_key_gives_the_lease_up_and_waits_before_claiming_again() {
+async fn without_a_key_the_worker_claims_nothing() {
     let rig = Rig::new();
     rig.piece("a", 1);
     rig.model.row().prepared = Prepared::NoKey;
     let mut worker = rig.worker("w1");
 
     assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 300_000 });
-    assert_eq!(rig.store.row().owner, None, "lease released");
+    no_store_calls(&rig, "the first turn");
+    assert_eq!(worker.fence(), None);
     rig.timer.advance(299_999);
     assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 1 });
-    assert_eq!(rig.store.row().claims.len(), 1, "claims inside the wait");
+    assert_eq!(
+        rig.model.row().prepares.len(),
+        1,
+        "prepares inside the wait"
+    );
 
     rig.timer.advance(1);
-    rig.model.row().prepared = Prepared::Ready;
+    assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 300_000 });
+
+    assert_eq!(
+        rig.model.row().prepares.len(),
+        2,
+        "looks again after the wait"
+    );
+    no_store_calls(&rig, "every turn");
+    assert!(rig.store.row().claims.is_empty(), "claims");
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+    assert_eq!(rig.published(), Vec::<Vec<String>>::new());
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_be_readied_claims_nothing() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.model.row().prepare_fails = Some("a broken provider declaration".to_owned());
+    let settings = settings();
+    let mut worker = rig.worker("w1");
+    let unusable = Turn::Unusable {
+        reason: "a broken provider declaration".to_owned(),
+    };
+
+    assert_eq!(worker.turn().await, unusable);
+    for _ in 0..5 {
+        rig.timer.advance(settings.idle_wait_ms);
+        assert_eq!(worker.turn().await, unusable, "the same cause");
+    }
+    assert_eq!(
+        rig.model.row().prepares.len(),
+        1,
+        "prepares inside the wait"
+    );
+    no_store_calls(&rig, "inside the wait");
+
+    rig.timer.advance(settings.no_key_wait_ms);
+    assert_eq!(worker.turn().await, unusable, "after the wait");
+
+    assert_eq!(
+        rig.model.row().prepares.len(),
+        2,
+        "looks again after the wait"
+    );
+    no_store_calls(&rig, "every turn");
+    assert_eq!(worker.fence(), None);
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+}
+
+#[tokio::test]
+async fn with_a_key_the_first_turn_claims_and_embeds() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    let mut worker = rig.worker("w1");
+
     let turn = worker.turn().await;
 
-    assert_eq!(rig.store.row().claims.len(), 2, "claims after the wait");
     assert!(
         matches!(turn, Turn::Published { embedded: 1, .. }),
         "{turn:?}"
     );
+    assert_eq!(rig.store.row().claims, vec!["w1".to_owned()], "claims");
+    assert_eq!(
+        rig.log.store_calls().first().map(String::as_str),
+        Some("claim")
+    );
+    let entries = rig.log.entries();
+    let prepare = entries
+        .iter()
+        .position(|e| e.starts_with("model.prepare"))
+        .expect("prepare");
+    let claim = entries
+        .iter()
+        .position(|e| e == "store.claim(")
+        .expect("claim");
+    assert!(prepare < claim, "{entries:?}");
+    assert_eq!(rig.model.row().calls.len(), 1, "model calls");
+}
+
+#[tokio::test]
+async fn a_key_set_after_the_wait_claims_and_embeds() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.model.row().prepared = Prepared::NoKey;
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 300_000 });
+
+    rig.timer.advance(300_000);
+    rig.model.row().prepared = Prepared::Ready;
+    let turn = worker.turn().await;
+
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+    assert_eq!(rig.store.row().claims.len(), 1, "claims");
     assert_eq!(rig.model.row().calls.len(), 1, "model calls");
 }
 
@@ -235,25 +577,23 @@ async fn the_model_timeout_ends_inside_the_lease_and_a_lease_near_its_end_is_ren
     rig.log.clear();
     rig.model.row().takes_ms = 21_000;
     // The lease claimed at 1000 ends at 61000; at 36000 25000 are left,
-    // more than the renew point, so the turn starts without renewing.
+    // more than the renew point, so the turn starts without renewing. Less
+    // the margin, that leaves less than the request timeout, so the lease
+    // is renewed before the first call.
     rig.timer.advance(35_000);
 
     worker.turn().await;
 
     assert_calls_end_inside_the_lease(&rig);
-    assert_eq!(timeouts(&rig), vec![20_000, 30_000, 30_000]);
+    // The batch, then each piece alone; "b" is answered, so no probe.
+    assert_eq!(timeouts(&rig), vec![30_000; 3]);
     let entries = rig.log.entries();
     let renew = entries
         .iter()
         .position(|e| e == "store.renew(")
         .expect("renew");
-    let embeds: Vec<usize> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| *e == "model.embed")
-        .map(|(i, _)| i)
-        .collect();
-    assert!(embeds[0] < renew && renew < embeds[1], "{entries:?}");
+    let embed = after(&entries, "model.embed", 0);
+    assert!(renew < embed, "{entries:?}");
 }
 
 #[tokio::test]
@@ -359,22 +699,204 @@ async fn a_policy_check_that_runs_past_the_lease_end_sends_nothing_on_the_dead_l
 }
 
 #[tokio::test]
-async fn a_slow_policy_check_that_leaves_room_cuts_the_timeout_to_the_room_left_now() {
+async fn room_just_below_the_timeout_sends_nothing_and_the_next_round_renews_and_sends_in_full() {
     let rig = Rig::new();
     rig.piece("a", 1);
-    // Before the check, at 1000, the call could have had the full 30000.
-    // The check ends at 41000: 61000 - 41000 - 5000 = 15000 are left.
-    slow_revision_reads(&rig, 40_000, |read| read == 2);
+    // The check ends at 26001: 61000 - 26001 - 5000 = 29999 are left, one
+    // below the 30000 timeout.
+    slow_revision_reads(&rig, 25_001, |read| read == 2);
 
     let turn = rig.worker("w1").turn().await;
 
-    assert_eq!(timeouts(&rig), vec![15_000]);
+    assert_eq!(timeouts(&rig), vec![30_000]);
+    assert_full_timeouts(&rig);
+    assert_calls_end_inside_the_lease(&rig);
+    let entries = rig.log.entries();
+    let renew = after(&entries, "store.renew(", 0);
+    let revision = after(&entries, "pieces.revision", renew);
+    after(&entries, "model.embed", revision);
+    assert_eq!(renews(&rig), 1, "renews");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn room_exactly_the_timeout_sends_with_the_full_timeout() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    // The check ends at 26000: 61000 - 26000 - 5000 = 30000 are left.
+    slow_revision_reads(&rig, 25_000, |read| read == 2);
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(timeouts(&rig), vec![30_000]);
+    assert_full_timeouts(&rig);
     assert_calls_end_inside_the_lease(&rig);
     assert_eq!(renews(&rig), 0, "renews");
     assert!(
         matches!(turn, Turn::Published { embedded: 1, .. }),
         "{turn:?}"
     );
+}
+
+#[tokio::test]
+async fn room_above_the_timeout_sends_with_the_full_timeout_and_no_renewal() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    // The check ends at 25000: 61000 - 25000 - 5000 = 31000 are left.
+    slow_revision_reads(&rig, 24_000, |read| read == 2);
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(timeouts(&rig), vec![30_000]);
+    assert_full_timeouts(&rig);
+    assert_eq!(renews(&rig), 0, "renews");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_policy_check_slow_in_both_rounds_sends_nothing_and_charges_no_piece() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    // Each check before the call leaves 29000, below the 30000 timeout:
+    // 61000 - 27000 - 5000, then, after the renewal at 27000,
+    // 87000 - 53000 - 5000.
+    slow_revision_reads(&rig, 26_000, |read| read >= 2);
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(turn, Turn::NoRoom);
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+    assert_eq!(renews(&rig), 1, "renews");
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
+    assert!(rig.store.row().failures.is_empty(), "no piece charged");
+    assert_eq!(rig.published(), Vec::<Vec<String>>::new());
+}
+
+#[tokio::test]
+async fn a_wall_clock_step_forward_after_the_renewal_sends_nothing_with_a_shortened_timeout() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+    rig.piece("a", 1);
+    // At 36000 the lease that ends at 61000 leaves 20000, so the call
+    // renews first. The store sets the end to 96000, then the wall clock
+    // steps to 62000: 96000 - 62000 - 5000 = 29000 are left.
+    rig.timer.advance(35_000);
+    step_forward_in_first_renewal(&rig, 26_000);
+
+    let turn = worker.turn().await;
+
+    assert_eq!(timeouts(&rig), vec![30_000]);
+    assert_full_timeouts(&rig);
+    assert_calls_end_inside_the_lease(&rig);
+    assert_eq!(renews(&rig), 2, "renews");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn answers_of_the_turn_survive_a_later_send_that_ends_with_no_room() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    rig.model.row().bad.insert("b".to_owned());
+    let model = rig.model.clone();
+    let timer = rig.timer.clone();
+    let store = rig.store.clone();
+    let mut delayed_lease_end = None;
+    rig.pieces.row().on_revision = Some(Box::new(move |_| {
+        let lease_end = store.row().lease_until_ms;
+        if delayed_lease_end != Some(lease_end)
+            && model
+                .texts()
+                .last()
+                .is_some_and(|texts| texts.as_slice() == ["a"])
+        {
+            timer.advance(26_000);
+            delayed_lease_end = Some(lease_end);
+        }
+    }));
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(turn, Turn::NoRoom);
+    assert_eq!(
+        rig.model.texts(),
+        vec![vec!["a".to_owned(), "b".to_owned()], vec!["a".to_owned()]]
+    );
+    assert_full_timeouts(&rig);
+    assert_eq!(rig.published(), vec![vec!["a".to_owned()]]);
+    assert_eq!(rig.tries(), vec![("b".to_owned(), 0)]);
+    assert!(rig.store.row().failures.is_empty(), "no piece charged");
+}
+
+#[tokio::test]
+async fn a_probe_is_never_sent_with_less_than_the_full_timeout() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    rig.model.row().wide.insert("a".to_owned());
+    // The batch takes until 31000 and fails provider-wide, so the probe
+    // comes next. Its lease leaves 25000 and is renewed to 91000; the wall
+    // clock then steps to 57000, which leaves 29000.
+    let timer = rig.timer.clone();
+    let mut first = true;
+    rig.model.on_call(move || {
+        if std::mem::take(&mut first) {
+            timer.advance(30_000);
+        }
+    });
+    step_forward_in_first_renewal(&rig, 26_000);
+
+    let turn = rig.worker("w1").turn().await;
+
+    let probe = PROBE_TEXT.to_owned();
+    assert_eq!(
+        rig.model.texts(),
+        vec![
+            vec!["a".to_owned(), "b".to_owned()],
+            vec![probe],
+            vec!["a".to_owned()],
+            vec!["b".to_owned()],
+        ]
+    );
+    assert_full_timeouts(&rig);
+    assert_calls_end_inside_the_lease(&rig);
+    assert_eq!(renews(&rig), 2, "renews");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_lease_too_short_for_the_request_timeout_ends_the_turn_as_a_setting_fault() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    let short = Settings {
+        lease_ms: 30_000,
+        ..settings()
+    };
+
+    let turn = rig.worker_with("w1", short).turn().await;
+
+    let Turn::PortError { message } = turn else {
+        panic!("{turn:?}");
+    };
+    for name in ["lease_ms", "lease_margin_ms", "request_timeout_ms"] {
+        assert!(message.contains(name), "{message}");
+    }
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+    assert_eq!(renews(&rig), 1, "renews");
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
 }
 
 #[tokio::test]
@@ -401,18 +923,56 @@ async fn a_policy_check_that_uses_up_every_renewed_lease_sends_nothing_and_the_t
 }
 
 #[tokio::test]
-async fn a_single_retry_after_a_refused_batch_gets_no_more_time_than_the_lease_has_left() {
+async fn a_piece_retried_after_a_timed_out_batch_gets_the_full_request_timeout() {
     let rig = Rig::new();
     rig.piece("a", 1);
     rig.piece("b", 2);
-    rig.model.row().bad.insert("b".to_owned());
-    // Read 3 is the policy check before the retry of "a" alone; it ends at
-    // 57000, inside the margin of the lease that ends at 61000.
-    slow_revision_reads(&rig, 56_000, |read| read == 3);
+    let model = rig.model.clone();
+    rig.model.on_call(move || {
+        let mut row = model.row();
+        row.hangs = row
+            .calls
+            .last()
+            .is_some_and(|(texts, _)| texts.iter().any(|text| text == "a"));
+    });
 
     rig.worker("w1").turn().await;
 
     assert_calls_end_inside_the_lease(&rig);
+    let full = settings().request_timeout_ms;
+    let calls: Vec<(Vec<String>, i64)> = rig.model.row().calls.clone();
+    assert!(calls.len() >= 2, "{calls:?}");
+    for (texts, timeout_ms) in &calls {
+        assert_eq!(*timeout_ms, full, "{texts:?} in {calls:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_single_retry_whose_check_used_the_room_up_is_sent_in_full_after_a_renewal() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    rig.model.row().bad.insert("b".to_owned());
+    let model = rig.model.clone();
+    let timer = rig.timer.clone();
+    let mut delayed = false;
+    rig.pieces.row().on_revision = Some(Box::new(move |_| {
+        if !delayed
+            && model
+                .texts()
+                .last()
+                .is_some_and(|texts| texts.as_slice() == ["a", "b"])
+        {
+            timer.advance(56_000);
+            delayed = true;
+        }
+    }));
+
+    rig.worker("w1").turn().await;
+
+    assert_calls_end_inside_the_lease(&rig);
+    assert_full_timeouts(&rig);
+    // "a" was answered alone, so "b" is charged with no probe.
     assert_eq!(
         rig.model.texts(),
         vec![

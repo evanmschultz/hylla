@@ -1,7 +1,7 @@
 //! The fake model: bound to the generation it was prepared with, and
 //! refusing any other, as the port requires.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -20,6 +20,9 @@ pub struct CallAt {
 
 pub struct ModelRow {
     pub prepared: Prepared,
+    /// When set, every prepare fails with this message, as a broken
+    /// provider declaration does.
+    pub prepare_fails: Option<String>,
     /// The generation of every prepare.
     pub prepares: Vec<String>,
     /// The generation the model is bound to; set by a ready prepare.
@@ -36,9 +39,21 @@ pub struct ModelRow {
     pub down: Option<String>,
     /// When set, a call never answers.
     pub hangs: bool,
+    /// A batch holding any of these never answers, so it uses the whole
+    /// timeout.
+    pub slow: HashSet<String>,
     /// A batch holding any of these fails as a request.
     pub bad: HashSet<String>,
+    /// A batch holding any of these fails provider-wide, as a provider that
+    /// answers 5xx or drops the connection for one text does.
+    pub wide: HashSet<String>,
+    /// A batch holding any of these is told to come back later, as a
+    /// provider that rate-limits a long text does.
+    pub later: HashSet<String>,
     pub too_long: HashSet<String>,
+    /// A batch that is answered takes, on the fake clock, the longest time
+    /// given here for any of its texts, so a real answer can be slow.
+    pub answers_after_ms: HashMap<String, i64>,
     /// How long each call takes on the fake clock.
     pub takes_ms: i64,
     /// Runs inside each call, after the texts were received.
@@ -59,6 +74,7 @@ impl FakeModel {
         Self {
             row: Arc::new(Mutex::new(ModelRow {
                 prepared: Prepared::Ready,
+                prepare_fails: None,
                 prepares: Vec::new(),
                 bound: None,
                 calls: Vec::new(),
@@ -67,8 +83,12 @@ impl FakeModel {
                 other_model: Vec::new(),
                 down: None,
                 hangs: false,
+                slow: HashSet::new(),
                 bad: HashSet::new(),
+                wide: HashSet::new(),
+                later: HashSet::new(),
                 too_long: HashSet::new(),
+                answers_after_ms: HashMap::new(),
                 takes_ms: 0,
                 hook: None,
             })),
@@ -101,6 +121,10 @@ impl Model for FakeModel {
         self.log.push(format!("model.prepare {generation}"));
         let mut row = self.row();
         row.prepares.push(generation.to_owned());
+        if let Some(message) = row.prepare_fails.clone() {
+            row.bound = None;
+            return Err(PortError::new(message));
+        }
         row.bound = (row.prepared == Prepared::Ready).then(|| generation.to_owned());
         Ok(row.prepared)
     }
@@ -110,7 +134,11 @@ impl Model for FakeModel {
         generation: &str,
         texts: Vec<String>,
         timeout_ms: i64,
+        admission: &dyn hylla_board_embed::Admission,
     ) -> Result<Vec<TextResult>, ModelFailure> {
+        if !admission.admit().await {
+            return Err(ModelFailure::NotSent);
+        }
         self.log.push("model.embed");
         let at = CallAt {
             at_ms: self.timer.now_ms(),
@@ -123,6 +151,9 @@ impl Model for FakeModel {
                 row.other_model.push(generation.to_owned());
                 return Err(ModelFailure::OtherModel);
             }
+            if !admission.dispatch() {
+                return Err(ModelFailure::NotSent);
+            }
             row.calls.push((texts.clone(), timeout_ms));
             row.at.push(at);
             row.generations.push(generation.to_owned());
@@ -133,7 +164,10 @@ impl Model for FakeModel {
             hook();
             self.row().hook = Some(hook);
         }
-        let hangs = self.row().hangs;
+        let hangs = {
+            let row = self.row();
+            row.hangs || texts.iter().any(|text| row.slow.contains(text))
+        };
         if hangs {
             std::future::pending::<()>().await;
         }
@@ -143,11 +177,27 @@ impl Model for FakeModel {
                 reason: reason.clone(),
             });
         }
+        if texts.iter().any(|text| row.later.contains(text)) {
+            return Err(ModelFailure::Later {
+                reason: "the provider asked to come back later (status 429)".to_owned(),
+            });
+        }
+        if texts.iter().any(|text| row.wide.contains(text)) {
+            return Err(ModelFailure::ProviderWide {
+                reason: "the provider answered status 500".to_owned(),
+            });
+        }
         if texts.iter().any(|text| row.bad.contains(text)) {
             return Err(ModelFailure::Request {
                 reason: "the provider refused this text".to_owned(),
             });
         }
+        let answers_after = texts
+            .iter()
+            .filter_map(|text| row.answers_after_ms.get(text).copied())
+            .max()
+            .unwrap_or(0);
+        self.timer.advance(answers_after);
         Ok(texts
             .iter()
             .map(|text| {

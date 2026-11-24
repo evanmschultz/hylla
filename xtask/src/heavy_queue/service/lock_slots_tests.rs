@@ -165,12 +165,13 @@ fn two_runs_take_real_locks_and_each_exact_release_admits_the_next() {
     let (b_slot, b_line) = taken(&h, b);
     assert_eq!((&a_slot, &b_slot), (&dirs[0], &dirs[1]));
     let pid = std::process::id();
+    let service = h.service.as_ref().unwrap().shared.lock().store.service_id();
     assert!(
-        a_line.starts_with(&format!("ada run={a} pid={pid} token=")),
+        a_line.starts_with(&format!("ada run={a} svc={service} pid={pid} token=")),
         "{a_line:?}"
     );
     assert!(
-        b_line.starts_with(&format!("bo run={b} pid=")),
+        b_line.starts_with(&format!("bo run={b} svc={service} pid=")),
         "{b_line:?}"
     );
     assert_eq!(holder_of(&a_slot), a_line);

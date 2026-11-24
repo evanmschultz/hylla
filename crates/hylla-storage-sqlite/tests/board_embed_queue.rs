@@ -390,8 +390,8 @@ async fn an_open_keeps_a_current_queue_and_remakes_an_altered_trigger() {
         let made = master(&path);
         assert_eq!(
             made.len(),
-            5,
-            "{format:?}: table, three triggers and the due index: {made:?}"
+            6,
+            "{format:?}: table, three triggers, the due index and the failed index: {made:?}"
         );
         let rows = |path: &Path| -> Vec<(String, String, i64)> {
             let conn = raw(path);
@@ -421,7 +421,7 @@ async fn an_open_keeps_a_current_queue_and_remakes_an_altered_trigger() {
     }
 }
 
-/// The queue's table, triggers and index as `(type, name, sql)`, by name.
+/// The queue's table, triggers and indexes as `(type, name, sql)`, by name.
 fn queue_objects(path: &Path) -> Vec<(String, String, Option<String>)> {
     let conn = raw(path);
     let mut stmt = conn
@@ -453,8 +453,9 @@ async fn fresh_queue_objects(format: BoardFormat) -> Vec<(String, String, Option
             ("trigger", "board_embed_queue_ai"),
             ("trigger", "board_embed_queue_au"),
             ("index", "idx_board_embed_queue_due"),
+            ("index", "idx_board_embed_queue_failed"),
         ],
-        "control: {format:?}: a fresh file has one table, three triggers and one index"
+        "control: {format:?}: a fresh file has one table, three triggers and two indexes"
     );
     objects
 }

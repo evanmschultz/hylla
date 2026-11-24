@@ -42,5 +42,5 @@ pub use proto::{
     PROTOCOL, Resize,
 };
 #[cfg(unix)]
-pub use pty::wait_exited;
+pub use pty::{fork_lock, wait_exited};
 pub use ring::SizeAt;
