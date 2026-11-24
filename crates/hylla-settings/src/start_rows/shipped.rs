@@ -208,6 +208,13 @@ fn parse_profiles(text: &str) -> Result<Vec<ShippedProfile>, StartRowsError> {
     Ok(out)
 }
 
+/// The names of the start profiles this release ships, so a shipped agent type can name only
+/// one of them whichever set is seeded first.
+pub(crate) fn shipped_start_profile_names() -> Result<Vec<ProfileName>, SettingsError> {
+    let profiles = parse_profiles(SEED_START_PROFILES).map_err(settings_refusal)?;
+    Ok(profiles.into_iter().map(|p| p.name).collect())
+}
+
 /// Parses both files of a release. A shipped profile may name only components the same
 /// release ships: one naming any other would be written over a row that is not Hylla's.
 fn parse_shipped(components: &str, profiles: &str) -> Result<Shipped, StartRowsError> {

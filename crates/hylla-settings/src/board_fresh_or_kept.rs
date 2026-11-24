@@ -196,7 +196,7 @@ mod tests {
             name: name.to_owned(),
             constitutions: vec!["shared".to_owned()],
             lagom_limit: "builder".to_owned(),
-            profile: "start-builder".to_owned(),
+            profile: String::new(),
             prompt_parts: vec!["role".to_owned()],
             skills: vec!["build".to_owned()],
             naming_rule: "builder-{n}".to_owned(),

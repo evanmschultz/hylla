@@ -38,7 +38,9 @@ use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 mod shipped;
 
-pub(crate) use shipped::{START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET};
+pub(crate) use shipped::{
+    START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET, shipped_start_profile_names,
+};
 pub use shipped::{StartRowsHeldBack, StartRowsSeed};
 
 /// One part of a stored word: literal text, or the name of a slot.
@@ -685,10 +687,19 @@ fn component_present(tx: &Transaction, name: &ProfileName) -> Result<bool, Setti
 }
 
 fn profile_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+    start_profile_declared_on(tx, name.as_str())
+}
+
+/// Whether a start profile named exactly `name` exists, read in the caller's
+/// transaction. A name not in the form the store writes matches none.
+pub(crate) fn start_profile_declared_on(
+    tx: &Transaction,
+    name: &str,
+) -> Result<bool, SettingsError> {
     let mut rows = tx
         .query(
             "SELECT 1 FROM start_profiles WHERE name = ?1",
-            [Value::Text(name.as_str().to_owned())],
+            [Value::Text(name.to_owned())],
         )
         .seal()?;
     Ok(rows.next().is_some())
