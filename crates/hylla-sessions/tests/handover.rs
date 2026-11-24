@@ -1497,7 +1497,8 @@ fn a_handover_that_panics_rolls_back_and_the_next_one_carries_every_session() {
 
     match hand_over(&socket, 10_000) {
         Err(ClientError::HandoverFailed(why)) => {
-            assert!(why.contains("panicked"), "not said as a panic: {why}");
+            // Fixed words: the panic's own message names a session, and no asker reads it.
+            assert_eq!(why, "the handover panicked");
         }
         other => panic!("the handover that panics: {other:?}"),
     }
