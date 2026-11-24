@@ -104,7 +104,7 @@ pub enum BoardConnectionError {
     /// corpus.
     #[error(
         "agent type {agent_type:?}: its lagom limit keeps {tool}, which reads or writes the \
-         corpus, and a connection for a corpus type is not built yet (B12 slice 3). Nothing was \
+         corpus, and a connection for a corpus type is not built yet. Nothing was \
          minted."
     )]
     CorpusTypeNotServed {
