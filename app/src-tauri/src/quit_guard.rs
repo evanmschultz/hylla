@@ -285,7 +285,8 @@ mod macos {
         })
     }
 
-    /// What AppKit is told of a `terminate:`, with no panic leaving here:
+    /// What AppKit is told of a `terminate:`, with no panic leaving here, in a
+    /// build whose panics unwind (one that aborts on a panic catches nothing):
     /// AppKit calls `applicationShouldTerminate:`, and a Rust unwind must not
     /// cross its frames. A panic while reading why the app quits makes the
     /// quit the person's. When `reply` panics, the system's quit still goes

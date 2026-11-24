@@ -218,8 +218,8 @@ fn failed(reason: impl Into<String>) -> HandoverResult {
 }
 
 /// The old daemon's side, run on the connection that asked for it. A panic
-/// in the give is a failed handover: the asker hears why, and the daemon
-/// serves on and may hand over again. The catch holds only in a build whose
+/// in the give is a failed handover: the asker hears that it panicked, and the
+/// daemon serves on and may hand over again. The catch holds only in a build whose
 /// panics unwind.
 pub(crate) fn give(core: &Arc<Core>, request: &Handover) -> HandoverResult {
     if core.handing_over.swap(true, Ordering::AcqRel) {
@@ -236,7 +236,10 @@ pub(crate) fn give(core: &Arc<Core>, request: &Handover) -> HandoverResult {
                 .copied()
                 .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                 .unwrap_or("no message");
-            Err(format!("the handover panicked: {why}"))
+            // The asker hears fixed words: a panic's message may hold what no
+            // other process should read.
+            log!("hylla-sessions: the handover panicked: {why}");
+            Err("the handover panicked".to_owned())
         });
     match given {
         Ok(pid) => {
