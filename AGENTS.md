@@ -167,7 +167,11 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
   connection is back, put what you did meanwhile on the progress card. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
   "if any agent loses its connection to the board channel it should try to notify me through chat.")
-- Two orchs split the load. Orch owns git, the gate, landing, installs and the build disks. Orch2
+- Two orchs split the load. Orch owns git, the gate, landing and the build disks. Orch does
+  the installs by default; any orch may install after a green merge, at any hour, and never asks
+  the developer for a go-ahead: this is permanent. (Developer, 2026-11-24, on card
+  agent-lifespans-what-is-still-needed-by-21-00-pst-and-seven-questions-2026-11-24: "Orch{n} agents
+  can always install without my word.") Orch2
   owns the developer's questions and answers, the research teams and every queue row, and uses
   read-only git. Where this file gives orch a developer's question or answer, a queue row or the
   daily audit, that is orch2's. Ask each for its part. (Developer, 2026-11-24, on card
@@ -239,7 +243,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 ## Git and worktrees
 
 - Only orch touches main: the gate, pushes, pull requests, merges, new branches, worktrees (always
-  with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
+  with worktrunk). Installs: see "Talking". A builder commits on its own branch in the worktree
+  orch gave it,
   and changes no other git state. Every other agent uses read-only git.
 - Worktrunk (`wt`) makes, lists and removes worktrees and copies their ignored files. Only orch
   runs a `wt` command that changes anything; any agent may run `wt list` and `wt ... --help`.
