@@ -22,7 +22,11 @@
 //! is kept. So a cut falls between two characters of the text and never splits an escape. A cut
 //! text ends with [`CUT_MARK`]. Each writer gives its own cap.
 //!
+//! A line already written by the rule is never escaped again: [`OneLine::written_cut_at`] keeps
+//! each backslash of it as it stands and only cuts it, before an escape the cap would split.
+//!
 //! [`CUT_MARK`]: crate::one_line::CUT_MARK
+//! [`OneLine::written_cut_at`]: crate::one_line::OneLine::written_cut_at
 
 use std::fmt::{self, Write as _};
 
@@ -50,6 +54,8 @@ pub struct OneLine<'a> {
     kept: &'a str,
     /// Whether the text was longer than its cap.
     cut: bool,
+    /// Whether the text is already written by the rule, so a backslash in it stays as it is.
+    written: bool,
 }
 
 impl<'a> OneLine<'a> {
@@ -59,6 +65,7 @@ impl<'a> OneLine<'a> {
         Self {
             kept: text,
             cut: false,
+            written: false,
         }
     }
 
@@ -70,16 +77,74 @@ impl<'a> OneLine<'a> {
             Some((end, _)) => Self {
                 kept: &text[..end],
                 cut: true,
+                written: false,
             },
             None => Self::whole(text),
         }
+    }
+
+    /// The start of `line`, a text already written by the rule, then [`CUT_MARK`] when the line
+    /// was longer than `cap` characters, counted as written.
+    ///
+    /// A backslash of the line is kept as it is, so no escape is escaped again. A cut never
+    /// splits an escape: an escape the cap would split is left out whole. An escape is a
+    /// backslash with the character after it; `\u{` runs to its closing brace; and `\x` takes
+    /// its two hex digits, the form a path's `Debug` writes for a byte that is no text.
+    ///
+    /// Any other character the rule escapes is still escaped here. So the result is one line
+    /// even when the line was not written by the rule after all.
+    #[must_use]
+    pub fn written_cut_at(line: &'a str, cap: usize) -> Self {
+        let end = written_cut(line, cap);
+        Self {
+            kept: &line[..end.unwrap_or(line.len())],
+            cut: end.is_some(),
+            written: true,
+        }
+    }
+}
+
+/// Where a written line is cut to keep at most `cap` of its characters and every kept escape
+/// whole: the byte offset of the first unit left out, or `None` when the whole line fits.
+fn written_cut(line: &str, cap: usize) -> Option<usize> {
+    let mut chars = line.char_indices();
+    let mut kept = 0_usize;
+    while let Some((start, c)) = chars.next() {
+        let tail = if c == '\\' {
+            escape_tail(chars.as_str())
+        } else {
+            0
+        };
+        kept += 1 + tail;
+        if kept > cap {
+            return Some(start);
+        }
+        if tail > 0 {
+            chars.nth(tail - 1);
+        }
+    }
+    None
+}
+
+/// How many characters of `after`, the text after a backslash, belong to that backslash's escape.
+fn escape_tail(after: &str) -> usize {
+    let mut chars = after.chars();
+    match chars.next() {
+        None => 0,
+        Some('u') if chars.next() == Some('{') => after
+            .chars()
+            .position(|c| c == '}')
+            .map_or_else(|| after.chars().count(), |brace| brace + 1),
+        Some('x') => 1 + chars.take(2).take_while(char::is_ascii_hexdigit).count(),
+        Some(_) => 1,
     }
 }
 
 impl fmt::Display for OneLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for c in self.kept.chars() {
-            if is_escaped(c) {
+            let kept_backslash = self.written && c == '\\';
+            if is_escaped(c) && !kept_backslash {
                 write!(f, "{}", c.escape_default())?;
             } else {
                 f.write_char(c)?;
@@ -183,6 +248,69 @@ mod tests {
     fn a_cut_falls_between_two_characters_of_the_text() {
         assert_eq!(cut_at("ééé", 2), "éé [cut]");
         assert_eq!(cut_at("a", 0), " [cut]");
+    }
+
+    fn written(line: &str, cap: usize) -> String {
+        OneLine::written_cut_at(line, cap).to_string()
+    }
+
+    #[test]
+    fn a_written_line_is_not_escaped_again() {
+        let line = whole("first\nsecond\\third\u{1b}");
+
+        assert_eq!(line, "first\\nsecond\\\\third\\u{1b}");
+        assert_eq!(written(&line, 100), line);
+        assert_eq!(written(&line, line.chars().count()), line);
+        assert_eq!(written("", 0), "");
+    }
+
+    #[test]
+    fn a_written_line_is_cut_before_an_escape_the_cap_would_split() {
+        let line = "ab\\u{1b}cd";
+
+        for cap in 2..8 {
+            assert_eq!(written(line, cap), "ab [cut]", "cap {cap}");
+        }
+        assert_eq!(written(line, 8), "ab\\u{1b} [cut]");
+        assert_eq!(written(line, 9), "ab\\u{1b}c [cut]");
+        assert_eq!(written(line, 10), line);
+        assert_eq!(written("a\\nb", 2), "a [cut]");
+        assert_eq!(written("a\\nb", 3), "a\\n [cut]");
+        assert_eq!(written("a", 0), " [cut]");
+    }
+
+    #[test]
+    fn a_written_backslash_pair_is_one_escape_and_the_letter_after_it_is_text() {
+        let line = whole("a\\n");
+
+        assert_eq!(line, "a\\\\n");
+        assert_eq!(written(&line, 2), "a [cut]");
+        assert_eq!(written(&line, 3), "a\\\\ [cut]");
+        assert_eq!(written(&line, 4), line);
+    }
+
+    #[test]
+    fn a_byte_escape_of_a_path_is_cut_whole() {
+        let line = "a\\xFFb";
+
+        for cap in 1..5 {
+            assert_eq!(written(line, cap), "a [cut]", "cap {cap}");
+        }
+        assert_eq!(written(line, 5), "a\\xFF [cut]");
+        assert_eq!(written(line, 6), line);
+    }
+
+    #[test]
+    fn an_escape_with_no_closing_brace_is_kept_or_left_out_whole() {
+        let line = "a\\u{1b";
+
+        assert_eq!(written(line, 5), "a [cut]");
+        assert_eq!(written(line, 6), line);
+    }
+
+    #[test]
+    fn a_line_break_in_a_line_said_to_be_written_is_still_escaped() {
+        assert_eq!(written("a\nb\u{2028}c", 100), "a\\nb\\u{2028}c");
     }
 
     #[test]

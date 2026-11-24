@@ -170,42 +170,6 @@ impl AssignmentRecord {
     }
 }
 
-/// A job for which the core can check an assignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclaredJob {
-    /// Check a fixture on the `fixture-check` duty.
-    FixtureCheck,
-}
-
-/// An authenticated identity, not authority to run a job. No live issuer exists.
-pub struct TrustedSession {
-    assignee: String,
-}
-
-/// Why a declared job cannot run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JobRefusal {
-    /// The job does not belong to the requested duty.
-    WrongDuty,
-    /// No assignment exists for this card and duty.
-    MissingAssignment,
-    /// The requested assignment version is no longer current.
-    StaleAssignment,
-    /// No authenticated session was supplied.
-    MissingTrustedSession,
-    /// The session is not the assigned holder.
-    WrongAssignee,
-    /// No independent proof binds the session to this assignment generation.
-    UnverifiedGeneration,
-}
-
-/// A decision about a job, never an executable grant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JobDecision {
-    /// The job must not run.
-    Refused(JobRefusal),
-}
-
 /// One assignment as it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assignment {
@@ -382,38 +346,6 @@ impl WorkGraph {
             .await?
             .map(|(_, node)| assignment_of(node))
             .transpose()
-    }
-
-    /// Check one declared job against its duty. A matching revision identifies
-    /// the row but does not prove a grant survived a handover.
-    ///
-    /// # Errors
-    /// Returns the scoped lookup error for malformed or unreadable storage.
-    pub async fn job_decision(
-        &self,
-        card: &NodeId,
-        duty: &str,
-        version: Uuid,
-        job: DeclaredJob,
-        session: Option<&TrustedSession>,
-    ) -> Result<JobDecision, WorkError> {
-        let assignment = self.assignment(card, Some(duty)).await?;
-        let expected_duty = match job {
-            DeclaredJob::FixtureCheck => "fixture-check",
-        };
-        let refusal = match (assignment, session) {
-            _ if duty != expected_duty => JobRefusal::WrongDuty,
-            (None, _) => JobRefusal::MissingAssignment,
-            (Some(row), _) if row.version != version => JobRefusal::StaleAssignment,
-            (_, None) => JobRefusal::MissingTrustedSession,
-            (Some(row), Some(session))
-                if row.record.assignee.as_deref() != Some(session.assignee.as_str()) =>
-            {
-                JobRefusal::WrongAssignee
-            }
-            _ => JobRefusal::UnverifiedGeneration,
-        };
-        Ok(JobDecision::Refused(refusal))
     }
 
     /// Every assignment on the board, in no promised order.
@@ -1107,114 +1039,6 @@ mod tests {
             holder_ended: None,
             at: "2026-10-31T12:00:00Z".to_owned(),
         }
-    }
-
-    #[tokio::test]
-    async fn job_decision_refuses_wrong_identity_and_reassignment_back_to_matching_identity() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
-        let mut cascade = hylla_config::Cascade::new();
-        for definition in [
-            hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
-            hylla_config::WORK_LIMITS_DEFAULTS_TOML,
-        ] {
-            cascade.push(hylla_config::Layer::defaults(definition).expect("definition"));
-        }
-        let work = WorkGraph::open_at(&path, &cascade).await.expect("open");
-        let author = Author::new("orchestrator").expect("author");
-        let card = work
-            .create_card(
-                crate::NewCard {
-                    key: "handover".into(),
-                    author: author.clone(),
-                    title: "Handover".into(),
-                    column: "ready".into(),
-                    body: "job".into(),
-                    to: vec![],
-                },
-                &crate::DeclaredColumns::new(["ready"]).expect("columns"),
-            )
-            .await
-            .expect("card");
-        let mut queue = hylla_settings::shipped_board_queue().expect("queue");
-        queue.triggers.clear();
-        let rules = QueueRules {
-            queue: &queue,
-            names: &hylla_settings::BoardNames::default(),
-            sight: &crate::Sight::new(crate::Reader::Agent, Default::default()),
-        };
-        let limits = WorkLimits::resolve(&cascade).expect("limits");
-        let known = [String::from("b-an1"), String::from("b-an2")];
-        let duty = "fixture-check";
-        let assign = |who: &str, base| {
-            work.assignment_set(
-                AssignmentSet {
-                    card: card.id.clone(),
-                    duty: Some(duty.into()),
-                    owner: None,
-                    assignee: Some(who.into()),
-                    rank: None,
-                    state: "queued".into(),
-                    blocked_by: vec![],
-                    scope: "check fixture".into(),
-                    author: author.clone(),
-                },
-                base,
-                rules,
-                &known,
-                &limits,
-            )
-        };
-        let session = TrustedSession {
-            assignee: "b-an1".into(),
-        };
-        let decide = |version| {
-            work.job_decision(
-                &card.id,
-                duty,
-                version,
-                DeclaredJob::FixtureCheck,
-                Some(&session),
-            )
-        };
-        let first = assign("b-an1", None).await.expect("assign A");
-        assert_eq!(
-            work.job_decision(
-                &card.id,
-                duty,
-                first.version,
-                DeclaredJob::FixtureCheck,
-                None
-            )
-            .await
-            .expect("read without identity"),
-            JobDecision::Refused(JobRefusal::MissingTrustedSession)
-        );
-        assert_eq!(
-            decide(first.version)
-                .await
-                .expect("read with matching identity"),
-            JobDecision::Refused(JobRefusal::UnverifiedGeneration)
-        );
-        let away = assign("b-an2", Some(first.version))
-            .await
-            .expect("assign B");
-        assert_eq!(
-            decide(away.version).await.expect("read B"),
-            JobDecision::Refused(JobRefusal::WrongAssignee)
-        );
-        let back = assign("b-an1", Some(away.version))
-            .await
-            .expect("assign A again");
-        assert_ne!(back.version, first.version);
-        assert_eq!(
-            decide(first.version).await.expect("read old request"),
-            JobDecision::Refused(JobRefusal::StaleAssignment)
-        );
-        assert_eq!(
-            decide(back.version).await.expect("read current request"),
-            JobDecision::Refused(JobRefusal::UnverifiedGeneration)
-        );
     }
 
     fn mark() -> HolderEnded {

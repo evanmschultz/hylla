@@ -55,8 +55,12 @@ type PieceFn = Arc<dyn Fn(SystemTime) -> BoxFuture<'static, PieceResult> + Send 
 ///
 /// It keeps the line a log writes and the value itself, so a reader that knows the piece can take
 /// the typed value back. The host itself never reads the value.
+///
+/// A note also says whether its line is already written by the rule of [`crate::one_line`], so
+/// a log writer escapes each line once: it escapes a line that is not, and only cuts one that is.
 pub struct PieceNote {
     line: String,
+    line_is_written: bool,
     value: Box<dyn Any + Send + Sync>,
 }
 
@@ -69,14 +73,38 @@ impl PieceNote {
     {
         Self {
             line: value.to_string(),
+            line_is_written: false,
             value: Box::new(value),
         }
     }
 
-    /// The note as one line, for a log.
+    /// A note holding `value`, whose `Display` already writes one line by the rule of
+    /// [`crate::one_line`]: it escapes each part where it joins them. Its line is taken now.
+    /// A part may instead be in the form of a path's `Debug`, which also writes `\"`, `\'` and
+    /// `\xNN`: [`crate::one_line::OneLine::written_cut_at`] keeps those escapes whole too.
+    #[must_use]
+    pub fn written<T>(value: T) -> Self
+    where
+        T: fmt::Display + Send + Sync + 'static,
+    {
+        Self {
+            line_is_written: true,
+            ..Self::new(value)
+        }
+    }
+
+    /// The note's line, for a log. It is one line by the rule of [`crate::one_line`] only when
+    /// [`Self::line_is_written`] says so.
     #[must_use]
     pub fn line(&self) -> &str {
         &self.line
+    }
+
+    /// Whether the line is already written by the rule of [`crate::one_line`], so a log writer
+    /// must not escape it again.
+    #[must_use]
+    pub const fn line_is_written(&self) -> bool {
+        self.line_is_written
     }
 
     /// The value, when it is a `T`.
@@ -95,6 +123,7 @@ impl PieceNote {
             Ok(value) => Ok(*value),
             Err(value) => Err(Self {
                 line: self.line,
+                line_is_written: self.line_is_written,
                 value,
             }),
         }
@@ -135,6 +164,18 @@ impl PieceOutcome {
         Self {
             wake_at,
             note: Some(PieceNote::new(note)),
+        }
+    }
+
+    /// An outcome that wants `wake_at` and carries `note` as [`PieceNote::written`] keeps it.
+    #[must_use]
+    pub fn noted_written<T>(wake_at: Option<SystemTime>, note: T) -> Self
+    where
+        T: fmt::Display + Send + Sync + 'static,
+    {
+        Self {
+            wake_at,
+            note: Some(PieceNote::written(note)),
         }
     }
 }

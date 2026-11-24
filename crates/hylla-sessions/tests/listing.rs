@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hylla_sessions::modes::{Modes, PROMPT_RESET};
 use hylla_sessions::{
-    Client, ClientError, Event, Listed, Open, Owner, dismiss, identify, list, list_closed, rename,
-    reset_modes, set_owner,
+    Client, ClientError, Created, Event, Listed, Open, Owner, dismiss, identify, list, list_closed,
+    rename, reset_modes, set_owner, watch,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
@@ -88,6 +88,9 @@ fn shell(session: &str, cwd: &Path) -> Open {
         cols: 80,
         rows: 24,
         ring_bytes: 64 * 1024,
+        space: None,
+        name: None,
+        name_max_chars: None,
     }
 }
 
@@ -134,6 +137,26 @@ fn listed_until(socket: &Path, session: &str, ready: impl Fn(&Listed) -> bool) -
         }
         assert!(Instant::now() < deadline, "never as wanted: {now:?}");
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Lets go of the opener of `session`, made for a space, and returns once a
+/// watcher hears it is news, within the bound. The daemon reads the close on
+/// its own thread, so a listing asked for straight after the drop could still
+/// leave the session out.
+fn let_go(socket: &Path, opener: Client, session: &str) {
+    let mut watching = watch(socket, TIMEOUT).expect("watch");
+    drop(opener);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let news = watching
+            .next_opened(left)
+            .expect("the watch")
+            .unwrap_or_else(|| panic!("no news of {session} within {TIMEOUT:?}"));
+        if news.session == session {
+            return;
+        }
     }
 }
 
@@ -665,4 +688,201 @@ fn a_handover_keeps_the_name_and_the_start() {
     assert_eq!(after.started_ms, before.started_ms);
     assert_eq!(after.output_ms, before.output_ms);
     assert_eq!(after.argv, before.argv);
+}
+
+/// `shell`, opened in `space` under the person's `name`.
+fn in_space(session: &str, cwd: &Path, space: &str, name: &str) -> Open {
+    Open {
+        space: Some(space.into()),
+        name: Some(name.into()),
+        name_max_chars: Some(NAME_MAX),
+        ..shell(session, cwd)
+    }
+}
+
+/// It fails when the listing loses a session's space or the name it was opened under, when the
+/// open's answer does not echo the space, or when an ordinary terminal gains either.
+#[test]
+fn the_listing_shows_the_space_and_the_name_and_the_answer_echoes_the_space() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let spaced = in_space("s", work.path(), "space-7", "HYLLA - BUILD");
+    let client = Client::open(&daemon.socket, &spaced, TIMEOUT).expect("open in a space");
+    assert!(client.attached().created);
+    assert_eq!(client.attached().space.as_deref(), Some("space-7"));
+    let plain = Client::open(&daemon.socket, &shell("p", work.path()), TIMEOUT).expect("open");
+    assert_eq!(plain.attached().space, None);
+    // A session made for a space is listed once its opener lets go of it.
+    let_go(&daemon.socket, client, "s");
+
+    let row = listed(&daemon.socket, "s");
+    assert_eq!(row.space.as_deref(), Some("space-7"));
+    assert_eq!(row.name.as_deref(), Some("HYLLA - BUILD"));
+    let ordinary = listed(&daemon.socket, "p");
+    assert_eq!((ordinary.space, ordinary.name), (None, None));
+}
+
+/// It fails when an open of a session already there changes its space or its name, or when the
+/// answer to it echoes the space it asked for instead of the one the session has.
+#[test]
+fn an_open_that_finds_the_session_there_ignores_its_space_and_name() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let first = in_space("s", work.path(), "space-7", "first");
+    let first = Client::open(&daemon.socket, &first, TIMEOUT).expect("open");
+    // Until its opener lets go, a plain open of it is refused as not ready.
+    let_go(&daemon.socket, first, "s");
+    let again = Open {
+        name: Some("\x1b]0;title\x07".into()),
+        ..in_space("s", work.path(), "space-8", "x")
+    };
+    let second = Client::open(&daemon.socket, &again, TIMEOUT).expect("open again");
+    assert!(!second.attached().created);
+    assert_eq!(second.attached().space.as_deref(), Some("space-7"));
+    let now = listed(&daemon.socket, "s");
+    assert_eq!(now.space.as_deref(), Some("space-7"));
+    assert_eq!(now.name.as_deref(), Some("first"));
+}
+
+/// It fails when a name the rename rule refuses, or a name sent with no declared limit, opens a
+/// terminal.
+#[test]
+fn an_open_whose_name_breaks_the_rename_rule_is_refused_and_opens_nothing() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let over = Open {
+        name_max_chars: Some(12),
+        ..in_space("over", work.path(), "space-7", &"é".repeat(13))
+    };
+    let unlimited = Open {
+        name_max_chars: None,
+        ..in_space("unlimited", work.path(), "space-7", "fine")
+    };
+    let control = in_space("control", work.path(), "space-7", "two\nlines");
+    for (open, said) in [
+        (over, "12 characters"),
+        (unlimited, "name_max_chars"),
+        (control, "one line"),
+    ] {
+        match Client::open(&daemon.socket, &open, TIMEOUT) {
+            Err(ClientError::Refused(why)) => assert!(why.contains(said), "{why}"),
+            Ok(_) => panic!("{} opened", open.session),
+            Err(e) => panic!("{}: {e}", open.session),
+        }
+    }
+    assert_eq!(
+        list(&daemon.socket, TIMEOUT).expect("list"),
+        Vec::<Listed>::new()
+    );
+}
+
+/// It fails when an empty space, or one that holds a control character, opens a terminal by
+/// either request; or when a space of any other shape is refused or changed.
+#[test]
+fn a_space_that_is_empty_or_breaks_a_line_is_refused_and_any_other_is_kept_as_given() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    for (session, space) in [("empty", ""), ("broken", "sp-1\nsp-2"), ("bell", "sp\u{7}")] {
+        let open = in_space(session, work.path(), space, "fine");
+        match Client::open(&daemon.socket, &open, TIMEOUT) {
+            Err(ClientError::Refused(why)) => assert!(why.contains("space"), "{why}"),
+            Ok(_) => panic!("{session} opened"),
+            Err(e) => panic!("{session}: {e}"),
+        }
+        match Client::create(&daemon.socket, &open, TIMEOUT) {
+            Err(ClientError::Refused(why)) => assert!(why.contains("space"), "{why}"),
+            Ok(_) => panic!("{session} was created"),
+            Err(e) => panic!("{session}: {e}"),
+        }
+    }
+    assert_eq!(
+        list(&daemon.socket, TIMEOUT).expect("list"),
+        Vec::<Listed>::new()
+    );
+    let odd = "Équipe 7 / sp-ü!";
+    let client = Client::open(
+        &daemon.socket,
+        &in_space("odd", work.path(), odd, "fine"),
+        TIMEOUT,
+    )
+    .expect("a space of any other shape opens");
+    assert_eq!(client.attached().space.as_deref(), Some(odd));
+}
+
+/// It fails when a request that only creates attaches to a session already there, takes it
+/// from its client, or does not say it was there; or when it does not create a new one.
+#[test]
+fn a_create_of_a_session_already_there_attaches_nobody_and_takes_nothing_over() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+
+    let found = Client::create(
+        &daemon.socket,
+        &in_space("s", work.path(), "space-8", "x"),
+        TIMEOUT,
+    )
+    .expect("create");
+    assert!(matches!(found, Created::AlreadyThere));
+    first.send(b"echo st$((1+1))ill\n").unwrap();
+    read_until(&mut first, "st2ill");
+    let now = listed(&daemon.socket, "s");
+    assert_eq!((now.space, now.name), (None, None));
+
+    let made = Client::create(
+        &daemon.socket,
+        &in_space("t", work.path(), "space-8", "T"),
+        TIMEOUT,
+    )
+    .expect("create");
+    let Created::New(made) = made else {
+        panic!("a new session was said to be there");
+    };
+    assert!(made.attached().created);
+    assert_eq!(made.attached().space.as_deref(), Some("space-8"));
+    // A session made for a space is listed once its opener lets go of it.
+    let_go(&daemon.socket, *made, "t");
+    assert_eq!(
+        listed(&daemon.socket, "t").space.as_deref(),
+        Some("space-8")
+    );
+}
+
+/// An update moves every session to a new daemon; its space goes with it. macOS only, like
+/// `tests/handover.rs`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_handover_keeps_the_space() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let spaced = in_space("s", work.path(), "space-7", "HYLLA - BUILD");
+    let mut client = Client::open(&daemon.socket, &spaced, TIMEOUT).expect("open");
+    client.send(b"echo re$((2+2))dy\n").unwrap();
+    read_until(&mut client, "re4dy");
+    drop(client);
+
+    let new = hylla_sessions::handover(
+        &daemon.socket,
+        &hylla_sessions::Handover {
+            exe: BIN.into(),
+            timeout_ms: 10_000,
+            client_write_timeout_ms: None,
+            open_timeout_ms: None,
+            input_timeout_ms: None,
+        },
+        Duration::from_secs(25),
+    )
+    .expect("the handover");
+    assert_ne!(new, daemon.child.id());
+    let after = listed(&daemon.socket, "s");
+    assert_eq!(after.space.as_deref(), Some("space-7"));
+    assert_eq!(after.name.as_deref(), Some("HYLLA - BUILD"));
+    let again = Client::attach(&daemon.socket, "s", TIMEOUT).expect("attach in the new daemon");
+    assert_eq!(again.attached().space.as_deref(), Some("space-7"));
 }

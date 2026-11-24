@@ -1084,7 +1084,7 @@ async fn a_name_an_agent_record_holds_cannot_be_minted() {
         name: "mint-test-holder".to_owned(),
         constitutions: Vec::new(),
         lagom_limit: "builder".to_owned(),
-        profile: "start-builder".to_owned(),
+        profile: String::new(),
         prompt_parts: Vec::new(),
         skills: Vec::new(),
         naming_rule: "{type}-{n}".to_owned(),

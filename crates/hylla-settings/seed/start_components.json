@@ -17,8 +17,10 @@
       "words": [
         [
           {
-            "text": "--name="
-          },
+            "text": "--name"
+          }
+        ],
+        [
           {
             "slot": "name"
           }
@@ -55,25 +57,12 @@
       "words": [
         [
           {
-            "text": "--model="
-          },
-          {
-            "slot": "model"
+            "text": "--model"
           }
-        ]
-      ]
-    }
-  },
-  {
-    "name": "claude-settings",
-    "declaration": {
-      "words": [
+        ],
         [
           {
-            "text": "--settings="
-          },
-          {
-            "slot": "settings_file"
+            "slot": "model"
           }
         ]
       ]
@@ -85,7 +74,12 @@
       "words": [
         [
           {
-            "text": "--permission-mode=auto"
+            "text": "--permission-mode"
+          }
+        ],
+        [
+          {
+            "text": "auto"
           }
         ]
       ]
@@ -97,22 +91,12 @@
       "words": [
         [
           {
-            "text": "--mcp-config="
-          },
-          {
-            "slot": "board_config"
+            "text": "--mcp-config"
           }
-        ]
-      ]
-    }
-  },
-  {
-    "name": "claude-only-board-connection",
-    "declaration": {
-      "words": [
+        ],
         [
           {
-            "text": "--strict-mcp-config"
+            "slot": "board_config"
           }
         ]
       ]
@@ -139,11 +123,6 @@
     "name": "claude-first-prompt",
     "declaration": {
       "words": [
-        [
-          {
-            "text": "--"
-          }
-        ],
         [
           {
             "slot": "prompt"
