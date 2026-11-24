@@ -3,8 +3,8 @@
 //! This is a client of the daemon over its socket. It sends one request that only creates: a
 //! session of that name that is already there is left as it is, and its client keeps it. Only
 //! when the daemon answers that it created the session does it write the line, once, on that
-//! same connection. Once the terminal shows the line back, it lets go of the connection, and the
-//! shell runs on.
+//! same connection. Once the terminal shows the line back and starts a new line, it lets go of
+//! the connection, and the shell runs on.
 //!
 //! The open request's environment can hold a secret word. Nothing here formats the request, its
 //! environment or the line. Every reason an outcome carries is fixed words. The daemon's own
@@ -28,9 +28,9 @@ use hylla_sessions::{Client, ClientError, Created, Event, Open};
 /// feed, and a shell that edits its own line takes it as the end of the line.
 const LINE_END: u8 = b'\r';
 
-/// How many of the line's last printable bytes the terminal must show back before the call lets
-/// go. The terminal shows them only once the daemon has read the line's frame, and a daemon that
-/// drops a connection can lose a frame it has not read yet.
+/// How many of the line's last bytes the terminal must show back, before the line feed that
+/// follows them, before the call lets go. The terminal shows them only once the daemon has read
+/// the line's frame, and a daemon that drops a connection can lose a frame it has not read yet.
 const ECHO_PROOF: usize = 16;
 
 /// The longest bound a call runs under. A longer one is cut to this, so the time the call ends
@@ -48,9 +48,13 @@ const GIVEN_UP: u8 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// The daemon created the session, the line was written to it once, and the terminal showed
-    /// the line's start back, so the daemon passed the line to the shell.
+    /// the line's end back with a line feed after it, so the daemon passed the line and its end
+    /// to the shell.
     Typed,
-    /// Nothing was sent to a daemon, so no terminal exists.
+    /// The call refused its own input, or could not start, before it connected. Nothing was sent,
+    /// so no terminal exists. This says nothing of whether a daemon is listening.
+    NotTried(Reason),
+    /// The connect failed, so nothing reached a daemon and no terminal exists.
     NotCreated(Reason),
     /// The daemon already held a session of that name. Nothing was typed into it, nothing was
     /// attached to it, and its client was not taken over.
@@ -64,6 +68,7 @@ impl fmt::Display for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Typed => f.write_str("the terminal was opened and the line was typed"),
+            Self::NotTried(why) => write!(f, "nothing was sent: {why}"),
             Self::NotCreated(why) => write!(f, "no terminal was opened: {why}"),
             Self::Existing => {
                 f.write_str("a terminal of that name was already there; nothing was typed")
@@ -77,24 +82,33 @@ impl fmt::Display for Outcome {
 /// open request, the line, or the daemon's own words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Reason {
-    /// The bound was zero, so nothing was sent.
+    /// The bound was zero.
     #[error("the bound was zero")]
     NoTime,
-    /// The line held a line feed or a carriage return, so nothing was sent.
+    /// The line held a line feed or a carriage return.
     #[error("the line holds a line end, so it is more than one line")]
     ManyLines,
     /// The line held a control byte or a byte that is not plain ASCII, which a terminal or a
-    /// shell can act on instead of typing, so nothing was sent.
+    /// shell can act on instead of typing.
     #[error("the line holds a byte that is not a plain character")]
     ControlByte,
+    /// The line was empty or held only spaces. The terminal shows nothing that tells such a line
+    /// from its prompt, so the call could never prove the line arrived.
+    #[error("the line holds no character but spaces, so the terminal cannot show it back")]
+    Blank,
     /// The connect failed, so the open request was never written.
     #[error("no session daemon is listening on the socket ({0})")]
     NoDaemon(io::ErrorKind),
-    /// The thread that talks to the daemon did not start, so nothing was sent.
+    /// The thread that talks to the daemon did not start.
     #[error("the thread that talks to the session daemon did not start ({0})")]
     NoThread(io::ErrorKind),
-    /// The daemon did not answer the open in time. The line was not written.
-    #[error("the session daemon did not answer the open within the bound")]
+    /// The daemon did not answer the open in time, or the bound ended before the line could be
+    /// written. The line was not written. The session may exist and hold the environment, so the
+    /// caller must dismiss it.
+    #[error(
+        "the session daemon did not answer within the bound; the session may exist and must be \
+         dismissed"
+    )]
     Unanswered,
     /// The daemon closed the connection before it answered the open.
     #[error("the session daemon closed the connection before it answered the open")]
@@ -127,7 +141,7 @@ pub enum Reason {
     /// The connection failed after the line was written.
     #[error("the connection failed after the line was written")]
     Unchecked,
-    /// The bound ended while the line was being written, or before the terminal showed it.
+    /// The bound ended after the write of the line began and before the terminal showed it.
     #[error("the bound ended before the terminal showed the line")]
     Unfinished,
     /// The thread that talks to the daemon ended without an outcome.
@@ -148,38 +162,50 @@ enum Word {
 struct Typing {
     /// The line and its end.
     typed: Vec<u8>,
-    /// Never empty: the line's last printable bytes, or the line feed a terminal shows for the
-    /// line end when the line has none. A shell that shows a long line in part keeps its end,
-    /// where the cursor is, in view.
+    /// The line's last bytes, at most [`ECHO_PROOF`] of them. A shell that shows a long line in
+    /// part keeps its end, where the cursor is, in view.
     echo: Vec<u8>,
 }
 
 impl Typing {
+    /// `line` is one that [`refusal`] let through, so it is not empty and every byte of it is
+    /// printable.
     fn new(line: &[u8]) -> Self {
         let mut typed = Vec::with_capacity(line.len() + 1);
         typed.extend_from_slice(line);
         typed.push(LINE_END);
-        let printable: Vec<u8> = line
-            .iter()
-            .copied()
-            .filter(|byte| (0x20..0x7f).contains(byte))
-            .collect();
-        let echo = if printable.is_empty() {
-            b"\n".to_vec()
-        } else {
-            printable[printable.len().saturating_sub(ECHO_PROOF)..].to_vec()
-        };
+        let echo = line[line.len().saturating_sub(ECHO_PROOF)..].to_vec();
         Self { typed, echo }
     }
 }
 
+/// Why `line` and `within` are not sent at all, or `None` when they can be.
+fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
+    if within.is_zero() {
+        return Some(Reason::NoTime);
+    }
+    if line.iter().any(|byte| matches!(byte, b'\n' | b'\r')) {
+        return Some(Reason::ManyLines);
+    }
+    // A terminal acts on a control byte instead of typing it: one can end the shell or erase the
+    // line. A shell with no locale can read a byte from 0x80 up as a key command.
+    if line.iter().any(|byte| *byte < 0x20 || *byte >= 0x7f) {
+        return Some(Reason::ControlByte);
+    }
+    if line.iter().all(|byte| *byte == b' ') {
+        return Some(Reason::Blank);
+    }
+    None
+}
+
 /// Asks the session daemon on `socket` to open `open` and, only if the daemon says it created
 /// the session, types `line` into it once, followed by a carriage return. It waits until the
-/// terminal shows the line's start back. Then it lets go of the connection: the shell runs on,
-/// and another client can attach to it.
+/// terminal shows the line's end back and starts a new line. Then it lets go of the connection:
+/// the shell runs on, and another client can attach to it.
 ///
-/// `line` is one line of plain bytes: one that holds a line end or another control byte is not
-/// sent. The call returns within `within`, cut to one hour.
+/// `line` is one line of plain bytes with a character other than a space: one that holds a line
+/// end or another control byte, or only spaces, is not sent, and the call is
+/// [`Outcome::NotTried`]. The call returns within `within`, cut to one hour.
 ///
 /// The open request is written at most once, and so is the line. No failure is tried again. A
 /// daemon that already holds a session of that name says so and leaves it as it is: nothing is
@@ -188,20 +214,19 @@ impl Typing {
 /// cannot tell that refusal from another.
 ///
 /// A thread does the talking, so a daemon that hangs cannot hold the caller past the bound. Once
-/// the caller has stopped waiting, that thread writes no line. Each of its reads and writes is
-/// bounded by the time the bound had left when it connected, so it ends soon after the caller,
-/// unless a daemon keeps it busy by sending or taking a few bytes at a time.
+/// the caller has stopped waiting, that thread writes no line. The thread can outlive the call:
+///
+/// - Until the line's write ends, each of its reads and writes waits at most the time the bound
+///   had left when it connected. So it ends at most that long after the daemon last moved a
+///   byte. A daemon that moves a byte within each such wait keeps it for as long as it goes on
+///   sending its answer or taking the line.
+/// - Once the line is written, the thread hands the caller the connection before it reads.
+///   The caller ends the connection at its bound, which ends any read the thread is in, a frame
+///   that stops part way among them. A thread that hands the connection over only after the
+///   bound has no time left, and ends without a read.
 pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -> Outcome {
-    if within.is_zero() {
-        return Outcome::NotCreated(Reason::NoTime);
-    }
-    if line.iter().any(|byte| matches!(byte, b'\n' | b'\r')) {
-        return Outcome::NotCreated(Reason::ManyLines);
-    }
-    // A terminal acts on a control byte instead of typing it: one can end the shell or erase the
-    // line. A shell with no locale can read a byte from 0x80 up as a key command.
-    if line.iter().any(|byte| *byte < 0x20 || *byte >= 0x7f) {
-        return Outcome::NotCreated(Reason::ControlByte);
+    if let Some(why) = refusal(line, within) {
+        return Outcome::NotTried(why);
     }
     let within = within.min(LONGEST_BOUND);
     let deadline = Instant::now() + within;
@@ -221,7 +246,7 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
             })
     };
     if let Err(e) = talker {
-        return Outcome::NotCreated(Reason::NoThread(e.kind()));
+        return Outcome::NotTried(Reason::NoThread(e.kind()));
     }
 
     let mut armed = None;
@@ -329,16 +354,25 @@ fn let_go(client: Client) {
     }
 }
 
-/// Reads the session's output until the terminal has shown `echo`, and gives `None` then. The
-/// daemon acknowledges no input, so the echo is the proof that it read the line's frame. Any
-/// word against the line before that is the reason the line may be lost.
+/// Reads the session's output until the terminal has shown `echo` and a new line, and gives
+/// `None` then. The daemon acknowledges no input, so the echo is the proof that it read the
+/// line's frame. Any word against the line before that is the reason the line may be lost.
 ///
-/// The echo counts as shown when its bytes come in order, with any others between them: a
-/// terminal can put its own bytes inside a line it shows, where the line wraps. Other output can
-/// hold those bytes in order too, so the proof can come early.
+/// The rule: the line counts as shown when all the echo's bytes and then a line feed come as one
+/// run, in order, with no byte between them, in output read after the line's write returned.
+/// Escape sequences and carriage returns are left out of the output first: a terminal colours
+/// and redraws a line with them, and puts a carriage return before its line feed. The run may
+/// span frames. The line feed is the terminal's answer to the line's end, so a prompt or other
+/// text that holds the line's bytes but does not end the line there proves nothing.
+///
+/// - A terminal that puts other bytes inside the run, as a shell can where it wraps a long line,
+///   leaves the line unproven, and the call ends as [`Reason::Unfinished`] at its bound. So
+///   does a terminal that does not show what is typed.
+/// - The daemon marks no output as coming after an input. So output it sent before it read the
+///   line can still be read after the write, and output that already holds the run proves the
+///   line early.
 fn shown_back(reader: &mut Reader, echo: &[u8], deadline: Instant) -> Option<Reason> {
-    // How many of the echo's bytes have come, in order.
-    let mut matched = 0;
+    let mut seen = Echo::new(echo);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -353,12 +387,7 @@ fn shown_back(reader: &mut Reader, echo: &[u8], deadline: Instant) -> Option<Rea
         }
         match reader.next_event() {
             Ok(Event::Output(bytes)) => {
-                for byte in bytes {
-                    if echo.get(matched) == Some(&byte) {
-                        matched += 1;
-                    }
-                }
-                if matched == echo.len() {
+                if seen.shown(&bytes) {
                     return None;
                 }
             }
@@ -368,6 +397,88 @@ fn shown_back(reader: &mut Reader, echo: &[u8], deadline: Instant) -> Option<Rea
             }
             Err(ClientError::TakenOver) => return Some(Reason::TakenOver),
             Err(_) => return Some(Reason::Unchecked),
+        }
+    }
+}
+
+/// Looks for one run of the echo's bytes and a line feed in output that comes a frame at a
+/// time, with escape sequences and carriage returns left out.
+struct Echo<'a> {
+    /// Never empty, and every byte of it printable.
+    echo: &'a [u8],
+    /// The output still to look in, with escape sequences and carriage returns left out: the
+    /// end of what came before, too short to hold the run, and the newest frame.
+    tail: Vec<u8>,
+    /// Where the output so far stands in an escape sequence, which can span frames.
+    escape: Escape,
+}
+
+impl<'a> Echo<'a> {
+    fn new(echo: &'a [u8]) -> Self {
+        Self {
+            echo,
+            tail: Vec::new(),
+            escape: Escape::Plain,
+        }
+    }
+
+    /// Whether the run has come, with `bytes` the newest output.
+    fn shown(&mut self, bytes: &[u8]) -> bool {
+        for &byte in bytes {
+            let (shown, next) = self.escape.after(byte);
+            self.escape = next;
+            if shown {
+                self.tail.push(byte);
+            }
+        }
+        let run = self.echo.len() + 1;
+        let echo = self.echo;
+        let found = self
+            .tail
+            .windows(run)
+            .any(|window| matches!(window.split_last(), Some((&b'\n', head)) if head == echo));
+        if found {
+            return true;
+        }
+        // A run that starts in this frame and ends in a later one starts in these bytes.
+        let cut = self.tail.len().saturating_sub(run - 1);
+        self.tail.drain(..cut);
+        false
+    }
+}
+
+/// Where output stands in an escape sequence. A sequence shows nothing of its own: it moves the
+/// cursor, colours text or names the window.
+#[derive(Clone, Copy)]
+enum Escape {
+    /// In no sequence.
+    Plain,
+    /// Just after the escape byte.
+    Begun,
+    /// In a control sequence, which ends at its final byte.
+    Control,
+    /// In a string, such as a window title, which ends at a bell or a string terminator.
+    Text,
+    /// In a string, just after an escape byte, which can start its terminator.
+    TextEnding,
+}
+
+impl Escape {
+    /// Whether `byte` is shown text, and where the output stands after it.
+    fn after(self, byte: u8) -> (bool, Self) {
+        match (self, byte) {
+            (Self::Plain, 0x1b) => (false, Self::Begun),
+            (Self::Plain, b'\r') => (false, Self::Plain),
+            (Self::Plain, _) => (true, Self::Plain),
+            (Self::Begun, b'[') => (false, Self::Control),
+            (Self::Begun, b']' | b'P' | b'X' | b'^' | b'_') => (false, Self::Text),
+            // Any other sequence is the escape byte and one more.
+            (Self::Begun, _) => (false, Self::Plain),
+            (Self::Control, 0x40..=0x7e) => (false, Self::Plain),
+            (Self::Control, _) => (false, Self::Control),
+            (Self::Text, 0x07) | (Self::TextEnding, b'\\') => (false, Self::Plain),
+            (Self::Text | Self::TextEnding, 0x1b) => (false, Self::TextEnding),
+            (Self::Text | Self::TextEnding, _) => (false, Self::Text),
         }
     }
 }
@@ -499,15 +610,52 @@ mod tests {
         assert!(listener.accept().is_err(), "the call connected");
     }
 
-    /// It fails when the proof of the echo is empty, or is not the line's last printable bytes.
+    /// It fails when the proof of the echo is not the line's last bytes, or when the typed bytes
+    /// lack the line's end.
     #[test]
-    fn the_echo_is_the_line_s_printable_end_or_a_line_feed() {
+    fn the_echo_is_the_line_s_last_bytes() {
         assert_eq!(Typing::new(b"true").echo, b"true");
-        assert_eq!(Typing::new(b"").echo, b"\n");
-        assert_eq!(Typing::new(&[0xc3, 0xa9]).echo, b"\n");
-        assert_eq!(Typing::new(b"caf\xc3\xa9 ok").echo, b"caf ok");
+        assert_eq!(Typing::new(b" x ").echo, b" x ");
         let long: Vec<u8> = (0..40).map(|at| b'a' + at % 26).collect();
         assert_eq!(Typing::new(&long).echo, &long[40 - ECHO_PROOF..]);
         assert_eq!(Typing::new(b"ok").typed, b"ok\r");
+    }
+
+    /// Whether `frames`, in order, show the echo `aab` and a new line.
+    fn shown(frames: &[&[u8]]) -> bool {
+        let mut seen = Echo::new(b"aab");
+        frames.iter().any(|frame| seen.shown(frame))
+    }
+
+    /// It fails when the echo counts with bytes between its bytes or with no line feed right
+    /// after it, when a run cut by a frame's end is missed, or when a false start hides the run
+    /// that follows it.
+    #[test]
+    fn the_echo_is_one_run_with_nothing_between() {
+        assert!(shown(&[b"$ aab\r\n"]));
+        assert!(shown(&[b"$ a", b"ab\n"]));
+        assert!(shown(&[b"a", b"a", b"b", b"\n"]));
+        assert!(shown(&[b"aaab\n"]));
+        assert!(shown(&[b"xa", b"a", b"", b"b", b"\r", b"\n"]));
+        assert!(!shown(&[b"a-a-b\n"]));
+        assert!(!shown(&[b"a a", b" b\n"]));
+        assert!(!shown(&[b"ab", b"aa\n"]));
+        assert!(!shown(&[b"ba", b"ba\n"]));
+        assert!(!shown(&[b"$ aab"]));
+        assert!(!shown(&[b"$ aab ", b"\n"]));
+        assert!(!shown(&[b"aab$ \n"]));
+    }
+
+    /// It fails when an escape sequence or a carriage return inside the run hides it, when one
+    /// split across frames does, or when an escape sequence's own bytes count as shown text.
+    #[test]
+    fn escape_sequences_and_carriage_returns_are_left_out() {
+        assert!(shown(&[b"\x1b[31ma\x1b[0mab\r\n"]));
+        assert!(shown(&[b"a\x1b[3", b"8;5;1ma", b"b\x1b[K\r\n"]));
+        assert!(shown(&[b"aa\x1b]0;a title\x07b\n"]));
+        assert!(shown(&[b"aa\x1b]0;a title\x1b", b"\\b\n"]));
+        assert!(shown(&[b"a\ra\x1b=b\n"]));
+        assert!(!shown(&[b"aa\x1b]0;b\n"]));
+        assert!(!shown(&[b"\x1b[aab\n"]));
     }
 }
