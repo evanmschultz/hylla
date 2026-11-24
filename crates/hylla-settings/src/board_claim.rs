@@ -1,12 +1,13 @@
 //! One living holder per board name. A `hylla serve --board-channel <name>`
 //! holds an OS lock on a file named for its name while it runs, so a second
 //! serve on the same name is refused at start and the person cannot take a
-//! connected session off the board. An agent Hylla starts holds its name in
-//! its record instead, so a serve that binds, and a removal of a session
-//! from the board, read those records once their lock is held
-//! ([`claim_living_board_name`], [`remove_free_living_board_identity`]):
-//! each side makes its own hold visible before it reads the other's, so two
-//! racers never both win.
+//! connected session off the board. An agent record is metadata: no serve
+//! consults one to claim its name (a serve still runs the lost pass over
+//! records at its start, which is upkeep and decides no claim). A removal of a
+//! session from the board reads those records once its lock is held
+//! ([`remove_free_living_board_identity`]), and a start saves its record
+//! before it reads the locks: each side makes its own hold visible before it
+//! reads the other's, so the two never both win.
 //!
 //! The OS lets go of the lock when the holder ends however it ends, so a
 //! crashed session never keeps its name. The file is never removed: a lock on
@@ -663,8 +664,8 @@ fn say_holder(file: &mut File, path: &Path) -> Result<(), BoardNameClaimError> {
 
 /// Takes `name` for this serve, in `dir` (the data root's board sessions
 /// folder), and writes who holds it, refusing when another live process
-/// already holds it. Reads no agent record: a serve binds through
-/// [`claim_living_board_name`].
+/// already holds it. Reads no store: a serve binds through
+/// [`claim_living_board_name`], which also reads what the name means.
 ///
 /// # Errors
 /// [`BoardNameClaimError::Taken`] naming the live holder;
@@ -751,21 +752,19 @@ where
 
 /// Binds `given` for a serve that read it as meaning `resolved`, its current
 /// name, in `dir` (the data root's board sessions folder). Under the
-/// admission lock it takes `resolved`'s lock, reads again what `given`
-/// means, and reads the agent records for every name of that session; only
-/// then does it write who holds the lock and let the admission lock go. A
-/// refusal lets go of every lock it took.
+/// admission lock it takes `resolved`'s lock and reads again what `given`
+/// means; only then does it write who holds the lock and let the admission
+/// lock go. It reads no agent record: a record is metadata. A refusal lets go
+/// of every lock it took.
 ///
 /// # Errors
 /// [`BoardNameClaimError::InvalidName`] for a name no file may carry;
 /// [`BoardNameClaimError::NamesChanging`] when the admission lock stays
 /// held; [`BoardNameClaimError::Taken`] naming a live serve;
 /// [`BoardNameClaimError::IdentityChanged`] when `given` no longer means
-/// `resolved`; [`BoardNameClaimError::HeldByRecord`] naming the record that
-/// holds a name of the session; [`BoardNameClaimError::Store`] when the
-/// names or records cannot be read; [`BoardNameClaimError::Io`] when the
-/// folder or a file cannot be used, or when `dir` no longer names the
-/// folder the bind was admitted in.
+/// `resolved`; [`BoardNameClaimError::Store`] when the names cannot be
+/// read; [`BoardNameClaimError::Io`] when the folder or a file cannot be
+/// used, or when `dir` no longer names the folder the bind was admitted in.
 pub async fn claim_living_board_name(
     settings: &SettingsDb,
     dir: &Path,
@@ -886,19 +885,6 @@ where
         return Err(BoardNameClaimError::Person {
             name: given.to_owned(),
         });
-    }
-    for spelling in names.all_names_of(resolved) {
-        if let Some(record) = settings
-            .agent_record_holding_name(&spelling)
-            .await
-            .map_err(store)?
-        {
-            return Err(BoardNameClaimError::HeldByRecord {
-                name: given.to_owned(),
-                record_name: spelling,
-                short_id: record.agent.short_id.as_str().to_owned(),
-            });
-        }
     }
     let path = lock_path(dir, resolved);
     let (owned, name) = (dir.to_path_buf(), resolved.to_owned());
@@ -1188,10 +1174,12 @@ mod tests {
     }
 
     /// A name a record holds, under its own spelling or another of the same
-    /// session, is refused to a serve, naming the record, and the serve keeps
-    /// no lock. Once the record ends, the serve binds.
+    /// session, is bound by a serve: a record is metadata, which no serve
+    /// reads. The bound serve holds the name's lock, so a second serve is
+    /// refused naming it, and each record still holds its name. Fails when a
+    /// serve reads the agent records.
     #[tokio::test]
-    async fn a_name_a_record_holds_is_refused_to_a_serve_by_every_spelling() {
+    async fn a_serve_binds_a_name_a_record_holds_by_every_spelling() {
         let (db, type_id) = store_with_type().await;
         let dir = tempfile::tempdir().expect("tempdir");
         db.setting_set(
@@ -1200,46 +1188,37 @@ mod tests {
         )
         .await
         .expect("aliases");
-        let orch = held_by_record(&db, &type_id, "aaaaaa", "orch").await;
-        let old = held_by_record(&db, &type_id, "bbbbbb", "b-old").await;
-        for (given, resolved, record) in [
-            ("orch", "orch", ("orch", "aaaaaa")),
-            ("orchestrator", "orch", ("orch", "aaaaaa")),
-            ("b-new", "b-new", ("b-old", "bbbbbb")),
+        held_by_record(&db, &type_id, "aaaaaa", "orch").await;
+        held_by_record(&db, &type_id, "bbbbbb", "b-old").await;
+        for (given, resolved) in [
+            ("orch", "orch"),
+            ("orchestrator", "orch"),
+            ("b-new", "b-new"),
         ] {
-            match claim_living_board_name(&db, dir.path(), given, resolved).await {
-                Err(BoardNameClaimError::HeldByRecord {
-                    name,
-                    record_name,
-                    short_id,
-                }) => {
-                    assert_eq!(name, given);
-                    assert_eq!((record_name.as_str(), short_id.as_str()), record);
-                }
-                other => panic!("{given}: expected HeldByRecord, got {other:?}"),
+            let bound = claim_living_board_name(&db, dir.path(), given, resolved)
+                .await
+                .unwrap_or_else(|e| panic!("{given}: a serve binds, got {e:?}"));
+            assert_eq!(bound.name(), resolved);
+            match claim_board_name(dir.path(), resolved) {
+                Err(BoardNameClaimError::Taken {
+                    holder: Some(holder),
+                    ..
+                }) => assert_eq!(holder.pid, std::process::id()),
+                other => panic!("{given}: the bound serve holds its name, got {other:?}"),
             }
+            drop(hold_names_changing(dir.path()).expect("admission let go after a bind"));
+            drop(bound);
             both_let_go(dir.path(), resolved);
         }
-        end(&db, &orch).await;
-        end(&db, &old).await;
-        let bound = claim_living_board_name(&db, dir.path(), "orchestrator", "orch")
-            .await
-            .expect("free once the record ended");
-        assert_eq!(bound.name(), "orch");
-        match claim_board_name(dir.path(), "orch") {
-            Err(BoardNameClaimError::Taken {
-                holder: Some(holder),
-                ..
-            }) => assert_eq!(holder.pid, std::process::id()),
-            other => panic!("the bound serve holds its name, got {other:?}"),
+        for record in ["orch", "b-old"] {
+            assert!(
+                db.agent_record_holding_name(record)
+                    .await
+                    .expect("records")
+                    .is_some(),
+                "{record}: the record still holds its name"
+            );
         }
-        drop(hold_names_changing(dir.path()).expect("admission let go after a bind"));
-        drop(bound);
-        drop(
-            claim_living_board_name(&db, dir.path(), "b-new", "b-new")
-                .await
-                .expect("free once the record ended"),
-        );
     }
 
     /// A serve whose name another serve holds is refused naming that serve,
@@ -1283,45 +1262,6 @@ mod tests {
         assert_eq!(bound.name(), "b");
         drop((held, bound));
         both_let_go(dir.path(), "a");
-    }
-
-    /// A record saved while a serve is inside its bind, after the serve took
-    /// its lock and before it read the records, stops the serve.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_record_saved_inside_a_serves_bind_stops_the_serve() {
-        let (db, type_id) = store_with_type().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let locked = Arc::new(Barrier::new(2));
-        let go = Arc::new(Barrier::new(2));
-        let serve = {
-            let (db, dir) = (db.clone(), dir.path().to_path_buf());
-            let (locked, go) = (Arc::clone(&locked), Arc::clone(&go));
-            tokio::spawn(async move {
-                claim_living_with(
-                    &db,
-                    &dir,
-                    "orch",
-                    "orch",
-                    || async {},
-                    move || async move {
-                        locked.wait().await;
-                        go.wait().await;
-                    },
-                )
-                .await
-            })
-        };
-        locked.wait().await;
-        held_by_record(&db, &type_id, "aaaaaa", "orch").await;
-        go.wait().await;
-        assert!(
-            matches!(
-                serve.await.expect("join"),
-                Err(BoardNameClaimError::HeldByRecord { .. })
-            ),
-            "the serve saw the record"
-        );
-        both_let_go(dir.path(), "orch");
     }
 
     /// Names that cannot be read refuse the bind and leave no lock held.
