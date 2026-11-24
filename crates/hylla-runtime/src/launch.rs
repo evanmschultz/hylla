@@ -227,6 +227,11 @@ pub struct LaunchCalls<'a> {
     /// program starts, with one line in the core's words. The step runs to its end, and then
     /// the launch stops. A signal between two steps stops the launch at once, with no line.
     pub stopping: StoppingCall<'a>,
+    /// Called once the launch listens for the terminal's signals, before its first step: the
+    /// signal the caller itself heard since it stopped watching for one, if any. The launch then
+    /// stops as for a signal of its own, with nothing saved. So no signal is lost between a
+    /// caller's own watch and the launch's.
+    pub heard_before: Box<dyn FnOnce() -> Option<StopSignal> + Send + 'a>,
 }
 
 /// One of the terminal's three signals a launch takes in.
@@ -1514,11 +1519,15 @@ async fn launch_watched<W: SignalWatch>(
     calls: LaunchCalls<'_>,
     source: W,
 ) -> Result<Launched, LaunchError> {
-    let LaunchCalls { starting, stopping } = calls;
+    let LaunchCalls {
+        starting,
+        stopping,
+        heard_before,
+    } = calls;
     let mut watch = Watch {
         source,
         stopping: Some(stopping),
-        seen: None,
+        seen: heard_before(),
     };
     if let Some(signal) = watch.arrived(LaunchStep::Signals) {
         let fault = LaunchFault::Signalled { signal };
@@ -2429,6 +2438,7 @@ mod tests {
         LaunchCalls {
             starting: Box::new(move |_| *started = true),
             stopping: Box::new(|_| {}),
+            heard_before: Box::new(|| None),
         }
     }
 
@@ -2437,6 +2447,7 @@ mod tests {
         LaunchCalls {
             starting: Box::new(|_| {}),
             stopping: Box::new(|_| {}),
+            heard_before: Box::new(|| None),
         }
     }
 
@@ -3544,6 +3555,7 @@ mod tests {
                 let _ = told.send(starting.short_id.clone());
             }),
             stopping: Box::new(|_| {}),
+            heard_before: Box::new(|| None),
         };
         let mut launch = Box::pin(launch_agent(f.ask(who, None), calls));
         let short_id = tokio::time::timeout(BOUND, async {
@@ -3762,6 +3774,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -3820,6 +3833,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let prompt = Some(PromptFrom::File(path.clone()));
         let err = launch_watched(f.ask(who, prompt), calls, signals)
@@ -3873,6 +3887,41 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains("record: none saved"), "{err}");
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A signal the caller heard before the launch listened stops the launch at its first
+    /// question: no record, no short id given, nothing started, and the signal's exit status.
+    ///
+    /// Red: in `launch_watched`, change `seen: heard_before(),` to `seen: None,`.
+    #[tokio::test]
+    async fn a_signal_the_caller_heard_before_stops_the_launch_with_nothing_saved() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let calls = LaunchCalls {
+            heard_before: Box::new(|| Some(StopSignal::Hangup)),
+            ..noting(&mut started)
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("hung up");
+        assert_eq!(
+            (err.step, &err.record, err.exit_status()),
+            (LaunchStep::Signals, &RecordState::NoneSaved, 129),
+            "{err}"
+        );
         assert!(!started, "nothing started");
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert!(given.is_empty(), "no short id was given");
@@ -4115,6 +4164,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4171,6 +4221,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let prompt = Some(PromptFrom::File(path.clone()));
         let err = launch_watched(f.ask(who, prompt), calls, signals)
@@ -4227,6 +4278,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4286,6 +4338,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4338,6 +4391,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4385,6 +4439,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4481,6 +4536,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(dashed("prompt"), calls, signals)
             .await
