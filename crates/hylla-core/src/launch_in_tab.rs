@@ -1,7 +1,7 @@
 //! Starts one agent in a terminal tab of its own: checks the start, writes the prompt to a file,
 //! saves the agent's record, opens the tab through the session daemon and types the launch line.
 //!
-//! The line the tab gets is `<hylla> launch --name=<name> --prompt-file=<path> -- <extra words>`.
+//! The line the tab gets is `<hylla> launch --saved=<name> --prompt-file=<path> -- <extra words>`.
 //! Each value rides in its option's own word, so a name that starts with a hyphen is never read
 //! as an option. The prompt itself never goes on the line: it can hold any text, and the line
 //! must be plain characters. The launched program reads it from the file.
@@ -570,7 +570,7 @@ fn line(
     if name.is_empty() {
         return Err(Refusal::Name(WordFault::Empty));
     }
-    let name_word = [b"--name=".as_slice(), name.as_bytes()].concat();
+    let name_word = [b"--saved=".as_slice(), name.as_bytes()].concat();
     let path_word = [
         b"--prompt-file=".as_slice(),
         path.as_os_str().as_encoded_bytes(),
@@ -877,11 +877,11 @@ mod tests {
         let built = line(hylla, "n", Some(MOST), path, &words(&["x"])).expect("plain words");
         assert_eq!(
             String::from_utf8_lossy(&built),
-            "'/bin/hylla' 'launch' '--name=n' '--prompt-file=/p/f' '--' 'x'"
+            "'/bin/hylla' 'launch' '--saved=n' '--prompt-file=/p/f' '--' 'x'"
         );
         let bare = line(hylla, "n", Some(MOST), path, &[]).expect("plain words");
         assert!(!String::from_utf8_lossy(&bare).contains("'--'"));
         let hyphen = line(hylla, "-x", Some(MOST), path, &[]).expect("a name with a hyphen first");
-        assert!(String::from_utf8_lossy(&hyphen).contains("'--name=-x'"));
+        assert!(String::from_utf8_lossy(&hyphen).contains("'--saved=-x'"));
     }
 }
