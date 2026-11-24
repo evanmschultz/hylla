@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use hylla_sessions::modes::{Modes, PROMPT_RESET};
 use hylla_sessions::{
     Client, ClientError, Created, Event, Listed, Open, Owner, dismiss, identify, list, list_closed,
-    rename, reset_modes, set_owner,
+    rename, reset_modes, set_owner, watch,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
@@ -137,6 +137,26 @@ fn listed_until(socket: &Path, session: &str, ready: impl Fn(&Listed) -> bool) -
         }
         assert!(Instant::now() < deadline, "never as wanted: {now:?}");
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Lets go of the opener of `session`, made for a space, and returns once a
+/// watcher hears it is news, within the bound. The daemon reads the close on
+/// its own thread, so a listing asked for straight after the drop could still
+/// leave the session out.
+fn let_go(socket: &Path, opener: Client, session: &str) {
+    let mut watching = watch(socket, TIMEOUT).expect("watch");
+    drop(opener);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let news = watching
+            .next_opened(left)
+            .expect("the watch")
+            .unwrap_or_else(|| panic!("no news of {session} within {TIMEOUT:?}"));
+        if news.session == session {
+            return;
+        }
     }
 }
 
@@ -693,6 +713,8 @@ fn the_listing_shows_the_space_and_the_name_and_the_answer_echoes_the_space() {
     assert_eq!(client.attached().space.as_deref(), Some("space-7"));
     let plain = Client::open(&daemon.socket, &shell("p", work.path()), TIMEOUT).expect("open");
     assert_eq!(plain.attached().space, None);
+    // A session made for a space is listed once its opener lets go of it.
+    let_go(&daemon.socket, client, "s");
 
     let row = listed(&daemon.socket, "s");
     assert_eq!(row.space.as_deref(), Some("space-7"));
@@ -709,7 +731,9 @@ fn an_open_that_finds_the_session_there_ignores_its_space_and_name() {
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let first = in_space("s", work.path(), "space-7", "first");
-    let _first = Client::open(&daemon.socket, &first, TIMEOUT).expect("open");
+    let first = Client::open(&daemon.socket, &first, TIMEOUT).expect("open");
+    // Until its opener lets go, a plain open of it is refused as not ready.
+    let_go(&daemon.socket, first, "s");
     let again = Open {
         name: Some("\x1b]0;title\x07".into()),
         ..in_space("s", work.path(), "space-8", "x")
@@ -755,6 +779,40 @@ fn an_open_whose_name_breaks_the_rename_rule_is_refused_and_opens_nothing() {
     );
 }
 
+/// It fails when an empty space, or one that holds a control character, opens a terminal by
+/// either request; or when a space of any other shape is refused or changed.
+#[test]
+fn a_space_that_is_empty_or_breaks_a_line_is_refused_and_any_other_is_kept_as_given() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    for (session, space) in [("empty", ""), ("broken", "sp-1\nsp-2"), ("bell", "sp\u{7}")] {
+        let open = in_space(session, work.path(), space, "fine");
+        match Client::open(&daemon.socket, &open, TIMEOUT) {
+            Err(ClientError::Refused(why)) => assert!(why.contains("space"), "{why}"),
+            Ok(_) => panic!("{session} opened"),
+            Err(e) => panic!("{session}: {e}"),
+        }
+        match Client::create(&daemon.socket, &open, TIMEOUT) {
+            Err(ClientError::Refused(why)) => assert!(why.contains("space"), "{why}"),
+            Ok(_) => panic!("{session} was created"),
+            Err(e) => panic!("{session}: {e}"),
+        }
+    }
+    assert_eq!(
+        list(&daemon.socket, TIMEOUT).expect("list"),
+        Vec::<Listed>::new()
+    );
+    let odd = "Équipe 7 / sp-ü!";
+    let client = Client::open(
+        &daemon.socket,
+        &in_space("odd", work.path(), odd, "fine"),
+        TIMEOUT,
+    )
+    .expect("a space of any other shape opens");
+    assert_eq!(client.attached().space.as_deref(), Some(odd));
+}
+
 /// It fails when a request that only creates attaches to a session already there, takes it
 /// from its client, or does not say it was there; or when it does not create a new one.
 #[test]
@@ -787,6 +845,8 @@ fn a_create_of_a_session_already_there_attaches_nobody_and_takes_nothing_over() 
     };
     assert!(made.attached().created);
     assert_eq!(made.attached().space.as_deref(), Some("space-8"));
+    // A session made for a space is listed once its opener lets go of it.
+    let_go(&daemon.socket, *made, "t");
     assert_eq!(
         listed(&daemon.socket, "t").space.as_deref(),
         Some("space-8")
