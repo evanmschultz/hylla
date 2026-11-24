@@ -14,7 +14,7 @@ compile_error!(
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
-    hylla_sessions::serve::main_from(std::env::args_os())
+    hylla_core::main_from(std::env::args_os())
 }
 
 #[cfg(not(unix))]

@@ -11,10 +11,9 @@
 //! number of times, as [`core_hook`] says; then one line says the daemon serves without a core
 //! host until it restarts. Limits the host refuses end the tries at the first.
 //!
-//! Nothing outside this crate's tests calls its entries yet.
-//! The installed app and its daemon program keep the terminal daemon's own entry until the
-//! developer has seen the panic measure: in a build with `panic = "abort"`, a panic in the core
-//! ends the daemon and every terminal with it.
+//! The installed app and its daemon program call these entries. Both are built so panics unwind,
+//! and refuse to compile otherwise: in a build with `panic = "abort"`, a panic in the core ends
+//! the daemon and every terminal with it.
 //!
 //! The daemon is unix only, so this crate is too.
 //!
