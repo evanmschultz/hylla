@@ -2595,6 +2595,7 @@ dependencies = [
  "hylla-sessions",
  "libc",
  "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -2768,6 +2769,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror",
  "tokio",
@@ -6415,6 +6417,7 @@ dependencies = [
  "camino",
  "hylla-agent-launch",
  "hylla-config",
+ "hylla-harness",
  "hylla-runtime",
  "hylla-test-support",
  "hylla-work",

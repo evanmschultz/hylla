@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::warm_up::write_admitted_script;
 
@@ -96,7 +97,13 @@ pub fn probe_gate(binary: &Path) -> GateProbe {
     let upstream = write_stub_upstream(dir.path(), &calls_log);
     let upstream = upstream.to_str().expect("utf8 tempdir").to_owned();
     let record = dir.path().join("mint.json");
-    std::fs::write(&record, mint_record(&upstream).to_string()).expect("write the record");
+    let record_bytes = mint_record(&upstream).to_string();
+    std::fs::write(&record, &record_bytes).expect("write the record");
+    // The entry carries the record's SHA-256, as a mint writes it; the gate refuses without it.
+    let digest: String = Sha256::digest(record_bytes.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let empty = dir.path().join("empty-path");
     std::fs::create_dir_all(&empty).expect("create the empty PATH dir");
 
@@ -106,6 +113,8 @@ pub fn probe_gate(binary: &Path) -> GateProbe {
             "refire",
             "--record",
             record.to_str().expect("utf8 tempdir"),
+            "--sha256",
+            &digest,
             "--",
             &upstream,
         ])

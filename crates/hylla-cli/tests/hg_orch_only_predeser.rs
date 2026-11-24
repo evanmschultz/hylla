@@ -876,8 +876,10 @@ fn every_sm_op_refuses_before_deserialization() {
             valid["name"] = json!("summaries");
         }
         if wire_name == "hylla_admin_agent_type_upsert" {
-            // A generated string is not a declared lagom ceiling; `builder` is shipped.
+            // A generated string is not a declared lagom ceiling; `builder` is shipped. Nor
+            // is it a start profile; an empty profile names none.
             valid["agent_type"]["lagom_limit"] = json!("builder");
+            valid["agent_type"]["profile"] = json!("");
         }
         if wire_name == "hylla_admin_declared_run_get" {
             // Both keys are optional, but the handler takes exactly one of them.

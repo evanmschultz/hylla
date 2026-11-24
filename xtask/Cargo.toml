@@ -44,6 +44,8 @@ toml.workspace = true
 hylla-agent-launch = { path = "../.hylla/launcher" }
 # Reuse the production MCP handshake, bounded calls and child lifecycle.
 hylla-runtime = { path = "../crates/hylla-runtime" }
+# The process reads the heavy queue names a process by; already in the graph through hylla-runtime.
+hylla-harness = { path = "../crates/hylla-harness" }
 # The app id that names the data folder `board-db-report` refuses to read.
 hylla-config = { path = "../crates/hylla-config" }
 # `board-db-report` reads a work.db copy's dbstat and counts; already in the workspace

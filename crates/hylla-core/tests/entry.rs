@@ -246,7 +246,7 @@ fn lines_starting(log: &[String], wanted: &str) -> Vec<usize> {
 }
 
 /// A daemon started through `entry` starts the core's host once, after it holds its socket, says
-/// so in one line that names how it came in, and serves a client.
+/// so in one line that names how it came in and the socket it bound, and serves a client.
 fn the_host_starts_once_and_the_daemon_serves(entry: &str) {
     let dir = socket_dir();
     let socket = socket_at(&dir);
@@ -262,6 +262,10 @@ fn the_host_starts_once_and_the_daemon_serves(entry: &str) {
     assert!(
         log[started[0]].starts_with(&format!("{HOST_STARTED} start=serve at_ms=")),
         "{entry}: {log:#?}"
+    );
+    assert!(
+        log[started[0]].ends_with(&format!(" socket={}", socket.display())),
+        "{entry}: the host does not hold the socket the daemon bound: {log:#?}"
     );
     let serving = format!("hylla-sessions: serving {}", socket.display());
     let bound = log
@@ -470,7 +474,8 @@ fn take_over(old: &Started, socket: &Path, log: &mut Vec<String>) -> (u32, Succe
 }
 
 /// A real take-over whose new daemon runs this crate's import entry: the new daemon starts its
-/// host once, after the take, and says it came in by import. The old daemon exits by itself.
+/// host once, after the take, on the socket it took, and says it came in by import. The old
+/// daemon exits by itself.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_new_daemon_of_a_take_over_starts_its_host_after_the_take() {
@@ -495,6 +500,10 @@ fn the_new_daemon_of_a_take_over_starts_its_host_after_the_take() {
     assert!(
         log[started[0]].starts_with(&format!("{HOST_STARTED} start=import at_ms=")),
         "{log:#?}"
+    );
+    assert!(
+        log[started[0]].ends_with(&format!(" socket={}", socket.display())),
+        "the new host does not hold the socket it took: {log:#?}"
     );
     let taken = format!("hylla-sessions: serving {} (taken over)", socket.display());
     let took = log

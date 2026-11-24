@@ -2352,6 +2352,9 @@ impl IntoResponse for SettingsHttpError {
                     // update that left out a field: the caller's to fix.
                     | SettingsError::InvalidAgentTypeName { .. }
                     | SettingsError::AgentTypeFieldRequired { .. }
+                    // An agent type that names a start profile that does not
+                    // exist: the caller's to fix. It names only the profile.
+                    | SettingsError::UnknownStartProfile { .. }
                     // A fresh-or-kept spelling that is none of its field's
                     // values: the caller's to fix. It names only the field.
                     | SettingsError::InvalidFreshOrKept { .. }
