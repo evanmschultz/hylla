@@ -350,8 +350,8 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
 
     let dirs = common::resolve_dirs(env).await?;
     // Held until the mint returns, and taken before the run folder is made or any name is
-    // registered: a live serve, or an agent Hylla started under any name of this session,
-    // refuses the mint with nothing left behind.
+    // registered: a live serve under this session's name refuses the mint with nothing left
+    // behind. An agent record is metadata and refuses nothing here.
     let _board_claim = match &bound {
         Some((given, (settings, current))) => Some(
             hylla_settings::claim_living_board_name(

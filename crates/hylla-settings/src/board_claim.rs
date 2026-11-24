@@ -1,12 +1,13 @@
 //! One living holder per board name. A `hylla serve --board-channel <name>`
 //! holds an OS lock on a file named for its name while it runs, so a second
 //! serve on the same name is refused at start and the person cannot take a
-//! connected session off the board. An agent Hylla starts holds its name in
-//! its record instead, so a serve that binds, and a removal of a session
-//! from the board, read those records once their lock is held
-//! ([`claim_living_board_name`], [`remove_free_living_board_identity`]):
-//! each side makes its own hold visible before it reads the other's, so two
-//! racers never both win.
+//! connected session off the board. An agent record is metadata: no serve
+//! consults one to claim its name (a serve still runs the lost pass over
+//! records at its start, which is upkeep and decides no claim). A removal of a
+//! session from the board reads those records once its lock is held
+//! ([`remove_free_living_board_identity`]), and a start saves its record
+//! before it reads the locks: each side makes its own hold visible before it
+//! reads the other's, so the two never both win.
 //!
 //! The OS lets go of the lock when the holder ends however it ends, so a
 //! crashed session never keeps its name. The file is never removed: a lock on
@@ -66,32 +67,6 @@ impl BoardNameClaim {
     }
 }
 
-/// A board name claim made by the start that saved its agent record, holding that start's
-/// proof: the one permission to bind the name for that start. The bind
-/// ([`SettingsDb::board_identity_bind_for_start`]) takes it by value, spends the proof and
-/// gives back only the [`BoardNameClaim`], which grants no bind, so one claim admits one bind.
-/// Nothing outside this crate takes it apart or builds one from a [`BoardNameClaim`]. Dropping
-/// it lets the name go, as dropping a [`BoardNameClaim`] does.
-#[derive(Debug)]
-pub struct OwnStartClaim {
-    claim: BoardNameClaim,
-    start: crate::SavedStart,
-}
-
-impl OwnStartClaim {
-    /// The literal name this hold is on.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        self.claim.name()
-    }
-
-    /// The name's hold, and the proof of the start that made this claim. Private to the crate:
-    /// a caller that could take the claim apart could keep the proof past its one bind.
-    pub(crate) fn into_parts(self) -> (BoardNameClaim, crate::SavedStart) {
-        (self.claim, self.start)
-    }
-}
-
 /// Who holds a board name, as its lock file says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardNameHolder {
@@ -143,8 +118,8 @@ pub enum BoardNameClaimError {
     /// An agent Hylla started holds the name, or another spelling of it, in
     /// its record.
     #[error(
-        "--board-channel {name} is held by an agent Hylla started, recorded as {record_name} \
-         (short id {short_id}). End that agent first, or start this one under another name"
+        "the board name {name} is held by an agent Hylla started, recorded as {record_name} \
+         (short id {short_id}). End that agent first"
     )]
     HeldByRecord {
         /// The name asked for.
@@ -175,24 +150,6 @@ pub enum BoardNameClaimError {
     Person {
         /// The name as given.
         name: String,
-    },
-    /// A start's own record does not admit its claim: its proof comes from another store, or
-    /// the record it names is ended, lost or missing, holds another name, or is of another
-    /// type than the proof.
-    #[error(
-        "--board-channel {name}: agent {short_id} is {found}, so its start cannot take this \
-         name. Cooperative: this check stops a mistake, not a hostile program of the same Mac \
-         user. The full fix is card \
-         core-a-trusted-core-process-owns-the-started-agents-board-connection-guard-2026-11-23."
-    )]
-    OwnRecordRefused {
-        /// The name asked for.
-        name: String,
-        /// The short id the start's proof names.
-        short_id: String,
-        /// What the record was found to be: `ended`, `lost`, `missing`, `holding another
-        /// name`, `of another type` or `from another store`.
-        found: &'static str,
     },
     /// The board's names were being changed for the whole bounded wait.
     #[error(
@@ -707,8 +664,8 @@ fn say_holder(file: &mut File, path: &Path) -> Result<(), BoardNameClaimError> {
 
 /// Takes `name` for this serve, in `dir` (the data root's board sessions
 /// folder), and writes who holds it, refusing when another live process
-/// already holds it. Reads no agent record: a serve binds through
-/// [`claim_living_board_name`].
+/// already holds it. Reads no store: a serve binds through
+/// [`claim_living_board_name`], which also reads what the name means.
 ///
 /// # Errors
 /// [`BoardNameClaimError::Taken`] naming the live holder;
@@ -795,21 +752,19 @@ where
 
 /// Binds `given` for a serve that read it as meaning `resolved`, its current
 /// name, in `dir` (the data root's board sessions folder). Under the
-/// admission lock it takes `resolved`'s lock, reads again what `given`
-/// means, and reads the agent records for every name of that session; only
-/// then does it write who holds the lock and let the admission lock go. A
-/// refusal lets go of every lock it took.
+/// admission lock it takes `resolved`'s lock and reads again what `given`
+/// means; only then does it write who holds the lock and let the admission
+/// lock go. It reads no agent record: a record is metadata. A refusal lets go
+/// of every lock it took.
 ///
 /// # Errors
 /// [`BoardNameClaimError::InvalidName`] for a name no file may carry;
 /// [`BoardNameClaimError::NamesChanging`] when the admission lock stays
 /// held; [`BoardNameClaimError::Taken`] naming a live serve;
 /// [`BoardNameClaimError::IdentityChanged`] when `given` no longer means
-/// `resolved`; [`BoardNameClaimError::HeldByRecord`] naming the record that
-/// holds a name of the session; [`BoardNameClaimError::Store`] when the
-/// names or records cannot be read; [`BoardNameClaimError::Io`] when the
-/// folder or a file cannot be used, or when `dir` no longer names the
-/// folder the bind was admitted in.
+/// `resolved`; [`BoardNameClaimError::Store`] when the names cannot be
+/// read; [`BoardNameClaimError::Io`] when the folder or a file cannot be
+/// used, or when `dir` no longer names the folder the bind was admitted in.
 pub async fn claim_living_board_name(
     settings: &SettingsDb,
     dir: &Path,
@@ -839,61 +794,10 @@ pub async fn claim_living_agent_name(
         given,
         resolved,
         person,
-        Claimant::Serve,
         || async {},
         || async {},
     )
     .await
-}
-
-/// [`claim_living_agent_name`] for the start that saved the agent record `start` proves: the
-/// name that record holds is its own to take. The claim takes the proof, so one save admits
-/// one claim; a refused claim drops it, and a start refused here does not retry with it. Under
-/// the same locks, after the person, the name's meaning and a live serve are read as for any
-/// claim, the proof must come from `settings` or a clone of it, and the record it names is
-/// read by its short id: it must be starting or living and hold its name, that name must be
-/// the proof's and a spelling of `resolved`, and its type must be the proof's. Only that
-/// record's hold on the name is passed over; any other record's hold still refuses. The bind
-/// that follows reads the record again inside its own transaction
-/// ([`SettingsDb::board_identity_bind_for_start`]).
-///
-/// Cooperative: this check stops a mistake, not a hostile program of the same Mac user. The
-/// full fix is card
-/// core-a-trusted-core-process-owns-the-started-agents-board-connection-guard-2026-11-23.
-///
-/// # Errors
-/// As [`claim_living_agent_name`], and [`BoardNameClaimError::OwnRecordRefused`] when the
-/// proof comes from another store, or the record is ended, lost or missing, holds another
-/// name, or is of another type.
-pub async fn claim_living_own_start(
-    settings: &SettingsDb,
-    dir: &Path,
-    given: &str,
-    resolved: &str,
-    start: crate::SavedStart,
-) -> Result<OwnStartClaim, BoardNameClaimError> {
-    let person = PersonName::Refused;
-    let claim = claim_living_ruled(
-        settings,
-        dir,
-        given,
-        resolved,
-        person,
-        Claimant::OwnStart(&start),
-        || async {},
-        || async {},
-    )
-    .await?;
-    Ok(OwnStartClaim { claim, start })
-}
-
-/// Who makes a living claim, and so which agent record's hold on the name it may pass over.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Claimant<'a> {
-    /// No record's: a serve's claim, and a mint's claim for a start that saved no record.
-    Serve,
-    /// The record this proof names, saved by the start that makes the claim.
-    OwnStart(&'a crate::SavedStart),
 }
 
 /// Whether a living claim may hold the person's name.
@@ -928,25 +832,19 @@ where
         given,
         resolved,
         PersonName::Held,
-        Claimant::Serve,
         between,
         inside,
     )
     .await
 }
 
-/// [`claim_living_with`] under `person`, the rule for the person's name, made by `claimant`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the two seams a test holds a claim at stay plain arguments"
-)]
+/// [`claim_living_with`] under `person`, the rule for the person's name.
 pub(crate) async fn claim_living_ruled<B, BFut, F, Fut>(
     settings: &SettingsDb,
     dir: &Path,
     given: &str,
     resolved: &str,
     person: PersonName,
-    claimant: Claimant<'_>,
     mut between: B,
     inside: F,
 ) -> Result<BoardNameClaim, BoardNameClaimError>
@@ -987,44 +885,6 @@ where
         return Err(BoardNameClaimError::Person {
             name: given.to_owned(),
         });
-    }
-    let spellings = names.all_names_of(resolved);
-    let own = match claimant {
-        Claimant::Serve => None,
-        Claimant::OwnStart(start) => {
-            let found = if start.issued_by(settings) {
-                let record = settings
-                    .agent_record_get(start.short_id())
-                    .await
-                    .map_err(store)?;
-                let (name, type_id) = (start.name(), start.type_id());
-                crate::agent_records::start_refusal(record.as_ref(), name, type_id, &spellings)
-            } else {
-                Some("from another store")
-            };
-            if let Some(found) = found {
-                return Err(BoardNameClaimError::OwnRecordRefused {
-                    name: given.to_owned(),
-                    short_id: start.short_id().as_str().to_owned(),
-                    found,
-                });
-            }
-            Some(start.short_id())
-        }
-    };
-    for spelling in spellings {
-        if let Some(record) = settings
-            .agent_record_holding_name(&spelling)
-            .await
-            .map_err(store)?
-            && own != Some(&record.agent.short_id)
-        {
-            return Err(BoardNameClaimError::HeldByRecord {
-                name: given.to_owned(),
-                record_name: spelling,
-                short_id: record.agent.short_id.as_str().to_owned(),
-            });
-        }
     }
     let path = lock_path(dir, resolved);
     let (owned, name) = (dir.to_path_buf(), resolved.to_owned());
@@ -1147,31 +1007,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{end, held_by_record, saved_start, store_with_type, store_with_type_id};
+    use super::testing::{end, held_by_record, store_with_type};
     use super::*;
     use std::sync::Arc;
     use tokio::sync::Barrier;
-
-    /// How long a test waits for a held task to reach its inside seam.
-    const INSIDE_BOUND: Duration = Duration::from_secs(10);
-
-    /// Meets `task` at `barrier`, which it waits at from its inside seam. Fails in plain words
-    /// when the task ends first, as one that skips the seam does, or reaches neither within
-    /// [`INSIDE_BOUND`], so a broken seam fails the test rather than hanging it.
-    async fn meet_inside<T: std::fmt::Debug>(
-        barrier: &Barrier,
-        task: &mut tokio::task::JoinHandle<T>,
-    ) {
-        tokio::select! {
-            _ = barrier.wait() => {}
-            ended = &mut *task => {
-                panic!("the task returned before it reached its inside seam: {ended:?}")
-            }
-            () = tokio::time::sleep(INSIDE_BOUND) => {
-                panic!("the task reached neither its inside seam nor its end in {INSIDE_BOUND:?}")
-            }
-        }
-    }
 
     /// Neither the name's lock nor the admission lock is held.
     fn both_let_go(dir: &Path, name: &str) {
@@ -1335,10 +1174,12 @@ mod tests {
     }
 
     /// A name a record holds, under its own spelling or another of the same
-    /// session, is refused to a serve, naming the record, and the serve keeps
-    /// no lock. Once the record ends, the serve binds.
+    /// session, is bound by a serve: a record is metadata, which no serve
+    /// reads. The bound serve holds the name's lock, so a second serve is
+    /// refused naming it, and each record still holds its name. Fails when a
+    /// serve reads the agent records.
     #[tokio::test]
-    async fn a_name_a_record_holds_is_refused_to_a_serve_by_every_spelling() {
+    async fn a_serve_binds_a_name_a_record_holds_by_every_spelling() {
         let (db, type_id) = store_with_type().await;
         let dir = tempfile::tempdir().expect("tempdir");
         db.setting_set(
@@ -1347,46 +1188,37 @@ mod tests {
         )
         .await
         .expect("aliases");
-        let orch = held_by_record(&db, &type_id, "aaaaaa", "orch").await;
-        let old = held_by_record(&db, &type_id, "bbbbbb", "b-old").await;
-        for (given, resolved, record) in [
-            ("orch", "orch", ("orch", "aaaaaa")),
-            ("orchestrator", "orch", ("orch", "aaaaaa")),
-            ("b-new", "b-new", ("b-old", "bbbbbb")),
+        held_by_record(&db, &type_id, "aaaaaa", "orch").await;
+        held_by_record(&db, &type_id, "bbbbbb", "b-old").await;
+        for (given, resolved) in [
+            ("orch", "orch"),
+            ("orchestrator", "orch"),
+            ("b-new", "b-new"),
         ] {
-            match claim_living_board_name(&db, dir.path(), given, resolved).await {
-                Err(BoardNameClaimError::HeldByRecord {
-                    name,
-                    record_name,
-                    short_id,
-                }) => {
-                    assert_eq!(name, given);
-                    assert_eq!((record_name.as_str(), short_id.as_str()), record);
-                }
-                other => panic!("{given}: expected HeldByRecord, got {other:?}"),
+            let bound = claim_living_board_name(&db, dir.path(), given, resolved)
+                .await
+                .unwrap_or_else(|e| panic!("{given}: a serve binds, got {e:?}"));
+            assert_eq!(bound.name(), resolved);
+            match claim_board_name(dir.path(), resolved) {
+                Err(BoardNameClaimError::Taken {
+                    holder: Some(holder),
+                    ..
+                }) => assert_eq!(holder.pid, std::process::id()),
+                other => panic!("{given}: the bound serve holds its name, got {other:?}"),
             }
+            drop(hold_names_changing(dir.path()).expect("admission let go after a bind"));
+            drop(bound);
             both_let_go(dir.path(), resolved);
         }
-        end(&db, &orch).await;
-        end(&db, &old).await;
-        let bound = claim_living_board_name(&db, dir.path(), "orchestrator", "orch")
-            .await
-            .expect("free once the record ended");
-        assert_eq!(bound.name(), "orch");
-        match claim_board_name(dir.path(), "orch") {
-            Err(BoardNameClaimError::Taken {
-                holder: Some(holder),
-                ..
-            }) => assert_eq!(holder.pid, std::process::id()),
-            other => panic!("the bound serve holds its name, got {other:?}"),
+        for record in ["orch", "b-old"] {
+            assert!(
+                db.agent_record_holding_name(record)
+                    .await
+                    .expect("records")
+                    .is_some(),
+                "{record}: the record still holds its name"
+            );
         }
-        drop(hold_names_changing(dir.path()).expect("admission let go after a bind"));
-        drop(bound);
-        drop(
-            claim_living_board_name(&db, dir.path(), "b-new", "b-new")
-                .await
-                .expect("free once the record ended"),
-        );
     }
 
     /// A serve whose name another serve holds is refused naming that serve,
@@ -1430,267 +1262,6 @@ mod tests {
         assert_eq!(bound.name(), "b");
         drop((held, bound));
         both_let_go(dir.path(), "a");
-    }
-
-    /// A record saved while a serve is inside its bind, after the serve took
-    /// its lock and before it read the records, stops the serve.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_record_saved_inside_a_serves_bind_stops_the_serve() {
-        let (db, type_id) = store_with_type().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let locked = Arc::new(Barrier::new(2));
-        let go = Arc::new(Barrier::new(2));
-        let mut serve = {
-            let (db, dir) = (db.clone(), dir.path().to_path_buf());
-            let (locked, go) = (Arc::clone(&locked), Arc::clone(&go));
-            tokio::spawn(async move {
-                claim_living_with(
-                    &db,
-                    &dir,
-                    "orch",
-                    "orch",
-                    || async {},
-                    move || async move {
-                        locked.wait().await;
-                        go.wait().await;
-                    },
-                )
-                .await
-            })
-        };
-        meet_inside(&locked, &mut serve).await;
-        held_by_record(&db, &type_id, "aaaaaa", "orch").await;
-        go.wait().await;
-        assert!(
-            matches!(
-                serve.await.expect("join"),
-                Err(BoardNameClaimError::HeldByRecord { .. })
-            ),
-            "the serve saw the record"
-        );
-        both_let_go(dir.path(), "orch");
-    }
-
-    /// Nothing of a refused claim on `name` stays: its lock file says no holder, and neither
-    /// lock is held.
-    fn nothing_written(dir: &Path, name: &str) {
-        let said = std::fs::read_to_string(lock_path(dir, name)).unwrap_or_default();
-        assert_eq!(said, "", "{name}: no holder was written");
-        both_let_go(dir, name);
-    }
-
-    /// A start's own proof claims the name its saved record holds, starting or living, and by
-    /// another spelling of it. Today a start that saved its record is refused `HeldByRecord` at
-    /// the claim, as `a_name_a_record_holds_is_refused_to_a_serve_by_every_spelling` proves for
-    /// a serve; this test changes that expectation for the record's own proof only, and that
-    /// control stays as it is for every other claimant. The claim keeps the proof for its bind,
-    /// writes who holds the name and lets the admission lock go. Fails when the claim passes
-    /// over no record's hold: each claim is refused `HeldByRecord`, as that control is.
-    #[tokio::test]
-    async fn a_starts_own_proof_claims_the_name_its_record_holds() {
-        let (db, type_id) = store_with_type().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        db.setting_set(
-            crate::BOARD_ALIASES_KEY,
-            &serde_json::json!({"aliases": {"b-old": "b-new"}}),
-        )
-        .await
-        .expect("aliases");
-        let living = saved_start(&db, &type_id, "cccccc", "planner", None).await;
-        db.agent_record_mark_living(living.short_id())
-            .await
-            .expect("living");
-        let cases = [
-            (
-                saved_start(&db, &type_id, "aaaaaa", "orch", None).await,
-                "orch",
-            ),
-            (living, "planner"),
-            (
-                saved_start(&db, &type_id, "bbbbbb", "b-old", None).await,
-                "b-new",
-            ),
-        ];
-        for (start, name) in cases {
-            let short_id = start.short_id().clone();
-            let bound = claim_living_own_start(&db, dir.path(), name, name, start)
-                .await
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(bound.name(), name);
-            let (bound, proof) = bound.into_parts();
-            assert_eq!(proof.short_id(), &short_id, "{name}: the proof is kept");
-            match claim_board_name(dir.path(), name) {
-                Err(BoardNameClaimError::Taken {
-                    holder: Some(holder),
-                    ..
-                }) => assert_eq!(holder.pid, std::process::id()),
-                other => panic!("{name}: the claim holds its name, got {other:?}"),
-            }
-            drop(hold_names_changing(dir.path()).expect("admission let go"));
-            drop(bound);
-            both_let_go(dir.path(), name);
-        }
-    }
-
-    /// The start's own record marked ended, and, apart, marked lost by the lost pass once its
-    /// host is gone, while the claim holds both locks and before it reads anything: both are
-    /// refused by the state found, and nothing is written. Fails when the own record is read
-    /// before `inside`, or a lost record admits its claim: the claim binds.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_starts_own_record_ended_or_lost_inside_its_claim_is_refused() {
-        for lost in [false, true] {
-            let (db, type_id) = store_with_type().await;
-            let dir = tempfile::tempdir().expect("tempdir");
-            let hosts = tempfile::tempdir().expect("tempdir");
-            let host = crate::AgentHost::claim(hosts.path()).expect("claim");
-            let mark = Some(host.mark().expect("a unix claim reads its identity"));
-            let start = Arc::new(saved_start(&db, &type_id, "aaaaaa", "orch", mark).await);
-            drop(host);
-            let locked = Arc::new(Barrier::new(2));
-            let go = Arc::new(Barrier::new(2));
-            let mut claim = {
-                let (db, start) = (db.clone(), Arc::clone(&start));
-                let dir = dir.path().to_path_buf();
-                let (locked, go) = (Arc::clone(&locked), Arc::clone(&go));
-                tokio::spawn(async move {
-                    claim_living_ruled(
-                        &db,
-                        &dir,
-                        "orch",
-                        "orch",
-                        PersonName::Refused,
-                        Claimant::OwnStart(&start),
-                        || async {},
-                        move || async move {
-                            locked.wait().await;
-                            go.wait().await;
-                        },
-                    )
-                    .await
-                    .map(drop)
-                })
-            };
-            meet_inside(&locked, &mut claim).await;
-            if lost {
-                let pass = db
-                    .agent_records_lost_pass(hosts.path(), None)
-                    .await
-                    .expect("pass");
-                assert_eq!(pass.marked_lost, vec![start.short_id().clone()], "{pass}");
-            } else {
-                end(&db, start.short_id()).await;
-            }
-            go.wait().await;
-            match claim.await.expect("join") {
-                Err(BoardNameClaimError::OwnRecordRefused {
-                    name,
-                    short_id,
-                    found,
-                }) => {
-                    assert_eq!((name.as_str(), short_id.as_str()), ("orch", "aaaaaa"));
-                    assert_eq!(found, if lost { "lost" } else { "ended" });
-                }
-                other => panic!("lost {lost}: expected OwnRecordRefused, got {other:?}"),
-            }
-            nothing_written(dir.path(), "orch");
-        }
-    }
-
-    /// Record B's proof claims neither record A's name nor a name no record holds: B's record
-    /// holds another name, and the refusal names B. A's hold is never passed over. Fails when
-    /// the claim does not check that its record holds a spelling of the name: B binds the free
-    /// name.
-    #[tokio::test]
-    async fn a_proof_for_another_records_name_is_refused() {
-        let (db, type_id) = store_with_type().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        held_by_record(&db, &type_id, "aaaaaa", "orch").await;
-        for (short_id, holds, name) in [
-            ("bbbbbb", "planner", "orch"),
-            ("cccccc", "scout", "free-name"),
-        ] {
-            let other = saved_start(&db, &type_id, short_id, holds, None).await;
-            match claim_living_own_start(&db, dir.path(), name, name, other).await {
-                Err(BoardNameClaimError::OwnRecordRefused {
-                    short_id: named,
-                    found,
-                    ..
-                }) => {
-                    assert_eq!((named.as_str(), found), (short_id, "holding another name"));
-                }
-                other => panic!("{name}: expected OwnRecordRefused, got {other:?}"),
-            }
-            nothing_written(dir.path(), name);
-        }
-    }
-
-    /// A proof whose record is now of another type than the proof is refused, and so is a
-    /// proof whose record was removed as a failed start; nothing is written. Fails when the
-    /// claim does not compare the record's type to the proof's, or reads a missing record as
-    /// free: the claim binds.
-    #[tokio::test]
-    async fn a_proof_of_another_type_or_of_a_removed_record_is_refused() {
-        let (db, type_id) = store_with_type().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let retyped = saved_start(&db, &type_id, "aaaaaa", "orch", None).await;
-        db.conn()
-            .with_conn(|conn| {
-                conn.execute(
-                    "UPDATE agent_records SET type_id = 'other' WHERE short_id = 'aaaaaa'",
-                    [],
-                )
-                .expect("retyped");
-                Ok::<(), SettingsError>(())
-            })
-            .await
-            .expect("retype");
-        match claim_living_own_start(&db, dir.path(), "orch", "orch", retyped).await {
-            Err(BoardNameClaimError::OwnRecordRefused { found, .. }) => {
-                assert_eq!(found, "of another type");
-            }
-            other => panic!("expected OwnRecordRefused, got {other:?}"),
-        }
-        nothing_written(dir.path(), "orch");
-        let removed = saved_start(&db, &type_id, "bbbbbb", "planner", None).await;
-        db.agent_record_remove_failed_start(removed.short_id())
-            .await
-            .expect("removed");
-        match claim_living_own_start(&db, dir.path(), "planner", "planner", removed).await {
-            Err(refused @ BoardNameClaimError::OwnRecordRefused { .. }) => {
-                let said = refused.to_string();
-                let head = "--board-channel planner: agent bbbbbb is missing, so its start";
-                assert!(said.starts_with(head), "{said}");
-                assert!(
-                    said.ends_with("board-connection-guard-2026-11-23."),
-                    "{said}"
-                );
-            }
-            other => panic!("expected OwnRecordRefused, got {other:?}"),
-        }
-        nothing_written(dir.path(), "planner");
-    }
-
-    /// A proof issued by another store is refused, though both stores hold a record with the
-    /// same short id, name and type: the refusal says so, and nothing is written. Fails when
-    /// the claim reads the record by the proof's short id in whatever store it is given: store
-    /// A's record admits store B's proof and the claim binds.
-    #[tokio::test]
-    async fn a_proof_from_another_store_is_refused() {
-        let (a, type_id) = store_with_type().await;
-        let b = store_with_type_id(&type_id).await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        held_by_record(&a, &type_id, "aaaaaa", "orch").await;
-        let from_b = saved_start(&b, &type_id, "aaaaaa", "orch", None).await;
-        match claim_living_own_start(&a, dir.path(), "orch", "orch", from_b).await {
-            Err(BoardNameClaimError::OwnRecordRefused {
-                short_id, found, ..
-            }) => {
-                assert_eq!((short_id.as_str(), found), ("aaaaaa", "from another store"));
-            }
-            other => panic!("expected OwnRecordRefused, got {other:?}"),
-        }
-        nothing_written(dir.path(), "orch");
     }
 
     /// Names that cannot be read refuse the bind and leave no lock held.
@@ -1785,7 +1356,6 @@ mod tests {
             "evan",
             &resolved,
             refused,
-            Claimant::Serve,
             || async {},
             rename,
         )
@@ -2061,7 +1631,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let locked = Arc::new(Barrier::new(2));
         let go = Arc::new(Barrier::new(2));
-        let mut removal = {
+        let removal = {
             let (db, dir) = (db.clone(), dir.path().to_path_buf());
             let (locked, go) = (Arc::clone(&locked), Arc::clone(&go));
             tokio::spawn(async move {
@@ -2072,7 +1642,7 @@ mod tests {
                 .await
             })
         };
-        meet_inside(&locked, &mut removal).await;
+        locked.wait().await;
         held_by_record(&db, &type_id, "aaaaaa", "orch").await;
         go.wait().await;
         assert!(
@@ -2197,8 +1767,7 @@ pub(crate) mod testing {
     use camino::Utf8PathBuf;
 
     use crate::{
-        AgentHostMark, AgentTypeDeclaration, AgentTypeFreshOrKept, NewAgentRecord, SavedStart,
-        SettingsDb, ShortId, WhenCutOff,
+        AgentTypeDeclaration, AgentTypeFreshOrKept, NewAgentRecord, SettingsDb, ShortId, WhenCutOff,
     };
 
     /// A database with one stored agent type, and that type's id.
@@ -2224,25 +1793,6 @@ pub(crate) mod testing {
         (db, created.id)
     }
 
-    /// A store like [`store_with_type`]'s, whose one agent type has the id `type_id`, so two
-    /// stores can hold the same records.
-    pub(crate) async fn store_with_type_id(type_id: &str) -> SettingsDb {
-        let (db, made) = store_with_type().await;
-        let wanted = type_id.to_owned();
-        db.conn()
-            .with_conn(move |conn| {
-                conn.execute(
-                    "UPDATE agent_types SET uuid = ?1 WHERE uuid = ?2",
-                    [wanted, made],
-                )
-                .expect("the type's id");
-                Ok::<(), crate::SettingsError>(())
-            })
-            .await
-            .expect("retyped");
-        db
-    }
-
     /// Saves a starting agent that holds `name`, and answers its short id.
     pub(crate) async fn held_by_record(
         db: &SettingsDb,
@@ -2250,45 +1800,21 @@ pub(crate) mod testing {
         short_id: &str,
         name: &str,
     ) -> ShortId {
-        saved_start(db, type_id, short_id, name, None)
-            .await
-            .short_id()
-            .clone()
-    }
-
-    /// A starting agent of `type_id` with `short_id`, holding `name` and naming `host`.
-    pub(crate) fn new_record(
-        type_id: &str,
-        short_id: &str,
-        name: &str,
-        host: Option<AgentHostMark>,
-    ) -> NewAgentRecord {
         let short_id = ShortId::parse(short_id).expect("a short id");
-        NewAgentRecord {
-            started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
-            start_folder: Utf8PathBuf::from(format!("/agents/{short_id}")),
-            short_id,
+        db.agent_record_save(&NewAgentRecord {
+            short_id: short_id.clone(),
             name: name.to_owned(),
             type_id: type_id.to_owned(),
             terminal: None,
+            start_folder: Utf8PathBuf::from(format!("/agents/{short_id}")),
             hylla_made_start_folder: true,
             working_folder: None,
-            host,
-        }
-    }
-
-    /// Saves a starting agent that holds `name` and names `host`, and answers its start's
-    /// proof.
-    pub(crate) async fn saved_start(
-        db: &SettingsDb,
-        type_id: &str,
-        short_id: &str,
-        name: &str,
-        host: Option<AgentHostMark>,
-    ) -> SavedStart {
-        let record = new_record(type_id, short_id, name, host);
-        let (_, start) = db.agent_record_save_start(&record).await.expect("saved");
-        start
+            started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+            host: None,
+        })
+        .await
+        .expect("saved");
+        short_id
     }
 
     /// Marks the agent living, then ended, so it holds its name no more.

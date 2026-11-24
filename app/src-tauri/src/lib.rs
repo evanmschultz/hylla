@@ -2115,7 +2115,7 @@ fn terminal_owner(id: u32) -> Option<remote::Ownership> {
 }
 
 /// The desktop takes its own terminal by pointer. Refused only inside another
-/// device's hold on a terminal it just opened (DL-685 item 1), with the
+/// device's hold on a terminal it just opened, with the
 /// `session_held:` words a phone's tap gets there, which the cover shows.
 #[tauri::command]
 fn terminal_take(id: u32) -> Result<(), String> {
@@ -2325,10 +2325,12 @@ fn refuse_running(app: &tauri::App, rendered: &str) {
 
 /// Puts a launch refusal somewhere a windowless launch can still read it.
 ///
-/// `main.rs` sets `windows_subsystem = "windows"` and the release profile sets
-/// `panic = "abort"`, so a bundled launch has no console and a panic leaves an
-/// OS crash report instead of the operator's own typo. The file outlives the
-/// dialog, which the operator may dismiss unread.
+/// A bundled launch has no console: on Windows `main.rs` sets
+/// `windows_subsystem = "windows"` in release, and an app opened from the
+/// Finder has none. So a panic would
+/// leave the operator a crash report or a line nobody reads, never the
+/// operator's own typo. The file outlives the dialog, which the operator may
+/// dismiss unread.
 ///
 /// Returns the file written so the caller can name it on stderr.
 fn deliver_refusal(rendered: &str, data_root: &Path, file: &str) -> std::io::Result<PathBuf> {
@@ -2382,9 +2384,8 @@ pub fn run() {
     // `tauri_plugin_log` below is a `log` backend, not a `tracing` subscriber:
     // without this the graph backend's events reach `NoSubscriber` and vanish.
     // It keeps `log`; contesting it makes plugin setup fail and Tauri panic.
-    // Not a panic: `panic = "abort"` under a windowless subsystem leaves the
-    // operator a crash report and no text. The declaration is refused, never
-    // replaced by a compiled filter.
+    // Not a panic: a windowless launch never shows the operator a panic's
+    // text. The declaration is refused, never replaced by a compiled filter.
     if let Err(refusal) = hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Leave) {
         refuse_launch(&refusal.to_string(), LOG_REFUSAL_FILE);
     }

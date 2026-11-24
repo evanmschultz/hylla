@@ -896,8 +896,8 @@ async fn seed_and_capture_donor(
 /// desktop lands on the one root every other host resolves.
 ///
 /// The shell has no degraded mode without its graph backend, so a failure is a
-/// launch refusal — never a panic, which under `panic = "abort"` and a
-/// windowless subsystem leaves the operator a crash report and no text.
+/// launch refusal — never a panic, whose text a windowless launch never shows
+/// the operator.
 ///
 /// Takes the data directory's [`Claim`](crate::instance::Claim), so no build
 /// of the app can open these databases before it knows no other app has them.

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use notify::{Config, ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -104,6 +104,14 @@ fn is_skipped(path: &Path) -> bool {
 #[derive(Default)]
 pub struct FsWatchState {
     inner: Mutex<Option<WatchInner>>,
+}
+
+impl FsWatchState {
+    // Every section under this lock leaves the maps whole wherever it panics,
+    // so a poisoned lock still guards valid state.
+    fn lock_inner(&self) -> MutexGuard<'_, Option<WatchInner>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 struct WatchInner {
@@ -239,7 +247,7 @@ struct ChangedPayload {
 }
 
 fn ensure_started<R: Runtime>(state: &FsWatchState, app: &AppHandle<R>) -> Result<(), String> {
-    let mut guard = state.inner.lock().expect("fs watch state poisoned");
+    let mut guard = state.lock_inner();
     if guard.is_some() {
         return Ok(());
     }
@@ -520,15 +528,6 @@ fn remove_legacy_paths<W: WatchBackend>(
             }
         }
 
-        if authority.owner.is_none() && registration.count > 1 {
-            legacy
-                .registrations
-                .get_mut(&key)
-                .expect("legacy registration disappeared")
-                .count -= 1;
-        } else {
-            legacy.registrations.remove(&key);
-        }
         let remove_path = {
             let path_owners = owners
                 .get_mut(&registration.canonical)
@@ -545,6 +544,15 @@ fn remove_legacy_paths<W: WatchBackend>(
             }
             path_owner_count(path_owners) == 0
         };
+        if authority.owner.is_none() && registration.count > 1 {
+            legacy
+                .registrations
+                .get_mut(&key)
+                .expect("legacy registration disappeared")
+                .count -= 1;
+        } else {
+            legacy.registrations.remove(&key);
+        }
         if remove_path {
             owners.remove(&registration.canonical);
         }
@@ -874,13 +882,12 @@ where
             }
         };
 
-        let path_owners = owners.entry(canonical.clone()).or_default();
-        let first_owner = path_owner_count(path_owners) == 0;
+        let first_owner = owners
+            .get(&canonical)
+            .is_none_or(|path_owners| path_owner_count(path_owners) == 0);
         if first_owner {
             if let Err(error) = watcher.add_watch(&canonical) {
-                if path_owner_count(path_owners) == 0 {
-                    owners.remove(&canonical);
-                }
+                owners.remove(&canonical);
                 outcomes.push(WatchLeaseOutcome {
                     request_id: Some(request.request_id),
                     lease_id: Some(request.lease_id),
@@ -892,8 +899,8 @@ where
             }
         }
         owners
-            .get_mut(&canonical)
-            .expect("watch owner entry disappeared")
+            .entry(canonical.clone())
+            .or_default()
             .leases
             .insert(request.lease_id.clone());
         let record = LeaseRecord {
@@ -1244,7 +1251,7 @@ pub(crate) fn watch_add<R: Runtime>(
                     .collect(),
             });
         }
-        let mut guard = state.inner.lock().expect("fs watch state poisoned");
+        let mut guard = state.lock_inner();
         let inner = guard
             .as_mut()
             .expect("filesystem watcher was not initialized");
@@ -1286,7 +1293,7 @@ pub(crate) fn watch_add<R: Runtime>(
         return Ok(WatchLeaseResponse::default());
     }
     ensure_started(state, app)?;
-    let mut guard = state.inner.lock().expect("fs watch state poisoned");
+    let mut guard = state.lock_inner();
     if let Some(inner) = guard.as_mut() {
         add_legacy_paths(
             &mut inner.watcher,
@@ -1350,7 +1357,7 @@ pub(crate) fn watch_remove<R: Runtime>(
             workspace: workspace_identity(&workspace),
             owner: owner.to_owned(),
         };
-        let mut guard = state.inner.lock().expect("fs watch state poisoned");
+        let mut guard = state.lock_inner();
         let Some(inner) = guard.as_mut() else {
             return Ok(WatchLeaseResponse::default());
         };
@@ -1406,7 +1413,7 @@ pub(crate) fn watch_remove<R: Runtime>(
                     .collect(),
             });
         }
-        let mut guard = state.inner.lock().expect("fs watch state poisoned");
+        let mut guard = state.lock_inner();
         let inner = guard
             .as_mut()
             .expect("filesystem watcher was not initialized");
@@ -1442,7 +1449,7 @@ pub(crate) fn watch_remove<R: Runtime>(
         workspace: workspace_identity(&workspace),
         owner,
     };
-    let mut guard = state.inner.lock().expect("fs watch state poisoned");
+    let mut guard = state.lock_inner();
     if let Some(inner) = guard.as_mut() {
         remove_legacy_paths(
             &mut inner.watcher,
@@ -1459,7 +1466,7 @@ pub(crate) fn watch_remove<R: Runtime>(
 /// authority whose holder is gone must not pin OS watches for the process.
 /// What cannot be unwatched stays held and is named in the error.
 pub(crate) fn release_authority(state: &FsWatchState, label: &str) -> Result<(), String> {
-    let mut guard = state.inner.lock().expect("fs watch state poisoned");
+    let mut guard = state.lock_inner();
     let Some(inner) = guard.as_mut() else {
         return Ok(());
     };
@@ -1525,7 +1532,7 @@ pub(crate) fn release_authority(state: &FsWatchState, label: &str) -> Result<(),
 /// `(authority label, lease id)` of every active lease, sorted.
 #[cfg(test)]
 pub(crate) fn held(state: &FsWatchState) -> Vec<(String, String)> {
-    let guard = state.inner.lock().expect("fs watch state poisoned");
+    let guard = state.lock_inner();
     let mut held: Vec<_> = guard
         .as_ref()
         .map(|inner| {
@@ -2656,6 +2663,152 @@ mod tests {
                 ],
                 vec![(DESK.to_owned(), LEASE_A.to_owned())],
                 Some(1),
+            ),
+        );
+    }
+
+    /// Panics where the platform watcher is called, as a fault inside notify would.
+    struct PanickingWatcher;
+
+    impl WatchBackend for PanickingWatcher {
+        fn add_watch(&mut self, _path: &Path) -> notify::Result<()> {
+            panic!("injected add panic");
+        }
+
+        fn remove_watch(&mut self, _path: &Path) -> notify::Result<()> {
+            panic!("injected remove panic");
+        }
+    }
+
+    /// Every owner entry has an owner, and each lease is held exactly where its
+    /// record says.
+    fn state_is_whole(state: &FsWatchState) -> bool {
+        let guard = state.lock_inner();
+        let Some(inner) = guard.as_ref() else {
+            return true;
+        };
+        let owned = inner
+            .owners
+            .values()
+            .all(|path_owners| path_owner_count(path_owners) > 0);
+        let recorded = inner.leases.by_lease.values().all(|record| {
+            inner
+                .owners
+                .get(&record.canonical)
+                .is_some_and(|path_owners| path_owners.leases.contains(&record.lease_id))
+        });
+        let indexed = inner.owners.iter().all(|(canonical, path_owners)| {
+            path_owners.leases.iter().all(|lease| {
+                inner
+                    .leases
+                    .by_lease
+                    .get(lease)
+                    .is_some_and(|record| &record.canonical == canonical)
+            })
+        });
+        owned && recorded && indexed
+    }
+
+    /// A panic inside a watch call poisons the state's lock. The state is whole
+    /// right after it, and later adds and removes still work.
+    /// Catches: an `expect` left on the state's lock, which fails every later
+    /// call; and an owner entry made before its OS watch, which the panic leaves
+    /// behind with no owner.
+    #[test]
+    fn a_panic_inside_a_watch_call_leaves_the_state_whole_and_usable() {
+        let app = tauri::test::mock_app();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let held_dir = dir.path().join("held");
+        let faulted_dir = dir.path().join("faulted");
+        for path in [&held_dir, &faulted_dir] {
+            std::fs::create_dir(path).expect("a dir to watch");
+        }
+        let registry = WorkspaceRegistry::default();
+        registry
+            .authorize(dir.path())
+            .expect("the temp dir authorizes");
+        let state = FsWatchState::default();
+        let owner = || Some("explorer:one".to_owned());
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let add = |request: &str, lease: &str, path: &Path| {
+            statuses(watch_add(
+                "main",
+                None,
+                owner(),
+                Some(vec![acquire(request, lease, &text(path))]),
+                None,
+                app.handle(),
+                &state,
+                &registry,
+            ))
+        };
+        let remove = |lease: &str| {
+            statuses(watch_remove(
+                "main",
+                None,
+                owner(),
+                Some(vec![release(lease)]),
+                None,
+                None,
+                app.handle(),
+                &state,
+            ))
+        };
+
+        let first = add(REQUEST_A, LEASE_A, &held_dir);
+        let faulted = faulted_dir.canonicalize().expect("a canonical dir");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut guard = state.inner.lock().expect("a lock not yet poisoned");
+            let inner = guard.as_mut().expect("the watcher started");
+            acquire_leases(
+                &mut PanickingWatcher,
+                &mut inner.owners,
+                &mut inner.leases,
+                &authority("main", "explorer:one"),
+                vec![acquire(REQUEST_B, LEASE_B, &text(&faulted))],
+                |_| PreparedLeasePath::Canonical(faulted.clone()),
+            );
+        }));
+        let poisoned = state.inner.is_poisoned();
+        let whole_after_panic = state_is_whole(&state);
+
+        let later = add(REQUEST_C, LEASE_C, &faulted_dir);
+        let held_after_add = held(&state);
+        let released = (remove(LEASE_A), remove(LEASE_C));
+        let whole_at_end = state_is_whole(&state);
+        let left = state
+            .lock_inner()
+            .as_ref()
+            .map(|inner| (inner.owners.len(), inner.leases.by_lease.len()));
+
+        assert_eq!(
+            (
+                first,
+                panicked.is_err(),
+                poisoned,
+                whole_after_panic,
+                later,
+                held_after_add,
+                released,
+                whole_at_end,
+                left,
+            ),
+            (
+                vec![WatchLeaseStatus::Accepted],
+                true,
+                true,
+                true,
+                vec![WatchLeaseStatus::Accepted],
+                vec![
+                    ("main".to_owned(), LEASE_A.to_owned()),
+                    ("main".to_owned(), LEASE_C.to_owned()),
+                ],
+                (
+                    vec![WatchLeaseStatus::Accepted],
+                    vec![WatchLeaseStatus::Accepted],
+                ),
+                true,
+                Some((0, 0)),
             ),
         );
     }

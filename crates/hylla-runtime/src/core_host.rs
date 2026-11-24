@@ -495,6 +495,38 @@ pub enum CallKind {
     Tick,
 }
 
+/// The text of the error a piece's call returned, taken inside that call's own task.
+///
+/// The real host formats the error and drops it in the call's task, so a panic in the error's
+/// `Display` or `Drop` is that call's panic, reported as [`HostReport::Panicked`]. The host's
+/// loop only ever holds this text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceErrorText(String);
+
+impl PieceErrorText {
+    /// The text of `error`'s `Display`. `error` is dropped here, so a panic in its `Display`
+    /// or its `Drop` unwinds in the caller.
+    fn taken(error: PieceError) -> Self {
+        let text = error.to_string();
+        drop(error);
+        Self(text)
+    }
+
+    /// The error's text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PieceErrorText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for PieceErrorText {}
+
 /// Everything the real host has to say, given to its report function.
 #[derive(Debug)]
 pub enum HostReport {
@@ -532,8 +564,8 @@ pub enum HostReport {
         piece: &'static str,
         /// Which of its functions failed.
         call: CallKind,
-        /// The error the function returned.
-        error: PieceError,
+        /// The text of the error the function returned.
+        error: PieceErrorText,
     },
     /// A call panicked. The other pieces go on.
     Panicked {
@@ -677,10 +709,13 @@ pub struct LoopDied {
 /// message, and [`CoreHost::shutdown`] returns [`ShutdownOutcome::Died`]. The panic itself goes to
 /// the process's panic hook.
 ///
+/// A call's error is formatted and dropped inside the call's own task, so the loop holds only its
+/// text: an error whose `Display` or `Drop` panics is reported as that call's panic.
+///
 /// A panicking call is reported through its task's join error, and the other pieces go on. This
-/// works only where panics unwind. A build with `panic = "abort"`, as the shipped app's release
-/// profile is, ends the whole process at a panic. Whether release builds unwind is the
-/// developer's open decision.
+/// works only where panics unwind, as every build of the desktop app does. A build with
+/// `panic = "abort"`, as the root workspace's release profile sets, ends the whole process at a
+/// panic.
 ///
 /// Dropping the host tells it to stop and does not wait. [`CoreHost::shutdown`] stops it and
 /// waits within a bound. Either way a host that started first reports each call whose result is
@@ -836,8 +871,11 @@ struct Piece {
     running: Option<Running>,
 }
 
+/// What a call's task gives back: the call's outcome, or the text of its error.
+type CallResult = Result<PieceOutcome, PieceErrorText>;
+
 /// A call that ended: which piece, and its task's outcome.
-type Finished = (CallKind, usize, Result<PieceResult, JoinError>);
+type Finished = (CallKind, usize, Result<CallResult, JoinError>);
 
 type InFlight = FuturesUnordered<BoxFuture<'static, Finished>>;
 
@@ -1035,7 +1073,8 @@ impl HostLoop {
     }
 
     /// Starts one call as its own task. The function itself is called inside the task, so a
-    /// function that blocks before it returns its future holds a worker, not the loop.
+    /// function that blocks before it returns its future holds a worker, not the loop. Its error's
+    /// text is taken inside the task too, so a panic there is the call's panic.
     fn call(&mut self, call: CallKind, index: usize, now: SystemTime) {
         let deadline = later(now, self.limits.piece_limit);
         let piece = &mut self.pieces_mut(call)[index];
@@ -1045,7 +1084,8 @@ impl HostLoop {
             overdue_seen: false,
         });
         let f = Arc::clone(&piece.f);
-        let task = self.calls.spawn(async move { f(now).await });
+        let run = async move { f(now).await.map_err(PieceErrorText::taken) };
+        let task = self.calls.spawn(run);
         self.in_flight
             .push(Box::pin(async move { (call, index, task.await) }));
     }

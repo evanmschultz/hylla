@@ -77,10 +77,19 @@ pub fn target_dir(root: &Path, env: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(dir) = env.filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
+    configured_target(root).map(|dir| root.join(dir))
+}
+
+fn configured_target(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(root.join(CARGO_BUILD_CONFIG)).ok()?;
     let config: toml::Table = text.parse().ok()?;
-    let dir = config.get("build")?.get("target-dir")?.as_str()?;
-    Some(root.join(dir))
+    Some(config.get("build")?.get("target-dir")?.as_str()?.to_owned())
+}
+
+pub fn gate_target(root: &Path) -> Option<PathBuf> {
+    configured_target(root)
+        .filter(|dir| !dir.trim().is_empty())
+        .map(|dir| root.join(dir))
 }
 
 /// The marker path the run service gave this job in [`JOB_MARKER_ENV`]: the file the service
@@ -580,7 +589,8 @@ pub fn e2e_running(
             )
         });
         bail!(
-            "the gate's checkout {} names no build folder, so its e2e mark has no home{declared}, \
+            "the gate's checkout {} names no build folder in {CARGO_BUILD_CONFIG} ([build] target-dir must be \
+             nonblank), so its e2e mark has no home{declared}, \
              so the e2e job does not start",
             root.display()
         );

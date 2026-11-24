@@ -1256,6 +1256,9 @@ pub(crate) fn free(dir: &Path, expected: &str, folder: FolderId) -> Freed {
     match fs::rename(&holder, &aside) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => return Freed::Changed,
+        // Another free removed the folder between the read and the rename. The system then
+        // answers with an error that is not "not found", so ask the folder itself.
+        Err(_) if folder_id(dir) != Some(folder) => return Freed::Changed,
         Err(e) => return Freed::Failed(format!("moving {} aside: {e}", holder.display())),
     }
     match fs::read(&aside) {
