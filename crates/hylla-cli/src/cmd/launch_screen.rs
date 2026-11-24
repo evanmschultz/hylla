@@ -10,10 +10,13 @@
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::sync::Once;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::Duration;
 
 use anyhow::Context as _;
-use hylla_runtime::{LaunchAsk, LaunchPreview, LaunchType, launch_preview, launch_types};
+use hylla_runtime::{
+    LaunchAsk, LaunchPreview, LaunchType, StopSignal, TerminalSignals, launch_preview, launch_types,
+};
 use hylla_settings::{LineSource, LineWord, SettingsDb};
 use ratatui_core::layout::{Constraint, Layout, Position};
 use ratatui_core::style::{Color, Modifier, Style};
@@ -43,7 +46,7 @@ const ACCENT: Color = Color::Cyan;
 const MADE_MARK: &str = "(made when you start it)";
 
 /// What a person who leaves is told.
-const LEFT: &str = "you left; nothing was saved or started";
+const LEFT: &str = "you left; nothing was started";
 
 /// What the list shows in the profile column of a type that names no start profile.
 const NO_PROFILE: &str = "-";
@@ -247,7 +250,8 @@ pub struct Screen {
     /// The new agent's name, one line.
     name: TextBox,
     answer: Option<Answer>,
-    /// The core's words for why it refused the last pick, until the next key in the list.
+    /// The core's words for the last refused pick, or for a taken name while the Name step
+    /// shows.
     note: Option<String>,
     /// The first row of the call view that is shown.
     scroll: usize,
@@ -285,7 +289,8 @@ impl Screen {
         self.prompt.text()
     }
 
-    /// The core's words for why it refused the last pick.
+    /// The core's words for the last refused pick, or for a taken name while the Name step
+    /// shows.
     #[must_use]
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
@@ -370,6 +375,25 @@ impl Screen {
                 self.step = Step::Call;
             }
             Step::Prompt | Step::Extra | Step::Call => {}
+        }
+    }
+
+    /// Takes the report of the last [`Next::Start`]. A start the core stopped because the given
+    /// name is taken opens the name step again with the core's words, every answer kept, and
+    /// gives `None`: the screen goes on. Any other report ends the screen, and comes back as
+    /// `Some`.
+    #[must_use]
+    pub fn on_started(&mut self, report: LaunchReport) -> Option<LaunchReport> {
+        match report {
+            LaunchReport::Stopped {
+                name_taken: Some(words),
+                ..
+            } => {
+                self.step = Step::Name;
+                self.note = Some(words);
+                None
+            }
+            other => Some(other),
         }
     }
 
@@ -461,7 +485,10 @@ impl Screen {
                     Step::Prompt
                 };
             }
-            Step::Name => self.step = Step::Extra,
+            Step::Name => {
+                self.note = None;
+                self.step = Step::Extra;
+            }
             Step::Call => self.step = Step::Name,
         }
         Next::Stay
@@ -477,7 +504,10 @@ impl Screen {
                 self.step = Step::Name;
                 Next::Stay
             }
-            Step::Name => self.request().map_or(Next::Stay, Next::Preview),
+            Step::Name => {
+                self.note = None;
+                self.request().map_or(Next::Stay, Next::Preview)
+            }
             Step::Pick | Step::Call => Next::Stay,
         }
     }
@@ -701,6 +731,9 @@ impl Screen {
         let mut body = Body::new();
         let type_name = self.picked_row().map_or("", |row| row.name.as_str());
         let (text_box, empty) = if self.step == Step::Name {
+            if let Some(taken) = &self.note {
+                body.push(vec![Span::styled(taken.clone(), accent())], width);
+            }
             let rule = self
                 .picked_row()
                 .map_or("", |picked| picked.naming_rule.as_str());
@@ -1075,11 +1108,12 @@ impl Core<'_> {
 /// The exit status of a stop the screen makes, or of a preview the core refused.
 const SCREEN_STOP: u8 = 1;
 
-/// A stop the screen makes: nothing was saved or started.
+/// A stop the screen makes, in its own words: nothing was started.
 fn stopped(why: &str) -> LaunchReport {
     LaunchReport::Stopped {
         stop: format!("stopped: {why}"),
         exit: SCREEN_STOP,
+        name_taken: None,
     }
 }
 
@@ -1149,14 +1183,148 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// The screen in the terminal: it draws only after an event.
-async fn full_screen(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<LaunchReport> {
-    let guard = TerminalGuard::take().context("open the launch screen")?;
-    let mut terminal =
-        Terminal::new(CrosstermBackend::new(io::stdout())).context("open the launch screen")?;
+/// The terminal the screen draws on.
+type ScreenTerminal = Terminal<CrosstermBackend<io::Stdout>>;
+
+/// Takes the terminal for the screen. The terminal's other screen starts empty and a new
+/// `Terminal` draws every cell, so nothing is cleared: a clear asks the terminal where its
+/// cursor is, and a terminal that does not answer would stop the screen. Keys that wait to be
+/// read are dropped: they were typed while the screen was not shown, so none of them may answer
+/// a step.
+///
+/// # Errors
+/// The terminal cannot be put in raw mode or onto its other screen, or read.
+fn hold_terminal() -> anyhow::Result<(TerminalGuard, ScreenTerminal)> {
+    let guard = TerminalGuard::take().context("take the terminal")?;
+    let terminal =
+        Terminal::new(CrosstermBackend::new(io::stdout())).context("take the terminal")?;
+    while event::poll(Duration::ZERO).context("read the keys typed before")? {
+        event::read().context("read the keys typed before")?;
+    }
+    Ok((guard, terminal))
+}
+
+/// The screen in the terminal. It holds the terminal while the person answers the steps, and
+/// gives it back for each start. A start the core stopped because the given name is taken opens
+/// the screen again at the name, with every answer kept; any other end of a start ends it. The
+/// screen hears the terminal's signals itself for its whole life, so a closed window ends it
+/// before and after a start alike: see [`leave_on_signal`].
+///
+/// # Errors
+/// The terminal's signals cannot be heard, the terminal cannot be taken the first time, drawn
+/// on or read, the core's preview cannot be asked, or the core's ask cannot be built.
+async fn full_screen(core: &Core<'_>, screen: Screen) -> anyhow::Result<LaunchReport> {
+    let signals = TerminalSignals::watch().context("hear the terminal's signals")?;
+    let watch = leave_on_signal(signals);
+    let report = screens(core, screen).await;
+    watch.abort();
+    report
+}
+
+/// Ends this process when a signal of the terminal arrives while the screen holds the terminal:
+/// it gives the terminal back and exits with 128 and the signal's number, as the signal's own
+/// default would have. It signals nothing. While a start runs, the screen does not hold the
+/// terminal and the signal is the launch's: this does nothing then.
+///
+/// WHY the process ends here and the screen does not return: the read of a key cannot be
+/// interrupted, and on a terminal whose window is closed it never returns.
+fn leave_on_signal(mut signals: TerminalSignals) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let signal = signals.next().await;
+            // WHY stored before the look at the screen: the screen looks here after it takes the
+            // terminal, so one of the two always sees the other.
+            SIGNAL_SEEN.store(signal.exit_status(), Ordering::SeqCst);
+            if SCREEN_UP.load(Ordering::SeqCst) {
+                restore_terminal();
+                std::process::exit(i32::from(signal.exit_status()));
+            }
+        }
+    })
+}
+
+/// The exit status of a terminal's signal that arrived while the screen did not hold the
+/// terminal, or 0. A start asks for it once it listens itself, and starts nothing after one.
+/// The screen does not open again after one: on a closed terminal no second signal follows,
+/// and the screen's read of a key would never return.
+static SIGNAL_SEEN: AtomicU8 = AtomicU8::new(0);
+
+/// The terminal's signal that arrived while the screen did not hold the terminal, if any.
+fn seen_signal() -> Option<StopSignal> {
+    let exit = SIGNAL_SEEN.load(Ordering::SeqCst);
+    [StopSignal::Hangup, StopSignal::Interrupt, StopSignal::Quit]
+        .into_iter()
+        .find(|signal| signal.exit_status() == exit)
+}
+
+/// The end of the screen when a terminal's signal arrived while a start ran: the start's own stop
+/// words when it had some, and the signal's exit status.
+fn left_by_signal(taken: Option<(String, u8)>) -> Option<LaunchReport> {
+    seen_signal().map(|signal| LaunchReport::Stopped {
+        stop: taken.map_or_else(|| LEFT.to_owned(), |(stop, _)| stop),
+        exit: signal.exit_status(),
+        name_taken: None,
+    })
+}
+
+/// The screen and its starts, one after the other, until a start ends the command or the
+/// person leaves.
+///
+/// # Errors
+/// As [`full_screen`], but for the signals.
+async fn screens(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<LaunchReport> {
+    let mut taken: Option<(String, u8)> = None;
+    loop {
+        if let Some(report) = left_by_signal(taken.clone()) {
+            return Ok(report);
+        }
+        let (guard, terminal) = match hold_terminal() {
+            Ok(held) => held,
+            Err(err) => {
+                let Some((stop, exit)) = taken else {
+                    return Err(err.context("open the launch screen"));
+                };
+                return Ok(LaunchReport::Stopped {
+                    stop: format!("{stop}; the launch screen could not open again: {err:#}"),
+                    exit,
+                    name_taken: None,
+                });
+            }
+        };
+        if let Some(report) = left_by_signal(taken.clone()) {
+            drop(terminal);
+            drop(guard);
+            return Ok(report);
+        }
+        let held = on_screen(core, &mut screen, guard, terminal).await?;
+        let Some(ask) = held else {
+            return Ok(stopped(LEFT));
+        };
+        let report = unix::start_after(ask, seen_signal).await;
+        if let LaunchReport::Stopped { stop, exit, .. } = &report {
+            taken = Some((stop.clone(), *exit));
+        }
+        if let Some(report) = screen.on_started(report) {
+            return Ok(report);
+        }
+    }
+}
+
+/// Answers keys on the screen until the person starts a launch or leaves. It gives the terminal
+/// back before it returns: the core's ask of the start, or `None` when the person left.
+///
+/// # Errors
+/// The screen cannot be drawn, a key cannot be read, the core's preview cannot be asked, or
+/// the core's ask cannot be built.
+async fn on_screen(
+    core: &Core<'_>,
+    screen: &mut Screen,
+    guard: TerminalGuard,
+    mut terminal: ScreenTerminal,
+) -> anyhow::Result<Option<LaunchAsk>> {
     loop {
         terminal
-            .draw(|frame| draw(&screen, frame))
+            .draw(|frame| draw(screen, frame))
             .context("draw the launch screen")?;
         let next = match event::read().context("read a key")? {
             Event::Key(key) if key.kind != KeyEventKind::Release => screen.on_key(key),
@@ -1170,9 +1338,9 @@ async fn full_screen(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<Laun
                 let ask = core.ask(request)?;
                 drop(terminal);
                 drop(guard);
-                return Ok(unix::start(ask).await);
+                return Ok(Some(ask));
             }
-            Next::Leave => return Ok(stopped(LEFT)),
+            Next::Leave => return Ok(None),
         }
     }
 }
@@ -1276,6 +1444,7 @@ async fn plain_pick(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Opti
                 .unwrap_or("the core refused the type")
                 .to_owned(),
             exit: SCREEN_STOP,
+            name_taken: None,
         }));
     }
     Ok(None)
@@ -1343,6 +1512,7 @@ async fn plain_call(core: &Core<'_>, screen: &Screen) -> anyhow::Result<LaunchRe
             Some(Answer::Refused(words)) => LaunchReport::Stopped {
                 stop: words.clone(),
                 exit: SCREEN_STOP,
+                name_taken: None,
             },
             _ => stopped("the core gave no call to start"),
         });
@@ -1366,6 +1536,7 @@ mod tests {
     use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::{Answer, Next, Request, Screen, Step, draw};
+    use crate::cmd::launch::LaunchReport;
 
     /// A first prompt of two lines: 17 bytes.
     const PROMPT: &str = "line one\nline two";
@@ -1869,8 +2040,8 @@ mod tests {
     /// Esc from the name goes back to the extra words with their text kept, and the name is
     /// kept for the way back.
     ///
-    /// Red: in `Screen::back`, change `Step::Name => self.step = Step::Extra,` to
-    /// `Step::Name => self.step = Step::Prompt,`.
+    /// Red: in `Screen::back`'s `Step::Name => {` arm, change `self.step = Step::Extra;` to
+    /// `self.step = Step::Prompt;`.
     #[test]
     fn esc_from_the_name_goes_back_to_the_extra_words() {
         let mut screen = at_name();
@@ -1903,5 +2074,149 @@ mod tests {
         let shown = drawn(&screen, 140, 24);
         assert!(shown.contains(&line), "{line:?} in:\n{shown}");
         assert!(!shown.contains("naming rule {type}{n}"), "{shown}");
+    }
+
+    /// The core's short words for a taken name in these tests.
+    const TAKEN: &str = "the name ana is taken. Give another name.";
+
+    /// A stop the core gives for the taken name `ana`.
+    fn taken_stop() -> LaunchReport {
+        LaunchReport::Stopped {
+            stop: format!("stopped at the agent's record: {TAKEN}; record: none saved"),
+            exit: 1,
+            name_taken: Some(TAKEN.to_owned()),
+        }
+    }
+
+    /// A screen whose start of `ana`, with `PROMPT` and the extra word `--x`, the core stopped
+    /// because the name is taken.
+    fn after_a_taken_name() -> Screen {
+        let mut screen = at_name();
+        assert_eq!(screen.on_paste("ana"), Next::Stay);
+        assert_eq!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Preview(request(Some("ana")))
+        );
+        screen.on_answer(Answer::Call(Box::new(call(PROMPT))));
+        assert_eq!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Start(request(Some("ana")))
+        );
+        assert!(screen.on_started(taken_stop()).is_none());
+        screen
+    }
+
+    /// The frame of `screen` at 200 by 24, with its line breaks taken out.
+    fn drawn_flat(screen: &Screen) -> String {
+        drawn(screen, 200, 24).replace('\n', "")
+    }
+
+    /// A start the core stopped because the given name is taken opens the name step again with
+    /// the core's words and the name as typed. The words stay while the person edits the name,
+    /// and go when the step is left, forward or back. The prompt and the extra words are kept.
+    ///
+    /// Red: in `Screen::on_started`, change `self.step = Step::Name;` to
+    /// `self.step = Step::Call;`. Also red: delete `self.note = Some(words);` there. Also red:
+    /// in `Screen::on_key`, add `self.note = None;` as the first line of the `Step::Name => {`
+    /// arm, so Backspace wipes the words. Also red: in `Screen::next_step`, delete the
+    /// `self.note = None;` of the `Step::Name => {` arm. Also red: in `Screen::back`, delete
+    /// the `self.note = None;` of the `Step::Name => {` arm. Also red: in `Screen::text_body`,
+    /// change `body.push(vec![Span::styled(taken.clone(), accent())], width);` to
+    /// `let _ = taken;`.
+    #[test]
+    fn a_taken_name_opens_the_name_step_again_with_everything_kept() {
+        let mut screen = after_a_taken_name();
+        assert_eq!(screen.step(), Step::Name);
+        assert_eq!(screen.note(), Some(TAKEN));
+        assert_eq!(screen.name.text(), "ana");
+        let shown = drawn_flat(&screen);
+        for line in ["4 of 5: the agent's name", TAKEN] {
+            assert!(shown.contains(line), "{line:?} in:\n{shown}");
+        }
+        assert_eq!(screen.on_key(key(KeyCode::Backspace)), Next::Stay);
+        let shown = drawn_flat(&screen);
+        assert!(shown.contains(TAKEN), "{shown}");
+        assert_eq!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Preview(request(Some("an")))
+        );
+        assert_eq!(screen.note(), None);
+
+        let mut screen = after_a_taken_name();
+        assert_eq!(screen.on_key(key(KeyCode::Esc)), Next::Stay);
+        assert_eq!(screen.step(), Step::Extra);
+        assert!(drawn_flat(&screen).contains("--x"));
+        assert_eq!(screen.on_key(key(KeyCode::Esc)), Next::Stay);
+        assert_eq!(screen.step(), Step::Prompt);
+        assert_eq!(screen.prompt_text(), PROMPT);
+        for _ in 0..2 {
+            assert_eq!(screen.on_key(key(KeyCode::Tab)), Next::Stay);
+        }
+        assert_eq!(screen.step(), Step::Name);
+        assert_eq!(screen.note(), None);
+        assert!(!drawn_flat(&screen).contains(TAKEN));
+        assert_eq!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Preview(request(Some("ana")))
+        );
+    }
+
+    /// A start that stopped for another reason, or that ran and ended, ends the screen with its
+    /// report as the core gave it.
+    ///
+    /// Red: in `Screen::on_started`, change `name_taken: Some(words),` to `stop: words,`.
+    #[test]
+    fn a_start_stopped_for_another_reason_ends_the_screen() {
+        let missing = "stopped at the program: no program \"claude\" was found";
+        let mut screen = at_call(Answer::Call(Box::new(call(PROMPT))));
+        let stop = LaunchReport::Stopped {
+            stop: missing.to_owned(),
+            exit: 1,
+            name_taken: None,
+        };
+        let back = screen.on_started(stop);
+        assert!(
+            matches!(
+                &back,
+                Some(LaunchReport::Stopped { stop, exit: 1, name_taken: None }) if stop == missing
+            ),
+            "{back:?}"
+        );
+        let ended = LaunchReport::Ended {
+            words: "ana ended with exit 0".to_owned(),
+            name: "ana".to_owned(),
+            short_id: "ab12".to_owned(),
+            end: "exit 0".to_owned(),
+            exit: 0,
+            end_write_error: None,
+        };
+        let back = screen.on_started(ended);
+        assert!(
+            matches!(&back, Some(LaunchReport::Ended { name, exit: 0, .. }) if name == "ana"),
+            "{back:?}"
+        );
+        assert_eq!(screen.step(), Step::Call);
+        assert_eq!(screen.note(), None);
+    }
+
+    /// Esc in the list clears the filter and keeps the core's words for a refused pick.
+    ///
+    /// Red: in `Screen::on_key`, add `self.note = None;` as its first line.
+    #[test]
+    fn esc_at_the_list_keeps_the_core_s_refusal() {
+        let words = "stopped at the start line: agent type orch names no start profile";
+        let mut screen = screen();
+        for typed in "orc".chars() {
+            assert_eq!(screen.on_key(letter(typed)), Next::Stay);
+        }
+        match screen.on_key(key(KeyCode::Enter)) {
+            Next::Preview(request) => assert_eq!(request.type_name, "orch"),
+            other => panic!("expected the core to be asked about orch, got {other:?}"),
+        }
+        screen.on_answer(Answer::Refused(words.to_owned()));
+        assert_eq!(screen.note(), Some(words));
+        assert_eq!(screen.on_key(key(KeyCode::Esc)), Next::Stay);
+        assert_eq!(screen.step(), Step::Pick);
+        assert_eq!(screen.note(), Some(words));
     }
 }

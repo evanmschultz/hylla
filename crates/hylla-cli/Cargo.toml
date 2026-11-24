@@ -93,6 +93,7 @@ shlex = { workspace = true }
 hylla-fe-api = { path = "../hylla-fe-api", features = ["work-board", "card-answer", "test-doubles"] }
 hylla-concept = { path = "../hylla-concept" }
 hylla-llm = { path = "../hylla-llm" }
+libc = "=0.2.186"
 
 [lints]
 workspace = true
