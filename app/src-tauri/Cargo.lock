@@ -4145,6 +4145,7 @@ dependencies = [
  "hylla-storage",
  "hylla-work",
  "hylla-workflow",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.11.0",

@@ -55,6 +55,7 @@ hylla-storage = { path = "../hylla-storage" }
 tokio = { workspace = true, features = ["process", "signal"] }
 # storage reads are streams.
 futures = { workspace = true }
+libc = "=0.2.186"
 
 [dev-dependencies]
 # The round-trip lock drives the REAL `RunDir::seed()` (async, tokio::fs) and the REAL

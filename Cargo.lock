@@ -3064,6 +3064,7 @@ dependencies = [
  "hylla-test-support",
  "hylla-work",
  "hylla-workflow",
+ "libc",
  "pretty_assertions",
  "serde",
  "serde_json",
