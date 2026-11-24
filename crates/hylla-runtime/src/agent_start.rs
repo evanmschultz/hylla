@@ -156,6 +156,7 @@ pub(crate) struct AgentStart<L, C> {
 
 /// Why no agent was started. Each refusal comes before any process starts.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum AgentStartError {
     /// The caller's token fired before the owner's last check before the hand-over. No save was
     /// begun once the cancel was seen, and nothing was spawned. A record that a save already in
@@ -231,6 +232,46 @@ pub enum AgentStartError {
         #[source]
         source: Box<SettingsError>,
     },
+    /// The given name is not a board name. It was checked before any read of what is taken, so
+    /// nothing was saved.
+    #[error("{name:?} is not a board name: only a-z, 0-9, '-', '_' and '.'. Nothing was saved")]
+    GivenNameInvalid {
+        /// The name the caller gave.
+        name: String,
+    },
+    /// The given name is held, so no record of this start holds it now. No other name was drawn
+    /// in its place.
+    #[error("{}", taken_words(.name, .by))]
+    NameTaken {
+        /// The name the caller gave.
+        name: String,
+        /// Who holds it.
+        by: TakenBy,
+    },
+}
+
+/// Who holds a given name that a draw refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakenBy {
+    /// Another agent Hylla started holds it: this start's save was refused.
+    Agent,
+    /// A connected board session holds it, or the board knows it as an older name of another
+    /// session. The saved record was removed.
+    Board,
+}
+
+/// The words of [`AgentStartError::NameTaken`].
+fn taken_words(name: &str, by: &TakenBy) -> String {
+    match by {
+        TakenBy::Agent => format!(
+            "the name {name} is held by another agent Hylla started. Nothing was saved, and no \
+             other name was drawn."
+        ),
+        TakenBy::Board => format!(
+            "{name} is already connected on the board, or is an older name of another session. \
+             Its saved record was removed, and no other name was drawn."
+        ),
+    }
 }
 
 /// A record write that failed after the start. The supervisor keeps it and still drives the run
@@ -517,6 +558,7 @@ where
             type_id: &type_id,
             rule: &rule,
             type_name: &type_name,
+            given: None,
         };
         let mut draw = || Uuid::new_v4().as_fields().0;
         let wanted = || !reply.is_closed() && !caller.is_cancelled();
@@ -578,8 +620,13 @@ pub struct DrawAgent {
     pub settings: SettingsDb,
     /// The read of the serves' locks that admits a saved name, as [`board_admission`] makes it.
     pub admission: AdmissionRead,
-    /// The id of a stored agent type. Its naming rule gives the agent's name.
+    /// The id of a stored agent type. Its naming rule gives the agent's name when `name` is
+    /// `None`.
     pub type_id: String,
+    /// The name the caller gives, saved exactly as given. `None` draws one by the type's rule.
+    /// A given name that an agent or a connected board session holds is refused with
+    /// [`AgentStartError::NameTaken`], and no other name is drawn.
+    pub name: Option<String>,
     /// The core's session string for the agent's terminal; `None` for an agent with no
     /// terminal. No starting, living or lost agent may hold it.
     pub terminal: Option<String>,
@@ -607,35 +654,44 @@ pub struct DrawnAgent {
     pub name: String,
 }
 
-/// Draws an agent's name and short id from the stored type `input.type_id` and saves them
-/// together in one record, as starting. Returns them only once that save has committed and the
-/// serves' locks admit the name, so the two are always one record's.
+/// Draws an agent's short id, and its name from the stored type `input.type_id` unless
+/// `input.name` gives it, and saves them together in one record, as starting. Returns them only
+/// once that save has committed and the serves' locks admit the name, so the two are always one
+/// record's.
 ///
 /// One owner task, spawned here, owns every save. It reads the stored type, draws, saves and
-/// admits; a name or short id that a start saved first, or a name a serve holds, is drawn and
-/// saved again, at most five saves in all. Before each read of what is taken, and before each
-/// save, it checks that the caller is still there. A save already begun runs to its end inside
-/// that task. The owner keeps the saved record until this function has taken the pair and told
-/// it so, in the same poll as the take. A record whose pair was never taken is removed, so a
-/// caller that goes away leaves no record. A removal that fails is logged with the short id and
-/// the name, as not confirmed. One case leaves the record as it stood: the owner task itself
-/// ends before it hears that the pair was taken, as at runtime shutdown or a panic. When that
-/// end comes before it answers, the caller gets [`AgentStartError::OwnerLost`] or the panic.
+/// admits; a short id that a start saved first is drawn and saved again, and so is a drawn name
+/// that a start saved first or a serve holds, at most five saves in all. A given name is never
+/// drawn again: a start or a serve that holds it refuses the draw. Before each read of what is
+/// taken, and before each save, it checks that the caller is still there. A save already begun
+/// runs to its end inside that task. The owner keeps the saved record until this function has
+/// taken the pair and told it so, in the same poll as the take. A record whose pair was never
+/// taken is removed, so a caller that goes away leaves no record. A removal that fails is logged
+/// with the short id and the name, as not confirmed. One case leaves the record as it stood:
+/// the owner task itself ends before it hears that the pair was taken, as at runtime shutdown or
+/// a panic. When that end comes before it answers, the caller gets
+/// [`AgentStartError::OwnerLost`] or the panic.
 ///
-/// Nothing here marks the record living, ends it, or frees its name or terminal.
+/// Nothing here marks the record living, ends it, or frees its name or terminal. The record
+/// stays starting and holds its name until the caller marks it living or removes it. A caller
+/// whose later step fails calls [`SettingsDb::agent_record_remove_failed_start`] with the short
+/// id.
 ///
 /// # Errors
+/// [`AgentStartError::GivenNameInvalid`] when the given name is not a board name;
 /// [`AgentStartError::UnknownAgentType`] when no stored type has the id;
 /// [`AgentStartError::Read`] when the type, the given short ids, the held names or the board's
 /// names could not be read; [`AgentStartError::ShortId`] when no free short id could be drawn;
 /// [`AgentStartError::Name`] when the rule gives no free name; [`AgentStartError::Save`] for a
 /// save refused for any other reason than a taken name or short id, as a held terminal is;
+/// [`AgentStartError::NameTaken`] when an agent or a board session holds the given name;
 /// [`AgentStartError::SavesUsedUp`] once every save was refused or found its name held;
 /// [`AgentStartError::NotAdmitted`] when a lock could not be read;
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
-/// [`AgentStartError::OwnerLost`] when the owner task ended before it answered. No refusal
-/// has a short id field. Only [`AgentStartError::NotAdmitted`] and
-/// [`AgentStartError::RemoveRefusedStart`] carry the drawn name.
+/// [`AgentStartError::OwnerLost`] when the owner task ended before it answered. A refusal has
+/// no short id field of its own; a settings error inside one may name the short id. Only
+/// [`AgentStartError::GivenNameInvalid`], [`AgentStartError::NotAdmitted`],
+/// [`AgentStartError::RemoveRefusedStart`] and [`AgentStartError::NameTaken`] carry the name.
 ///
 /// # Panics
 /// When the owner task panicked before it answered: its panic is passed on.
@@ -704,8 +760,9 @@ async fn own_draw(
 }
 
 /// Reads the stored type of `input` and draws and saves its record through `store`, as
-/// [`draw_and_save`] does, while `wanted` answers true. The type is read from
-/// `input.settings`; `store` is apart only so a test can stand in for it.
+/// [`draw_and_save`] does, while `wanted` answers true. A given name that is not a board name
+/// is refused before any read of what is taken. The type is read from `input.settings`; `store`
+/// is apart only so a test can stand in for it.
 async fn draw_with<S, W>(
     store: &S,
     input: &DrawAgent,
@@ -715,6 +772,11 @@ where
     S: RecordStore,
     W: Fn() -> bool,
 {
+    if let Some(name) = &input.name
+        && !hylla_config::is_board_name(name)
+    {
+        return Err(AgentStartError::GivenNameInvalid { name: name.clone() });
+    }
     let Some(agent_type) = input
         .settings
         .agent_type_get(&input.type_id)
@@ -730,6 +792,7 @@ where
         type_id: &input.type_id,
         rule: &declared.naming_rule,
         type_name: &declared.name,
+        given: input.name.as_deref(),
     };
     let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
         short_id: short_id.clone(),
@@ -803,6 +866,8 @@ struct Naming<'a> {
     rule: &'a str,
     /// The type's name, which fills the rule's `{type}` slot.
     type_name: &'a str,
+    /// The name the caller gave, used in place of the rule's; `None` draws by the rule.
+    given: Option<&'a str>,
 }
 
 /// Draws a short id and a name, saves the record `fill` makes of them, and admits the name
@@ -825,11 +890,16 @@ struct Naming<'a> {
 /// A rule with no counter gives one name. Once a rival saved it or a serve holds it, the next
 /// draw refuses with [`AgentStartError::Name`] before a second save.
 ///
+/// A given name in `naming` is saved as it is, and the rule is not read. A save refused for
+/// that name, or a serve that holds it, refuses the start with [`AgentStartError::NameTaken`]
+/// at once; a taken short id is drawn again under the same name.
+///
 /// # Errors
 /// [`AgentStartError::Read`], [`AgentStartError::ShortId`] or [`AgentStartError::Name`] when a
 /// read or a draw fails; [`AgentStartError::Save`] for a save refused for any other reason than a
 /// taken name or short id; [`AgentStartError::NotAdmitted`] when a lock could not be read;
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
+/// [`AgentStartError::NameTaken`] when a record or a serve holds the given name;
 /// [`AgentStartError::SavesUsedUp`] once every save was refused or found its name held;
 /// [`AgentStartError::Cancelled`] when `wanted` answered false before a read or a save.
 async fn draw_and_save<S, F, W, A, R>(
@@ -855,7 +925,10 @@ where
         let mut taken = store.taken().await.map_err(AgentStartError::Read)?;
         taken.held.extend(refused.iter().cloned());
         let short_id = draw_short_id(&taken.given, draw)?;
-        let name = readable_name_from_stored(naming.rule, naming.type_name, &taken.held)?;
+        let name = match naming.given {
+            Some(given) => given.to_owned(),
+            None => readable_name_from_stored(naming.rule, naming.type_name, &taken.held)?,
+        };
         let record = fill(&short_id, &name);
         if !wanted() {
             return Err(AgentStartError::Cancelled);
@@ -863,6 +936,12 @@ where
         match store.save(&record).await {
             Ok(()) => {}
             Err(SettingsError::AgentRecordTaken { field: "name", .. }) => {
+                if naming.given.is_some() {
+                    return Err(AgentStartError::NameTaken {
+                        name,
+                        by: TakenBy::Agent,
+                    });
+                }
                 refused.insert(name);
                 continue;
             }
@@ -873,6 +952,12 @@ where
         }
         if admitted(store, &record, admit).await? {
             return Ok(record);
+        }
+        if naming.given.is_some() {
+            return Err(AgentStartError::NameTaken {
+                name,
+                by: TakenBy::Board,
+            });
         }
         refused.insert(name);
     }
@@ -3647,6 +3732,7 @@ mod tests {
             type_id,
             rule,
             type_name: "builder",
+            given: None,
         };
         let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
             type_id: type_id.to_owned(),
@@ -3760,6 +3846,7 @@ mod tests {
             type_id: "type",
             rule: "{type}",
             type_name: "builder",
+            given: None,
         };
         let mut n = 0_u32;
         let mut draw = || {
@@ -4629,6 +4716,7 @@ mod tests {
             working_folder: None,
             started_at: started_at(),
             host: None,
+            name: None,
         }
     }
 
@@ -4677,6 +4765,132 @@ mod tests {
         assert_eq!(saved.state, AgentState::Starting);
         assert!(saved.holds_name);
         assert_eq!(saved.agent.name, drawn.name);
+    }
+
+    /// Draws under `store` for the stored `builder` type, named `{type}-{n}`, with the given
+    /// `name`, admitting names through `read`, as the owner task of `draw_agent` does.
+    async fn draw_given<A>(
+        store: &FakeStore<A>,
+        name: &str,
+        read: fn(&[String]) -> Admission,
+    ) -> Result<NewAgentRecord, AgentStartError>
+    where
+        A: Fn(usize, &NewAgentRecord) -> Option<SettingsError>,
+    {
+        let (db, type_id) = typed_store().await;
+        let input = DrawAgent {
+            name: Some(name.to_owned()),
+            ..draw_input(&db, &type_id, None, admit_sync(read))
+        };
+        draw_with(store, &input, &|| true).await
+    }
+
+    /// A given name is saved exactly as given, under a rule with a counter, in one save with its
+    /// own short id. Fails when the rule draws the name in place of the given one: change
+    /// `Some(given) => given.to_owned(),` in `draw_and_save` to
+    /// `Some(_) => readable_name_from_stored(naming.rule, naming.type_name, &taken.held)?,` and
+    /// the record holds `builder-1`.
+    #[tokio::test]
+    async fn a_given_name_is_saved_exactly_with_a_new_short_id() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        let saved = draw_given(&store, "planner-x", admit_all)
+            .await
+            .expect("the given name is saved");
+        assert_eq!(saved.name, "planner-x");
+        assert_eq!(store.names(), ["planner-x"]);
+        assert_eq!(saved.short_id, store.saves()[0].short_id);
+        assert_eq!(store.reads(), 1);
+    }
+
+    /// A save refused because a record holds the given name refuses the start at once, after one
+    /// read and one save, and draws no other name. Fails when a given name is drawn again as a
+    /// drawn name is: in the `"name"` arm of the save's match in `draw_and_save`, change
+    /// `if naming.given.is_some() {` to `if false {`, and the start ends with `SavesUsedUp`
+    /// after five saves.
+    #[tokio::test]
+    async fn a_given_name_refused_at_the_save_is_refused_and_nothing_is_drawn() {
+        let store =
+            FakeStore::new(|_, record: &NewAgentRecord| Some(taken_field("name", &record.name)));
+        let refused = draw_given(&store, "planner-x", admit_all)
+            .await
+            .expect_err("a record holds the given name");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::NameTaken { name, by: TakenBy::Agent } if name == "planner-x"
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            refused.to_string().contains("no other name was drawn"),
+            "{refused}"
+        );
+        assert_eq!(store.names(), ["planner-x"]);
+        assert_eq!(store.reads(), 1);
+    }
+
+    /// A given name that a serve holds: its one saved record is removed and the start is refused
+    /// as already connected, with no second save. Fails when a given name a serve holds is
+    /// drawn again: in `draw_and_save`, change the `if naming.given.is_some() {` just after
+    /// `if admitted(store, &record, admit).await?` to `if false {`, and the start ends with
+    /// `SavesUsedUp` after five saves.
+    #[tokio::test]
+    async fn a_given_name_a_serve_holds_is_refused_already_connected() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        let refused = draw_given(&store, "builder-1", builder_1_held)
+            .await
+            .expect_err("a serve holds the given name");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::NameTaken { name, by: TakenBy::Board } if name == "builder-1"
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            refused.to_string().contains("already connected"),
+            "{refused}"
+        );
+        assert_eq!(store.names(), ["builder-1"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+    }
+
+    /// A save refused because its short id is taken draws a new short id and saves the same given
+    /// name again. Fails when a taken short id under a given name refuses the start: in
+    /// `draw_and_save`, change `}) => continue,` in the `"short_id"` arm to
+    /// `}) if naming.given.is_none() => continue,`, and the start ends with `Save`.
+    #[tokio::test]
+    async fn a_taken_short_id_with_a_given_name_is_drawn_again() {
+        let store = FakeStore::new(|at, record: &NewAgentRecord| {
+            (at == 0).then(|| taken_field("short_id", record.short_id.as_str()))
+        });
+        let saved = draw_given(&store, "planner-x", admit_all)
+            .await
+            .expect("the second save");
+        let saves = store.saves();
+        assert_eq!(saves.len(), 2);
+        assert_ne!(saves[0].short_id, saves[1].short_id);
+        assert_eq!(store.names(), ["planner-x", "planner-x"]);
+        assert_eq!(saved.name, "planner-x");
+        assert_eq!(saved.short_id, saves[1].short_id);
+    }
+
+    /// A given name that is no board name is refused before any read of what is taken, and
+    /// nothing is saved. Fails when the check is gone: in `draw_with`, change
+    /// `&& !hylla_config::is_board_name(name)` to `&& false`, and the store saves
+    /// `Builder 1`.
+    #[tokio::test]
+    async fn a_given_name_that_is_no_board_name_is_refused_before_any_read_of_held_names() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        let refused = draw_given(&store, "Builder 1", admit_all)
+            .await
+            .expect_err("not a board name");
+        assert!(
+            matches!(&refused, AgentStartError::GivenNameInvalid { name } if name == "Builder 1"),
+            "{refused:?}"
+        );
+        assert_eq!(store.reads(), 0);
+        assert!(store.saves().is_empty());
     }
 
     /// The real store. Its first read of what is taken waits, once read, until the other draw

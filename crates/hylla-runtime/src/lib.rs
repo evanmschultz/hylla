@@ -30,8 +30,8 @@ pub mod agent_end;
 /// Agent start: one agent program started headless for one prompt, recorded, and ended.
 mod agent_start;
 pub use agent_start::{
-    AdmissionAnswer, AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, board_admission,
-    draw_agent,
+    AdmissionAnswer, AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, TakenBy,
+    board_admission, draw_agent,
 };
 
 /// Board connection: an agent's MCP entry to the board, minted from its agent type's lagom limit.
