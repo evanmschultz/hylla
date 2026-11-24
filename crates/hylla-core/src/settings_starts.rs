@@ -2,7 +2,8 @@
 //! runtime's own draw.
 //!
 //! The launch's trait is sync, and the runtime's calls are async. This crate has no async
-//! runtime of its own, so each call goes, as a job, to the runner the maker gives, and the
+//! runtime of its own, so each call goes, as a job, to the runner the maker gives, on its tokio
+//! runtime, and the
 //! caller's thread waits for the job's answer within a bound. A job whose answer comes too late,
 //! or never, is a refusal. A record such a late job saved is taken back by the job itself, and a
 //! late removal is told too. The maker is told of either once the job runs to its end; a job its
@@ -26,8 +27,10 @@ use crate::launch_in_tab::{
 /// One call's work, as the runner gets it.
 pub type RecordJob = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
-/// Runs each job it is given to its end, on an async runtime of the maker's. It must return at
-/// once: the caller's thread waits for the job, not for the runner.
+/// Runs each job it is given to its end, on a tokio runtime of the maker's: the runtime's draw
+/// spawns a tokio task, and outside a tokio runtime that panics, which ends every save as a
+/// refusal with no cause shown. It must return at once: the caller's thread waits for the job,
+/// not for the runner.
 pub type RunRecordJob = Box<dyn Fn(RecordJob) + Send + Sync>;
 
 /// Tells the maker of a save or a removal whose answer nobody waited for any more. It is called
