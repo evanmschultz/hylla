@@ -10,7 +10,7 @@
 //! value is in it, so a copy of it grants nothing the record and the name's lock do not.
 //!
 //! A type whose limit keeps a corpus tool needs a corpus pin, which this mint does not resolve;
-//! it is refused. A name an agent record holds is refused here as by every other claim.
+//! it is refused. The name's claim reads no agent record: an agent record is metadata.
 
 use std::future::Future;
 use std::io::Write as _;
@@ -113,7 +113,7 @@ pub enum BoardConnectionError {
         /// The kept corpus tool.
         tool: String,
     },
-    /// The name is held: by a live serve, or by an agent record.
+    /// The name is held by a live serve, or it could not be claimed.
     #[error(transparent)]
     Claim(#[from] BoardNameClaimError),
     /// A settings read or the identity write failed.
@@ -168,9 +168,8 @@ impl From<GateError> for BoardConnectionError {
 /// serve's tools with no board name; compile, mint and verify the pins; write and sync the entry;
 /// bind the board identity last.
 ///
-/// The name is not tied to the agent: any name no live serve and no agent record holds is
-/// minted, and a name bound before keeps its identity. The caller passes the agent's own name;
-/// tying the name to the agent is B12 slice 2.
+/// The name is not tied to the agent: any name no live serve holds is minted, and a name bound
+/// before keeps its identity. The caller passes the agent's own name.
 ///
 /// On success the caller holds the written entry, the kept run folder, and a bound identity.
 ///
@@ -203,8 +202,8 @@ impl From<GateError> for BoardConnectionError {
 /// # Errors
 /// [`BoardConnectionError::BlankServerName`], [`BoardConnectionError::UnknownAgentType`],
 /// [`BoardConnectionError::InvalidName`],
-/// [`BoardConnectionError::Person`], [`BoardConnectionError::Claim`] (a held name, including
-/// one an agent record holds), [`BoardConnectionError::RunDir`],
+/// [`BoardConnectionError::Person`], [`BoardConnectionError::Claim`] (a name a live serve
+/// holds, the person's name, or a claim that failed), [`BoardConnectionError::RunDir`],
 /// [`BoardConnectionError::CorpusTypeNotServed`], [`BoardConnectionError::Runtime`] (an
 /// unknown limit, a failed probe), [`BoardConnectionError::Gate`],
 /// [`BoardConnectionError::ConfigWrite`], [`BoardConnectionError::Settings`],
@@ -228,8 +227,8 @@ pub async fn mint_board_connection(
     let base = resolve_base_policy(settings, agent_type, limit).await?;
     hylla_harness::gate::verify_archive_reach(&base)?;
 
-    // Held until the bind has ended: a live serve, or an agent record holding any name of this
-    // session, refuses the mint before anything is made.
+    // Held until the bind has ended: a live serve holding this session's name refuses the mint
+    // before anything is made. An agent record is metadata and refuses nothing here.
     let claim = hylla_settings::claim_living_agent_name(
         settings,
         request.dirs.board_sessions().path.as_std_path(),

@@ -532,12 +532,13 @@ async fn a_run_folder_made_before_is_refused_and_kept() {
     );
 }
 
-/// Until slice 2: a name an agent record holds is refused by this mint as by every claim, and
-/// no run folder or identity is made. Fails when the mint takes only the name's lock, which a
-/// record does not hold. Unix only, as the claim proves a record's folder only there.
+/// A name an agent record holds is minted: a record is metadata, which the mint's claim does
+/// not read. The run folder is made and the identity bound, and the record still holds its
+/// name. Fails when the mint reads the agent records. Unix only, as the claim proves its folder
+/// only there.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_name_an_agent_record_holds_is_refused_until_slice_2() {
+async fn a_name_an_agent_record_holds_is_minted() {
     const NAME: &str = "builder-held";
     let fixture = Fixture::new().await;
     let settings = fixture.settings().await;
@@ -556,27 +557,29 @@ async fn a_name_an_agent_record_holds_is_refused_until_slice_2() {
         })
         .await
         .expect("an agent holds the name");
-    let err = fixture
+    let connection = fixture
         .mint(&settings, &type_id, NAME, "ffffff")
         .await
-        .expect_err("a held name");
+        .expect("a record refuses no mint");
+    assert_eq!(connection.name, NAME);
     assert!(
-        matches!(
-            err,
-            BoardConnectionError::Claim(hylla_settings::BoardNameClaimError::HeldByRecord { .. })
-        ),
-        "{err:?}"
-    );
-    assert!(
-        !fixture.run_folder("ffffff").exists(),
-        "no run folder is left"
+        fixture.run_folder("ffffff").is_dir(),
+        "the run folder is kept"
     );
     assert!(
         settings
             .board_identity(NAME)
             .await
             .expect("identity")
-            .is_none(),
-        "no identity is bound"
+            .is_some(),
+        "the identity is bound"
+    );
+    assert!(
+        settings
+            .agent_record_holding_name(NAME)
+            .await
+            .expect("records")
+            .is_some(),
+        "the record still holds its name"
     );
 }

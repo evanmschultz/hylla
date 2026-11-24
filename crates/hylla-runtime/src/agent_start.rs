@@ -701,9 +701,9 @@ where
 /// Answers `true` when no serve holds it, and `false` when one does, once the record is removed.
 /// A name the board knows as an older name of another session answers `false` the same way.
 ///
-/// The record is committed before the locks are read, and a serve holds its lock before it reads
-/// the records, so of a start and a serve racing for one name at least one sees the other. Both
-/// may back off; both never go on.
+/// The record is committed before the locks are read. A serve reads no record: a serve that holds
+/// the name's lock when the locks are read moves the start on to the next name, and a serve that
+/// takes it later binds.
 ///
 /// # Errors
 /// [`AgentStartError::Read`] when the board's names could not be read, and
@@ -727,6 +727,10 @@ where
         // name is, and no lock is read for it.
         Ok(names) if names.first().is_some_and(|current| *current != record.name) => None,
         Ok(names) => match admit(names).await {
+            // The name is admitted, yet its lock stays free until the agent's own server takes
+            // it, so a hand-started serve can take the name first; that server is then refused
+            // as Taken. A rare edge, on card
+            // edge-a-hand-started-serve-can-take-a-started-agents-name-before-its-own-server-2026-11-24.
             Admission::Admitted => return Ok(true),
             Admission::Held { .. } => None,
             Admission::NotAdmitted { name, why } => Some(AgentStartError::NotAdmitted {
@@ -4431,7 +4435,7 @@ mod tests {
     /// macOS.
     #[cfg(target_os = "macos")]
     mod locks {
-        use hylla_settings::{BoardNameClaimError, claim_board_name, claim_living_board_name};
+        use hylla_settings::{claim_board_name, claim_living_board_name};
 
         use super::*;
 
@@ -4484,12 +4488,11 @@ mod tests {
             drop(claim_board_name(&real.sessions, name).expect("no lock is held"));
         }
 
-        /// The real store, holding the start at its hooks: once its save committed and before
-        /// it reads the locks, and before it removes a refused record. Each hook holds once.
+        /// The real store, holding the start at its hook once its save committed and before it
+        /// reads the locks. The hook holds once.
         struct Paused<'a> {
             db: &'a SettingsDb,
             before_read: Mutex<Option<Hook>>,
-            before_remove: Mutex<Option<Hook>>,
         }
 
         impl RecordStore for Paused<'_> {
@@ -4507,7 +4510,6 @@ mod tests {
             }
 
             async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError> {
-                hold(&self.before_remove).await;
                 RecordStore::remove_failed_start(self.db, short_id).await
             }
         }
@@ -4668,16 +4670,16 @@ mod tests {
         }
 
         /// A serve that binds once a start's record is committed, before the start reads the
-        /// locks, is refused by the record and keeps no lock; the start then goes on. Fails
-        /// when a serve binds over a start's committed record.
+        /// locks, binds: a serve reads no record. The start then finds the lock held, removes
+        /// its record and draws the next number, so only the serve holds the name. Fails when a
+        /// serve reads the records, or a start keeps a name whose lock it found held.
         #[tokio::test]
-        async fn a_serve_binding_after_a_start_saved_is_refused_and_the_start_goes_on() {
+        async fn a_serve_binding_after_a_start_saved_binds_and_the_start_moves_on() {
             let real = real().await;
             let (at_read, (saved, go)) = hook();
             let paused = Paused {
                 db: &real.db,
                 before_read: Mutex::new(Some(at_read)),
-                before_remove: Mutex::new(None),
             };
             let serve = async {
                 wait(saved).await;
@@ -4688,68 +4690,17 @@ mod tests {
                 bound
             };
             let (started, bound) = tokio::join!(draw_real(&paused, &real, "{type}-{n}"), serve);
-            assert!(
-                matches!(
-                    &bound,
-                    Err(BoardNameClaimError::HeldByRecord { record_name, .. })
-                        if record_name == "builder-1"
-                ),
-                "{bound:?}"
+            let bound = bound.expect("the serve binds over a start's committed record");
+            assert_eq!(bound.name(), "builder-1");
+            assert_eq!(
+                started.expect("the start drew the next number").name,
+                "builder-2"
             );
-            assert_eq!(started.expect("the start goes on").name, "builder-1");
             assert_eq!(
                 held(&real.db).await,
-                BTreeSet::from(["builder-1".to_owned()])
+                BTreeSet::from(["builder-2".to_owned()])
             );
-            free(&real, "builder-1");
-        }
-
-        /// The true overlap: the start's record is committed and the serve's lock is taken
-        /// before either reads the other, so each sees the other and both back off on that
-        /// name, which is allowed; the start draws the next number. Both holding the name never
-        /// is. The serve's own hold point is private to the settings crate, so its two steps
-        /// are taken here as it takes them: its lock, then the records under every spelling.
-        /// Fails when the start keeps a name whose lock it found held, or reads the lock before
-        /// its record is committed.
-        #[tokio::test]
-        async fn a_start_and_a_serve_overlapping_never_both_hold_the_name() {
-            let real = real().await;
-            let (at_read, (saved, read_go)) = hook();
-            let (at_remove, (refused, remove_go)) = hook();
-            let paused = Paused {
-                db: &real.db,
-                before_read: Mutex::new(Some(at_read)),
-                before_remove: Mutex::new(Some(at_remove)),
-            };
-            let serve = async {
-                wait(saved).await;
-                let lock = claim_board_name(&real.sessions, "builder-1").expect("the serve's lock");
-                read_go.send(()).expect("the start waits");
-                wait(refused).await;
-                let names = real.db.board_names().await.expect("names");
-                let mut seen = Vec::new();
-                for spelling in names.all_names_of("builder-1") {
-                    let holder = real.db.agent_record_holding_name(&spelling).await;
-                    seen.extend(holder.expect("records"));
-                }
-                // The serve found the start's record, so it backs off and lets its lock go.
-                drop(lock);
-                remove_go.send(()).expect("the start waits");
-                seen
-            };
-            let (started, seen) = tokio::join!(draw_real(&paused, &real, "{type}-{n}"), serve);
-            let [seen] = seen.as_slice() else {
-                panic!("the serve did not see the start's record: {seen:?}");
-            };
-            assert_eq!(seen.agent.name, "builder-1");
-            let started = started.expect("the start drew the next number");
-            assert_eq!(started.name, "builder-2");
-            assert_ne!(started.short_id, seen.agent.short_id);
-            assert_eq!(
-                held(&real.db).await,
-                BTreeSet::from(["builder-2".to_owned()]),
-                "neither holds builder-1"
-            );
+            drop(bound);
             free(&real, "builder-1");
         }
 

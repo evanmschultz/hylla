@@ -1053,14 +1053,13 @@ async fn a_live_board_name_cannot_be_minted_again() {
     assert!(stderr.contains("builder-live"), "{stderr}");
 }
 
-/// A name an agent Hylla started holds in its record cannot be minted, by its own spelling or by
-/// an older name of it: the refusal names the record, and no identity and no run folder are
-/// left. Once the agent ends, the same mint passes. Fails when the mint claims only the name's
-/// lock, which an agent's record does not take. Unix only: elsewhere no folder can be proven,
-/// so every claim refuses and the mint after the end would not pass.
+/// A name an agent Hylla started holds in its record is minted, by its own spelling and by an
+/// older name of it: a record is metadata, which the mint's claim does not read. Each mint binds
+/// the current name, the name is registered, and the record still holds it. Fails when the mint
+/// reads the agent records. Unix only: elsewhere no folder can be proven, so every claim refuses.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_name_an_agent_record_holds_cannot_be_minted() {
+async fn a_name_an_agent_record_holds_is_minted() {
     let fixture = Fixture::new().await;
     let settings = hylla_settings::SettingsDb::open(
         Utf8PathBuf::from_path_buf(fixture.data_dir().join("settings.db")).expect("utf8"),
@@ -1097,10 +1096,9 @@ async fn a_name_an_agent_record_holds_cannot_be_minted() {
         .agent_type_upsert(None, &declared.stated())
         .await
         .expect("a stored type");
-    let short_id = hylla_settings::ShortId::parse("aaaaaa").expect("a short id");
     settings
         .agent_record_save(&hylla_settings::NewAgentRecord {
-            short_id: short_id.clone(),
+            short_id: hylla_settings::ShortId::parse("aaaaaa").expect("a short id"),
             name: "orch".to_owned(),
             type_id: created.id,
             terminal: None,
@@ -1112,17 +1110,12 @@ async fn a_name_an_agent_record_holds_cannot_be_minted() {
         })
         .await
         .expect("an agent holds orch");
-    let runs = fixture.data_dir().join("agent-runs");
     for (session, name) in [("held-own", "orch"), ("held-older", "orchestrator")] {
-        let stderr = refused(&fixture.mint_builder(session, name));
-        let said = format!("--board-channel {name} is held by an agent Hylla started");
-        assert!(
-            stderr.contains(&said) && stderr.contains("short id aaaaaa"),
-            "{name}: {stderr}"
-        );
-        assert!(
-            !runs.join(format!("session-{session}")).exists(),
-            "{name}: a refused mint leaves no run folder"
+        let entry = entry_of(&fixture.mint_builder(session, name));
+        assert_eq!(
+            strings(&read_record(&entry)["resolved"]["upstream"]["args"]),
+            ["serve", "--board-channel", "orch"],
+            "{name}"
         );
     }
     assert!(
@@ -1130,29 +1123,16 @@ async fn a_name_an_agent_record_holds_cannot_be_minted() {
             .board_identity("orch")
             .await
             .expect("identity")
-            .is_none(),
-        "a refused mint registers no name"
-    );
-    settings
-        .agent_record_mark_living(&short_id)
-        .await
-        .expect("living");
-    settings
-        .agent_record_mark_ended(&short_id, time::OffsetDateTime::now_utc())
-        .await
-        .expect("ended");
-    let entry = entry_of(&fixture.mint_builder("held-own", "orch"));
-    assert_eq!(
-        strings(&read_record(&entry)["resolved"]["upstream"]["args"]),
-        ["serve", "--board-channel", "orch"]
+            .is_some(),
+        "the mint registers the name"
     );
     assert!(
         settings
-            .board_identity("orch")
+            .agent_record_holding_name("orch")
             .await
-            .expect("identity")
+            .expect("records")
             .is_some(),
-        "the mint registers the name once the agent ended"
+        "the record still holds orch"
     );
 }
 
