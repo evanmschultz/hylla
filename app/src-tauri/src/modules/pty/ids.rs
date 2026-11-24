@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use hylla_sessions::ids::IdFile;
 pub(crate) use hylla_sessions::ids::allocate;
+use hylla_sessions::ids::IdFile;
 
 static IDS: OnceLock<IdFile> = OnceLock::new();
 
