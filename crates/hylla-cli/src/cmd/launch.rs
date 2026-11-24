@@ -68,6 +68,9 @@ pub enum LaunchReport {
         extra_at: Option<usize>,
         /// The slots whose values are made only when the launch saves.
         made_at_save: Vec<&'static str>,
+        /// The name given to the new agent; `None` when the save draws it by the naming rule,
+        /// and on a saved start.
+        name: Option<String>,
         /// The file the prompt is read from when the launch runs, when one was given.
         prompt_from_file: Option<PathBuf>,
         /// The absolute path of the file the launch would start; `None` when none would start.
@@ -210,12 +213,13 @@ pub(crate) mod unix {
         args: LaunchArgs,
     ) -> anyhow::Result<LaunchAsk> {
         let who = match (args.agent_type, args.name) {
-            (Some(name), None) => LaunchWho::Type {
+            (Some(name), agent_name) => LaunchWho::Type {
                 name,
                 start_folder: std::env::current_dir().context("read this folder")?,
+                agent_name,
             },
             (None, Some(name)) => LaunchWho::Saved { name },
-            _ => unreachable!("a caller gives exactly one of TYPE or --name"),
+            (None, None) => unreachable!("a caller gives TYPE or --name"),
         };
         let prompt = match (args.prompt, args.prompt_file) {
             (Some(text), None) => Some(PromptFrom::Text(text)),
@@ -296,6 +300,7 @@ pub(crate) mod unix {
             words,
             extra_at: previewed.extra_at,
             made_at_save: previewed.made_at_save,
+            name: previewed.given_name,
             prompt_from_file: previewed.prompt_from_file,
             program,
             no_program,

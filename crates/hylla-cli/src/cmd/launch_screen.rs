@@ -38,9 +38,6 @@ use crate::cmd::launch::{LaunchArgs, LaunchReport, unix};
 /// The one accent colour: the selected row and the step.
 const ACCENT: Color = Color::Cyan;
 
-/// What the call view says of the values the save makes.
-const MADE_AT_START: &str = "the name and the short id are made when you start it";
-
 /// The mark beside a word whose value the save makes.
 const MADE_MARK: &str = "(made when you start it)";
 
@@ -521,16 +518,13 @@ impl Screen {
         }
     }
 
-    /// The type, its naming rule and the core's line for the program, then every word of `call`
-    /// in order with its source, the extra words at their place, and the prompt, in the word the
+    /// The type, the core's lines for its name and for the program, then every word of `call` in
+    /// order with its source, the extra words at their place, and the prompt, in the word the
     /// core names, as its first line and its size.
     fn call_view(&self, call: &LaunchPreview) -> Vec<Row> {
         let mut rows = vec![
             Row::new(Kind::Head, format!("agent type {}", call.type_name)),
-            Row::new(
-                Kind::Head,
-                format!("naming rule {}: {MADE_AT_START}", call.naming_rule),
-            ),
+            Row::new(Kind::Head, call.name_line()),
             Row::new(Kind::Head, call.program_line()),
             Row::new(
                 Kind::Hint,
@@ -1375,6 +1369,7 @@ mod tests {
             made_at: vec![3],
             prompt_from_file: None,
             program: PreviewProgram::Found(PathBuf::from(PROGRAM)),
+            given_name: None,
         }
     }
 
@@ -1393,6 +1388,7 @@ mod tests {
             made_at: Vec::new(),
             prompt_from_file: None,
             program: PreviewProgram::Found(PathBuf::from(PROGRAM)),
+            given_name: None,
         }
     }
 

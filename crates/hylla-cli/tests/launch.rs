@@ -459,8 +459,8 @@ async fn a_prompt_file_is_read_removed_and_its_text_is_the_prompt() {
     root.the_one_ended_record().await;
 }
 
-/// A prompt file others may read stops the launch loudly before anything is saved, and the
-/// file is left.
+/// A prompt file others may read stops the launch loudly, and the file is left. The file is
+/// taken after the draw, so the stop removes the record drawn, and its short id stays given.
 ///
 /// Red: in `private_file` in `crates/hylla-runtime/src/launch.rs`, change
 /// `if meta.mode() & 0o077 != 0 {` to `if meta.mode() & 0o000 != 0 {`.
@@ -480,9 +480,11 @@ async fn a_prompt_file_open_to_others_stops_the_launch() {
         "{stderr}"
     );
     assert!(stderr.contains("is open to others"), "{stderr}");
-    assert!(stderr.contains("record: none saved"), "{stderr}");
+    assert!(stderr.contains("record: removed"), "{stderr}");
     assert!(path.exists(), "the refused file is left");
-    assert_eq!(root.records().await.0, 0, "no record was saved");
+    let (given, kept) = root.records().await;
+    assert_eq!(given, 1, "the draw gave one short id");
+    assert!(kept.is_empty(), "no record is left: {kept:?}");
     assert!(!root.out().join("args").exists(), "nothing started");
 }
 
