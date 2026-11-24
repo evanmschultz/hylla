@@ -713,9 +713,9 @@ pub struct LoopDied {
 /// text: an error whose `Display` or `Drop` panics is reported as that call's panic.
 ///
 /// A panicking call is reported through its task's join error, and the other pieces go on. This
-/// works only where panics unwind. A build with `panic = "abort"`, as the shipped app's release
-/// profile is, ends the whole process at a panic. Whether release builds unwind is the
-/// developer's open decision.
+/// works only where panics unwind, as every build of the desktop app does. A build with
+/// `panic = "abort"`, as the root workspace's release profile sets, ends the whole process at a
+/// panic.
 ///
 /// Dropping the host tells it to stop and does not wait. [`CoreHost::shutdown`] stops it and
 /// waits within a bound. Either way a host that started first reports each call whose result is

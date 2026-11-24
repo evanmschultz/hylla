@@ -166,12 +166,14 @@ impl Place {
 for word in "$@"; do
   printf '%s\n' "$word" >> '{out}/args'
 done
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = --prompt-file ]; then
-    /bin/ls -l "$2" | /usr/bin/cut -c1-10 > '{out}/mode'
-    /bin/cp "$2" '{out}/prompt'
-  fi
-  shift
+for word in "$@"; do
+  case "$word" in
+    --prompt-file=*)
+      file="${{word#--prompt-file=}}"
+      /bin/ls -l "$file" | /usr/bin/cut -c1-10 > '{out}/mode'
+      /bin/cp "$file" '{out}/prompt'
+      ;;
+  esac
 done
 "#
         );
@@ -426,10 +428,8 @@ fn says_nothing_secret(launch: &Launch) {
 fn words_of_the_line(name: &str, path: &Path) -> String {
     let mut words = vec![
         "launch".to_owned(),
-        "--name".to_owned(),
-        name.to_owned(),
-        "--prompt-file".to_owned(),
-        path.display().to_string(),
+        format!("--name={name}"),
+        format!("--prompt-file={}", path.display()),
         "--".to_owned(),
     ];
     words.extend(WORDS.map(str::to_owned));
