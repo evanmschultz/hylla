@@ -663,16 +663,34 @@ mod tests {
         assert!(Cli::try_parse_from(["hylla", "terminal", "close", "seven"]).is_err());
     }
 
-    /// `launch` takes at most one of a type or a name, and one of the two prompt flags. A name
-    /// and a prompt file that start with a hyphen are read as values in the `=` form, and the
-    /// words after `--` are the extra words. With neither, it opens the launch screen, which
-    /// takes `--plain` and none of the flags that give a value of the launch.
+    /// `launch` takes a type with an optional `--name`, or `--saved` alone, and one of the two
+    /// prompt flags. A name and a prompt file that start with a hyphen are read as values in the
+    /// `=` form, and the words after `--` are the extra words. With none of a type, `--name`
+    /// and `--saved`, it opens the launch screen, which takes `--plain` and none of the flags
+    /// that give a value of the launch.
+    ///
+    /// Red: on `saved` in `LaunchArgs` in `crates/hylla-cli/src/cmd/launch.rs`, change
+    /// `#[arg(long, value_name = "NAME", conflicts_with_all = ["agent_type", "name"])]` to
+    /// `#[arg(long, value_name = "NAME")]`, so `--saved` goes with a type. Also red: on `name`
+    /// there, change `#[arg(long, value_name = "NAME")]` to
+    /// `#[arg(long, value_name = "NAME", overrides_with = "name")]`, so a second `--name` wins.
     #[test]
     fn parses_launch_and_refuses_both_ways_in() {
+        match Cli::try_parse_from(["hylla", "launch", "builder", "--name=-x"])
+            .expect("parses")
+            .command
+        {
+            Commands::Launch(args) => {
+                assert_eq!(args.agent_type.as_deref(), Some("builder"));
+                assert_eq!(args.name.as_deref(), Some("-x"));
+                assert_eq!(args.saved, None);
+            }
+            other => panic!("expected Launch, got {other:?}"),
+        }
         match Cli::try_parse_from([
             "hylla",
             "launch",
-            "--name=-x",
+            "--saved=-x",
             "--prompt-file=-p",
             "--",
             "--extra",
@@ -683,7 +701,8 @@ mod tests {
         {
             Commands::Launch(args) => {
                 assert_eq!(args.agent_type, None);
-                assert_eq!(args.name.as_deref(), Some("-x"));
+                assert_eq!(args.name, None);
+                assert_eq!(args.saved.as_deref(), Some("-x"));
                 assert_eq!(
                     args.prompt_file.as_deref(),
                     Some(std::path::Path::new("-p"))
@@ -702,14 +721,23 @@ mod tests {
                 .command
             {
                 Commands::Launch(args) => {
-                    assert_eq!((args.agent_type, args.name), (None, None), "{argv:?}");
+                    assert_eq!(
+                        (args.agent_type, args.name, args.saved),
+                        (None, None, None),
+                        "{argv:?}"
+                    );
                     assert_eq!(args.plain, plain, "{argv:?}");
                 }
                 other => panic!("expected Launch, got {other:?}"),
             }
         }
         for argv in [
-            &["hylla", "launch", "builder", "--name", "builder1"][..],
+            &["hylla", "launch", "builder", "--saved", "builder1"][..],
+            &["hylla", "launch", "--saved=a", "--name=b"],
+            &["hylla", "launch", "builder", "--name=a", "--name=b"],
+            &["hylla", "launch", "--saved=a", "--saved=b"],
+            &["hylla", "launch", "--saved=a", "--plain"],
+            &["hylla", "launch", "--name=a", "--plain"],
             &[
                 "hylla",
                 "launch",
