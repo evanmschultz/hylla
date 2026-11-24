@@ -476,8 +476,9 @@ mod tests {
     /// while the daemon serves and is dropped as `serve` returns, not before.
     #[test]
     fn the_hook_runs_once_before_the_first_answer_and_its_value_lives_while_serving() {
-        // Both runs bind the daemon: this checks the label the hook is told,
-        // not `run`'s take-over arm, which no test here reaches.
+        // Both runs bind the daemon: this checks the label the hook is told.
+        // `tests/serve_hook.rs` drives `run`'s take-over arm in a real
+        // handover.
         for start in [Start::Serve, Start::Import] {
             let dir = socket_dir();
             let (daemon, socket) = bound(dir.path());
