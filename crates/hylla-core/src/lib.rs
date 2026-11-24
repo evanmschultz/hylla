@@ -23,10 +23,14 @@
 #[cfg(unix)]
 mod entry;
 #[cfg(unix)]
+mod launch_line;
+#[cfg(unix)]
 mod open_and_type;
 
 #[cfg(unix)]
 pub use entry::{app_entry, core_hook, main_from};
+#[cfg(unix)]
+pub use launch_line::{LaunchLineError, launch_line};
 #[cfg(unix)]
 pub use open_and_type::{Outcome, Reason, open_and_type};
 
