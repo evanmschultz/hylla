@@ -10,7 +10,7 @@ use crate::error::{Fenced, PortError, Refused};
 use crate::model::Model;
 use crate::pieces::{Declared, Pieces};
 use crate::settings::Settings;
-use crate::store::{Fence, Phase, Store, StoreState};
+use crate::store::{Fence, Phase, Store, StoreState, Waiting};
 use crate::timer::Timer;
 use crate::turn::Turn;
 
@@ -34,10 +34,20 @@ pub struct Worker<S, P, M, T> {
     /// Minted by the caller, fresh for each process start.
     owner: String,
     fence: Option<Fence>,
-    /// The generation the model is prepared for under the held lease.
+    /// The generation the model is prepared for.
     prepared: Option<String>,
-    /// After a missing key, no claim before this time.
-    no_claim_before_ms: Option<i64>,
+    /// After the model could not be readied, no claim for it before a time.
+    no_claim: Option<NoClaim>,
+}
+
+/// The model of `generation` could not be readied: no claim for it before
+/// `until_ms`. A newly declared model is claimed at once.
+struct NoClaim {
+    generation: String,
+    until_ms: i64,
+    /// The message a model that failed to prepare gave; `None` for a
+    /// missing key.
+    failed: Option<String>,
 }
 
 impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
@@ -60,7 +70,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             owner: owner.into(),
             fence: None,
             prepared: None,
-            no_claim_before_ms: None,
+            no_claim: None,
         }
     }
 
@@ -123,6 +133,9 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             }
             Declared::Usable { generation } => generation,
         };
+        if self.fence.is_none() {
+            self.ready_to_claim(&generation).await?;
+        }
         let fence = self.hold_lease().await?;
         self.bind_model(&generation).await?;
         let state = self.store.state().await.map_err(port)?;
@@ -153,11 +166,11 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             }
             Phase::Idle => None,
         };
-        let page = self
-            .store
-            .queue_page(self.settings.batch_pieces)
-            .await
-            .map_err(port)?;
+        self.wake_parked(&generation).await?;
+        let mut page = self.queue_page().await?;
+        if page.is_empty() && filled.is_none() && self.wake_stale_failed(&generation).await? {
+            page = self.queue_page().await?;
+        }
         if page.is_empty() {
             return Ok(match filled {
                 Some(page) => Turn::Filled { more: page.more },
@@ -167,6 +180,51 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             });
         }
         self.drain(&generation, page, &state).await
+    }
+
+    /// Makes parked pieces due again while their setting lets them be read.
+    /// Asked on every leased turn and kept nowhere, so a lease that moved
+    /// between workers, or a restart, loses no wake-up. With nothing parked
+    /// the store writes nothing.
+    async fn wake_parked(&mut self, generation: &str) -> Step<()> {
+        if !self.pieces.parked_lifted().await.map_err(port)? {
+            return Ok(());
+        }
+        let fence = self.fence_now()?;
+        let woken = self.store.unpark(&fence, generation).await;
+        self.settle(woken).map(drop)
+    }
+
+    /// The due pieces, at most one batch.
+    async fn queue_page(&self) -> Step<Vec<Waiting>> {
+        self.store
+            .queue_page(self.settings.batch_pieces)
+            .await
+            .map_err(port)
+    }
+
+    /// Gives the piece that failed longest ago, once that is
+    /// `failed_retry_wait_ms` or more, one more try, so a provider's bad
+    /// hour heals with no one asking. Says whether a piece was woken.
+    ///
+    /// It is asked only on a turn whose page found nothing due, outside a
+    /// fill, so new text always goes first, and a turn that ends early,
+    /// before or after the page, wakes nothing: a woken piece still waiting
+    /// fills the next page, so no second one is woken beside it. The turn
+    /// reads the page again at once, which then holds the woken piece
+    /// alone unless a piece came due in between, and drains it, so the
+    /// woken piece is sent in the same turn and not after an idle wait. A
+    /// text at fault fails alone and is charged after the probe, with no
+    /// pause of the provider: two requests per wait, its own and the probe.
+    /// Kept nowhere, as [`Self::wake_parked`] is. With none due the store
+    /// writes nothing and takes no write lock.
+    async fn wake_stale_failed(&mut self, generation: &str) -> Step<bool> {
+        let fence = self.fence_now()?;
+        let woken = self
+            .store
+            .retry_stale(&fence, generation, self.settings.failed_retry_wait_ms)
+            .await;
+        self.settle(woken).map(|woken| woken > 0)
     }
 
     /// A stored provider pause whose probe time has not come. It holds for

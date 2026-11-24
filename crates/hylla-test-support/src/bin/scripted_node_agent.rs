@@ -1,4 +1,4 @@
-//! A deterministic stand-in for a ONE-NODE agent (DL-387 item 1), spending no tokens.
+//! A deterministic stand-in for a single-node agent, spending no tokens.
 //!
 //! Invoked exactly as the claude adapter invokes `claude`: every generated flag, then the prompt
 //! as the final argument. It takes from argv only what a real agent's harness would act on — the

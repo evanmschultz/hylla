@@ -76,11 +76,10 @@ test-group = 'timing'
 filter = 'package(=hylla-work) & binary(=board_search_held_lock)'
 test-group = 'timing'
 
-# Search timing: provider replies are delayed against a fixed observation budget.
+# Run delayed-provider and cold/warm search measurements in the timing group.
 [[profile.default.overrides]]
 filter = '''package(=hylla-work) & binary(=board_search) & (
-    test(=board_search_timing::delayed_successful_batches_outlive_fixture_budget_then_mixed_is_query_only)
-    | test(=board_search_timing::failed_cold_batch_retries_all_pieces_then_mixed_becomes_query_only)
+    test(=board_search_timing::a_delayed_provider_costs_a_mixed_search_one_query_call_cold_or_warm)
     | test(=board_search_timing::immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards)
 )'''
 test-group = 'timing'

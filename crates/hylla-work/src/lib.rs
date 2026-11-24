@@ -10,6 +10,7 @@ mod archive_purge;
 mod assignment;
 mod attachment;
 mod board;
+pub mod board_embed;
 mod card_duties;
 mod declared;
 mod draft;
@@ -2952,6 +2953,8 @@ struct ReceiptProjectionFailure {
 
 /// The work graph over one storage handle.
 pub struct WorkGraph {
+    #[cfg(test)]
+    after_vector_scan: Option<search::ScanPause>,
     storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
     scope: Scope,
@@ -3238,34 +3241,6 @@ impl WorkGraph {
         self.over_held_index(storage, dim).await
     }
 
-    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
-    /// try once and never wait: for saving what a read already holds in
-    /// hand, which a held lock leaves for a later try rather than holding
-    /// the person's wait.
-    ///
-    /// # Errors
-    /// As [`reading_vectors`](Self::reading_vectors).
-    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
-        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = SqliteStorage::open_local_as(path.as_std_path(), StoreRole::Work)
-            .await
-            .map_err(StorageError::from)?;
-        // One attempt with no in-statement wait: the try is the whole point,
-        // so there is nothing here a declaration could tune.
-        let once = WriteContention::new(
-            std::time::Duration::ZERO,
-            NonZeroU32::MIN,
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .map_err(StorageError::from)?;
-        storage
-            .configure_write_contention(once)
-            .await
-            .map_err(StorageError::from)?;
-        self.over_held_index(Arc::new(storage), dim).await
-    }
-
     /// This graph over `storage`, a fresh handle on the same file, carrying
     /// the index the file already holds at `dim`. The schema is not ensured
     /// again: that is a write, and this graph ensured it on open.
@@ -3306,6 +3281,8 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: storage.write_contention(),
             file: Some(storage),
+            #[cfg(test)]
+            after_vector_scan: None,
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
             board: tokio::sync::Mutex::new(None),
@@ -3381,6 +3358,8 @@ impl WorkGraph {
             author_ids: None,
             lock: None,
             file: None,
+            #[cfg(test)]
+            after_vector_scan: None,
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             board: tokio::sync::Mutex::new(None),

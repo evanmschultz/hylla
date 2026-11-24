@@ -35,9 +35,8 @@ const WORK_OPENERS: &str = "crates/hylla-work/src/lib.rs";
 
 /// Every production open site, `(file, open count)`, with what it opens.
 const INVENTORY: &[(&str, usize, &str)] = &[
-    // The board: `open_sqlite_at` and `WorkGraph::trying_vectors`, both in
-    // the work role.
-    ("crates/hylla-work/src/lib.rs", 2, "work.db, board role"),
+    // The board: `open_sqlite_at`, in the work role.
+    ("crates/hylla-work/src/lib.rs", 1, "work.db, board role"),
     // The corpus the CLI and its serve resolve.
     ("crates/hylla-cli/src/cmd/common.rs", 1, "hylla.db, corpus"),
     // The desktop app's corpus.
@@ -299,8 +298,8 @@ fn every_production_open_of_a_graph_file_is_classified() {
          through hylla_work::open_sqlite_at; a corpus open is listed with what it opens"
     );
     assert_eq!(
-        work_opens, 2,
-        "both hylla-work openers must open the board in the work role"
+        work_opens, 1,
+        "the hylla-work opener must open the board in the work role"
     );
     assert_eq!(
         role_named,

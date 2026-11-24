@@ -42,6 +42,7 @@ mod board_catchup;
 mod board_claim;
 mod board_control;
 mod board_delivery;
+mod board_embed;
 mod board_embedding;
 mod board_fresh_or_kept;
 mod board_names;
@@ -114,7 +115,7 @@ pub use agent_name::{
     ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
     shown_name,
 };
-pub use agent_records::{AgentRecord, AgentState, NewAgentRecord};
+pub use agent_records::{AgentRecord, AgentState, NewAgentRecord, SavedStart};
 pub use agent_types::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff,
 };
@@ -133,8 +134,9 @@ pub use attachment_folders::{
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
 pub use board_claim::{
-    BoardNameClaim, BoardNameClaimError, BoardNameHolder, claim_board_name,
-    claim_living_agent_name, claim_living_board_name, remove_free_living_board_identity,
+    BoardNameClaim, BoardNameClaimError, BoardNameHolder, OwnStartClaim, claim_board_name,
+    claim_living_agent_name, claim_living_board_name, claim_living_own_start,
+    remove_free_living_board_identity,
 };
 pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl,
@@ -145,12 +147,13 @@ pub use board_delivery::{
     BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
     shipped_board_delivery,
 };
+pub use board_embed::{BOARD_EMBED_KEY, BoardEmbedSettings, shipped_board_embed};
 pub use board_fresh_or_kept::{
     BOARD_FRESH_OR_KEPT_KEY, BoardFreshOrKept, FreshOrKept, shipped_board_fresh_or_kept,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
-    BoardIdentity, BoardNames, HeldBindError, shipped_board_aliases,
+    BoardIdentity, BoardNames, HeldBindError, StartBound, shipped_board_aliases,
 };
 pub use board_queue::{
     BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,
@@ -350,6 +353,22 @@ pub struct SettingsDb {
     lock_budget: Option<OpenLockBudget>,
     /// Enrichment claim, release, holder and policy-query observations only.
     enrichment_claim_retry_counters: RetryCounters,
+    /// Which open this handle and its clones come from, so a start's proof names the store
+    /// that issued it.
+    store: StoreToken,
+}
+
+/// One open of a `settings.db`, shared by its handle and that handle's clones. Two opens,
+/// even of one file, are two stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoreToken(u64);
+
+impl StoreToken {
+    /// A token no other open in this process holds.
+    fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 /// A change token comparable only on one settings handle or its clones.
@@ -439,7 +458,7 @@ impl SettingsDb {
     ///
     /// WAL comes after the migration so that the v10 step, which erases secret
     /// bytes, runs under the rollback journal, where `secure_delete` zeroes
-    /// them in the main file at once (see `migrate::enable_wal`).
+    /// them in the main file at once (see `migrate::migrate_file`).
     ///
     /// # Errors
     /// Driver failures opening the file, any migration failure (including
@@ -447,8 +466,7 @@ impl SettingsDb {
     /// [`SettingsError::WriteAheadLogUnavailable`].
     pub async fn open(path: impl AsRef<Utf8Path>) -> Result<Self, SettingsError> {
         let mut conn = Connection::open(path.as_ref().as_std_path()).await.seal()?;
-        migrate::migrate(&conn).await?;
-        conn.with_conn(migrate::enable_wal).await?;
+        migrate::migrate_file(&conn).await?;
         conn.attach_reader(path.as_ref().as_std_path(), None)
             .await
             .seal()?;
@@ -456,6 +474,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -485,10 +504,9 @@ impl SettingsDb {
         let mut conn = retry::open_with_lock_budget(&budget, |pause| async move {
             let conn = Connection::open(path).await.seal()?;
             conn.busy_timeout(pause).await.seal()?;
-            migrate::migrate(&conn).await?;
-            // Inside the attempt: the switch needs the file alone, so a
-            // rival's lock here spends the declared budget like the rest.
-            conn.with_conn(migrate::enable_wal).await?;
+            // The switch to WAL is inside the attempt: it needs the file
+            // alone, so a rival's lock there spends the declared budget.
+            migrate::migrate_file(&conn).await?;
             Ok(conn)
         })
         .await?;
@@ -499,6 +517,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -541,6 +560,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -575,11 +595,10 @@ impl SettingsDb {
                     .await
                     .seal()?;
                 conn.busy_timeout(pause).await.seal()?;
-                migrate::migrate(&conn).await?;
                 // Inside the attempt and under the accepted permit: the switch
-                // needs the file alone, so a rival's lock spends the declared
-                // budget like the rest of the open.
-                conn.with_conn(migrate::enable_wal).await?;
+                // to WAL needs the file alone, so a rival's lock spends the
+                // declared budget like the rest of the open.
+                migrate::migrate_file(&conn).await?;
                 Ok(conn)
             }
         })
@@ -595,6 +614,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -610,6 +630,7 @@ impl SettingsDb {
             ),
             lock_budget: self.lock_budget,
             enrichment_claim_retry_counters: self.enrichment_claim_retry_counters.clone(),
+            store: self.store,
         })
     }
 
@@ -625,6 +646,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -649,6 +671,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         }
     }
 
@@ -722,6 +745,63 @@ mod tests {
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .expect("journal mode");
         assert_eq!(mode, "wal", "the mode is stored in the file");
+    }
+
+    /// A current file that is still in the rollback journal is switched by the
+    /// public open, though no step is due.
+    #[tokio::test]
+    async fn a_current_file_in_the_rollback_journal_is_switched_to_wal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        drop(SettingsDb::open(&path).await.expect("create"));
+        let mode = |sql: &str| -> String {
+            rusqlite::Connection::open(path.as_std_path())
+                .expect("a plain connection")
+                .query_row(sql, (), |row| row.get(0))
+                .expect("journal mode")
+        };
+        assert_eq!(mode("PRAGMA journal_mode = DELETE"), "delete");
+
+        let db = SettingsDb::open(&path).await.expect("open");
+
+        // What a caller sees of the mode: a rival holding the file exclusively
+        // refuses a read under the rollback journal, and does not under WAL.
+        let rival = rusqlite::Connection::open(path.as_std_path()).expect("a rival");
+        rival
+            .execute_batch("BEGIN EXCLUSIVE")
+            .expect("take the file");
+        assert!(
+            db.phone_link()
+                .await
+                .expect("a read beside the rival")
+                .is_none(),
+            "a fresh file holds no phone link"
+        );
+        rival.execute_batch("ROLLBACK").expect("release the file");
+        assert_eq!(journal_mode(&db).await, "wal");
+        assert_eq!(mode("PRAGMA journal_mode"), "wal");
+    }
+
+    /// A current file already in WAL is opened by reads alone: a rival's write
+    /// lock, held for the whole open, does not refuse an open that never waits.
+    #[tokio::test]
+    async fn a_current_wal_file_opens_while_a_rival_holds_the_write_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        drop(SettingsDb::open(&path).await.expect("create"));
+        let holder = rusqlite::Connection::open(path.as_std_path()).expect("second handle");
+        holder
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("take the write lock");
+
+        let db = SettingsDb::open(&path)
+            .await
+            .expect("a current file needs no write lock to open");
+
+        assert_eq!(journal_mode(&db).await, "wal");
+        holder.execute_batch("ROLLBACK").expect("release the lock");
     }
 
     /// The read-back is load-bearing: a database that cannot run WAL answers

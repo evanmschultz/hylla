@@ -220,6 +220,16 @@ pub enum LlmError {
     },
 }
 
+/// Call-scoped permission, checked after request construction and before dispatch.
+#[async_trait]
+pub trait RequestAdmission: Send + Sync {
+    async fn admit(&self) -> Result<(), crate::EmbeddingHookError>;
+    /// Commit this admitted attempt once all local observers allow it.
+    fn dispatch(&self) -> Result<(), crate::EmbeddingHookError> {
+        Ok(())
+    }
+}
+
 /// Turns text into dense vectors for the concept-analogy embeddings prefilter
 /// (embeddings PREFILTER + LLM pairwise VERDICT, both required).
 ///
@@ -232,6 +242,17 @@ pub trait Embedder: Send + Sync {
     /// `inputs[i]`. A provider that can't preserve order is not a valid
     /// implementer of this trait.
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError>;
+
+    /// A transport without an admission boundary cannot carry guarded text.
+    async fn embed_admitted(
+        &self,
+        _inputs: &[&str],
+        _admission: &dyn RequestAdmission,
+    ) -> Result<Vec<Vec<f32>>, LlmError> {
+        Err(LlmError::EmbeddingAdmission(
+            crate::EmbeddingHookError::AdmissionRefused,
+        ))
+    }
 
     /// The concrete model identifier (e.g. `"qwen3-embedding:8b"`) — thresholds
     /// are per-model (never a universal constant), so callers need
