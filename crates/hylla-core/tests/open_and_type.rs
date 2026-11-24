@@ -30,6 +30,20 @@ const SHORT: Duration = Duration::from_millis(300);
 /// How late past its bound a call may return. A call that waits out a fixed timeout of its own
 /// instead of the bound returns later than this.
 const LATE: Duration = Duration::from_millis(1500);
+/// How early before its bound a call that waited the bound out may return. The call's wait for
+/// the daemon counts whole milliseconds and drops the rest, so it can end up to one millisecond
+/// before the bound. A call that returned for another reason returns far earlier than this.
+const EARLY: Duration = Duration::from_millis(20);
+
+/// Fails the test unless a call bounded by [`SHORT`] that took `took` waited its bound out and
+/// returned soon after it.
+#[track_caller]
+fn waited_the_bound_out(took: Duration) {
+    assert!(
+        took + EARLY >= SHORT && took < SHORT + LATE,
+        "a call bounded by {SHORT:?} took {took:?}"
+    );
+}
 /// The daemon's own bound on each client.
 const DAEMON_BOUND: Duration = Duration::from_millis(2000);
 /// The test that a copy of this binary runs to be a daemon.
@@ -650,10 +664,7 @@ fn a_daemon_that_never_answers_is_unknown_within_the_bound_and_gets_no_line() {
 
     let (outcome, took) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
     assert_eq!(outcome, Outcome::Unknown(Reason::Unanswered));
-    assert!(
-        took >= SHORT && took < SHORT + LATE,
-        "a call bounded by {SHORT:?} took {took:?}"
-    );
+    waited_the_bound_out(took);
     says_nothing_secret(outcome, line);
     let frames = recorded(&seen);
     assert!(
@@ -906,10 +917,7 @@ fn a_bound_that_ends_after_the_line_was_written_is_unfinished_and_nothing_is_wri
 
     let (outcome, took) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
     assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
-    assert!(
-        took >= SHORT && took < SHORT + LATE,
-        "a call bounded by {SHORT:?} took {took:?}"
-    );
+    waited_the_bound_out(took);
     says_nothing_secret(outcome, line);
     assert_eq!(
         recorded(&seen),
@@ -1149,10 +1157,7 @@ fn a_bound_that_ends_inside_a_frame_is_unfinished_and_the_caller_ends_the_connec
 
     let (outcome, took) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
     assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
-    assert!(
-        took >= SHORT && took < SHORT + LATE,
-        "a call bounded by {SHORT:?} took {took:?}"
-    );
+    waited_the_bound_out(took);
     let (input, rest) = recorded(&seen);
     assert_eq!(input, Some((Tag::Input, b"echo typed\r".to_vec())));
     assert!(rest.is_empty(), "frames after the line: {rest:?}");
