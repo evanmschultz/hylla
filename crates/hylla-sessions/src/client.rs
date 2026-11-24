@@ -79,6 +79,10 @@ pub enum ClientError {
     /// The daemon did not hand its sessions over, and still serves them.
     #[error("the terminal service did not move to the newer version: {0}")]
     HandoverFailed(String),
+    /// The daemon is too old to read this request, and did nothing; a caller
+    /// does what an older daemon can, such as listing.
+    #[error("the session daemon is too old for this request: {0}")]
+    NotSupported(String),
     #[error(transparent)]
     Proto(ProtoError),
 }
@@ -427,7 +431,9 @@ impl Client {
     }
 
     /// Attaches to `session` only if the daemon holds it; one it does not is
-    /// [`ClientError::NoSession`], and nothing is started.
+    /// [`ClientError::NoSession`], and nothing is started. One made for a space
+    /// whose opener has not let go of it yet is [`ClientError::Refused`] as not
+    /// ready, and its opener keeps it; so is a plain [`Client::open`] of it.
     pub fn attach(socket: &Path, session: &str, timeout: Duration) -> Result<Self, ClientError> {
         let mut conn = Conn::connect(socket, timeout)?;
         conn.write_json(
@@ -903,7 +909,8 @@ impl Writer {
 }
 
 /// Every session the daemon on `socket` holds, running or ended but not yet
-/// reported.
+/// reported. A session made for a space is listed once its opener lets go of
+/// it, whatever the opener typed into it.
 pub fn list(socket: &Path, timeout: Duration) -> Result<Vec<Listed>, ClientError> {
     let mut conn = Conn::connect(socket, timeout)?;
     conn.write(Tag::List, &[])?;
@@ -1058,6 +1065,68 @@ pub fn handover(
         }
         (Tag::Refused, body) => Err(refused(&body)),
         (got, _) => Err(unexpected(Tag::HandoverResult, got)),
+    }
+}
+
+/// A connection on which the daemon announces each session as it becomes
+/// attachable: an ordinary session as it is created, one made for a space
+/// once its opener lets go of it, whatever it typed. A handover ends the
+/// connection; a caller then watches again and lists.
+pub struct Watch {
+    stream: UnixStream,
+    /// The bound on reading one frame once it has begun.
+    timeout: Duration,
+}
+
+/// Starts a [`Watch`] on the daemon on `socket`, and returns once the daemon
+/// says it is watching, within `timeout`. Every session that becomes
+/// attachable after that is announced, so a listing asked for after this
+/// returns misses none. A session in that listing can be announced too, so a
+/// caller keeps one entry per `session`. A daemon too old to announce answers
+/// [`ClientError::NotSupported`], having changed nothing, and a caller lists
+/// instead.
+pub fn watch(socket: &Path, timeout: Duration) -> Result<Watch, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    let answer = conn
+        .write(Tag::Watch, &[])
+        .and_then(|()| conn.frame())
+        .map_err(|e| too_old(e, Tag::Watch))?;
+    match answer {
+        (Tag::Watching, _) => Ok(Watch {
+            stream: conn.stream,
+            timeout,
+        }),
+        (Tag::Refused, body) => Err(too_old(refused(&body), Tag::Watch)),
+        (got, _) => Err(unexpected(Tag::Watching, got)),
+    }
+}
+
+impl Watch {
+    /// The next session announced, waiting at most `within` for it to begin;
+    /// `None` when none came in that time. The connection's end, as at a
+    /// handover, is [`ClientError::DaemonGone`].
+    pub fn next_opened(&mut self, within: Duration) -> Result<Option<Listed>, ClientError> {
+        if !readable(&self.stream, within).map_err(|e| ClientError::Proto(e.into()))? {
+            return Ok(None);
+        }
+        match read_frame(&mut self.stream, self.timeout)? {
+            (Tag::Opened, body) => {
+                let listed = proto::parse(Tag::Opened, &body).map_err(ClientError::Proto)?;
+                Ok(Some(listed))
+            }
+            (Tag::Refused, body) => Err(refused(&body)),
+            (got, _) => Err(unexpected(Tag::Opened, got)),
+        }
+    }
+}
+
+/// A refusal that names `tag` as a frame the daemon cannot read comes from a
+/// daemon that predates the request; any other error stays as it is.
+fn too_old(e: ClientError, tag: Tag) -> ClientError {
+    let unknown = ProtoError::UnknownTag(tag as u8).to_string();
+    match e {
+        ClientError::Refused(why) if why.contains(&unknown) => ClientError::NotSupported(why),
+        other => other,
     }
 }
 
@@ -1638,6 +1707,43 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    /// It fails when a daemon that cannot read the watch is not told apart
+    /// from one that refuses for another reason: only the first is too old.
+    #[test]
+    fn a_watch_refused_as_an_unknown_frame_is_not_supported_and_any_other_refusal_stays() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let old_words = format!(
+            "the session daemon cannot read a frame on this connection: {}; any session keeps \
+             running",
+            ProtoError::UnknownTag(Tag::Watch as u8)
+        );
+        let answers = [old_words, "another user's client".to_owned()];
+        let daemon = thread::spawn(move || {
+            for message in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (hello, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                assert_eq!(hello, Tag::Hello);
+                let (asked, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                assert_eq!(asked, Tag::Watch);
+                proto::write_json(&mut stream, Tag::Refused, &Refused { message }).unwrap();
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        match watch(&socket, timeout) {
+            Err(ClientError::NotSupported(why)) => assert!(why.contains("tag 35"), "{why}"),
+            Ok(_) => panic!("an old daemon was said to watch"),
+            Err(e) => panic!("{e:?}"),
+        }
+        match watch(&socket, timeout) {
+            Err(ClientError::Refused(why)) => assert_eq!(why, "another user's client"),
+            Ok(_) => panic!("a refusing daemon was said to watch"),
+            Err(e) => panic!("{e:?}"),
+        }
+        daemon.join().unwrap();
     }
 
     /// A daemon that answers the greeting and closes before the request is
