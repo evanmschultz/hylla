@@ -108,7 +108,8 @@ pub enum Tag {
     /// connection closes and the session keeps running.
     InputStalled = 16,
     /// Daemon → client, the whole answer to [`Tag::List`]: a JSON array of
-    /// [`Listed`].
+    /// [`Listed`]. A session made for a space is in it once its opener has
+    /// typed into it or let go of it; see [`Tag::Opened`].
     Listing = 17,
     /// Daemon → client, in place of `Attached`: [`NoSession`]; an
     /// [`Tag::Attach`] named a session this daemon does not hold.
@@ -167,6 +168,23 @@ pub enum Tag {
     /// Daemon → client, the answer to [`Tag::Create`] for a session that was
     /// already there: [`AlreadyThere`], then the connection closes.
     AlreadyThere = 34,
+    /// Client → daemon, the request after `Hello`, no payload: the daemon
+    /// answers [`Tag::Watching`] and keeps the connection open, sending a
+    /// [`Tag::Opened`] for each session that becomes attachable. Any frame the
+    /// client sends after it, or its close, ends the watch. A daemon that
+    /// predates it cannot read the tag and refuses the connection.
+    Watch = 35,
+    /// Daemon → client, no payload: the answer to [`Tag::Watch`]. Every
+    /// session that becomes attachable after it is announced on this
+    /// connection, so a listing asked for after it misses none.
+    Watching = 36,
+    /// Daemon → a watching client: one [`Listed`], a session that has just
+    /// become attachable. An ordinary session is news as it is created; one
+    /// made for a space once its opener has typed into it or let go of it.
+    /// A session can be both in a listing asked for after [`Tag::Watching`]
+    /// and announced, never in neither, so a client keeps one entry per
+    /// `session`.
+    Opened = 37,
 }
 
 impl Tag {
@@ -186,6 +204,9 @@ impl Tag {
             32 => Self::ClosedListing,
             33 => Self::Create,
             34 => Self::AlreadyThere,
+            35 => Self::Watch,
+            36 => Self::Watching,
+            37 => Self::Opened,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -641,6 +662,20 @@ mod tests {
             Tag::from_byte(Tag::AlreadyThere as u8),
             Some(Tag::AlreadyThere)
         );
+    }
+
+    /// It fails when a tag of the watch is not read back as itself, or when
+    /// one takes a byte another tag already has.
+    #[test]
+    fn the_watch_tags_read_back_and_take_new_bytes() {
+        for tag in [Tag::Watch, Tag::Watching, Tag::Opened] {
+            assert_eq!(Tag::from_byte(tag as u8), Some(tag));
+        }
+        assert_eq!(
+            (Tag::Watch as u8, Tag::Watching as u8, Tag::Opened as u8),
+            (35, 36, 37)
+        );
+        assert_eq!(Tag::from_byte(38), None);
     }
 
     #[test]

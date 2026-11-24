@@ -29,8 +29,8 @@ pub mod terminals;
 
 #[cfg(unix)]
 pub use client::{
-    Client, ClientError, Created, Event, Parts, dismiss, handover, identify, list, list_closed,
-    rename, reset_modes, set_owner,
+    Client, ClientError, Created, Event, Parts, Watch, dismiss, handover, identify, list,
+    list_closed, rename, reset_modes, set_owner, watch,
 };
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};

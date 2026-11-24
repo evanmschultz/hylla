@@ -688,11 +688,14 @@ fn the_listing_shows_the_space_and_the_name_and_the_answer_echoes_the_space() {
     let work = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(&dir.path().join("s.sock"));
     let spaced = in_space("s", work.path(), "space-7", "HYLLA - BUILD");
-    let client = Client::open(&daemon.socket, &spaced, TIMEOUT).expect("open in a space");
+    let mut client = Client::open(&daemon.socket, &spaced, TIMEOUT).expect("open in a space");
     assert!(client.attached().created);
     assert_eq!(client.attached().space.as_deref(), Some("space-7"));
     let plain = Client::open(&daemon.socket, &shell("p", work.path()), TIMEOUT).expect("open");
     assert_eq!(plain.attached().space, None);
+    // A session made for a space is listed once its opener has typed into it.
+    client.send(b"echo re$((2+2))dy\n").unwrap();
+    read_until(&mut client, "re4dy");
 
     let row = listed(&daemon.socket, "s");
     assert_eq!(row.space.as_deref(), Some("space-7"));
@@ -782,11 +785,14 @@ fn a_create_of_a_session_already_there_attaches_nobody_and_takes_nothing_over() 
         TIMEOUT,
     )
     .expect("create");
-    let Created::New(made) = made else {
+    let Created::New(mut made) = made else {
         panic!("a new session was said to be there");
     };
     assert!(made.attached().created);
     assert_eq!(made.attached().space.as_deref(), Some("space-8"));
+    // A session made for a space is listed once its opener has typed into it.
+    made.send(b"echo ma$((1+1))de\n").unwrap();
+    read_until(&mut made, "ma2de");
     assert_eq!(
         listed(&daemon.socket, "t").space.as_deref(),
         Some("space-8")
