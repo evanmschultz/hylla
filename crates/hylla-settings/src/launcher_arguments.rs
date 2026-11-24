@@ -25,6 +25,22 @@ pub struct Template<'a> {
     pub components: &'a [Component<'a>],
 }
 
+/// A filled line: the words [`Template::words`] gives, and where a caller's
+/// extra words may go.
+///
+/// It has no `Debug` form: a filled word may hold the first prompt, and a
+/// `Debug` form ends up in logs.
+pub struct Filled {
+    /// Each word with the index of the place it came from.
+    pub words: Vec<(usize, String)>,
+    /// The index in `words` of the first word of what guards the first prompt:
+    /// the literal `--` before it; else the listed one-value flag whose value
+    /// it follows; else the prompt word itself. Words put there leave the
+    /// prompt where the prompt-position rule allows it. `None` when no word
+    /// holds the prompt.
+    pub extra_at: Option<usize>,
+}
+
 macro_rules! slots {
     ($($field:ident => $name:literal),+ $(,)?) => {
         #[derive(Default)]
@@ -318,6 +334,17 @@ fn needs_separator(word: Argument<'_>) -> bool {
 }
 
 impl Template<'_> {
+    /// The program the first place names: its first word, when that place is
+    /// required and the word is one of [`PROGRAMS`] as literal text.
+    fn program(&self) -> Option<&'static str> {
+        self.components
+            .first()
+            .filter(|c| !c.optional)
+            .and_then(|c| c.words.first())
+            .copied()
+            .and_then(program_of)
+    }
+
     /// Whether word `w` of place `c` is the last word of the whole line.
     fn ends_line(&self, c: usize, w: usize) -> bool {
         c + 1 == self.components.len()
@@ -394,13 +421,7 @@ impl Template<'_> {
         }
         check_text(self.before, Location::Before)?;
         check_before(self.before)?;
-        let program = self
-            .components
-            .first()
-            .filter(|c| !c.optional)
-            .and_then(|c| c.words.first())
-            .copied();
-        let Some(program) = program.and_then(program_of) else {
+        let Some(program) = self.program() else {
             return Err(Location::Argument(0, 0).error(Failure::Program));
         };
 
@@ -466,11 +487,36 @@ impl Template<'_> {
     /// The first failing check, a missing value, a size limit, or
     /// [`Failure::PromptPosition`] for an unguarded prompt that starts with a dash.
     pub fn words(&self, values: &Values<'_>) -> Result<Vec<(usize, String)>, ArgumentError> {
+        self.fill(values).map(|filled| filled.words)
+    }
+
+    /// Whether any place, kept or left out by a fill, holds the slot `slot`.
+    #[must_use]
+    pub fn holds_slot(&self, slot: &str) -> bool {
+        self.components.iter().any(|component| {
+            component.words.iter().any(|word| {
+                word.iter()
+                    .any(|part| matches!(part, Part::Slot(s) if *s == slot))
+            })
+        })
+    }
+
+    /// The words [`Self::words`] gives, with [`Filled::extra_at`] found in the
+    /// same walk.
+    ///
+    /// # Errors
+    /// As [`Self::words`].
+    pub fn fill(&self, values: &Values<'_>) -> Result<Filled, ArgumentError> {
         self.validate()?;
         values.validate()?;
+        let Some(program) = self.program() else {
+            return Err(Location::Argument(0, 0).error(Failure::Program));
+        };
         let mut total = self.fixed_size()?;
         let mut out = Vec::new();
-        let mut separated = false;
+        let mut emitted: Vec<Argument<'_>> = Vec::new();
+        let mut first_separator = None;
+        let mut extra_at = None;
         'component: for (c, component) in self.components.iter().enumerate() {
             for (w, word) in component.words.iter().enumerate() {
                 for (p, part) in word.iter().enumerate() {
@@ -486,7 +532,7 @@ impl Template<'_> {
             }
             for (w, word) in component.words.iter().enumerate() {
                 let at = Location::Argument(c, w);
-                let unguarded = !separated && needs_separator(word);
+                let unguarded = first_separator.is_none() && needs_separator(word);
                 if unguarded && !self.ends_line(c, w) {
                     return Err(at.error(Failure::PromptPosition));
                 }
@@ -505,11 +551,26 @@ impl Template<'_> {
                 if unguarded && arg.starts_with('-') {
                     return Err(at.error(Failure::PromptPosition));
                 }
+                let here = out.len();
+                let holds_prompt = word.iter().any(|part| matches!(part, Part::Slot("prompt")));
+                if extra_at.is_none() && holds_prompt {
+                    let flag = here
+                        .checked_sub(1)
+                        .filter(|value| value_of_one_value_flag(program, &emitted, *value))
+                        .and_then(|value| value.checked_sub(1));
+                    extra_at = Some(first_separator.or(flag).unwrap_or(here));
+                }
+                if first_separator.is_none() && literal_separator(word) {
+                    first_separator = Some(here);
+                }
                 out.push((c, arg));
-                separated |= literal_separator(word);
+                emitted.push(*word);
             }
         }
-        Ok(out)
+        Ok(Filled {
+            words: out,
+            extra_at,
+        })
     }
 }
 

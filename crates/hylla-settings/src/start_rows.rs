@@ -602,6 +602,19 @@ pub struct AgentTypeStartLine {
     pub agent_type: AgentTypeRow,
     /// Every word of the line, as [`SettingsDb::start_line`] gives them.
     pub words: Vec<LineWord>,
+    /// The index in `words` where a caller's extra words may be put so the
+    /// first prompt still stands where the prompt-position rule allows it:
+    /// the first word of what guards the prompt. That is the literal `--`
+    /// before it; else the listed one-value flag whose value it follows; else
+    /// the prompt word itself. Not the prompt's own index: a prompt guarded by
+    /// a flag stands only right after that flag's value. `None` when no word
+    /// of the filled line holds the prompt.
+    pub extra_at: Option<usize>,
+    /// Whether the profile has a place for the first prompt, a `{prompt}`
+    /// slot, whether or not a prompt was given.
+    pub has_prompt_place: bool,
+    /// Whether the profile has a `{board_config}` slot.
+    pub uses_board_config: bool,
 }
 
 /// Why an agent type gives no start line.
@@ -1065,6 +1078,14 @@ fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault,
     })
 }
 
+/// A filled start line, with what [`AgentTypeStartLine`] tells of it.
+struct FilledLine {
+    words: Vec<LineWord>,
+    extra_at: Option<usize>,
+    has_prompt_place: bool,
+    uses_board_config: bool,
+}
+
 /// Fills `profile` with `values` from the component words in `words`: the
 /// before text first when it is not empty, then each filled word, each named
 /// by the row it came from.
@@ -1072,7 +1093,7 @@ fn filled_line(
     profile: &StartProfile,
     words: &Loaded,
     values: &Values<'_>,
-) -> Result<Vec<LineWord>, StartRowsError> {
+) -> Result<FilledLine, StartRowsError> {
     if let Some(fault) = profile_fault(&profile.before, &profile.components, words)? {
         screen_stored(fault.texts())?;
         return Err(StartRowsError::Profile {
@@ -1113,19 +1134,20 @@ fn filled_line(
         components: &places,
     };
     let filled = template
-        .words(values)
+        .fill(values)
         .map_err(|reason| StartRowsError::Unfilled {
             profile: profile.name.clone(),
             reason,
         })?;
-    let mut line = Vec::with_capacity(filled.len() + 1);
+    let mut line = Vec::with_capacity(filled.words.len() + 1);
     if !profile.before.is_empty() {
         line.push(LineWord {
             source: LineSource::Before,
             text: profile.before.clone(),
         });
     }
-    for (place, text) in filled {
+    let extra_at = filled.extra_at.map(|at| at + line.len());
+    for (place, text) in filled.words {
         let entry = profile.components.get(place).ok_or_else(|| {
             corrupt(
                 "start_profiles",
@@ -1138,7 +1160,12 @@ fn filled_line(
             text,
         });
     }
-    Ok(line)
+    Ok(FilledLine {
+        words: line,
+        extra_at,
+        has_prompt_place: template.holds_slot("prompt"),
+        uses_board_config: template.holds_slot("board_config"),
+    })
 }
 
 /// The profile `name` and the stored words of every component it names, read
@@ -1673,7 +1700,7 @@ impl SettingsDb {
                 Ok(read)
             })
             .await?;
-        filled_line(&profile, &words, values)
+        filled_line(&profile, &words, values).map(|line| line.words)
     }
 
     /// The line the start profile of the agent type `key` names makes with
@@ -1737,8 +1764,14 @@ impl SettingsDb {
             type_id: Some(agent_type.id.as_str()),
             ..*values
         };
-        let words = filled_line(&profile, &words, &values)?;
-        Ok(AgentTypeStartLine { agent_type, words })
+        let line = filled_line(&profile, &words, &values)?;
+        Ok(AgentTypeStartLine {
+            agent_type,
+            words: line.words,
+            extra_at: line.extra_at,
+            has_prompt_place: line.has_prompt_place,
+            uses_board_config: line.uses_board_config,
+        })
     }
 
     /// Deletes a start profile; `Ok(false)` when none was stored. The
