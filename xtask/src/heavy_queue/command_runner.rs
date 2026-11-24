@@ -95,7 +95,8 @@
 //! gives up the shared lock first; a pipe's write end cannot be dropped that way. As with the
 //! pipe, a process that closes every descriptor it inherited, and an app started through launchd,
 //! are unseen. An identity file with two numbers records no hold file, so its run has none.
-//! Nothing decides on the hold file yet. The fixture runner passes its children no hold file: it
+//! The scheduler's tick and the console's reconcile read the hold file, beside the output's lock
+//! and the held pipe (`service::console`). The fixture runner passes its children no hold file: it
 //! spawns with `POSIX_SPAWN_CLOEXEC_DEFAULT`, so a fixture job that ever gets one needs
 //! `posix_spawn_file_actions_addinherit_np` for it (see `fixture_runner/spawn.rs`).
 //!
@@ -729,8 +730,9 @@ impl CommandRunner {
         }
         // From here a folder, a file or a thread may exist, so every failure is uncertain. The
         // output, its identity file and the hold file are made before the spawn lock, so their
-        // syncs hold up no other start; std opens them close-on-exec, so no child of another
-        // start inherits them.
+        // syncs hold up no other start. std opens them close-on-exec, so no child of another
+        // start keeps them past its exec. A child another start forks meanwhile holds a copy
+        // until that exec; such a copy takes no lock, so it can only make a probe read held.
         let out = open_output(&output)?;
         let hold = hold_for_child(&output)?;
         let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1507,7 +1509,7 @@ fn open_regular(path: &Path, options: &mut fs::OpenOptions) -> io::Result<File> 
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other("the output path names no regular file"));
+        return Err(io::Error::other("the path names no regular file"));
     }
     Ok(file)
 }
@@ -1518,6 +1520,9 @@ pub(super) const OUTPUT_REPLACED: &str =
 /// Why the output probe refuses a run whose output has no identity file beside it.
 pub(super) const OUTPUT_ID_MISSING: &str = "the run's output identity file is missing, so the file at its path is not shown to be the \
      one its child got";
+/// Why the output and hold probes refuse a run whose identity file does not parse.
+pub(super) const OUTPUT_ID_UNPARSED: &str =
+    "the run's output identity file does not hold a device and an inode";
 /// Why the hold probe refuses a run whose identity file records no hold file: no lock of its
 /// child can be asked for.
 pub(super) const HOLD_ID_ABSENT: &str =
@@ -1574,13 +1579,24 @@ pub(super) fn hold_free_at(output: &Path) -> Result<bool, String> {
 
 /// A read-only open of the hold file beside `output`, through [`open_regular`], only while it has
 /// the inode the identity file records. The identity is read first, so a run started without a
-/// hold file gets [`HOLD_ID_ABSENT`].
+/// hold file gets [`HOLD_ID_ABSENT`]. A path that is gone, is a symlink or names no regular file
+/// gets [`HOLD_REPLACED`], as another inode does: no later reading of that path can pass.
 fn open_hold(output: &Path) -> Result<File, String> {
     let ino = read_output_id(output)?
         .hold_ino
         .ok_or_else(|| HOLD_ID_ABSENT.to_string())?;
-    let file = open_regular(&store::hold_path(output), File::options().read(true))
-        .map_err(|e| format!("cannot open the run's hold file: {e}"))?;
+    let file =
+        open_regular(&store::hold_path(output), File::options().read(true)).map_err(|e| {
+            // A path that is gone, is a symlink or names no regular file never reads free again.
+            let gone = e.kind() == io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ELOOP)
+                || e.raw_os_error().is_none();
+            if gone {
+                HOLD_REPLACED.to_string()
+            } else {
+                format!("cannot open the run's hold file: {e}")
+            }
+        })?;
     let meta = file
         .metadata()
         .map_err(|e| format!("cannot read the run's hold file: {e}"))?;
@@ -1591,11 +1607,14 @@ fn open_hold(output: &Path) -> Result<File, String> {
 }
 
 /// The run's hold file for its child: [`open_hold`]'s open moved to a descriptor at or above
-/// [`HELD_FD_FLOOR`], close-on-exec here, under a shared `flock`. The first open is closed before
-/// the return. The caller passes the descriptor to the child through [`hold_in_child`] and closes
-/// it once the command is dropped after the spawn, so no descriptor of the service holds the lock
-/// after it. Only `flock`: an fcntl record lock belongs to a process, and no child inherits it.
+/// [`HELD_FD_FLOOR`], close-on-exec here, under a shared `flock` ([`share_within`]). The first
+/// open is closed before the return, and so is the moved one on an error. The caller passes the
+/// descriptor to the child through [`hold_in_child`] and closes it once the command is dropped
+/// after the spawn, so no descriptor of the service holds the lock after it. Only `flock`: an
+/// fcntl record lock belongs to a process, and no child inherits it.
 fn hold_for_child(output: &Path) -> Result<OwnedFd, String> {
+    #[cfg(test)]
+    hold_steps::seen(hold_steps::HoldStep::Open);
     let file = open_hold(output)?;
     // SAFETY: `fcntl` with F_DUPFD_CLOEXEC reads only the descriptor it is given, which `file`
     // keeps open for the call.
@@ -1607,12 +1626,43 @@ fn hold_for_child(output: &Path) -> Result<OwnedFd, String> {
     // SAFETY: `moved` is a new descriptor that nothing else owns.
     let held = unsafe { OwnedFd::from_raw_fd(moved) };
     drop(file);
-    // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open for the call.
-    if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == -1 {
-        let e = io::Error::last_os_error();
-        return Err(format!("cannot lock the run's hold file: {e}"));
-    }
+    share_within(&held, HOLD_SHARE_BOUND)
+        .map_err(|e| format!("cannot lock the run's hold file: {e}"))?;
     Ok(held)
+}
+
+/// How long [`hold_for_child`] tries the hold file's shared lock while another holds it. A probe
+/// of the hold file ([`hold_free_at`]) holds its exclusive lock only between two calls
+/// ([`exclusive_at_once`]), so it is normally gone by the next try. The bound leaves room for a
+/// probing thread that the scheduler pauses between those calls, or for another probe that has
+/// just taken the lock again. It also keeps a process that holds the lock for good from holding up
+/// the start, which then fails as any other failed lock does.
+const HOLD_SHARE_BOUND: Duration = Duration::from_millis(50);
+/// The pause between two tries of the hold file's shared lock.
+const HOLD_SHARE_PAUSE: Duration = Duration::from_millis(1);
+
+/// Takes a shared `flock` on `held` without waiting, tried again every [`HOLD_SHARE_PAUSE`] while
+/// another open holds a lock or a signal cut the call, until `bound` has passed since the first
+/// refusal. Any other error, or the last try's, comes back.
+fn share_within(held: &OwnedFd, bound: Duration) -> io::Result<()> {
+    // Counted from the first refusal, so the try after it always comes.
+    let mut deadline = None;
+    loop {
+        #[cfg(test)]
+        hold_steps::seen(hold_steps::HoldStep::Share);
+        // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open for the
+        // call.
+        if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        let busy = matches!(e.raw_os_error(), Some(libc::EWOULDBLOCK | libc::EINTR));
+        let deadline = *deadline.get_or_insert_with(|| Instant::now() + bound);
+        if !busy || Instant::now() >= deadline {
+            return Err(e);
+        }
+        thread::sleep(HOLD_SHARE_PAUSE);
+    }
 }
 
 /// Whether an exclusive lock on `file` is granted at once, `Ok(false)` when another holds a lock.
@@ -1695,9 +1745,7 @@ fn read_output_id(output: &Path) -> Result<OutputId, String> {
     file.take(OUTPUT_ID_MAX + 1)
         .read_to_string(&mut text)
         .map_err(|e| format!("cannot read the run's output identity file: {e}"))?;
-    parse_output_id(&text).ok_or_else(|| {
-        "the run's output identity file does not hold a device and an inode".to_string()
-    })
+    parse_output_id(&text).ok_or_else(|| OUTPUT_ID_UNPARSED.to_string())
 }
 
 /// Writes the device and inode of `out`, the output file just made at `output`, and of `hold`,
@@ -2911,6 +2959,52 @@ pub(super) mod counted_kills {
     }
 }
 
+/// A test's look into [`hold_for_child`] on its own thread: once armed, a hook hears each step
+/// just before it is taken, so the test can replace the hold file or lock it at that moment.
+#[cfg(test)]
+mod hold_steps {
+    use std::cell::RefCell;
+
+    /// The step of [`super::hold_for_child`] that comes next.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum HoldStep {
+        /// The open of the hold file and the check of its inode.
+        Open,
+        /// One try of the shared lock.
+        Share,
+    }
+
+    type Hook = Box<dyn FnMut(HoldStep)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Disarms this thread's hook when dropped, so a test that fails leaves none armed.
+    pub(super) struct Armed;
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            HOOK.with_borrow_mut(|hook| *hook = None);
+        }
+    }
+
+    /// Arms `hook` on this thread until the returned guard is dropped.
+    pub(super) fn arm(hook: impl FnMut(HoldStep) + 'static) -> Armed {
+        HOOK.with_borrow_mut(|armed| *armed = Some(Box::new(hook)));
+        Armed
+    }
+
+    /// Tells this thread's hook, if one is armed, that `step` comes next.
+    pub(super) fn seen(step: HoldStep) {
+        HOOK.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(step);
+            }
+        });
+    }
+}
+
 /// A stand-in for a child forked during a probe: once a test arms it on its thread, each probe
 /// there leaves a duplicate of its descriptor open past its return. A duplicate shares the open
 /// file, as a forked copy does until its exec.
@@ -3280,8 +3374,10 @@ pub(crate) mod tests {
         let kernel = (OpenFilesOps::SYSTEM.kernel_max)().unwrap();
         // One above the soft limit where the hard limit and the kernel leave room, so the raise
         // acts; never below the soft limit, so nothing is lowered. Raising this process's own soft
-        // limit is harmless to the other tests in it: each may only open more descriptors, and
-        // none reads or counts the limit.
+        // limit is harmless to the other tests in it: each may only open more descriptors, and a
+        // test that reads the limit uses it only as the end of a scan of descriptors
+        // (`this_process_has_open`, or a child's loop that closes each one), which a higher
+        // limit only lengthens.
         let declared = before
             .soft
             .saturating_add(1)
@@ -3550,19 +3646,16 @@ pub(crate) mod tests {
             ready = ready.display(),
             pid = pid_file.display(),
         );
+        let helper = LeftHelper::new(pid_file.clone());
         let bound = Duration::from_millis(500);
         let runner = CommandRunner::new().with_group_bound(bound);
         let started = start(&runner, &dir, &script);
         started.result.as_ref().unwrap();
         let ended = started.end();
-        let left: i32 = fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let left = helper.pid();
         // SAFETY: `getpgid` only reads the process table.
         let left_group = unsafe { libc::getpgid(left) };
-        terminate_group(left).unwrap();
+        drop(helper);
         assert_eq!(left_group, left, "the grandchild leads a group of its own");
         assert_eq!(
             ended,
@@ -3594,19 +3687,16 @@ pub(crate) mod tests {
             ready = ready.display(),
             pid = pid_file.display(),
         );
+        let helper = LeftHelper::new(pid_file.clone());
         let bound = Duration::from_millis(500);
         let runner = CommandRunner::new().with_group_bound(bound);
         let started = start(&runner, &dir, &script);
         started.result.as_ref().unwrap();
         let ended = started.end();
-        let left: i32 = fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let left = helper.pid();
         // SAFETY: `getpgid` only reads the process table.
         let left_group = unsafe { libc::getpgid(left) };
-        terminate_group(left).unwrap();
+        drop(helper);
         assert_eq!(left_group, left, "the grandchild leads a group of its own");
         assert_eq!(
             ended,
@@ -3622,13 +3712,37 @@ pub(crate) mod tests {
         wait_group_empty(left);
     }
 
-    /// A process that left a run's group, ended with one SIGTERM to its own group when dropped,
-    /// whatever the test does. It is not this process's child, so its parent reaps it.
-    struct LeftHelper(i32);
+    /// A process that left a run's group, whose pid the run's script writes to `pid_file`, ended
+    /// with one SIGTERM to its own group when dropped, whatever the test does. A test makes it
+    /// before the run starts, so a panic at any later step still ends the helper once its pid is
+    /// written. A panic before the script writes the pid leaves the helper to its own 30 s end. It
+    /// is not this process's child, so its parent reaps it.
+    struct LeftHelper {
+        pid_file: PathBuf,
+    }
+
+    impl LeftHelper {
+        fn new(pid_file: PathBuf) -> Self {
+            Self { pid_file }
+        }
+
+        /// The helper's pid, which the run's script wrote before its end.
+        fn pid(&self) -> i32 {
+            self.written()
+                .expect("the run's script wrote the helper's pid")
+        }
+
+        /// The pid in the pid file, once one is written whole.
+        fn written(&self) -> Option<i32> {
+            fs::read_to_string(&self.pid_file).ok()?.trim().parse().ok()
+        }
+    }
 
     impl Drop for LeftHelper {
         fn drop(&mut self) {
-            let _ = terminate_group(self.0);
+            if let Some(pid) = self.written() {
+                let _ = terminate_group(pid);
+            }
         }
     }
 
@@ -3661,16 +3775,14 @@ pub(crate) mod tests {
     ) -> (Started, Heard, LeftHelper) {
         let ready = dir.path().join("ready");
         let pid_file = dir.path().join("pid");
+        let helper = LeftHelper::new(pid_file.clone());
         let script = helper_script(&ready, &pid_file, keeps_output);
         let started = start(runner, dir, &script);
         started.result.as_ref().unwrap();
         let ended = started.end();
-        let left: i32 = fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        (started, ended, LeftHelper(left))
+        // Fails here, not later, when the script never wrote the helper's pid.
+        helper.pid();
+        (started, ended, helper)
     }
 
     #[test]
@@ -3682,7 +3794,7 @@ pub(crate) mod tests {
             .with_group_bound(bound)
             .with_holder_reader(|path, own| lsof_holders_within(path, own, PATIENCE));
         let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
-        let left = helper.0;
+        let left = helper.pid();
         // SAFETY: `getpgid` only reads the process table.
         let left_group = unsafe { libc::getpgid(left) };
         assert_eq!(left_group, left, "the helper leads a group of its own");
@@ -3762,7 +3874,7 @@ pub(crate) mod tests {
             .with_group_bound(Duration::from_millis(500))
             .with_holder_reader(|path, own| lsof_holders_within(path, own, PATIENCE));
         let (started, ended, helper) = run_with_a_helper(&runner, &dir, true);
-        let left = helper.0;
+        let left = helper.pid();
         assert_eq!(
             ended,
             (
@@ -3804,7 +3916,7 @@ pub(crate) mod tests {
             .with_group_bound(Duration::from_millis(500))
             .with_holder_reader(timed_out);
         let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
-        let left = helper.0;
+        let left = helper.pid();
         assert_eq!(
             ended,
             (
@@ -6064,7 +6176,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = CommandRunner::new().with_group_bound(Duration::from_millis(500));
         let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
-        let left = helper.0;
+        let left = helper.pid();
         assert_eq!(
             ended,
             (
@@ -6099,7 +6211,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = CommandRunner::new().with_group_bound(Duration::from_millis(500));
         let (started, ended, helper) = run_with_a_helper(&runner, &dir, true);
-        let left = helper.0;
+        let left = helper.pid();
         assert_eq!(
             ended,
             (
@@ -6138,16 +6250,12 @@ pub(crate) mod tests {
             ready = ready.display(),
             pid = pid_file.display(),
         );
+        let helper = LeftHelper::new(pid_file.clone());
         let runner = CommandRunner::new().with_group_bound(Duration::from_millis(500));
         let started = start(&runner, &dir, &script);
         started.result.as_ref().unwrap();
         let ended = started.end();
-        let left: i32 = fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let helper = LeftHelper(left);
+        let left = helper.pid();
         assert_eq!(
             ended,
             (
@@ -6219,12 +6327,10 @@ pub(crate) mod tests {
         let target = dir.path().join("target");
         fs::write(&target, "").unwrap();
         std::os::unix::fs::symlink(&target, &hold).unwrap();
-        let probed = hold_free_at(&output);
-        assert!(
-            probed
-                .as_ref()
-                .is_err_and(|e| e.starts_with("cannot open the run's hold file")),
-            "a symlink is not followed: {probed:?}"
+        assert_eq!(
+            hold_free_at(&output),
+            Err(HOLD_REPLACED.to_string()),
+            "a symlink is not followed"
         );
 
         fs::remove_file(&hold).unwrap();
@@ -6240,20 +6346,17 @@ pub(crate) mod tests {
         let probed = got
             .recv_timeout(PATIENCE)
             .expect("the probe blocked on a FIFO");
-        assert!(
-            probed
-                .as_ref()
-                .is_err_and(|e| e.contains("no regular file")),
-            "a FIFO opens at once and is refused: {probed:?}"
+        assert_eq!(
+            probed,
+            Err(HOLD_REPLACED.to_string()),
+            "a FIFO opens at once and is refused"
         );
 
         fs::remove_file(&hold).unwrap();
-        let probed = hold_free_at(&output);
-        assert!(
-            probed
-                .as_ref()
-                .is_err_and(|e| e.starts_with("cannot open the run's hold file")),
-            "a gone file is not proven free: {probed:?}"
+        assert_eq!(
+            hold_free_at(&output),
+            Err(HOLD_REPLACED.to_string()),
+            "a gone file is not proven free"
         );
 
         let line = fs::read_to_string(&id_path).unwrap();
@@ -6380,5 +6483,272 @@ pub(crate) mod tests {
         );
         assert_eq!(forked_copies::kept(), 2);
         forked_copies::release();
+    }
+
+    /// A thread that holds an exclusive lock on the file at its path from when it is told until it
+    /// is told again, and answers each, as a probe of the hold file in another thread does.
+    struct ProbeHolder {
+        tell: mpsc::Sender<Option<bool>>,
+        heard: mpsc::Receiver<()>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl ProbeHolder {
+        fn new(path: PathBuf) -> Self {
+            let (tell, told) = mpsc::channel::<Option<bool>>();
+            let (answer, heard) = mpsc::channel();
+            let thread = thread::spawn(move || {
+                let mut held: Option<File> = None;
+                while let Ok(Some(lock)) = told.recv() {
+                    if lock {
+                        let file = File::open(&path).unwrap();
+                        let fd = file.as_raw_fd();
+                        // SAFETY: `flock` reads only the descriptor it is given, which `file`
+                        // keeps open for the call.
+                        let locked = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+                        assert_eq!(locked, 0, "the probe's lock is granted");
+                        held = Some(file);
+                    } else if let Some(file) = held.take() {
+                        // Given back before the close, so a copy another test's fork made cannot
+                        // keep it.
+                        // SAFETY: as above.
+                        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+                    }
+                    if answer.send(()).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                tell,
+                heard,
+                thread: Some(thread),
+            }
+        }
+
+        fn say(&self, lock: bool) {
+            self.tell.send(Some(lock)).unwrap();
+            self.heard
+                .recv_timeout(PATIENCE)
+                .expect("the probe's thread answers");
+        }
+
+        /// Takes the exclusive lock, once the thread says it holds it.
+        fn lock(&self) {
+            self.say(true);
+        }
+
+        /// Gives the lock back and closes the file, once the thread says it did.
+        fn unlock(&self) {
+            self.say(false);
+        }
+    }
+
+    impl Drop for ProbeHolder {
+        fn drop(&mut self) {
+            let _ = self.tell.send(None);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// Arms a hook that counts the tries of the hold file's shared lock and calls `on_try` with
+    /// each try's number, from 1, just before it.
+    fn count_share_tries(
+        mut on_try: impl FnMut(u32) + 'static,
+    ) -> (hold_steps::Armed, std::rc::Rc<Cell<u32>>) {
+        let tries = std::rc::Rc::new(Cell::new(0));
+        let counted = std::rc::Rc::clone(&tries);
+        let armed = hold_steps::arm(move |step| {
+            if step == hold_steps::HoldStep::Share {
+                counted.set(counted.get() + 1);
+                on_try(counted.get());
+            }
+        });
+        (armed, tries)
+    }
+
+    /// Puts a new empty file at `path` in one rename, so it gets an inode of its own while the
+    /// old one is still allocated.
+    fn replace_file(path: &Path) {
+        let new = path.with_extension("new");
+        fs::write(&new, "").unwrap();
+        fs::rename(&new, path).unwrap();
+    }
+
+    /// Asserts that `started` failed uncertain with a reason `check` accepts, recorded no spawn,
+    /// ran nothing and left no descriptor of its output or its hold file open.
+    fn assert_uncertain_and_closed(dir: &TempDir, started: &Started, check: impl Fn(&str) -> bool) {
+        match &started.result {
+            Err(StartError::Uncertain(why)) => assert!(check(why), "{why}"),
+            other => panic!("not an uncertain start: {other:?}"),
+        }
+        assert!(
+            started.spawned.lock().unwrap().is_none(),
+            "no spawn was recorded"
+        );
+        assert!(!dir.path().join("ran").exists(), "the command never ran");
+        assert!(
+            !this_process_has_open(&store::hold_path(&started.output)),
+            "no descriptor of the hold file is left"
+        );
+        assert!(
+            !this_process_has_open(&started.output),
+            "nor of the output file"
+        );
+    }
+
+    #[test]
+    fn a_probe_that_holds_the_hold_file_for_a_moment_does_not_fail_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = store::hold_path(&dir.path().join("run").join("output.log"));
+        let holder = std::rc::Rc::new(ProbeHolder::new(hold));
+        let probe = std::rc::Rc::clone(&holder);
+        // A probe holds its lock at the first try and has given it back by the second.
+        let (armed, tries) = count_share_tries(move |tried| match tried {
+            1 => probe.lock(),
+            2 => probe.unlock(),
+            _ => {}
+        });
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "exit 0");
+        drop(armed);
+        drop(holder);
+        started.result.as_ref().unwrap();
+        assert_eq!(
+            tries.get(),
+            2,
+            "the first try found the probe's lock, and the second took the shared lock"
+        );
+        assert_eq!(started.end(), (Final::Released(0), None));
+        finish(&runner, &started);
+    }
+
+    #[test]
+    fn a_hold_file_locked_past_the_bound_fails_the_start_and_leaves_no_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = store::hold_path(&dir.path().join("run").join("output.log"));
+        let holder = std::rc::Rc::new(ProbeHolder::new(hold));
+        let probe = std::rc::Rc::clone(&holder);
+        // A working bound ends the tries within about bound / pause of the first refusal.
+        let most = 2 + (HOLD_SHARE_BOUND.as_millis() / HOLD_SHARE_PAUSE.as_millis()) as u32;
+        let (armed, tries) = count_share_tries(move |tried| {
+            if tried == 1 {
+                probe.lock();
+            }
+            assert!(tried <= most, "the tries outlived the bound");
+        });
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "touch ran");
+        drop(armed);
+        holder.unlock();
+        drop(holder);
+        assert!(tries.get() > 1, "the lock was tried again within the bound");
+        assert_uncertain_and_closed(&dir, &started, |why| {
+            why.starts_with("cannot lock the run's hold file: ")
+        });
+        runner.join_owners(PATIENCE).unwrap();
+    }
+
+    #[test]
+    fn a_start_whose_hold_file_already_stands_is_uncertain_and_spawns_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = store::hold_path(&dir.path().join("run").join("output.log"));
+        fs::create_dir_all(hold.parent().unwrap()).unwrap();
+        fs::write(&hold, "").unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "touch ran");
+        let named = hold.display().to_string();
+        assert_uncertain_and_closed(&dir, &started, |why| {
+            why.starts_with("cannot make ") && why.contains(&named)
+        });
+        runner.join_owners(PATIENCE).unwrap();
+    }
+
+    #[test]
+    fn a_start_whose_hold_file_is_replaced_before_the_hold_step_is_uncertain_and_spawns_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = store::hold_path(&dir.path().join("run").join("output.log"));
+        let replaced = hold.clone();
+        let armed = hold_steps::arm(move |step| {
+            if step == hold_steps::HoldStep::Open {
+                replace_file(&replaced);
+            }
+        });
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "touch ran");
+        drop(armed);
+        assert_uncertain_and_closed(&dir, &started, |why| why == HOLD_REPLACED);
+        runner.join_owners(PATIENCE).unwrap();
+    }
+
+    /// An operator job of `script` in `dir`, as the operator job's own tests make one.
+    fn job(dir: &Path, script: &str) -> crate::heavy_queue::operator_job::Prepared {
+        crate::heavy_queue::operator_job::Prepared {
+            program: PathBuf::from(SH),
+            args: vec!["-c".into(), script.into()],
+            cwd: dir.to_path_buf(),
+            env: BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]),
+            marker: None,
+            marker_wait: Duration::ZERO,
+            max_secs: None,
+            kill_grace: Duration::from_millis(200),
+        }
+    }
+
+    /// Runs `job` with its output at `output` to its end, and asserts that it did not start, for a
+    /// reason `check` accepts, heard no spawn, ran nothing and left no descriptor of its output or
+    /// its hold file open.
+    fn assert_job_not_started(dir: &TempDir, output: &Path, check: impl Fn(&str) -> bool) {
+        use crate::heavy_queue::operator_job::{JobEnd, run_to_end};
+        let job = job(dir.path(), "touch ran");
+        let heard = Cell::new(false);
+        let (end, open) = run_to_end(
+            &job,
+            output,
+            OutputBound::RUN,
+            |_| heard.set(true),
+            |_, _| {},
+            |_| panic!("nothing killed"),
+        );
+        match &end {
+            JobEnd::NotStarted(why) => assert!(check(why), "{why}"),
+            other => panic!("not a job that did not start: {other:?}"),
+        }
+        assert!(open.is_none());
+        assert!(!heard.get(), "no spawn was heard");
+        assert!(!dir.path().join("ran").exists(), "the job never ran");
+        assert!(
+            !this_process_has_open(&store::hold_path(output)),
+            "no descriptor of the hold file is left"
+        );
+        assert!(!this_process_has_open(output), "nor of the output file");
+    }
+
+    #[test]
+    fn an_operator_job_whose_hold_file_already_stands_does_not_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("job").join("output.log");
+        let hold = store::hold_path(&output);
+        fs::create_dir_all(hold.parent().unwrap()).unwrap();
+        fs::write(&hold, "").unwrap();
+        let named = hold.display().to_string();
+        assert_job_not_started(&dir, &output, |why| {
+            why.starts_with("cannot make ") && why.contains(&named)
+        });
+    }
+
+    #[test]
+    fn an_operator_job_whose_hold_file_is_replaced_before_the_hold_step_does_not_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("job").join("output.log");
+        let replaced = store::hold_path(&output);
+        let _armed = hold_steps::arm(move |step| {
+            if step == hold_steps::HoldStep::Open {
+                replace_file(&replaced);
+            }
+        });
+        assert_job_not_started(&dir, &output, |why| why == HOLD_REPLACED);
     }
 }

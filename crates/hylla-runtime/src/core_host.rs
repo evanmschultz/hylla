@@ -1,19 +1,34 @@
-//! The core's start and tick registry, and a host for tests.
+//! The core's start and tick registry, and the two hosts that call it.
 //!
 //! A piece of the core registers a function to call at start, a function to call on a tick, or
-//! both. A host calls them with a time it is given. Nothing here reads a clock, sets a timer or
-//! starts a process: the host owns when calls happen, and this module only says what runs.
+//! both. A host calls them with a time. Each function returns the next time it wants to be woken,
+//! or `None`, so a host can sleep until then instead of polling.
 //!
-//! Each function returns the next time it wants to be woken, or `None`. A host call reports the
-//! earliest such time among all pieces, so the real host can sleep until then instead of polling.
+//! [`TestHost`](crate::core_host::TestHost) reads no clock, sets no timer and starts no thread: a
+//! test gives it each time and it calls the pieces one after another.
+//! [`CoreHost`](crate::core_host::CoreHost) is the real host. It runs on its own thread with its
+//! own runtimes, reads the time from the [`HostClock`](crate::core_host::HostClock) it is given,
+//! runs each call as its own task with a time limit, and says everything through one report
+//! function. Nothing in this module starts a process:
+//! [`ForkLock`](crate::core_host::ForkLock) names the lock a piece that does must hold.
 //!
 //! A piece's name is a `&'static str`: pieces are fixed parts of the core, named in its code.
 
+use std::any::Any;
 use std::error::Error;
 use std::future::Future;
-use std::time::SystemTime;
+use std::io;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
+use futures::stream::{FuturesUnordered, StreamExt};
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+use tokio::task::JoinError;
 
 /// The error a piece's function returned, kept whole.
 type PieceError = Box<dyn Error + Send + Sync + 'static>;
@@ -21,7 +36,8 @@ type PieceError = Box<dyn Error + Send + Sync + 'static>;
 /// What a registered function gives back: the next time it wants to be woken, or `None`.
 type PieceResult = Result<Option<SystemTime>, PieceError>;
 
-type PieceFn = Box<dyn Fn(SystemTime) -> BoxFuture<'static, PieceResult> + Send + Sync>;
+/// A registered function. Shared, so the real host can call it inside a task of its own.
+type PieceFn = Arc<dyn Fn(SystemTime) -> BoxFuture<'static, PieceResult> + Send + Sync>;
 
 /// A piece whose function failed, named with the error it returned.
 #[derive(Debug, thiserror::Error)]
@@ -64,10 +80,10 @@ impl HostCall {
 
 /// The functions the core calls at its start and on each tick.
 ///
-/// A host call runs the functions one after another on the caller's task. A returned error is
-/// recorded and the rest still run. A panic is not caught: it ends the call, and the later
-/// functions do not run. A function that never returns holds the whole call. Time limits and
-/// panic handling belong to the core's real host.
+/// A [`TestHost`] call runs the functions one after another on the caller's task. A returned
+/// error is recorded and the rest still run. A panic is not caught: it ends the call, and the
+/// later functions do not run. A function that never returns holds the whole call. [`CoreHost`]
+/// runs each call as its own task, with a time limit, and reports a panic.
 #[derive(Default)]
 pub struct CoreRegistry {
     starts: Vec<(&'static str, PieceFn)>,
@@ -88,7 +104,7 @@ impl CoreRegistry {
         Fut: Future<Output = Result<Option<SystemTime>, E>> + Send + 'static,
         E: Error + Send + Sync + 'static,
     {
-        self.starts.push((piece, boxed(f)));
+        self.starts.push((piece, piece_fn(f)));
     }
 
     /// Registers `f` to run on each tick, given the tick's time.
@@ -98,7 +114,7 @@ impl CoreRegistry {
         Fut: Future<Output = Result<Option<SystemTime>, E>> + Send + 'static,
         E: Error + Send + Sync + 'static,
     {
-        self.ticks.push((piece, boxed(f)));
+        self.ticks.push((piece, piece_fn(f)));
     }
 
     /// Calls every start function once, in registration order, with `now`.
@@ -112,13 +128,13 @@ impl CoreRegistry {
     }
 }
 
-fn boxed<F, Fut, E>(f: F) -> PieceFn
+fn piece_fn<F, Fut, E>(f: F) -> PieceFn
 where
     F: Fn(SystemTime) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Option<SystemTime>, E>> + Send + 'static,
     E: Error + Send + Sync + 'static,
 {
-    Box::new(move |now| {
+    Arc::new(move |now| {
         let fut = f(now);
         Box::pin(async move { fut.await.map_err(PieceError::from) })
     })
@@ -141,7 +157,7 @@ async fn call_each(pieces: &[(&'static str, PieceFn)], now: SystemTime) -> HostC
 /// A host for tests: no process, no timer, no clock. The test drives it with the times it builds.
 ///
 /// It runs the start functions on its first `start` only. It does not check that `start` came
-/// before `tick`: the core's real host owns that order.
+/// before `tick`: [`CoreHost`] owns that order.
 pub struct TestHost {
     registry: CoreRegistry,
     started: bool,
@@ -171,5 +187,538 @@ impl TestHost {
     /// Calls every tick function once, with `now`.
     pub async fn tick(&mut self, now: SystemTime) -> HostCall {
         self.registry.call_ticks(now).await
+    }
+}
+
+/// The clock the real host reads and sleeps on.
+///
+/// The host owns both halves, so a test can give it a clock it drives by hand.
+pub trait HostClock: Send + Sync + 'static {
+    /// The wall-clock time now.
+    fn now(&self) -> SystemTime;
+
+    /// A future that completes once the clock reaches `at`. It completes at once when `at` has
+    /// passed.
+    fn sleep_until(&self, at: SystemTime) -> BoxFuture<'static, ()>;
+}
+
+/// The machine's clock: [`SystemTime::now`] and tokio's timer.
+///
+/// tokio's timer counts time the machine is awake, so after the machine sleeps a timer can fire
+/// late. The host never sleeps longer than [`HostLimits::longest_sleep`] at once, which bounds
+/// that lateness.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl HostClock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+
+    fn sleep_until(&self, at: SystemTime) -> BoxFuture<'static, ()> {
+        let wait = at
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO);
+        Box::pin(tokio::time::sleep(wait))
+    }
+}
+
+/// The one lock every fork in the process that hosts the core must hold.
+///
+/// A child forked between a file's open and its close-on-exec mark inherits that file, such as a
+/// terminal's descriptor. So the code that opens such a file and the code that starts a process
+/// both hold this lock: a piece that starts a process holds it across the fork. Clones share one
+/// lock. The lock guards no data, so a poisoned lock is still taken.
+#[derive(Debug, Clone, Default)]
+pub struct ForkLock(Arc<Mutex<()>>);
+
+impl ForkLock {
+    /// A new lock, shared by its clones only.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Takes the lock, waiting while another holder has it.
+    pub fn hold(&self) -> MutexGuard<'_, ()> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `other` is the same lock as this one.
+    #[must_use]
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Which registered function a report is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallKind {
+    /// The function registered with [`CoreRegistry::on_start`].
+    Start,
+    /// The function registered with [`CoreRegistry::on_tick`].
+    Tick,
+}
+
+/// Everything the real host has to say, given to its report function.
+#[derive(Debug)]
+pub enum HostReport {
+    /// The host began, at this time. Its start functions are called next.
+    Started {
+        /// The clock's time, given to every start function.
+        at: SystemTime,
+    },
+    /// The host woke to call the tick functions, at this time.
+    Woke {
+        /// The clock's time, given to every tick function called at this wake.
+        at: SystemTime,
+    },
+    /// A call returned.
+    Ran {
+        /// The name the piece registered under.
+        piece: &'static str,
+        /// Which of its functions ran.
+        call: CallKind,
+        /// The next time the piece wants to be woken, or `None`.
+        wake_at: Option<SystemTime>,
+    },
+    /// A call returned an error.
+    Failed {
+        /// The name the piece registered under.
+        piece: &'static str,
+        /// Which of its functions failed.
+        call: CallKind,
+        /// The error the function returned.
+        error: PieceError,
+    },
+    /// A call panicked. The other pieces go on.
+    Panicked {
+        /// The name the piece registered under.
+        piece: &'static str,
+        /// Which of its functions panicked.
+        call: CallKind,
+        /// The panic's message, when it was a string.
+        message: Option<String>,
+    },
+    /// A call is still running past [`HostLimits::piece_limit`]. It is not stopped: it goes on
+    /// until it returns, and the piece is not called again before then.
+    Overdue {
+        /// The name the piece registered under.
+        piece: &'static str,
+        /// Which of its functions is still running.
+        call: CallKind,
+        /// The time the call was given.
+        called_at: SystemTime,
+    },
+    /// The host saw its stop and calls nothing more.
+    Stopped,
+}
+
+/// The function the real host says everything through. The host itself never prints.
+pub type ReportFn = Box<dyn Fn(HostReport) + Send>;
+
+/// The real host's time limits.
+#[derive(Debug, Clone, Copy)]
+pub struct HostLimits {
+    /// The longest the host sleeps at once, even when no piece asked for a time. It is also the
+    /// most the host is late after the wall clock jumps forward, as when the machine sleeps. It
+    /// must be above zero: [`CoreHost::spawn`] refuses zero.
+    pub longest_sleep: Duration,
+    /// How long one call may run before the host reports it overdue.
+    pub piece_limit: Duration,
+    /// How long shutdown waits for the runtime's tasks. [`CoreHost::shutdown`] waits at most
+    /// twice this.
+    pub shutdown_limit: Duration,
+}
+
+/// What the real host is given besides its registry.
+pub struct HostConfig {
+    /// The host's time limits.
+    pub limits: HostLimits,
+    /// The clock the host reads and sleeps on.
+    pub clock: Arc<dyn HostClock>,
+    /// The function the host reports everything through.
+    pub report: ReportFn,
+    /// The process's fork lock, handed out by [`CoreHost::fork_lock`].
+    pub fork_lock: ForkLock,
+}
+
+/// How [`CoreHost::shutdown`] ended.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownOutcome {
+    /// The host's loop ended and its runtime shut down within the limit. A call still blocking
+    /// its thread may go on after this.
+    Finished,
+    /// The host's thread did not end within the bound. It is left to end by itself.
+    TimedOut,
+}
+
+/// The core's real host: one per process that hosts the core, started once.
+///
+/// It runs on its own thread and needs no runtime from its caller. Its calls run on its own
+/// runtime of two worker threads, so one call that blocks its thread does not stall the rest. Two
+/// calls that block at once take both workers, and then the other calls wait. Its loop runs on a
+/// third, single-thread runtime that drives its own timer, so the loop still wakes and reports
+/// overdue calls while every worker blocks.
+///
+/// The host calls every start function once, with the time it began. Ticks begin once every
+/// start call has returned or passed the piece limit. Then the host calls every tick function at
+/// the earliest time any call asked for, and at least once every
+/// [`HostLimits::longest_sleep`]. A wake time a call asks for counts only when it is later than
+/// the time that call was given, so a piece cannot make the host call it without pause. When the
+/// wall clock jumps back past the last wake, the host wakes at once, and a running call's limit
+/// counts from no later than the time after the jump.
+///
+/// Each call runs as its own task. A call past [`HostLimits::piece_limit`] is reported overdue
+/// and the host goes on; it does not stop the call. A piece whose last call is still running is
+/// not called again. At each later wake it is reported overdue again, until it returns. A piece
+/// whose own start is still running gets no tick call until that start returns.
+///
+/// A panicking call is reported through its task's join error, and the other pieces go on. This
+/// works only where panics unwind. A build with `panic = "abort"`, as the shipped app's release
+/// profile is, ends the whole process at a panic. Whether release builds unwind is the
+/// developer's open decision.
+///
+/// Dropping the host tells it to stop and does not wait. [`CoreHost::shutdown`] stops it and
+/// waits within a bound. Either way a call still running is left: a task is dropped when the
+/// runtime shuts down, and work that blocks its thread goes on until it returns.
+pub struct CoreHost {
+    stop: Option<oneshot::Sender<()>>,
+    done: mpsc::Receiver<()>,
+    thread: JoinHandle<()>,
+    shutdown_limit: Duration,
+    fork_lock: ForkLock,
+}
+
+impl CoreHost {
+    /// Starts the host over `registry` on a new thread and returns its handle.
+    ///
+    /// # Errors
+    ///
+    /// When `longest_sleep` is zero, or a runtime or the thread cannot be made.
+    pub fn spawn(registry: CoreRegistry, config: HostConfig) -> io::Result<Self> {
+        if config.limits.longest_sleep.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the core host's longest sleep must be above zero",
+            ));
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("core-host-worker")
+            .enable_time()
+            .build()?;
+        let loop_runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()?;
+        let (stop, stop_seen) = oneshot::channel();
+        let (done_tx, done) = mpsc::channel();
+        let shutdown_limit = config.limits.shutdown_limit;
+        let fork_lock = config.fork_lock.clone();
+        let host = HostLoop::new(registry, config, runtime.handle().clone());
+        let thread = std::thread::Builder::new()
+            .name("core-host".to_owned())
+            .spawn(move || {
+                // A panic in the report function ends the loop. It is caught so the runtime
+                // still shuts down within its limit and the handle still hears the end.
+                let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                    loop_runtime.block_on(host.run(stop_seen));
+                }));
+                runtime.shutdown_timeout(shutdown_limit);
+                // The handle may be gone already; then nobody waits for this.
+                let _ = done_tx.send(());
+            })?;
+        Ok(Self {
+            stop: Some(stop),
+            done,
+            thread,
+            shutdown_limit,
+            fork_lock,
+        })
+    }
+
+    /// The process's fork lock, the one the host was given.
+    #[must_use]
+    pub fn fork_lock(&self) -> ForkLock {
+        self.fork_lock.clone()
+    }
+
+    /// Stops the host and waits at most twice [`HostLimits::shutdown_limit`]: once for its loop
+    /// to see the stop, once for its runtime's tasks. It never waits for a call that blocks.
+    pub fn shutdown(mut self) -> ShutdownOutcome {
+        drop(self.stop.take());
+        match self
+            .done
+            .recv_timeout(self.shutdown_limit.saturating_mul(2))
+        {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The thread has ended or sent its last message, so this join returns at once.
+                let _ = self.thread.join();
+                ShutdownOutcome::Finished
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => ShutdownOutcome::TimedOut,
+        }
+    }
+}
+
+/// A call that has not returned yet.
+struct Running {
+    called_at: SystemTime,
+    /// `None` when the limit is past the end of time: the call is never overdue.
+    deadline: Option<SystemTime>,
+    /// Whether it was reported overdue at least once.
+    overdue_seen: bool,
+}
+
+struct Piece {
+    name: &'static str,
+    f: PieceFn,
+    running: Option<Running>,
+}
+
+/// A call that ended: which piece, and its task's outcome.
+type Finished = (CallKind, usize, Result<PieceResult, JoinError>);
+
+type InFlight = FuturesUnordered<BoxFuture<'static, Finished>>;
+
+/// The real host's loop and state, run on the host's own thread.
+struct HostLoop {
+    clock: Arc<dyn HostClock>,
+    report: ReportFn,
+    limits: HostLimits,
+    /// The runtime the calls run on, apart from the loop's own.
+    calls: Handle,
+    starts: Vec<Piece>,
+    ticks: Vec<Piece>,
+    in_flight: InFlight,
+    last_round: SystemTime,
+    /// The earliest wake time a call asked for since the last round.
+    asked: Option<SystemTime>,
+}
+
+impl HostLoop {
+    fn new(registry: CoreRegistry, config: HostConfig, calls: Handle) -> Self {
+        let pieces = |list: Vec<(&'static str, PieceFn)>| -> Vec<Piece> {
+            list.into_iter()
+                .map(|(name, f)| Piece {
+                    name,
+                    f,
+                    running: None,
+                })
+                .collect()
+        };
+        Self {
+            clock: config.clock,
+            report: config.report,
+            limits: config.limits,
+            calls,
+            starts: pieces(registry.starts),
+            ticks: pieces(registry.ticks),
+            in_flight: FuturesUnordered::new(),
+            last_round: SystemTime::UNIX_EPOCH,
+            asked: None,
+        }
+    }
+
+    async fn run(mut self, mut stop: oneshot::Receiver<()>) {
+        let began = self.clock.now();
+        (self.report)(HostReport::Started { at: began });
+        self.last_round = began;
+        for index in 0..self.starts.len() {
+            self.call(CallKind::Start, index, began);
+        }
+        loop {
+            let now = self.clock.now();
+            let sleep = match self.step(now) {
+                Some(at) => self.clock.sleep_until(at),
+                None => Box::pin(futures::future::pending()),
+            };
+            tokio::select! {
+                biased;
+                _ = &mut stop => break,
+                Some(finished) = self.in_flight.next(), if !self.in_flight.is_empty() => {
+                    self.finish(finished);
+                }
+                () = sleep => {}
+            }
+        }
+        (self.report)(HostReport::Stopped);
+    }
+
+    /// Does what is due at `now` and returns when to look again.
+    fn step(&mut self, now: SystemTime) -> Option<SystemTime> {
+        self.cap_deadlines(now);
+        let round_due = now < self.last_round || self.next_round().is_some_and(|at| at <= now);
+        if self.starts_settled(now) && round_due {
+            self.round(now);
+        } else {
+            self.report_overdue(now, false);
+        }
+        let mut target = later(now, self.limits.longest_sleep);
+        if self.starts_settled(now) {
+            target = earliest(target, self.next_round());
+        }
+        for piece in self.starts.iter().chain(&self.ticks) {
+            if let Some(running) = &piece.running
+                && !running.overdue_seen
+            {
+                target = earliest(target, running.deadline);
+            }
+        }
+        target
+    }
+
+    /// Brings each running call's deadline to at most one piece limit from `now`. Only a backward
+    /// jump of the wall clock moves a deadline that far out.
+    fn cap_deadlines(&mut self, now: SystemTime) {
+        let Some(cap) = later(now, self.limits.piece_limit) else {
+            return;
+        };
+        for piece in self.starts.iter_mut().chain(self.ticks.iter_mut()) {
+            if let Some(running) = &mut piece.running
+                && running.deadline.is_some_and(|at| at > cap)
+            {
+                running.deadline = Some(cap);
+            }
+        }
+    }
+
+    fn next_round(&self) -> Option<SystemTime> {
+        earliest(
+            later(self.last_round, self.limits.longest_sleep),
+            self.asked,
+        )
+    }
+
+    /// Whether every start call has returned or passed the piece limit.
+    fn starts_settled(&self, now: SystemTime) -> bool {
+        self.starts.iter().all(|piece| {
+            piece
+                .running
+                .as_ref()
+                .is_none_or(|running| running.deadline.is_some_and(|at| at <= now))
+        })
+    }
+
+    /// One wake: reports every overdue call, then calls each tick function not held.
+    fn round(&mut self, now: SystemTime) {
+        (self.report)(HostReport::Woke { at: now });
+        self.report_overdue(now, true);
+        let free: Vec<usize> = self
+            .ticks
+            .iter()
+            .enumerate()
+            .filter(|(_, piece)| piece.running.is_none() && !self.start_running(piece.name))
+            .map(|(index, _)| index)
+            .collect();
+        for index in free {
+            self.call(CallKind::Tick, index, now);
+        }
+        self.last_round = now;
+        self.asked = None;
+    }
+
+    /// Whether the start function of the piece named `name` is still running.
+    fn start_running(&self, name: &str) -> bool {
+        self.starts
+            .iter()
+            .any(|start| start.name == name && start.running.is_some())
+    }
+
+    /// Reports each call past its deadline: every one when `again`, else only those not yet
+    /// reported.
+    fn report_overdue(&mut self, now: SystemTime, again: bool) {
+        let kinds = [
+            (CallKind::Start, &mut self.starts),
+            (CallKind::Tick, &mut self.ticks),
+        ];
+        for (call, pieces) in kinds {
+            for piece in pieces.iter_mut() {
+                if let Some(running) = &mut piece.running
+                    && running.deadline.is_some_and(|at| at <= now)
+                    && (again || !running.overdue_seen)
+                {
+                    running.overdue_seen = true;
+                    (self.report)(HostReport::Overdue {
+                        piece: piece.name,
+                        call,
+                        called_at: running.called_at,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Starts one call as its own task. The function itself is called inside the task, so a
+    /// function that blocks before it returns its future holds a worker, not the loop.
+    fn call(&mut self, call: CallKind, index: usize, now: SystemTime) {
+        let deadline = later(now, self.limits.piece_limit);
+        let piece = &mut self.pieces_mut(call)[index];
+        piece.running = Some(Running {
+            called_at: now,
+            deadline,
+            overdue_seen: false,
+        });
+        let f = Arc::clone(&piece.f);
+        let task = self.calls.spawn(async move { f(now).await });
+        self.in_flight
+            .push(Box::pin(async move { (call, index, task.await) }));
+    }
+
+    fn finish(&mut self, (call, index, outcome): Finished) {
+        let piece = &mut self.pieces_mut(call)[index];
+        let called_at = piece.running.take().map(|running| running.called_at);
+        let piece = piece.name;
+        let report = match outcome {
+            Ok(Ok(wake_at)) => {
+                let asked = wake_at.filter(|at| called_at.is_none_or(|given| *at > given));
+                self.asked = earliest(self.asked, asked);
+                HostReport::Ran {
+                    piece,
+                    call,
+                    wake_at,
+                }
+            }
+            Ok(Err(error)) => HostReport::Failed { piece, call, error },
+            // The host aborts no task, and the calls' runtime outlives the loop, so a join
+            // error here is a panic.
+            Err(join) => HostReport::Panicked {
+                piece,
+                call,
+                message: join.try_into_panic().ok().and_then(panic_message),
+            },
+        };
+        (self.report)(report);
+    }
+
+    fn pieces_mut(&mut self, call: CallKind) -> &mut [Piece] {
+        match call {
+            CallKind::Start => &mut self.starts,
+            CallKind::Tick => &mut self.ticks,
+        }
+    }
+}
+
+/// `at` plus `by`, or `None` past the end of time.
+fn later(at: SystemTime, by: Duration) -> Option<SystemTime> {
+    at.checked_add(by)
+}
+
+/// The earlier of two times, where `None` is never.
+fn earliest(a: Option<SystemTime>, b: Option<SystemTime>) -> Option<SystemTime> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+fn panic_message(payload: Box<dyn Any + Send>) -> Option<String> {
+    match payload.downcast::<String>() {
+        Ok(message) => Some(*message),
+        Err(payload) => payload
+            .downcast_ref::<&str>()
+            .map(|message| (*message).to_owned()),
     }
 }

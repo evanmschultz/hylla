@@ -446,7 +446,8 @@ impl Slots for TwoSlots {
 
 /// A process table that is only a map: every group not listed reads empty, every pid not listed
 /// is gone, a pid in `start_errnos` cannot be read, and a group in `unreadable` cannot be read
-/// whole. A SIGTERM is noted in `terms` and reaches a real group only when it is in `own`.
+/// whole. Output and hold files read as `outputs` and `holds` say. A SIGTERM is noted in `terms`
+/// and reaches a real group only when it is in `own`.
 #[derive(Default)]
 pub(super) struct FakeProcesses {
     pub(super) state: Mutex<ProcState>,
@@ -468,6 +469,8 @@ pub(super) struct ProcState {
     pub(super) own: Vec<i32>,
     /// How a run's output file reads.
     pub(super) outputs: OutputProbe,
+    /// How a run's hold file reads.
+    pub(super) holds: HoldProbe,
 }
 
 /// How the stand-in table reads a run's output file.
@@ -476,6 +479,22 @@ pub(super) enum OutputProbe {
     /// Every output file reads free, so a test that makes no output file keeps its proof.
     #[default]
     Free,
+    /// The real probe of the file's lock.
+    Real,
+    /// Every output file reads held, as while a process outside the run's group keeps it.
+    Held,
+}
+
+/// How the stand-in table reads a run's hold file.
+#[derive(Default, Clone)]
+pub(super) enum HoldProbe {
+    /// Every hold file reads free, so a test that makes no hold file keeps its proof.
+    #[default]
+    Free,
+    /// Every hold file reads held, as while a process outside the run's group keeps it locked.
+    Held,
+    /// Every probe fails with this error, as the real probe gives it.
+    Fails(String),
     /// The real probe of the file's lock.
     Real,
 }
@@ -502,6 +521,17 @@ impl Processes for FakeProcesses {
         match outputs {
             OutputProbe::Free => Ok(true),
             OutputProbe::Real => crate::heavy_queue::command_runner::output_free_at(path),
+            OutputProbe::Held => Ok(false),
+        }
+    }
+
+    fn hold_free(&self, path: &Path) -> std::result::Result<bool, String> {
+        let holds = self.state.lock().unwrap().holds.clone();
+        match holds {
+            HoldProbe::Free => Ok(true),
+            HoldProbe::Held => Ok(false),
+            HoldProbe::Fails(e) => Err(e),
+            HoldProbe::Real => crate::heavy_queue::command_runner::hold_free_at(path),
         }
     }
 
