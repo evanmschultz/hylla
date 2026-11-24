@@ -6,11 +6,17 @@ product feature. This file holds what must be in view at every start.
 
 ## Standing order
 
-- Each app update bumps the version by one patch step (0.0.2, 0.0.3, ...); orch does it as part of
-  the install duty. At release, when the repository moves to the hylla-up organisation, every
-  version goes back to 0.0.1. (Developer, 2026-11-23, on card
-  build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23: "We should bump the
-  version nums starting now. Each build gets its semver bumped.")
+- Each update bumps the shared version (the `hylla` program and the Mac app) by one patch step
+  (0.0.2, 0.0.3, ...); orch does it as part of the install duty. At release, when the repository
+  moves to the hylla-up organisation, every version goes back to 0.0.1. (Developer, 2026-11-23, on
+  card build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23: "We should bump
+  the version nums starting now. Each build gets its semver bumped.")
+- The phone app has its own version; it moves one patch step only when the phone app is built and
+  uploaded. The phone app is built and uploaded only when one of its inputs changed since its last
+  upload, or when that upload is not known. (Developer, 2026-11-24, on card
+  progress-where-we-are-and-how-we-move-again-2026-11-19: "the iOS apps are separate so their
+  semvers don’t need to match core or desktop"; and his "Yes" on card
+  q-orch-phone-app-build-bump-and-upload-only-when-the-phone-changed-2026-11-24.)
 
 ## Where things live
 
