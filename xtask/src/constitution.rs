@@ -15,7 +15,7 @@
 //!   run again and finished. It replaces or removes a file only when an install wrote its bytes,
 //!   or when the last finished install wrote that path and the list names the change before the
 //!   question. It follows no link.
-//! - `hook` is the SessionStart hook: it gives the session the role file `XTASK_ROLE` names, or
+//! - `hook` loads the role named by `HYLLA_AGENT_TYPE` (`XTASK_ROLE` only when absent), or
 //!   says loudly why it cannot. It never picks a role.
 //!
 //! WHY THE HOOK IS A COPY OF THIS BINARY: a hook running `cargo` would compile at every session
@@ -60,10 +60,8 @@ const STAMP: &str = ".claude/constitution/stamp.json";
 /// so the next install knows which bytes it may replace or remove.
 const PENDING: &str = ".claude/constitution/install-pending.json";
 const HOOK_BIN: &str = ".claude/constitution/bin/constitution-hook";
-/// The variable naming the session's role, set in the launch line. Never under the product's
-/// prefix: every process the session starts inherits it, and the product reads that prefix as
-/// configuration.
-const ROLE_ENV: &str = "XTASK_ROLE";
+const AGENT_TYPE_ENV: &str = "HYLLA_AGENT_TYPE";
+const LEGACY_ROLE_ENV: &str = "XTASK_ROLE";
 /// Set by Claude Code for a hook: the project the session runs in.
 const PROJECT_ENV: &str = "CLAUDE_PROJECT_DIR";
 const NOT_LOADED: &str = "CONSTITUTION NOT LOADED";
@@ -1332,8 +1330,17 @@ fn hook_answer() -> serde_json::Value {
     let mut input = String::new();
     // The input names the event's source; nothing here depends on it, so a read failure is not one.
     let _ = std::io::stdin().read_to_string(&mut input);
-    let (context, warning) = match hook_context() {
-        Ok(text) => (text, None),
+    let (selector, value) = match std::env::var_os(AGENT_TYPE_ENV) {
+        Some(value) => (AGENT_TYPE_ENV, Some(value)),
+        None => (LEGACY_ROLE_ENV, std::env::var_os(LEGACY_ROLE_ENV)),
+    };
+    let (context, warning) = match hook_context(selector, value) {
+        Ok(text) => (
+            text,
+            (selector == LEGACY_ROLE_ENV).then(|| {
+                format!("Role loaded from legacy {LEGACY_ROLE_ENV}; set {AGENT_TYPE_ENV} instead.")
+            }),
+        ),
         Err(why) => (
             format!(
                 "{NOT_LOADED} for this session: {why:#}. This session holds neither its role's rules \
@@ -1352,26 +1359,31 @@ fn hook_answer() -> serde_json::Value {
     answer
 }
 
-fn hook_context() -> Result<String> {
+fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<String> {
     let root = std::env::var_os(PROJECT_ENV)
         .map(PathBuf::from)
         .with_context(|| format!("{PROJECT_ENV} is not set, so the project is unknown"))?;
-    let role = std::env::var(ROLE_ENV)
-        .ok()
-        .filter(|r| !r.is_empty())
+    let role = value
         .with_context(|| {
-            format!("{ROLE_ENV} is not set in the launch line; no role is ever assumed")
-        })?;
+            format!(
+                "neither {AGENT_TYPE_ENV} nor {LEGACY_ROLE_ENV} is set; no role is ever assumed"
+            )
+        })?
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("{selector} is not valid Unicode"))?;
+    if role.is_empty() {
+        bail!("{selector} is empty");
+    }
     let installed = read_stamp(&root)?;
     if let Some(stamp) = &installed
         && let Some(board) = &stamp.board
     {
-        return board_hook_context(&root, &role, stamp, board);
+        return board_hook_context(&root, selector, &role, stamp, board);
     }
     let doc = valid(&root)?;
     if !doc.roles.contains(&role) {
         bail!(
-            "{ROLE_ENV}={role:?} is not a role {DOCUMENT} declares ({})",
+            "{selector}={role:?} is not a role {DOCUMENT} declares ({})",
             doc.roles.join(", ")
         );
     }
@@ -1410,6 +1422,7 @@ fn hook_context() -> Result<String> {
 
 fn board_hook_context(
     root: &Path,
+    selector: &str,
     role: &str,
     stamp: &Stamp,
     board: &BoardStamp,
@@ -1436,7 +1449,7 @@ fn board_hook_context(
         bail!("artifact membership or hashes differ from required board generation");
     }
     if !prepared.document.roles.iter().any(|r| r == role) {
-        bail!("{ROLE_ENV}={role:?} is not a role the board declares");
+        bail!("{selector}={role:?} is not a role the board declares");
     }
     verify_generation(root, prepared.files(), &stamp.hook_digest)?;
     let exe = std::env::current_exe()?;
@@ -1493,7 +1506,7 @@ mod tests {
             id: id.into(),
             title: format!("T {id}"),
             body: format!("B {id}"),
-            source: "DL-1".into(),
+            source: "fixture".into(),
         }
     }
 
@@ -1591,7 +1604,7 @@ mod tests {
 
     #[test]
     fn absent_and_false_invocation_flags_preserve_serialized_bytes_and_digest() {
-        let legacy = r#"{"name":"build","title":"B","trigger":"Use it.","index":"I","requires":["shared"],"rules":[{"id":"b-a","title":"T b-a","body":"B b-a","source":"DL-1"}]}"#;
+        let legacy = r#"{"name":"build","title":"B","trigger":"Use it.","index":"I","requires":["shared"],"rules":[{"id":"b-a","title":"T b-a","body":"B b-a","source":"fixture"}]}"#;
         let absent: Skill = serde_json::from_str(legacy).unwrap();
         assert!(!absent.disable_model_invocation);
         assert_eq!(serde_json::to_string(&absent).unwrap(), legacy);
@@ -1610,7 +1623,7 @@ mod tests {
         assert_eq!(content_digest(&d).unwrap(), digest);
         assert_eq!(
             skill_md(&d.skills[0]),
-            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: DL-1\n"
+            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: fixture\n"
         );
         d.skills[0].disable_model_invocation = true;
         assert_ne!(content_digest(&d).unwrap(), digest);

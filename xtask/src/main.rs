@@ -37,9 +37,9 @@
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
 //!   exact-pins deny a dependency requirement that admits more than one version, in the
 //!              Cargo tree AND the package.json tree
-//!   doc-counts the crate table (docs/constitution/crates.md) must match the workspace (DL-203)
+//!   doc-counts the crate table (docs/constitution/crates.md) must match the workspace
 //!   doc-foundation
-//!              the constitution's detail files and the plan state DL-348's ingest model and
+//!              the constitution's detail files and the plan state the ingest model and
 //!              its credit, minus superseded text
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
@@ -47,7 +47,7 @@
 //!              NETWORK-BOUND, so it is deliberately not part of `ci`.
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
 //!              Needs the declared language servers on PATH, so it is not part of `ci`.
-//!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
+//!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
 //!   ci-job     <job|all|changed|pre-push|release-check|list>: local check groups (ci_job.rs);
 //!              `changed` runs the groups the gate map selects for the change set; `pre-push`
 //!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
@@ -61,17 +61,17 @@
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
 //!              data and backups folders (board_db_report.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
-//!              [--event <e>]]: the one change map (DL-440, DL-676) — which gate tiers and hosted
+//!              [--event <e>]]: the one change map — which gate tiers and hosted
 //!              CI jobs the change set since the merge-base can affect, every skip named;
 //!              `--path` asks about named paths instead; `--shell` prints the assignments the
 //!              gate recipe evaluates; `--github-output` prints the `changes` job's outputs;
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
-//!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
+//!              the recipe records such a pass (gate_stamp.rs)
 //!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
 //!              | real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> -- <nextest>
-//!              | note --run <dir> | load <label>: one recipe step under DL-600's load-flake
+//!              | note --run <dir> | load <label>: one recipe step under the load-flake
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
@@ -82,7 +82,7 @@
 //!              (gate_run.rs)
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
-//!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
+//!              `hook` loads the role HYLLA_AGENT_TYPE names (XTASK_ROLE only when absent)
 //!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
 //!              under the first free of the builders' two turn locks in the folder
 //!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
@@ -263,7 +263,7 @@ fn ci_steps() -> Vec<CiStep> {
         ("env-guard", env_guard::check),
         ("test-doubles-guard", test_doubles_guard::check),
         ("exact-pins", exact_pins::check),
-        // Every ignore's reason, then cargo-shear over every graph (DL-401 item 2).
+        // Every ignore's reason, then cargo-shear over every graph.
         ("unused-deps", dep_hygiene::unused),
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
@@ -530,7 +530,7 @@ mod ci_tests {
         );
     }
 
-    /// DL-401 item 2: an unused dependency fails a gate. The step reads manifests and source
+    /// An unused dependency fails a gate. The step reads manifests and source
     /// only, so it runs with the other manifest guards, before anything builds.
     #[test]
     fn ci_runs_the_unused_dependency_check_before_the_build() {

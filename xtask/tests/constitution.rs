@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 mod board_install;
 
 /// The launch-line variable naming the session's role.
-const ROLE_VAR: &str = "XTASK_ROLE";
+const ROLE_VAR: &str = "HYLLA_AGENT_TYPE";
+const LEGACY_ROLE_VAR: &str = "XTASK_ROLE";
 const ORCH_RULE: &str = "orch-git";
 const SHARED_RULE: &str = "shared-board";
 const BUILD_RULE: &str = "build-lane";
@@ -77,7 +78,7 @@ fn checkout() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn rule(id: &str) -> Value {
-    json!({"id": id, "title": format!("Rule {id}"), "body": format!("Body of {id}."), "source": "DL-1"})
+    json!({"id": id, "title": format!("Rule {id}"), "body": format!("Body of {id}."), "source": "fixture"})
 }
 
 /// A small valid document: the shared constitution, one orch constitution, and two skills.
@@ -121,8 +122,18 @@ fn xtask(root: &Path, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Outpu
     run(cmd, stdin, env)
 }
 
-fn run(mut cmd: Command, stdin: &str, env: &[(&str, &str)]) -> Output {
-    cmd.env_remove(ROLE_VAR).env_remove("CLAUDE_PROJECT_DIR");
+fn run(cmd: Command, stdin: &str, env: &[(&str, &str)]) -> Output {
+    run_os(cmd, stdin, env.iter().map(|&(k, v)| (k, v.as_ref())))
+}
+
+fn run_os<'a>(
+    mut cmd: Command,
+    stdin: &str,
+    env: impl IntoIterator<Item = (&'a str, &'a std::ffi::OsStr)>,
+) -> Output {
+    cmd.env_remove(ROLE_VAR)
+        .env_remove(LEGACY_ROLE_VAR)
+        .env_remove("CLAUDE_PROJECT_DIR");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -206,17 +217,23 @@ fn hook(root: &Path, role: Option<&str>) -> (Value, String) {
 }
 
 fn hook_event(root: &Path, role: Option<&str>, source: &str) -> (Value, String) {
+    let env = role.map(|r| (ROLE_VAR, r.as_ref()));
+    hook_selectors(root, source, env.as_slice())
+}
+
+fn hook_selectors(
+    root: &Path,
+    source: &str,
+    selectors: &[(&str, &std::ffi::OsStr)],
+) -> (Value, String) {
     let bin = root.join(".claude/constitution/bin/constitution-hook");
     let mut cmd = Command::new(&bin);
     cmd.args(["constitution", "hook"]).current_dir(root);
-    let mut env = vec![("CLAUDE_PROJECT_DIR", root.to_str().unwrap())];
-    if let Some(r) = role {
-        env.push((ROLE_VAR, r));
-    }
-    let out = run(
+    let env = [("CLAUDE_PROJECT_DIR", root.as_os_str())];
+    let out = run_os(
         cmd,
         &json!({"hook_event_name":"SessionStart","source":source}).to_string(),
-        &env,
+        env.into_iter().chain(selectors.iter().copied()),
     );
     assert!(
         out.status.success(),
@@ -254,6 +271,40 @@ fn check_passes_an_installed_document_and_reports_each_role() {
     assert!(said.contains("orch") && said.contains("builder"), "{said}");
 }
 
+#[test]
+fn hook_prefers_verifier_agent_type_over_legacy_orch_role() {
+    let (_dir, root) = checkout();
+    let mut doc = document();
+    doc["roles"].as_array_mut().unwrap().push(json!("verifier"));
+    doc["constitutions"].as_array_mut().unwrap().push(json!({
+        "id": "verifier", "title": "Verifier duties", "shared": false, "roles": ["verifier"],
+        "index": "Rules for verification.", "rules": [rule("verify-evidence")]
+    }));
+    sealed(&root, &doc);
+    let install = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(install.status.success(), "{}", text(&install));
+
+    let mut cmd = Command::new(root.join(".claude/constitution/bin/constitution-hook"));
+    cmd.args(["constitution", "hook"]).current_dir(&root);
+    let out = run(
+        cmd,
+        r#"{"hook_event_name":"SessionStart","source":"startup"}"#,
+        &[
+            ("CLAUDE_PROJECT_DIR", root.to_str().unwrap()),
+            (ROLE_VAR, "verifier"),
+            (LEGACY_ROLE_VAR, "orch"),
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let answer: Value = serde_json::from_slice(&out.stdout).expect("hook JSON");
+    assert!(answer.get("systemMessage").is_none(), "{answer}");
+    let ctx = answer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("role context");
+    assert!(ctx.contains("Body of verify-evidence."), "{ctx}");
+    assert!(!ctx.contains(ORCH_RULE), "{ctx}");
+}
+
 /// What check measures against the hook cap is exactly what the installed hook sends, header
 /// included, for a role with its own file and for one with only the shared constitution.
 #[test]
@@ -264,7 +315,8 @@ fn check_measures_the_context_the_hook_sends() {
     assert!(out.status.success(), "{}", text(&out));
     let said = text(&out);
     for role in ["orch", "builder"] {
-        let (_, ctx) = hook(&root, Some(role));
+        let (answer, ctx) = hook(&root, Some(role));
+        assert!(answer.get("systemMessage").is_none(), "{answer}");
         let want = format!("{role}: ~");
         let line = said
             .lines()
@@ -430,7 +482,12 @@ fn the_role_variable_changes_no_verb_but_the_hook() {
     sealed(&root, &document());
     for args in [&["check"][..], &["install"][..]] {
         let plain = xtask(&root, args, "no\n", &[]);
-        let roled = xtask(&root, args, "no\n", &[(ROLE_VAR, "orch")]);
+        let roled = xtask(
+            &root,
+            args,
+            "no\n",
+            &[(ROLE_VAR, "builder"), (LEGACY_ROLE_VAR, "orch")],
+        );
         assert_eq!(plain.status.code(), roled.status.code(), "{args:?}");
         assert_eq!(text(&plain), text(&roled), "{args:?}");
     }
@@ -1452,6 +1509,42 @@ fn the_hook_warns_with_no_role_and_never_picks_one() {
     installed(&root);
     let (v, ctx) = hook(&root, None);
     warned(&v, &ctx, ROLE_VAR);
+    warned(&v, &ctx, LEGACY_ROLE_VAR);
+}
+
+#[test]
+fn legacy_role_warns_without_changing_the_loaded_context() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let (_, expected) = hook(&root, Some("orch"));
+    let (v, ctx) = hook_selectors(&root, "startup", &[(LEGACY_ROLE_VAR, "orch".as_ref())]);
+    assert!(ctx.contains(ORCH_RULE), "{ctx}");
+    assert_eq!(ctx, expected);
+    let message = v["systemMessage"].as_str().expect("legacy warning");
+    assert!(
+        message.contains(LEGACY_ROLE_VAR) && message.contains(ROLE_VAR),
+        "{v}"
+    );
+}
+
+#[test]
+fn invalid_agent_type_never_uses_the_legacy_role() {
+    use std::ffi::OsStr;
+    let (_d, root) = checkout();
+    installed(&root);
+    for value in [
+        OsStr::new("intruder"),
+        OsStr::new(""),
+        #[cfg(unix)]
+        <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff"),
+    ] {
+        let (v, ctx) = hook_selectors(
+            &root,
+            "startup",
+            &[(ROLE_VAR, value), (LEGACY_ROLE_VAR, "orch".as_ref())],
+        );
+        warned(&v, &ctx, ROLE_VAR);
+    }
 }
 
 #[test]
