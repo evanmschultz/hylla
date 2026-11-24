@@ -500,10 +500,29 @@ impl Core {
         }
     }
 
-    /// Makes an assigned session attachable news, once: it is listed from now
-    /// on, and every watcher hears of it.
+    /// Makes an assigned session attachable news, once: it takes its place at the end of its
+    /// project and space, it is listed from now on, and every watcher hears of it. The place and
+    /// the listing change under one hold of the registry lock, so no listing shows it without
+    /// its place; the news goes out after that lock is let go.
     fn make_ready(&self, name: &str, session: &Arc<Session>) {
-        if session.take_pending() {
+        let ready = {
+            let map = lock(&self.sessions);
+            let (ready, project, space) = {
+                let mut about = lock(&session.about);
+                let ready = std::mem::take(&mut about.pending);
+                (ready, about.project.clone(), about.space.clone())
+            };
+            if ready && map.get(name).is_some_and(|s| Arc::ptr_eq(s, session)) {
+                let place = {
+                    let others = abouts(&map, Some(session));
+                    let others: Vec<&About> = others.iter().map(|about| &**about).collect();
+                    crate::place::new_tab(&others, name, project.as_deref(), space.as_deref())
+                };
+                lock(&session.about).set_place(place);
+            }
+            ready
+        };
+        if ready {
             self.announce(name, session);
         }
     }
@@ -894,6 +913,18 @@ pub(crate) struct About {
     /// The space it was opened in; `None` for an ordinary terminal.
     #[serde(default)]
     pub(crate) space: Option<String>,
+    /// The project it is nested in; `None` for this computer's one project.
+    #[serde(default)]
+    pub(crate) project: Option<String>,
+    /// Its tab's id, its tab's place within its project and space, and its own place within its
+    /// tab, as [`crate::place`] keeps them; `None` while it is hidden, or from a handover record
+    /// that carried no places.
+    #[serde(default)]
+    pub(crate) tab: Option<String>,
+    #[serde(default)]
+    pub(crate) at: Option<u64>,
+    #[serde(default)]
+    pub(crate) pane: Option<u64>,
     /// Opened in a space, and its opener has not let go of it yet: it is not
     /// attachable news, so no listing shows it and no watcher hears of it, and
     /// a plain open or an attach that does not resume is refused as not ready.
@@ -1031,12 +1062,6 @@ impl Session {
         // The reader drops its own copy as it stops.
         self.reader.stop();
         result
-    }
-
-    /// Marks an assigned session attachable news; true only for the call that
-    /// did.
-    pub(crate) fn take_pending(&self) -> bool {
-        std::mem::take(&mut lock(&self.about).pending)
     }
 
     /// The shell's exit status, if already known here.
@@ -1273,17 +1298,15 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             session: name,
             grace_ms,
         }) => {
-            if core.frozen() {
-                let message = MOVING_WORDS.to_owned();
-                return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
-            }
-            // A person closed it, even where it was already gone: a saved tab
-            // on it must not come back.
-            lock(&core.closed).insert(name.clone());
-            return if dismiss(&core.sessions, &name, grace_ms.map(Duration::from_millis)) {
-                proto::write_frame(&mut stream, Tag::Dismissed, &[])
-            } else {
-                proto::write_json(&mut stream, Tag::NoSession, &NoSession { session: name })
+            return match dismiss(core, &name, grace_ms.map(Duration::from_millis)) {
+                None => {
+                    let message = MOVING_WORDS.to_owned();
+                    proto::write_json(&mut stream, Tag::Refused, &Refused { message })
+                }
+                Some(true) => proto::write_frame(&mut stream, Tag::Dismissed, &[]),
+                Some(false) => {
+                    proto::write_json(&mut stream, Tag::NoSession, &NoSession { session: name })
+                }
             };
         }
         Request::Rename(rename) => {
@@ -1681,7 +1704,10 @@ fn cannot_read(e: &ProtoError) -> String {
 }
 
 /// Registry before sink, the order the exit waiter takes them in. A session
-/// that is not yet attachable news is left out.
+/// that is not yet attachable news is left out. Sorted by project, then space,
+/// each absent first and then by its id's text, as the daemon holds no order of
+/// projects or spaces; then by the tab's place, then by the shell's place in its
+/// tab. Places are whole, so no two sessions tie.
 fn listing(sessions: &Sessions) -> Vec<Listed> {
     let held: Vec<(Listed, Arc<Session>)> = lock(sessions)
         .iter()
@@ -1691,8 +1717,17 @@ fn listing(sessions: &Sessions) -> Vec<Listed> {
         .into_iter()
         .map(|(listed, session)| with_foreground(listed, &session))
         .collect();
-    listed.sort_by(|a, b| a.session.cmp(&b.session));
+    listed.sort_by(|a, b| {
+        let (a, b) = (listed_order(a), listed_order(b));
+        a.cmp(&b)
+    });
     listed
+}
+
+/// Where a session goes in a listing; the session id last, though places never tie.
+fn listed_order(l: &Listed) -> (Option<&str>, Option<&str>, Option<u64>, Option<u64>, &str) {
+    let (project, space) = (l.project.as_deref(), l.space.as_deref());
+    (project, space, l.at, l.pane, l.session.as_str())
 }
 
 /// One session's entry as the daemon keeps it, or `None` while it is not yet
@@ -1715,6 +1750,10 @@ fn entry(name: &str, session: &Session) -> Option<Listed> {
         exited: sink.exited,
         name: about.name,
         space: about.space,
+        project: about.project,
+        tab: about.tab,
+        at: about.at,
+        pane: about.pane,
         owner: about.owner,
         argv: about.argv,
         command: None,
@@ -1919,27 +1958,74 @@ fn mismatch(id: u64, mut stream: UnixStream) {
     }
 }
 
+/// Every session's about in the registry `map` but `except`'s, locked. Registry before about,
+/// as everywhere: only a caller that holds the registry holds more than one about at once.
+fn abouts<'a>(
+    map: &'a HashMap<String, Arc<Session>>,
+    except: Option<&Arc<Session>>,
+) -> Vec<MutexGuard<'a, About>> {
+    map.values()
+        .filter(|s| !except.is_some_and(|except| Arc::ptr_eq(s, except)))
+        .map(|s| lock(&s.about))
+        .collect()
+}
+
+/// Takes `name` out of the registry `map` while it is still `session`, and closes the gap its
+/// place leaves in the same step, under the same lock.
+fn forget(map: &mut HashMap<String, Arc<Session>>, name: &str, session: &Arc<Session>) {
+    if !map.get(name).is_some_and(|s| Arc::ptr_eq(s, session)) {
+        return;
+    }
+    map.remove(name);
+    let gone = lock(&session.about).clone();
+    let mut rest = abouts(map, None);
+    let mut rest: Vec<&mut About> = rest.iter_mut().map(|about| &mut **about).collect();
+    crate::place::close_gap(&mut rest, &gone);
+}
+
+/// Makes every place in `sessions` whole and places every session that has none, as
+/// [`crate::place::settle`] does: for the sessions a handover brought in together.
+pub(crate) fn settle_places(sessions: &Sessions) {
+    let map = lock(sessions);
+    let mut held: Vec<(&str, MutexGuard<'_, About>)> = map
+        .iter()
+        .map(|(name, session)| (name.as_str(), lock(&session.about)))
+        .collect();
+    let mut seats: Vec<(&str, &mut About)> = held
+        .iter_mut()
+        .map(|(name, about)| (*name, &mut **about))
+        .collect();
+    crate::place::settle(&mut seats);
+}
+
 /// Ends `name` for good: an ended session is forgotten now, a running one is
 /// hung up and forgotten when its shell goes, and with a `grace`, whatever is
-/// still running in its session that long after the hang-up is killed. False
-/// when no such session.
-fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
-    let Some(session) = lock(sessions).get(name).cloned() else {
-        return false;
-    };
-    // Before the check below, which the exit waiter makes in the same locks:
-    // whichever of the two sees the other's mark removes the session.
-    session.closed.store(true, Ordering::Release);
-    {
-        let mut map = lock(sessions);
+/// still running in its session that long after the hang-up is killed. A
+/// person closed it, even where it was already gone, so the daemon remembers
+/// the name: a saved tab on it must not come back. False when no such session;
+/// `None`, with nothing done, while a handover runs. The check, the marks and
+/// the removal share one hold of the registry, the lock a handover freezes
+/// under, so a handover never carries a picture that a removal changed halfway.
+fn dismiss(core: &Core, name: &str, grace: Option<Duration>) -> Option<bool> {
+    let session = {
+        let mut map = lock(&core.sessions);
+        if core.frozen() {
+            return None;
+        }
+        lock(&core.closed).insert(name.to_owned());
+        let Some(session) = map.get(name).cloned() else {
+            return Some(false);
+        };
+        // Registry before sink, as the exit waiter takes them: whichever of
+        // the two sees the other's mark removes the session.
+        session.closed.store(true, Ordering::Release);
         let ended = lock(&session.sink).exited.is_some();
         if ended {
-            if map.get(name).is_some_and(|s| Arc::ptr_eq(s, &session)) {
-                map.remove(name);
-            }
-            return true;
+            forget(&mut map, name, &session);
+            return Some(true);
         }
-    }
+        session
+    };
     // Before the hang-up, while the shell certainly leads its session.
     let closing = crate::ClosingSession::capture(session.pid);
     if let Err(e) = session.hang_up() {
@@ -1953,7 +2039,7 @@ fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
     {
         log!("hylla-sessions: {name}: cannot end what its hang-up left running: {e}");
     }
-    true
+    Some(true)
 }
 
 fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), String> {
@@ -1982,16 +2068,35 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
     {
         return Err("a terminal's space must not be empty or hold a control character".into());
     }
+    // An ordinary session is listed at once, so it takes its place now, under the registry lock
+    // held from here to its insert. One made for a space takes it once it is ready.
+    let place = if open.space.is_none() {
+        let others = abouts(&map, None);
+        let others: Vec<&About> = others.iter().map(|about| &**about).collect();
+        Some(crate::place::new_place(
+            &others,
+            &open.session,
+            None,
+            None,
+            None,
+        )?)
+    } else {
+        None
+    };
     let pty::Pty { master, mut child } =
         pty::spawn(open).map_err(|e| format!("cannot start {:?}: {e}", open.argv))?;
-    let about = About {
+    let mut about = About {
         name: open.name.clone(),
         owner: None,
         argv: open.argv.clone(),
         started_ms: Some(now_ms()),
         space: open.space.clone(),
         pending: open.space.is_some(),
+        ..About::default()
     };
+    if let Some(place) = place {
+        about.set_place(place);
+    }
     let mut ring = Ring::new(open.ring_bytes);
     ring.resized(open.cols, open.rows);
     let (session, output) = match Session::new(
@@ -2212,9 +2317,8 @@ fn record_exit(core: &Core, name: &str, session: &Arc<Session>, exited: Exited) 
         Err(e) => log!("hylla-sessions: encoding exit of {}: {e}", session.pid),
     }
     sink.exited = Some(exited);
-    let closed = session.closed.load(Ordering::Acquire);
-    if closed && map.get(name).is_some_and(|s| Arc::ptr_eq(s, session)) {
-        map.remove(name);
+    if session.closed.load(Ordering::Acquire) {
+        forget(&mut map, name, session);
     }
     drop(map);
     if let Some((_, stream)) = sink.client.take() {

@@ -356,8 +356,9 @@ fn a_session_made_for_a_space_is_visible_once_the_call_is_typed() {
 /// made. The call's bound ends before any answer, so this drops the connection inside the
 /// create and never reaches the call's own let-go after an answer; reaching that against a real
 /// daemon needs an answer inside the bound that the caller has already given up on, which no
-/// fault of the daemon makes. The other unknown ends that follow a created session (the line's write failed, the
-/// connection was lost, the shell ended, the line was dropped or not shown in time) are reached
+/// fault of the daemon makes. The other unknown ends that follow a created session (the line's
+/// write failed, the connection was lost, the shell ended, the line was dropped or not shown in
+/// time) are reached
 /// only by stand-ins here, which keep no listing; each of them closes its connection as this one
 /// does. A release build reads no test fault.
 #[cfg(debug_assertions)]
@@ -504,6 +505,29 @@ fn a_line_that_is_not_plain_or_a_zero_bound_is_refused_before_anything_is_sent()
     assert!(listener.accept().is_err(), "a refused call connected");
 }
 
+/// It fails when a start folder that is missing, so that the daemon cannot start the shell, is
+/// reported as anything but not created, or when the daemon holds a session of that name after.
+#[test]
+fn a_start_folder_that_is_missing_is_not_created_and_leaves_no_session() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let _daemon = Started::new(&socket);
+    let line = b"true";
+
+    let open = shell(SESSION, &folder.join("missing"));
+    let (outcome, _) = call(&socket, open, line, CALL);
+    assert_eq!(outcome, Outcome::NotCreated(Reason::TerminalNotStarted));
+    says_nothing_secret(outcome, line);
+    let listed = list(&socket, CALL).expect("list the sessions");
+    assert!(listed.iter().all(|s| s.session != SESSION), "{listed:#?}");
+    match Client::attach(&socket, SESSION, CALL) {
+        Err(ClientError::NoSession(_)) => {}
+        Err(e) => panic!("attaching to {SESSION}: {e}"),
+        Ok(_) => panic!("the daemon holds a session {SESSION}"),
+    }
+}
+
 /// It fails when a missing daemon is reported as anything but "not created".
 #[test]
 fn no_daemon_at_the_socket_is_not_created() {
@@ -638,8 +662,9 @@ fn a_daemon_that_never_answers_is_unknown_within_the_bound_and_gets_no_line() {
     );
 }
 
-/// It fails when a refusal is reported as anything but unknown, when a line follows it, or when
-/// the daemon's words, which here hold the secret word and the line, reach the outcome's text.
+/// It fails when a refusal whose words do not say the terminal could not start is reported as
+/// anything but unknown, when a line follows it, or when the daemon's words, which here hold the
+/// secret word and the line, reach the outcome's text.
 #[test]
 fn a_refusal_is_unknown_gets_no_line_and_its_words_are_not_repeated() {
     let dir = socket_dir();
@@ -656,6 +681,66 @@ fn a_refusal_is_unknown_gets_no_line_and_its_words_are_not_repeated() {
 
     let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
     assert_eq!(outcome, Outcome::Unknown(Reason::Refused));
+    says_nothing_secret(outcome, line);
+    let frames = recorded(&seen);
+    assert!(
+        frames.is_empty(),
+        "frames after the open request: {frames:?}"
+    );
+}
+
+/// The daemon's own words for refusals that do not say the terminal could not start, copied from
+/// it: while it moves to a newer version, which it can say after it made the session; for a
+/// session whose maker has not let go of it; and when it cannot start a connection's thread.
+const OTHER_DAEMON_REFUSALS: [&str; 3] = [
+    "the terminal service is moving to a newer version; try again in a moment",
+    "this terminal is not ready yet: its maker has not let go of it; try again once it is listed",
+    "the session daemon cannot start a thread for this connection: x",
+];
+
+/// It fails when one of the daemon's own refusals that does not say the terminal could not
+/// start is reported as anything but unknown, or when a line follows it. Words that match too
+/// widely would take back the launch of a terminal that may exist.
+#[test]
+fn the_daemon_s_other_refusals_are_unknown_and_get_no_line() {
+    for words in OTHER_DAEMON_REFUSALS {
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let seen = stand_in(&socket, move |mut stream| {
+            let message = words.to_owned();
+            proto::write_json(&mut stream, Tag::Refused, &Refused { message }).expect("refuse");
+            frames_until_closed(&mut stream)
+        });
+
+        let (outcome, _) = call(&socket, shell(SESSION, dir.path()), b"echo typed", CALL);
+        assert_eq!(outcome, Outcome::Unknown(Reason::Refused), "{words}");
+        let frames = recorded(&seen);
+        assert!(
+            frames.is_empty(),
+            "{words}: frames after the open: {frames:?}"
+        );
+    }
+}
+
+/// It fails when a refusal that says the terminal could not start is reported as anything but
+/// not created, when a line follows it, or when the daemon's words, which here hold the secret
+/// word and the line, reach the outcome's text.
+#[test]
+fn a_refusal_that_says_the_terminal_could_not_start_is_not_created_and_gets_no_line() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"echo typed";
+    let seen = stand_in(&socket, move |mut stream| {
+        let message = format!(
+            "cannot start [\"{SECRET}\"]: {}",
+            String::from_utf8_lossy(line)
+        );
+        proto::write_json(&mut stream, Tag::Refused, &Refused { message }).expect("refuse");
+        frames_until_closed(&mut stream)
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::NotCreated(Reason::TerminalNotStarted));
     says_nothing_secret(outcome, line);
     let frames = recorded(&seen);
     assert!(

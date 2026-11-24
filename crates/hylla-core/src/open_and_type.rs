@@ -9,8 +9,6 @@
 //! The open request's environment can hold a secret word. Nothing here formats the request, its
 //! environment or the line. Every reason an outcome carries is fixed words. The daemon's own
 //! words for a refusal are left out, because they can quote the request.
-//!
-//! Nothing calls this yet: the piece that prepares a start will.
 
 use std::fmt;
 use std::io;
@@ -65,7 +63,8 @@ pub enum Outcome {
     /// The call refused its own input, or could not start, before it connected. Nothing was sent,
     /// so no terminal exists. This says nothing of whether a daemon is listening.
     NotTried(Reason),
-    /// The connect failed, so nothing reached a daemon and no terminal exists.
+    /// No terminal exists: the connect failed, so nothing reached a daemon, or the daemon said it
+    /// could not start the terminal, which it says only before it holds the session.
     NotCreated(Reason),
     /// The daemon already held a session of that name. Nothing was typed into it, nothing was
     /// attached to it, and its client was not taken over.
@@ -126,9 +125,14 @@ pub enum Reason {
     /// The daemon closed the connection before it answered the open.
     #[error("the session daemon closed the connection before it answered the open")]
     DaemonGone,
-    /// The daemon refused the open.
+    /// The daemon refused the open, in words that can also come after it made the session.
     #[error("the session daemon refused the open")]
     Refused,
+    /// The daemon said it could not start the terminal. It says so only before it holds the
+    /// session, so no terminal exists. It tries to end a shell it had started; one it could not
+    /// stop may run on, outside any session.
+    #[error("the session daemon could not start the terminal")]
+    TerminalNotStarted,
     /// The daemon speaks another protocol than this client.
     #[error("the session daemon speaks another protocol")]
     ProtocolMismatch,
@@ -222,9 +226,11 @@ pub(crate) fn refusal(line: &[u8], within: Duration) -> Option<Reason> {
 ///
 /// The open request is written at most once, and so is the line. No failure is tried again. A
 /// daemon that already holds a session of that name says so and leaves it as it is: nothing is
-/// typed, and a client attached to it is not taken over. A daemon that predates that request
-/// cannot read it and refuses, which is [`Outcome::Unknown`]: it created nothing, but this call
-/// cannot tell that refusal from another.
+/// typed, and a client attached to it is not taken over. A daemon that could not start the
+/// terminal, such as a shell whose start folder is missing, says so before it holds the session,
+/// which is [`Outcome::NotCreated`]. A daemon that predates that request cannot read it and
+/// refuses, which is [`Outcome::Unknown`]: it created nothing, but this call cannot tell that
+/// refusal from one that comes after the session is made.
 ///
 /// A thread does the talking, so a daemon that hangs cannot hold the caller past the bound. Once
 /// the caller has stopped waiting, that thread writes no line. The thread can outlive the call:
@@ -346,8 +352,9 @@ fn talk(
     heard.map_or(Outcome::Typed, Outcome::Unknown)
 }
 
-/// The outcome of an open that failed. Only a failed connect proves the request was never
-/// written. The daemon's words for a refusal are not kept: they can quote the request.
+/// The outcome of an open that failed. Only a failed connect, or the daemon's words that it could
+/// not start the terminal, prove that no session exists. The daemon's words for a refusal are
+/// read only for that and are not kept: they can quote the request.
 fn open_failed(e: &ClientError) -> Outcome {
     match e {
         ClientError::DaemonNotRunning { source, .. } => {
@@ -355,10 +362,34 @@ fn open_failed(e: &ClientError) -> Outcome {
         }
         ClientError::NoReply { .. } => Outcome::Unknown(Reason::Unanswered),
         ClientError::DaemonGone => Outcome::Unknown(Reason::DaemonGone),
+        ClientError::Refused(words) if not_started(words) => {
+            Outcome::NotCreated(Reason::TerminalNotStarted)
+        }
         ClientError::Refused(_) => Outcome::Unknown(Reason::Refused),
         ClientError::ProtocolMismatch { .. } => Outcome::Unknown(Reason::ProtocolMismatch),
         _ => Outcome::Unknown(Reason::OpenFailed),
     }
+}
+
+/// How the daemon's refusal of a create begins when it could not start the terminal. It sends
+/// these only from the part of the create that runs before the session is held, and it tries to
+/// end a shell it had started there. The first quotes the shell's arguments in brackets. The
+/// refusal while the daemon moves to a newer version can come after the session is made, in the
+/// same words as before it, so it stays unknown. So do the other refusals, which made nothing
+/// but name no such step. These are the words of this daemon: the protocol gives a refusal no
+/// kind that says nothing was made.
+const NOT_STARTED_WORDS: [&str; 4] = [
+    "cannot start [",
+    "cannot set up the PTY: ",
+    "cannot start the output reader: ",
+    "cannot start the exit waiter: ",
+];
+
+/// Whether the daemon's `words` for a refusal say it could not start the terminal.
+fn not_started(words: &str) -> bool {
+    NOT_STARTED_WORDS
+        .iter()
+        .any(|start| words.starts_with(start))
 }
 
 /// Lets go of a connection on which nothing was typed. The session keeps running.

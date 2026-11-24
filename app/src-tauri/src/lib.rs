@@ -2115,7 +2115,7 @@ fn terminal_owner(id: u32) -> Option<remote::Ownership> {
 }
 
 /// The desktop takes its own terminal by pointer. Refused only inside another
-/// device's hold on a terminal it just opened (DL-685 item 1), with the
+/// device's hold on a terminal it just opened, with the
 /// `session_held:` words a phone's tap gets there, which the cover shows.
 #[tauri::command]
 fn terminal_take(id: u32) -> Result<(), String> {

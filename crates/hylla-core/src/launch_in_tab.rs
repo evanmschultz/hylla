@@ -3,8 +3,8 @@
 //!
 //! The line the tab gets is `<hylla> launch --name=<name> --prompt-file=<path> -- <extra words>`.
 //! Each value rides in its option's own word, so a name that starts with a hyphen is never read
-//! as an option. The prompt itself never goes on the line: it can hold any text, and the line must be plain
-//! characters. The launched program reads it from the file.
+//! as an option. The prompt itself never goes on the line: it can hold any text, and the line
+//! must be plain characters. The launched program reads it from the file.
 //!
 //! Each call runs its order once and looks up no earlier launch. The caller keeps its own receipt.
 //! Every step that can refuse runs before the steps that leave something behind, and a step that
@@ -15,9 +15,9 @@
 //! by kind, or an extra word by its number.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -32,7 +32,30 @@ const PROGRAM_END: &[u8] = b"/hylla";
 
 /// The name the line is first built with when the workflow declared none. The save draws the
 /// real one later; this only proves the rest of the line can be built before anything is saved.
+/// It is not held to the limits on a tab's name: only a name the agent gets is.
 const STAND_IN_NAME: &str = "agent";
+
+/// The name of the private folder the launch keeps its prompt files in, inside the request's
+/// prompt folder.
+pub const PROMPT_FOLDER: &str = "hylla-prompts";
+
+/// The permission bits of the group and of others. The private prompt folder has none of them.
+const NOT_OWNER_BITS: u32 = 0o077;
+
+/// The owner's permission bits. The private prompt folder has all of them, so its owner can
+/// make, find and remove the prompt files in it.
+const OWNER_BITS: u32 = 0o700;
+
+/// The write bits of the group and of others. The prompt folder has none of them, unless it has
+/// the sticky bit.
+const OTHERS_WRITE_BITS: u32 = 0o022;
+
+/// The sticky bit: in a folder that has it, only an entry's owner, the folder's owner and root
+/// can rename or remove the entry.
+const STICKY_BIT: u32 = 0o1000;
+
+/// The user id of root, who can change any folder anyway.
+const ROOT: u32 = 0;
 
 /// The start of every prompt file's name.
 const PROMPT_FILE_HEAD: &str = "hylla-prompt-";
@@ -132,8 +155,18 @@ pub struct LaunchRequest {
     pub name: Option<String>,
     /// The folder the shell starts in. Absolute.
     pub start_folder: PathBuf,
-    /// The folder the prompt file goes into. Absolute, and one that only this start or this
-    /// agent uses, never a shared temporary folder.
+    /// The folder the launch keeps its private prompt folder in, named [`PROMPT_FOLDER`].
+    /// Absolute, and never a shared temporary folder: the caller holds to that, as the launch
+    /// does not check it.
+    ///
+    /// Others may read it, as they often may an agent's start folder. But only its owner and
+    /// root may change it, so that nobody else can move the private folder away and put their
+    /// own in its place: a prompt folder its group or others can write, without the sticky bit,
+    /// or one another user owns, is refused. The private folder inside it is made with mode
+    /// 0700 when it is missing. One of that name that is a link, not a folder, another user's,
+    /// or not mode 0700 in its permission bits is refused and left as it is. Only the mode bits
+    /// and the owners are read: an access control list is not seen, and nor are the folders
+    /// above the prompt folder.
     pub prompt_folder: PathBuf,
     /// The installed `hylla` program. Absolute, and its file name is exactly `hylla`.
     pub hylla: PathBuf,
@@ -197,6 +230,35 @@ pub enum Refusal {
     /// The prompt folder does not start at the root.
     #[error("the prompt folder is not an absolute path")]
     PromptFolderNotAbsolute,
+    /// The private prompt folder could not be made or looked at. A missing prompt folder is
+    /// never made.
+    #[error("the private prompt folder could not be made or looked at ({0})")]
+    PromptFolderNotMade(io::ErrorKind),
+    /// A symbolic link is at the private prompt folder's name. It was left as it is.
+    #[error("the private prompt folder is a symbolic link; it was left as it is")]
+    PromptFolderIsLink,
+    /// Something that is not a folder is at the private prompt folder's name. It was left as it
+    /// is.
+    #[error("the private prompt folder is not a folder; it was left as it is")]
+    PromptFolderNotFolder,
+    /// The private prompt folder belongs to another user. It was left as it is.
+    #[error("the private prompt folder belongs to another user; it was left as it is")]
+    PromptFolderNotOwned,
+    /// The private prompt folder lets its group or others in. It was left as it is.
+    #[error("the private prompt folder is open to its group or others; it was left as it is")]
+    PromptFolderNotPrivate,
+    /// The private prompt folder does not let its owner read, write and enter it, so no prompt
+    /// file can be made and found in it. It was left as it is.
+    #[error("the private prompt folder does not let its owner in fully; it was left as it is")]
+    PromptFolderLocked,
+    /// The prompt folder lets a user other than its owner and root change it: its group or
+    /// others can write it and it has no sticky bit, or another user owns it. Such a user could
+    /// put their own private prompt folder in place of this one.
+    #[error("the prompt folder lets another user change it")]
+    PromptFolderParentOpen,
+    /// Another folder took the private prompt folder's place while the prompt file was made.
+    #[error("the private prompt folder changed while the prompt file was made")]
+    PromptFolderChanged,
     /// The bound on the open and the typing was zero.
     #[error("the bound on the open was zero")]
     NoTime,
@@ -245,7 +307,8 @@ pub enum Unstarted {
     LineNotBuilt(Refusal),
     /// The open was not sent, so no terminal exists.
     NotTried(Reason),
-    /// The connect to the daemon failed, so no terminal exists.
+    /// The connect to the daemon failed, or the daemon could not start the terminal, so no
+    /// terminal exists.
     NotCreated(Reason),
     /// The daemon already held a session of that name. Nothing was typed into it.
     SessionInUse,
@@ -273,7 +336,8 @@ pub struct Undone {
     pub receipt: Receipt,
     /// Whether the record was removed. When not, a person finds it by the receipt's short id.
     pub record_removed: bool,
-    /// Whether the prompt file was removed.
+    /// Whether nothing is at the prompt file's name now: this call's file is gone, and nothing
+    /// else was put at its name. Something else at the name is left as it is, and this is false.
     pub prompt_file_removed: bool,
 }
 
@@ -290,7 +354,7 @@ impl fmt::Display for Undone {
             )?;
         }
         if !self.prompt_file_removed {
-            f.write_str("; the prompt file could not be removed")?;
+            f.write_str("; something may still be at the prompt file's name")?;
         }
         Ok(())
     }
@@ -344,8 +408,11 @@ impl fmt::Display for Launch {
 ///    a control character.
 /// 2. Asks `starts` to check the start. A refusal stops here.
 /// 3. Builds the line with the declared name, or a stand-in when none is declared, to prove it
-///    can be built and that the daemon takes the name as the tab's name. A refusal stops here.
-/// 4. Writes the prompt file, new, readable and writable by the user only.
+///    can be built, and that the daemon takes a declared name as the tab's name. A refusal stops
+///    here.
+/// 4. Checks that only its owner and root can change the prompt folder, makes the private
+///    prompt folder in it when it is missing, checks that, and writes the prompt file in it,
+///    new, readable and writable by the user only.
 /// 5. Saves the record. A refusal removes the prompt file and stops; a taken name is
 ///    [`Launch::NameTaken`].
 /// 6. Builds the line with the saved name, and checks it as the tab's name.
@@ -354,8 +421,13 @@ impl fmt::Display for Launch {
 /// When step 6 or 7 fails with nothing typed, the record and the prompt file are removed. When
 /// the open's outcome is unknown, both stay. A panic in `starts` or after the prompt file is
 /// written removes the prompt file as it unwinds; a panic inside the open, after the line may be
-/// typed, removes it too, and the typed command then finds no file. In a build that aborts on
-/// a panic, nothing unwinds and the file stays.
+/// typed, removes it too, and the typed command then finds no file. Such a panic leaves the
+/// record, because the tab may exist, and the call never returns its short id: a person finds
+/// the record by the terminal session's name it was saved with. In a build that aborts on a
+/// panic, nothing unwinds and the file stays.
+///
+/// The private prompt folder stays after every launch, for the next one. A prompt file that
+/// stays, after a typed or an unknown launch, is removed by nothing here.
 pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launch {
     let LaunchRequest {
         socket,
@@ -407,14 +479,18 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         return Launch::Refused(Refusal::StartRefused);
     }
 
-    let path = prompt_folder.join(prompt_file_name(&session));
-    let declared = name.as_deref().unwrap_or(STAND_IN_NAME);
+    let folder = prompt_folder.join(PROMPT_FOLDER);
+    let path = folder.join(prompt_file_name(&session));
     let most = terminal.name_max_chars;
-    if let Err(why) = line(&hylla, declared, most, &path, &extra_words) {
+    let (proven, held_to) = match name.as_deref() {
+        Some(declared) => (declared, Some(most)),
+        None => (STAND_IN_NAME, None),
+    };
+    if let Err(why) = line(&hylla, proven, held_to, &path, &extra_words) {
         return Launch::Refused(why);
     }
 
-    let file = match PromptFile::create(&path, prompt.as_bytes()) {
+    let file = match PromptFile::create(&prompt_folder, &folder, &path, prompt.as_bytes()) {
         Ok(file) => file,
         Err(why) => return Launch::Refused(why),
     };
@@ -435,7 +511,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         session,
     };
 
-    let typed = match line(&hylla, &receipt.name, most, &path, &extra_words) {
+    let typed = match line(&hylla, &receipt.name, Some(most), &path, &extra_words) {
         Ok(typed) => typed,
         Err(why) => return undo(starts, Unstarted::LineNotBuilt(why), receipt, file),
     };
@@ -479,13 +555,14 @@ fn undo(starts: &impl AgentStarts, why: Unstarted, receipt: Receipt, file: Promp
     })
 }
 
-/// The launch line for `name`, the prompt file at `path` and the extra words. It also refuses
-/// a name the daemon would refuse as the tab's name, longer than `most` characters or of only
-/// spaces, because the daemon refuses it only after the open is sent.
+/// The launch line for `name`, the prompt file at `path` and the extra words. When `most` is
+/// given, it also refuses a name the daemon would refuse as the tab's name, longer than `most`
+/// characters or of only spaces, because the daemon refuses it only after the open is sent. A
+/// stand-in name is given no `most`, as no tab gets it.
 fn line(
     hylla: &Path,
     name: &str,
-    most: u64,
+    most: Option<u64>,
     path: &Path,
     extra_words: &[String],
 ) -> Result<Vec<u8>, Refusal> {
@@ -505,6 +582,9 @@ fn line(
         words.extend(extra_words.iter().map(String::as_bytes));
     }
     let built = launch_line(hylla, &words).map_err(refusal_of)?;
+    let Some(most) = most else {
+        return Ok(built);
+    };
     // The name is plain ASCII here, so its bytes are its characters.
     if name.bytes().all(|byte| byte == b' ') {
         return Err(Refusal::Name(WordFault::OnlySpaces));
@@ -571,9 +651,17 @@ struct PromptFile {
 }
 
 impl PromptFile {
-    /// Makes the file at `path`, new and with mode 0600 from its making, and writes `bytes`
-    /// to it. Anything already at `path`, a link too, is refused and left as it is.
-    fn create(path: &Path, bytes: &[u8]) -> Result<Self, Refusal> {
+    /// Checks the prompt folder `parent`, makes the private prompt `folder` in it when it is
+    /// missing and checks that, then makes the file at `path` inside it, new and with mode 0600
+    /// from its making, and writes `bytes` to it. Anything already at `path`, a link too, is
+    /// refused and left as it is. The new file belongs to the user this process runs as, so the
+    /// owners of both folders are checked against it before a byte is written.
+    ///
+    /// The private folder is looked at again then, by its device and inode: a folder put in its
+    /// place that is still there is refused. A swap undone before that look is not seen. Only
+    /// this user and root can make such a swap, as the checks of the prompt folder hold.
+    fn create(parent: &Path, folder: &Path, path: &Path, bytes: &[u8]) -> Result<Self, Refusal> {
+        let checked = private_folder(parent, folder)?;
         let mut file: File = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -597,6 +685,17 @@ impl PromptFile {
             id: (made.dev(), made.ino()),
             settled: false,
         };
+        // A failed check drops the guard, which removes the empty file.
+        if made.uid() != checked.owner {
+            return Err(Refusal::PromptFolderNotOwned);
+        }
+        if checked.parent_owner != made.uid() && checked.parent_owner != ROOT {
+            return Err(Refusal::PromptFolderParentOpen);
+        }
+        match fs::symlink_metadata(folder) {
+            Ok(now) if (now.dev(), now.ino()) == checked.id => {}
+            _ => return Err(Refusal::PromptFolderChanged),
+        }
         // A failed write drops the guard, which removes the file.
         file.write_all(bytes)
             .and_then(|()| file.flush())
@@ -609,7 +708,7 @@ impl PromptFile {
         self.settled = true;
     }
 
-    /// Removes the file, and gives whether it is gone.
+    /// Removes the file, and gives whether nothing is at its name now.
     fn remove(mut self) -> bool {
         self.settled = true;
         remove_ours(&self.path, self.id)
@@ -624,16 +723,76 @@ impl Drop for PromptFile {
     }
 }
 
-/// Removes the file at `path` if it is still the one with `id`, and gives whether no file of
-/// that id is there afterwards. Something else put at that name is left as it is. The check and
-/// the removal are two steps, so a file put at the name between them is removed; the prompt
-/// folder belongs to this start alone, so nothing else writes there.
+/// Removes the file at `path` if it is still the one with `id`, and gives whether nothing is at
+/// that name afterwards. Something else put at that name is left as it is, and gives false. The
+/// check and the removal are two steps, so a file put at the name between them is removed. Only
+/// this user and root can put one there: the private prompt folder is open to its owner alone,
+/// and the prompt folder lets nobody else move it, as long as nobody else can change a folder
+/// above them.
 fn remove_ours(path: &Path, id: (u64, u64)) -> bool {
     match fs::symlink_metadata(path) {
         Ok(found) if (found.dev(), found.ino()) == id => fs::remove_file(path).is_ok(),
-        Ok(_) => true,
+        Ok(_) => false,
         Err(e) => e.kind() == io::ErrorKind::NotFound,
     }
+}
+
+/// A private prompt folder as it was checked.
+struct Checked {
+    /// Its device and inode, so a folder put in its place is told apart.
+    id: (u64, u64),
+    /// The user it belongs to.
+    owner: u32,
+    /// The user the prompt folder around it belongs to.
+    parent_owner: u32,
+}
+
+/// Checks that the prompt folder `parent` exists and that its group and others cannot write it,
+/// unless it has the sticky bit. Then makes `folder` in it with mode 0700 when nothing is at
+/// its name, and checks what is there: a folder, not a link, whose permission bits are 0700
+/// exactly. Only the last part of the path is made. A folder that fails a check is refused and
+/// never changed.
+///
+/// Mode 0700 exactly, not only no bits for the group and others: a folder its owner cannot
+/// write or enter, such as one a strict umask made, would refuse every later launch at the
+/// file instead of saying what is wrong.
+///
+/// Only the mode bits and the owners are read. An access control list, which the mode bits do
+/// not show, is not seen.
+fn private_folder(parent: &Path, folder: &Path) -> Result<Checked, Refusal> {
+    // Followed if it is a link: the folder it names is the one others must not change.
+    let around = match fs::metadata(parent) {
+        Ok(around) => around,
+        Err(e) => return Err(Refusal::PromptFolderNotMade(e.kind())),
+    };
+    if around.mode() & OTHERS_WRITE_BITS != 0 && around.mode() & STICKY_BIT == 0 {
+        return Err(Refusal::PromptFolderParentOpen);
+    }
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Ok(()) => {}
+        // A link of that name, a dangling one too, is here as well, and the check below sees it.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(Refusal::PromptFolderNotMade(e.kind())),
+    }
+    let found = fs::symlink_metadata(folder).map_err(|e| Refusal::PromptFolderNotMade(e.kind()))?;
+    let kind = found.file_type();
+    if kind.is_symlink() {
+        return Err(Refusal::PromptFolderIsLink);
+    }
+    if !kind.is_dir() {
+        return Err(Refusal::PromptFolderNotFolder);
+    }
+    if found.mode() & NOT_OWNER_BITS != 0 {
+        return Err(Refusal::PromptFolderNotPrivate);
+    }
+    if found.mode() & OWNER_BITS != OWNER_BITS {
+        return Err(Refusal::PromptFolderLocked);
+    }
+    Ok(Checked {
+        id: (found.dev(), found.ino()),
+        owner: found.uid(),
+        parent_owner: around.uid(),
+    })
 }
 
 #[cfg(test)]
@@ -674,53 +833,55 @@ mod tests {
         let path = Path::new("/p/f");
         let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
         assert_eq!(
-            line(hylla, "", MOST, path, &[]),
+            line(hylla, "", Some(MOST), path, &[]),
             Err(Refusal::Name(WordFault::Empty))
         );
         assert_eq!(
-            line(hylla, "n\u{e9}", MOST, path, &[]),
+            line(hylla, "n\u{e9}", Some(MOST), path, &[]),
             Err(Refusal::Name(WordFault::NotPlain))
         );
         assert_eq!(
-            line(hylla, "n", MOST, Path::new("/p/\u{e9}"), &[]),
+            line(hylla, "n", Some(MOST), Path::new("/p/\u{e9}"), &[]),
             Err(Refusal::PromptFilePath(WordFault::NotPlain))
         );
         assert_eq!(
-            line(hylla, "n", MOST, path, &words(&["a", "", "b"])),
+            line(hylla, "n", Some(MOST), path, &words(&["a", "", "b"])),
             Err(Refusal::ExtraWord {
                 at: 2,
                 fault: WordFault::Empty,
             })
         );
         assert_eq!(
-            line(hylla, "n", MOST, path, &words(&["\t"])),
+            line(hylla, "n", Some(MOST), path, &words(&["\t"])),
             Err(Refusal::ExtraWord {
                 at: 1,
                 fault: WordFault::NotPlain,
             })
         );
         assert_eq!(
-            line(Path::new("/b\u{e9}/hylla"), "n", MOST, path, &[]),
+            line(Path::new("/b\u{e9}/hylla"), "n", Some(MOST), path, &[]),
             Err(Refusal::ProgramNotPlain)
         );
         assert_eq!(
-            line(hylla, "   ", MOST, path, &[]),
+            line(hylla, "   ", Some(MOST), path, &[]),
             Err(Refusal::Name(WordFault::OnlySpaces))
         );
         assert_eq!(
-            line(hylla, "123456789", MOST, path, &[]),
+            line(hylla, "123456789", Some(MOST), path, &[]),
             Err(Refusal::Name(WordFault::TooLong))
         );
-        assert!(line(hylla, "12345678", MOST, path, &[]).is_ok());
-        assert!(line(hylla, " x ", MOST, path, &[]).is_ok());
-        let built = line(hylla, "n", MOST, path, &words(&["x"])).expect("plain words");
+        assert!(line(hylla, "12345678", Some(MOST), path, &[]).is_ok());
+        assert!(line(hylla, "123456789", None, path, &[]).is_ok());
+        assert!(line(hylla, "   ", None, path, &[]).is_ok());
+        assert!(line(hylla, " x ", Some(MOST), path, &[]).is_ok());
+        let built = line(hylla, "n", Some(MOST), path, &words(&["x"])).expect("plain words");
         assert_eq!(
             String::from_utf8_lossy(&built),
             "'/bin/hylla' 'launch' '--name=n' '--prompt-file=/p/f' '--' 'x'"
         );
-        let bare = line(hylla, "n", MOST, path, &[]).expect("plain words");
+        let bare = line(hylla, "n", Some(MOST), path, &[]).expect("plain words");
         assert!(!String::from_utf8_lossy(&bare).contains("'--'"));
-        let hyphen = line(hylla, "-x", MOST, path, &[]).expect("a name with a hyphen first");
+        let hyphen = line(hylla, "-x", Some(MOST), path, &[]).expect("a name with a hyphen first");
         assert!(String::from_utf8_lossy(&hyphen).contains("'--name=-x'"));
     }
 }
