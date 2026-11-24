@@ -117,7 +117,10 @@ pub enum Tag {
     /// request that names the session, such as a dismiss, still reaches it. The
     /// daemon puts no bound of its own on this: it stays hidden while the
     /// opener's connection is open. A daemon that took sessions over at an
-    /// update lists every one at once; see [`Tag::Opened`].
+    /// update lists every one at once; see [`Tag::Opened`]. The array is sorted
+    /// by [`Listed::project`], then [`Listed::space`], each absent first and
+    /// then by its id's text, as the daemon holds no order of projects or spaces;
+    /// then by [`Listed::at`], then by [`Listed::pane`].
     Listing = 17,
     /// Daemon → client, in place of `Attached`: [`NoSession`]; an
     /// [`Tag::Attach`] named a session this daemon does not hold.
@@ -473,6 +476,26 @@ pub struct Listed {
     /// ordinary terminal.
     #[serde(default)]
     pub space: Option<String>,
+    /// The project it is nested in; `None` for this computer's one project.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Its tab's id, which every shell of a split shares and no other live tab
+    /// holds: the session id of the tab's first shell, kept after that shell
+    /// goes. `None` from a daemon that keeps no places.
+    #[serde(default)]
+    pub tab: Option<String>,
+    /// Its tab's place within its project and space, counted from 0, the same
+    /// for every shell of the tab. In every listing, the tabs of one project
+    /// and space hold 0..n, with no gap and no repeat. A [`Tag::Opened`] news
+    /// is the session's place when it became news: a later close moves the
+    /// tabs behind it and sends no news, so a client takes places from a
+    /// listing.
+    #[serde(default)]
+    pub at: Option<u64>,
+    /// Its place within its tab, counted from 0, the shells of one tab holding
+    /// 0..k with no gap and no repeat.
+    #[serde(default)]
+    pub pane: Option<u64>,
     /// The device that has control of it, as [`Own`] last recorded; `None`
     /// when nobody has used it.
     #[serde(default)]
@@ -653,11 +676,54 @@ mod tests {
         let listed = br#"{"session":"s","pid":7,"ring_bytes":1024,"exited":null,"name":"main"}"#;
         let listed: Listed = parse(Tag::Listing, listed).unwrap();
         assert_eq!((listed.name.as_deref(), listed.space), (Some("main"), None));
+        assert_eq!(
+            (listed.project, listed.tab, listed.at, listed.pane),
+            (None, None, None, None)
+        );
 
         let attached =
             br#"{"pid":7,"created":true,"truncated":false,"replay_bytes":0,"cols":80,"rows":24}"#;
         let attached: Attached = parse(Tag::Attached, attached).unwrap();
         assert_eq!(attached.space, None);
+    }
+
+    /// It fails when a listing from a daemon that keeps places loses one on the
+    /// way through the wire, or when a client that predates places can no
+    /// longer read it.
+    #[test]
+    fn a_listed_session_carries_its_project_and_places_and_an_older_reader_still_reads_it() {
+        let listed = Listed {
+            session: "desktop-3".into(),
+            project: Some("hylla".into()),
+            space: Some("work".into()),
+            tab: Some("desktop-2".into()),
+            at: Some(4),
+            pane: Some(1),
+            ..Listed::default()
+        };
+        let sent = serde_json::to_string(&listed).unwrap();
+        for key in [
+            r#""project":"hylla""#,
+            r#""tab":"desktop-2""#,
+            r#""at":4"#,
+            r#""pane":1"#,
+        ] {
+            assert!(sent.contains(key), "{sent}");
+        }
+        let read: Listed = parse(Tag::Listing, sent.as_bytes()).unwrap();
+        assert_eq!(read, listed);
+
+        /// A listed session as a client that predates places declares it.
+        #[derive(Deserialize)]
+        struct Older {
+            session: String,
+            space: Option<String>,
+        }
+        let older: Older = serde_json::from_str(&sent).unwrap();
+        assert_eq!(
+            (older.session.as_str(), older.space.as_deref()),
+            ("desktop-3", Some("work"))
+        );
     }
 
     /// It fails when the space or the name is lost on the way through the

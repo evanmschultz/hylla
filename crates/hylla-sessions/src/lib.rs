@@ -15,6 +15,8 @@ mod exits;
 pub mod handover;
 pub mod modes;
 #[cfg(unix)]
+mod place;
+#[cfg(unix)]
 mod process;
 #[cfg(unix)]
 pub mod proto;

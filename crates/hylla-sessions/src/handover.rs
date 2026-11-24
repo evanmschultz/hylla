@@ -35,9 +35,21 @@ use crate::proto::{self, Exited, Handover, HandoverResult, PROTOCOL, ProtoError,
 use crate::ring::Ring;
 
 /// The layout of what the old daemon sends. The new daemon names every
-/// version it can read and the old one picks one it can write, so a pair
-/// that share none roll back rather than half-read each other.
-pub const HANDOVER_VERSION: u32 = 1;
+/// version it can read and the old one writes only this one, so a pair that
+/// share none roll back rather than half-read each other. Version 2 carries
+/// each session's project and places; version 1 carries neither. A daemon
+/// that reads only version 1 is therefore never sent a record: the handover
+/// rolls back and every session stays with the daemon that has it.
+pub const HANDOVER_VERSION: u32 = 2;
+
+/// Every version this daemon reads. A version 1 record, from the build before
+/// places, carries none: its sessions are placed as they arrive, each a tab of
+/// its own, by the number each session id ends in.
+pub const HANDOVER_READS: [u32; 2] = [HANDOVER_VERSION, 1];
+
+/// A test fault: the old daemon writes version 1, as the build before places
+/// did, so the new daemon's reading of it is tested on the real binary.
+const WRITES_VERSION_1: &str = "old-writes-version-1";
 
 /// Descriptors per message: well under the kernel's per-message cap (about
 /// 250 on macOS and Linux), so no batch is ever cut short.
@@ -422,10 +434,16 @@ fn run_give(
     let Step::Ready { versions, pid, .. } = ready else {
         return Err(unexpected("ready", &ready));
     };
-    if !versions.contains(&HANDOVER_VERSION) {
+    let writes_version_1 = fault(WRITES_VERSION_1);
+    let version = if writes_version_1 {
+        1
+    } else {
+        HANDOVER_VERSION
+    };
+    if !versions.contains(&version) {
         let reason = format!(
             "the new terminal service reads handover versions {versions:?}; this one writes \
-             only {HANDOVER_VERSION}"
+             only {version}"
         );
         send(
             channel,
@@ -471,7 +489,7 @@ fn run_give(
     send(
         channel,
         &Step::Watch {
-            version: HANDOVER_VERSION,
+            version,
             pids: running,
         },
         deadline,
@@ -545,7 +563,13 @@ fn run_give(
                 .flatten(),
             closed: session.closed.load(Ordering::Acquire),
             moved: moved.get(name).copied(),
-            about: lock(&session.about).clone(),
+            about: {
+                let mut about = lock(&session.about).clone();
+                if writes_version_1 {
+                    about.unplace();
+                }
+                about
+            },
             output_ms: session.output_ms.load(Ordering::Relaxed),
             sizes: sink.ring.sizes(),
         });
@@ -974,8 +998,11 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     }
     let versions = if fault("unknown-version") {
         vec![HANDOVER_VERSION + 1000]
+    } else if fault("reads-only-version-1") {
+        // Stands in for the build before places, which reads nothing newer.
+        vec![1]
     } else {
-        vec![HANDOVER_VERSION]
+        HANDOVER_READS.to_vec()
     };
     let watcher = match Watcher::new() {
         Ok(w) => w,
@@ -1011,7 +1038,7 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     let Step::Watch { version, pids } = watch else {
         return Err(fail(unexpected("watch", &watch)));
     };
-    if version != HANDOVER_VERSION {
+    if !HANDOVER_READS.contains(&version) {
         return Err(fail(format!("asked to read handover version {version}")));
     }
     if fault("slow-watch") {
@@ -1159,6 +1186,9 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         lock(&core.sessions).insert(carried.name.clone(), session.clone());
         built.push((carried.name, session, output));
     }
+    // Before any client is served: a version 1 record placed nothing, and a session its
+    // old daemon still kept hidden has no place yet. Every one is listed at once here.
+    crate::daemon::settle_places(&core.sessions);
     if fault("slow-before-restored") {
         // Long enough for an old daemon that dies after the descriptors to
         // be gone before this one next touches the channel.
@@ -1322,6 +1352,91 @@ mod tests {
         let read: Carried = serde_json::from_slice(&sent).expect("it reads back");
         assert_eq!(read.about.space.as_deref(), Some("work"));
         assert_eq!(read.about.name.as_deref(), Some("main"));
+    }
+
+    /// It fails when this daemon stops reading version 1, the record the build before places
+    /// writes, or writes a version a daemon reading only version 1 would take.
+    #[test]
+    fn this_daemon_writes_version_2_and_reads_2_and_1() {
+        assert_eq!(HANDOVER_VERSION, 2);
+        assert_eq!(HANDOVER_READS, [2, 1]);
+    }
+
+    /// It fails when a version 1 record, which carries no places, no longer reads, or when its
+    /// sessions are not each placed as a tab of their own in the order of the number their id
+    /// ends in, whatever order they came in.
+    #[test]
+    fn a_version_1_record_reads_and_its_sessions_are_placed_by_their_ids_number() {
+        let record = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","pid":7,"ring_cap":1024,"truncated":false,"written":0,"ring_len":0,"front":[],"exited":null,"status":null,"closed":false,"moved":null,"about":{{"name":null,"owner":null,"argv":["/bin/sh"],"started_ms":1700000000000,"space":null}},"output_ms":0,"sizes":[{{"at":0,"cols":80,"rows":24}}]}}"#
+            )
+        };
+        let mut carried: Vec<Carried> = ["desktop-10", "desktop-2", "phone-1", "desktop-3"]
+            .into_iter()
+            .map(|name| serde_json::from_str(&record(name)).expect("a version 1 record reads"))
+            .collect();
+        assert!(carried.iter().all(|c| c.about.place().is_none()));
+        let mut seats: Vec<(&str, &mut About)> = carried
+            .iter_mut()
+            .map(|Carried { name, about, .. }| (name.as_str(), about))
+            .collect();
+        crate::place::settle(&mut seats);
+        type Placed<'a> = (&'a str, Option<&'a str>, Option<u64>, Option<u64>);
+        let placed: Vec<Placed<'_>> = carried
+            .iter()
+            .map(|c| {
+                (
+                    c.name.as_str(),
+                    c.about.tab.as_deref(),
+                    c.about.at,
+                    c.about.pane,
+                )
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("desktop-10", Some("desktop-10"), Some(2), Some(0)),
+                ("desktop-2", Some("desktop-2"), Some(0), Some(0)),
+                ("phone-1", Some("phone-1"), Some(3), Some(0)),
+                ("desktop-3", Some("desktop-3"), Some(1), Some(0)),
+            ]
+        );
+    }
+
+    /// It fails when a version 2 record loses a session's project or places on the way to the
+    /// new daemon, or writes them under other keys.
+    #[test]
+    fn a_version_2_record_round_trips_the_project_and_places() {
+        let older = br#"{"name":"s","pid":7,"ring_cap":1024,"truncated":false,"written":0,"ring_len":0,"exited":null,"status":null,"closed":false,"moved":null,"about":{"name":"main","argv":["/bin/sh"]}}"#;
+        let mut carried: Carried = serde_json::from_slice(older).expect("a session reads");
+        carried.about.project = Some("hylla".into());
+        carried.about.space = Some("work".into());
+        carried.about.set_place(crate::place::Place {
+            tab: "desktop-2".into(),
+            at: 3,
+            pane: 1,
+        });
+        let sent = serde_json::to_string(&carried).expect("a session writes");
+        for key in [
+            r#""project":"hylla""#,
+            r#""tab":"desktop-2""#,
+            r#""at":3"#,
+            r#""pane":1"#,
+        ] {
+            assert!(sent.contains(key), "{sent}");
+        }
+        let read: Carried = serde_json::from_str(&sent).expect("it reads back");
+        assert_eq!(read.about.project.as_deref(), Some("hylla"));
+        assert_eq!(read.about.place(), carried.about.place());
+        let mut unplaced = read.about;
+        unplaced.unplace();
+        assert_eq!(
+            (unplaced.project.as_deref(), unplaced.place()),
+            (None, None),
+            "a version 1 record carries no project and no place"
+        );
     }
 
     /// A new daemon that closes its channel yet goes on running must not
