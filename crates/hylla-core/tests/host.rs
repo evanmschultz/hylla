@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use hylla_core::{Backoff, HostState, SpawnFn, kept_host, kept_host_with};
-use hylla_runtime::core_host::{CoreHost, ForkLock, HostLimits};
+use hylla_runtime::core_host::{CoreHost, CoreRegistry, ForkLock, HostLimits, StartGate};
 use hylla_sessions::serve::Start;
 
 /// The failure bound of every wait. A passing test never waits this long.
@@ -25,6 +25,21 @@ const LIMITS: HostLimits = HostLimits {
 };
 const STARTED: &str = "hylla-core: host started;";
 const STOPPED: &str = "hylla-core: host stopped";
+/// The one line of a host whose handle did not hold it when its pieces were due.
+const NOT_STARTED: &str = concat!(
+    "hylla-core: host not started; ",
+    "the daemon did not hold it when its pieces were due"
+);
+/// The line of a host the starter did not keep within [`QUICK_KEEP`].
+const NOT_KEPT: &str = "hylla-core: host did not start; serving without it: not kept within 1ms";
+/// How long a host waits to be kept: far past every bound, so only a keep or a drop ends it.
+const KEEP: Duration = Duration::from_secs(600);
+/// A keep wait the test's start function outlasts.
+const QUICK_KEEP: Duration = Duration::from_millis(1);
+/// The name of the piece a recording registry holds.
+const RECORDED: &str = "recorded";
+/// The line of the recording piece's start.
+const RECORDED_START: &str = "hylla-core: host recorded start ran;";
 const REFUSED: &str = "hylla-core: host did not start; serving without it:";
 /// The start of the line for each failed try.
 const FAILED: &str = "hylla-core: host did not start (try ";
@@ -107,31 +122,54 @@ fn count(log: &[String], line: &str) -> usize {
 /// which it does as its thread ends.
 fn failing(fails: u32, tried: Arc<AtomicU32>) -> (SpawnFn, mpsc::Receiver<()>) {
     let (alive, ended) = mpsc::channel::<()>();
-    let spawn: SpawnFn = Box::new(move |registry, config| {
+    let spawn: SpawnFn = Box::new(move |registry, config, gate| {
         let _alive = &alive;
         let this = tried.fetch_add(1, Ordering::SeqCst) + 1;
         if this <= fails {
             Err(io::Error::other(NO_RUNTIME))
         } else {
-            CoreHost::spawn(registry, config)
+            CoreHost::spawn_gated(registry, config, gate)
         }
     });
     (spawn, ended)
 }
 
 /// A start function that says on `entered` that it was called, waits until the test sends on
-/// `go`, and then starts the real host. The receiver disconnects as in [`failing`].
-fn held(entered: mpsc::Sender<()>, go: mpsc::Receiver<()>) -> (SpawnFn, mpsc::Receiver<()>) {
+/// `go`, and then starts the real host. With `called`, the host runs over [`recording`] in place
+/// of the daemon's registry. The receiver disconnects as in [`failing`].
+fn held(
+    entered: mpsc::Sender<()>,
+    go: mpsc::Receiver<()>,
+    called: Option<Arc<AtomicU32>>,
+) -> (SpawnFn, mpsc::Receiver<()>) {
     let (alive, ended) = mpsc::channel::<()>();
-    let spawn: SpawnFn = Box::new(move |registry, config| {
+    let spawn: SpawnFn = Box::new(move |registry, config, gate| {
         let _alive = &alive;
         // The test has already failed when nobody hears this.
         let _ = entered.send(());
         go.recv_timeout(BOUND * 2)
             .map_err(|e| io::Error::other(format!("the test never let the start go: {e}")))?;
-        CoreHost::spawn(registry, config)
+        let registry = called.as_ref().map_or(registry, recording);
+        CoreHost::spawn_gated(registry, config, gate)
     });
     (spawn, ended)
+}
+
+/// A registry of one piece, [`RECORDED`], whose start and tick each count their calls in
+/// `called`.
+fn recording(called: &Arc<AtomicU32>) -> CoreRegistry {
+    let mut registry = CoreRegistry::new();
+    let on_start = Arc::clone(called);
+    registry.on_start(RECORDED, move |_| {
+        on_start.fetch_add(1, Ordering::SeqCst);
+        async { Ok::<_, io::Error>(None) }
+    });
+    let on_tick = Arc::clone(called);
+    registry.on_tick(RECORDED, move |_| {
+        on_tick.fetch_add(1, Ordering::SeqCst);
+        async { Ok::<_, io::Error>(None) }
+    });
+    registry
 }
 
 /// Waits for the starter's thread to end, which drops its start function.
@@ -248,6 +286,7 @@ fn a_start_that_fails_twice_is_tried_again_and_the_host_then_runs() {
         sink,
         LIMITS,
         QUICK,
+        KEEP,
         spawn,
     );
     let log = LOG.until("the host's start", STARTED);
@@ -280,6 +319,7 @@ fn a_start_that_always_fails_is_tried_three_times_then_given_up() {
         sink,
         LIMITS,
         QUICK,
+        KEEP,
         spawn,
     );
     LOG.until("the last line", GAVE_UP);
@@ -307,6 +347,7 @@ fn dropping_the_handle_while_the_starter_waits_ends_the_tries_at_once() {
         sink,
         LIMITS,
         SLOW,
+        KEEP,
         spawn,
     );
     LOG.until("the first failed try", FAILED);
@@ -325,21 +366,25 @@ fn dropping_the_handle_while_the_starter_waits_ends_the_tries_at_once() {
     assert_eq!(*LOG.lines(), [failed(1)]);
 }
 
+/// The late host of an old daemon: its start returns after the handle was dropped, so it must
+/// not run a piece that would write to a store the new daemon owns.
 #[test]
-fn a_start_that_succeeds_after_the_drop_stops_its_host() {
+fn a_start_that_succeeds_after_the_drop_runs_no_piece() {
     static LOG: Log = Log::new();
     fn sink(line: &str) {
         LOG.push(line);
     }
+    let called = Arc::new(AtomicU32::new(0));
     let (entered_tx, entered) = mpsc::channel();
     let (go_tx, go) = mpsc::channel();
-    let (spawn, ended) = held(entered_tx, go);
+    let (spawn, ended) = held(entered_tx, go, Some(Arc::clone(&called)));
     let kept = kept_host_with(
         Start::Serve,
         hylla_sessions::fork_lock(),
         sink,
         LIMITS,
         SLOW,
+        KEEP,
         spawn,
     );
     entered
@@ -348,23 +393,95 @@ fn a_start_that_succeeds_after_the_drop_stops_its_host() {
 
     drop(kept);
     go_tx.send(()).expect("the start still waits for the test");
-    LOG.until("the stop of the host started after the drop", STOPPED);
+    LOG.until("the line of the host started after the drop", NOT_STARTED);
     starter_ended(&ended);
 
+    // The host's loop ended with that line, so nothing more can come.
     let log = LOG.lines().clone();
-    let started: Vec<usize> = log
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.starts_with(STARTED))
-        .map(|(at, _)| at)
-        .collect();
-    assert_eq!(started.len(), 1, "{log:#?}");
-    assert_eq!(count(&log, STOPPED), 1, "{log:#?}");
-    let stopped = log
-        .iter()
-        .position(|line| line == STOPPED)
-        .expect("the stop is in the log");
-    assert!(started[0] < stopped, "{log:#?}");
+    assert_eq!(log, [NOT_STARTED.to_owned()]);
+    assert_eq!(called.load(Ordering::SeqCst), 0, "{log:#?}");
+}
+
+/// The same held start, let go while the handle still holds it: the host runs its pieces.
+#[test]
+fn a_start_that_succeeds_before_the_drop_runs_its_pieces() {
+    static LOG: Log = Log::new();
+    fn sink(line: &str) {
+        LOG.push(line);
+    }
+    let called = Arc::new(AtomicU32::new(0));
+    let (entered_tx, entered) = mpsc::channel();
+    let (go_tx, go) = mpsc::channel();
+    let (spawn, ended) = held(entered_tx, go, Some(Arc::clone(&called)));
+    let kept = kept_host_with(
+        Start::Serve,
+        hylla_sessions::fork_lock(),
+        sink,
+        LIMITS,
+        SLOW,
+        KEEP,
+        spawn,
+    );
+    entered
+        .recv_timeout(BOUND)
+        .expect("the start was tried within the bound");
+
+    go_tx.send(()).expect("the start still waits for the test");
+    let log = LOG.until("the recording piece's start", RECORDED_START);
+    starter_ended(&ended);
+
+    assert!(log[0].starts_with(STARTED), "{log:#?}");
+    assert!(called.load(Ordering::SeqCst) >= 1, "{log:#?}");
+    assert_eq!(count(&log, NOT_STARTED), 0, "{log:#?}");
+    drop(kept);
+    LOG.until("the host's stop", STOPPED);
+}
+
+/// A host whose gate stops waiting before the starter keeps it runs no piece, and the daemon
+/// serves without it.
+#[test]
+fn a_host_not_kept_within_the_keep_wait_runs_no_piece_and_is_not_kept() {
+    static LOG: Log = Log::new();
+    fn sink(line: &str) {
+        LOG.push(line);
+    }
+    let called = Arc::new(AtomicU32::new(0));
+    let recorded = Arc::clone(&called);
+    // The start returns only once the gate has answered, so the gate's wait passes first.
+    let spawn: SpawnFn = Box::new(move |_, config, gate| {
+        let (answered, answer) = mpsc::channel();
+        let gate: StartGate = Box::new(move || {
+            let yes = gate();
+            // The test has already failed when nobody hears this.
+            let _ = answered.send(yes);
+            yes
+        });
+        let host = CoreHost::spawn_gated(recording(&recorded), config, gate)?;
+        let yes = answer
+            .recv_timeout(BOUND)
+            .map_err(|e| io::Error::other(format!("the gate never answered: {e}")))?;
+        assert!(!yes, "the gate said yes before the host was kept");
+        Ok(host)
+    });
+    let kept = kept_host_with(
+        Start::Serve,
+        hylla_sessions::fork_lock(),
+        sink,
+        LIMITS,
+        SLOW,
+        QUICK_KEEP,
+        spawn,
+    );
+
+    let state = kept.settled_within(BOUND);
+    LOG.until("the host's own line", NOT_STARTED);
+    let log = LOG.until("the starter's line", NOT_KEPT);
+
+    assert!(matches!(state, HostState::Without), "{log:#?}");
+    assert_eq!(count(&log, NOT_STARTED), 1, "{log:#?}");
+    assert_eq!(count(&log, NOT_KEPT), 1, "{log:#?}");
+    assert_eq!(log.len(), 2, "{log:#?}");
+    assert_eq!(called.load(Ordering::SeqCst), 0, "{log:#?}");
 }
 
 /// The hook's work returns before the first try ends: the try is held until the handle is back.
@@ -376,7 +493,7 @@ fn the_handle_comes_back_before_the_first_try_ends() {
     }
     let (entered_tx, entered) = mpsc::channel();
     let (go_tx, go) = mpsc::channel();
-    let (spawn, ended) = held(entered_tx, go);
+    let (spawn, ended) = held(entered_tx, go, None);
     let (handed, handle) = mpsc::channel();
     let hooking = thread::spawn(move || {
         let kept = kept_host_with(
@@ -385,6 +502,7 @@ fn the_handle_comes_back_before_the_first_try_ends() {
             sink,
             LIMITS,
             SLOW,
+            KEEP,
             spawn,
         );
         // The test has already failed when nobody takes it.

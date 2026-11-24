@@ -15,7 +15,7 @@ use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use hylla_runtime::core_host::{
     CallKind, CoreHost, CoreRegistry, ForkLock, HostClock, HostConfig, HostLimits, HostReport,
-    LEAST_ROUND_GAP, LoopDied, PieceOutcome, ReportFn, ShutdownOutcome,
+    LEAST_ROUND_GAP, LoopDied, PieceOutcome, ReportFn, ShutdownOutcome, StartGate,
 };
 
 /// The failure bound of every wait. A passing test never waits this long.
@@ -1529,4 +1529,145 @@ fn a_start_with_no_deadline_counts_as_settled() {
         ran(r, "endless", CallKind::Start)
     });
     stop(host);
+}
+
+/// A host started with a gate, with its reports read as [`spawn`] reads them.
+fn spawn_gated(
+    registry: CoreRegistry,
+    clock: &Arc<FakeClock>,
+    gate: StartGate,
+) -> (CoreHost, Reports) {
+    let (tx, rx) = mpsc::channel();
+    let report: ReportFn = Box::new(move |report| {
+        // The test may have stopped reading; the report is then dropped.
+        let _ = tx.send(report);
+    });
+    let host = CoreHost::spawn_gated(registry, config(clock, limits(), report), gate)
+        .expect("the host starts");
+    (host, Reports(rx))
+}
+
+/// A gate that answers `answer`, counts its calls in `asked` and sends the name of the thread
+/// that asked it on `asker`.
+fn answering(answer: bool, asked: &Arc<AtomicUsize>, asker: Sender<Option<String>>) -> StartGate {
+    let asked = Arc::clone(asked);
+    Box::new(move || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        // The test has already failed when nobody hears this.
+        let _ = asker.send(thread::current().name().map(str::to_owned));
+        answer
+    })
+}
+
+/// Registers a start under `piece` that records each time it is given and wants no wake.
+fn record_start(registry: &mut CoreRegistry, piece: &'static str, seen: &Seen) {
+    let seen = Arc::clone(seen);
+    registry.on_start(piece, move |now| {
+        let seen = Arc::clone(&seen);
+        async move {
+            seen.lock().expect("no test thread panicked").push(now);
+            Ok::<_, StoreClosed>(None)
+        }
+    });
+}
+
+#[test]
+fn a_host_whose_gate_says_no_calls_nothing_and_says_it_did_not_start() {
+    let clock = FakeClock::new(at(T0));
+    let starts = seen();
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    record_start(&mut registry, "reminders", &starts);
+    record_tick(&mut registry, "reminders", &ticks, None);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (asker, asking) = mpsc::channel();
+
+    let (host, reports) = spawn_gated(registry, &clock, answering(false, &asked, asker));
+    let seen_reports = reports.until("the host's end", |r| matches!(r, HostReport::NotStarted));
+    let asking_thread = asking
+        .recv_timeout(BOUND)
+        .expect("the gate was asked within the bound");
+
+    assert!(
+        matches!(seen_reports.as_slice(), [HostReport::NotStarted]),
+        "{seen_reports:?}"
+    );
+    assert_eq!(asking_thread.as_deref(), Some("core-host"));
+    stop(host);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(read(&starts).is_empty(), "a start ran: {:?}", read(&starts));
+    assert!(read(&ticks).is_empty(), "a tick ran: {:?}", read(&ticks));
+    assert_eq!(clock.asks(), 0, "the host's loop ran past its gate");
+    let after = reports.drain();
+    assert!(after.is_empty(), "{after:?}");
+}
+
+#[test]
+fn a_host_whose_gate_says_yes_starts_and_ticks_as_before() {
+    let clock = FakeClock::new(at(T0));
+    let starts = seen();
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    record_start(&mut registry, "reminders", &starts);
+    record_tick(&mut registry, "reminders", &ticks, None);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (asker, asking) = mpsc::channel();
+
+    let (host, reports) = spawn_gated(registry, &clock, answering(true, &asked, asker));
+    let first = reports.until("the start's return", |r| {
+        ran(r, "reminders", CallKind::Start)
+    });
+    assert!(
+        matches!(first[0], HostReport::Started { at: began } if began == at(T0)),
+        "{first:?}"
+    );
+    assert_eq!(read(&starts), [at(T0)]);
+    assert!(read(&ticks).is_empty());
+
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    clock.set(at(T0 + LONGEST));
+    reports.until("the first tick", |r| ran(r, "reminders", CallKind::Tick));
+    assert_eq!(read(&ticks), [at(T0 + LONGEST)]);
+    assert_eq!(
+        asking
+            .recv_timeout(BOUND)
+            .expect("the gate was asked")
+            .as_deref(),
+        Some("core-host")
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    stop(host);
+}
+
+#[test]
+fn a_stop_while_the_gate_is_asked_ends_the_host_before_its_start_round() {
+    let clock = FakeClock::new(at(T0));
+    let starts = seen();
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    record_start(&mut registry, "reminders", &starts);
+    record_tick(&mut registry, "reminders", &ticks, None);
+    let (asked, asking) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let gate: StartGate = Box::new(move || {
+        // The test has already failed when nobody hears this.
+        let _ = asked.send(());
+        released.recv_timeout(BOUND).is_ok()
+    });
+
+    let (host, reports) = spawn_gated(registry, &clock, gate);
+    asking
+        .recv_timeout(BOUND)
+        .expect("the gate was asked within the bound");
+    drop(host);
+    release.send(()).expect("the gate still waits for the test");
+    let seen_reports = reports.until("the host's end", |r| matches!(r, HostReport::NotStarted));
+
+    assert!(
+        matches!(seen_reports.as_slice(), [HostReport::NotStarted]),
+        "{seen_reports:?}"
+    );
+    assert!(read(&starts).is_empty(), "a start ran: {:?}", read(&starts));
+    assert!(read(&ticks).is_empty(), "a tick ran: {:?}", read(&ticks));
+    assert_eq!(clock.asks(), 0, "the host's loop ran past its gate");
 }

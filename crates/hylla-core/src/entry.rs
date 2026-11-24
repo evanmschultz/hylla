@@ -9,8 +9,10 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hylla_runtime::core_host::{
-    CallKind, CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, SystemClock,
+    CallKind, CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, StartGate,
+    SystemClock,
 };
+use hylla_runtime::one_line::OneLine;
 use hylla_sessions::serve::{Kept, ServeHook, Start, app_entry_with, main_from_with};
 
 /// The longest the host sleeps when no piece asked for a time. It bounds how late a tick comes
@@ -34,9 +36,13 @@ const LIMITS: HostLimits = HostLimits {
 /// The start of every line the host writes to the daemon's log.
 const LINE_START: &str = "hylla-core: host";
 
-/// The most characters of a report a log line keeps, so one piece's long words cannot flood the
-/// daemon's log.
+/// The most characters of a report a log line keeps, counted before any is escaped, so one
+/// piece's long words cannot flood the daemon's log.
 const LINE_CAP: usize = 1000;
+
+/// The longest a new host's own thread waits for the starter to keep it, or give it up, before
+/// it decides whether to call its pieces. The starter does so as soon as its start returns.
+const KEEP_WAIT: Duration = Duration::from_secs(2);
 
 /// How long the starter waits after the host's first failed start before it tries again.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
@@ -73,9 +79,11 @@ pub struct Backoff {
     pub tries: u32,
 }
 
-/// The function that starts the host: `CoreHost::spawn` in the daemon, another in a test.
+/// The function that starts the host: `CoreHost::spawn_gated` in the daemon, another in a test.
+/// It passes the gate it is given on to the host.
 #[doc(hidden)]
-pub type SpawnFn = Box<dyn FnMut(CoreRegistry, HostConfig) -> io::Result<CoreHost> + Send>;
+pub type SpawnFn =
+    Box<dyn FnMut(CoreRegistry, HostConfig, StartGate) -> io::Result<CoreHost> + Send>;
 
 /// The daemon's command line with the core's host: [`hylla_sessions::serve::main_from`], with
 /// [`core_hook`] run before the daemon serves.
@@ -144,12 +152,17 @@ pub fn kept_host(
         sink,
         limits,
         BACKOFF,
-        Box::new(CoreHost::spawn),
+        KEEP_WAIT,
+        Box::new(CoreHost::spawn_gated),
     )
 }
 
 /// Starts a thread that starts the host through `spawn`, tried as `backoff` says, and returns
 /// the handle at once, before the first try.
+///
+/// A started host waits at most `keep_wait` for the starter to keep it before it calls its pieces.
+/// A host not kept by then calls none, is not kept, and one line says the daemon serves without
+/// it.
 ///
 /// Each failed try is one line to `sink`. An `InvalidInput` error means the host refused its
 /// limits or its registry, which no later try changes: its line says the daemon serves without the
@@ -164,6 +177,7 @@ pub fn kept_host_with(
     sink: fn(&str),
     limits: HostLimits,
     backoff: Backoff,
+    keep_wait: Duration,
     spawn: SpawnFn,
 ) -> KeptHost {
     let shared = Arc::new(Shared::default());
@@ -174,6 +188,7 @@ pub fn kept_host_with(
         sink,
         limits,
         backoff,
+        keep_wait,
         spawn,
     };
     let spawned = thread::Builder::new()
@@ -193,8 +208,11 @@ pub fn kept_host_with(
 ///
 /// Dropping it returns at once. It stops the tries: no try starts after it, and a try already
 /// running writes at most its own line. It tells a host it holds to stop, and waits for neither.
-/// A host that a try running at the drop starts writes its started and stopped lines: it stops as
-/// the starter's thread ends.
+/// A host that a try running at the drop starts calls none of its pieces: it writes one line that
+/// says it did not start, and ends. So an old daemon's late host runs no piece. A host the handle
+/// held before the drop may already be in its start round when the drop comes; it stops at its
+/// next look at the stop. Nothing at the store yet keeps such a host from writing beside a new
+/// daemon's owner.
 #[doc(hidden)]
 pub struct KeptHost {
     shared: Arc<Shared>,
@@ -244,8 +262,10 @@ impl Drop for KeptHost {
 
 /// What the handle and the starter's thread share. Every choice between them is made under its
 /// one lock: the drop sets `dropped` and takes the host; the starter reads `dropped` before each
-/// try and after each failed one, and keeps a started host in [`Shared::keep`]. So a host
-/// started before the drop is held for the drop to stop, and one started after it stops when the
+/// try and after each failed one, and keeps a started host in [`Shared::keep`]; the host's gate
+/// reads [`Shared::held_within`]. So a host kept before the drop runs its pieces and is held for
+/// the drop to stop. One whose handle was dropped first, or whose gate stopped waiting first, runs
+/// none, and its handle is gone once the
 /// starter's thread ends and lets go of the last share.
 #[derive(Default)]
 struct Shared {
@@ -260,6 +280,9 @@ struct State {
     dropped: bool,
     /// The tries are over, with a host or without.
     ended: bool,
+    /// The host's gate stopped waiting before the starter kept the host, so that host runs no
+    /// piece and is not kept.
+    given_up: bool,
     host: Option<CoreHost>,
 }
 
@@ -272,14 +295,36 @@ impl Shared {
         self.lock().dropped
     }
 
-    /// Keeps `host` for the handle. When the handle is gone, the starter's thread holds the last
-    /// share, so the host stops as that thread ends.
-    fn keep(&self, host: CoreHost) {
+    /// Keeps `host` for the handle, unless its gate gave up waiting: then the tries end without a
+    /// host, and this returns `false`. When the handle is gone, the starter's thread holds the last
+    /// share, so a kept host stops as that thread ends.
+    fn keep(&self, host: CoreHost) -> bool {
         let mut state = self.lock();
         state.ended = true;
-        state.host = Some(host);
+        let unkept = if state.given_up {
+            Some(host)
+        } else {
+            state.host = Some(host);
+            None
+        };
         drop(state);
         self.changed.notify_all();
+        // An unkept host's loop has already ended, so dropping it here waits for nothing.
+        unkept.is_none()
+    }
+
+    /// Whether the handle holds the host, once the starter has kept it or given it up, or after
+    /// `wait` at most. A drop or a keep wakes this at once. `false` when the handle is dropped,
+    /// when no host was kept, or when `wait` passed first; then [`Shared::keep`] keeps no host.
+    fn held_within(&self, wait: Duration) -> bool {
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), wait, |state| !state.ended && !state.dropped)
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.ended && !state.dropped {
+            state.given_up = true;
+        }
+        !state.dropped && state.host.is_some()
     }
 
     /// Marks the tries over with no host.
@@ -306,6 +351,7 @@ struct Starter {
     sink: fn(&str),
     limits: HostLimits,
     backoff: Backoff,
+    keep_wait: Duration,
     spawn: SpawnFn,
 }
 
@@ -319,11 +365,17 @@ impl Starter {
             if self.shared.dropped() {
                 return;
             }
-            let config = self.config();
+            let (config, gate) = (self.config(), self.gate());
             let spawn = &mut self.spawn;
-            let error = match panic::catch_unwind(AssertUnwindSafe(|| spawn(registry(), config))) {
+            let started = panic::catch_unwind(AssertUnwindSafe(|| spawn(registry(), config, gate)));
+            let error = match started {
                 Ok(Ok(host)) => {
-                    self.shared.keep(host);
+                    if !self.shared.keep(host) && !self.shared.dropped() {
+                        self.say(&format!(
+                            "did not start; serving without it: not kept within {:?}",
+                            self.keep_wait
+                        ));
+                    }
                     return;
                 }
                 Ok(Err(error)) => error,
@@ -377,6 +429,17 @@ impl Starter {
             }),
             fork_lock: ForkLock::over(self.fork_lock),
         }
+    }
+
+    /// The gate for one try's host: it may call its pieces only when the handle holds it. A host
+    /// whose handle was dropped before the starter kept it calls none.
+    fn gate(&self) -> StartGate {
+        let (shared, wait) = (Arc::downgrade(&self.shared), self.keep_wait);
+        Box::new(move || {
+            shared
+                .upgrade()
+                .is_some_and(|shared| shared.held_within(wait))
+        })
     }
 
     fn say(&self, said: &str) {
@@ -440,27 +503,19 @@ fn report_line(start: Start, report: &HostReport) -> Option<String> {
             millis(*called_at)
         ),
         HostReport::Stopped => "stopped".to_owned(),
+        HostReport::NotStarted => {
+            "not started; the daemon did not hold it when its pieces were due".to_owned()
+        }
     };
     Some(log_line(&said))
 }
 
-/// `said` as one line of the daemon's log, after [`LINE_START`]. A line break becomes a space
-/// and any other control character its escaped form, so each line stays one line and holds
-/// nothing a terminal acts on. It is cut at [`LINE_CAP`] characters.
+/// `said` as one line of the daemon's log, after [`LINE_START`], written by the one rule of
+/// [`hylla_runtime::one_line`]. `said` is cut first, at [`LINE_CAP`] characters, and a cut line
+/// ends with [`hylla_runtime::one_line::CUT_MARK`], so a cut never splits an escape. A line break
+/// is written as an escape.
 fn log_line(said: &str) -> String {
-    let mut shown = String::with_capacity(said.len());
-    for c in said.chars() {
-        match c {
-            '\n' | '\r' => shown.push(' '),
-            c if c.is_control() => shown.extend(c.escape_default()),
-            c => shown.push(c),
-        }
-    }
-    let shown = match shown.char_indices().nth(LINE_CAP) {
-        Some((end, _)) => format!("{} [cut]", &shown[..end]),
-        None => shown,
-    };
-    format!("{LINE_START} {shown}")
+    format!("{LINE_START} {}", OneLine::cut_at(said, LINE_CAP))
 }
 
 fn start_label(start: Start) -> &'static str {
@@ -500,24 +555,18 @@ mod tests {
 
         assert_eq!(
             line.as_deref(),
-            Some("hylla-core: host scan tick panicked: first second  third")
+            Some("hylla-core: host scan tick panicked: first\\nsecond\\r\\nthird")
         );
     }
 
     #[test]
-    fn a_control_character_is_written_in_a_visible_form() {
-        let line = report_line(
-            Start::Serve,
-            &HostReport::Panicked {
-                piece: "scan",
-                call: CallKind::Tick,
-                message: Some("red\u{1b}[31m\0end".to_owned()),
-            },
-        );
-
+    fn a_host_that_did_not_start_writes_one_line_that_says_so() {
         assert_eq!(
-            line.as_deref(),
-            Some("hylla-core: host scan tick panicked: red\\u{1b}[31m\\u{0}end")
+            report_line(Start::Serve, &HostReport::NotStarted).as_deref(),
+            Some(concat!(
+                "hylla-core: host not started; ",
+                "the daemon did not hold it when its pieces were due"
+            ))
         );
     }
 
