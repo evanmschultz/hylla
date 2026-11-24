@@ -2591,6 +2591,7 @@ dependencies = [
 name = "hylla-core"
 version = "0.0.1"
 dependencies = [
+ "hylla-config",
  "hylla-runtime",
  "hylla-sessions",
  "libc",
