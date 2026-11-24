@@ -8,9 +8,10 @@
 
 #![cfg(unix)]
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -20,8 +21,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_core::{
-    AgentStarts, Launch, LaunchRequest, Reason, Receipt, Refusal, RemovalFailed, SaveRefused,
-    Saved, StartRefused, Terminal, Undone, Unstarted, WordFault, launch_in_tab,
+    AgentStarts, Launch, LaunchRequest, PROMPT_FOLDER, Reason, Receipt, Refusal, RemovalFailed,
+    SaveRefused, Saved, StartRefused, Terminal, Undone, Unstarted, WordFault, launch_in_tab,
 };
 use hylla_sessions::proto::{self, Tag};
 use hylla_sessions::{
@@ -58,6 +59,8 @@ const SHORT_ID: &str = "a1b2c3";
 /// substitution and letters outside ASCII.
 const PROMPT: &str = "line one\nhe said \"two\" and 'three'\na \\ backslash, !! and $(touch x)\n\
                       n\u{e5}me caf\u{e9} \u{65e5}\u{672c}\n";
+/// What a file someone else put at the prompt file's name holds.
+const OTHER_FILE: &str = "someone else's file";
 /// The extra words every launch passes, each plain but each one a shell would read as syntax.
 const WORDS: [&str; 4] = ["--model", "it's $HOME", "!!", r"back\slash"];
 
@@ -139,7 +142,8 @@ struct Place {
     folder: PathBuf,
     /// The folder the shell starts in.
     start: PathBuf,
-    /// The folder the prompt file goes into.
+    /// The folder the launch makes its private prompt folder in. It is open to others, as an
+    /// agent's start folder often is.
     prompts: PathBuf,
     /// The stand-in program, named `hylla`.
     hylla: PathBuf,
@@ -159,6 +163,8 @@ impl Place {
         for made in [&start, &prompts, &bin] {
             fs::create_dir(made).expect("make a folder");
         }
+        fs::set_permissions(&prompts, fs::Permissions::from_mode(0o755))
+            .expect("open the prompt folder to others");
         let hylla = bin.join("hylla");
         let out = folder.display();
         let script = format!(
@@ -217,14 +223,55 @@ done
             .unwrap_or_else(|e| panic!("the program wrote no {name}: {e}"))
     }
 
-    /// It fails when anything is in the prompt folder.
-    fn no_prompt_file(&self) {
-        let left: Vec<_> = fs::read_dir(&self.prompts)
-            .expect("read the prompt folder")
-            .map(|entry| entry.expect("an entry").file_name())
-            .collect();
-        assert!(left.is_empty(), "the prompt folder holds {left:?}");
+    /// The private prompt folder the launch makes.
+    fn private(&self) -> PathBuf {
+        self.prompts.join(PROMPT_FOLDER)
     }
+
+    /// The prompt file a launch for [`SESSION`] writes.
+    fn prompt_file(&self) -> PathBuf {
+        self.private().join(PROMPT_FILE)
+    }
+
+    /// Makes the private prompt folder as the launch would, so a test can put something in it
+    /// first.
+    fn make_private(&self) {
+        let made = fs::DirBuilder::new().mode(0o700).create(self.private());
+        match made {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("make the private prompt folder: {e}"),
+        }
+    }
+
+    /// It fails when the prompt folder holds anything, the private prompt folder too: for a
+    /// launch refused before the step that makes it.
+    fn nothing_made(&self) {
+        let around = names(&self.prompts);
+        assert!(around.is_empty(), "the prompt folder holds {around:?}");
+    }
+
+    /// It fails when the prompt folder holds anything but the private prompt folder, or when
+    /// that holds anything.
+    fn no_prompt_file(&self) {
+        let around = names(&self.prompts);
+        assert!(
+            around.iter().all(|name| name == PROMPT_FOLDER),
+            "the prompt folder holds {around:?}"
+        );
+        let left = names(&self.private());
+        assert!(left.is_empty(), "the private prompt folder holds {left:?}");
+    }
+}
+
+/// The names of what `folder` holds, or none when it is missing.
+fn names(folder: &Path) -> Vec<OsString> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => panic!("read {}: {e}", folder.display()),
+    };
+    entries.map(|e| e.expect("an entry").file_name()).collect()
 }
 
 /// A shell with its home in `folder`, so it reads and writes nothing outside the temporary folder.
@@ -280,6 +327,8 @@ enum Remove {
     Removes,
     Fails,
     Panics,
+    /// Puts a file of its own in place of the prompt file at this path, then removes the record.
+    Swaps(PathBuf),
 }
 
 /// The agents' records, as a test double that writes down each call in order.
@@ -352,10 +401,17 @@ impl AgentStarts for Records {
 
     fn remove_unstarted(&self, short_id: &str) -> Result<(), RemovalFailed> {
         self.record(Call::Remove(short_id.into()));
-        match self.remove {
+        match &self.remove {
             Remove::Removes => Ok(()),
             Remove::Fails => Err(RemovalFailed),
             Remove::Panics => panic!("the removal panics"),
+            Remove::Swaps(at) => {
+                // Made while the prompt file still holds its inode, so the two never share one.
+                let other = at.with_extension("other");
+                fs::write(&other, OTHER_FILE).expect("write another file");
+                fs::rename(&other, at).expect("put it in the prompt file's place");
+                Ok(())
+            }
         }
     }
 }
@@ -539,7 +595,7 @@ fn a_launch_with_a_declared_name_types_its_line_once_and_the_program_reads_the_p
     let records = Records::new(Check::Passes, Save::Saves);
 
     let launch = launch_in_tab(place.request(Some(NAME)), &records);
-    let prompt_file = place.prompts.join(PROMPT_FILE);
+    let prompt_file = place.prompt_file();
     let mode = fs::symlink_metadata(&prompt_file)
         .expect("the prompt file stays for the program")
         .permissions()
@@ -581,7 +637,7 @@ fn a_launch_with_no_declared_name_puts_the_drawn_name_on_the_line_and_the_tab() 
     assert_eq!(records.calls(), saved_calls(None));
 
     let client = the_tab_ran_its_line(&place, &mut watching, DRAWN);
-    let prompt_file = place.prompts.join(PROMPT_FILE);
+    let prompt_file = place.prompt_file();
     assert_eq!(place.told("args"), words_of_the_line(DRAWN, &prompt_file));
     end_shell(client);
 }
@@ -598,7 +654,7 @@ fn a_start_the_check_refuses_saves_writes_and_opens_nothing() {
     assert_eq!(launch, Launch::Refused(Refusal::StartRefused));
     says_nothing_secret(&launch);
     assert_eq!(records.calls(), [check_call(&WORDS)]);
-    place.no_prompt_file();
+    place.nothing_made();
     no_session(&socket, SESSION);
 }
 
@@ -621,7 +677,8 @@ fn an_extra_word_that_is_not_plain_or_is_empty_is_refused_by_its_number() {
         let records = Records::new(Check::Passes, Save::Saves);
         let mut request = place.request(Some(NAME));
         request.extra_words = words.iter().map(|word| (*word).to_owned()).collect();
-        let at_name = place.prompts.join(PROMPT_FILE);
+        place.make_private();
+        let at_name = place.prompt_file();
         fs::write(&at_name, "already here").expect("put a file at the name");
 
         let launch = launch_in_tab(request, &records);
@@ -768,7 +825,7 @@ fn a_wrong_program_or_folder_is_refused_before_the_check() {
             "{refusal}: {:?}",
             records.calls()
         );
-        place.no_prompt_file();
+        place.nothing_made();
         no_session(&socket, SESSION);
     }
 }
@@ -813,7 +870,7 @@ fn what_the_daemon_would_refuse_after_the_open_is_refused_before_the_check() {
             "{refusal}: {:?}",
             records.calls()
         );
-        place.no_prompt_file();
+        place.nothing_made();
         no_session(&socket, SESSION);
     }
 }
@@ -839,7 +896,7 @@ fn a_declared_name_that_cannot_go_on_the_line_is_refused_before_anything_is_writ
         let launch = launch_in_tab(place.request(Some(name)), &records);
         assert_eq!(launch, Launch::Refused(Refusal::Name(fault)), "{name:?}");
         assert_eq!(records.calls(), [check_call(&WORDS)]);
-        place.no_prompt_file();
+        place.nothing_made();
         no_session(&socket, SESSION);
     }
 }
@@ -904,7 +961,7 @@ fn a_launch_whose_open_is_unknown_keeps_its_record_and_its_file() {
     assert_eq!(*kept, receipt(NAME));
     says_nothing_secret(&launch);
     assert_eq!(records.calls(), saved_calls(Some(NAME)));
-    let prompt_file = place.prompts.join(PROMPT_FILE);
+    let prompt_file = place.prompt_file();
     let mode = fs::symlink_metadata(&prompt_file)
         .expect("the prompt file stays for the program")
         .permissions()
@@ -974,7 +1031,8 @@ fn a_file_or_a_link_at_the_prompt_file_s_name_is_refused_and_left_as_it_is() {
     let place = Place::new();
     let socket = place.socket();
     let _daemon = Started::new(&socket);
-    let at = place.prompts.join(PROMPT_FILE);
+    place.make_private();
+    let at = place.prompt_file();
     let target = place.folder.join("target");
 
     fs::write(&at, "already here").expect("put a file at the name");
@@ -1001,4 +1059,274 @@ fn a_file_or_a_link_at_the_prompt_file_s_name_is_refused_and_left_as_it_is() {
     assert!(!target.exists(), "the launch wrote through the link");
     assert_eq!(records.calls(), [check_call(&WORDS)]);
     no_session(&socket, SESSION);
+}
+
+/// It fails when a launch whose start folder is missing, so that the daemon cannot start the
+/// shell, is told as anything but not created; when it keeps its record or its prompt file or
+/// leaves a session; or when a second launch of the same session right after it is refused for
+/// a file the first left.
+#[test]
+fn a_start_folder_the_daemon_cannot_start_in_takes_back_the_launch_and_a_second_runs() {
+    let place = Place::new();
+    let socket = place.socket();
+    let _daemon = Started::new(&socket);
+    let mut watching = watch(&socket, CALL).expect("watch the daemon");
+    let records = Records::new(Check::Passes, Save::Saves);
+    let mut request = place.request(Some(NAME));
+    request.start_folder = place.folder.join("missing");
+
+    let launch = launch_in_tab(request, &records);
+    assert_eq!(
+        launch,
+        undone(Unstarted::NotCreated(Reason::TerminalNotStarted))
+    );
+    says_nothing_secret(&launch);
+    assert_eq!(records.calls(), undo_calls(Some(NAME)));
+    place.no_prompt_file();
+    no_session(&socket, SESSION);
+
+    let again = Records::new(Check::Passes, Save::Saves);
+    let launch = launch_in_tab(place.request(Some(NAME)), &again);
+    assert_eq!(launch, Launch::Typed(receipt(NAME)));
+    let client = the_tab_ran_its_line(&place, &mut watching, NAME);
+    end_shell(client);
+}
+
+/// It fails when the private prompt folder is not made inside a prompt folder open to others,
+/// is made open to anyone but its owner, or belongs to another user, or when the prompt file
+/// does not land in it. Whether the mode is given at the making or set just after it is not
+/// seen: telling them apart needs a change of the process's umask, which tests that run side by
+/// side share.
+#[test]
+fn the_private_prompt_folder_is_made_0700_and_the_prompt_file_lands_in_it() {
+    let place = Place::new();
+    let socket = place.socket();
+    let _daemon = Started::new(&socket);
+    let mut watching = watch(&socket, CALL).expect("watch the daemon");
+    let records = Records::new(Check::Passes, Save::Saves);
+    assert!(!place.private().exists(), "already there");
+
+    let launch = launch_in_tab(place.request(Some(NAME)), &records);
+    assert_eq!(launch, Launch::Typed(receipt(NAME)));
+    let folder = fs::symlink_metadata(place.private()).expect("the private folder was made");
+    assert!(folder.is_dir(), "{folder:?}");
+    let mode = folder.mode() & 0o777;
+    assert_eq!(mode, 0o700, "the private folder's mode is {mode:o}");
+    let mine = fs::metadata(&place.folder).expect("the test's own folder");
+    assert_eq!(folder.uid(), mine.uid(), "the private folder's owner");
+    let file = fs::symlink_metadata(place.prompt_file()).expect("the prompt file is in it");
+    assert_eq!(file.mode() & 0o777, 0o600, "the prompt file's mode");
+
+    let client = the_tab_ran_its_line(&place, &mut watching, NAME);
+    assert_eq!(
+        place.told("args"),
+        words_of_the_line(NAME, &place.prompt_file())
+    );
+    end_shell(client);
+}
+
+/// It fails when a private prompt folder that lets its group or others in is used, changed, or
+/// saved for. A folder of another user's cannot be made in a test, so that refusal is not run
+/// here.
+#[test]
+fn a_private_prompt_folder_open_to_its_group_or_others_is_refused_and_left_as_it_is() {
+    let place = Place::new();
+    place.make_private();
+    // In 0o577 and 0o507 the owner cannot write: a launch that wrote before its check would be
+    // refused for the file instead.
+    for mode in [0o750, 0o705, 0o701, 0o710, 0o577, 0o507, 0o777] {
+        fs::set_permissions(place.private(), fs::Permissions::from_mode(mode))
+            .expect("open the private folder");
+        let records = Records::new(Check::Passes, Save::Saves);
+
+        let launch = launch_in_tab(place.request(Some(NAME)), &records);
+        assert_eq!(
+            launch,
+            Launch::Refused(Refusal::PromptFolderNotPrivate),
+            "{mode:o}"
+        );
+        assert_eq!(records.calls(), [check_call(&WORDS)], "{mode:o}");
+        let now = fs::symlink_metadata(place.private()).expect("the folder is still there");
+        assert_eq!(now.mode() & 0o777, mode, "the folder's mode changed");
+        let held = names(&place.private());
+        assert!(held.is_empty(), "the private folder holds {held:?}");
+    }
+}
+
+/// It fails when a private prompt folder its owner cannot write, read or enter is used, changed
+/// or saved for. A launch that wrote before its check would be refused for the file instead.
+#[test]
+fn a_private_prompt_folder_its_owner_cannot_use_is_refused_and_left_as_it_is() {
+    let place = Place::new();
+    place.make_private();
+    for mode in [0o500, 0o600, 0o400] {
+        fs::set_permissions(place.private(), fs::Permissions::from_mode(mode))
+            .expect("take the owner's bits away");
+        let records = Records::new(Check::Passes, Save::Saves);
+
+        let launch = launch_in_tab(place.request(Some(NAME)), &records);
+        assert_eq!(
+            launch,
+            Launch::Refused(Refusal::PromptFolderLocked),
+            "{mode:o}"
+        );
+        assert_eq!(records.calls(), [check_call(&WORDS)], "{mode:o}");
+        let now = fs::symlink_metadata(place.private()).expect("the folder is still there");
+        assert_eq!(now.mode() & 0o777, mode, "the folder's mode changed");
+        let held = names(&place.private());
+        assert!(held.is_empty(), "the private folder holds {held:?}");
+    }
+    fs::set_permissions(place.private(), fs::Permissions::from_mode(0o700))
+        .expect("give the private folder back to its owner");
+}
+
+/// It fails when a prompt folder its group or others can write, with no sticky bit, has the
+/// private prompt folder made in it or is saved for, or when one with the sticky bit is refused.
+/// A prompt folder another user owns cannot be made in a test, so that refusal is not run here.
+#[test]
+fn a_prompt_folder_others_can_change_is_refused_before_anything_is_made() {
+    let place = Place::new();
+    for mode in [0o777, 0o775, 0o757] {
+        fs::set_permissions(&place.prompts, fs::Permissions::from_mode(mode))
+            .expect("open the prompt folder to writers");
+        let records = Records::new(Check::Passes, Save::Saves);
+
+        let launch = launch_in_tab(place.request(Some(NAME)), &records);
+        assert_eq!(
+            launch,
+            Launch::Refused(Refusal::PromptFolderParentOpen),
+            "{mode:o}"
+        );
+        assert_eq!(records.calls(), [check_call(&WORDS)], "{mode:o}");
+        place.nothing_made();
+    }
+
+    // With the sticky bit, nobody else can move the private folder: the launch goes on, and with
+    // no daemon at the socket it is taken back.
+    fs::set_permissions(&place.prompts, fs::Permissions::from_mode(0o1777))
+        .expect("make the prompt folder sticky");
+    let records = Records::new(Check::Passes, Save::Saves);
+    let launch = launch_in_tab(place.request(Some(NAME)), &records);
+    assert!(
+        matches!(
+            &launch,
+            Launch::Undone(Undone {
+                why: Unstarted::NotCreated(Reason::NoDaemon(_)),
+                record_removed: true,
+                prompt_file_removed: true,
+                ..
+            })
+        ),
+        "{launch:?}"
+    );
+    place.no_prompt_file();
+    fs::set_permissions(&place.prompts, fs::Permissions::from_mode(0o755))
+        .expect("close the prompt folder again");
+}
+
+/// It fails when a link or a file at the private prompt folder's name is used, written through,
+/// removed, or saved for. The link's target is a folder its owner cannot write, so a launch that
+/// followed the link, or wrote before its check, is refused for another reason.
+#[test]
+fn a_link_or_a_file_at_the_private_prompt_folder_s_name_is_refused_and_left_as_it_is() {
+    let place = Place::new();
+    let target = place.folder.join("elsewhere");
+    let made = fs::DirBuilder::new().mode(0o700).create(&target);
+    made.expect("make the link's target");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o500))
+        .expect("take the owner's write away from the link's target");
+    symlink(&target, place.private()).expect("put a link at the private folder's name");
+    let records = Records::new(Check::Passes, Save::Saves);
+
+    let launch = launch_in_tab(place.request(Some(NAME)), &records);
+    assert_eq!(launch, Launch::Refused(Refusal::PromptFolderIsLink));
+    assert_eq!(records.calls(), [check_call(&WORDS)]);
+    let link = fs::symlink_metadata(place.private()).expect("the link is still there");
+    assert!(link.file_type().is_symlink(), "{link:?}");
+    let through = names(&target);
+    assert!(through.is_empty(), "written through: {through:?}");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o700))
+        .expect("give the link's target back to its owner");
+
+    fs::remove_file(place.private()).expect("take the test's own link away");
+    fs::write(place.private(), "a file").expect("put a file at the private folder's name");
+    let records = Records::new(Check::Passes, Save::Saves);
+    let launch = launch_in_tab(place.request(Some(NAME)), &records);
+    assert_eq!(launch, Launch::Refused(Refusal::PromptFolderNotFolder));
+    assert_eq!(records.calls(), [check_call(&WORDS)]);
+    assert_eq!(
+        fs::read_to_string(place.private()).expect("the file is still there"),
+        "a file"
+    );
+}
+
+/// It fails when a prompt folder that is missing is made, or when the launch saves for it.
+#[test]
+fn a_missing_prompt_folder_is_refused_and_not_made() {
+    let place = Place::new();
+    let missing = place.folder.join("missing");
+    let mut request = place.request(Some(NAME));
+    request.prompt_folder = missing.clone();
+    let records = Records::new(Check::Passes, Save::Saves);
+
+    let launch = launch_in_tab(request, &records);
+    assert_eq!(
+        launch,
+        Launch::Refused(Refusal::PromptFolderNotMade(io::ErrorKind::NotFound))
+    );
+    assert_eq!(records.calls(), [check_call(&WORDS)]);
+    assert!(!missing.exists(), "the missing folder was made");
+}
+
+/// It fails when the stand-in name that proves the line before the save is held to the limit on
+/// a tab's name, so that a small limit refuses a launch for a name nobody gave.
+#[test]
+fn a_small_tab_name_limit_does_not_refuse_a_launch_with_no_declared_name() {
+    let place = Place::new();
+    let mut records = Records::new(Check::Passes, Save::Saves);
+    records.drawn = "ab".into();
+    let mut request = place.request(None);
+    request.terminal.name_max_chars = 3;
+
+    let launch = launch_in_tab(request, &records);
+    assert!(
+        matches!(
+            &launch,
+            Launch::Undone(Undone {
+                why: Unstarted::NotCreated(Reason::NoDaemon(_)),
+                record_removed: true,
+                prompt_file_removed: true,
+                ..
+            })
+        ),
+        "{launch:?}"
+    );
+    assert_eq!(records.calls(), undo_calls(None));
+    place.no_prompt_file();
+}
+
+/// It fails when the removal guard removes a file someone else put in the prompt file's place
+/// before the undo, or when the launch then says nothing is left at the prompt file's name.
+#[test]
+fn a_file_put_in_the_prompt_file_s_place_is_left_and_the_launch_says_so() {
+    let place = Place::new();
+    let mut records = Records::new(Check::Passes, Save::Saves);
+    records.remove = Remove::Swaps(place.prompt_file());
+
+    let launch = launch_in_tab(place.request(Some(NAME)), &records);
+    let Launch::Undone(undone) = &launch else {
+        panic!("the launch was not taken back: {launch:?}");
+    };
+    assert!(undone.record_removed, "{launch:?}");
+    assert!(!undone.prompt_file_removed, "{launch:?}");
+    assert!(
+        launch.to_string().contains("prompt file's name"),
+        "{launch}"
+    );
+    says_nothing_secret(&launch);
+    assert_eq!(records.calls(), undo_calls(Some(NAME)));
+    assert_eq!(
+        fs::read_to_string(place.prompt_file()).expect("the other file is still there"),
+        OTHER_FILE
+    );
 }
