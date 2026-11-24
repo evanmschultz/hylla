@@ -411,8 +411,14 @@ mod macos {
         /// answer panics: a cancel would call it off.
         #[test]
         fn the_systems_quit_goes_through_when_its_answer_panics() {
-            let answer = reply_or_cancel(|| true, |_| panic!("a test"), || panic!("a bound"));
+            let bounded = AtomicBool::new(false);
+            let answer = reply_or_cancel(
+                || true,
+                |_| panic!("a test"),
+                || bounded.store(true, Ordering::SeqCst),
+            );
             assert_eq!(answer, TERMINATE_NOW);
+            assert!(!bounded.load(Ordering::SeqCst));
         }
 
         /// A quit that cannot be bounded is never held.
