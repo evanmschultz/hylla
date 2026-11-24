@@ -48,6 +48,8 @@ mod board_fresh_or_kept;
 mod board_names;
 mod board_queue;
 mod board_recipients;
+mod board_reply;
+pub use board_reply::BoardReply;
 mod board_search;
 pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
 mod board_sessions;

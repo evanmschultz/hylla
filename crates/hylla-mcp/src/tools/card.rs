@@ -11010,6 +11010,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn card_read_bounds_the_encoded_reply_and_keeps_serving() {
+        use serde_json::{Value, json};
+
+        const BUDGET: usize = 4096;
+        const LARGE: &str = "quote-card";
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        // The body alone fits. Escaping it in even one JSON string does not.
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: LARGE.into(),
+                author: Author::new("orchestrator").expect("author"),
+                body: "\"".repeat(2100),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("quote card");
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .setting_set("board.reply", &json!({"max_wire_bytes": BUDGET}))
+            .await
+            .expect("reply settings");
+        let bound = server(Some(work), None).await.with_settings(settings);
+        let (running, mut client) = crate::tests_session_end::serve_fixture(bound, 64 * 1024).await;
+        for (id, key) in [("before", CARD), ("oversize", LARGE), ("after", CARD)] {
+            client.send(&json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "hylla_card_get", "arguments": {"card_id": key}}
+            })).await;
+            let (bytes, reply) = client.frame().await.expect("card read answered");
+            assert_eq!(reply["id"], id);
+            assert!(bytes <= BUDGET, "{id}: {bytes} bytes exceeds {BUDGET}");
+            if key == LARGE {
+                let error = &reply["error"];
+                assert!(reply.get("result").is_none() && error["code"].is_i64());
+                let details = &error["data"];
+                assert_eq!(details["hylla_error"], "board-reply-item-too-large");
+                assert_eq!(details["card_id"], LARGE);
+                assert_eq!(details["field"], "body");
+                assert_eq!(details["max_wire_bytes"], BUDGET);
+            } else {
+                let text = reply["result"]["content"][0]["text"].as_str().expect("card result");
+                let card: Value = serde_json::from_str(text).expect("card JSON");
+                assert_eq!(card["card_id"], CARD);
+                assert_eq!(card["body"], "card");
+            }
+        }
+        drop(client);
+        running.waiting().await.expect("serve joined");
+    }
+
+    #[tokio::test]
     async fn pending_reports_corrupt_projection_without_hiding_unrelated_items() {
         use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
         use hylla_work::ReceiptStage;
