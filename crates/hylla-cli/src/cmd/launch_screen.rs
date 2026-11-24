@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use hylla_runtime::{
-    LaunchAsk, LaunchPreview, LaunchType, TerminalSignals, launch_preview, launch_types,
+    LaunchAsk, LaunchPreview, LaunchType, StopSignal, TerminalSignals, launch_preview, launch_types,
 };
 use hylla_settings::{LineSource, LineWord, SettingsDb};
 use ratatui_core::layout::{Constraint, Layout, Position};
@@ -1244,17 +1244,25 @@ fn leave_on_signal(mut signals: TerminalSignals) -> tokio::task::JoinHandle<()> 
 }
 
 /// The exit status of a terminal's signal that arrived while the screen did not hold the
-/// terminal, or 0. The screen does not open again after one: on a closed terminal no second
-/// signal follows, and the screen's read of a key would never return.
+/// terminal, or 0. A start asks for it once it listens itself, and starts nothing after one.
+/// The screen does not open again after one: on a closed terminal no second signal follows,
+/// and the screen's read of a key would never return.
 static SIGNAL_SEEN: AtomicU8 = AtomicU8::new(0);
+
+/// The terminal's signal that arrived while the screen did not hold the terminal, if any.
+fn seen_signal() -> Option<StopSignal> {
+    let exit = SIGNAL_SEEN.load(Ordering::SeqCst);
+    [StopSignal::Hangup, StopSignal::Interrupt, StopSignal::Quit]
+        .into_iter()
+        .find(|signal| signal.exit_status() == exit)
+}
 
 /// The end of the screen when a terminal's signal arrived while a start ran: the start's own stop
 /// words when it had some, and the signal's exit status.
 fn left_by_signal(taken: Option<(String, u8)>) -> Option<LaunchReport> {
-    let exit = SIGNAL_SEEN.load(Ordering::SeqCst);
-    (exit != 0).then(|| LaunchReport::Stopped {
+    seen_signal().map(|signal| LaunchReport::Stopped {
         stop: taken.map_or_else(|| LEFT.to_owned(), |(stop, _)| stop),
-        exit,
+        exit: signal.exit_status(),
         name_taken: None,
     })
 }
@@ -1292,7 +1300,7 @@ async fn screens(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<LaunchRe
         let Some(ask) = held else {
             return Ok(stopped(LEFT));
         };
-        let report = unix::start(ask).await;
+        let report = unix::start_after(ask, seen_signal).await;
         if let LaunchReport::Stopped { stop, exit, .. } = &report {
             taken = Some((stop.clone(), *exit));
         }

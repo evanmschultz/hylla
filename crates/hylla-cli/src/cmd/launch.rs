@@ -225,7 +225,7 @@ pub(crate) mod unix {
     use anyhow::Context as _;
     use hylla_runtime::{
         LaunchAsk, LaunchCalls, LaunchError, LaunchPreview, LaunchWho, Launched, PreviewProgram,
-        PromptFrom, Starting, launch_agent,
+        PromptFrom, Starting, StopSignal, launch_agent,
     };
     use hylla_settings::{LineSource, SettingsDb};
 
@@ -277,9 +277,19 @@ pub(crate) mod unix {
     /// Starts what `ask` names in this terminal and reports how it ended, or why the core
     /// stopped it.
     pub(crate) async fn start(ask: LaunchAsk) -> LaunchReport {
+        start_after(ask, || None).await
+    }
+
+    /// [`start`] for a caller that watched the terminal's signals itself until now:
+    /// `heard_before` gives the one it heard since it stopped, asked once the launch listens.
+    pub(crate) async fn start_after(
+        ask: LaunchAsk,
+        heard_before: fn() -> Option<StopSignal>,
+    ) -> LaunchReport {
         let calls = LaunchCalls {
             starting: Box::new(print_starting),
             stopping: Box::new(print_stopping),
+            heard_before: Box::new(heard_before),
         };
         match launch_agent(ask, calls).await {
             Ok(launched) => ended(launched),
