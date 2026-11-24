@@ -1,11 +1,12 @@
 //! The launch screen: `hylla launch` with no type and no name, in a terminal a person opened.
 //!
-//! A person picks an agent type, writes the first prompt and any extra words, reads the whole
-//! call, and starts it. [`Screen`] holds the steps and answers each key; [`draw`] paints one
-//! frame of it. Neither touches the terminal or the store, so a test drives both alone.
-//! [`run`] owns the terminal, or asks the same steps as plain numbered line prompts when input
-//! or output is not a terminal, or with `--plain`. What the screen shows comes from the core:
-//! its list of the stored agent types, its preview of the call, and its own words for a refusal.
+//! A person picks an agent type, writes the first prompt and any extra words, gives the agent
+//! a name or leaves it to the naming rule, reads the whole call, and starts it. [`Screen`] holds
+//! the steps and answers each key; [`draw`] paints one frame of it. Neither touches the
+//! terminal or the store, so a test drives both alone. [`run`] owns the terminal, or asks the
+//! same steps as plain numbered line prompts when input or output is not a terminal, or with
+//! `--plain`. What the screen shows comes from the core: its list of the stored agent types,
+//! its preview of the call, and its own words for a refusal.
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::sync::Once;
@@ -61,6 +62,8 @@ pub enum Step {
     Prompt,
     /// Write the extra words.
     Extra,
+    /// Give the new agent its name, or leave it empty for the naming rule.
+    Name,
     /// Read the whole call, then start it.
     Call,
 }
@@ -69,10 +72,11 @@ impl Step {
     /// The step's number and name.
     fn title(self) -> &'static str {
         match self {
-            Self::Pick => "1 of 4: pick an agent type",
-            Self::Prompt => "2 of 4: the first prompt",
-            Self::Extra => "3 of 4: extra words",
-            Self::Call => "4 of 4: the whole call",
+            Self::Pick => "1 of 5: pick an agent type",
+            Self::Prompt => "2 of 5: the first prompt",
+            Self::Extra => "3 of 5: extra words",
+            Self::Name => "4 of 5: the agent's name",
+            Self::Call => "5 of 5: the whole call",
         }
     }
 }
@@ -86,10 +90,12 @@ pub struct Request {
     pub prompt: Option<String>,
     /// The extra words, in order.
     pub extra: Vec<String>,
+    /// The new agent's name; `None` leaves it to the type's naming rule.
+    pub name: Option<String>,
 }
 
 /// Shows the size of the prompt and the count of extra words, never their text: a `Debug` form
-/// ends up in logs.
+/// ends up in logs. The name is shown: it is no secret.
 impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Request")
@@ -102,6 +108,7 @@ impl std::fmt::Debug for Request {
                     .map(|text| format!("<{} bytes>", text.len())),
             )
             .field("extra", &self.extra.len())
+            .field("name", &self.name)
             .finish()
     }
 }
@@ -223,7 +230,7 @@ impl TextBox {
     }
 }
 
-/// The launch screen's state: the step, the list, the selection, the two text boxes, and the
+/// The launch screen's state: the step, the list, the selection, the three text boxes, and the
 /// core's last answer.
 pub struct Screen {
     types: Vec<LaunchType>,
@@ -237,6 +244,8 @@ pub struct Screen {
     /// The core's words for why the prompt step is skipped.
     prompt_skipped: Option<String>,
     extra: TextBox,
+    /// The new agent's name, one line.
+    name: TextBox,
     answer: Option<Answer>,
     /// The core's words for why it refused the last pick, until the next key in the list.
     note: Option<String>,
@@ -257,6 +266,7 @@ impl Screen {
             prompt: TextBox::default(),
             prompt_skipped: None,
             extra: TextBox::default(),
+            name: TextBox::default(),
             answer: None,
             note: None,
             scroll: 0,
@@ -300,12 +310,22 @@ impl Screen {
                 self.text_box().on_key(key);
                 Next::Stay
             }
+            Step::Name => {
+                if matches!(key.code, KeyCode::Enter | KeyCode::Tab)
+                    || (control && key.code == KeyCode::Char('d'))
+                {
+                    return self.next_step();
+                }
+                self.name.on_key(key);
+                Next::Stay
+            }
             Step::Call => self.on_call_key(key),
         }
     }
 
-    /// Takes pasted text. In a text box it goes in whole, line breaks and all, and never moves
-    /// on; in the list it filters.
+    /// Takes pasted text. In the prompt and the extra words it goes in whole, line breaks and
+    /// all; in the name and in the list control characters are dropped, line breaks too. A
+    /// paste never moves on; in the list it filters.
     pub fn on_paste(&mut self, text: &str) -> Next {
         match self.step {
             Step::Pick => {
@@ -318,6 +338,7 @@ impl Screen {
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
                 self.text_box().insert(&text);
             }
+            Step::Name => self.name.insert(&text.replace(char::is_control, "")),
             Step::Call => {}
         }
         Next::Stay
@@ -326,7 +347,7 @@ impl Screen {
     /// Takes the core's answer to the last [`Next::Preview`]. After a pick it opens the prompt
     /// step, skips it with the core's words when the core says the type has no place for a
     /// prompt, or stays at the list with the core's words when the core refuses the type; after
-    /// the extra words it shows the call or the refusal.
+    /// the name it shows the call or the refusal.
     pub fn on_answer(&mut self, answer: Answer) {
         match self.step {
             Step::Pick => match answer {
@@ -343,20 +364,19 @@ impl Screen {
                     self.note = Some(words);
                 }
             },
-            Step::Extra => {
+            Step::Name => {
                 self.answer = Some(answer);
                 self.scroll = 0;
                 self.step = Step::Call;
             }
-            Step::Prompt | Step::Call => {}
+            Step::Prompt | Step::Extra | Step::Call => {}
         }
     }
 
     fn text_box(&mut self) -> &mut TextBox {
-        if self.step == Step::Extra {
-            &mut self.extra
-        } else {
-            &mut self.prompt
+        match self.step {
+            Step::Extra => &mut self.extra,
+            Step::Pick | Step::Prompt | Step::Name | Step::Call => &mut self.prompt,
         }
     }
 
@@ -422,6 +442,7 @@ impl Screen {
             type_name,
             prompt: None,
             extra: Vec::new(),
+            name: None,
         })
     }
 
@@ -440,7 +461,8 @@ impl Screen {
                     Step::Prompt
                 };
             }
-            Step::Call => self.step = Step::Extra,
+            Step::Name => self.step = Step::Extra,
+            Step::Call => self.step = Step::Name,
         }
         Next::Stay
     }
@@ -451,7 +473,11 @@ impl Screen {
                 self.step = Step::Extra;
                 Next::Stay
             }
-            Step::Extra => self.request().map_or(Next::Stay, Next::Preview),
+            Step::Extra => {
+                self.step = Step::Name;
+                Next::Stay
+            }
+            Step::Name => self.request().map_or(Next::Stay, Next::Preview),
             Step::Pick | Step::Call => Next::Stay,
         }
     }
@@ -493,6 +519,12 @@ impl Screen {
             .collect()
     }
 
+    /// The name written for the new agent; `None` when the line is empty.
+    fn given_name(&self) -> Option<&str> {
+        let text = self.name.text();
+        (!text.is_empty()).then_some(text)
+    }
+
     fn picked_row(&self) -> Option<&LaunchType> {
         self.picked.and_then(|at| self.types.get(at))
     }
@@ -502,6 +534,7 @@ impl Screen {
             type_name: self.picked_row()?.name.clone(),
             prompt: self.prompt().map(str::to_owned),
             extra: self.extra_words(),
+            name: self.given_name().map(str::to_owned),
         })
     }
 
@@ -557,6 +590,7 @@ impl Screen {
             Step::Pick => "↑↓ move · Enter pick · Backspace edit filter · Esc clear",
             Step::Prompt => "Enter new line · Tab/Ctrl-D next · Esc back · Ctrl-C leave",
             Step::Extra => "Enter new word · Tab/Ctrl-D next · Esc back · Ctrl-C leave",
+            Step::Name => "Enter/Tab/Ctrl-D next · Esc back · Ctrl-C leave",
             Step::Call if matches!(self.answer, Some(Answer::Call(_))) => {
                 "Enter start · ↑↓ scroll · Esc back · q leave"
             }
@@ -575,7 +609,7 @@ impl Screen {
     fn body(&self, width: usize) -> Body {
         match self.step {
             Step::Pick => self.pick_body(width),
-            Step::Prompt | Step::Extra => self.text_body(width),
+            Step::Prompt | Step::Extra | Step::Name => self.text_body(width),
             Step::Call => {
                 let mut body = Body::new();
                 let starts: Vec<usize> = self
@@ -665,7 +699,20 @@ impl Screen {
 
     fn text_body(&self, width: usize) -> Body {
         let mut body = Body::new();
-        let (text_box, empty) = if self.step == Step::Extra {
+        let type_name = self.picked_row().map_or("", |row| row.name.as_str());
+        let (text_box, empty) = if self.step == Step::Name {
+            let rule = self
+                .picked_row()
+                .map_or("", |picked| picked.naming_rule.as_str());
+            body.push(
+                vec![Span::styled(
+                    format!("The name for {type_name}. Empty: drawn by the naming rule {rule}."),
+                    dim(),
+                )],
+                width,
+            );
+            (&self.name, "No name given.")
+        } else if self.step == Step::Extra {
             if let Some(why) = &self.prompt_skipped {
                 body.push(
                     vec![Span::styled(
@@ -684,7 +731,6 @@ impl Screen {
             );
             (&self.extra, "No extra words.")
         } else {
-            let type_name = self.picked_row().map_or("", |row| row.name.as_str());
             body.push(
                 vec![Span::styled(
                     format!(
@@ -1006,7 +1052,7 @@ impl Core<'_> {
             self.env,
             LaunchArgs {
                 agent_type: Some(request.type_name),
-                name: None,
+                name: request.name,
                 saved: None,
                 prompt: request.prompt,
                 prompt_file: None,
@@ -1178,7 +1224,10 @@ async fn plain_way(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<Launch
     if let Some(stop) = plain_pick(core, &mut screen).await? {
         return Ok(stop);
     }
-    if let Some(stop) = plain_texts(core, &mut screen).await? {
+    if let Some(stop) = plain_texts(&mut screen)? {
+        return Ok(stop);
+    }
+    if let Some(stop) = plain_name(core, &mut screen).await? {
         return Ok(stop);
     }
     plain_call(core, &screen).await
@@ -1232,7 +1281,7 @@ async fn plain_pick(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Opti
     Ok(None)
 }
 
-async fn plain_texts(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Option<LaunchReport>> {
+fn plain_texts(screen: &mut Screen) -> anyhow::Result<Option<LaunchReport>> {
     if screen.step == Step::Prompt {
         say(&format!("hylla launch, {}", Step::Prompt.title()))?;
         say("Write the first prompt. End it with a line that holds only \".\".")?;
@@ -1255,6 +1304,25 @@ async fn plain_texts(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Opt
         )));
     };
     screen.extra.set(text);
+    // WHY ignored: the extra words step always answers Stay; the step itself moves on.
+    let _ = screen.next_step();
+    Ok(None)
+}
+
+/// Asks the new agent's name on one line, then the core's preview of the call. An empty line
+/// leaves the name to the naming rule; input that ends first stops.
+async fn plain_name(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Option<LaunchReport>> {
+    say(&format!("hylla launch, {}", Step::Name.title()))?;
+    let rule = screen
+        .picked_row()
+        .map_or_else(String::new, |row| row.naming_rule.clone());
+    let question = format!("Name (empty: drawn by the rule {rule}): ");
+    let Some(text) = ask_line(&question)? else {
+        return Ok(Some(stopped(
+            "the input ended before the name; nothing was saved or started",
+        )));
+    };
+    screen.name.set(text);
     if let Next::Preview(request) = screen.next_step() {
         screen.on_answer(core.preview(request).await?);
     }
@@ -1403,20 +1471,36 @@ mod tests {
         screen
     }
 
-    /// A screen at the call step, with `PROMPT` and the extra word `--x`, given `answer`.
-    fn at_call(answer: Answer) -> Screen {
+    /// A screen at the name step, with `PROMPT` and the extra word `--x`. Going on from the
+    /// extra words asks the core nothing.
+    fn at_name() -> Screen {
         let mut screen = at_prompt();
         assert_eq!(screen.on_paste(PROMPT), Next::Stay);
         assert_eq!(screen.on_key(key(KeyCode::Tab)), Next::Stay);
         assert_eq!(screen.step(), Step::Extra);
         assert_eq!(screen.on_paste("--x"), Next::Stay);
+        assert_eq!(screen.on_key(control('d')), Next::Stay);
+        assert_eq!(screen.step(), Step::Name);
+        screen
+    }
+
+    /// The request of `builder` with `PROMPT`, the extra word `--x` and `name`.
+    fn request(name: Option<&str>) -> Request {
+        Request {
+            type_name: "builder".to_owned(),
+            prompt: Some(PROMPT.to_owned()),
+            extra: vec!["--x".to_owned()],
+            name: name.map(str::to_owned),
+        }
+    }
+
+    /// A screen at the call step, with `PROMPT`, the extra word `--x` and no name, given
+    /// `answer`.
+    fn at_call(answer: Answer) -> Screen {
+        let mut screen = at_name();
         assert_eq!(
-            screen.on_key(control('d')),
-            Next::Preview(Request {
-                type_name: "builder".to_owned(),
-                prompt: Some(PROMPT.to_owned()),
-                extra: vec!["--x".to_owned()],
-            })
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Preview(request(None))
         );
         screen.on_answer(answer);
         assert_eq!(screen.step(), Step::Call);
@@ -1487,12 +1571,12 @@ mod tests {
     /// Esc goes back one step from every step and leaves from the first. q leaves from the
     /// steps where a letter is not text, and is text in a box; Ctrl-C leaves from every step.
     ///
-    /// Red: in `Screen::back`, change `Step::Call => self.step = Step::Extra,` to
+    /// Red: in `Screen::back`, change `Step::Call => self.step = Step::Name,` to
     /// `Step::Call => return Next::Leave,`.
     #[test]
     fn esc_goes_back_one_step_and_q_leaves() {
         let mut walked = at_call(Answer::Call(Box::new(call(PROMPT))));
-        for back_to in [Step::Extra, Step::Prompt, Step::Pick] {
+        for back_to in [Step::Name, Step::Extra, Step::Prompt, Step::Pick] {
             assert_eq!(walked.on_key(key(KeyCode::Esc)), Next::Stay);
             assert_eq!(walked.step(), back_to);
         }
@@ -1511,11 +1595,16 @@ mod tests {
         assert_eq!(extra.on_key(key(KeyCode::Tab)), Next::Stay);
         assert_eq!(extra.step(), Step::Extra);
         assert_eq!(extra.on_key(control('c')), Next::Leave);
+
+        let mut name = at_name();
+        assert_eq!(name.on_key(letter('q')), Next::Stay);
+        assert_eq!(name.name.text(), "q");
+        assert_eq!(name.on_key(control('c')), Next::Leave);
     }
 
     /// A type whose start profile has no place for a prompt, as the core's preview says, skips
-    /// the prompt step, shows the core's words for why, and Esc from the extra words goes back
-    /// to the list.
+    /// the prompt step and shows the core's words for why; the steps keep their numbers. Esc
+    /// from the extra words goes back to the list.
     ///
     /// Red: in `Screen::on_answer`, change `self.prompt_skipped = call.no_prompt_place();` to
     /// `self.prompt_skipped = None;`.
@@ -1532,12 +1621,17 @@ mod tests {
         assert_eq!(screen.step(), Step::Extra);
         let shown = drawn(&screen, 200, 24);
         assert!(shown.contains(&words), "{shown}");
+        assert!(shown.contains("3 of 5: extra words"), "{shown}");
+        assert_eq!(screen.on_key(key(KeyCode::Tab)), Next::Stay);
+        assert_eq!(screen.step(), Step::Name);
         match screen.on_key(key(KeyCode::Tab)) {
             Next::Preview(request) => assert_eq!(request.prompt, None),
             other => panic!("expected a preview, got {other:?}"),
         }
-        assert_eq!(screen.on_key(key(KeyCode::Esc)), Next::Stay);
-        assert_eq!(screen.step(), Step::Pick);
+        for back_to in [Step::Extra, Step::Pick] {
+            assert_eq!(screen.on_key(key(KeyCode::Esc)), Next::Stay);
+            assert_eq!(screen.step(), back_to);
+        }
     }
 
     /// A paste that holds line breaks goes into the prompt box whole, as text, and does not
@@ -1595,7 +1689,7 @@ mod tests {
         let screen = at_call(Answer::Call(Box::new(call(PROMPT))));
         let shown = drawn(&screen, 80, 24);
         for line in [
-            "4 of 4: the whole call",
+            "5 of 5: the whole call",
             "agent type builder",
             "naming rule {type}{n}: the name and the short id are made when you start it",
             "program: /fixture/bin/claude",
@@ -1692,5 +1786,122 @@ mod tests {
         );
         assert_eq!(prompt.on_paste("\n".repeat(30).as_str()), Next::Stay);
         assert!(drawn(&prompt, 60, 16).contains("more above"));
+    }
+
+    /// An empty name line asks the core with no name, so the naming rule draws it; a written
+    /// name goes in the request as written. Enter, Tab and Ctrl-D each go on.
+    ///
+    /// Red: in `Screen::request`, change `name: self.given_name().map(str::to_owned),` to
+    /// `name: None,`. Also red: in `Screen::given_name`, change
+    /// `(!text.is_empty()).then_some(text)` to `Some(text)`.
+    #[test]
+    fn the_name_step_gives_the_written_name_or_none() {
+        assert_eq!(
+            at_name().on_key(key(KeyCode::Tab)),
+            Next::Preview(request(None))
+        );
+        for go_on in [key(KeyCode::Enter), key(KeyCode::Tab), control('d')] {
+            let mut screen = at_name();
+            for typed in "ana".chars() {
+                assert_eq!(screen.on_key(letter(typed)), Next::Stay);
+            }
+            assert_eq!(screen.on_key(go_on), Next::Preview(request(Some("ana"))));
+        }
+    }
+
+    /// The name frame shows its step, the sentence with the type and its naming rule, and its
+    /// keys.
+    ///
+    /// Red: in `Screen::text_body`, change
+    /// `"The name for {type_name}. Empty: drawn by the naming rule {rule}."` to
+    /// `"The name for {type_name}."`.
+    #[test]
+    fn the_name_frame_shows_the_type_the_rule_and_the_keys() {
+        let shown = drawn(&at_name(), 100, 24);
+        for line in [
+            "4 of 5: the agent's name",
+            "The name for builder. Empty: drawn by the naming rule {type}{n}.",
+            "No name given.",
+            "Enter/Tab/Ctrl-D next · Esc back · Ctrl-C leave",
+        ] {
+            assert!(shown.contains(line), "{line:?} in:\n{shown}");
+        }
+    }
+
+    /// A name the core refuses at the preview shows in the call step's refusal view, in the
+    /// core's words, and starts nothing; Esc goes back to the name with its text kept.
+    ///
+    /// Red: in `Screen::back`, change `Step::Call => self.step = Step::Name,` to
+    /// `Step::Call => self.step = Step::Extra,`.
+    #[test]
+    fn a_refused_name_shows_at_the_call_and_esc_keeps_it() {
+        let words = "stopped at the start line: \"-ana\" is not a name an agent may be given";
+        let mut screen = at_name();
+        assert_eq!(screen.on_paste("-ana"), Next::Stay);
+        assert_eq!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Preview(request(Some("-ana")))
+        );
+        screen.on_answer(Answer::Refused(words.to_owned()));
+        assert_eq!(screen.step(), Step::Call);
+        let shown = drawn(&screen, 100, 24);
+        assert!(shown.contains(words), "{shown}");
+        assert_eq!(screen.on_key(key(KeyCode::Enter)), Next::Stay);
+        assert_eq!(screen.on_key(key(KeyCode::Esc)), Next::Stay);
+        assert_eq!(screen.step(), Step::Name);
+        assert_eq!(screen.name.text(), "-ana");
+    }
+
+    /// A paste onto the name drops its control characters, line breaks too, and does not move
+    /// on.
+    ///
+    /// Red: in `Screen::on_paste`, change
+    /// `Step::Name => self.name.insert(&text.replace(char::is_control, "")),` to
+    /// `Step::Name => self.name.insert(text),`.
+    #[test]
+    fn a_paste_onto_the_name_drops_its_line_breaks() {
+        let mut screen = at_name();
+        assert_eq!(screen.on_paste("an\r\na\n"), Next::Stay);
+        assert_eq!(screen.step(), Step::Name);
+        assert_eq!(screen.name.text(), "ana");
+    }
+
+    /// Esc from the name goes back to the extra words with their text kept, and the name is
+    /// kept for the way back.
+    ///
+    /// Red: in `Screen::back`, change `Step::Name => self.step = Step::Extra,` to
+    /// `Step::Name => self.step = Step::Prompt,`.
+    #[test]
+    fn esc_from_the_name_goes_back_to_the_extra_words() {
+        let mut screen = at_name();
+        assert_eq!(screen.on_paste("ana"), Next::Stay);
+        assert_eq!(screen.on_key(key(KeyCode::Esc)), Next::Stay);
+        assert_eq!(screen.step(), Step::Extra);
+        assert_eq!(screen.extra.text(), "--x");
+        assert_eq!(screen.on_key(key(KeyCode::Tab)), Next::Stay);
+        assert_eq!(screen.step(), Step::Name);
+        assert_eq!(screen.name.text(), "ana");
+    }
+
+    /// With a name given, the call frame shows the core's line for it in place of the naming
+    /// rule.
+    ///
+    /// Red: in `Screen::call_view`, change `Row::new(Kind::Head, call.name_line()),` to
+    /// `Row::new(Kind::Head, ""),`.
+    #[test]
+    fn the_call_frame_shows_the_cores_line_for_a_given_name() {
+        let mut named = call(PROMPT);
+        named.given_name = Some("ana".to_owned());
+        let line = named.name_line();
+        let mut screen = at_name();
+        assert_eq!(screen.on_paste("ana"), Next::Stay);
+        assert_eq!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Preview(request(Some("ana")))
+        );
+        screen.on_answer(Answer::Call(Box::new(named)));
+        let shown = drawn(&screen, 140, 24);
+        assert!(shown.contains(&line), "{line:?} in:\n{shown}");
+        assert!(!shown.contains("naming rule {type}{n}"), "{shown}");
     }
 }
