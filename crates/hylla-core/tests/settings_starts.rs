@@ -876,6 +876,70 @@ fn a_prompt_the_start_line_has_no_place_for_is_refused_before_anything_is_saved_
     assert!(store.given(&exec).is_empty());
 }
 
+/// It fails when a launch of type A passes its check on type B's start line: A's name went to B
+/// between the read of the name and the preview. Only B's line has a place for the prompt, so a
+/// check that reads B's line passes, and a check that compares the id the preview read refuses.
+/// The name goes back to A before the check's caller hears, and nothing reads it again, so
+/// giving it back cannot hide the swap. Nothing is saved.
+#[test]
+fn a_type_whose_name_went_to_another_type_during_the_check_is_refused() {
+    let place = Place::new();
+    let exec = Exec::new();
+    let store = Store::new(&exec, &place.data);
+    let quiet = store.quiet_type(&exec);
+    let request = place.request(&quiet, Some(NAME));
+
+    // The runner keeps each job, so the names can change between the check's two jobs.
+    let (keep, kept) = mpsc::channel::<RecordJob>();
+    let run: RunRecordJob = Box::new(move |job: RecordJob| keep.send(job).expect("keep the job"));
+    let starts = SettingsStarts::new(store.one(run), &request);
+    let asked = quiet.clone();
+    let checking = thread::spawn(move || starts.check_start(&asked, PROMPT, &[]));
+    let next = |what: &str| {
+        kept.recv_timeout(BOUND)
+            .unwrap_or_else(|e| panic!("the runner kept no job for {what}: {e}"))
+    };
+    /// Gives the type `id` the name `name`.
+    async fn rename(settings: &SettingsDb, id: &str, name: &str) -> Result<(), SettingsError> {
+        let Some(row) = settings.agent_type_get(id).await? else {
+            panic!("no type {id}");
+        };
+        let mut declared = row.declaration;
+        declared.name = name.to_owned();
+        settings
+            .agent_type_upsert(Some(id), &declared.stated())
+            .await
+            .map(|_| ())
+    }
+
+    exec.run_to_end(next("the read of the name"));
+    // A's name goes to B, a type whose line has a place for the prompt.
+    let (settings, a) = (store.settings.clone(), quiet.clone());
+    let b = exec
+        .block(async move {
+            rename(&settings, &a, "quiet-was").await?;
+            shipped_as(&settings, "quiet", None).await
+        })
+        .expect("give the name to another type")
+        .expect("the shipped builder type");
+    assert_ne!(b, quiet, "control: another type holds the name now");
+    exec.run_to_end(next("the preview"));
+    // The name goes back to A before the caller hears.
+    let (settings, a) = (store.settings.clone(), quiet.clone());
+    exec.block(async move {
+        rename(&settings, &b, "quiet-other").await?;
+        rename(&settings, &a, "quiet").await
+    })
+    .expect("give the name back");
+
+    assert_eq!(
+        checking.join().expect("the checking thread"),
+        Err(StartRefused)
+    );
+    assert!(store.held(&exec).is_empty());
+    assert!(store.given(&exec).is_empty());
+}
+
 /// It fails when one value saves a second record.
 #[test]
 fn one_value_saves_once() {

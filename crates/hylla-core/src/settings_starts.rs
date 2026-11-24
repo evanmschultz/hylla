@@ -141,9 +141,9 @@ pub struct OneStart {
     pub preview: PreviewParts,
     /// The runner every job goes to.
     pub run: RunRecordJob,
-    /// How long each call waits for its job's answer. Past it the call refuses. A launch makes
-    /// up to three calls, the check, the save and a removal, so beside its request's own bound it
-    /// can wait up to three times this. A zero wait refuses every call, while each job still runs:
+    /// How long each call waits for its job's answer. Past it the call refuses. A launch runs
+    /// up to four jobs, two for the check, the save and a removal, so beside its request's own
+    /// bound it can wait up to four times this. A zero wait refuses every call, while each job still runs:
     /// a save then saves, takes its record back and uses up a short id.
     pub wait: Duration,
     /// Where a call whose job ended after its caller stopped waiting is told.
@@ -159,7 +159,8 @@ pub struct OneStart {
 ///
 /// The check is the runtime's preview of the launch: it refuses an agent type other than the
 /// request's, a type the database does not have, a start line the type does not give or the
-/// values do not fill, and a prompt the line has no place for. It saves nothing.
+/// values do not fill, a prompt the line has no place for, and a preview that filled another
+/// type's line because the name changed hands while it was checked. It saves nothing.
 pub struct SettingsStarts {
     settings: SettingsDb,
     /// Taken by the one save.
@@ -233,6 +234,19 @@ impl AgentStarts for SettingsStarts {
         let (Some(folder), true) = (self.start_folder.clone(), agent_type == self.type_id) else {
             return Err(StartRefused);
         };
+        // The preview takes the type by its name, and the save draws by its id. So the name is
+        // read by the id first, and the preview must say it filled the line of that same id: a
+        // type renamed in between, its old name given to another type, is refused, never
+        // checked on the other type's line. The id compared is the one the preview's own read
+        // gave, so a name given back afterwards changes nothing.
+        let (settings, type_id) = (self.settings.clone(), self.type_id.clone());
+        let named = self.ask(async move {
+            let row = settings.agent_type_get(&type_id).await.ok().flatten()?;
+            Some(row.declaration.name)
+        });
+        let Some(Some(name)) = named else {
+            return Err(StartRefused);
+        };
         let (settings, type_id) = (self.settings.clone(), self.type_id.clone());
         let PreviewParts {
             dirs,
@@ -242,14 +256,11 @@ impl AgentStarts for SettingsStarts {
         } = self.preview.clone();
         let (prompt, extra) = (prompt.to_owned(), extra_words.to_vec());
         let fits = self.ask(async move {
-            let Ok(Some(row)) = settings.agent_type_get(&type_id).await else {
-                return false;
-            };
             let ask = LaunchAsk {
                 settings,
                 dirs,
                 who: LaunchWho::Type {
-                    name: row.declaration.name,
+                    name,
                     start_folder: PathBuf::from(folder),
                 },
                 prompt: Some(PromptFrom::Text(prompt)),
@@ -258,7 +269,9 @@ impl AgentStarts for SettingsStarts {
                 program,
                 search_path,
             };
-            launch_preview(&ask).await.is_ok()
+            launch_preview(&ask)
+                .await
+                .is_ok_and(|preview| preview.type_id == type_id)
         });
         if fits == Some(true) {
             Ok(())
