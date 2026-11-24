@@ -114,7 +114,7 @@ pub use agent_name::{
     ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
     shown_name,
 };
-pub use agent_records::{AgentRecord, AgentState, NewAgentRecord};
+pub use agent_records::{AgentRecord, AgentState, NewAgentRecord, SavedStart};
 pub use agent_types::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff,
 };
@@ -133,8 +133,9 @@ pub use attachment_folders::{
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
 pub use board_claim::{
-    BoardNameClaim, BoardNameClaimError, BoardNameHolder, claim_board_name,
-    claim_living_agent_name, claim_living_board_name, remove_free_living_board_identity,
+    BoardNameClaim, BoardNameClaimError, BoardNameHolder, OwnStartClaim, claim_board_name,
+    claim_living_agent_name, claim_living_board_name, claim_living_own_start,
+    remove_free_living_board_identity,
 };
 pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl,
@@ -150,7 +151,7 @@ pub use board_fresh_or_kept::{
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
-    BoardIdentity, BoardNames, HeldBindError, shipped_board_aliases,
+    BoardIdentity, BoardNames, HeldBindError, StartBound, shipped_board_aliases,
 };
 pub use board_queue::{
     BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,
@@ -350,6 +351,22 @@ pub struct SettingsDb {
     lock_budget: Option<OpenLockBudget>,
     /// Enrichment claim, release, holder and policy-query observations only.
     enrichment_claim_retry_counters: RetryCounters,
+    /// Which open this handle and its clones come from, so a start's proof names the store
+    /// that issued it.
+    store: StoreToken,
+}
+
+/// One open of a `settings.db`, shared by its handle and that handle's clones. Two opens,
+/// even of one file, are two stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoreToken(u64);
+
+impl StoreToken {
+    /// A token no other open in this process holds.
+    fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 /// A change token comparable only on one settings handle or its clones.
@@ -456,6 +473,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -499,6 +517,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -541,6 +560,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -595,6 +615,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -610,6 +631,7 @@ impl SettingsDb {
             ),
             lock_budget: self.lock_budget,
             enrichment_claim_retry_counters: self.enrichment_claim_retry_counters.clone(),
+            store: self.store,
         })
     }
 
@@ -625,6 +647,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         })
     }
 
@@ -649,6 +672,7 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
+            store: StoreToken::fresh(),
         }
     }
 
