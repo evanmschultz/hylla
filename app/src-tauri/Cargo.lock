@@ -3776,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-cli"
-version = "0.0.5"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "camino",

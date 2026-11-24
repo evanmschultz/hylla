@@ -1,7 +1,7 @@
 [package]
 name = "hylla-cli"
 description = "The hylla binary: clap command tree, typed Report seam with global --json, stdio serve"
-version = "0.0.5"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
