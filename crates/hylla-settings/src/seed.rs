@@ -240,6 +240,9 @@ pub(crate) fn conffile_verdict(
             Conffile::Replace
         }
         (None, Some(_)) => {
+            // Rare edge, card edge-a-row-first-met-edited-then-set-to-an-old-shipped-body-is-replaced-at-reseed-2026-11-24:
+            // this record holds no hash, so a row first met edited and later set to an earlier
+            // shipped body reads as never edited at the next seed.
             insert_record(s.write()?, set, key, None, now)?;
             Conffile::EditedKept
         }

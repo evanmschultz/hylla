@@ -734,6 +734,43 @@ mod tests {
         }
     }
 
+    /// A type row the seed first meets already edited stays the user's when the user later sets it
+    /// to a body an earlier release shipped. A type's row gets its id only from a seed, so the
+    /// store is one whose row was seeded before records were kept; the record with no hash is then
+    /// written by the ordinary seed.
+    #[tokio::test]
+    #[ignore = "turn back on and fix once the feature is built; card edge-a-row-first-met-edited-then-set-to-an-old-shipped-body-is-replaced-at-reseed-2026-11-24"]
+    async fn a_row_first_met_edited_stays_the_users_after_it_takes_an_old_body() {
+        let db = seeded().await;
+        let mut own = shipped(BUILDER).declaration;
+        own.skills = vec!["research-and-debate".to_owned()];
+        db.agent_type_upsert(Some(BUILDER), &own.stated())
+            .await
+            .expect("the user's own builder");
+        db.conn()
+            .execute(
+                "DELETE FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
+                [
+                    Value::Text(AGENT_TYPE_SEED_SET.to_owned()),
+                    Value::Text(BUILDER.to_owned()),
+                ],
+            )
+            .await
+            .expect("a builder row seeded before records were kept");
+        let report = db.seed_default_agent_types().await.expect("first seed");
+        assert_eq!(report.edited_kept, keys(&[BUILDER]), "{report:?}");
+
+        let mut old_body = shipped(BUILDER).declaration;
+        old_body.profile = String::new();
+        db.agent_type_upsert(Some(BUILDER), &old_body.stated())
+            .await
+            .expect("set to the body an earlier release shipped");
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report.edited_kept, keys(&[BUILDER]), "{report:?}");
+        assert!(report.updated.is_empty(), "{report:?}");
+        assert_eq!(declaration(&db, BUILDER).await, Some(old_body));
+    }
+
     /// A removed shipped type stays removed at the next seed and after a real close and
     /// reopen of the file, and a review does not list it.
     #[tokio::test]
