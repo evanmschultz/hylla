@@ -4959,6 +4959,48 @@ pub(crate) mod tests {
         assert_eq!(read, [["build", "-p", "x"]]);
     }
 
+    /// The desktop app's release build unwinds on panic, so the session daemon it bundles outlives
+    /// a panic in one of its pieces. Its programs refuse to compile when panics abort, but no gate
+    /// job builds the app in release, so this test reads the manifest. It checks every profile
+    /// there, so a custom profile that inherits `release` is held too. It runs in the `test` job,
+    /// which a change to that manifest selects.
+    #[test]
+    fn the_desktop_release_build_unwinds_on_panic() {
+        let path = root().join("app/src-tauri/Cargo.toml");
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            aborting_profiles(&src),
+            Vec::<String>::new(),
+            "{}: these profiles set `panic = \"abort\"`, which ends the session daemon and \
+             every terminal at the first panic",
+            path.display()
+        );
+        let base = "[profile.release]\nstrip = true\n";
+        for (set, want) in [
+            ("panic = 'abort'\n", vec!["release"]),
+            ("panic   =\t\"abort\"\n", vec!["release"]),
+            ("# panic = \"abort\"\n", vec![]),
+            ("panic = \"unwind\"\n", vec![]),
+        ] {
+            assert_eq!(aborting_profiles(&format!("{base}{set}")), want, "{set:?}");
+        }
+        let custom = "[profile.dist]\ninherits = \"release\"\npanic = \"abort\"\n";
+        assert_eq!(aborting_profiles(custom), ["dist"]);
+    }
+
+    /// The names of the profiles in the manifest `src` that set `panic = "abort"`.
+    fn aborting_profiles(src: &str) -> Vec<String> {
+        let doc: toml::Table = src.parse().expect("the manifest parses");
+        let Some(profiles) = doc.get("profile").and_then(toml::Value::as_table) else {
+            return Vec::new();
+        };
+        profiles
+            .iter()
+            .filter(|(_, p)| p.get("panic").and_then(toml::Value::as_str) == Some("abort"))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// DL-676 item 3, DL-716 item 3: the full e2e job runs every config whole, every project,
     /// with nothing narrowing the matrix, and one red run cannot hide another run.
     #[test]
