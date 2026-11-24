@@ -615,10 +615,12 @@ pub struct DrawnAgent {
 /// admits; a name or short id that a start saved first, or a name a serve holds, is drawn and
 /// saved again, at most five saves in all. Before each read of what is taken, and before each
 /// save, it checks that the caller is still there. A save already begun runs to its end inside
-/// that task, and a record saved for a caller that went away is removed, so a caller that goes
-/// away leaves no record. A removal that fails is logged with the short id and the name. One
-/// case leaves the record as it stood: the owner task itself ends before it answers, as at
-/// runtime shutdown or a panic, and the caller gets [`AgentStartError::OwnerLost`] or the panic.
+/// that task. The owner keeps the saved record until this function has taken the pair and told
+/// it so, in the same poll as the take. A record whose pair was never taken is removed, so a
+/// caller that goes away leaves no record. A removal that fails is logged with the short id and
+/// the name, as not confirmed. One case leaves the record as it stood: the owner task itself
+/// ends before it hears that the pair was taken, as at runtime shutdown or a panic. When that
+/// end comes before it answers, the caller gets [`AgentStartError::OwnerLost`] or the panic.
 ///
 /// Nothing here marks the record living, ends it, or frees its name or terminal.
 ///
@@ -639,9 +641,13 @@ pub struct DrawnAgent {
 /// When the owner task panicked before it answered: its panic is passed on.
 pub async fn draw_agent(input: DrawAgent) -> Result<DrawnAgent, AgentStartError> {
     let (reply, answer) = oneshot::channel();
-    let owner = tokio::spawn(own_draw(input, reply));
+    let (taken, heard_taken) = oneshot::channel();
+    let owner = tokio::spawn(own_draw(input, reply, heard_taken));
     match answer.await {
         Ok(answer) => {
+            // WHY: no await may come between the take and this word, or a drop between them
+            // would leave a record nobody holds. A refusal's owner no longer listens.
+            let _ = taken.send(());
             // Dropping the join handle detaches the task; it does not stop it.
             drop(owner);
             answer
@@ -655,9 +661,14 @@ pub async fn draw_agent(input: DrawAgent) -> Result<DrawnAgent, AgentStartError>
 }
 
 /// Owns one draw from its type read to its answer, and answers the caller through `reply`.
-/// The draw is wanted while `reply` still has its receiver. When the saved record finds nobody
-/// to send it to, the record is removed, since no caller knows its name or short id.
-async fn own_draw(input: DrawAgent, reply: oneshot::Sender<Result<DrawnAgent, AgentStartError>>) {
+/// The draw is wanted while `reply` still has its receiver. After it sends the pair, it waits
+/// on `taken` for the caller's word that it took the pair. The record is removed when the send
+/// fails, or when `taken` closes with no word, since then no caller knows its name or short id.
+async fn own_draw(
+    input: DrawAgent,
+    reply: oneshot::Sender<Result<DrawnAgent, AgentStartError>>,
+    taken: oneshot::Receiver<()>,
+) {
     let saved = {
         let wanted = || !reply.is_closed();
         draw_with(&input.settings, &input, &wanted).await
@@ -674,7 +685,7 @@ async fn own_draw(input: DrawAgent, reply: oneshot::Sender<Result<DrawnAgent, Ag
         short_id: short_id.clone(),
         name: name.clone(),
     };
-    if reply.send(Ok(drawn)).is_ok() {
+    if reply.send(Ok(drawn)).is_ok() && taken.await.is_ok() {
         return;
     }
     if let Err(source) = input
@@ -4804,6 +4815,80 @@ mod tests {
         .expect("the record of a draw nobody received was never removed");
         let left = db
             .agent_record_get(&saved.agent.short_id)
+            .await
+            .expect("read the record");
+        assert_eq!(left, None);
+    }
+
+    /// The owner task, the reply's receiver and the taken word's sender of one draw.
+    type SentPair = (
+        tokio::task::JoinHandle<()>,
+        oneshot::Receiver<Result<DrawnAgent, AgentStartError>>,
+        oneshot::Sender<()>,
+    );
+
+    /// Starts `own_draw` with both channel ends in the test's hands, and waits at most 10 s until
+    /// the owner has sent its pair.
+    async fn sent_pair(db: &SettingsDb, type_id: &str) -> SentPair {
+        let (reply, answer) = oneshot::channel();
+        let (taken, heard_taken) = oneshot::channel();
+        let input = draw_input(db, type_id, None, admit_sync(admit_all));
+        let owner = tokio::spawn(own_draw(input, reply, heard_taken));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while answer.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the owner never sent its pair");
+        (owner, answer, taken)
+    }
+
+    /// Waits at most 5 s for the owner task to end.
+    async fn owner_ends(owner: tokio::task::JoinHandle<()>) {
+        tokio::time::timeout(Duration::from_secs(5), owner)
+            .await
+            .expect("the owner task never ended")
+            .expect("the owner task panicked");
+    }
+
+    /// A pair the owner sent but the caller never took leaves no record and no held name.
+    /// Control, on a store of its own: the caller takes the pair and says so, and the record
+    /// stays starting and holding its name. Fails when `own_draw` returns right after a send
+    /// that went through.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pair_sent_but_never_received_leaves_no_record() {
+        let (db, type_id) = typed_store().await;
+        let (owner, answer, taken) = sent_pair(&db, &type_id).await;
+        let drawn = answer
+            .await
+            .expect("the owner sent")
+            .expect("control: the draw gives a pair");
+        taken.send(()).expect("the owner waits for the word");
+        owner_ends(owner).await;
+        let kept = db
+            .agent_record_get(&drawn.short_id)
+            .await
+            .expect("read the record")
+            .expect("control: a taken pair's record stays");
+        assert_eq!(kept.state, AgentState::Starting);
+        assert!(kept.holds_name);
+        assert_eq!(kept.agent.name, drawn.name);
+        assert_eq!(held_names(&db).await, BTreeSet::from([drawn.name.clone()]));
+
+        let (db, type_id) = typed_store().await;
+        let (owner, answer, taken) = sent_pair(&db, &type_id).await;
+        assert_eq!(
+            held_names(&db).await,
+            BTreeSet::from([DRAWN.to_owned()]),
+            "control: the record was saved before the pair went unread"
+        );
+        drop(answer);
+        drop(taken);
+        owner_ends(owner).await;
+        assert!(held_names(&db).await.is_empty());
+        let left = db
+            .agent_record_holding_name(DRAWN)
             .await
             .expect("read the record");
         assert_eq!(left, None);
