@@ -24,19 +24,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hylla_config::{DataDirs, PathProvenance, ResolvedPath};
 use hylla_core::{
-    AgentStarts, Launch, LaunchRequest, OneStart, PROMPT_FOLDER, Reason, RecordJob, Refusal,
-    RemovalFailed, RunRecordJob, SaveRefused, SettingsStarts, StartRefused, TellUnheard, Terminal,
-    Undone, Unheard, Unstarted, launch_in_tab,
+    AgentStarts, Launch, LaunchRequest, OneStart, PROMPT_FOLDER, PreviewParts, Reason, RecordJob,
+    Refusal, RemovalFailed, RunRecordJob, SaveRefused, SettingsStarts, StartRefused, TellUnheard,
+    Terminal, Undone, Unheard, Unstarted, launch_in_tab,
 };
-use hylla_runtime::board_admission;
 use hylla_runtime::core_host::{
     CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, LEAST_ROUND_GAP,
     SystemClock,
 };
+use hylla_runtime::{GateProgram, board_admission};
 use hylla_sessions::{Client, ClientError, Config, Daemon, Event, Listed, Watch, list, watch};
 #[cfg(target_os = "macos")]
 use hylla_settings::claim_board_name;
-use hylla_settings::{AgentHost, AgentRecord, AgentState, AgentTypeWrite, SettingsDb, ShortId};
+use hylla_settings::{
+    AgentHost, AgentRecord, AgentState, ProfileName, SettingsDb, SettingsError, ShortId, StartEntry,
+};
 
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
@@ -242,24 +244,34 @@ fn at_end(job: RecordJob, ended: mpsc::Sender<()>) -> RecordJob {
     })
 }
 
-/// The type every check stores: `builder`, named `{type}-{n}`.
-fn builder() -> AgentTypeWrite {
-    AgentTypeWrite {
-        name: TYPE_NAME.to_owned(),
-        constitutions: Vec::new(),
-        lagom_limit: "builder".to_owned(),
-        profile: String::new(),
-        prompt_parts: Vec::new(),
-        skills: Vec::new(),
-        naming_rule: "{type}-{n}".to_owned(),
-        start_folder_rule: "a fresh folder".to_owned(),
-        working_folder_rule: "a lent checkout".to_owned(),
-        when_cut_off: None,
-        fresh_or_kept: None,
+/// The naming rule every check's type draws by.
+const RULE: &str = "{type}-{n}";
+
+/// Stores a copy of the shipped type `TYPE_NAME` as `name`, with the start profile `profile` when
+/// one is given, drawing names by [`RULE`], and gives its id.
+async fn shipped_as(
+    settings: &SettingsDb,
+    name: &str,
+    profile: Option<&str>,
+) -> Result<Option<String>, SettingsError> {
+    let Some(row) = settings.agent_type_get_by_name(TYPE_NAME).await? else {
+        return Ok(None);
+    };
+    let mut declared = row.declaration;
+    let id = (declared.name == name).then_some(row.id);
+    declared.name = name.to_owned();
+    declared.naming_rule = RULE.to_owned();
+    if let Some(profile) = profile {
+        declared.profile = profile.to_owned();
     }
+    let stored = settings
+        .agent_type_upsert(id.as_deref(), &declared.stated())
+        .await?;
+    Ok(Some(stored.id))
 }
 
-/// A real settings database under the data root of one check, with the `builder` type stored.
+/// A real settings database under the data root of one check, with the shipped start rows and
+/// agent types, and the shipped `builder` type drawing names by [`RULE`].
 struct Store {
     dirs: DataDirs,
     settings: SettingsDb,
@@ -290,9 +302,13 @@ impl Store {
             .expect("open the settings database");
         let typed = settings.clone();
         let type_id = exec
-            .block(async move { typed.agent_type_upsert(None, &builder()).await })
-            .expect("store the builder type")
-            .id;
+            .block(async move {
+                typed.seed_default_start_rows().await?;
+                typed.seed_default_agent_types().await?;
+                shipped_as(&typed, TYPE_NAME, None).await
+            })
+            .expect("seed the shipped rows and store the builder type")
+            .expect("the shipped builder type");
         Self {
             dirs,
             settings,
@@ -316,10 +332,39 @@ impl Store {
             hylla_made_start_folder: false,
             working_folder: None,
             host: None,
+            preview: PreviewParts {
+                dirs: self.dirs.clone(),
+                home: Some(PathBuf::from(self.dirs.root.path.as_str()).join("home")),
+                program: GateProgram::new("/fixture/hylla").expect("an absolute program"),
+                search_path: None,
+            },
             run,
             wait: CALL,
             unheard,
         }
+    }
+
+    /// Stores a type named `quiet` whose start line is the program word alone, so it has no
+    /// place for a prompt, and gives its id.
+    fn quiet_type(&self, exec: &Exec) -> String {
+        let settings = self.settings.clone();
+        exec.block(async move {
+            let only_program = StartEntry {
+                component: ProfileName::parse("claude-program").expect("a name"),
+                optional: false,
+            };
+            settings
+                .start_profile_create(
+                    &ProfileName::parse("no-prompt").expect("a name"),
+                    "",
+                    &[only_program],
+                )
+                .await
+                .expect("the profile with no place for a prompt");
+            shipped_as(&settings, "quiet", Some("no-prompt")).await
+        })
+        .expect("store the quiet type")
+        .expect("the shipped builder type")
     }
 
     /// The records of `request`, with jobs run by `exec`.
@@ -797,6 +842,34 @@ fn a_start_for_another_type_or_an_unstored_type_is_refused_and_saves_nothing() {
         Err(StartRefused)
     );
     let launch = launched(unstored, starts);
+    assert_eq!(launch, Launch::Refused(Refusal::StartRefused));
+    place.nothing_made();
+    assert!(store.held(&exec).is_empty());
+    assert!(store.given(&exec).is_empty());
+}
+
+/// It fails when a prompt the type's start line has no place for passes the check, or when such
+/// a launch saves a record, gives a short id, writes a prompt file or opens a tab. Control: the
+/// same prompt passes for the type whose line has a place for it.
+#[test]
+fn a_prompt_the_start_line_has_no_place_for_is_refused_before_anything_is_saved_or_opened() {
+    let place = Place::new();
+    let exec = Exec::new();
+    let store = Store::new(&exec, &place.data);
+    let with_place = place.request(&store.type_id, Some(NAME));
+    assert_eq!(
+        store
+            .starts(&exec, &with_place)
+            .check_start(&store.type_id, PROMPT, &[]),
+        Ok(()),
+        "control: a line with a place for the prompt"
+    );
+
+    let quiet = store.quiet_type(&exec);
+    let request = place.request(&quiet, Some(NAME));
+    let starts = store.starts(&exec, &request);
+    assert_eq!(starts.check_start(&quiet, PROMPT, &[]), Err(StartRefused));
+    let launch = launched(request, starts);
     assert_eq!(launch, Launch::Refused(Refusal::StartRefused));
     place.nothing_made();
     assert!(store.held(&exec).is_empty());

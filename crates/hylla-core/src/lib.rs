@@ -51,7 +51,7 @@ pub use launch_line::{LaunchLineError, launch_line};
 pub use open_and_type::{Outcome, Reason, open_and_type};
 #[cfg(unix)]
 pub use settings_starts::{
-    OneStart, RecordJob, RunRecordJob, SettingsStarts, TellUnheard, Unheard,
+    OneStart, PreviewParts, RecordJob, RunRecordJob, SettingsStarts, TellUnheard, Unheard,
 };
 
 #[cfg(unix)]

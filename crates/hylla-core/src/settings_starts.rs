@@ -9,15 +9,21 @@
 //! late removal is told too. The maker is told of either once the job runs to its end; a job its
 //! runtime drops before then tells nothing.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use hylla_runtime::{AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, draw_agent};
+use hylla_config::DataDirs;
+use hylla_runtime::{
+    AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, GateProgram, LaunchAsk, LaunchWho,
+    PromptFrom, draw_agent, launch_preview,
+};
 use hylla_settings::{AgentHost, SettingsDb, ShortId};
 
 use crate::launch_in_tab::{
@@ -102,6 +108,20 @@ impl fmt::Display for Unheard {
     }
 }
 
+/// What the check of a start reads beside the launch's own request: the values the launched
+/// command will have, so the check reads the start line as that command will.
+#[derive(Debug, Clone)]
+pub struct PreviewParts {
+    /// The resolved data root.
+    pub dirs: DataDirs,
+    /// The person's home folder; a start line that uses it is refused when this is `None`.
+    pub home: Option<PathBuf>,
+    /// The host's own Hylla program.
+    pub program: GateProgram,
+    /// The search path the program word is found through, in the form of `PATH`.
+    pub search_path: Option<OsString>,
+}
+
 /// What the maker gives for one launch. The launch's agent type and start folder come from its
 /// request, so the record and the tab cannot be given two different ones.
 pub struct OneStart {
@@ -117,6 +137,8 @@ pub struct OneStart {
     /// The calling process's claim as a host of agents, which the record stores; `None` stores
     /// none. The maker keeps a clone for as long as the agent lives.
     pub host: Option<Arc<AgentHost>>,
+    /// What the check of the start reads.
+    pub preview: PreviewParts,
     /// The runner every job goes to.
     pub run: RunRecordJob,
     /// How long each call waits for its job's answer. Past it the call refuses. A launch makes
@@ -135,9 +157,9 @@ pub struct OneStart {
 /// runner's own runtime threads, the job can wait behind the very thread that waits for it, and
 /// every call then refuses at its bound.
 ///
-/// The check today refuses an agent type other than the request's, and a type the database
-/// does not have. It does not yet check that the type's start line can be filled, or that it has
-/// a place for the prompt.
+/// The check is the runtime's preview of the launch: it refuses an agent type other than the
+/// request's, a type the database does not have, a start line the type does not give or the
+/// values do not fill, and a prompt the line has no place for. It saves nothing.
 pub struct SettingsStarts {
     settings: SettingsDb,
     /// Taken by the one save.
@@ -148,6 +170,7 @@ pub struct SettingsStarts {
     hylla_made_start_folder: bool,
     working_folder: Option<String>,
     host: Option<Arc<AgentHost>>,
+    preview: PreviewParts,
     run: RunRecordJob,
     wait: Duration,
     unheard: TellUnheard,
@@ -164,6 +187,7 @@ impl SettingsStarts {
             hylla_made_start_folder,
             working_folder,
             host,
+            preview,
             run,
             wait,
             unheard,
@@ -176,6 +200,7 @@ impl SettingsStarts {
             hylla_made_start_folder,
             working_folder,
             host,
+            preview,
             run,
             wait,
             unheard,
@@ -202,20 +227,40 @@ impl AgentStarts for SettingsStarts {
     fn check_start(
         &self,
         agent_type: &str,
-        _prompt: &str,
-        _extra_words: &[String],
+        prompt: &str,
+        extra_words: &[String],
     ) -> Result<(), StartRefused> {
-        if agent_type != self.type_id || self.start_folder.is_none() {
+        let (Some(folder), true) = (self.start_folder.clone(), agent_type == self.type_id) else {
             return Err(StartRefused);
-        }
+        };
         let (settings, type_id) = (self.settings.clone(), self.type_id.clone());
-        let stored = self.ask(async move {
-            settings
-                .agent_type_get(&type_id)
-                .await
-                .is_ok_and(|row| row.is_some())
+        let PreviewParts {
+            dirs,
+            home,
+            program,
+            search_path,
+        } = self.preview.clone();
+        let (prompt, extra) = (prompt.to_owned(), extra_words.to_vec());
+        let fits = self.ask(async move {
+            let Ok(Some(row)) = settings.agent_type_get(&type_id).await else {
+                return false;
+            };
+            let ask = LaunchAsk {
+                settings,
+                dirs,
+                who: LaunchWho::Type {
+                    name: row.declaration.name,
+                    start_folder: PathBuf::from(folder),
+                },
+                prompt: Some(PromptFrom::Text(prompt)),
+                extra,
+                home,
+                program,
+                search_path,
+            };
+            launch_preview(&ask).await.is_ok()
         });
-        if stored == Some(true) {
+        if fits == Some(true) {
             Ok(())
         } else {
             Err(StartRefused)
