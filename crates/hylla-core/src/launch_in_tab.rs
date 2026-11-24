@@ -1,8 +1,9 @@
 //! Starts one agent in a terminal tab of its own: checks the start, writes the prompt to a file,
 //! saves the agent's record, opens the tab through the session daemon and types the launch line.
 //!
-//! The line the tab gets is `<hylla> launch --name <name> --prompt-file <path> -- <extra words>`.
-//! The prompt itself never goes on the line: it can hold any text, and the line must be plain
+//! The line the tab gets is `<hylla> launch --name=<name> --prompt-file=<path> -- <extra words>`.
+//! Each value rides in its option's own word, so a name that starts with a hyphen is never read
+//! as an option. The prompt itself never goes on the line: it can hold any text, and the line must be plain
 //! characters. The launched program reads it from the file.
 //!
 //! Each call runs its order once and looks up no earlier launch. The caller keeps its own receipt.
@@ -43,14 +44,14 @@ const PROMPT_FILE_TAIL: &str = ".txt";
 /// the whole name stays well inside the 255 bytes a file name may have.
 const PROMPT_FILE_PART_MAX: usize = 200;
 
-/// The place of the name among the words of the line, counted from one.
-const NAME_AT: usize = 3;
+/// The place of the word that holds the name among the words of the line, counted from one.
+const NAME_AT: usize = 2;
 
-/// The place of the prompt file's path among the words of the line, counted from one.
-const PATH_AT: usize = 5;
+/// The place of the word that holds the prompt file's path, counted from one.
+const PATH_AT: usize = 3;
 
 /// How many words of the line come before the first extra word.
-const EXTRAS_AFTER: usize = 6;
+const EXTRAS_AFTER: usize = 4;
 
 /// What the caller holds of the agents' records: the settings database, or a test double.
 pub trait AgentStarts {
@@ -488,14 +489,17 @@ fn line(
     path: &Path,
     extra_words: &[String],
 ) -> Result<Vec<u8>, Refusal> {
-    let path = path.as_os_str().as_encoded_bytes();
-    let mut words: Vec<&[u8]> = vec![
-        b"launch".as_slice(),
-        b"--name".as_slice(),
-        name.as_bytes(),
-        b"--prompt-file".as_slice(),
-        path,
-    ];
+    // The option's own word is never empty, so the line builder cannot name an empty name.
+    if name.is_empty() {
+        return Err(Refusal::Name(WordFault::Empty));
+    }
+    let name_word = [b"--name=".as_slice(), name.as_bytes()].concat();
+    let path_word = [
+        b"--prompt-file=".as_slice(),
+        path.as_os_str().as_encoded_bytes(),
+    ]
+    .concat();
+    let mut words: Vec<&[u8]> = vec![b"launch".as_slice(), &name_word, &path_word];
     if !extra_words.is_empty() {
         words.push(b"--");
         words.extend(extra_words.iter().map(String::as_bytes));
@@ -712,9 +716,11 @@ mod tests {
         let built = line(hylla, "n", MOST, path, &words(&["x"])).expect("plain words");
         assert_eq!(
             String::from_utf8_lossy(&built),
-            "'/bin/hylla' 'launch' '--name' 'n' '--prompt-file' '/p/f' '--' 'x'"
+            "'/bin/hylla' 'launch' '--name=n' '--prompt-file=/p/f' '--' 'x'"
         );
         let bare = line(hylla, "n", MOST, path, &[]).expect("plain words");
         assert!(!String::from_utf8_lossy(&bare).contains("'--'"));
+        let hyphen = line(hylla, "-x", MOST, path, &[]).expect("a name with a hyphen first");
+        assert!(String::from_utf8_lossy(&hyphen).contains("'--name=-x'"));
     }
 }
