@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hylla_runtime::command_run::{
-    COMMAND_RUN_PIECE, COMMAND_RUN_RETRY_INTERVAL, COMMAND_RUN_SCHEMA_VERSION, CommandRunAsk,
-    CommandRunError, CommandRunListing, CommandRunOutcome, CommandRunOutput, CommandRunOwner,
-    CommandRunRecord, CommandRunState, CommandRunStep, CommandRunStore, CommandRunStoreError,
-    FOLDER_FREED_NOTE, FileCommandRunStore, FolderHold, FreedWhy, HeldWhy, LostMarkRetry,
-    MemoryCommandRunStore, StartUpPass, register_command_runs,
+    COMMAND_RUN_PIECE, COMMAND_RUN_RETRY_INTERVAL, CommandRunAsk, CommandRunError,
+    CommandRunListing, CommandRunOutcome, CommandRunOutput, CommandRunOwner, CommandRunRecord,
+    CommandRunState, CommandRunStep, CommandRunStore, CommandRunStoreError, FOLDER_FREED_NOTE,
+    FileCommandRunStore, FolderHold, FreedWhy, HeldWhy, LostMarkRetry, MemoryCommandRunStore,
+    StartUpPass, register_command_runs,
 };
 use hylla_runtime::core_host::{CoreRegistry, HostCall, TestHost};
 use hylla_settings::{DeclaredRun, DeclaredRunRow};
@@ -247,12 +247,13 @@ fn drive(root: &Path, state: CommandRunState, never_started: bool, switch: bool)
     id
 }
 
-/// Writes a record as the code before this piece wrote it: no hold and no switch.
+/// Writes a record as the code before records stored their hold wrote it: schema version 2, no
+/// hold and no switch.
 fn write_old(root: &Path, state: CommandRunState) -> Uuid {
     let store = FileCommandRunStore::open(root).expect("the root opens");
     let run_id = Uuid::new_v4();
     let record = CommandRunRecord {
-        schema_version: COMMAND_RUN_SCHEMA_VERSION,
+        schema_version: 2,
         request_key: None,
         run_id,
         declared_run_id: "decl-1".to_owned(),

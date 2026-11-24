@@ -2,10 +2,13 @@
 //!
 //! The record is JSON through serde derives, in a shape fixed by its schema version. A reader
 //! checks the version first and refuses one it does not know, so a newer record is never read as
-//! an older one. Every field must be present; an optional one is written and read as `null`.
-//! Two fields are the exception, the folder's hold and the switch that keeps it held until
-//! released: a record written before them lacks both, so each reads as its safe default, and
-//! each is left out of the JSON while it holds that default. Extra fields are ignored. No read
+//! an older one. A record that carries the folder's hold or its switch is written with version
+//! 3, whatever version it was read as, so a reader that does not know the hold refuses it instead
+//! of reading it without its hold and freeing a held folder. Every field
+//! must be present; an optional one is written and read as `null`. Two fields are the
+//! exception, the folder's hold and the switch that keeps it held until released: a record
+//! written before them lacks both, so each reads as its safe default, and each is left out of
+//! the JSON while it holds that default. Extra fields are ignored. No read
 //! error quotes the record, since serde's own messages may.
 
 use std::path::{Path, PathBuf};
@@ -14,8 +17,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The schema version written for new runs. Version 1 records have no request key.
-pub const COMMAND_RUN_SCHEMA_VERSION: u64 = 2;
+/// The schema version written for new runs. Version 1 records have no request key. Any record
+/// may lack the folder's hold and its switch; each then reads as its safe default.
+pub const COMMAND_RUN_SCHEMA_VERSION: u64 = 3;
 
 /// Where a command run stands. It is stored as an object: its name, and for Failed its code
 /// (`null` for a signal or a process that never started).
@@ -296,7 +300,10 @@ pub enum RecordReadError {
     #[error("the record is not a JSON object")]
     NotAnObject,
     /// The record's schema version is one this code does not read.
-    #[error("the record has schema version {found}, and this reader knows versions 1 and 2")]
+    #[error(
+        "the record has schema version {found}, and this reader knows versions 1 to {}",
+        COMMAND_RUN_SCHEMA_VERSION
+    )]
     UnknownSchemaVersion {
         /// The version the record names.
         found: u64,
@@ -325,7 +332,9 @@ struct SchemaVersion {
 }
 
 impl CommandRunRecord {
-    /// The record as stored JSON.
+    /// The record as stored JSON. A record that carries the folder's hold or its switch is
+    /// written with [`COMMAND_RUN_SCHEMA_VERSION`], so a reader that does not know the hold
+    /// refuses it.
     ///
     /// # Errors
     /// [`RecordEncodeError::PathNotText`] when the folder or the output path is not UTF-8.
@@ -336,10 +345,13 @@ impl CommandRunRecord {
             path_text(path, "output_path")?;
         }
         let mut value = serde_json::to_value(self).map_err(RecordEncodeError::Json)?;
-        if self.schema_version == 1
-            && let Value::Object(fields) = &mut value
-        {
-            fields.remove("request_key");
+        let carries_hold = !self.folder_hold.is_not_recorded() || self.hold_until_released;
+        if let Value::Object(fields) = &mut value {
+            if carries_hold {
+                fields.insert("schema_version".into(), COMMAND_RUN_SCHEMA_VERSION.into());
+            } else if self.schema_version == 1 {
+                fields.remove("request_key");
+            }
         }
         Ok(value)
     }
@@ -348,9 +360,9 @@ impl CommandRunRecord {
     /// which read as their safe defaults; an optional one may be `null`.
     ///
     /// # Errors
-    /// [`RecordReadError::NotAnObject`]; [`RecordReadError::UnknownSchemaVersion`] for any
-    /// version other than 1 or 2; [`RecordReadError::Shape`] for a missing version or any other
-    /// missing, mistyped or unknown value.
+    /// [`RecordReadError::NotAnObject`]; [`RecordReadError::UnknownSchemaVersion`] for version 0
+    /// or any version above [`COMMAND_RUN_SCHEMA_VERSION`]; [`RecordReadError::Shape`] for a
+    /// missing version or any other missing, mistyped or unknown value.
     pub fn from_json(value: &Value) -> Result<Self, RecordReadError> {
         if !value.is_object() {
             return Err(RecordReadError::NotAnObject);
@@ -366,7 +378,8 @@ impl CommandRunRecord {
             }
             return Self::deserialize(legacy).map_err(|_| RecordReadError::Shape);
         }
-        if found != COMMAND_RUN_SCHEMA_VERSION {
+        // Version 2 reads as version 3 does: a missing hold and switch read as their defaults.
+        if !(2..=COMMAND_RUN_SCHEMA_VERSION).contains(&found) {
             return Err(RecordReadError::UnknownSchemaVersion { found });
         }
         // Serde's tagged enum also reads a list such as `["passed"]`; only an object is a state.
@@ -552,13 +565,13 @@ mod tests {
     #[test]
     fn an_unknown_schema_version_is_refused() {
         let mut value = parse(STORED_V1);
-        value["schema_version"] = json!(3);
+        value["schema_version"] = json!(4);
         // A newer record may have other fields; the version is still what is named.
         value.as_object_mut().expect("an object").remove("asker");
-        let refused = CommandRunRecord::from_json(&value).expect_err("version 3 is unknown");
+        let refused = CommandRunRecord::from_json(&value).expect_err("version 4 is unknown");
         assert!(matches!(
             refused,
-            RecordReadError::UnknownSchemaVersion { found: 3 }
+            RecordReadError::UnknownSchemaVersion { found: 4 }
         ));
     }
 
@@ -647,26 +660,29 @@ mod tests {
 
     #[test]
     fn a_record_without_a_hold_reads_as_held_and_writes_no_hold() {
-        let mut value = parse(STORED_V1);
-        value["schema_version"] = json!(COMMAND_RUN_SCHEMA_VERSION);
-        value["request_key"] = Value::Null;
-        let record = CommandRunRecord::from_json(&value).expect("a record from before holds");
-        assert_eq!(
-            record.folder_hold,
-            FolderHold::Held {
-                why: HeldWhy::NotRecorded
-            }
-        );
-        assert!(record.folder_hold.is_held());
-        assert!(!record.hold_until_released);
-        let written = record.to_json().expect("encodes");
-        let obj = written.as_object().expect("an object");
-        assert!(!obj.contains_key("folder_hold"));
-        assert!(!obj.contains_key("hold_until_released"));
+        for version in [2, 3] {
+            let mut value = parse(STORED_V1);
+            value["schema_version"] = json!(version);
+            value["request_key"] = Value::Null;
+            let record = CommandRunRecord::from_json(&value).expect("a record from before holds");
+            assert_eq!(record.schema_version, version);
+            assert_eq!(
+                record.folder_hold,
+                FolderHold::Held {
+                    why: HeldWhy::NotRecorded
+                }
+            );
+            assert!(record.folder_hold.is_held());
+            assert!(!record.hold_until_released);
+            let written = record.to_json().expect("encodes");
+            let obj = written.as_object().expect("an object");
+            assert!(!obj.contains_key("folder_hold"));
+            assert!(!obj.contains_key("hold_until_released"));
+        }
     }
 
     #[test]
-    fn every_hold_and_the_switch_read_back_as_written() {
+    fn every_hold_and_the_switch_read_back_at_the_current_version() {
         let holds = [
             FolderHold::Held { why: HeldWhy::Live },
             FolderHold::Held {
@@ -684,7 +700,7 @@ mod tests {
                 note: FOLDER_FREED_NOTE.to_owned(),
             },
         ];
-        for (version, hold) in [1, COMMAND_RUN_SCHEMA_VERSION]
+        for (version, hold) in [1, 2, COMMAND_RUN_SCHEMA_VERSION]
             .into_iter()
             .flat_map(|version| holds.clone().map(|hold| (version, hold)))
         {
@@ -696,8 +712,31 @@ mod tests {
             };
             let written = record.to_json().expect("encodes");
             assert_eq!(written["hold_until_released"], json!(true));
+            // A record from before that now carries a hold is written at the current version.
+            assert_eq!(written["schema_version"], COMMAND_RUN_SCHEMA_VERSION);
             let back = CommandRunRecord::from_json(&written).expect("reads back");
-            assert_eq!(back, record, "{hold:?}");
+            let current = CommandRunRecord {
+                schema_version: COMMAND_RUN_SCHEMA_VERSION,
+                ..record
+            };
+            assert_eq!(back, current, "{version} {hold:?}");
+        }
+    }
+
+    #[test]
+    fn a_hold_alone_or_the_switch_alone_writes_the_current_version() {
+        let held = FolderHold::Held {
+            why: HeldWhy::MayStillRun,
+        };
+        for (folder_hold, hold_until_released) in [(held, false), (FolderHold::default(), true)] {
+            let record = CommandRunRecord {
+                schema_version: 2,
+                folder_hold,
+                hold_until_released,
+                ..stored_v1()
+            };
+            let written = record.to_json().expect("encodes");
+            assert_eq!(written["schema_version"], COMMAND_RUN_SCHEMA_VERSION);
         }
     }
 
