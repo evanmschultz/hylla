@@ -1,3 +1,5 @@
+// No release build ships this program: the installed daemon is the desktop app's own. A build
+// that ships it must unwind on panic, as the app's does.
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();

@@ -146,7 +146,8 @@ fn old_daemon(socket: &Path, stuck: Option<bool>) -> ! {
     })
     .unwrap_or_else(|e| panic!("bind the old daemon: {e}"));
     // The check waits on this line; a lost line fails it with the log.
-    let _ = writeln!(io::stderr(), "{OLD_LINE} {}", socket.display());
+    // One write, as the daemon's own lines are: two daemons share this stderr.
+    let _ = io::stderr().write_all(format!("{OLD_LINE} {}\n", socket.display()).as_bytes());
     let hook = stuck.map(|stuck| {
         ServeHook::new(move |_| {
             let kept: Kept = Box::new(Noisy { stuck });
@@ -167,7 +168,7 @@ struct Noisy {
 impl Drop for Noisy {
     fn drop(&mut self) {
         // The check reads this line; a lost line fails it with the log.
-        let _ = writeln!(io::stderr(), "{KEPT_LINE}");
+        let _ = io::stderr().write_all(format!("{KEPT_LINE}\n").as_bytes());
         if self.stuck {
             loop {
                 thread::park();

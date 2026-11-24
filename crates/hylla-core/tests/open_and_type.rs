@@ -356,8 +356,9 @@ fn a_session_made_for_a_space_is_visible_once_the_call_is_typed() {
 /// made. The call's bound ends before any answer, so this drops the connection inside the
 /// create and never reaches the call's own let-go after an answer; reaching that against a real
 /// daemon needs an answer inside the bound that the caller has already given up on, which no
-/// fault of the daemon makes. The other unknown ends that follow a created session (the line's write failed, the
-/// connection was lost, the shell ended, the line was dropped or not shown in time) are reached
+/// fault of the daemon makes. The other unknown ends that follow a created session (the line's
+/// write failed, the connection was lost, the shell ended, the line was dropped or not shown in
+/// time) are reached
 /// only by stand-ins here, which keep no listing; each of them closes its connection as this one
 /// does. A release build reads no test fault.
 #[cfg(debug_assertions)]
@@ -504,6 +505,29 @@ fn a_line_that_is_not_plain_or_a_zero_bound_is_refused_before_anything_is_sent()
     assert!(listener.accept().is_err(), "a refused call connected");
 }
 
+/// It fails when a start folder that is missing, so that the daemon cannot start the shell, is
+/// reported as anything but not created, or when the daemon holds a session of that name after.
+#[test]
+fn a_start_folder_that_is_missing_is_not_created_and_leaves_no_session() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let _daemon = Started::new(&socket);
+    let line = b"true";
+
+    let open = shell(SESSION, &folder.join("missing"));
+    let (outcome, _) = call(&socket, open, line, CALL);
+    assert_eq!(outcome, Outcome::NotCreated(Reason::TerminalNotStarted));
+    says_nothing_secret(outcome, line);
+    let listed = list(&socket, CALL).expect("list the sessions");
+    assert!(listed.iter().all(|s| s.session != SESSION), "{listed:#?}");
+    match Client::attach(&socket, SESSION, CALL) {
+        Err(ClientError::NoSession(_)) => {}
+        Err(e) => panic!("attaching to {SESSION}: {e}"),
+        Ok(_) => panic!("the daemon holds a session {SESSION}"),
+    }
+}
+
 /// It fails when a missing daemon is reported as anything but "not created".
 #[test]
 fn no_daemon_at_the_socket_is_not_created() {
@@ -638,8 +662,9 @@ fn a_daemon_that_never_answers_is_unknown_within_the_bound_and_gets_no_line() {
     );
 }
 
-/// It fails when a refusal is reported as anything but unknown, when a line follows it, or when
-/// the daemon's words, which here hold the secret word and the line, reach the outcome's text.
+/// It fails when a refusal whose words do not say the terminal could not start is reported as
+/// anything but unknown, when a line follows it, or when the daemon's words, which here hold the
+/// secret word and the line, reach the outcome's text.
 #[test]
 fn a_refusal_is_unknown_gets_no_line_and_its_words_are_not_repeated() {
     let dir = socket_dir();
@@ -656,6 +681,66 @@ fn a_refusal_is_unknown_gets_no_line_and_its_words_are_not_repeated() {
 
     let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
     assert_eq!(outcome, Outcome::Unknown(Reason::Refused));
+    says_nothing_secret(outcome, line);
+    let frames = recorded(&seen);
+    assert!(
+        frames.is_empty(),
+        "frames after the open request: {frames:?}"
+    );
+}
+
+/// The daemon's own words for refusals that do not say the terminal could not start, copied from
+/// it: while it moves to a newer version, which it can say after it made the session; for a
+/// session whose maker has not let go of it; and when it cannot start a connection's thread.
+const OTHER_DAEMON_REFUSALS: [&str; 3] = [
+    "the terminal service is moving to a newer version; try again in a moment",
+    "this terminal is not ready yet: its maker has not let go of it; try again once it is listed",
+    "the session daemon cannot start a thread for this connection: x",
+];
+
+/// It fails when one of the daemon's own refusals that does not say the terminal could not
+/// start is reported as anything but unknown, or when a line follows it. Words that match too
+/// widely would take back the launch of a terminal that may exist.
+#[test]
+fn the_daemon_s_other_refusals_are_unknown_and_get_no_line() {
+    for words in OTHER_DAEMON_REFUSALS {
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let seen = stand_in(&socket, move |mut stream| {
+            let message = words.to_owned();
+            proto::write_json(&mut stream, Tag::Refused, &Refused { message }).expect("refuse");
+            frames_until_closed(&mut stream)
+        });
+
+        let (outcome, _) = call(&socket, shell(SESSION, dir.path()), b"echo typed", CALL);
+        assert_eq!(outcome, Outcome::Unknown(Reason::Refused), "{words}");
+        let frames = recorded(&seen);
+        assert!(
+            frames.is_empty(),
+            "{words}: frames after the open: {frames:?}"
+        );
+    }
+}
+
+/// It fails when a refusal that says the terminal could not start is reported as anything but
+/// not created, when a line follows it, or when the daemon's words, which here hold the secret
+/// word and the line, reach the outcome's text.
+#[test]
+fn a_refusal_that_says_the_terminal_could_not_start_is_not_created_and_gets_no_line() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"echo typed";
+    let seen = stand_in(&socket, move |mut stream| {
+        let message = format!(
+            "cannot start [\"{SECRET}\"]: {}",
+            String::from_utf8_lossy(line)
+        );
+        proto::write_json(&mut stream, Tag::Refused, &Refused { message }).expect("refuse");
+        frames_until_closed(&mut stream)
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::NotCreated(Reason::TerminalNotStarted));
     says_nothing_secret(outcome, line);
     let frames = recorded(&seen);
     assert!(
@@ -943,6 +1028,84 @@ fn a_long_line_wrapped_inside_its_end_proves_it() {
     assert!(rest.is_empty(), "frames after the line: {rest:?}");
 }
 
+/// The outcome of a call whose stand-in shows `line` back with a wrap of a space, a carriage
+/// return and an erase to the end of the line after each of its first `ats` bytes, on a
+/// terminal `cols` columns wide, with the call bounded by `within`. It fails when the call
+/// writes more than the line.
+fn shown_wrapped_at(line: &[u8], ats: &'static [usize], cols: u16, within: Duration) -> Outcome {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let shown = line.to_vec();
+    let seen = stand_in(&socket, move |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        let mut out = b"$ ".to_vec();
+        let mut from = 0;
+        for &at in ats {
+            out.extend_from_slice(&shown[from..at]);
+            out.extend_from_slice(b" \r\x1b[K");
+            from = at;
+        }
+        out.extend_from_slice(&shown[from..]);
+        out.extend_from_slice(b"\r\n");
+        proto::write_frame(&mut stream, Tag::Output, &out).expect("show the wrapped line");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let mut open = shell(SESSION, dir.path());
+    open.cols = cols;
+    let (outcome, _) = call(&socket, open, line, within);
+    let mut typed = line.to_vec();
+    typed.push(b'\r');
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, typed)));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+    outcome
+}
+
+/// It fails when the width the open asks for does not reach the proof: two wraps 14 bytes apart
+/// inside a long line's end must prove it on a terminal 14 columns wide, which can wrap twice
+/// there, and must not on one 80 columns wide, which can wrap only once.
+#[test]
+fn two_wraps_in_the_line_s_end_prove_it_only_on_a_narrow_terminal() {
+    let mut line = b"echo ".to_vec();
+    line.extend((0..195).map(|at| b'a' + at % 26));
+    assert_eq!(
+        shown_wrapped_at(&line, &[185, 199], 14, CALL),
+        Outcome::Typed
+    );
+    assert_eq!(
+        shown_wrapped_at(&line, &[185, 199], 80, SHORT),
+        Outcome::Unknown(Reason::Unfinished)
+    );
+}
+
+/// It fails when start-up text that shows the line's bytes each on a line of its own proves the
+/// line. The stand-in shows that text after it took the line `true`, and nothing after.
+#[test]
+fn the_line_s_bytes_each_on_its_own_line_do_not_prove_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"true";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        proto::write_frame(&mut stream, Tag::Output, b"t\r\nr\r\nu\r\ne\r\n")
+            .expect("show the line's bytes on lines of their own");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, b"true\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
 /// It fails when a prompt that holds a short line's bytes, shown before the daemon read the
 /// line, proves the line. The stand-in shows the prompt `$ ` before it reads the line `$`,
 /// and shows nothing after.
@@ -1220,4 +1383,79 @@ fn a_line_dropped_and_then_shown_on_the_joined_connection_is_still_dropped() {
     assert_eq!(again, [Tag::Hello, Tag::Attach], "the attach again");
     assert!(later.is_empty(), "frames after the attach again: {later:?}");
     assert!(!third, "the call connected a third time");
+}
+
+/// It fails when a launch line of several hundred bytes, built by the line builder and typed on a
+/// terminal 40 columns wide, is not proven typed, or when the program it starts does not run once
+/// with exactly its words: a word split, joined, expanded or run as a command, or the line run
+/// twice. The program is `/bin/sh` itself: its script word appends each word after its name to a
+/// file, on a line of its own. Each `!!` follows a lone quote, so a history scanner that took an
+/// escaped quote as opening a quoted run would find it outside quotes and expand it.
+#[test]
+fn a_launch_line_of_hundreds_of_bytes_is_typed_narrow_and_runs_once_with_its_words() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let out = folder.join("told");
+    let _daemon = Started::new(&socket);
+    let hostile = [
+        "'",
+        "!!",
+        "''",
+        r"\",
+        r"\'",
+        r"x\",
+        ";touch p;#",
+        "$(touch q)",
+        "`touch r`",
+        ";",
+        "*",
+        "~",
+        "-n",
+        " ",
+        r"a'\'b\\",
+        "   ",
+    ];
+    let words: Vec<&str> = hostile.into_iter().cycle().take(64).collect();
+    let script = format!(r#"printf '%s\n' "$@" >> '{}'"#, out.display());
+    let mut argv = vec!["-c", script.as_str(), "launch"];
+    argv.extend(&words);
+    let line = hylla_core::launch_line(Path::new("/bin/sh"), &argv).expect("build the line");
+    assert!(
+        (400..1000).contains(&line.len()),
+        "the line is {} bytes",
+        line.len()
+    );
+    let mut quoted = false;
+    let bare = line.iter().any(|byte| {
+        if *byte == b'\'' {
+            quoted = !quoted;
+        }
+        *byte == b'!' && !quoted
+    });
+    assert!(
+        bare,
+        "no `!` stands outside quotes when every quote is taken to open or close a run"
+    );
+    let mut open = shell(SESSION, &folder);
+    open.cols = 40;
+
+    let (outcome, _) = call(&socket, open, &line, CALL);
+    assert_eq!(outcome, Outcome::Typed);
+    says_nothing_secret(outcome, &line);
+
+    let second = shell_has_run_what_it_got(&socket, SESSION);
+    let told = fs::read_to_string(&out).expect("the program wrote its words");
+    let want: String = words.iter().map(|word| format!("{word}\n")).collect();
+    assert_eq!(
+        told, want,
+        "the program ran with other words, or more than once"
+    );
+    for made in ["p", "q", "r"] {
+        assert!(
+            !folder.join(made).exists(),
+            "a word ran as a command: it made {made}"
+        );
+    }
+    end_shell(second);
 }
