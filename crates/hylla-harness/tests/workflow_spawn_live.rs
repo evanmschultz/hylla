@@ -1591,3 +1591,65 @@ fn a_prepared_run_and_its_futures_are_send() {
     is_send::<PreparedAgentRun>();
     let _ = (prepare_is_send, run_is_send);
 }
+
+/// A clean exit that leaves a helper in the agent's process group. The engine signals nothing
+/// and does not see the group empty, so the fate is unconfirmed. The caller still keeps the
+/// run's output and its audit row says the run completed ("ok"), yet the port answer is
+/// `EndUnknown`. That a caller does not retry it or free the name is not tested here. "The
+/// audit says completed" and "the group was seen empty" are two facts here, and only the first
+/// holds. Fails if the engine
+/// signals the helper (it then never marks `bye`), calls the group empty, drops the output,
+/// or the port answer passes the outcome through.
+#[tokio::test]
+async fn a_helper_left_at_a_clean_exit_keeps_the_output_and_reads_as_an_unknown_end() {
+    let marks = tempfile::tempdir().expect("marks tempdir");
+    let up = marks.path().join("up");
+    let bye = marks.path().join("bye");
+    let (up_q, bye_q) = (
+        sh_quote(up.to_str().expect("utf8")),
+        sh_quote(bye.to_str().expect("utf8")),
+    );
+    // The helper points its output away from the run's pipes, lives 5 s by itself, then
+    // marks `bye` and ends: nothing ever needs to signal it.
+    let script = format!(
+        "{emit}; ( exec >/dev/null 2>&1; : > {up_q}; sleep 5; : > {bye_q} ) & \
+         while test ! -e {up_q}; do sleep 0.01; done",
+        emit = emit_script(&[INIT_LINE, RESULT_OK], None),
+    );
+    let engine = SpawnEngine::new(1).with_exit_settle(Duration::from_millis(200));
+    let (_tmp, _base, audit, spawner) = harness_with_engine(HashMap::new(), engine).await;
+
+    let prepared = spawner
+        .prepare_route(
+            route(claude_wrapper_profile(&script, 30_000), authority_base()),
+            req("enrichment", "root/helper"),
+        )
+        .await
+        .expect("prepared");
+    let run_id = prepared.run_id().to_owned();
+    let end = prepared.run(CancelToken::new(), None).await;
+
+    // The group was not seen empty.
+    assert_eq!(end.fate, ChildFate::Unconfirmed);
+    // The run completed for the audit, and its output is kept.
+    let out = end.result.as_ref().expect("the leader's run completed");
+    assert_eq!(out.output, json!({ "summary": "ok" }));
+    assert_eq!(out.audit_run_id.as_deref(), Some(run_id.as_str()));
+    let runs = audit.runs_by_workflow("wf-live", None).await.unwrap();
+    assert_eq!(runs.items.len(), 1, "one promoted run");
+    assert_eq!(runs.items[0].run_id, run_id);
+    assert_eq!(
+        runs.items[0].outcome, "ok",
+        "the audit says the run completed"
+    );
+    // The port answer reads the fate, not the audit.
+    match end.into_port_result() {
+        Err(AgentSpawnError::EndUnknown(detail)) => {
+            assert!(detail.contains(&run_id), "names the audit run: {detail}");
+        }
+        other => panic!("expected EndUnknown, got {other:?}"),
+    }
+    assert!(up.exists(), "the helper was up before the leader exited");
+    // Nothing signalled the helper: it reaches its own end, which is also the cleanup.
+    wait_until("the helper marks bye by itself", || bye.exists()).await;
+}

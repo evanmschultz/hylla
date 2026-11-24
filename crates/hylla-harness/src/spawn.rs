@@ -9,7 +9,7 @@
 //!   harness sees no parent MCP servers / credentials / PATH it wasn't handed.
 //!   This crate itself reads no `std::env`; `hylla-config` is the sole env
 //!   authority and the caller injects the resolved map.
-//! - **Tree-kill.** The child is made leader of a fresh process group
+//! - **Tree-kill on timeout and cancel.** The child is made leader of a fresh process group
 //!   (`process_group(0)` → pgid == child pid). On timeout OR cooperative
 //!   cancellation the ENTIRE group is signalled `SIGTERM`, then `SIGKILL` after a
 //!   short grace — so orphaned descendants (a background `sleep`, an MCP server
@@ -23,10 +23,18 @@
 //!   [`SpawnError::ReapTimeout`]. A `#[cfg(target_os = "linux")]` test exercises
 //!   this exact escape via a real `setsid` descendant — the runtime kill/reap of
 //!   the escaped group is a documented Linux follow-up.) Signalling is the direct
-//!   `killpg(2)` syscall (via `libc`) — portable across macOS + Linux, unlike the
-//!   prior `kill(1)` negative-pgid shell-out which Linux util-linux misparsed,
-//!   silently failing the group signal and leaking descendants (see
+//!   `killpg(2)` syscall (via `libc`), the same on macOS and Linux (see
 //!   [`signal_group`]).
+//! - **No signal at a normal exit.** Once `child.wait()` has reaped the leader, its pid
+//!   and its group id may be reused, so the engine sends nothing. It reads whether the
+//!   group is empty with the null signal (`killpg(pgid, 0)`, which delivers nothing):
+//!   once right away, then again after both pipes reached their end, until
+//!   [`EXIT_SETTLE_TIMEOUT`](crate::spawn::EXIT_SETTLE_TIMEOUT). Only `ESRCH` counts as
+//!   empty. It reports what it saw in [`ChildEnd`](crate::spawn::ChildEnd) and
+//!   [`ChildFate`](crate::spawn::ChildFate), and leaves a helper the harness left running
+//!   alone. Seen on macOS: a group with a live member reads ok, a group whose only member is
+//!   an unreaped zombie reads `EPERM`, an unused group reads `ESRCH`. Linux is not
+//!   verified. The timeout and cancel arms above are unchanged by this rule.
 //! - **Verbatim transcript.** Every byte the child writes to stdout is teed to
 //!   `transcript.ndjson` EXACTLY as received (no line-normalization, no loss) for
 //!   the audit trail, while the same stream is line-split and fed to a
@@ -36,8 +44,10 @@
 //!   still reads both pipes to their end, so a capped child never blocks on a full pipe.
 //!
 //! Concurrency across concurrent runs is bounded by a [`Semaphore`]; the permit
-//! is held for the full spawn→reap lifetime so at most `max_concurrency` children
-//! run at once (drive many via a `JoinSet`; see the concurrency test).
+//! is held from the spawn until the run returns, so at most `max_concurrency` runs
+//! are in flight at once (drive many via a `JoinSet`; see the concurrency test). A helper
+//! left running at a normal exit, or a child forgotten after its wait failed, can outlive
+//! its run's permit: the bound counts runs, not every process they leave.
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -62,12 +72,21 @@ use crate::rundir::SeededRunDir;
 /// cleanly before the group is force-killed.
 const KILL_GRACE: Duration = Duration::from_millis(300);
 
-/// Upper bound on the post-teardown stdout drain. Once the process group has
-/// been torn down (SIGKILL swept every member), all stdout write ends are closed
-/// and the drain reaches EOF near-instantly; this only backstops a descendant
-/// wedged in an uninterruptible state so it can never hang a run forever —
-/// fail-loud ([`SpawnError::DrainTimeout`]) over an unbounded await.
+/// Upper bound on each pipe drain after the race ends. After a tree kill every write end
+/// in the group is closed and the drain reaches EOF near-instantly. After a normal exit
+/// nothing was signalled, so a helper left in the group that still holds a pipe keeps it
+/// open until this bound. Either way the run fails loud ([`SpawnError::DrainTimeout`])
+/// rather than awaiting without end.
 const POST_KILL_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Upper bound on the wait, after a normal exit and after both drains reached their end,
+/// for the leader's group to be seen empty. At the bound the run returns its outcome with
+/// the group not proven empty; nothing is signalled. [`SpawnEngine::with_exit_settle`]
+/// changes it.
+const EXIT_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How often the settle wait reads the group again.
+const EXIT_SETTLE_POLL: Duration = Duration::from_millis(20);
 
 /// Upper bound on the post-signal reap wait. After [`tree_kill`] SIGKILLs
 /// the group the leader should be reapable near-instantly; this backstops a leader
@@ -316,19 +335,20 @@ pub enum SpawnError {
         #[source]
         source: std::io::Error,
     },
-    /// Reading child stdout or writing the transcript failed mid-run.
+    /// Reading a child pipe or writing the transcript failed mid-run, or the wait on the
+    /// child returned an error (the child is then forgotten, never signalled).
     #[error("transcript/stdout io error: {source}")]
     Io {
         #[source]
         source: std::io::Error,
     },
-    /// The stdout drain did not finish within [`POST_KILL_DRAIN_TIMEOUT`] after
-    /// the process group was torn down — a descendant held the pipe open past
-    /// its own SIGKILL (uninterruptible state, OR a `setsid`/`setpgid` descendant
-    /// that escaped `killpg` into a new group and kept a write end open; see the
-    /// module docstring). Surfaced fail-loud rather than hanging the run
-    /// indefinitely.
-    #[error("stdout drain did not complete within the post-kill timeout")]
+    /// A pipe drain did not finish within [`POST_KILL_DRAIN_TIMEOUT`] after the race
+    /// ended: a process still held a write end open. After a tree kill that is a descendant
+    /// wedged past its own SIGKILL, or a `setsid`/`setpgid` descendant that escaped
+    /// `killpg` into a new group (see the module docstring). After a normal exit it can
+    /// also be a helper left in the group, which nothing signalled. Surfaced fail-loud
+    /// rather than hanging the run indefinitely.
+    #[error("a pipe drain did not complete within the drain timeout")]
     DrainTimeout,
     /// The child was not reaped within [`POST_SIGNAL_REAP_TIMEOUT`] after its
     /// process group was tree-killed — the leader is wedged past its own SIGKILL
@@ -351,20 +371,52 @@ pub enum SpawnError {
 /// A run can fail after its child was reaped (a drain timeout, a drain or transcript io
 /// error), so the result alone cannot say whether a process was left behind. This says it.
 ///
-/// [`LeaderReaped`](Self::LeaderReaped) says nothing about descendants of the leader. A
-/// group signal that was sent is never counted as proof of delivery or of any process's end.
+/// After a normal exit, [`LeaderReaped`](Self::LeaderReaped) means the leader was reaped
+/// AND its group was then seen empty; [`ChildEnd`] reports those two facts apart. Neither
+/// says anything about a descendant that left the group. A group signal that was sent is
+/// never counted as proof of delivery or of any process's end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildFate {
     /// No child process was created: an empty argv, a zero timeout, a cancel that won
     /// while the run still waited for a permit (its outcome still reads `Cancelled`), a
     /// transcript that could not be opened, or a program that could not be started.
     NeverSpawned,
-    /// `child.wait()` returned a status for the leader, on a plain exit or in the bounded
-    /// reap after a timeout or cancel. A later error in the result does not change this.
+    /// After a normal exit: `child.wait()` returned a status for the leader and the
+    /// leader's group was then seen empty. After a timeout or cancel: the bounded reap
+    /// returned a status for the leader. A later error in the result does not change this.
     LeaderReaped,
-    /// A child was spawned and its end is not proven: its wait returned an io error, or
-    /// the bounded reap ran out or failed.
+    /// A child was spawned and its end is not proven: its wait returned an io error (the
+    /// child is then forgotten, see [`SpawnEngine::forgotten_children`]); after a normal
+    /// exit the leader was reaped but its group was not seen empty; or the bounded reap ran
+    /// out or failed. [`ChildEnd`] says which.
     Unconfirmed,
+}
+
+/// What the engine saw of the leader's process group after the race ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GroupSeen {
+    /// The group was not read: no child was spawned, its wait failed, or the run took the
+    /// timeout or cancel arm, which signals the group and reads nothing after.
+    #[default]
+    NotRead,
+    /// After a normal exit, the null signal to the group's id answered `ESRCH`: no process
+    /// was in the group then. It says nothing about a descendant that left the group.
+    Empty,
+    /// After a normal exit, no reading proved the group empty: each answered success,
+    /// `EPERM` or another error, until the settle bound passed or the run returned early
+    /// with an error. A helper may still live, or the id may name a newer group that is not
+    /// ours. Nothing was signalled.
+    NotProvenEmpty,
+}
+
+/// The two facts of a run's end, reported apart: whether the leader was reaped, and what
+/// was seen of its group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChildEnd {
+    /// A wait, plain or bounded, returned a status for the leader.
+    pub leader_reaped: bool,
+    /// What the engine saw of the leader's group.
+    pub group: GroupSeen,
 }
 
 /// A run's result together with what became of its child.
@@ -381,6 +433,8 @@ pub struct TracedRun {
 pub struct CapturedRun {
     /// Exactly what [`SpawnEngine::run_traced`] returns for the same run.
     pub traced: TracedRun,
+    /// Whether the leader was reaped and what was seen of its group, whatever the result.
+    pub end: ChildEnd,
     /// The transcript's counts as the run returns, whatever the result. All zero when
     /// the transcript was never opened.
     pub capture: TranscriptCapture,
@@ -388,7 +442,7 @@ pub struct CapturedRun {
 
 /// Bounded headless spawn engine.
 ///
-/// Holds a shared [`Semaphore`] capping concurrent live children at
+/// Holds a shared [`Semaphore`] capping concurrent runs at
 /// `max_concurrency`. Cheap to [`Clone`] (the semaphore is `Arc`-shared) so one
 /// engine can be handed to many concurrently-driven runs.
 #[derive(Debug, Clone)]
@@ -396,6 +450,24 @@ pub struct SpawnEngine {
     permits: Arc<Semaphore>,
     /// Runs waiting for a permit. Shared across clones, like the semaphore.
     queued: Arc<AtomicUsize>,
+    /// Children forgotten after their wait failed. Shared across clones, like the semaphore.
+    forgotten: Arc<AtomicUsize>,
+    /// The wait for a normal exit's group to be seen empty: [`EXIT_SETTLE_TIMEOUT`] unless
+    /// changed by [`Self::with_exit_settle`].
+    exit_settle: Duration,
+    /// The group reading: [`read_group`], unless a test scripts it.
+    read_group: GroupReader,
+}
+
+/// Reads whether a process group is empty. A seam, so a test can script the reading.
+type GroupReader = fn(i32) -> GroupSeen;
+
+/// What a run writes as it goes, so every return path carries it without naming it.
+struct RunTrack {
+    fate: ChildFate,
+    end: ChildEnd,
+    /// The transcript sink, once the file is open, so the caller can read its counts.
+    sink: Option<Arc<TranscriptSink>>,
 }
 
 /// Counts one run as queued for as long as it waits for a permit. A guard,
@@ -425,7 +497,28 @@ impl SpawnEngine {
         Self {
             permits: Arc::new(Semaphore::new(max_concurrency)),
             queued: Arc::new(AtomicUsize::new(0)),
+            forgotten: Arc::new(AtomicUsize::new(0)),
+            exit_settle: EXIT_SETTLE_TIMEOUT,
+            read_group,
         }
+    }
+
+    /// This engine with `bound` in place of [`EXIT_SETTLE_TIMEOUT`]: how long a run waits,
+    /// after a normal exit and after both drains reached their end, for the leader's group to
+    /// be seen empty. At the bound the run returns with the group not proven empty. A bound
+    /// over [`POST_KILL_DRAIN_TIMEOUT`] is cut to it, so no caller sets a longer hold. Clones
+    /// made after this call keep the new bound.
+    #[must_use]
+    pub fn with_exit_settle(mut self, bound: Duration) -> Self {
+        self.exit_settle = bound.min(POST_KILL_DRAIN_TIMEOUT);
+        self
+    }
+
+    /// This engine with `read` in place of the real group reading.
+    #[cfg(test)]
+    fn with_group_reader(mut self, read: GroupReader) -> Self {
+        self.read_group = read;
+        self
     }
 
     /// How many runs are waiting for a permit right now: called, not
@@ -437,21 +530,33 @@ impl SpawnEngine {
         self.queued.load(Ordering::SeqCst)
     }
 
+    /// How many children this engine and its clones forgot because their wait returned an
+    /// error. A forgotten child is never signalled or waited on again, so it may still live,
+    /// and its struct is held for good. Each one is also reported by one warning line on
+    /// stderr when it happens. This count is reporting only: it is not a memory or resource
+    /// bound, and no run is ever refused or held because of it.
+    pub fn forgotten_children(&self) -> usize {
+        self.forgotten.load(Ordering::SeqCst)
+    }
+
     /// Drive `req` to a terminal [`RunOutcome`].
     ///
-    /// Acquires a concurrency permit (held for the full spawn→reap lifetime),
+    /// Acquires a concurrency permit (held until the run returns),
     /// spawns the child in a fresh process group with a cleared environment,
     /// tees stdout to the transcript while folding it through `parser`, and
     /// races process exit against the deadline and `cancel`:
     ///
     /// - clean exit → [`OutcomeStatus::Success`] (code 0) / [`Failed`] (nonzero)
-    ///   / [`Killed`] (died by a signal we did not send);
+    ///   / [`Killed`] (died by a signal we did not send); nothing is signalled;
     /// - deadline expiry → group tree-killed → [`TimedOut`];
     /// - `cancel` fired → group tree-killed → [`Cancelled`].
     ///
-    /// In every terminal path the child and all its descendants are reaped
-    /// before returning (no leaked processes), and the full transcript/event
-    /// stream captured up to that point is returned.
+    /// On the deadline and cancel arms the leader is reaped, within a bound, before this
+    /// returns. On a clean exit the leader is reaped, but a helper it left in its group may
+    /// still live when this returns `Ok`, and this result cannot tell. [`Self::run_traced`]
+    /// gives the fate, which says whether the group was seen empty; [`Self::run_captured`]
+    /// also reports the reap and the group apart. The full transcript/event stream captured
+    /// up to that point is returned.
     ///
     /// [`Failed`]: OutcomeStatus::Failed
     /// [`Killed`]: OutcomeStatus::Killed
@@ -483,7 +588,8 @@ impl SpawnEngine {
     }
 
     /// Drive `req` exactly as [`Self::run_traced`] does, and also say what the
-    /// transcript received: the bytes kept, the bytes seen, and whether the cap cut it.
+    /// transcript received (the bytes kept, the bytes seen, and whether the cap cut it) and
+    /// how the child ended: whether its leader was reaped and what was seen of its group.
     pub async fn run_captured(
         &self,
         req: SpawnRequest,
@@ -491,33 +597,39 @@ impl SpawnEngine {
         cancel: CancellationToken,
         spawned: Option<oneshot::Sender<()>>,
     ) -> CapturedRun {
-        let mut fate = ChildFate::NeverSpawned;
-        let mut sink = None;
+        let mut track = RunTrack {
+            fate: ChildFate::NeverSpawned,
+            end: ChildEnd::default(),
+            sink: None,
+        };
         let result = self
-            .run_inner(req, parser, cancel, spawned, &mut fate, &mut sink)
+            .run_inner(req, parser, cancel, spawned, &mut track)
             .await;
-        let capture = match sink.as_deref() {
+        let capture = match track.sink.as_deref() {
             Some(sink) => sink.settle().await,
             None => TranscriptCapture::default(),
         };
         CapturedRun {
-            traced: TracedRun { result, fate },
+            traced: TracedRun {
+                result,
+                fate: track.fate,
+            },
+            end: track.end,
             capture,
         }
     }
 
-    /// The run itself. It writes the child's fate through `fate` at the points where the
-    /// fate changes, so every return path carries the right fate without naming it. It
-    /// hands the transcript sink out through `sink_out` once the file is open, so the
-    /// caller can read its counts on every return path.
+    /// The run itself. It writes the child's fate and end through `track` at the points
+    /// where they change, so every return path carries them without naming them. It hands
+    /// the transcript sink out through `track` once the file is open, so the caller can read
+    /// its counts on every return path.
     async fn run_inner(
         &self,
         req: SpawnRequest,
         parser: Box<dyn LineParser>,
         cancel: CancellationToken,
         spawned: Option<oneshot::Sender<()>>,
-        fate: &mut ChildFate,
-        sink_out: &mut Option<Arc<TranscriptSink>>,
+        track: &mut RunTrack,
     ) -> Result<RunOutcome, SpawnError> {
         if req.argv.is_empty() {
             return Err(SpawnError::EmptyArgv);
@@ -530,9 +642,9 @@ impl SpawnEngine {
         // still queued reports a truthful (non-zero) duration.
         let started = Instant::now();
 
-        // Held for the whole lifetime → caps concurrent live children. `_permit`
-        // dropped on return releases the slot. Race acquisition against `cancel`:
-        // a request cancelled WHILE QUEUED (all permits busy) must return without
+        // Held for the whole run, so it caps concurrent runs (not every process a run
+        // leaves). `_permit` dropped on return releases the slot. Race acquisition against
+        // `cancel`: a request cancelled WHILE QUEUED (all permits busy) must return without
         // ever spawning a process — biased so a fired token wins a free permit.
         // Semaphore is never closed, so the acquire itself cannot error.
         let queue_slot = QueueSlot::enter(&self.queued);
@@ -563,7 +675,7 @@ impl SpawnEngine {
             .await
             .map_err(|source| SpawnError::Io { source })?;
         let sink = Arc::new(TranscriptSink::new(transcript, req.output.byte_cap));
-        *sink_out = Some(Arc::clone(&sink));
+        track.sink = Some(Arc::clone(&sink));
 
         let mut child = build_command(&req)
             .spawn()
@@ -571,7 +683,7 @@ impl SpawnEngine {
                 program: req.argv[0].clone(),
                 source,
             })?;
-        *fate = ChildFate::Unconfirmed;
+        track.fate = ChildFate::Unconfirmed;
         if let Some(tx) = spawned {
             // A dropped receiver is not an error of the run.
             let _ = tx.send(());
@@ -593,7 +705,7 @@ impl SpawnEngine {
         // can't fill the pipe and deadlock us. It owns stdout + the parser and
         // writes through the transcript sink, returning the folded events at EOF.
         // Wrapped in an abort-on-drop guard: a bare `JoinHandle` merely DETACHES on drop, so
-        // the `child.wait()` `?` early-return below (or any external drop of
+        // the wait-error early return below (or any external drop of
         // this run future) would otherwise leak the task holding stdout +
         // the transcript file open. Explicit abort+join on the elapsed legs
         // stays — `abort()` is idempotent, so this composes safely with them.
@@ -609,7 +721,7 @@ impl SpawnEngine {
         let err_sink = wants_stderr.then(|| Arc::clone(&sink));
         let mut errdrain = AbortOnDropJoinHandle(tokio::spawn(drain_stderr(stderr, err_sink)));
 
-        let reason = {
+        let raced = {
             let deadline = tokio::time::sleep(Duration::from_millis(req.timeout_ms));
             tokio::pin!(deadline);
             tokio::select! {
@@ -617,31 +729,45 @@ impl SpawnEngine {
                 // simultaneously-firing deadline (avoids a spurious TimedOut for a
                 // process that finished on the deadline boundary).
                 biased;
-                status = child.wait() => {
-                    let status = status.map_err(|source| SpawnError::Io { source })?;
-                    *fate = ChildFate::LeaderReaped;
-                    TermReason::Exited(status)
-                }
-                _ = cancel.cancelled() => TermReason::Cancelled,
-                _ = &mut deadline => TermReason::TimedOut,
+                status = child.wait() => status.map(TermReason::Exited),
+                _ = cancel.cancelled() => Ok(TermReason::Cancelled),
+                _ = &mut deadline => Ok(TermReason::TimedOut),
+            }
+        };
+        let reason = match raced {
+            Ok(reason) => reason,
+            Err(source) => {
+                // A stopgap. A failed wait proves nothing about the child, and its pid may no
+                // longer be ours. Dropping the child would kill by that pid (`kill_on_drop`),
+                // so it is forgotten: no signal, no further wait, one warning line.
+                let pid = child.id();
+                let mut warn = |line: String| eprintln!("{line}");
+                return Err(on_wait_error(
+                    child,
+                    pid,
+                    source,
+                    &self.forgotten,
+                    &mut warn,
+                ));
             }
         };
 
-        // Tear the process GROUP down on every terminal path — the leader exiting
-        // does NOT reap descendants it forked (a background MCP server, a `sleep &`).
-        // Left alive they leak AND can hold the stdout pipe open, hanging the drain.
         let status = match reason {
             TermReason::Exited(status) => {
-                // Leader already reaped by `child.wait()` in the select. SIGKILL the
-                // group with NO grace (the leader is gone — nothing left to flush)
-                // to sweep any orphaned descendant. An already-empty group ⇒ ESRCH ⇒
-                // harmless no-op, so a clean run with no forks pays no grace delay.
-                if let Some(pgid) = pgid {
-                    signal_group(pgid, libc::SIGKILL);
+                // The leader is reaped, so its pid and its group id may be reused from here
+                // on. Nothing is signalled: the group is only read, and the reading is
+                // reported. An empty group costs this one read and no wait.
+                track.end.leader_reaped = true;
+                track.end.group = pgid.map_or(GroupSeen::NotProvenEmpty, self.read_group);
+                if track.end.group == GroupSeen::Empty {
+                    track.fate = ChildFate::LeaderReaped;
                 }
                 status
             }
             TermReason::TimedOut | TermReason::Cancelled => {
+                // The leader is not reaped yet: tear its whole group down, so the
+                // descendants it forked (a background MCP server, a `sleep &`) die with it
+                // rather than leak or hold the stdout pipe open.
                 if let Some(pgid) = pgid {
                     tree_kill(pgid).await;
                 }
@@ -654,11 +780,14 @@ impl SpawnEngine {
                     &mut child,
                     POST_SIGNAL_REAP_TIMEOUT,
                     reason.disposition(),
-                    fate,
+                    &mut track.fate,
                 )
                 .await
                 {
-                    Ok(status) => status,
+                    Ok(status) => {
+                        track.end.leader_reaped = true;
+                        status
+                    }
                     Err(e) => {
                         drain.abort();
                         // Aborted task: JoinError(Cancelled) expected, nothing to
@@ -671,13 +800,13 @@ impl SpawnEngine {
             }
         };
 
-        // The group is now down, so every stdout write end is closed and the drain
-        // reaches EOF promptly. Bound it anyway (fail-loud over an unbounded await):
-        // a descendant wedged past its SIGKILL — OR a `setsid` descendant that
-        // escaped `killpg` and kept a write end open (see module docstring) — must
-        // not hang the run forever. Bound via `&mut drain` so on elapse we still
-        // hold the handle to abort+join it (a dropped `JoinHandle` merely detaches,
-        // leaking the task); the transcript bytes are already durably written, so
+        // After a tree kill every write end in the group is closed, so the drain reaches
+        // EOF promptly. After a normal exit a helper left in the group may still hold one.
+        // Bound it either way (fail-loud over an unbounded await): a descendant wedged past
+        // its SIGKILL, a `setsid` descendant that escaped `killpg` (see module docstring),
+        // or a helper left running must not hang the run forever. Bound via `&mut drain` so
+        // on elapse we still hold the handle to abort+join it (a dropped `JoinHandle` merely
+        // detaches, leaking the task); the transcript bytes are already durably written, so
         // the abort loses nothing. JoinError only on panic/abort; surface as io.
         let (events, drain_err) =
             match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut drain).await {
@@ -701,10 +830,9 @@ impl SpawnEngine {
             return Err(SpawnError::Io { source });
         }
 
-        // Bounded for the same reason as the stdout drain — the group is down,
-        // so EOF is prompt, and an escapee holding the write end must not hang
-        // the run. Surfaced fail-loud rather than yielding a silently empty
-        // diagnostic, which is the defect this capture exists to fix.
+        // Bounded for the same reason as the stdout drain: a process still holding the
+        // write end must not hang the run. Surfaced fail-loud rather than yielding a
+        // silently empty diagnostic, which is the defect this capture exists to fix.
         let (stderr, stderr_err) =
             match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut errdrain).await {
                 Ok(joined) => joined.map_err(|e| SpawnError::Io {
@@ -719,6 +847,16 @@ impl SpawnEngine {
             };
         if let Some(source) = stderr_err {
             return Err(SpawnError::Io { source });
+        }
+
+        if matches!(reason, TermReason::Exited(_)) && track.end.group != GroupSeen::Empty {
+            // Both pipes reached their end. Read the group again until it is seen empty or
+            // the settle bound passes. At the bound the outcome is still returned, with the
+            // group not proven empty; nothing is signalled.
+            track.end.group = self.settle_group(pgid, &cancel).await;
+            if track.end.group == GroupSeen::Empty {
+                track.fate = ChildFate::LeaderReaped;
+            }
         }
 
         let outcome_status = match reason {
@@ -749,6 +887,30 @@ impl SpawnEngine {
             stderr,
         })
     }
+
+    /// Read the leader's group until it is seen empty, the settle bound passes, or `cancel`
+    /// fires. It only reads; it never signals. A missing group id is never read and is not
+    /// proven empty, and neither is a group still not empty when the wait ends.
+    async fn settle_group(&self, pgid: Option<i32>, cancel: &CancellationToken) -> GroupSeen {
+        let Some(pgid) = pgid else {
+            return GroupSeen::NotProvenEmpty;
+        };
+        let start = tokio::time::Instant::now();
+        loop {
+            if (self.read_group)(pgid) == GroupSeen::Empty {
+                return GroupSeen::Empty;
+            }
+            let left = self.exit_settle.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return GroupSeen::NotProvenEmpty;
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return GroupSeen::NotProvenEmpty,
+                _ = tokio::time::sleep(EXIT_SETTLE_POLL.min(left)) => {}
+            }
+        }
+    }
 }
 
 /// Why a run stopped racing — internal, before mapping to [`OutcomeStatus`].
@@ -764,9 +926,8 @@ enum TermReason {
 impl TermReason {
     /// Teardown-disposition label carried in [`SpawnError::ReapTimeout`] so an
     /// operator can tell WHICH race arm forced the (then-wedged) teardown. Only
-    /// TimedOut/Cancelled reach the bounded reap; `Exited` never times out there
-    /// (already reaped by `child.wait()` in the select), so its label is
-    /// diagnostic-only.
+    /// TimedOut/Cancelled reach the bounded reap; `Exited` has a label only so the
+    /// match is total.
     fn disposition(&self) -> &'static str {
         match self {
             TermReason::Exited(_) => "exited",
@@ -819,7 +980,9 @@ fn build_command(req: &SpawnRequest) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // Reap on drop as a backstop, though every run() path reaps explicitly.
+        // Kill on drop: a run future dropped while it holds an unreaped child kills the
+        // leader by pid. A child whose wait failed is forgotten, never dropped, so this
+        // never fires for it.
         .kill_on_drop(true);
     // pgid 0 ⇒ the child becomes leader of a new group whose id == its pid, so a
     // single killpg tears down the harness AND anything it forked.
@@ -834,8 +997,8 @@ fn build_command(req: &SpawnRequest) -> Command {
 /// Every chunk is written whole while one lock is held, so a chunk of one stream
 /// is never split by the other. The lock is fair (first come, first served), so
 /// between the streams the file keeps the order in which the drains reached the
-/// lock after reading their chunks. The counts change only under the lock; they are atomics so a caller can
-/// read them without it, even after a drain was aborted.
+/// lock after reading their chunks. The counts change only under the lock; they are atomics so
+/// a caller can read them without it, even after a drain was aborted.
 struct TranscriptSink {
     file: Mutex<tokio::fs::File>,
     /// [`TranscriptOptions::byte_cap`].
@@ -1028,29 +1191,22 @@ async fn tree_kill(_pgid: i32) {}
 
 /// Send `sig` to the process group `pgid` via the direct `killpg(2)` syscall.
 ///
-/// Replaces a prior `kill(1)` shell-out (`kill -SIG -pgid`): the negative-pgid
-/// group form is NOT portable — macOS `/bin/kill` accepts it, but Linux
-/// util-linux `kill` misparses the leading-dash pgid as an option cluster (needs
-/// `--`), so the group signal SILENTLY FAILED there and forked descendants
-/// orphaned to PID 1 and survived, hanging the run (an orphan-reap defect).
-/// `killpg` is identical on macOS + Linux, atomic (no pgid-reuse race against a
-/// spawned subprocess), and needs no PATH/`sh`.
+/// The direct call is the same on macOS and Linux and needs no PATH or `sh`; the
+/// `kill(1)` group form is not portable (Linux util-linux reads a leading-dash pgid as
+/// options).
 ///
-/// Two errno are benign terminal states for this best-effort teardown, both
-/// meaning "the group is already dead / not ours to touch" — no-op'd, never
-/// fail-loud:
-/// - `ESRCH`: the group is empty/vanished (every member reaped). The intended
-///   end state on the clean-exit fast path and after a full reap.
-/// - `EPERM`: the group holds ONLY zombies — dead-but-unreaped members. macOS
-///   returns `EPERM` (NOT `ESRCH`) here, and it is the NORMAL post-`SIGTERM`
-///   state on the tree-kill path: `tree_kill` `SIGTERM`s the group, then
-///   `SIGKILL`s it while the leader is still an unreaped zombie (our
-///   `child.wait()` reaps it only AFTER `tree_kill` returns). `EPERM` can ALSO
-///   mean the pgid was recycled into a foreign group we may not signal. Both
-///   are non-actionable — the group is already down or was never ours — so
-///   emitting a fail-loud line per teardown would be pure noise that masks a
-///   real signal. (Verified empirically on macOS: `killpg` on a zombie-only
-///   group ⇒ `EPERM`; after reap ⇒ `ESRCH`.)
+/// The engine calls this only on the timeout and cancel arms, before their bounded reap,
+/// while it still holds the leader as its own child. Whether nothing else can reap that
+/// leader first is not proven here. After a reap the engine signals nothing by number: a
+/// group id read then may name a newer group.
+///
+/// Two errno are tolerated without a line, since neither can be acted on:
+/// - `ESRCH`: no process is in the group.
+/// - `EPERM`: on macOS, the group holds ONLY zombies, which is the normal state on the
+///   tree-kill path: `tree_kill` sends `SIGKILL` while the leader is still an unreaped
+///   zombie (our `child.wait()` reaps it only AFTER `tree_kill` returns). `EPERM` can
+///   also mean a group we may not signal. Seen on macOS: a zombie-only group gives
+///   `EPERM`; after the reap, `ESRCH`. Linux is not verified.
 ///
 /// Any OTHER errno is a genuine surprise (e.g. `EINVAL` = a bad signal constant,
 /// which would be a programming bug) and fails loud on stderr — never swallowed.
@@ -1079,6 +1235,72 @@ fn signal_group(pgid: i32, sig: libc::c_int) {
             _ => eprintln!("hylla-harness: killpg({pgid}, {sig}) failed: {errno}"),
         }
     }
+}
+
+/// Read whether the process group `pgid` is empty, by the null signal: `killpg(pgid, 0)`
+/// delivers nothing and only checks that the group exists and may be signalled.
+///
+/// Only `ESRCH` reads as [`GroupSeen::Empty`]. Success (a member lives), `EPERM` (on
+/// macOS, a group whose only member is an unreaped zombie, or a group that is not ours) and
+/// any other error read as [`GroupSeen::NotProvenEmpty`]. Seen on macOS; Linux is not
+/// verified.
+#[cfg(unix)]
+fn read_group(pgid: i32) -> GroupSeen {
+    read_group_with(pgid, |pgid| {
+        // SAFETY: signal 0 delivers nothing; `killpg` only checks the group, reads no
+        // caller memory and returns an `int` status only.
+        if unsafe { libc::killpg(pgid, 0) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    })
+}
+
+/// Non-unix fallback: no process groups, so no group is ever proven empty.
+#[cfg(not(unix))]
+fn read_group(_pgid: i32) -> GroupSeen {
+    GroupSeen::NotProvenEmpty
+}
+
+/// The rule of [`read_group`], with the null signal passed in so a test can script its
+/// answer. A group id that is not positive is never read: `killpg(0, _)` names the
+/// caller's own group.
+#[cfg(unix)]
+fn read_group_with(pgid: i32, null_signal: impl FnOnce(i32) -> std::io::Result<()>) -> GroupSeen {
+    if pgid <= 0 {
+        return GroupSeen::NotProvenEmpty;
+    }
+    match null_signal(pgid) {
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => GroupSeen::Empty,
+        _ => GroupSeen::NotProvenEmpty,
+    }
+}
+
+/// Forget `child` without dropping it, count it on `forgotten`, report it once through
+/// `warn`, and return the run's error, which carries `source`.
+///
+/// Used only when the wait in the race returned an error. Such a child may be unreaped,
+/// or its pid may already name another process. A tokio `Child` that is dropped before a
+/// wait returned `Ok` is killed by pid when `kill_on_drop` is set, and its pid is queued
+/// for a later reap, so it is never dropped. It is not signalled and not waited on again.
+/// The cost is the child's struct, held for good, and what it holds. The count is
+/// reporting, not a memory or resource bound.
+fn on_wait_error<T>(
+    child: T,
+    pid: Option<u32>,
+    source: std::io::Error,
+    forgotten: &AtomicUsize,
+    warn: &mut dyn FnMut(String),
+) -> SpawnError {
+    std::mem::forget(child);
+    let total = forgotten.fetch_add(1, Ordering::SeqCst) + 1;
+    let pid = pid.map_or_else(|| "(no pid)".to_owned(), |pid| pid.to_string());
+    warn(format!(
+        "hylla-harness: the wait on child {pid} failed ({source}); it is forgotten, not \
+         signalled, and may still live ({total} forgotten by this engine)"
+    ));
+    SpawnError::Io { source }
 }
 
 /// Map a self-terminated child's exit status + parsed event stream to an
@@ -1181,8 +1403,7 @@ mod tests {
     /// `killpg` returns `ESRCH` (one of the two tolerated errno — the other is
     /// `EPERM` for an all-zombie/foreign group; see [`signal_group`]). A huge
     /// pgid can never name a live group, so this drives the ESRCH branch (an
-    /// unexpected errno would eprintln, but must never panic) — the clean-exit
-    /// fast path relies on this returning cleanly.
+    /// unexpected errno would eprintln, but must never panic).
     #[test]
     fn signal_group_on_dead_group_is_a_noop() {
         // i32::MAX is not a real pgid ⇒ killpg ⇒ ESRCH ⇒ tolerated ⇒ returns.
@@ -1518,38 +1739,6 @@ mod tests {
             return;
         }
         panic!("the grandchild never started in three attempts (deadlines 1 s, 4 s, 16 s)");
-    }
-
-    #[tokio::test]
-    async fn clean_exit_reaps_forked_descendants() {
-        // F2 regression: the leader forks a long-lived `sleep`, echoes its PID,
-        // then exits 0 WITHOUT waiting. Pre-fix the Exited branch never killed the
-        // group, so the sleeper leaked (falsifying the "all descendants reaped"
-        // docstring). Post-fix the group is SIGKILLed on clean exit too.
-        let (_tmp, dir) = seeded("h3-cleanexit-orphan").await;
-        let pids = tempfile::tempdir().expect("pid tempdir");
-        let gc_file = pids.path().join("grandchild");
-        // The leader exits only once the grandchild has written its own pid, so
-        // the orphan provably exists when the leader's exit is reported.
-        let script = format!(
-            "sh -c \"{gc} && exec sleep 600\" & while test ! -e '{f}'; do sleep 0.01; done; exit 0",
-            gc = report_pid("\\$$", &gc_file),
-            f = gc_file.display(),
-        );
-        let r = req(&dir, vec!["sh", "-c", &script], 60_000);
-
-        let result = SpawnEngine::new(1)
-            .run(r, Box::new(RawLineParser), CancellationToken::new())
-            .await;
-        // Armed before any assertion: a run that failed to kill the orphan
-        // must not leave it running after the test.
-        let grandchild = read_pid(&gc_file);
-        let _guard = KillOnPanic(vec![grandchild]);
-        let out = result.expect("run");
-        assert_eq!(out.status, OutcomeStatus::Success);
-        // SIGKILL delivery and the reparented reap are async: wait for the
-        // exact pid to go, bounded only by the loud rendezvous deadline.
-        wait_pid_gone(grandchild, "orphaned grandchild after clean exit").await;
     }
 
     /// Cancelling a RUNNING child tree-kills it. The cancel fires only after the
@@ -2591,5 +2780,344 @@ mod tests {
             })
             .collect();
         assert_eq!(out.events, parsed);
+    }
+
+    /// The null-signal reading's rule, on the seam: only `ESRCH` reads as empty; success,
+    /// `EPERM`, another errno and an error with no errno do not; a group id that is not
+    /// positive is never read. Then the real call: our own group holds this process, and no
+    /// group has the id `i32::MAX`. Fails if any answer but `ESRCH` reads as empty, or a
+    /// non-positive id reaches the call.
+    #[test]
+    fn only_esrch_reads_as_an_empty_group() {
+        fn answer(code: i32) -> impl FnOnce(i32) -> std::io::Result<()> {
+            move |_| Err(std::io::Error::from_raw_os_error(code))
+        }
+        let not_proven = GroupSeen::NotProvenEmpty;
+        assert_eq!(
+            read_group_with(42, |_| Ok(())),
+            not_proven,
+            "a member lives"
+        );
+        assert_eq!(
+            read_group_with(42, answer(libc::EPERM)),
+            not_proven,
+            "EPERM"
+        );
+        assert_eq!(
+            read_group_with(42, answer(libc::EINVAL)),
+            not_proven,
+            "EINVAL"
+        );
+        let no_errno = |_: i32| Err::<(), _>(std::io::Error::other("no errno"));
+        assert_eq!(read_group_with(42, no_errno), not_proven, "no errno");
+        assert_eq!(read_group_with(42, answer(libc::ESRCH)), GroupSeen::Empty);
+        for pgid in [0, -1, i32::MIN] {
+            let read = read_group_with(pgid, |_| panic!("group id {pgid} must never be read"));
+            assert_eq!(read, not_proven, "group id {pgid}");
+        }
+
+        // SAFETY: `getpgrp` is a pure FFI status read, no memory hazard.
+        let own = unsafe { libc::getpgrp() };
+        assert_eq!(
+            read_group(own),
+            not_proven,
+            "our own group holds this process"
+        );
+        assert_eq!(
+            read_group(i32::MAX),
+            GroupSeen::Empty,
+            "no group has this id"
+        );
+    }
+
+    /// How many times [`counted_real_read`] ran. Only the control test reads it.
+    static CONTROL_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The real group reading, counted.
+    fn counted_real_read(pgid: i32) -> GroupSeen {
+        CONTROL_READS.fetch_add(1, Ordering::SeqCst);
+        read_group(pgid)
+    }
+
+    /// The control: a child that leaves no descendant. The leader is reaped, the group reads
+    /// empty at the first read, and the run pays no settle wait. Fails if the engine reads
+    /// the group more than once here, or reports the end or the fate otherwise.
+    #[tokio::test]
+    async fn a_clean_exit_with_no_descendant_is_seen_empty_at_one_read() {
+        let (_tmp, dir) = seeded("b1-control").await;
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 10_000);
+        let captured = SpawnEngine::new(1)
+            .with_group_reader(counted_real_read)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::LeaderReaped);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::Empty,
+            }
+        );
+        assert_eq!(
+            CONTROL_READS.load(Ordering::SeqCst),
+            1,
+            "one read, no settle"
+        );
+    }
+
+    /// Shell text for a leader that starts a helper in its own group and exits 0 once the
+    /// helper is up. The helper points its stdout and stderr away from the run's pipes,
+    /// marks `up`, lives `secs` by itself, then marks `bye` and ends. It ends on its
+    /// own, so nothing ever needs to signal it.
+    fn leader_leaving_a_helper(up: &std::path::Path, bye: &std::path::Path, secs: u32) -> String {
+        format!(
+            "( exec >/dev/null 2>&1; : > '{up}'; sleep {secs}; : > '{bye}' ) & \
+             while test ! -e '{up}'; do sleep 0.01; done; exit 0",
+            up = up.display(),
+            bye = bye.display(),
+        )
+    }
+
+    /// A clean exit that leaves a living helper in the group: the run returns `Ok` at the
+    /// settle bound, says the leader was reaped and the group was not proven empty, and the
+    /// helper lives to its own end. Fails if the engine signals the group after the reap (the
+    /// helper then dies before it marks `bye`), reads the group as empty, or waits for the
+    /// helper to end.
+    #[tokio::test]
+    async fn a_clean_exit_leaves_a_living_helper_alone_and_reports_it() {
+        let (_tmp, dir) = seeded("b1-helper").await;
+        let marks = tempfile::tempdir().expect("marks tempdir");
+        let (up, bye) = (marks.path().join("up"), marks.path().join("bye"));
+        let script = leader_leaving_a_helper(&up, &bye, 5);
+        let r = req(&dir, vec!["sh", "-c", &script], 60_000);
+        let captured = SpawnEngine::new(1)
+            .with_exit_settle(Duration::from_millis(200))
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::Unconfirmed);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::NotProvenEmpty,
+            }
+        );
+        assert!(up.exists(), "the helper was up before the leader exited");
+        assert!(
+            !bye.exists(),
+            "the run returned while the helper still lived"
+        );
+        // Nothing signalled the helper: it reaches its own end, which is also the cleanup.
+        wait_until("the helper marks bye by itself", || bye.exists()).await;
+    }
+
+    /// When [`never_empty_timed`] read the group. Only the bound test reads it.
+    static BOUND_READS: std::sync::Mutex<Vec<std::time::Instant>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Scripted: the group never reads empty. Each read's time is kept.
+    fn never_empty_timed(_pgid: i32) -> GroupSeen {
+        BOUND_READS
+            .lock()
+            .expect("bound reads lock")
+            .push(std::time::Instant::now());
+        GroupSeen::NotProvenEmpty
+    }
+
+    /// The settle bound ends the wait: with the reading scripted to "not proven" for good,
+    /// a clean run returns once the injected bound has passed, with the group not proven
+    /// empty. Fails if the settle never runs (the reads span less than the bound), if the
+    /// injected bound is ignored for the 2 s default or a longer one, or if such a group is
+    /// called empty.
+    #[tokio::test]
+    async fn the_settle_bound_ends_the_wait() {
+        let (_tmp, dir) = seeded("b1-bound").await;
+        let bound = Duration::from_millis(150);
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 10_000);
+        let engine = SpawnEngine::new(1)
+            .with_exit_settle(bound)
+            .with_group_reader(never_empty_timed);
+        let started = Instant::now();
+        let captured = tokio::time::timeout(
+            RENDEZVOUS_DEADLINE,
+            engine.run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None),
+        )
+        .await
+        .expect("the settle wait has a bound");
+
+        let took = started.elapsed();
+        assert!(took >= bound, "returned before the bound: {took:?}");
+        assert!(
+            took < EXIT_SETTLE_TIMEOUT,
+            "the injected bound did not end the wait: {took:?}"
+        );
+        let reads = BOUND_READS.lock().expect("bound reads lock").clone();
+        assert!(
+            reads.len() >= 2,
+            "the settle never read the group: {reads:?}"
+        );
+        let span = reads[reads.len() - 1].duration_since(reads[0]);
+        assert!(span >= bound, "the reads ended before the bound: {span:?}");
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::Unconfirmed);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::NotProvenEmpty,
+            }
+        );
+    }
+
+    /// How many times [`never_empty_counted`] ran. Only the cancel test reads it.
+    static CANCEL_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Scripted: the group never reads empty. Each read is counted.
+    fn never_empty_counted(_pgid: i32) -> GroupSeen {
+        CANCEL_READS.fetch_add(1, Ordering::SeqCst);
+        GroupSeen::NotProvenEmpty
+    }
+
+    /// A cancel during the settle wait ends it at once, with the group not proven empty, and
+    /// a bound over the drain bound is cut to it. Fails if the settle ignores `cancel` (the
+    /// run then waits out the whole bound) or calls such a group empty.
+    #[tokio::test]
+    async fn a_cancel_ends_the_settle_wait() {
+        let clamped = SpawnEngine::new(1).with_exit_settle(Duration::MAX);
+        assert_eq!(
+            clamped.exit_settle, POST_KILL_DRAIN_TIMEOUT,
+            "the bound is cut"
+        );
+        let (_tmp, dir) = seeded("b1-settle-cancel").await;
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 60_000);
+        let engine = SpawnEngine::new(1)
+            .with_exit_settle(POST_KILL_DRAIN_TIMEOUT)
+            .with_group_reader(never_empty_counted);
+        let cancel = CancellationToken::new();
+        let firer = cancel.clone();
+        // The first read is on the exit arm; a second one means the settle wait has begun.
+        let fire = tokio::spawn(async move {
+            let settling = || CANCEL_READS.load(Ordering::SeqCst) >= 2;
+            wait_until("the settle reads the group", settling).await;
+            firer.cancel();
+        });
+        let started = Instant::now();
+        let captured = engine
+            .run_captured(r, Box::new(RawLineParser), cancel, None)
+            .await;
+        fire.await.expect("the cancel task");
+
+        let took = started.elapsed();
+        assert!(
+            took < POST_KILL_DRAIN_TIMEOUT,
+            "the cancel did not end the wait: {took:?}"
+        );
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::Unconfirmed);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::NotProvenEmpty,
+            }
+        );
+    }
+
+    /// How many times [`empty_on_the_fourth_read`] ran. Only one test reads it.
+    static SETTLE_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Scripted: the group reads not empty three times, then empty.
+    fn empty_on_the_fourth_read(_pgid: i32) -> GroupSeen {
+        if SETTLE_READS.fetch_add(1, Ordering::SeqCst) < 3 {
+            GroupSeen::NotProvenEmpty
+        } else {
+            GroupSeen::Empty
+        }
+    }
+
+    /// A group first seen empty during the settle wait, inside the bound, proves the end:
+    /// the run returns at that read. Fails if the wait stops reading early, reads on after
+    /// an empty reading, or leaves the fate unconfirmed.
+    #[tokio::test]
+    async fn a_group_seen_empty_during_the_settle_proves_the_end() {
+        let (_tmp, dir) = seeded("b1-settle-empty").await;
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 10_000);
+        let captured = SpawnEngine::new(1)
+            .with_exit_settle(RENDEZVOUS_DEADLINE)
+            .with_group_reader(empty_on_the_fourth_read)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::LeaderReaped);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::Empty,
+            }
+        );
+        assert_eq!(
+            SETTLE_READS.load(Ordering::SeqCst),
+            4,
+            "three reads, then empty"
+        );
+    }
+
+    /// Sets its flag when dropped, so a test can tell a forgotten value from a dropped one.
+    struct DropFlag(Arc<AtomicBool>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A wait error on the exit arm: the child is forgotten, never dropped (so
+    /// `kill_on_drop` cannot kill by its pid) and never signalled; the engine's count rises
+    /// by one, shared with its clones; one warning line names the pid and the error; the run's
+    /// error is `Io` carrying that error. Fails if the child is dropped, the count is not
+    /// kept, the warning is missing, or the error is another.
+    #[test]
+    fn a_wait_error_forgets_the_child_counts_it_and_warns() {
+        let engine = SpawnEngine::new(1);
+        let mut lines: Vec<String> = Vec::new();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let said = "the wait failed here";
+
+        let err = on_wait_error(
+            DropFlag(Arc::clone(&dropped)),
+            Some(4242),
+            std::io::Error::other(said),
+            &engine.forgotten,
+            &mut |line: String| lines.push(line),
+        );
+        let carried = matches!(&err, SpawnError::Io { source } if source.to_string() == said);
+        assert!(carried, "{err:?}");
+        assert!(!dropped.load(Ordering::SeqCst), "the child was dropped");
+        assert_eq!(engine.forgotten_children(), 1);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("4242"), "{lines:?}");
+        assert!(lines[0].contains("the wait failed here"), "{lines:?}");
+
+        let clone = engine.clone();
+        let _ = on_wait_error(
+            DropFlag(Arc::new(AtomicBool::new(false))),
+            None,
+            std::io::Error::other("the wait failed again"),
+            &clone.forgotten,
+            &mut |line: String| lines.push(line),
+        );
+        assert_eq!(engine.forgotten_children(), 2, "clones share the count");
+        assert_eq!(lines.len(), 2, "{lines:?}");
     }
 }
