@@ -725,19 +725,7 @@ async fn a_tree_killed_agents_server_run_is_closed_as_killed() {
 
     // What the agent's server wrote before the kill: its open run and a call it never answered.
     for (run_id, agent_id) in [("agent-serve", "agent-a"), ("other-serve", "agent-b")] {
-        audit
-            .start_live_run(&hylla_audit::LiveRunStart {
-                run_id: run_id.to_owned(),
-                workflow_id: None,
-                agent_id: agent_id.to_owned(),
-                run_kind: "mcp-serve".to_owned(),
-                step_key: None,
-                harness: "claude-code/0".to_owned(),
-                model: String::new(),
-                started_ms: 1,
-            })
-            .await
-            .expect("an open server run");
+        open_serve_run(&audit, run_id, agent_id).await;
     }
     audit
         .start_live_tool_call(
@@ -1592,14 +1580,34 @@ fn a_prepared_run_and_its_futures_are_send() {
     let _ = (prepare_is_send, run_is_send);
 }
 
+/// Opens a server run for `agent_id`, as the agent's MCP server does when it starts.
+async fn open_serve_run(audit: &AuditDb, run_id: &str, agent_id: &str) {
+    audit
+        .start_live_run(&hylla_audit::LiveRunStart {
+            run_id: run_id.to_owned(),
+            workflow_id: None,
+            agent_id: agent_id.to_owned(),
+            run_kind: "mcp-serve".to_owned(),
+            step_key: None,
+            harness: "claude-code/0".to_owned(),
+            model: String::new(),
+            started_ms: 1,
+        })
+        .await
+        .expect("an open server run");
+}
+
 /// A clean exit that leaves a helper in the agent's process group. The engine signals nothing
 /// and does not see the group empty, so the fate is unconfirmed. The caller still keeps the
 /// run's output and its audit row says the run completed ("ok"), yet the port answer is
-/// `EndUnknown`. That a caller does not retry it or free the name is not tested here. "The
+/// `EndUnknown`, and the agent's open server run stays open: its server may still live. "The
 /// audit says completed" and "the group was seen empty" are two facts here, and only the first
-/// holds. Fails if the engine
-/// signals the helper (it then never marks `bye`), calls the group empty, drops the output,
-/// or the port answer passes the outcome through.
+/// holds. That the engine does not retry an unknown end is held by
+/// `an_unknown_end_is_never_retried` in `hylla-workflow`; that the agent's name stays held at an
+/// unconfirmed fate, by `record_only_leaves_an_unconfirmed_end_as_today` in `hylla-runtime`.
+/// Fails if the engine signals the helper (it then never marks `bye`), calls the group empty,
+/// drops the output, the port answer passes the outcome through, or the server run is closed
+/// as killed.
 #[tokio::test]
 async fn a_helper_left_at_a_clean_exit_keeps_the_output_and_reads_as_an_unknown_end() {
     let marks = tempfile::tempdir().expect("marks tempdir");
@@ -1618,6 +1626,8 @@ async fn a_helper_left_at_a_clean_exit_keeps_the_output_and_reads_as_an_unknown_
     );
     let engine = SpawnEngine::new(1).with_exit_settle(Duration::from_millis(200));
     let (_tmp, _base, audit, spawner) = harness_with_engine(HashMap::new(), engine).await;
+    // `route` names its agent `agent-a`: this is the run its server would have opened.
+    open_serve_run(&audit, "agent-serve", "agent-a").await;
 
     let prepared = spawner
         .prepare_route(
@@ -1649,7 +1659,40 @@ async fn a_helper_left_at_a_clean_exit_keeps_the_output_and_reads_as_an_unknown_
         }
         other => panic!("expected EndUnknown, got {other:?}"),
     }
+    // The server may still live, so its run is not written as killed.
+    let serve = audit.run("agent-serve").await.unwrap().expect("row");
+    assert_eq!(serve.outcome, "running", "{serve:?}");
+    assert!(serve.ended_ms.is_none(), "{serve:?}");
     assert!(up.exists(), "the helper was up before the leader exited");
     // Nothing signalled the helper: it reaches its own end, which is also the cleanup.
     wait_until("the helper marks bye by itself", || bye.exists()).await;
+}
+
+/// Control: a clean exit whose group is seen empty closes the agent's open server run as killed,
+/// as before, and leaves another agent's run open. Fails if the fate check also skips the close
+/// when the group is known gone.
+#[tokio::test]
+async fn a_clean_exit_seen_empty_closes_the_agents_server_run_as_killed() {
+    let script = emit_script(&[INIT_LINE, RESULT_OK], None);
+    let (_tmp, _base, audit, spawner) = harness(HashMap::new(), 1).await;
+    open_serve_run(&audit, "agent-serve", "agent-a").await;
+    open_serve_run(&audit, "other-serve", "agent-b").await;
+
+    let prepared = spawner
+        .prepare_route(
+            route(claude_wrapper_profile(&script, 30_000), authority_base()),
+            req("enrichment", "root/seen-empty"),
+        )
+        .await
+        .expect("prepared");
+    let end = prepared.run(CancelToken::new(), None).await;
+
+    assert_eq!(end.fate, ChildFate::LeaderReaped);
+    let out = end.into_port_result().expect("a known end");
+    assert_eq!(out.output, json!({ "summary": "ok" }));
+    let closed = audit.run("agent-serve").await.unwrap().expect("row");
+    assert_eq!(closed.outcome, "killed", "{closed:?}");
+    assert!(closed.ended_ms.is_some(), "{closed:?}");
+    let other = audit.run("other-serve").await.unwrap().expect("row");
+    assert_eq!(other.outcome, "running", "{other:?}");
 }
