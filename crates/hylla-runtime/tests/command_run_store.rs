@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use hylla_runtime::command_run::{
     COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState, CommandRunStore,
-    CommandRunStoreError, FileCommandRunStore, MemoryCommandRunStore, RecordReadError,
+    CommandRunStoreError, FileCommandRunStore, FolderHold, MemoryCommandRunStore, RecordReadError,
 };
 use uuid::Uuid;
 
@@ -33,6 +33,8 @@ fn record(state: CommandRunState, asked_at_ms: u64) -> CommandRunRecord {
         output_bytes: 0,
         output_bytes_cut: 0,
         depends_on: None,
+        folder_hold: FolderHold::for_state(state, false),
+        hold_until_released: false,
     }
 }
 
@@ -292,6 +294,120 @@ fn a_get_of_a_broken_record_is_a_named_error() {
     }
 }
 
+/// The JSON of the record file the store wrote for `run_id`.
+fn stored_json(store: &FileCommandRunStore, run_id: Uuid) -> serde_json::Value {
+    let bytes = fs::read(store.run_folder(run_id).join("record.json")).expect("the record reads");
+    serde_json::from_slice(&bytes).expect("the store wrote JSON")
+}
+
+/// Writes `value` over the record file of `run_id`.
+fn overwrite_json(store: &FileCommandRunStore, run_id: Uuid, value: &serde_json::Value) {
+    let bytes = serde_json::to_vec(value).expect("encodes");
+    fs::write(store.run_folder(run_id).join("record.json"), bytes).expect("overwrite");
+}
+
+#[test]
+fn a_record_the_store_writes_has_schema_version_3() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let run = record(CommandRunState::Passed, 1_000);
+    store.put_new(&run).expect("stored");
+
+    let value = stored_json(&store, run.run_id);
+
+    assert_eq!(value["schema_version"], serde_json::json!(3));
+    // A record that carries a hold is stored at version 3, so an older reader that refuses
+    // version 3 never reads it without that hold.
+    assert!(value.get("folder_hold").is_some());
+}
+
+#[test]
+fn a_version_2_record_without_a_hold_reads_as_held_not_recorded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let run = record(CommandRunState::Passed, 1_000);
+    store.put_new(&run).expect("stored");
+    let mut value = stored_json(&store, run.run_id);
+    value["schema_version"] = serde_json::json!(2);
+    let fields = value.as_object_mut().expect("an object");
+    fields.remove("folder_hold");
+    fields.remove("hold_until_released");
+    overwrite_json(&store, run.run_id, &value);
+
+    let read = store
+        .get(run.run_id)
+        .expect("a version-2 record reads")
+        .expect("stored");
+
+    assert_eq!(read.schema_version, 2);
+    assert_eq!(read.folder_hold, FolderHold::default());
+    assert!(read.folder_hold.is_held());
+    assert!(!read.hold_until_released);
+    let listing = store.list().expect("lists");
+    assert!(listing.unreadable.is_empty());
+    assert_eq!(listing.records, vec![read]);
+}
+
+#[test]
+fn a_version_2_record_rewritten_with_a_hold_is_stored_as_version_3() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let old = CommandRunRecord {
+        schema_version: 2,
+        folder_hold: FolderHold::default(),
+        ..record(CommandRunState::Running, 1_000)
+    };
+    store.put_new(&old).expect("stored");
+    let first = stored_json(&store, old.run_id);
+    assert_eq!(first["schema_version"], serde_json::json!(2));
+
+    // As the owner does when it marks a run Lost: the record it read, with its new hold.
+    let lost = CommandRunRecord {
+        state: CommandRunState::Lost,
+        ended_at_ms: Some(2_000),
+        folder_hold: FolderHold::for_state(CommandRunState::Lost, false),
+        ..old
+    };
+    store.replace(&lost).expect("replaced");
+
+    let value = stored_json(&store, lost.run_id);
+    assert_eq!(value["schema_version"], serde_json::json!(3));
+    assert_eq!(
+        value["folder_hold"],
+        serde_json::json!({ "name": "held", "why": "may_still_run" })
+    );
+}
+
+#[test]
+fn a_record_of_a_version_above_3_is_refused_and_named_unreadable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let run = record(CommandRunState::Passed, 1_000);
+    store.put_new(&run).expect("stored");
+    // Every field a version-3 record holds is still there: only the version says it is newer.
+    let mut value = stored_json(&store, run.run_id);
+    value["schema_version"] = serde_json::json!(4);
+    overwrite_json(&store, run.run_id, &value);
+
+    let listing = store.list().expect("an unknown version never stops a list");
+
+    assert!(listing.records.is_empty(), "{:?}", listing.records);
+    assert_eq!(listing.unreadable.len(), 1);
+    assert_eq!(listing.unreadable[0].place, store.run_folder(run.run_id));
+    assert!(matches!(
+        listing.unreadable[0].reason,
+        RecordReadError::UnknownSchemaVersion { found: 4 }
+    ));
+    match store.get(run.run_id) {
+        Err(CommandRunStoreError::Unreadable {
+            run_id,
+            reason: RecordReadError::UnknownSchemaVersion { found: 4 },
+            ..
+        }) => assert_eq!(run_id, run.run_id),
+        other => panic!("expected the unknown version to be unreadable, got {other:?}"),
+    }
+}
+
 fn folder_names(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder)
         .expect("the run folder reads")
@@ -305,4 +421,92 @@ fn folder_names(folder: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+#[test]
+fn an_unreadable_record_names_the_absolute_folder_its_bytes_name_and_nothing_else() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let [not_json, unknown_version, missing] = break_three_runs(&store);
+    let mut expected = vec![
+        (not_json.1, None),
+        (unknown_version.1, Some(PathBuf::from("/work/tree"))),
+        (missing.1, None),
+    ];
+    let cases = [
+        (json!({ "schema_version": 99 }), None),
+        (json!({ "schema_version": 99, "folder": "work/tree" }), None),
+        (json!({ "schema_version": 99, "folder": 7 }), None),
+        (json!(["/work/tree"]), None),
+        (
+            json!({ "schema_version": 99, "folder": "/work/./tree//" }),
+            Some(PathBuf::from("/work/tree")),
+        ),
+        (
+            json!({ "folder": "/work/b" }),
+            Some(PathBuf::from("/work/b")),
+        ),
+    ];
+    for (value, folder) in cases {
+        let run = record(CommandRunState::Running, 1_000);
+        store.put_new(&run).expect("stored");
+        overwrite_json(&store, run.run_id, &value);
+        expected.push((store.run_folder(run.run_id), folder));
+    }
+    expected.sort();
+
+    let listing = store.list().expect("lists");
+
+    assert!(listing.records.is_empty(), "{:?}", listing.records);
+    let found: Vec<(PathBuf, Option<PathBuf>)> = listing
+        .unreadable
+        .iter()
+        .map(|run| (run.place.clone(), run.folder.clone()))
+        .collect();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_set_aside_run_folder_leaves_the_list_with_its_bytes_and_a_note_beside_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let good = record(CommandRunState::Passed, 500);
+    store.put_new(&good).expect("stored");
+    let [not_json, _, _] = break_three_runs(&store);
+    let name = not_json.0.hyphenated().to_string();
+    let before = fs::read(not_json.1.join("record.json")).expect("reads");
+
+    let set_aside = store
+        .set_aside(&not_json.1, "orch", 7_000)
+        .expect("set aside");
+
+    let moved_to = store.root().join(format!(".set-aside-{name}"));
+    assert_eq!(set_aside.moved_to, moved_to);
+    assert_eq!(
+        fs::read(moved_to.join("record.json")).expect("the bytes stay"),
+        before
+    );
+    assert!(
+        store
+            .root()
+            .join(format!(".set-aside-{name}.json"))
+            .is_file()
+    );
+    let listing = store.list().expect("lists");
+    assert_eq!(listing.records, vec![good.clone()]);
+    assert_eq!(listing.unreadable.len(), 2, "{:?}", listing.unreadable);
+    assert!(listing.unreadable.iter().all(|run| run.place != not_json.1));
+    assert!(matches!(store.get(not_json.0), Ok(None)));
+    assert_eq!(
+        store
+            .set_aside(&not_json.1, "someone else", 8_000)
+            .expect("twice is safe"),
+        set_aside
+    );
+    assert!(matches!(
+        store.set_aside(&store.run_folder(good.run_id), "orch", 9_000),
+        Err(CommandRunStoreError::SetAsideReadable { run_id, .. }) if run_id == good.run_id
+    ));
 }

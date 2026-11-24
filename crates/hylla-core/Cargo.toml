@@ -1,0 +1,24 @@
+[package]
+name = "hylla-core"
+description = "The one core daemon's entry: the terminal daemon with the core's host started inside it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+# The daemon this crate's entries run: its command line, its hook and its fork lock.
+hylla-sessions = { path = "../hylla-sessions" }
+# The core's host the hook starts.
+hylla-runtime = { path = "../hylla-runtime" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# kqueue, to watch a daemon that is no child of the test exit. Same pin hylla-sessions takes, so
+# the lock gains nothing.
+libc = "=0.2.186"
+
+[lints]
+workspace = true
