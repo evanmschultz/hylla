@@ -382,12 +382,16 @@ fn a_line_that_is_not_plain_or_a_zero_bound_is_refused_before_anything_is_sent()
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
     let listener = UnixListener::bind(&socket).expect("bind a listener");
-    let cases: [(&[u8], Duration, Reason); 6] = [
+    let cases: [(&[u8], Duration, Reason); 10] = [
         (b"echo one\necho two", CALL, Reason::ManyLines),
         (b"echo one\r", CALL, Reason::ManyLines),
         (b"echo \x03", CALL, Reason::ControlByte),
         (b"echo\tone", CALL, Reason::ControlByte),
         (b"echo \x7f", CALL, Reason::ControlByte),
+        (b"echo \x8d", CALL, Reason::ControlByte),
+        (b"echo \x84", CALL, Reason::ControlByte),
+        (b"echo \xc2\x85", CALL, Reason::ControlByte),
+        (b"echo \xe2\x80\xa8", CALL, Reason::ControlByte),
         (b"echo typed", Duration::ZERO, Reason::NoTime),
     ];
     for (line, within, why) in cases {

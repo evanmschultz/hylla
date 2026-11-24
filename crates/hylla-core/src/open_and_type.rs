@@ -83,9 +83,9 @@ pub enum Reason {
     /// The line held a line feed or a carriage return, so nothing was sent.
     #[error("the line holds a line end, so it is more than one line")]
     ManyLines,
-    /// The line held another control byte, which a terminal acts on instead of typing, so
-    /// nothing was sent.
-    #[error("the line holds a control byte")]
+    /// The line held a control byte or a byte that is not plain ASCII, which a terminal or a
+    /// shell can act on instead of typing, so nothing was sent.
+    #[error("the line holds a byte that is not a plain character")]
     ControlByte,
     /// The connect failed, so the open request was never written.
     #[error("no session daemon is listening on the socket ({0})")]
@@ -198,8 +198,9 @@ pub fn open_and_type(socket: &Path, open: Open, line: &[u8], within: Duration) -
     if line.iter().any(|byte| matches!(byte, b'\n' | b'\r')) {
         return Outcome::NotCreated(Reason::ManyLines);
     }
-    // A terminal acts on these instead of typing them: one can end the shell or erase the line.
-    if line.iter().any(|byte| *byte < 0x20 || *byte == 0x7f) {
+    // A terminal acts on a control byte instead of typing it: one can end the shell or erase the
+    // line. A shell with no locale can read a byte from 0x80 up as a key command.
+    if line.iter().any(|byte| *byte < 0x20 || *byte >= 0x7f) {
         return Outcome::NotCreated(Reason::ControlByte);
     }
     let within = within.min(LONGEST_BOUND);
