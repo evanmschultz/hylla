@@ -667,7 +667,7 @@ fn job_passes(path: &Path, doc: &serde_json::Value) -> Result<Vec<(JobPass, serd
                 .as_u64()
                 .with_context(|| format!("{}: a job pass without `at`", path.display()))?,
             head: field("head")?,
-            reruns: job_reruns(path, &p["reruns"])?,
+            reruns: job_reruns(path, p.get("reruns"))?,
         };
         let fingerprint = p
             .get("fingerprint")
@@ -679,13 +679,14 @@ fn job_passes(path: &Path, doc: &serde_json::Value) -> Result<Vec<(JobPass, serd
 }
 
 /// The reruns one recorded pass names: none when a pass written before reruns existed has no
-/// field. Each entry must name its suite (`nextest` or `vitest`) and its test, and record
+/// field. A field that is present must be a list, so an explicit null is an error. Each entry
+/// must name its suite (`nextest` or `vitest`) and its test, and record
 /// [`RERUNS`](crate::gate_flakes::RERUNS) passes; anything else is an error, never "no reruns",
 /// so the job runs again.
-fn job_reruns(path: &Path, field: &serde_json::Value) -> Result<Vec<Rerun>> {
-    if field.is_null() {
+fn job_reruns(path: &Path, field: Option<&serde_json::Value>) -> Result<Vec<Rerun>> {
+    let Some(field) = field else {
         return Ok(Vec::new());
-    }
+    };
     let list = field.as_array().with_context(|| {
         format!(
             "{}: a job pass whose `reruns` is not a list",
@@ -953,7 +954,8 @@ mod tests {
 
     /// Every rerun entry of a recorded pass must record both passing reruns. An entry with
     /// another count, no count, an unknown suite or no test name makes the record unusable, so
-    /// the job runs again; a pass with no rerun list at all is still reused.
+    /// the job runs again; a pass with no rerun list at all, or an empty one, is still reused, and
+    /// one whose rerun list is an explicit null is not.
     #[test]
     fn a_job_pass_rerun_that_records_another_count_is_never_reused() {
         let d = tempfile::tempdir().unwrap();
@@ -1008,6 +1010,14 @@ mod tests {
         assert!(
             reused(None).is_some(),
             "a pass with no `reruns` is still usable"
+        );
+        assert!(
+            reused(Some(serde_json::json!([]))).is_some(),
+            "a pass with an empty `reruns` is still usable"
+        );
+        assert!(
+            reused(Some(serde_json::Value::Null)).is_none(),
+            "a pass whose `reruns` is null is never reused"
         );
     }
 
