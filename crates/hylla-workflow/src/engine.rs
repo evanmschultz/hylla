@@ -347,6 +347,7 @@ pub struct SpawnAuthority {
 ///     run_id: "r".into(),
 ///     step_key: "s".into(),
 ///     agent_type: "a".into(),
+///     name: None,
 ///     branch: "main".into(),
 ///     snapshot: 1,
 ///     authority: SpawnAuthority { workflow_id: "w".into(), artifact_id: "a".into() },
@@ -362,6 +363,7 @@ pub struct SpawnAuthority {
 ///     run_id: "r".into(),
 ///     step_key: "s".into(),
 ///     agent_type: "a".into(),
+///     name: None,
 ///     branch: "main".into(),
 ///     snapshot: 1,
 ///     authority: None,
@@ -379,6 +381,8 @@ pub struct AgentSpawnRequest {
     /// Typed agent kind (`enrichment`/`concept_map`/a role) — always a
     /// DECLARED string, never a kind the engine names for itself.
     pub agent_type: String,
+    /// Launch name declared by an `agent_of_type` step; route requests carry none.
+    pub name: Option<String>,
     /// Pinned branch — lagom policy bound.
     pub branch: String,
     /// Pinned snapshot — lagom policy bound.
@@ -1885,6 +1889,7 @@ async fn run_node<S: AgentSpawner + 'static>(
         Node::AgentOfType {
             id,
             agent_type,
+            name,
             task,
             inputs,
         } => {
@@ -1896,7 +1901,7 @@ async fn run_node<S: AgentSpawner + 'static>(
                 supplied: None,
                 step_def_hash,
                 for_each: None,
-                kind: LeafKind::OfType,
+                kind: LeafKind::OfType { name },
             };
             run_leaf(ctx, key, leaf, scopes, cause).await
         }
@@ -2214,12 +2219,11 @@ struct Leaf {
 }
 
 /// Which port call starts a leaf's agent.
-#[derive(Clone, Copy)]
 enum LeafKind {
     /// An `agent` step: [`AgentSpawner::spawn`] answers its route.
     Route,
     /// An `agent_of_type` step: [`AgentSpawner::start_of_type`] starts an agent of its type.
-    OfType,
+    OfType { name: Option<String> },
 }
 
 /// A gated step that has completed, plus what settling its gate needs.
@@ -2479,7 +2483,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
     // One whose end this run logged with its result lost already ran its task, so the step fails
     // with the result-lost mark and starts nothing. A cache hit returned above, so a result
     // written before the end was logged replays instead.
-    if matches!(kind, LeafKind::OfType) {
+    if matches!(kind, LeafKind::OfType { .. }) {
         let failure = match logged_end(ctx.emitter.settings(), &ctx.run_id, &key_str).await? {
             LoggedEnd::Clear => None,
             LoggedEnd::Open { attempt, spawned } => {
@@ -2524,7 +2528,9 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         }
         let started_payload = match kind {
             LeafKind::Route => json!({ ATTEMPT_KEY: attempt }),
-            LeafKind::OfType => json!({ ATTEMPT_KEY: attempt, KIND_KEY: AGENT_OF_TYPE_KIND }),
+            LeafKind::OfType { .. } => {
+                json!({ ATTEMPT_KEY: attempt, KIND_KEY: AGENT_OF_TYPE_KIND })
+            }
         };
         let started = ctx
             .emit_caused(
@@ -2558,7 +2564,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         // For an agent of a type this marks the attempt open: [`logged_end`] reads it.
         let spawned = match kind {
             LeafKind::Route => json!({ "agent_type": agent_type }),
-            LeafKind::OfType => json!({
+            LeafKind::OfType { .. } => json!({
                 "agent_type": agent_type,
                 KIND_KEY: AGENT_OF_TYPE_KIND,
                 ATTEMPT_KEY: attempt,
@@ -2576,6 +2582,10 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             run_id: ctx.run_id.clone(),
             step_key: key_str.clone(),
             agent_type: agent_type.clone(),
+            name: match &kind {
+                LeafKind::Route => None,
+                LeafKind::OfType { name } => name.clone(),
+            },
             branch: ctx.branch.clone(),
             snapshot: ctx.snapshot,
             // The SAME frozen authority for every spawn of this run (AC4): the
@@ -2590,7 +2600,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         };
         let res = match kind {
             LeafKind::Route => ctx.spawner.spawn(req, ctx.cancel.clone()).await,
-            LeafKind::OfType => ctx.spawner.start_of_type(req, ctx.cancel.clone()).await,
+            LeafKind::OfType { .. } => ctx.spawner.start_of_type(req, ctx.cancel.clone()).await,
         };
         drop(_permit);
 
@@ -2625,7 +2635,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                 }
                 let completed_payload = match kind {
                     LeafKind::Route => json!({}),
-                    LeafKind::OfType => json!({ ATTEMPT_KEY: attempt }),
+                    LeafKind::OfType { .. } => json!({ ATTEMPT_KEY: attempt }),
                 };
                 let completed = ctx
                     .emit(
@@ -2663,7 +2673,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                     // The port returned, so the agent's end is known. An agent of a type needs
                     // that end logged: [`logged_end`] holds a marked `agent_spawned` with
                     // no end open, and a later drive fails the step as an unknown end.
-                    if matches!(kind, LeafKind::OfType) {
+                    if matches!(kind, LeafKind::OfType { .. }) {
                         let error = e.to_string();
                         let failed =
                             json!({ "attempts": attempt + 1, "error": error, "cancelled": true });
@@ -2733,7 +2743,7 @@ async fn end_after_failed_write<S>(
     result_lost: bool,
     err: EngineError,
 ) -> StepOrEngine {
-    if matches!(kind, LeafKind::OfType) {
+    if matches!(kind, LeafKind::OfType { .. }) {
         let mut failed = json!({ "attempts": attempt + 1, "error": err.to_string() });
         if result_lost {
             failed[RESULT_LOST_KEY] = json!(true);
@@ -5316,6 +5326,7 @@ mod tests {
         Node::AgentOfType {
             id: id.into(),
             agent_type: ty.into(),
+            name: None,
             task: PromptKey::new("g", ty, "build"),
             inputs: Inputs::new(),
         }
@@ -5330,6 +5341,48 @@ mod tests {
                 edges: vec![],
             },
         )
+    }
+
+    #[tokio::test]
+    async fn an_agent_of_type_definition_preserves_an_optional_launch_name() {
+        let stores = SharedStores::new().await;
+        for (run_id, name) in [
+            ("run-unnamed", None),
+            ("run-atlas", Some("atlas")),
+            ("run-nova", Some("nova")),
+        ] {
+            let mut wire = json!({
+                "id": "wf-launch", "name": "Launch", "schema_version": 3,
+                "graph": {"nodes": [{
+                    "kind": "agent_of_type", "id": "build", "agent_type": "researcher",
+                    "task": {"group": "g", "node_type": "researcher", "action": "build"}
+                }], "edges": []}
+            });
+            if let Some(name) = name {
+                wire["graph"]["nodes"][0]["name"] = json!(name);
+            }
+            let definition = crate::def::CompositeLibrary::new()
+                .resolve(&wire)
+                .expect("decode typed step with or without a launch name");
+            let encoded = serde_json::to_value(&definition).expect("encode definition");
+            assert_eq!(
+                encoded["graph"]["nodes"][0].get("name"),
+                name.map(|s| json!(s)).as_ref()
+            );
+
+            let counts = OfTypeCounts::default();
+            let report = stores
+                .engine(counts.spawner(false), 0)
+                .run(spec(run_id, definition), CancelToken::new())
+                .await
+                .expect("drive decoded definition");
+            let started = counts.started.lock().expect("started");
+            let [request] = started.as_slice() else {
+                panic!("expected one typed start, got {started:?}");
+            };
+            assert_eq!(request.name.as_deref(), name);
+            assert_eq!(report.output["build"], json!({ "built": true }));
+        }
     }
 
     /// An `agent_of_type` step starts one agent through `start_of_type`, and a second drive of

@@ -1117,6 +1117,7 @@ mod tests {
         Node::AgentOfType {
             id: id.into(),
             agent_type: agent_type.into(),
+            name: None,
             task,
             inputs: Inputs::new(),
         }

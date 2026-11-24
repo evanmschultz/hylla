@@ -626,6 +626,7 @@ mod tests {
             nodes.push(Node::AgentOfType {
                 id: "build".into(),
                 agent_type: "builder".into(),
+                name: None,
                 task: PromptKey::new("g", "index", "assemble"),
                 inputs: hylla_workflow::Inputs::new(),
             });

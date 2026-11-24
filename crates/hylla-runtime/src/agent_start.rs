@@ -1811,6 +1811,7 @@ mod tests {
             run_id: "run-1".to_owned(),
             step_key: "start".to_owned(),
             agent_type: "builder".to_owned(),
+            name: None,
             branch: "main".to_owned(),
             snapshot: 5,
             authority: SpawnAuthority {

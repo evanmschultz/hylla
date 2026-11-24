@@ -604,6 +604,7 @@ mod tests {
             run_id: "run-1".to_owned(),
             step_key: "enrich".to_owned(),
             agent_type: "enrichment".to_owned(),
+            name: None,
             branch: "main".to_owned(),
             snapshot: 5,
             authority: hylla_workflow::SpawnAuthority {
@@ -837,6 +838,7 @@ mod tests {
             run_id: "run-1".to_owned(),
             step_key: "enrich".to_owned(),
             agent_type: "enrichment".to_owned(),
+            name: None,
             branch: "main".to_owned(),
             snapshot: 5,
             authority: hylla_workflow::SpawnAuthority {

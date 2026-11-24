@@ -349,6 +349,9 @@ pub enum Node {
         id: String,
         /// The name of the agent type to start; never a route name.
         agent_type: String,
+        /// Optional launch name, passed as declared to the typed start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         /// The prompt the task text renders from, rendered as an agent step's `prompt` is.
         task: PromptKey,
         /// Named inputs resolved from upstream steps.
@@ -1612,6 +1615,7 @@ mod tests {
             Node::AgentOfType {
                 id: "build".into(),
                 agent_type: "builder".into(),
+                name: None,
                 task: PromptKey::new("g", "builder", "build"),
                 inputs: Inputs::new(),
             }
@@ -1621,6 +1625,27 @@ mod tests {
         let back: Node = serde_json::from_str(&bytes).expect("de");
         assert_eq!(back, node);
         assert_eq!(serde_json::to_string(&back).expect("ser2"), bytes);
+    }
+
+    #[test]
+    fn typed_step_cache_identity_preserves_unnamed_keys_and_distinguishes_names() {
+        let mut wire = serde_json::json!({
+            "kind": "agent_of_type", "id": "build", "agent_type": "researcher",
+            "task": {"group": "g", "node_type": "researcher", "action": "build"},
+            "inputs": {}
+        });
+        let key = |wire: &Value| {
+            serde_json::from_value::<Node>(wire.clone())
+                .expect("typed step")
+                .step_def_hash()
+        };
+        let unnamed = key(&wire);
+        assert_eq!(unnamed, hash_canonical(&wire));
+        wire["name"] = serde_json::json!("atlas");
+        let atlas = key(&wire);
+        wire["name"] = serde_json::json!("nova");
+        assert_ne!(unnamed, atlas);
+        assert_ne!(atlas, key(&wire));
     }
 
     /// An `agent_of_type` step has no gate and no fan-out: either key, or any other key
