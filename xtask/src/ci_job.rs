@@ -2403,7 +2403,7 @@ fn run_step(root: &Path, step: &Step, runner: &mut CommandRunner<'_>) -> Result<
     let Some((kind, reports)) = &reports else {
         bail!("{failed}");
     };
-    match reruns::settle_timeouts(root, step, *kind, reports, runner) {
+    match reruns::settle_timeouts(root, step, *kind, status, reports, runner) {
         Ok(passed) => {
             for r in &passed {
                 println!("RERUN PASS x{RERUNS}: {}", r.test);

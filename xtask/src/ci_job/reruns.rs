@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
@@ -25,11 +25,27 @@ pub(super) enum Reported {
     Vitest,
 }
 
+/// nextest's documented exit code when one or more tests failed:
+/// `NextestExitCode::TEST_RUN_FAILED` in `nextest-metadata`.
+const NEXTEST_TEST_RUN_FAILED: i32 = 100;
+
+/// vitest's exit code when tests failed.
+const VITEST_TESTS_FAILED: i32 = 1;
+
 impl Reported {
     fn suite(self) -> &'static str {
         match self {
             Reported::Nextest => "nextest",
             Reported::Vitest => "vitest",
+        }
+    }
+
+    /// The exit code the runner ends with when its tests failed. Any other end, a signal or
+    /// another code, is the runner's own failure, which no rerun can clear.
+    fn tests_failed_code(self) -> i32 {
+        match self {
+            Reported::Nextest => NEXTEST_TEST_RUN_FAILED,
+            Reported::Vitest => VITEST_TESTS_FAILED,
         }
     }
 }
@@ -307,14 +323,25 @@ fn every_listed_test_ran(
 }
 
 /// A failed reported step, read: the tests it passed only by their reruns, or every reason it
-/// fails. Each rerun is its own process with one test, run one after another.
+/// fails. `status` is how the step's run ended: its report counts only when the runner ended
+/// with its own test-failure exit code. Each rerun is its own process with one test, run one
+/// after another.
 pub(super) fn settle_timeouts(
     root: &Path,
     step: &Step,
     kind: Reported,
+    status: ExitStatus,
     reports: &Reports,
     runner: &mut CommandRunner<'_>,
 ) -> std::result::Result<Vec<Rerun>, Vec<String>> {
+    let expected = kind.tests_failed_code();
+    if status.code() != Some(expected) {
+        return Err(vec![format!(
+            "`{}`: the runner ended with {status}, not with its test-failure exit code \
+             {expected}; nothing is rerun",
+            step.label
+        )]);
+    }
     let first = reports.read("first");
     let ran: BTreeSet<TestId> = first
         .as_ref()
@@ -381,7 +408,7 @@ pub(super) fn settle_timeouts(
 #[cfg(test)]
 mod tests {
     use std::os::unix::process::ExitStatusExt;
-    use std::process::{ExitStatus, Output};
+    use std::process::Output;
 
     use super::super::{cmd, in_dir, independent, reported, run_job_steps, run_step, with_env};
     use super::*;
@@ -556,7 +583,12 @@ mod tests {
                 }
             }
             runs.push(r);
-            Ok(ExitStatus::from_raw(p.code << 8))
+            // A negative planned code is death by that signal.
+            Ok(if p.code < 0 {
+                ExitStatus::from_raw(-p.code)
+            } else {
+                ExitStatus::from_raw(p.code << 8)
+            })
         };
         let mut output = |c: &mut Command| -> std::io::Result<Output> {
             lists.push(ran(c));
@@ -869,6 +901,85 @@ mod tests {
         let e = format!("{:#}", got.unwrap_err());
         assert!(e.contains("not a timeout: AssertionError"), "{e}");
         assert_eq!(runs.len(), 1);
+    }
+
+    /// A runner that wrote a whole timeout report and then died by a signal, or ended with any
+    /// code but its own test-failure exit, crashed: the step fails as before, and nothing is
+    /// rerun or listed.
+    #[test]
+    fn a_runner_that_crashed_after_a_timeout_report_is_never_rerun() {
+        for code in [-9, -15, 1, 101] {
+            let d = tempfile::tempdir().unwrap();
+            let step = nextest_step(d.path());
+            let (got, runs, lists) = drive(
+                d.path(),
+                &step,
+                vec![nextest(junit(&[("slow", Some(TIMEOUT))]), code)],
+                &listing(&["slow"]),
+            );
+            let e = format!("{:#}", got.unwrap_err());
+            assert!(
+                e.starts_with(&format!("step failed: `{}` exited with", step.label)),
+                "{e}"
+            );
+            assert!(
+                e.contains("not with its test-failure exit code 100; nothing is rerun"),
+                "{code}: {e}"
+            );
+            assert_eq!((runs.len(), lists.len()), (1, 0), "{code}: never rerun");
+        }
+        for code in [-9, 2, 100] {
+            let d = tempfile::tempdir().unwrap();
+            let step = vitest_step(d.path());
+            let (got, runs, lists) = drive(
+                d.path(),
+                &step,
+                vec![Planned {
+                    report: vitest_probe("timeout-once-first"),
+                    extra: Some(vitest_probe("timeout-once-first-extra")),
+                    code,
+                }],
+                b"",
+            );
+            let e = format!("{:#}", got.unwrap_err());
+            assert!(
+                e.contains("not with its test-failure exit code 1; nothing is rerun"),
+                "{code}: {e}"
+            );
+            assert_eq!((runs.len(), lists.len()), (1, 0), "{code}: never rerun");
+        }
+    }
+
+    /// A vitest test that failed on the runner's timeout and on a `waitFor` deadline, in either
+    /// order, did not fail only by the runner's own clock: it is never rerun.
+    #[test]
+    fn a_vitest_timeout_beside_a_wait_deadline_is_never_rerun() {
+        let runner = "Error: Test timed out in 1000ms.";
+        let wait = "Error: Timed out in waitFor!";
+        for messages in [[runner, wait], [wait, runner]] {
+            let d = tempfile::tempdir().unwrap();
+            let step = vitest_step(d.path());
+            let mut first: serde_json::Value =
+                serde_json::from_str(&vitest_probe("timeout-once-first")).unwrap();
+            first["testResults"][0]["assertionResults"][0]["failureMessages"] =
+                serde_json::json!(messages);
+            let (got, runs, _) = drive(
+                d.path(),
+                &step,
+                vec![Planned {
+                    report: first.to_string(),
+                    extra: Some(vitest_probe("timeout-once-first-extra")),
+                    code: 1,
+                }],
+                b"",
+            );
+            let e = format!("{:#}", got.unwrap_err());
+            assert!(
+                e.contains("vitest wait, which is not the runner's own test timeout"),
+                "{messages:?}: {e}"
+            );
+            assert_eq!(runs.len(), 1, "{messages:?}: never rerun");
+        }
     }
 
     /// A step passed by its reruns hands its tests to the job: `run_job_steps` passes the job and

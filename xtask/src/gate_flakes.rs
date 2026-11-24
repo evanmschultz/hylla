@@ -453,18 +453,22 @@ pub fn vitest_signal(message: &str) -> Option<Signal> {
     None
 }
 
-/// A vitest test: a timeout only when every message it failed with is one.
+/// A vitest test: a timeout only when every message it failed with is one. Its signal is the
+/// runner's own timeout only when every message is that one; otherwise it is the first other
+/// signal, so a test that also hit a `waitFor` deadline never reads as the runner's clock alone.
 pub fn classify_vitest(messages: &[String]) -> Cause {
-    let mut first = None;
+    let mut kept: Option<Signal> = None;
     for m in messages {
         match vitest_signal(m) {
             Some(s) => {
-                first.get_or_insert(s);
+                if kept.is_none_or(|k| k == Signal::VitestTimeout) {
+                    kept = Some(s);
+                }
             }
             None => return Cause::Real(format!("not a timeout: {}", first_line(m))),
         }
     }
-    match first {
+    match kept {
         Some(s) => Cause::Timeout(s),
         None => Cause::Real("failed with no message".to_owned()),
     }
@@ -2397,6 +2401,27 @@ mod tests {
             ])),
             Cause::Real(_)
         ));
+    }
+
+    /// A vitest test that failed with the runner's timeout and a `waitFor` deadline, in either
+    /// order, keeps the `waitFor` signal, so `ci-job` never reruns it; two runner timeouts stay
+    /// the runner's.
+    #[test]
+    fn a_vitest_test_is_the_runners_timeout_only_when_every_message_is() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let runner = "Error: Test timed out in 1000ms.";
+        let wait = "Error: Timed out in waitFor!";
+        for messages in [[runner, wait], [wait, runner]] {
+            assert_eq!(
+                classify_vitest(&s(&messages)),
+                Cause::Timeout(Signal::VitestWait),
+                "{messages:?}"
+            );
+        }
+        assert_eq!(
+            classify_vitest(&s(&[runner, runner])),
+            Cause::Timeout(Signal::VitestTimeout)
+        );
     }
 
     /// The vite-warm-entry ordering test at load1 26-31 (batch gate 7f053f435): its outer budget

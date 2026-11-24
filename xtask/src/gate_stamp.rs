@@ -553,9 +553,7 @@ impl JobLedger {
             "schema": 1, "tree": self.key.tree, "base": self.key.base,
             "passes": self.recorded.iter().map(|(p, f)| serde_json::json!({
                 "job": p.job, "run": p.run, "at": p.at, "head": p.head, "fingerprint": f,
-                "reruns": p.reruns.iter().map(|r| serde_json::json!({
-                    "suite": r.suite, "test": r.test,
-                })).collect::<Vec<_>>(),
+                "reruns": p.reruns.iter().map(Rerun::json).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
         let parent = self.path.parent().expect("a ledger path has a directory");
@@ -681,7 +679,9 @@ fn job_passes(path: &Path, doc: &serde_json::Value) -> Result<Vec<(JobPass, serd
 }
 
 /// The reruns one recorded pass names: none when a pass written before reruns existed has no
-/// field; anything but a list of `{suite, test}` strings is an error, never "no reruns".
+/// field. Each entry must name its suite (`nextest` or `vitest`) and its test, and record
+/// [`RERUNS`](crate::gate_flakes::RERUNS) passes; anything else is an error, never "no reruns",
+/// so the job runs again.
 fn job_reruns(path: &Path, field: &serde_json::Value) -> Result<Vec<Rerun>> {
     if field.is_null() {
         return Ok(Vec::new());
@@ -699,10 +699,24 @@ fn job_reruns(path: &Path, field: &serde_json::Value) -> Result<Vec<Rerun>> {
                     .map(str::to_owned)
                     .with_context(|| format!("{}: a job pass rerun without `{k}`", path.display()))
             };
-            Ok(Rerun {
-                suite: text("suite")?,
-                test: text("test")?,
-            })
+            let suite = text("suite")?;
+            let test = text("test")?;
+            if suite != "nextest" && suite != "vitest" {
+                bail!("{}: a job pass rerun of suite `{suite}`", path.display());
+            }
+            if test.is_empty() {
+                bail!("{}: a job pass rerun that names no test", path.display());
+            }
+            let want = u64::from(crate::gate_flakes::RERUNS);
+            match r["passes"].as_u64() {
+                Some(n) if n == want => {}
+                _ => bail!(
+                    "{}: a job pass rerun of {test} records {} passes, not {want}",
+                    path.display(),
+                    r["passes"]
+                ),
+            }
+            Ok(Rerun { suite, test })
         })
         .collect()
 }
@@ -918,7 +932,7 @@ mod tests {
         };
         assert_eq!(
             reused(Some(
-                serde_json::json!([{"suite": "nextest", "test": "b::x slow"}])
+                serde_json::json!([{"suite": "nextest", "test": "b::x slow", "passes": 2}])
             ))
             .unwrap()
             .reruns,
@@ -927,7 +941,67 @@ mod tests {
         assert!(reused(None).unwrap().reruns.is_empty());
         for bad in [
             serde_json::json!("b::x slow"),
-            serde_json::json!([{"test": "b::x slow"}]),
+            serde_json::json!([{"test": "b::x slow", "passes": 2}]),
+        ] {
+            assert!(reused(Some(bad.clone())).is_none(), "{bad}");
+        }
+        assert!(
+            reused(None).is_some(),
+            "a pass with no `reruns` is still usable"
+        );
+    }
+
+    /// Every rerun entry of a recorded pass must record both passing reruns. An entry with
+    /// another count, no count, an unknown suite or no test name makes the record unusable, so
+    /// the job runs again; a pass with no rerun list at all is still reused.
+    #[test]
+    fn a_job_pass_rerun_that_records_another_count_is_never_reused() {
+        let d = tempfile::tempdir().unwrap();
+        let key = JobKey {
+            tree: "a".repeat(40),
+            base: "b".repeat(40),
+            fingerprint: serde_json::json!({}),
+        };
+        let path = d
+            .path()
+            .join(format!("{}-{}{JOBS_SUFFIX}", key.tree, key.base));
+        let reused = |reruns: Option<serde_json::Value>| {
+            let mut pass = serde_json::json!({
+                "job": "test", "run": "r", "at": 1, "head": "c".repeat(40), "fingerprint": {},
+            });
+            if let Some(r) = reruns {
+                pass["reruns"] = r;
+            }
+            let doc = serde_json::json!({
+                "schema": 1, "tree": key.tree, "base": key.base, "passes": [pass],
+            });
+            std::fs::write(&path, doc.to_string()).unwrap();
+            let still: Still = Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+            JobLedger::open(d.path(), key.clone(), &"c".repeat(40), true, still)
+                .unwrap()
+                .reuse("test")
+        };
+        let entry = |suite: &str, test: &str, passes: serde_json::Value| {
+            let mut e = serde_json::json!({"suite": suite, "test": test, "passes": passes});
+            if passes.is_null() {
+                e.as_object_mut().unwrap().remove("passes");
+            }
+            serde_json::json!([e])
+        };
+        for suite in ["nextest", "vitest"] {
+            assert!(
+                reused(Some(entry(suite, "b::x slow", serde_json::json!(2)))).is_some(),
+                "{suite}"
+            );
+        }
+        for bad in [
+            entry("nextest", "b::x slow", serde_json::json!(1)),
+            entry("nextest", "b::x slow", serde_json::json!(3)),
+            entry("nextest", "b::x slow", serde_json::json!(0)),
+            entry("nextest", "b::x slow", serde_json::json!("2")),
+            entry("nextest", "b::x slow", serde_json::Value::Null),
+            entry("gate-plan", "b::x slow", serde_json::json!(2)),
+            entry("nextest", "", serde_json::json!(2)),
         ] {
             assert!(reused(Some(bad.clone())).is_none(), "{bad}");
         }
