@@ -137,11 +137,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   2026-11-23, on card
   answer-the-load-balancer-in-hylla-and-work-queued-to-a-ready-agent-where-it-stands-2026-11-23:
   "we NEED to make sure this shit NEVER happens again!")
-- Queue first. The moment an answer, an order or a new idea of his is read, and before anything
-  else happens with it, it gets its card and its ranked queue row with a name, placed by priority
-  beside the work it fits. Only then is it acted on. (Developer, 2026-11-24, on card
-  f64edf49-d0d3-4f01-a8c0-faea038a7afc: "the shit needs to be fucking properly queued before
-  anything else happens so it doesn't get lost!!!")
+- Queue first, then anything else. The moment an answer or an order of his is read, orch2 gives it
+  its card and a ranked row with a name, placed by his priorities and beside the work it fits.
+  Nothing else happens before that: no reply, no build, no research. An answer given now does not
+  mean its work is done now. The queue order holds unless he changes the priority. (Developer,
+  2026-11-24, on card f64edf49-d0d3-4f01-a8c0-faea038a7afc: "the shit needs to be fucking properly
+  queued before anything else happens so it doesn't get lost!!!")
 - An answer or a new idea of his does not change the order of work. He often speaks of things
   several steps ahead. It changes what we build, not when: that he answered now does not mean its
   work is done now. Keep the order. An answer unblocks its piece; the piece keeps its place in the
