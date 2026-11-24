@@ -253,9 +253,9 @@ pub(crate) mod unix {
             who,
             prompt,
             extra: args.extra,
-            home: std::env::var_os("HOME").map(std::path::PathBuf::from),
+            home: hylla_config::login_shell::account_home(),
             program: common::own_gate()?,
-            search_path: std::env::var_os("PATH"),
+            search_path: hylla_config::login_shell::search_path(),
         })
     }
 

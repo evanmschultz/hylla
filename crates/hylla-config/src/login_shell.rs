@@ -67,6 +67,20 @@ pub fn account_shell() -> Option<String> {
         .filter(|shell| !shell.trim().is_empty())
 }
 
+/// The home folder as this process's environment names it, when it does.
+#[must_use]
+pub fn account_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// The folders this process's environment searches for a program, when it names any.
+#[must_use]
+pub fn search_path() -> Option<std::ffi::OsString> {
+    std::env::var_os("PATH").filter(|path| !path.is_empty())
+}
+
 /// What `cmd` printed between the markers, or `None` without both.
 #[cfg(unix)]
 fn between_markers(cmd: &mut Command) -> Option<Vec<u8>> {
