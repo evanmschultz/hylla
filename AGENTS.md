@@ -66,6 +66,10 @@ Developer's order, 2026-11-14.
   incremental state within its limit, a running language server). It has a stated limit and a tool
   that holds it, never a habit.
 - Write evidence only when a run fails, and remove it when its card is done.
+- Write a log or probe output only in your session scratchpad, or in the evidence folder of the
+  card it serves when a run fails. Never write one loose on the build disk. (Developer,
+  2026-11-23, answer A on card
+  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
 - Code for an idea we dropped goes out when you meet it: a dead leftover as its own small piece;
   anything a person could still want, by the developer's ruling.
 
@@ -83,6 +87,9 @@ Developer's order, 2026-11-15 and 2026-11-19.
 - Workflow agents keep your limits. They use read-only git, write to the board only when the
   brief says so, and run at most one heavy run at a time, as the shared rule "read-only work never
   waits for load" says.
+- A workflow agent runs on its session's model family: a Claude session's agents on Claude, an
+  OpenAI session's on OpenAI, a Kimi session's on Kimi. (Developer, 2026-10-29, on card
+  q-unblock-agents-2026-10-29: "yes, all agents should always inherit their own model families.")
 - A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
 - A workflow agent runs no test unless its brief names it.
   (Orch removes these two lines once every agent's commands run through Hylla.)
@@ -119,6 +126,11 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   row names who does it (its assignee) and its rank: a row without both is never handed out. Orch
   keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
   sees its next piece at once; orch still cuts its branch.
+- Before the work of a queued piece starts, its owner runs a research and debate pass. The pass
+  checks that the ticket is still right and good, and asks him where needed. (Developer,
+  2026-11-23, on card bc-performance-keep-1-2026-11-23: "before each of their work gets done
+  research and debate are done to make sure the work ticket is actually good and ask me as needed.
+  That rule goes for all queued stuff.")
 - The daily audit of his words (see "Board state") lists three more things: every queue row with no
   rank or no assignee; every row blocked by a card that is Done or archived; every worktree or branch
   that holds unlanded work and has no row. Orch fixes or cards each the same day. (Developer,
@@ -137,7 +149,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 - All communication goes through the board. Chat is three to five words plus a card's title and
   column, unless the developer asks in chat.
-- Write short sentences, one idea each, common words, active voice.
+- Write the Karpathy way: short sentences, one idea each, common words, active voice.
 - Write no clock time or date of writing in a card or comment: the board stamps every entry. Write
   a time only for a goal or an estimate, when needed.
 - Notify the developer only to ask him something or to answer him. Address a session (`to`) only
@@ -220,6 +232,9 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   reads the list before it makes or removes a worktree. After a change to that file, or a move of
   the project's folder, orch asks him to approve them again.
   (Developer, 2026-11-22, on card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f.)
+- A builder's branch lives under one day and merges only main; only orch's batch branch merges
+  builders' branches. (Developer, 2026-11-23, answer B on card
+  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
 - Land through a pull request. The local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI is off by the
   developer's ruling, so the local gate stands alone.
@@ -229,6 +244,13 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - Neither of those two changes lands while a gate round runs: a moved main voids the round. After
   a docs or rules change lands, orch merges main into every worktree in the same turn and tells
   every session the new words.
+- A tooling change lands through its gate round: `xtask/`, `.claude/hooks/`, and `scripts/` other
+  than the install script named above. After it lands, orch merges main into every open worktree
+  in the same turn, so every session has the fix at once. (Developer, 2026-11-23, on card
+  answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23,
+  asked whether tooling may land without a gate round: "B. But we need to get those fixes super
+  fast! And they always need to go into main and pulled to open worktrees so they get the benefit
+  immediately." B was: keep the gate round.)
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and

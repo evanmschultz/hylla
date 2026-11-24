@@ -49,6 +49,12 @@
           "source": "card constitution-shared-board-draft"
         },
         {
+          "id": "shared-note-every-card-edit",
+          "title": "shared: note every card edit",
+          "body": "When you change a card's title or text, add one short comment in the same turn: what changed, with a short before and after. Add one 'See what changed' link when the board has it. This holds for every card edit. A new comment, a move or an answer needs no note.\n\nSource: developer on q-ledger-progress-change-notes-2026-10-31 (\"Any edit, gets this treatment. NOT any new thread comment\") and on q-card-edit-line-links-2026-10-31 (\"One link is fine for now\").",
+          "source": "developer on q-ledger-progress-change-notes-2026-10-31 and q-card-edit-line-links-2026-10-31"
+        },
+        {
           "id": "shared-keep-owned-work-in-its-true-state",
           "title": "shared: keep owned work in its true state",
           "body": "Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nNo agent sits idle behind a block. Tell orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.\n\nAn agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to orch: \"stopped by the developer's hand, waiting for his word\". It starts no work after that until he speaks in its terminal. This stop is not a block: orch dispatches nothing for it.\n\nArchive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.\n\nArchive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite a title or body the developer wrote without his yes; comment instead.\n\nSource: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”; developer’s “Yes” on card q-retro-fable4-two-proposals-2026-11-22 (an agent stopped by his hand says so).",
@@ -165,14 +171,14 @@
         {
           "id": "shared-read-only-work-never-waits-for-load",
           "title": "shared: read-only work never waits for load",
-          "body": "Only heavy runs wait: the machine file lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.\n\nA real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.\n\nSource: developer on ALMANAC, 2026-10-24 (\"What the fuck else are we stupidly queueing when load doesn't affect them?\").",
-          "source": "developer on ALMANAC, 2026-10-24"
+          "body": "Only heavy runs wait: the machine file lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.\n\nA real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.\n\nSource: developer, 2026-10-24 (\"What the fuck else are we stupidly queueing when load doesn't affect them?\").",
+          "source": "developer, 2026-10-24"
         },
         {
           "id": "shared-everything-works-under-load",
           "title": "shared: a failing test means we built something wrong",
-          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out, once, alone, and still suspect the code. Never raise a timeout or wait for a quiet machine.",
-          "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08"
+          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. Never raise a timeout or wait for a quiet machine.",
+          "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; the rerun count: developer's answer A, 2026-11-23, on card answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23"
         },
         {
           "id": "shared-build-what-a-good-engineer-would",
@@ -230,7 +236,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact quiet-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.",
+          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.",
           "source": "card constitution-orch-land-draft"
         },
         {
