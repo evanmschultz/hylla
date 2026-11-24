@@ -33,6 +33,8 @@ pub const LAUNCHER_CHANNEL: &str = "launcher";
 pub const HOOK_CEILING: &str = "board-agent";
 /// The gate's argv before the record path.
 const GATE_ARGS: [&str; 3] = ["lagom-gate", "refire", "--record"];
+/// The gate's flag before the record's digest, which follows the record path.
+const DIGEST_FLAG: &str = "--sha256";
 
 /// The sealed ceiling each role is minted from. A role with none is never started: the launcher
 /// starts no agent whose reach no ceiling declares.
@@ -238,9 +240,9 @@ fn read_minted(stdout: &[u8], req: MintRequest<'_>) -> Result<Minted, MintError>
                 .collect()
         })
         .ok_or_else(|| bad("the entry's args are not strings".into()))?;
-    if args.len() < 6 || args[..3] != GATE_ARGS || args[4] != "--" {
+    if args.len() < 8 || args[..3] != GATE_ARGS || args[4] != DIGEST_FLAG || args[6] != "--" {
         return Err(bad(format!(
-            "the entry is not `{} <record> -- <upstream>`",
+            "the entry is not `{} <record> {DIGEST_FLAG} <digest> -- <upstream>`",
             GATE_ARGS.join(" ")
         )));
     }
