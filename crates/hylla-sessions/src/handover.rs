@@ -242,17 +242,10 @@ pub(crate) fn give(core: &Arc<Core>, request: &Handover) -> HandoverResult {
     // again all it stopped, and every lock of the core is taken whether or
     // not a panic poisoned it.
     let given = panic::catch_unwind(AssertUnwindSafe(|| give_to_new(core, request)))
-        .unwrap_or_else(|payload| {
-            let why = payload
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                .unwrap_or("no message");
-            // The asker hears fixed words: a panic's message may hold what no
-            // other process should read.
-            log!("hylla-sessions: the handover panicked: {why}");
-            Err("the handover panicked".to_owned())
-        });
+        // The asker hears fixed words: a panic's message may hold what no other
+        // process should read. The message itself is in this daemon's log, where
+        // the panic hook wrote it.
+        .unwrap_or_else(|_| Err("the handover panicked".to_owned()));
     match given {
         Ok(pid) => {
             // This daemon exits now; the claim stays so no other handover
