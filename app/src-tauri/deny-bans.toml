@@ -66,6 +66,8 @@ skip = [
     { crate = "schemars_derive@0.8.22", reason = "follows schemars 0.8 (Tauri); held here by schemars 0.8.22" },
     { crate = "serde_spanned@0.6.9", reason = "build time only: toml 0.8 / toml_edit 0.20; held here by toml 0.8.2, toml_edit 0.20.2" },
     { crate = "sha2@0.10.9", reason = "RustCrypto digest 0.10 generation; held here by tauri-codegen 2.6.3, wry 0.55.1" },
+    { crate = "strum@0.27.2", reason = "strum has two live generations; the ratatui parts are on 0.28; held here by serde-sarif 0.8.0" },
+    { crate = "strum_macros@0.27.2", reason = "strum's macros follow strum's two generations; held here by strum 0.27.2" },
     { crate = "syn@1.0.109", reason = "build time only: proc macros are spread across syn 1, 2 and 3; held here by proc-macro-error 1.0.4, schemafy_lib 0.6.0" },
     { crate = "syn@2.0.118", reason = "build time only: proc macros are spread across syn 1, 2 and 3; held here by arg_enum_proc_macro 0.3.4, async-recursion 1.1.1, async-trait 0.1.89, borsh-derive 1.7.0 and 54 more" },
     { crate = "system-deps@6.2.2", reason = "build time only: gtk-rs 0.18 sys crates (Linux); held here by atk-sys 0.18.2, cairo-sys-rs 0.18.2, gdk-pixbuf-sys 0.18.0, gdk-sys 0.18.2 and 10 more" },
