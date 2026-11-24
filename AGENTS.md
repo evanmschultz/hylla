@@ -6,11 +6,18 @@ product feature. This file holds what must be in view at every start.
 
 ## Standing order
 
-- Each app update bumps the version by one patch step (0.0.2, 0.0.3, ...); orch does it as part of
-  the install duty. At release, when the repository moves to the hylla-up organisation, every
-  version goes back to 0.0.1. (Developer, 2026-11-23, on card
-  build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23: "We should bump the
-  version nums starting now. Each build gets its semver bumped.")
+- Each app update bumps the shared version (the `hylla` program and the Mac app) by one patch
+  step (0.0.2, 0.0.3, ...); orch does it as part of the install duty. At release, when the
+  repository moves to the hylla-up organisation, every version, the phone app's too, goes back to
+  0.0.1. (Developer, 2026-11-23, on
+  card build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23: "We should bump
+  the version nums starting now. Each build gets its semver bumped.")
+- The phone app has its own version; it moves one patch step only when the phone app is built and
+  uploaded. Orch builds it and uploads it to TestFlight only when a change reaches it: a file the
+  phone app is built from changed since its last upload, or no record says when it was last uploaded. (Developer, 2026-11-24, on card
+  progress-where-we-are-and-how-we-move-again-2026-11-19: "the iOS apps are separate so their
+  semvers don’t need to match core or desktop"; and his "Yes" on card
+  q-orch-phone-app-build-bump-and-upload-only-when-the-phone-changed-2026-11-24.)
 
 ## Where things live
 
@@ -155,6 +162,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   several steps ahead. It changes what we build, not when: that he answered now does not mean its
   work starts now. Keep the order. An answer unblocks its piece; the piece keeps its place in the
   queue.
+- A standing order of his that moves rows: gate and tooling fixes are always the highest priority.
+  Orch2 ranks them ahead of every other row of the builder that holds them, and gives a second
+  builder the follow-ups when one fix would wait behind another fix; there too they rank first.
+  (Developer, 2026-11-24, on card
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
+  "Gate and tooling fixes are always highest priority.")
 - Only he changes the order, in words. One exception: orch may run a small queued piece beside
   big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
   q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
@@ -167,7 +180,11 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
   connection is back, put what you did meanwhile on the progress card. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
   "if any agent loses its connection to the board channel it should try to notify me through chat.")
-- Two orchs split the load. Orch owns git, the gate, landing, installs and the build disks. Orch2
+- Two orchs split the load. Orch owns git, the gate, landing and the build disks. Orch does
+  the installs by default; any orch may install after a green merge, at any hour, and never asks
+  the developer for a go-ahead: this is permanent. (Developer, 2026-11-24, on card
+  agent-lifespans-what-is-still-needed-by-21-00-pst-and-seven-questions-2026-11-24: "Orch{n} agents
+  can always install without my word.") Orch2
   owns the developer's questions and answers, the research teams and every queue row, and uses
   read-only git. Where this file gives orch a developer's question or answer, a queue row or the
   daily audit, that is orch2's. Ask each for its part. (Developer, 2026-11-24, on card
@@ -219,9 +236,22 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 - The board is a kanban: every card sits in its true column, and moves in the same turn its state
   changes.
+- The board shows the real state, always. The moment he has answered every question on a card, or
+  has heard an answer he asked for, the session that asked moves it in the same turn: out of
+  Discussions to where its work now is (Ready, Running, Backlog, Done or Deferred). A card he need
+  not answer or acknowledge is never in Discussions.
+- Before a session ends any turn, it checks every card it owns or asked on: work started is in
+  Running; work specified and startable is in Ready; work owed but not ready is in Backlog; work
+  finished with its proof is in Done; a blocked piece stays in its column. A wrong column is fixed
+  then, not later.
+- Orch2 reads every column once an hour and moves, or names to its owner, every card in a wrong
+  column.
+  (These three bullets go when Hylla workflows are proven to keep the board in its true state by
+  themselves. Developer, 2026-11-24, on card
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
+  "We NEED board to actually show it’s REAL state. ALWAYS.")
 - Discussions holds only what the developer must answer or acknowledge, as the shared rule "keep
-  developer questions and answers in their true state" says. The moment he is not needed, move the
-  card to where its work is.
+  developer questions and answers in their true state" says.
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
   words, with a link to his answer. A "settled" list holds nothing. Orch2 runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
@@ -239,7 +269,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 ## Git and worktrees
 
 - Only orch touches main: the gate, pushes, pull requests, merges, new branches, worktrees (always
-  with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
+  with worktrunk). Installs: see "Talking". A builder commits on its own branch in the worktree
+  orch gave it,
   and changes no other git state. Every other agent uses read-only git.
 - Worktrunk (`wt`) makes, lists and removes worktrees and copies their ignored files. Only orch
   runs a `wt` command that changes anything; any agent may run `wt list` and `wt ... --help`.
@@ -268,11 +299,17 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - Two changes need no gate round: docs or rules only, and the install script alone
   (`scripts/stable-install.sh` and its test file). Each lands by its own pull request. The install
   script's own tests run first, and a verifier reads it. (Developer, 2026-11-21.)
-- Neither of those two changes lands while a gate round runs: a moved main voids the round. After
-  a docs or rules change lands, orch merges main into every worktree in the same turn and tells
-  every session the new words. After the merge into each lane, orch runs the constitution install
-  there, runs that lane's session start hook, and writes on the rules change's card the list of
-  checkouts whose start hook loads the new rules.
+- A docs or rules change (AGENTS.md, the constitutions, a skill) is merged into main at once,
+  also while a gate round runs. This is permanent, never a one-time exception. A round that was
+  running goes on: its result is on the batch's own commit. In the same turn orch merges main into
+  every worktree, except the gate's checkout while its round runs, and tells every session the new
+  words. The install script alone waits for a running round to end. (Developer,
+  2026-11-24, on card
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
+  "any change to the docs like agents Md or constitutions gets immediately merged in main and all
+  worktrees pull it down and all agents get a notice of the change!") After the merge into each
+  lane, orch runs the constitution install there, runs that lane's session start hook, and writes
+  on the rules change's card the list of checkouts whose start hook loads the new rules.
   (Developer, 2026-11-24, "Yes" on card
   rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.)
 - A tooling change lands through its gate round: `xtask/`, `.claude/hooks/`, and `scripts/` other
