@@ -1196,7 +1196,9 @@ mod tests {
     use super::*;
     use crate::key_shape::KeyRule;
     use crate::launcher_arguments::Values;
-    use crate::{LineSource, LineWord, StartComponent, StartProfile};
+    use crate::{
+        AgentTypeKey, AgentTypeStartLineError, LineSource, LineWord, StartComponent, StartProfile,
+    };
 
     const CS: &str = START_COMPONENT_SEED_SET;
     const PS: &str = START_PROFILE_SEED_SET;
@@ -1571,8 +1573,7 @@ mod tests {
     const FABLE9_BOARD: &str = "/Users/evanschultz/.hylla/agents/hylla/fable9.mcp.json";
     const FIRST_PROMPT: &str = "Read your newest hand-off card.";
     /// The line a person types today to start fable9, from the first word after its `cd`
-    /// on, each word with the row that puts it there. The two variables for the agent's name
-    /// and type are not in it: their names are not ruled yet.
+    /// on, each word with the row that puts it there.
     const FABLE9_TARGET: [(&str, &str); 13] = [
         ("before", CLAUDE_BEFORE),
         ("claude-program", "claude"),
@@ -1679,11 +1680,8 @@ mod tests {
     /// builder: word for word, in its order, each word named by the row that puts it there,
     /// with no shell wrapper around it.
     ///
-    /// Two parts of that line are not here yet. The `cd` to the start folder: the before
-    /// text takes no slot, so no value goes into shell text. The variables for the agent's
-    /// name and type, whose names are not ruled: they go at the end of the claude-code
-    /// before text in `seed/start_profiles.json` once the before text may take a value, and
-    /// [`FABLE9_TARGET`] gains them in the same change.
+    /// One part of that line is not here: the `cd` to the start folder, since the before
+    /// text takes no slot, so no value goes into shell text.
     ///
     /// Control: give `claude-name` back its one word `--name={name}`, or put `--` back
     /// before the prompt, and this fails.
@@ -1696,6 +1694,86 @@ mod tests {
             .await
             .expect("the shipped profile fills");
         assert_eq!(traced(&line), fable9_expected());
+    }
+
+    /// `agent_type_start_line` reads the type and fills its start profile in one call: the
+    /// shipped builder fills to the fable9 line by its name and by its id; the shipped orch
+    /// type, which names no start profile, is refused in plain words; a name and an id no
+    /// type has are refused; a type whose profile was deleted is refused in the store's own
+    /// words. Values that name another type still fill the builder's line, since the type
+    /// read fills the `type` slot. Control: the builder fills before its profile is deleted;
+    /// take the `type` slot from `values` instead of the type read and the line says
+    /// `verifier`.
+    #[tokio::test]
+    async fn an_agent_types_start_line_is_read_in_one_call() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let values = fable9_values();
+        let builder = db
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &values)
+            .await
+            .expect("the builder fills");
+        assert_eq!(builder.agent_type.declaration.name, "builder");
+        assert_eq!(builder.agent_type.declaration.profile, "claude-code");
+        assert_eq!(traced(&builder.words), fable9_expected());
+        let by_id = db
+            .agent_type_start_line(AgentTypeKey::Id(&builder.agent_type.id), &values)
+            .await
+            .expect("the builder's id fills");
+        assert_eq!(by_id, builder);
+        let another_type = Values {
+            agent_type: Some("verifier"),
+            type_id: Some("not-the-builders-id"),
+            ..fable9_values()
+        };
+        let named_by_the_type = db
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &another_type)
+            .await
+            .expect("the builder fills with values that name another type");
+        assert_eq!(named_by_the_type, builder);
+
+        let orch = db
+            .agent_type_start_line(AgentTypeKey::Name("orch"), &values)
+            .await
+            .expect_err("orch names no start profile");
+        assert_eq!(
+            orch.to_string(),
+            "agent type \"orch\" names no start profile, so it has no start line"
+        );
+        assert!(
+            matches!(&orch, AgentTypeStartLineError::NoStartProfile { name } if name == "orch"),
+            "{orch:?}"
+        );
+        let unknown = db
+            .agent_type_start_line(AgentTypeKey::Name("no-such-type"), &values)
+            .await
+            .expect_err("no type has the name");
+        assert_eq!(
+            unknown.to_string(),
+            "no agent type is named \"no-such-type\""
+        );
+        let unknown = db
+            .agent_type_start_line(AgentTypeKey::Id("no-such-id"), &values)
+            .await
+            .expect_err("no type has the id");
+        assert_eq!(unknown.to_string(), "no agent type has id \"no-such-id\"");
+
+        let deleted = db.start_profile_delete(&name("claude-code")).await;
+        assert!(deleted.expect("delete"));
+        let gone = db
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &values)
+            .await
+            .expect_err("the profile is gone");
+        assert_eq!(gone.to_string(), "no start profile named \"claude-code\"");
+        assert!(
+            matches!(
+                &gone,
+                AgentTypeStartLineError::Line(inner)
+                    if matches!(**inner, StartRowsError::ProfileNotFound { .. })
+            ),
+            "{gone:?}"
+        );
     }
 
     /// No word the developer does not type comes back. Control, one per line: put the

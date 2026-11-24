@@ -736,7 +736,8 @@ pub const REGISTRY: &[ToolSpec] = &[
                   its id or its name, with the example values given, and shows the start line \
                   word by word, each word with the saved component it came from, or before for \
                   the text before the program. line joins the words by single spaces for \
-                  reading; it is not quoted shell text. Starts nothing and writes nothing.",
+                  reading; it is not quoted shell text. type and type_id come from the type \
+                  read; values given for them are ignored. Starts nothing and writes nothing.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,

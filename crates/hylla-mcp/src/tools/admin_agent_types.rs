@@ -5,13 +5,12 @@
 //! Orch-only authority is enforced once at the shared
 //! [`rmcp::ServerHandler::call_tool`] dispatch boundary, not in these handlers.
 //! Every rule a type must follow is the storage leaf's; this surface lowers the
-//! wire shape, makes one call (two for the start line: the type, then its line),
-//! and carries the refusal out by its own tag.
+//! wire shape, makes one call, and carries the refusal out by its own tag.
 
 use hylla_settings::launcher_arguments::Values;
 use hylla_settings::{
-    AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, LineSource, LineWord, ProfileName,
-    StartRowsError, WhenCutOff,
+    AgentTypeFreshOrKept, AgentTypeKey, AgentTypeRow, AgentTypeStartLineError, AgentTypeWrite,
+    LineSource, LineWord, StartRowsError, WhenCutOff,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -114,6 +113,19 @@ impl From<hylla_settings::SettingsError> for AdminAgentTypeToolError {
                 Self::InvalidNamingRule { field, reason }
             }
             other => Self::Settings(other.into()),
+        }
+    }
+}
+
+/// Carries the store's refusal of an agent type's start line onto the tags
+/// this surface already gives.
+impl From<AgentTypeStartLineError> for AdminAgentTypeToolError {
+    fn from(err: AgentTypeStartLineError) -> Self {
+        match err {
+            AgentTypeStartLineError::UnknownId { id } => Self::UnknownId { id },
+            AgentTypeStartLineError::UnknownName { name } => Self::UnknownName { name },
+            AgentTypeStartLineError::NoStartProfile { name } => Self::NoStartProfile { name },
+            AgentTypeStartLineError::Line(inner) => Self::StartLine(*inner),
         }
     }
 }
@@ -399,10 +411,10 @@ pub struct StartLineValuesWire {
     /// `{id}`: the agent's id.
     #[serde(default)]
     pub id: Option<String>,
-    /// `{type}`: the agent type's name, as the line says it.
+    /// `{type}`: unused here; the store fills it with the name of the type read.
     #[serde(default, rename = "type")]
     pub agent_type: Option<String>,
-    /// `{type_id}`: the agent type's id.
+    /// `{type_id}`: unused here; the store fills it with the id of the type read.
     #[serde(default)]
     pub type_id: Option<String>,
     /// `{start_folder}`: the folder the agent starts in.
@@ -626,32 +638,22 @@ impl HyllaServer {
         })
     }
 
-    /// Reads the type, then the line its start profile makes; every rule of the
-    /// fill and every refusal is the store's.
+    /// Reads the line the type's start profile makes; every rule of the fill
+    /// and every refusal is the store's.
     async fn run_admin_agent_type_start_line(
         &self,
         params: AdminAgentTypeStartLineParams,
     ) -> Result<AdminAgentTypeStartLineOutput, AdminAgentTypeToolError> {
         let db = self.settings_db()?;
-        let row = match (params.id, params.name) {
-            (Some(id), None) => match db.agent_type_get(&id).await? {
-                Some(row) => row,
-                None => return Err(AdminAgentTypeToolError::UnknownId { id }),
-            },
-            (None, Some(name)) => match db.agent_type_get_by_name(&name).await? {
-                Some(row) => row,
-                None => return Err(AdminAgentTypeToolError::UnknownName { name }),
-            },
+        let key = match (params.id.as_deref(), params.name.as_deref()) {
+            (Some(id), None) => AgentTypeKey::Id(id),
+            (None, Some(name)) => AgentTypeKey::Name(name),
             _ => return Err(AdminAgentTypeToolError::InvalidKey),
         };
-        // A stored profile is empty or names a start profile, so a name that
-        // does not parse is the empty one.
-        let Ok(profile) = ProfileName::parse(&row.declaration.profile) else {
-            return Err(AdminAgentTypeToolError::NoStartProfile {
-                name: row.declaration.name,
-            });
-        };
-        let words = db.start_line(&profile, &params.values.values()).await?;
+        let shown = db
+            .agent_type_start_line(key, &params.values.values())
+            .await?;
+        let (row, words) = (shown.agent_type, shown.words);
         let line = words
             .iter()
             .map(|word| word.text.as_str())
@@ -741,8 +743,9 @@ impl HyllaServer {
                        named by its id or its name, with the example values given, and shows \
                        the start line word by word, each word with the saved component it came \
                        from, or before for the text before the program. line joins the words \
-                       by single spaces for reading; it is not quoted shell text. Starts \
-                       nothing and writes nothing."
+                       by single spaces for reading; it is not quoted shell text. type and \
+                       type_id come from the type read; values given for them are ignored. \
+                       Starts nothing and writes nothing."
     )]
     async fn hylla_admin_agent_type_start_line_tool(
         &self,
@@ -759,7 +762,7 @@ impl HyllaServer {
 mod tests {
     use std::sync::Arc;
 
-    use hylla_settings::SettingsDb;
+    use hylla_settings::{ProfileName, SettingsDb};
     use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;

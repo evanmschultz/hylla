@@ -27,6 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 use time::OffsetDateTime;
 
+use crate::agent_types::{AgentTypeKey, agent_type_on};
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::key_shape::{KeyRule, key_like};
 use crate::launcher_arguments::{
@@ -34,7 +35,7 @@ use crate::launcher_arguments::{
 };
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
-use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
+use crate::{AgentTypeRow, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 mod shipped;
 
@@ -503,6 +504,55 @@ impl std::fmt::Debug for LineWord {
             .field("source", &self.source)
             .field("text", &format_args!("<{} bytes>", self.text.len()))
             .finish()
+    }
+}
+
+/// The start line an agent type's start profile makes, with the type it was
+/// read with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTypeStartLine {
+    /// The type, as stored when the line was read.
+    pub agent_type: AgentTypeRow,
+    /// Every word of the line, as [`SettingsDb::start_line`] gives them.
+    pub words: Vec<LineWord>,
+}
+
+/// Why an agent type gives no start line.
+#[derive(Debug, Error)]
+pub enum AgentTypeStartLineError {
+    /// No agent type has the id.
+    #[error("no agent type has id {id:?}")]
+    UnknownId {
+        /// The id asked for.
+        id: String,
+    },
+    /// No agent type has the name.
+    #[error("no agent type is named {name:?}")]
+    UnknownName {
+        /// The name asked for.
+        name: String,
+    },
+    /// The type names no start profile: no launcher starts it.
+    #[error("agent type {name:?} names no start profile, so it has no start line")]
+    NoStartProfile {
+        /// The type's name.
+        name: String,
+    },
+    /// The start profile is not stored, cannot make a start line, or the
+    /// values do not fill it, in the store's own words; or storage failed.
+    #[error(transparent)]
+    Line(Box<StartRowsError>),
+}
+
+impl From<StartRowsError> for AgentTypeStartLineError {
+    fn from(err: StartRowsError) -> Self {
+        Self::Line(Box::new(err))
+    }
+}
+
+impl From<SettingsError> for AgentTypeStartLineError {
+    fn from(err: SettingsError) -> Self {
+        Self::Line(Box::new(StartRowsError::Storage(err)))
     }
 }
 
@@ -987,6 +1037,18 @@ fn filled_line(
         });
     }
     Ok(line)
+}
+
+/// The profile `name` and the stored words of every component it names, read
+/// in the caller's transaction.
+fn profile_with_words(
+    tx: &Transaction,
+    name: &ProfileName,
+) -> Result<(StartProfile, Loaded), StartRowsError> {
+    let profile = profile_row(tx, name)?;
+    let words = load_words(tx, &profile.components, None)?
+        .map_err(|missing| stored_names_missing(&profile.name, &missing))?;
+    Ok((profile, words))
 }
 
 /// Checks a component's words on their own, naming the slot from the words.
@@ -1504,14 +1566,77 @@ impl SettingsDb {
             .conn()
             .with_read(move |conn| -> Result<_, StartRowsError> {
                 let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
-                let profile = profile_row(&tx, &read)?;
-                let words = load_words(&tx, &profile.components, None)?;
+                let read = profile_with_words(&tx, &read)?;
                 tx.rollback().seal()?;
-                Ok((profile, words))
+                Ok(read)
             })
             .await?;
-        let words = words.map_err(|missing| stored_names_missing(&profile.name, &missing))?;
         filled_line(&profile, &words, values)
+    }
+
+    /// The line the start profile of the agent type `key` names makes with
+    /// `values`, as [`Self::start_line`] makes it. The type, its profile and
+    /// the profile's components are read in one read, so the line is the one
+    /// the type named at that moment. The `type` and `type_id` slots take the
+    /// name and id of the type read, whatever `values` holds for them, so the
+    /// line never names a type other than the one it was read for.
+    ///
+    /// # Errors
+    /// [`AgentTypeStartLineError::UnknownId`] or
+    /// [`AgentTypeStartLineError::UnknownName`] when no type matches `key`;
+    /// [`AgentTypeStartLineError::NoStartProfile`] for a type whose profile
+    /// is empty; [`AgentTypeStartLineError::Line`] carrying every refusal of
+    /// [`Self::start_line`], [`StartRowsError::ProfileNotFound`] for a profile
+    /// that was deleted after the type named it, and storage failures.
+    pub async fn agent_type_start_line(
+        &self,
+        key: AgentTypeKey<'_>,
+        values: &Values<'_>,
+    ) -> Result<AgentTypeStartLine, AgentTypeStartLineError> {
+        let (by_id, asked) = match key {
+            AgentTypeKey::Id(id) => (true, id.to_owned()),
+            AgentTypeKey::Name(name) => (false, name.to_owned()),
+        };
+        let (agent_type, profile, words) = self
+            .conn()
+            .with_read(move |conn| -> Result<_, AgentTypeStartLineError> {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
+                let key = if by_id {
+                    AgentTypeKey::Id(&asked)
+                } else {
+                    AgentTypeKey::Name(&asked)
+                };
+                let Some(row) = agent_type_on(&tx, key)? else {
+                    return Err(if by_id {
+                        AgentTypeStartLineError::UnknownId { id: asked }
+                    } else {
+                        AgentTypeStartLineError::UnknownName { name: asked }
+                    });
+                };
+                let stored = &row.declaration.profile;
+                if stored.is_empty() {
+                    return Err(AgentTypeStartLineError::NoStartProfile {
+                        name: row.declaration.name,
+                    });
+                }
+                let name = stored_name(stored).ok_or_else(|| {
+                    SettingsError::CorruptRow(format!(
+                        "agent_types.profile is not a start profile name for agent type {:?}",
+                        row.id
+                    ))
+                })?;
+                let (profile, words) = profile_with_words(&tx, &name)?;
+                tx.rollback().seal()?;
+                Ok((row, profile, words))
+            })
+            .await?;
+        let values = Values {
+            agent_type: Some(agent_type.declaration.name.as_str()),
+            type_id: Some(agent_type.id.as_str()),
+            ..*values
+        };
+        let words = filled_line(&profile, &words, &values)?;
+        Ok(AgentTypeStartLine { agent_type, words })
     }
 
     /// Deletes a start profile; `Ok(false)` when none was stored. The

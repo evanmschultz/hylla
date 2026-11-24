@@ -117,7 +117,8 @@ pub use agent_name::{
 };
 pub use agent_records::{AgentRecord, AgentState, NewAgentRecord, SavedStart};
 pub use agent_types::{
-    AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff,
+    AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeKey, AgentTypeRow, AgentTypeWrite,
+    WhenCutOff,
 };
 pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
 pub use archive_purge::{
@@ -257,8 +258,9 @@ pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
 pub use start_rows::{
-    LineSource, LineWord, ProfileFault, StartComponent, StartEntry, StartPart, StartProfile,
-    StartRowsError, StartRowsHeldBack, StartRowsSeed, StartWord,
+    AgentTypeStartLine, AgentTypeStartLineError, LineSource, LineWord, ProfileFault,
+    StartComponent, StartEntry, StartPart, StartProfile, StartRowsError, StartRowsHeldBack,
+    StartRowsSeed, StartWord,
 };
 pub use terminal_sessions::{
     TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
