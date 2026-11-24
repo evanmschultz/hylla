@@ -147,7 +147,8 @@ fn refused() -> Bool {
     Bool::NO
 }
 
-/// `body`'s answer, or `on_panic`'s when it panics. AppKit calls [`perform`]
+/// `body`'s answer, or `on_panic`'s when it panics, in a build whose panics
+/// unwind; one that aborts on a panic catches nothing. AppKit calls [`perform`]
 /// and Foundation the promise reader, and a Rust unwind must not cross their
 /// frames. So the log line and the panic's payload are handled under their
 /// own catch too.
