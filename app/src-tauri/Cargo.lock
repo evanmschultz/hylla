@@ -3855,6 +3855,7 @@ dependencies = [
  "hylla-config",
  "hylla-runtime",
  "hylla-sessions",
+ "hylla-settings",
  "thiserror 2.0.20",
 ]
 
