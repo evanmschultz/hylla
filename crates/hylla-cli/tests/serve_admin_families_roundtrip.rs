@@ -706,7 +706,7 @@ fn agent_type(name: &str, lagom_limit: &str) -> Value {
         "name": name,
         "constitutions": ["shared"],
         "lagom_limit": lagom_limit,
-        "profile": "start-builder",
+        "profile": "",
         "prompt_parts": ["role"],
         "skills": ["build"],
         "naming_rule": "builder-{n}",
