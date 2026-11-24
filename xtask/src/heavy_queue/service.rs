@@ -595,11 +595,9 @@ pub trait Processes: Send + Sync {
     /// `command_runner::output_free_at` reads it.
     fn output_free(&self, path: &Path) -> std::result::Result<bool, String>;
     /// Whether no open copy of the hold file of the run whose output is at `path` holds a lock, as
-    /// `command_runner::hold_free_at` reads it. Nothing decides on it yet. The real probe by
-    /// default, so a stand-in that does not fake it reads the real file.
-    fn hold_free(&self, path: &Path) -> std::result::Result<bool, String> {
-        super::command_runner::hold_free_at(path)
-    }
+    /// `command_runner::hold_free_at` reads it. Required, so no stand-in reads the real disk
+    /// unless it says so.
+    fn hold_free(&self, path: &Path) -> std::result::Result<bool, String>;
     /// One SIGTERM to process group `pgid`; the errno when it was not sent.
     fn terminate_group(&self, pgid: i32) -> std::result::Result<(), i32>;
 }
@@ -622,6 +620,10 @@ impl Processes for ProcessTable {
 
     fn output_free(&self, path: &Path) -> std::result::Result<bool, String> {
         super::command_runner::output_free_at(path)
+    }
+
+    fn hold_free(&self, path: &Path) -> std::result::Result<bool, String> {
+        super::command_runner::hold_free_at(path)
     }
 
     fn terminate_group(&self, pgid: i32) -> std::result::Result<(), i32> {
@@ -1296,7 +1298,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             job_thread: None,
             job_control: None,
             leftovers: leftover_ids,
-            leftover_erred: HashSet::new(),
+            leftover_erred: HashMap::new(),
             unowned,
             over_bound,
             bound_erred,
@@ -1938,8 +1940,9 @@ struct Inner {
     /// these, and a run leaves once it is freed or its record shows another kind.
     leftovers: BTreeSet<RunId>,
     /// The candidates whose check has already failed once, so the audit names a failure once per
-    /// run, never once per tick.
-    leftover_erred: HashSet<RunId>,
+    /// run, never once per tick. The value says whether a cause only the attested reconcile lifts
+    /// was audited: such a cause gets its own line even after a wait was audited.
+    leftover_erred: HashMap<RunId, bool>,
     /// The ordinary runs with a recorded spawn whose record still holds a slot claim and whose
     /// output no owner of this service reads: a restart's leftovers, whatever state they were left
     /// in, and each run whose end kept its slot. Each tick reads the size of their output files.

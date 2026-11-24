@@ -8,15 +8,18 @@
 //! the queue's wait; and one lost claim of two, one lost claim beside a live run, or a record
 //! whose lock the slots read as free, refuses nothing.
 //!
-//! With the tick on: runs a restart left building in every slot are waiting, not lost, so a
-//! submit queues, the hold names the wait, and the queued run starts once the tick frees them; a
-//! waiting run beside a lost one queues too, and the hold names both; a waiting run whose group
-//! number went to a new process counts lost at the next read, so the queued run ends with the
-//! fixed text; restart-left runs whose children and groups are gone while a process outside each
-//! group holds its output count lost and deny, as do runs kept for no-eof in the same state, until
-//! those processes end and the tick frees them; runs kept for no-eof whose held pipe this service
-//! keeps no read end of are lost outright and deny until the attested reconcile frees one; and
-//! restart-left runs with no spawn recorded in every slot still deny.
+//! With the tick on: runs a restart left building in every slot are waiting, not lost, so a submit
+//! queues, the hold names the wait, and the queued run starts once the tick frees them; a waiting
+//! run beside a lost one queues too, and the hold names both; a waiting run whose group number went
+//! to a new process counts lost at the next read, so the queued run ends with the fixed text;
+//! restart-left runs whose children and groups are gone while a process outside each group holds
+//! its output are waiting, as are runs kept for no-eof in the same state, so a submit queues and
+//! the queued run starts once those processes end and the tick frees them; runs kept for no-eof
+//! whose held pipe this service keeps no read end of and that have no hold file are lost outright
+//! and deny until the attested reconcile frees one; runs whose hold file a process keeps locked
+//! wait within the limit and are lost past it, and the free lifts the refusal; runs whose hold
+//! probe fails count lost until a tick reads it and frees them; and restart-left runs with no spawn
+//! recorded in every slot still deny.
 //!
 //! The waiting limit, with time passed as unix seconds to the `_at` reads and as ends planted in
 //! the records: restart-left runs waiting in every slot are waiting a second before the limit, so a
@@ -146,8 +149,7 @@
 //! removes nothing from a folder made again. An unconfirmed name changes nothing. Raced against
 //! heavy-run's own free of the same folder, exactly one of the two removes it.
 
-use super::admission_tests::Harness;
-use super::admission_tests::{OutputProbe, closed_pipe, slot_path};
+use super::admission_tests::{Harness, HoldProbe, OutputProbe, closed_pipe, slot_path};
 use super::console::{FreeLocked, IN_FLIGHT, MAYBE_OWN};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
 use super::lock_slots_tests::{refuse_remove_dir, start_with, write_half_then_fail};
@@ -161,6 +163,7 @@ use super::operator_job_tests::{
 use super::reconcile_tests::{self, OTHER, console, events, meta, outcomes, reconcile};
 use super::restart_reconcile_tests::{AT_LOCK_LINE, cut_off_admitting};
 use super::*;
+use crate::heavy_queue::command_runner::HOLD_ID_ABSENT;
 use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF, WATCH_UNCERTAIN};
 use crate::heavy_queue::lock_slots::{GateClock, all_busy};
 use crate::heavy_queue::store::{FailWrite, Mine, PASS_MAX, ServiceId, WriteStep};
@@ -580,7 +583,7 @@ fn with_the_tick_on_restart_left_runs_with_no_spawn_recorded_in_every_slot_still
 }
 
 #[test]
-fn restart_left_runs_whose_output_an_outside_process_holds_in_every_slot_deny() {
+fn restart_left_runs_whose_output_an_outside_process_holds_in_every_slot_queue_until_it_ends() {
     let mut h = counted_ticking();
     child_lives(&h);
     *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
@@ -604,20 +607,31 @@ fn restart_left_runs_whose_output_an_outside_process_holds_in_every_slot_deny() 
             .store
             .output_path(id)
     };
-    let _holders = [
+    let holders = [
         OutputHolder::start(&output(a)),
         OutputHolder::start(&output(b)),
     ];
     children_gone(&h);
 
-    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
-    assert_eq!(h.list_as("cy").hold.as_deref(), Some(ALL_SLOTS_LOST));
-    let lost = episodes(&h);
-    assert_eq!(lost.len(), 1, "{lost:?}");
-    assert_eq!(lost[0]["ids"], ids(&[a, b]));
+    // A live holder keeps each claim waiting, so a submit queues behind them.
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued, "queued, not denied");
+    hold_naming(
+        &h,
+        "cy",
+        &["waiting for 2 restart-left or kept runs to end"],
+    );
+    assert!(episodes(&h).is_empty(), "none is lost");
     assert!(meta(&h, a).lock_released_at.is_none());
     assert!(meta(&h, b).lock_released_at.is_none());
     assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+
+    // The holders end: the tick frees both slots, and the queued run starts.
+    drop(holders);
+    assert_eq!(h.wait_starts(3), vec![a, b, c], "a freed slot admits it");
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert!(meta(&h, b).lock_released_at.is_some());
+    h.runner.finish(c);
 }
 
 /// The waiting limit the tests below set.
@@ -628,14 +642,14 @@ const LIMIT: u64 = 600;
 const MARGIN: u64 = 60;
 
 /// The slots' wait read at unix second `now`.
-fn wait_at(h: &Harness, now: u64) -> Option<SlotsWait> {
+pub(super) fn wait_at(h: &Harness, now: u64) -> Option<SlotsWait> {
     let shared = &h.service.as_ref().unwrap().shared;
     let mut inner = shared.lock();
     shared.slots_wait_at(&mut inner, now)
 }
 
 /// The episode read at unix second `now`.
-fn lost_at(h: &Harness, now: u64) -> Option<AllLost> {
+pub(super) fn lost_at(h: &Harness, now: u64) -> Option<AllLost> {
     let shared = &h.service.as_ref().unwrap().shared;
     let mut inner = shared.lock();
     shared.all_slots_lost_at(&mut inner, now)
@@ -907,7 +921,7 @@ fn runs_kept_for_no_eof_wait_within_the_waiting_limit_and_are_lost_past_it() {
 }
 
 #[test]
-fn runs_kept_for_no_eof_whose_output_an_outside_process_holds_in_every_slot_deny_until_it_ends() {
+fn runs_kept_for_no_eof_whose_output_an_outside_process_holds_in_every_slot_queue_until_it_ends() {
     let h = counted_ticking();
     // A process is left in each run's group until the holders stand, so no tick frees a run first.
     h.processes
@@ -942,34 +956,37 @@ fn runs_kept_for_no_eof_whose_output_an_outside_process_holds_in_every_slot_deny
     ];
     children_gone(&h);
 
-    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
-    assert_eq!(h.list_as("cy").hold.as_deref(), Some(ALL_SLOTS_LOST));
-    let lost = episodes(&h);
-    assert_eq!(lost.len(), 1, "{lost:?}");
-    assert_eq!(lost[0]["ids"], ids(&[a, b]));
+    // A live holder keeps each claim waiting, so a submit queues behind them.
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued, "queued, not denied");
+    hold_naming(
+        &h,
+        "cy",
+        &["waiting for 2 restart-left or kept runs to end"],
+    );
+    assert!(episodes(&h).is_empty(), "none is lost");
     assert!(meta(&h, a).lock_released_at.is_none());
     assert!(meta(&h, b).lock_released_at.is_none());
     assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
 
-    // The holders end: the tick frees both slots, and the denial lifts.
+    // The holders end: the tick frees both slots, and the queued run starts.
     drop(holders);
-    until("the tick frees the slots", || {
-        meta(&h, a).lock_released_at.is_some() && meta(&h, b).lock_released_at.is_some()
-    });
-    let d = h.submit("cy", "k2");
-    assert_eq!(h.wait_starts(3), vec![a, b, d], "a freed slot admits it");
-    assert_eq!(events(&h, "all-slots-lost-ended").len(), 1);
-    h.runner.finish(d);
+    assert_eq!(h.wait_starts(3), vec![a, b, c], "a freed slot admits it");
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert!(meta(&h, b).lock_released_at.is_some());
+    h.runner.finish(c);
 }
 
 #[test]
-fn runs_kept_for_no_eof_whose_held_pipe_is_not_kept_are_lost_outright_in_every_slot() {
+fn runs_kept_for_no_eof_with_no_held_pipe_kept_and_no_hold_file_are_lost_outright_in_every_slot() {
     let h = counted_ticking();
+    // The identity files record no hold file, as an older program wrote them.
+    h.processes.state.lock().unwrap().holds = HoldProbe::Fails(HOLD_ID_ABSENT.to_string());
     *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
     let (a, b) = two_running(&h);
     // Each run ends with no read end of its held pipe kept, as one whose watch failed does. Its
     // child is gone, its group lists empty and its output reads free, but no reading here can
-    // show the pipe's end of file, so only an operator's act frees it.
+    // show the pipe's end of file and no hold file stands in, so only an operator's act frees it.
     for (holder, id) in [("ada", a), ("bo", b)] {
         h.runner.finish_held(id, NO_EOF);
         assert!(matches!(h.wait(holder, id), Reply::End { .. }));
@@ -5185,4 +5202,83 @@ fn free_lock_refuses_while_the_lines_pid_runs_and_its_files_time_cannot_be_read(
         assert_eq!(writer["pid"], word, "{writer}");
         assert!(!dir.exists());
     }
+}
+
+#[test]
+fn runs_whose_hold_file_a_process_keeps_locked_wait_within_the_limit_and_are_lost_past_it() {
+    let h = ticking_with_limit(Some(LIMIT));
+    // A process outside each run's group keeps its hold file locked.
+    h.processes.state.lock().unwrap().holds = HoldProbe::Held;
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let (a, b) = two_running(&h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish_held(id, NO_EOF);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+    }
+    let first = meta(&h, a)
+        .ended_at
+        .unwrap()
+        .min(meta(&h, b).ended_at.unwrap());
+    let wait = wait_at(&h, first + LIMIT - 1).expect("both wait within the limit");
+    assert_eq!(wait.waiting, vec![a, b]);
+    assert!(wait.lost.is_empty(), "{wait:?}");
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued, "queued, not denied");
+    hold_naming(
+        &h,
+        "cy",
+        &["waiting for 2 restart-left or kept runs to end"],
+    );
+
+    // Past the limit both count lost for admission: the queued run ends and submits are refused.
+    let since = unix_now() - LIMIT;
+    end_at(&h, a, since);
+    end_at(&h, b, since);
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(ALL_SLOTS_LOST));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    assert_eq!(denied(&h, "cy", "k2"), ALL_SLOTS_LOST);
+    let at_limit = lost_at(&h, since + LIMIT).expect("both are lost at the limit");
+    assert_eq!(at_limit.past_limit, vec![a, b]);
+    assert!(
+        meta(&h, a).lock_released_at.is_none(),
+        "the limit frees nothing"
+    );
+
+    // The holder ends: the tick frees both slots, and the refusal lifts.
+    h.processes.state.lock().unwrap().holds = HoldProbe::Free;
+    until("the tick frees the slots", || {
+        meta(&h, a).lock_released_at.is_some() && meta(&h, b).lock_released_at.is_some()
+    });
+    let d = h.submit("cy", "k3");
+    assert_eq!(h.wait_starts(3), vec![a, b, d], "a freed slot admits it");
+    h.runner.finish(d);
+}
+
+#[test]
+fn runs_whose_hold_probe_fails_count_lost_until_a_tick_reads_it_and_frees_them() {
+    let h = counted_ticking();
+    let why = "cannot ask for the lock on the run's hold file: Too many open files (os error 24)";
+    h.processes.state.lock().unwrap().holds = HoldProbe::Fails(why.to_string());
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let (a, b) = two_running(&h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish_held(id, NO_EOF);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+    }
+    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    // The cause passes: a tick reads each hold file again and frees both.
+    h.processes.state.lock().unwrap().holds = HoldProbe::Free;
+    until("the tick frees the slots", || {
+        meta(&h, a).lock_released_at.is_some() && meta(&h, b).lock_released_at.is_some()
+    });
+    let c = h.submit("cy", "k2");
+    assert_eq!(h.wait_starts(3), vec![a, b, c], "a freed slot admits it");
+    h.runner.finish(c);
 }
