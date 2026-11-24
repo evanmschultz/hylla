@@ -31,27 +31,27 @@
 //!   its group lives, and the tick frees it once both are gone. With no child recorded, or with
 //!   its group number now given to other processes, only `reconcile <run> attest` frees it.
 //! - A run whose output a process outside its group holds is kept until that process ends, then
-//!   the tick frees it. A run whose output passed the bound refuses its holder's runs at once, and
+//!   the tick frees it; it counts as waiting meanwhile, and as lost for admission past the
+//!   waiting limit. A run whose output passed the bound refuses its holder's runs at once, and
 //!   the refusal lifts with its claim.
 //! - A run that ended with its slot kept for its group (`group-live`, `cancelled`, a stop at the
-//!   output bound or at `max_run_secs`) is freed by the tick once its group empties. A run that
-//!   ended with its slot kept because its output stayed open (`no-eof`, alone or after
-//!   `cancelled; `) lost its held pipe's read end with the service that ran it, so nothing can
-//!   show that pipe's end of file: neither the tick nor a plain reconcile frees it, and only
-//!   `reconcile <run> attest` does, as below. A release that failed is freed by a plain
-//!   reconcile. Every other kept reason the runners and the
-//!   service write has no recorded proof: a plain reconcile refuses and names
-//!   `reconcile <run> attest`, which refuses while the recorded child or its group lives, and
-//!   frees the run's exact lock line once both are gone, or at once when no spawn was recorded.
-//!   A cancel whose own evidence kept the claim records `cancelled; <reason>`, and is freed as
-//!   that reason is; a cancel that won over a logged run whose child record was not saved records
-//!   `cancelled; child-unlogged`, so the tick never frees it on its group alone. A run kept for
-//!   its group whose group number a new process took is never freed by the tick; a plain
-//!   reconcile refuses and names the attested form, which frees it.
-//!   A start whose spawn was not attempted, whose release then failed, keeps that proof, and a
-//!   plain reconcile frees it on it; the tick does not. A start whose runner said spawn not
-//!   attempted while a doubt stands records `start failed: ...; <doubt>`, is an uncertain start
-//!   with no spawn recorded, and only `reconcile <run> attest` frees it.
+//!   output bound or at `max_run_secs`) is freed by the tick once its group empties and its output
+//!   and hold file read free. A run that ended with its slot kept because its output stayed open
+//!   (`no-eof`, alone or after `cancelled; `) lost its held pipe's read end with the service that
+//!   ran it; its hold file stands in for the pipe, so the tick frees it once its group empties and
+//!   its output and hold file read free. A release that failed is freed by a plain reconcile. Every
+//!   other kept reason the runners and the service write has no recorded proof: a plain reconcile
+//!   refuses and names `reconcile <run> attest`, which refuses while the recorded child or its
+//!   group lives, and frees the run's exact lock line once both are gone, or at once when no spawn
+//!   was recorded. A cancel whose own evidence kept the claim records `cancelled; <reason>`, and is
+//!   freed as that reason is; a cancel that won over a logged run whose child record was not saved
+//!   records `cancelled; child-unlogged`, so the tick never frees it on its group alone. A run kept
+//!   for its group whose group number a new process took is never freed by the tick; a plain
+//!   reconcile refuses and names the attested form, which frees it. A start whose spawn was not
+//!   attempted, whose release then failed, keeps that proof, and a plain reconcile frees it on it;
+//!   the tick does not. A start whose runner said spawn not attempted while a doubt stands records
+//!   `start failed: ...; <doubt>`, is an uncertain start with no spawn recorded, and only
+//!   `reconcile <run> attest` frees it.
 //! - A run the scheduler's stop cancels while it is admitting keeps a claim that names no slot,
 //!   after its take: the start line and `held` name it, and `reconcile <run> attest` finds its
 //!   line by a search of the slot locks and frees it. Its slot is held meanwhile; the other admits.
@@ -137,6 +137,17 @@
 //! - A lock with this service's id that names a run more than [`PASS_MAX`] above the counter, as
 //!   any process of this user can write, moves no counter: the start line names it, a take never
 //!   gives out its number, the other slot admits at once, and `reconcile <run> attest` frees it.
+//! - The hold file, read for a claim kept for `no-eof`, for `cancelled; no-eof`, for its group,
+//!   and for a run found running ([`Left::Hold`], [`hold_walk`]): each hold reading (free, held,
+//!   not the child's file, and an identity file of two numbers, which an older program wrote with
+//!   no hold file) crossed with the output's (free, held). A process that keeps either file locked
+//!   keeps the claim waiting until the waiting limit, then lost for admission only, and the tick
+//!   frees it once that process ends. A hold file not shown to be the child's is lost at once and
+//!   only `reconcile <run> attest` frees it; so is a claim kept for `no-eof` or for its group
+//!   whose run has no hold file, while a run found running with no hold file keeps the output's
+//!   proof alone. A hold file made with no identity file beside it, by a start cut off inside the
+//!   making of its output, is a spawn never recorded, freed only on the operator's word. A lost
+//!   service id file changes nothing of a hold file's proof.
 //!
 //! States this code cannot leave, so they have no variant:
 //!
@@ -153,16 +164,18 @@
 use std::any::Any;
 use std::sync::atomic::AtomicU64;
 
-use super::admission_tests::{Harness, OutputProbe, slot_path};
+use super::admission_tests::{Harness, HoldProbe, OutputProbe, slot_path};
 use super::console::{OUTPUT_HELD, group_kept, output_kept};
 use super::leftover_tick_tests::{
-    OutputHolder, PGID, PID, START, child_lives, grow_output, lost_run, tick,
+    OutputHolder, PGID, PID, START, child_lives, grow_output, lost_run, output_of, tick,
 };
 use super::lock_slots_tests::{
     mounted, plenty, refuse_remove_dir, start_with, wait_for_hold, write_half_then_fail,
 };
 use super::lost_slots::OTHERS_PAST_LIMIT;
-use super::lost_slots_tests::{denied, record_path, spoil_record, unreadable_end_lines};
+use super::lost_slots_tests::{
+    denied, lost_at, record_path, spoil_record, unreadable_end_lines, wait_at,
+};
 use super::operator_job_tests::{
     ORCH, accepted, active, exits_3, gated, harness_job, hold_at, job_holds, job_run_left_in,
     job_run_marked_in, job_waits, kept as kept_hold, leaves_its_marker, leaves_its_output_open,
@@ -171,6 +184,7 @@ use super::operator_job_tests::{
 use super::reconcile_tests::{OTHER, console, events, meta, reconcile};
 use super::restart_reconcile_tests::{AT_LOCK_LINE, cut_off_admitting};
 use super::*;
+use crate::heavy_queue::command_runner::{HOLD_ID_ABSENT, HOLD_REPLACED, OUTPUT_ID_MISSING};
 use crate::heavy_queue::fixture_runner::{self as fixture, HeldReason};
 use crate::heavy_queue::lock_slots::{
     GATE_ON, GATE_PAST_LIMIT, GATE_PAST_LIMIT_EVENT, GateClock, LockSlots, Probe,
@@ -274,6 +288,14 @@ enum Left {
     OwnIdFarAbove,
     /// An operator job's run, started strict or beside.
     Job(Job, JobForm),
+    /// A claim whose free reads the hold file, with how its hold file and its output read.
+    Hold(HoldClaim, HoldRow, OutputRow),
+    /// A run cut off spawning inside the making of its output: its hold file stands, with no
+    /// identity file beside it.
+    SpawningHoldNoId,
+    /// The service id file lost while a lock with that id stands for a run left running, whose
+    /// hold file stands.
+    ServiceIdLostHoldFile,
 }
 
 /// Why an ended run kept its slot: each held reason the runners and the service record.
@@ -344,6 +366,41 @@ enum JobForm {
     Beside,
 }
 
+/// A claim whose free after a restart reads the run's hold file beside its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldClaim {
+    /// Ended with its slot kept for `no-eof`.
+    NoEof,
+    /// Ended with its slot kept for `cancelled; no-eof`.
+    CancelledNoEof,
+    /// Ended with its slot kept for its group (`group-live`).
+    GroupLive,
+    /// Found running by the restart.
+    Running,
+}
+
+/// How the run's hold file reads after the restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldRow {
+    /// No open copy holds a lock.
+    Free,
+    /// A process outside the run's group keeps it locked.
+    Held,
+    /// The file at its path is not the one the child got.
+    Unproven,
+    /// The identity file has two numbers: an older program started the run with no hold file.
+    OldId,
+}
+
+/// How the run's output file reads after the restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputRow {
+    /// No process holds it.
+    Free,
+    /// A process outside the run's group holds it.
+    Held,
+}
+
 impl Left {
     const FIRST: Self = Self::Queued;
     /// The index of the first kept end.
@@ -352,8 +409,10 @@ impl Left {
     const AFTER_KEPT: usize = Self::KEPT + KeptFor::COUNT;
     /// The index of the first operator job state.
     const JOBS: usize = Self::AFTER_KEPT + 30;
+    /// The index of the first state the hold probe reads.
+    const HOLDS: usize = Self::JOBS + 2 * Job::COUNT;
     /// How many states the table lists.
-    const COUNT: usize = Self::JOBS + 2 * Job::COUNT;
+    const COUNT: usize = Self::HOLDS + HoldClaim::COUNT * HoldRow::COUNT * OutputRow::COUNT + 2;
 
     /// This state's place in the table, which the walk meets in order.
     const fn index(self) -> usize {
@@ -406,6 +465,15 @@ impl Left {
                 };
                 Self::JOBS + 2 * job.index() + form
             }
+            Self::Hold(claim, hold, output) => {
+                let rows = HoldRow::COUNT * OutputRow::COUNT;
+                Self::HOLDS
+                    + claim.index() * rows
+                    + hold.index() * OutputRow::COUNT
+                    + output.index()
+            }
+            Self::SpawningHoldNoId => Self::COUNT - 2,
+            Self::ServiceIdLostHoldFile => Self::COUNT - 1,
         }
     }
 
@@ -459,9 +527,130 @@ impl Left {
             Self::Job(job, JobForm::Strict) => Self::Job(job, JobForm::Beside),
             Self::Job(job, JobForm::Beside) => match job.next() {
                 Some(job) => Self::Job(job, JobForm::Strict),
-                None => return None,
+                None => Self::Hold(HoldClaim::NoEof, HoldRow::Free, OutputRow::Free),
             },
+            Self::Hold(claim, hold, OutputRow::Free) => Self::Hold(claim, hold, OutputRow::Held),
+            Self::Hold(claim, hold, OutputRow::Held) => match (hold.next(), claim.next()) {
+                (Some(hold), _) => Self::Hold(claim, hold, OutputRow::Free),
+                (None, Some(claim)) => Self::Hold(claim, HoldRow::Free, OutputRow::Free),
+                (None, None) => Self::SpawningHoldNoId,
+            },
+            Self::SpawningHoldNoId => Self::ServiceIdLostHoldFile,
+            Self::ServiceIdLostHoldFile => return None,
         })
+    }
+}
+
+impl HoldClaim {
+    const COUNT: usize = 4;
+
+    const fn index(self) -> usize {
+        match self {
+            Self::NoEof => 0,
+            Self::CancelledNoEof => 1,
+            Self::GroupLive => 2,
+            Self::Running => 3,
+        }
+    }
+
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::NoEof => Some(Self::CancelledNoEof),
+            Self::CancelledNoEof => Some(Self::GroupLive),
+            Self::GroupLive => Some(Self::Running),
+            Self::Running => None,
+        }
+    }
+
+    /// The kept reason of an ended claim, or `None` for a run the restart found running.
+    const fn kept_for(self) -> Option<KeptFor> {
+        match self {
+            Self::NoEof => Some(KeptFor::NoEof),
+            Self::CancelledNoEof => Some(KeptFor::CancelledNoEof),
+            Self::GroupLive => Some(KeptFor::GroupLive),
+            Self::Running => None,
+        }
+    }
+
+    /// Whether the tick frees the claim once its group empties and whatever keeps its files
+    /// locked ends, with its hold file reading `hold`. A run found running and started with no
+    /// hold file keeps the output's proof alone.
+    const fn tick_frees(self, hold: HoldRow) -> bool {
+        match self.kept_for() {
+            Some(why) => why.tick_frees(hold),
+            None => match hold {
+                HoldRow::Free | HoldRow::Held | HoldRow::OldId => true,
+                HoldRow::Unproven => false,
+            },
+        }
+    }
+
+    /// The evidence kind of the tick's free.
+    const fn freed_as(self) -> &'static str {
+        match self {
+            Self::NoEof | Self::CancelledNoEof => "held-file-free",
+            Self::GroupLive => "held-group-ended",
+            Self::Running => "restart-group-ended",
+        }
+    }
+}
+
+impl HoldRow {
+    const COUNT: usize = 4;
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Free => 0,
+            Self::Held => 1,
+            Self::Unproven => 2,
+            Self::OldId => 3,
+        }
+    }
+
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::Free => Some(Self::Held),
+            Self::Held => Some(Self::Unproven),
+            Self::Unproven => Some(Self::OldId),
+            Self::OldId => None,
+        }
+    }
+
+    /// Whether a later reading can show the hold file free: it can be read, held or not.
+    const fn read(self) -> bool {
+        match self {
+            Self::Free | Self::Held => true,
+            Self::Unproven | Self::OldId => false,
+        }
+    }
+
+    /// The stand-in table's answer for this row.
+    fn probe(self) -> HoldProbe {
+        match self {
+            Self::Free => HoldProbe::Free,
+            Self::Held => HoldProbe::Held,
+            Self::Unproven => HoldProbe::Fails(HOLD_REPLACED.to_string()),
+            Self::OldId => HoldProbe::Fails(HOLD_ID_ABSENT.to_string()),
+        }
+    }
+}
+
+impl OutputRow {
+    const COUNT: usize = 2;
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Free => 0,
+            Self::Held => 1,
+        }
+    }
+
+    /// The stand-in table's answer for this row.
+    const fn probe(self) -> OutputProbe {
+        match self {
+            Self::Free => OutputProbe::Free,
+            Self::Held => OutputProbe::Held,
+        }
     }
 }
 
@@ -563,19 +752,22 @@ impl KeptFor {
         }
     }
 
-    /// Whether the tick frees the kept slot once the run's group empties. A run kept for `no-eof`
-    /// is not among them after a restart: its held pipe's read end went with the service that ran
-    /// it, so nothing can show that pipe's end of file.
-    const fn tick_frees(self) -> bool {
+    /// Whether the tick frees the kept slot once the run's group empties and whatever keeps its
+    /// hold file locked ends, with the hold file reading `hold` after the restart. A run kept for
+    /// its group or for `no-eof` is among them while its hold file can be read; a run kept for
+    /// `no-eof` lost its held pipe's read end with the service that ran it, and the hold file
+    /// stands in for it. One started with no hold file, or whose hold file is not shown to be its
+    /// child's, is not.
+    const fn tick_frees(self, hold: HoldRow) -> bool {
         match self {
             Self::GroupLive
             | Self::Cancelled
             | Self::CancelledGroupLive
             | Self::OutputStopped
-            | Self::RunLimited => true,
-            Self::NoEof
-            | Self::CancelledNoEof
-            | Self::NotExited
+            | Self::RunLimited
+            | Self::NoEof
+            | Self::CancelledNoEof => hold.read(),
+            Self::NotExited
             | Self::NotOurChild
             | Self::ChildUnlogged
             | Self::WatchUncertain
@@ -594,13 +786,19 @@ impl KeptFor {
         }
     }
 
-    /// Whether only the attested form frees the kept slot: no recorded proof covers it, or, for a
-    /// run kept for `no-eof`, no reading after a restart can complete its proof.
-    const fn attest_frees(self) -> bool {
+    /// Whether only the attested form frees the kept slot, with the hold file reading `hold` after
+    /// the restart: no recorded proof covers it, or, for a run kept for its group or for `no-eof`,
+    /// no reading of its hold file can complete its proof.
+    const fn attest_frees(self, hold: HoldRow) -> bool {
         match self {
-            Self::NoEof
-            | Self::CancelledNoEof
-            | Self::NotExited
+            Self::GroupLive
+            | Self::Cancelled
+            | Self::CancelledGroupLive
+            | Self::OutputStopped
+            | Self::RunLimited
+            | Self::NoEof
+            | Self::CancelledNoEof => !hold.read(),
+            Self::NotExited
             | Self::NotOurChild
             | Self::ChildUnlogged
             | Self::WatchUncertain
@@ -615,12 +813,7 @@ impl KeptFor {
             | Self::CancelledOwnerFailed
             | Self::CancelledChildUnlogged
             | Self::StartFailedDoubt => true,
-            Self::GroupLive
-            | Self::Cancelled
-            | Self::CancelledGroupLive
-            | Self::OutputStopped
-            | Self::RunLimited
-            | Self::ReleaseFailed => false,
+            Self::ReleaseFailed => false,
         }
     }
 
@@ -676,6 +869,8 @@ enum Family {
     Ends,
     /// An operator job.
     Jobs,
+    /// A claim whose free reads the hold file.
+    Holds,
 }
 
 impl Left {
@@ -692,7 +887,8 @@ impl Left {
             | Self::RunningChildGone
             | Self::RunningGroupReused
             | Self::OutputHeldOutside
-            | Self::OutputPastBound => Family::Runs,
+            | Self::OutputPastBound
+            | Self::SpawningHoldNoId => Family::Runs,
             Self::EndedKept(_) => Family::Kept,
             Self::ReleaseUnrecorded
             | Self::AdmissionFailedTaken
@@ -716,7 +912,8 @@ impl Left {
             | Self::AdmittingOwnNoIdLine
             | Self::OtherPastLimitBesideWaiting
             | Self::FreeLockCutOff
-            | Self::OwnIdFarAbove => Family::Slots,
+            | Self::OwnIdFarAbove
+            | Self::ServiceIdLostHoldFile => Family::Slots,
             Self::EndedKeptGroupReused
             | Self::SchedulerStoppedAdmitting
             | Self::ReleaseFailedNotSpawned
@@ -725,6 +922,7 @@ impl Left {
             | Self::SetAsideKept
             | Self::SetAsideReleased => Family::Ends,
             Self::Job(..) => Family::Jobs,
+            Self::Hold(..) => Family::Holds,
         }
     }
 }
@@ -782,6 +980,11 @@ fn every_state_of_a_half_recorded_end_or_holder_is_walked_and_bounded_or_named()
 #[test]
 fn every_state_of_an_operator_job_a_restart_can_leave_is_walked_and_bounded_or_named() {
     walk_family(Family::Jobs);
+}
+
+#[test]
+fn every_state_the_hold_probe_reads_after_a_restart_is_walked_and_bounded_or_named() {
+    walk_family(Family::Holds);
 }
 
 /// The rows of each held reason the runners write: the reason alone, and `cancelled; <reason>`
@@ -885,16 +1088,23 @@ fn rows_of(state: State) -> &'static [Left] {
             Left::AdmittingTmpOnlyFolder,
             Left::AdmittingOwnNoIdLine,
         ],
-        State::Spawning => &[Left::SpawningRecorded, Left::SpawningUnrecorded],
+        State::Spawning => &[
+            Left::SpawningRecorded,
+            Left::SpawningUnrecorded,
+            Left::SpawningHoldNoId,
+        ],
         State::Running => &[
             Left::RunningChildAlive,
             Left::RunningChildGone,
             Left::RunningGroupReused,
             Left::OutputHeldOutside,
             Left::OutputPastBound,
+            Left::ServiceIdLostHoldFile,
         ],
         State::Ok => &[
             Left::EndedKept(KeptFor::GroupLive),
+            Left::Hold(HoldClaim::NoEof, HoldRow::Free, OutputRow::Free),
+            Left::Hold(HoldClaim::GroupLive, HoldRow::Held, OutputRow::Free),
             Left::ReleaseUnrecorded,
             Left::EndedKeptGroupReused,
             Left::HolderLeftConfig,
@@ -907,6 +1117,7 @@ fn rows_of(state: State) -> &'static [Left] {
         ],
         State::Cancelled => &[
             Left::EndedKept(KeptFor::Cancelled),
+            Left::Hold(HoldClaim::CancelledNoEof, HoldRow::OldId, OutputRow::Free),
             Left::AdmissionFailedTaken,
             Left::TakePanicked,
             Left::SchedulerStoppedAdmitting,
@@ -914,6 +1125,7 @@ fn rows_of(state: State) -> &'static [Left] {
         ],
         // The second restart of a walk that crashed first finds the run lost.
         State::Lost => &[
+            Left::Hold(HoldClaim::Running, HoldRow::Held, OutputRow::Held),
             Left::SpawningRecorded,
             Left::SpawningUnrecorded,
             Left::RunningChildAlive,
@@ -995,6 +1207,9 @@ fn walk(state: Left) {
         Left::FreeLockCutOff => free_lock_cut_off(),
         Left::OwnIdFarAbove => own_id_far_above(),
         Left::Job(job, form) => job_walk(job, form),
+        Left::Hold(claim, hold, output) => hold_walk(claim, hold, output),
+        Left::SpawningHoldNoId => spawning_hold_no_id(),
+        Left::ServiceIdLostHoldFile => service_id_lost_hold_file(),
     }
 }
 
@@ -1287,9 +1502,11 @@ fn output_held_outside() {
     assert_eq!(failed.len(), 1, "audited once: {failed:?}");
     let error = failed[0]["error"].as_str().unwrap_or_default();
     assert!(error.contains(OUTPUT_HELD), "{error}");
+    // A held output keeps the claim waiting, not lost: the tick frees it once its holder ends.
     let shown = console(&h, "held\n");
     assert!(
-        shown.contains("  output: a process holds the file now"),
+        shown.contains("  output: a process holds the file now")
+            && shown.contains("  waits: a process keeps the run's hold file or output locked"),
         "{shown}"
     );
     drop(holder);
@@ -1377,7 +1594,9 @@ fn end_kept(h: &Harness, why: KeptFor) -> RunId {
 
 fn ended_kept(why: KeptFor) {
     let mut h = ordinary();
-    if why.attest_frees() {
+    // The stand-in table reads every hold file free unless a row says otherwise.
+    let hold = HoldRow::Free;
+    if why.attest_frees(hold) {
         // The attested form frees only a lock line in the run's holder form, as a take writes it.
         h.slots.state.lock().unwrap().whole_lines = true;
     }
@@ -1392,7 +1611,7 @@ fn ended_kept(why: KeptFor) {
     let recorded = meta(&h, a);
     assert_eq!(recorded.held, Some(why.held()), "{recorded:?}");
     let held = recorded.held.as_deref();
-    assert_eq!(group_kept(held), why.tick_frees());
+    assert_eq!(group_kept(held) || output_kept(held), why.tick_frees(hold));
     assert_eq!(output_kept(held), why.kept_for_output());
     restart_ticking(&mut h);
     let started = start_line(&h, a);
@@ -1403,7 +1622,7 @@ fn ended_kept(why: KeptFor) {
     named_in_held(&h, a);
     let b = admitted_at_once(&h, "bo", "k1");
     never_by_the_tick(&h, a);
-    if why.tick_frees() {
+    if why.tick_frees(hold) {
         h.processes.state.lock().unwrap().groups.clear();
         freed_by_the_tick(&h, a);
     } else if why == KeptFor::ReleaseFailed {
@@ -1412,7 +1631,7 @@ fn ended_kept(why: KeptFor) {
             out.contains(&format!("{a}: released its lock and recorded it free")),
             "{out}"
         );
-    } else if why.attest_frees() {
+    } else if why.attest_frees(hold) {
         attested_once_the_run_is_gone(&h, a, why);
     } else {
         panic!("{why:?}: no free is walked");
@@ -1420,11 +1639,11 @@ fn ended_kept(why: KeptFor) {
     h.runner.finish(b);
 }
 
-/// Ended run `id`, kept for `why`, which only the attested form frees (no recorded proof covers it,
-/// or, for `no-eof`, no reading after a restart can complete its proof): a plain reconcile refuses
-/// and names the attested form. Where a spawn is recorded, the attested form refuses while the run's group lists
-/// a member and while its child lives. Once both are gone, or at once when no spawn is recorded,
-/// it frees the run's exact lock line, and its slot admits.
+/// Ended run `id`, kept for `why`, which only the attested form frees (no recorded proof covers
+/// it): a plain reconcile refuses and names the attested form. Where a spawn is recorded, the
+/// attested form refuses while the run's group lists a member and while its child lives. Once
+/// both are gone, or at once when no spawn is recorded, it frees the run's exact lock line, and
+/// its slot admits.
 fn attested_once_the_run_is_gone(h: &Harness, id: RunId, why: KeptFor) {
     let out = reconcile(h, id);
     assert!(
@@ -1478,6 +1697,218 @@ fn attested_once_the_run_is_gone(h: &Harness, id: RunId, why: KeptFor) {
     );
     let c = admitted_at_once(h, "cy", "k1");
     h.runner.finish(c);
+}
+
+/// The stand-in table reads every hold file as `hold` and every output file as `output`.
+fn probes_read(h: &Harness, hold: HoldProbe, output: OutputProbe) {
+    let mut procs = h.processes.state.lock().unwrap();
+    procs.holds = hold;
+    procs.outputs = output;
+}
+
+/// The `leftover-freed` line of run `id`.
+fn freed_line(h: &Harness, id: RunId) -> Value {
+    events(h, "leftover-freed")
+        .into_iter()
+        .find(|line| line["id"] == id.to_string())
+        .unwrap_or_else(|| panic!("no leftover-freed line of {id}"))
+}
+
+/// Two claims of `claim`, ada's and bo's, one in each slot, each with its child recorded, built
+/// through the seams the single-case tests use; then the service starts again, the hold and
+/// output probes read `hold` and `output`, and every recorded child and group is gone.
+///
+/// A hold file that can be read frees by the tick, and so does a run found running whose
+/// identity file records no hold file, which keeps the output's proof alone. While a process
+/// keeps the hold file or the output locked, both claims wait: they count waiting at one second
+/// before the waiting limit and lost for admission at it, `held` names the wait, the hold file
+/// and the limit, and the tick frees both once that process ends, its evidence naming the hold
+/// probe's reading. A hold file not shown to be the child's, and a claim kept for `no-eof` or for
+/// its group whose run was started with no hold file, is lost at once: every submit is refused,
+/// the tick never frees it, the first audits its failed check once, a plain reconcile names the
+/// attested form, and the attested form frees it.
+fn hold_walk(claim: HoldClaim, hold: HoldRow, output: OutputRow) {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    match claim.kept_for() {
+        // A process is left in each run's group; the child itself is gone.
+        Some(_) => {
+            h.processes
+                .state
+                .lock()
+                .unwrap()
+                .groups
+                .insert(PGID, vec![PID + 1]);
+        }
+        None => child_lives(&h),
+    }
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    match claim.kept_for() {
+        Some(why) => {
+            for (holder, id) in [("ada", a), ("bo", b)] {
+                if why == KeptFor::CancelledNoEof {
+                    h.runner.finish_cancelled_held(id, &why.held());
+                } else {
+                    h.runner.finish_held(id, &why.held());
+                }
+                assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+                assert_eq!(meta(&h, id).held, Some(why.held()));
+            }
+        }
+        None => h.restart_after_crash(),
+    }
+    restart_ticking(&mut h);
+    let hold_path = crate::heavy_queue::store::hold_path(&output_of(&h, a));
+    probes_read(&h, hold.probe(), output.probe());
+    start_line(&h, a);
+    named_in_held(&h, a);
+    never_by_the_tick(&h, a);
+    child_gone(&h);
+
+    if !claim.tick_frees(hold) {
+        assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+        never_by_the_tick(&h, a);
+        let failed = check_failures(&h, a);
+        let audited = usize::from(hold == HoldRow::Unproven);
+        assert_eq!(failed.len(), audited, "audited once at most: {failed:?}");
+        let out = reconcile(&h, a);
+        assert!(
+            out.contains("refused, nothing changed")
+                && out.contains(&format!("reconcile {a} attest")),
+            "{out}"
+        );
+        let out = attest(&h, a);
+        assert!(out.contains("recorded it free on your word"), "{out}");
+        let c = admitted_at_once(&h, "cy", "k2");
+        h.runner.finish(c);
+        return;
+    }
+
+    if hold == HoldRow::Held || output == OutputRow::Held {
+        never_by_the_tick(&h, a);
+        let limit = h.config.waiting_limit_secs;
+        let end = |id| meta(&h, id).ended_at.expect("an end is recorded");
+        let since = end(a).min(end(b));
+        let wait = wait_at(&h, since + limit - 1).expect("both wait within the limit");
+        assert_eq!(wait.waiting, vec![a, b]);
+        assert!(wait.lost.is_empty(), "{wait:?}");
+        let shown = console(&h, "held\n");
+        assert!(
+            shown.contains("  waits: a process keeps the run's hold file or output locked")
+                && shown.contains(&hold_path.display().to_string())
+                && shown.contains(&format!("waiting limit of {limit}s")),
+            "{shown}"
+        );
+        let at_limit = lost_at(&h, since + limit).expect("both are lost at the limit");
+        assert_eq!(at_limit.past_limit, vec![a, b]);
+        // Whatever kept the files locked ends. A hold file that was not held reads as before.
+        let after = if hold == HoldRow::Held {
+            HoldRow::Free
+        } else {
+            hold
+        };
+        probes_read(&h, after.probe(), OutputRow::Free.probe());
+    }
+    freed_by_the_tick(&h, a);
+    freed_by_the_tick(&h, b);
+    let freed = freed_line(&h, a);
+    assert_eq!(freed["kind"], claim.freed_as(), "{freed}");
+    let hold_free = if hold == HoldRow::OldId {
+        Value::Null
+    } else {
+        json!(true)
+    };
+    assert_eq!(freed["evidence"]["hold_free"], hold_free, "{freed}");
+    assert_eq!(freed["evidence"]["output_free"], true, "{freed}");
+    if claim.kept_for().is_some_and(KeptFor::kept_for_output) {
+        assert!(freed["evidence"]["pipe_eof"].is_null(), "{freed}");
+    }
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(c);
+}
+
+/// Ada's run cut off spawning inside the making of its output: its hold file stands, its identity
+/// file was never written, and no child was recorded. The probes read the real files: `held`
+/// names the missing identity file as the hold file's reading, the tick never frees the run, and
+/// the attested reconcile frees it; the other slot admits at once.
+fn spawning_hold_no_id() {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    // The start's running write fails, so the record stays spawning.
+    h.fail_next_write(FailWrite {
+        into: State::Running,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let output = output_of(&h, a);
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    fs::write(crate::heavy_queue::store::hold_path(&output), "").unwrap();
+    h.restart_after_crash();
+    restart_ticking(&mut h);
+    probes_read(&h, HoldProbe::Real, OutputProbe::Real);
+    let left = meta(&h, a);
+    assert_eq!(left.interrupted, Some(State::Spawning), "{left:?}");
+    assert!(left.child_pid.is_none(), "{left:?}");
+    let started = start_line(&h, a);
+    assert!(
+        started.contains(&format!(
+            "no spawn was recorded, so only reconcile {a} attest at the console frees it"
+        )),
+        "{started}"
+    );
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("  hold: {OUTPUT_ID_MISSING}")),
+        "{shown}"
+    );
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = attest(&h, a);
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    h.runner.finish(b);
+}
+
+/// Ada's run left running by a crash, its output and hold file made as a start makes them, and
+/// the service id file lost at the crash. The new id changes nothing of the run's own proof: its
+/// hold file is found by the run's folder and checked by inode, so the tick frees it once its
+/// child is gone, by its exact lock line, with the hold probe's reading in its evidence.
+fn service_id_lost_hold_file() {
+    let mut h = ordinary();
+    child_lives(&h);
+    let file = service_id_file(&h);
+    let (a, line) = lost_run(&mut h, |h| {
+        let id = h.runner.starts()[0];
+        drop(crate::heavy_queue::command_runner::open_output(&output_of(h, id)).unwrap());
+        fs::remove_file(&file).unwrap();
+    });
+    restart_ticking(&mut h);
+    probes_read(&h, HoldProbe::Real, OutputProbe::Real);
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("  hold: no process keeps the run's hold file locked now"),
+        "{shown}"
+    );
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    child_gone(&h);
+    freed_by_the_tick(&h, a);
+    let freed = freed_line(&h, a);
+    assert_eq!(freed["kind"], "restart-group-ended", "{freed}");
+    assert_eq!(freed["evidence"]["hold_free"], true, "{freed}");
+    assert_eq!(
+        h.slots.state.lock().unwrap().releases.last(),
+        Some(&line),
+        "by its exact bytes"
+    );
+    h.runner.finish(b);
 }
 
 fn all_slots_lost() {

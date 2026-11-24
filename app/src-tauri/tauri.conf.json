@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Hylla",
   "mainBinaryName": "Hylla",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "identifier": "app.hylla",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -25,10 +25,10 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost blob:; media-src 'self' asset: https://asset.localhost blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost asset: https: http://localhost:* http://127.0.0.1:*; frame-src 'self' http: https: asset: https://asset.localhost; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost blob:; media-src 'self' asset: https://asset.localhost blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost asset: https: http://localhost:* http://127.0.0.1:*; frame-src 'self' http: https:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["**"]
+        "scope": ["**/*.[pP][nN][gG]","**/*.[jJ][pP][gG]","**/*.[jJ][pP][eE][gG]","**/*.[gG][iI][fF]","**/*.[wW][eE][bB][pP]","**/*.[iI][cC][oO]","**/*.[hH][eE][iI][cC]","**/*.[hH][eE][iI][fF]","**/*.[aA][pP][nN][gG]","**/*.[aA][vV][iI][fF]","**/*.[bB][mM][pP]","**/*.[tT][iI][fF]","**/*.[tT][iI][fF][fF]","**/*.[mM][pP]4","**/*.[wW][eE][bB][mM]","**/*.[oO][gG][gG]","**/*.[mM][oO][vV]","**/*.[mM][pP]3","**/*.[wW][aA][vV]","**/*.[fF][lL][aA][cC]","**/*.[aA][aA][cC]","**/*.[mM]4[aA]","**/*.[pP][dD][fF]","**/*.[jJ][sS][oO][nN]","**/*.[hH][yY][lL][lL][aA]-[tT][hH][eE][mM][eE]","**/*.[tT][eE][rR][aA][xX]-[tT][hH][eE][mM][eE]"]
       }
     }
   },

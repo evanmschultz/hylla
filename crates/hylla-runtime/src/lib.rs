@@ -34,7 +34,7 @@ mod agent_start;
 pub mod board_connection;
 pub mod command_run;
 
-/// Core host: the functions the core calls at its start and on each tick, and a host for tests.
+/// Core host: the functions the core calls at its start and on each tick, the real host that calls them, and a host for tests.
 pub mod core_host;
 
 /// End decision: whether Hylla may end an agent by itself, from facts the caller passes in.

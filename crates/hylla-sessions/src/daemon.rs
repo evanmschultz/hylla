@@ -320,7 +320,7 @@ pub(crate) struct Core {
     /// Sessions a person closed in this daemon's life, so an app relaunched
     /// after the session is gone can tell a closed terminal, whose saved tab
     /// goes, from one whose shell ended some other way, whose tab stays and
-    /// says so (DL-661). Taken off again when a new session takes the name.
+    /// says so. Taken off again when a new session takes the name.
     pub(crate) closed: Mutex<BTreeSet<String>>,
 }
 
@@ -737,7 +737,7 @@ pub(crate) struct About {
     #[serde(default)]
     pub(crate) name: Option<String>,
     /// The device with control: the terminal's own state, so it outlives
-    /// every app and link that draws it (DL-660).
+    /// every app and link that draws it.
     #[serde(default)]
     pub(crate) owner: Option<Owner>,
     #[serde(default)]
