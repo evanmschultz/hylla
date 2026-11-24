@@ -3866,12 +3866,18 @@ mod tests {
                 std::fs::copy(&ladder_path, &path).expect("copy the earlier format");
             }
             let utf8 = camino::Utf8PathBuf::from_path_buf(path.clone()).expect("utf8");
-            // A phone link saved before the newest step: it lacks the repaint wait limit, and
-            // its hold is longer than any shipped wait, so the step must give the hold's value.
+            // Before the repaint step, the wait must be derived from this long hold.
+            // From that step on, later migrations must preserve an explicit wait.
             let mut saved =
                 serde_json::to_value(crate::shipped_phone_link().expect("shipped")).expect("json");
             let tuning = saved["tuning"].as_object_mut().expect("tuning");
-            tuning.remove("repaint_wait_limit_ms").expect("the field");
+            let expected_wait = if format < PHONE_LINK_REPAINT_WAIT_STEP {
+                tuning.remove("repaint_wait_limit_ms").expect("the field");
+                3_600_000
+            } else {
+                tuning.insert("repaint_wait_limit_ms".to_owned(), 3_700_000.into());
+                3_700_000
+            };
             tuning.insert("repaint_hold_ms".to_owned(), 3_600_000.into());
             let seeded = rusqlite::Connection::open(&path)
                 .expect("a plain connection")
@@ -3898,7 +3904,7 @@ mod tests {
                     link.tuning.repaint_hold_ms,
                     link.tuning.repaint_wait_limit_ms
                 )),
-                seeded.then_some((3_600_000, 3_600_000)),
+                seeded.then_some((3_600_000, expected_wait)),
                 "format {format}: the phone link read through the opened handle"
             );
             drop(db);
