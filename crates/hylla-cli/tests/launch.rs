@@ -359,8 +359,8 @@ async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     assert_eq!(root.written("type"), "builder");
 }
 
-/// A launch by the name of a saved start binds that record and makes no other: one record in
-/// all, ended. The program runs in the record's start folder, not in the folder `hylla` was
+/// `--saved` with the name of a saved start binds that record and makes no other: one record
+/// in all, ended. The program runs in the record's start folder, not in the folder `hylla` was
 /// run from.
 ///
 /// Red: in `launch_watched` in `crates/hylla-runtime/src/launch.rs`, change
@@ -376,7 +376,7 @@ async fn a_saved_start_is_bound_and_no_new_record_is_made() {
     let saved = root.base.join("saved");
     std::fs::create_dir_all(&saved).expect("the saved start folder");
     root.draw(NAME, &saved).await;
-    let launched = root.run(&["launch", &format!("--name={NAME}")]);
+    let launched = root.run(&["launch", &format!("--saved={NAME}")]);
     assert_eq!(launched.status.code(), Some(0), "{}", stderr_of(&launched));
     let record = root.the_one_ended_record().await;
     assert_eq!(record.agent.name, NAME);
@@ -387,17 +387,17 @@ async fn a_saved_start_is_bound_and_no_new_record_is_made() {
     );
 }
 
-/// A name that starts with a hyphen, given in the `=` form, reaches the core as the name. No
-/// record holds it, so the core stops loudly and names it.
+/// A saved name that starts with a hyphen, given in the `=` form, reaches the core as the name.
+/// No record holds it, so the core stops loudly and names it.
 ///
 /// Red: in `ask_with` in `crates/hylla-cli/src/cmd/launch.rs`, change
 /// `(None, Some(name)) => LaunchWho::Saved { name },` to
 /// `(None, Some(name)) => LaunchWho::Saved { name: name.trim_start_matches('-').to_owned() },`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_name_that_starts_with_a_hyphen_is_read_as_the_name() {
+async fn a_saved_name_that_starts_with_a_hyphen_is_read_as_the_name() {
     let root = Root::new().await;
     root.recording_stand_in();
-    let launched = root.run(&["launch", "--name=-x"]);
+    let launched = root.run(&["launch", "--saved=-x"]);
     let stderr = stderr_of(&launched);
     assert_eq!(launched.status.code(), Some(1), "{stderr}");
     assert!(
@@ -407,6 +407,95 @@ async fn a_name_that_starts_with_a_hyphen_is_read_as_the_name() {
         "{stderr}"
     );
     assert!(stderr.contains("record: left as found"), "{stderr}");
+}
+
+/// A type and `--name` start a new agent under the name given: its record holds the name, and
+/// the program reads it in its variable.
+///
+/// Red: in `ask_with` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `agent_name: args.name,` to `agent_name: None,`, so the name is drawn by the naming rule.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_type_and_a_name_start_a_new_agent_under_that_name() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let launched = root.run(&["launch", "builder", "--name=ana"]);
+    assert_eq!(launched.status.code(), Some(0), "{}", stderr_of(&launched));
+    let record = root.the_one_ended_record().await;
+    assert_eq!(record.agent.name, "ana");
+    assert_eq!(root.written("name"), "ana");
+    assert_eq!(root.written("type"), "builder");
+}
+
+/// The refusal of `--name` with no type, as the command prints it.
+const NAME_NEEDS_TYPE: &str = "hylla launch: --name names a new agent and needs its type: hylla \
+                               launch <TYPE> --name=<NAME>. To start an agent a workflow saved, \
+                               the word is --saved=<NAME>.";
+
+/// `--name` with no type is refused in words that name both forms, with exit status 2, as for
+/// clap's usage errors. This covers the line `--name=X --prompt-file=P -- extra`. Nothing is
+/// saved, minted or started, and a prompt file is left unread.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `if args.name.is_some() && args.agent_type.is_none() {` to `if false {`, so the launch
+/// screen opens instead. Also red: in the refusal there, change `exit: 2,` to `exit: 1,`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_with_no_type_is_refused_and_nothing_is_saved() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let path = root.base.join("prompt.txt");
+    std::fs::write(&path, "hello").expect("the prompt file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode 600");
+    let flag = format!("--prompt-file={}", path.display());
+    for args in [
+        &["launch", "--name=ana"][..],
+        &["launch", "--name=ana", flag.as_str(), "--", "extra"],
+    ] {
+        let launched = root.run(args);
+        let stderr = stderr_of(&launched);
+        assert_eq!(launched.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(NAME_NEEDS_TYPE), "{args:?}: {stderr}");
+    }
+    assert!(path.exists(), "the prompt file is left");
+    assert_eq!(root.records().await.0, 0, "no short id was given");
+    assert!(!root.has_run_folder(), "nothing was minted");
+    assert!(!root.out().join("args").exists(), "nothing started");
+}
+
+/// A name another agent holds stops a new start at the record, in the core's words. Nothing of
+/// this launch is saved, nothing starts, and the prompt file is left, since the draw comes
+/// before the file is taken.
+///
+/// Red: in `ask_with` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `agent_name: args.name,` to `agent_name: None,`, so a name is drawn and the program starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_another_agent_holds_stops_loudly_and_leaves_the_prompt_file() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    root.draw("ana", &root.start()).await;
+    let path = root.base.join("prompt.txt");
+    std::fs::write(&path, "hello").expect("the prompt file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode 600");
+    let flag = format!("--prompt-file={}", path.display());
+    let launched = root.run(&["launch", "builder", "--name=ana", &flag]);
+    let stderr = stderr_of(&launched);
+    assert_eq!(launched.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "hylla launch: stopped at the agent record: the name ana is held by another agent \
+             Hylla started"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("record: none saved"), "{stderr}");
+    assert!(path.exists(), "the prompt file is left");
+    assert!(!root.out().join("args").exists(), "nothing started");
+    let (given, kept) = root.records().await;
+    assert_eq!(
+        (given, kept.len()),
+        (1, 1),
+        "only the held record: {kept:?}"
+    );
+    assert_eq!(kept[0].agent.name, "ana");
 }
 
 /// With no `claude` on the search path, the launch stops at the program search before
@@ -459,8 +548,8 @@ async fn a_prompt_file_is_read_removed_and_its_text_is_the_prompt() {
     root.the_one_ended_record().await;
 }
 
-/// A prompt file others may read stops the launch loudly before anything is saved, and the
-/// file is left.
+/// A prompt file others may read stops the launch loudly, and the file is left. The file is
+/// taken after the draw, so the stop removes the record drawn, and its short id stays given.
 ///
 /// Red: in `private_file` in `crates/hylla-runtime/src/launch.rs`, change
 /// `if meta.mode() & 0o077 != 0 {` to `if meta.mode() & 0o000 != 0 {`.
@@ -480,9 +569,11 @@ async fn a_prompt_file_open_to_others_stops_the_launch() {
         "{stderr}"
     );
     assert!(stderr.contains("is open to others"), "{stderr}");
-    assert!(stderr.contains("record: none saved"), "{stderr}");
+    assert!(stderr.contains("record: removed"), "{stderr}");
     assert!(path.exists(), "the refused file is left");
-    assert_eq!(root.records().await.0, 0, "no record was saved");
+    let (given, kept) = root.records().await;
+    assert_eq!(given, 1, "the draw gave one short id");
+    assert!(kept.is_empty(), "no record is left: {kept:?}");
     assert!(!root.out().join("args").exists(), "nothing started");
 }
 
@@ -802,7 +893,7 @@ async fn another_serve_holding_the_name_shows_already_connected() {
     root.draw(NAME, &root.start()).await;
     let sessions = root.dirs().board_sessions().path.into_std_path_buf();
     let held = hylla_settings::claim_board_name(&sessions, NAME).expect("a live session");
-    let launched = root.run(&["launch", &format!("--name={NAME}")]);
+    let launched = root.run(&["launch", &format!("--saved={NAME}")]);
     let stderr = stderr_of(&launched);
     assert_ne!(launched.status.code(), Some(0), "{stderr}");
     assert!(
@@ -864,6 +955,42 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
     assert_eq!(root.records().await.0, 0, "no short id was given");
     assert!(!root.has_run_folder(), "nothing was minted");
     assert!(!root.out().join("args").exists(), "nothing started");
+}
+
+/// A preview of a type with `--name` shows the name given, in the text and in the JSON, and
+/// saves nothing.
+///
+/// Red: in `preview` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `name: previewed.given_name,` to `name: None,`. Also red: in `ask_with` there, change
+/// `agent_name: args.name,` to `agent_name: None,`.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_of_a_type_with_a_name_shows_the_name() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let previewed = root.run(&["launch", "builder", "--name=ana", "--preview"]);
+    assert_eq!(
+        previewed.status.code(),
+        Some(0),
+        "{}",
+        stderr_of(&previewed)
+    );
+    let shown = String::from_utf8(previewed.stdout).expect("utf8");
+    assert!(
+        shown.starts_with(
+            "hylla launch: preview of agent type builder, named ana (given; the naming rule is \
+             not used). Nothing is saved or started.\n"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("\nclaude-name: \"ana\"\n"), "{shown}");
+
+    let json = root.run(&["--json", "launch", "builder", "--name=ana", "--preview"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr_of(&json));
+    let report: Value = serde_json::from_slice(&json.stdout).expect("the preview is JSON");
+    assert_eq!(report["outcome"], "preview", "{report}");
+    assert_eq!(report["name"], "ana", "{report}");
+    assert_eq!(root.records().await.0, 0, "no short id was given");
+    assert!(!root.has_run_folder(), "nothing was minted");
 }
 
 /// A preview with no `claude` on the search path shows the core's words for the miss, in the

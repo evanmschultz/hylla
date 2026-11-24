@@ -484,7 +484,7 @@ fn says_nothing_secret(launch: &Launch) {
 fn words_of_the_line(name: &str, path: &Path) -> String {
     let mut words = vec![
         "launch".to_owned(),
-        format!("--name={name}"),
+        format!("--saved={name}"),
         format!("--prompt-file={}", path.display()),
         "--".to_owned(),
     ];

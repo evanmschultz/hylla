@@ -238,6 +238,16 @@ pub enum AgentStartError {
         /// The name the caller gave.
         name: String,
     },
+    /// The given name starts with a hyphen. A program reads such a word of its start line as an
+    /// option, so no given name may. It was checked before any read, so nothing was saved.
+    #[error(
+        "{name:?} starts with '-'. A given name may not: a program would read it as an option. \
+         Nothing was saved"
+    )]
+    GivenNameHyphen {
+        /// The name the caller gave.
+        name: String,
+    },
     /// The given name is held, so no record of this start holds it now. No other name was drawn
     /// in its place.
     #[error("{}", taken_words(.name, .by))]
@@ -264,13 +274,37 @@ fn taken_words(name: &str, by: &TakenBy) -> String {
     match by {
         TakenBy::Agent => format!(
             "the name {name} is held by another agent Hylla started. Nothing was saved, and no \
-             other name was drawn."
+             other name was drawn. Give another name, or give none to draw one by the type's \
+             rule."
         ),
         TakenBy::Board => format!(
             "{name} is already connected on the board, or is an older name of another session. \
-             Its saved record was removed, and no other name was drawn."
+             Its saved record was removed, and no other name was drawn. Give another name, or \
+             give none to draw one by the type's rule."
         ),
     }
+}
+
+/// Checks that `name` is a name that may be given to a new agent: a board name that does not
+/// start with a hyphen. This is the one check of a given name, so the draw, the launch and the
+/// launch's preview judge it alike.
+///
+/// # Errors
+/// [`AgentStartError::GivenNameInvalid`] when `name` is not a board name;
+/// [`AgentStartError::GivenNameHyphen`] when it starts with a hyphen.
+pub fn given_name_valid(name: &str) -> Result<(), AgentStartError> {
+    if !hylla_config::is_board_name(name) {
+        return Err(AgentStartError::GivenNameInvalid {
+            name: name.to_owned(),
+        });
+    }
+    // WHY: the name stands as a word of the program's start line, where '-' starts an option.
+    if name.starts_with('-') {
+        return Err(AgentStartError::GivenNameHyphen {
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// A record write that failed after the start. The supervisor keeps it and still drives the run
@@ -678,6 +712,7 @@ pub struct DrawnAgent {
 ///
 /// # Errors
 /// [`AgentStartError::GivenNameInvalid`] when the given name is not a board name;
+/// [`AgentStartError::GivenNameHyphen`] when it starts with a hyphen;
 /// [`AgentStartError::UnknownAgentType`] when no stored type has the id;
 /// [`AgentStartError::Read`] when the type, the given short ids, the held names or the board's
 /// names could not be read; [`AgentStartError::ShortId`] when no free short id could be drawn;
@@ -689,8 +724,9 @@ pub struct DrawnAgent {
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
 /// [`AgentStartError::OwnerLost`] when the owner task ended before it answered. A refusal has
 /// no short id field of its own; a settings error inside one may name the short id. Only
-/// [`AgentStartError::GivenNameInvalid`], [`AgentStartError::NotAdmitted`],
-/// [`AgentStartError::RemoveRefusedStart`] and [`AgentStartError::NameTaken`] carry the name.
+/// [`AgentStartError::GivenNameInvalid`], [`AgentStartError::GivenNameHyphen`],
+/// [`AgentStartError::NotAdmitted`], [`AgentStartError::RemoveRefusedStart`] and
+/// [`AgentStartError::NameTaken`] carry the name.
 ///
 /// # Panics
 /// When the owner task panicked before it answered: its panic is passed on.
@@ -771,10 +807,8 @@ where
     S: RecordStore,
     W: Fn() -> bool,
 {
-    if let Some(name) = &input.name
-        && !hylla_config::is_board_name(name)
-    {
-        return Err(AgentStartError::GivenNameInvalid { name: name.clone() });
+    if let Some(name) = &input.name {
+        given_name_valid(name)?;
     }
     let Some(agent_type) = input
         .settings
@@ -4803,9 +4837,9 @@ mod tests {
 
     /// A save refused because a record holds the given name refuses the start at once, after one
     /// read and one save, and draws no other name. Fails when a given name is drawn again as a
-    /// drawn name is: in the `"name"` arm of the save's match in `draw_and_save`, change
-    /// `if naming.given.is_some() {` to `if false {`, and the start ends with `SavesUsedUp`
-    /// after five saves.
+    /// drawn name is: in `draw_and_save`, change the `if naming.given.is_some() {` right after
+    /// `Err(SettingsError::AgentRecordTaken { field: "name", .. }) =>` to `if false {`, and the
+    /// start ends with `SavesUsedUp` after five saves.
     #[tokio::test]
     async fn a_given_name_refused_at_the_save_is_refused_and_nothing_is_drawn() {
         let store =
@@ -4876,8 +4910,7 @@ mod tests {
 
     /// A given name that is no board name is refused before any read of what is taken, and
     /// nothing is saved. Fails when the check is gone: in `draw_with`, change
-    /// `&& !hylla_config::is_board_name(name)` to `&& false`, and the store saves
-    /// `Builder 1`.
+    /// `given_name_valid(name)?;` to `let _ = name;`, and the store saves `Builder 1`.
     #[tokio::test]
     async fn a_given_name_that_is_no_board_name_is_refused_before_any_read_of_held_names() {
         let store = FakeStore::new(|_, _: &NewAgentRecord| None);
@@ -4888,6 +4921,25 @@ mod tests {
             matches!(&refused, AgentStartError::GivenNameInvalid { name } if name == "Builder 1"),
             "{refused:?}"
         );
+        assert_eq!(store.reads(), 0);
+        assert!(store.saves().is_empty());
+    }
+
+    /// A given name that starts with a hyphen is refused before any read, and nothing is saved.
+    /// Fails when the hyphen check is gone: in `given_name_valid`, change
+    /// `if name.starts_with('-') {` to `if false {`.
+    #[tokio::test]
+    async fn a_given_name_that_starts_with_a_hyphen_is_refused_before_any_read() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        for given in ["-x", "--help"] {
+            let refused = draw_given(&store, given, admit_all)
+                .await
+                .expect_err("a leading hyphen");
+            assert!(
+                matches!(&refused, AgentStartError::GivenNameHyphen { name } if name == given),
+                "{refused:?}"
+            );
+        }
         assert_eq!(store.reads(), 0);
         assert!(store.saves().is_empty());
     }
