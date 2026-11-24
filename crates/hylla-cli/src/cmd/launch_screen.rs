@@ -1007,6 +1007,7 @@ impl Core<'_> {
             LaunchArgs {
                 agent_type: Some(request.type_name),
                 name: None,
+                saved: None,
                 prompt: request.prompt,
                 prompt_file: None,
                 preview: false,

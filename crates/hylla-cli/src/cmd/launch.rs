@@ -3,8 +3,11 @@
 //!
 //! The command reads its arguments, this folder, the home folder and the search path it was
 //! started with, hands them to the core's launch, and prints what the core answers. The core
-//! makes every decision and reads no environment, so the values it needs come from here. With
-//! neither a type nor a name, the launch screen asks for each value instead
+//! makes every decision and reads no environment, so the values it needs come from here.
+//!
+//! A person starts a new agent with its type, and may name it with `--name`. The core starts an
+//! agent a workflow saved with `--saved`, in the tab it made. `--name` with no type is refused.
+//! With none of a type, `--name` and `--saved`, the launch screen asks for each value instead
 //! ([`crate::cmd::launch_screen`]).
 
 use std::path::PathBuf;
@@ -14,19 +17,28 @@ use serde::Serialize;
 
 use crate::cmd::common::HostEnv;
 
-/// `hylla launch`: a new agent of a type, the starting record that holds a name, or, with
+/// `hylla launch`: a new agent of a type, the starting record a workflow saved, or, with
 /// neither, the launch screen.
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("who").args(["agent_type", "name"])))]
+#[command(group(
+    ArgGroup::new("who")
+        .args(["agent_type", "name", "saved"])
+        .multiple(true)
+))]
 pub struct LaunchArgs {
-    /// Starts a new agent of this stored agent type in this folder. Its name and short id are
-    /// drawn by the type's naming rule. With neither TYPE nor --name, a screen opens to pick
-    /// the type, write the first prompt and the extra words, and read the whole call first.
+    /// Starts a new agent of this stored agent type in this folder. Its short id is drawn, and
+    /// its name too unless --name gives it, by the type's naming rule. With none of TYPE,
+    /// --name and --saved, a screen opens to pick the type, write the first prompt and the extra
+    /// words, and read the whole call first.
     #[arg(value_name = "TYPE")]
     pub agent_type: Option<String>,
-    /// Starts the agent whose starting record holds this name, saved before by another step.
+    /// The new agent's name. Without it the name is drawn by the type's naming rule.
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
+    /// Starts the agent whose starting record holds this name, saved before by a workflow. The
+    /// core types this; a person names a new agent with TYPE and --name.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["agent_type", "name"])]
+    pub saved: Option<String>,
     /// The first prompt. The program gets it as one argument.
     #[arg(
         long,
@@ -100,12 +112,14 @@ pub enum LaunchReport {
         /// Why the record was not marked ended, when that write failed.
         end_write_error: Option<String>,
     },
-    /// The core stopped the launch, with the step, the reason and what it left.
+    /// The core stopped the launch, with the step, the reason and what it left, or this command
+    /// refused the line.
     Stopped {
-        /// The core's own words for the stop.
+        /// The core's own words for the stop, or this command's words for a line it refuses.
         stop: String,
-        /// This command's exit status, as the core gives it for the stop: 128 and the signal's
-        /// number for a launch a terminal signal stopped, 1 for every other stop.
+        /// This command's exit status: as the core gives it for the stop, 128 and the signal's
+        /// number for a launch a terminal signal stopped and 1 for every other stop; 2 for a
+        /// line this command refuses, as for its other usage errors.
         exit: u8,
     },
 }
@@ -121,8 +135,8 @@ pub struct PreviewWord {
 }
 
 impl LaunchReport {
-    /// The process exit status: the program's own on an end, the core's on a stop or a
-    /// preview.
+    /// The process exit status: the program's own on an end, the core's on a preview, and the
+    /// one [`Self::Stopped`] holds on a stop.
     #[must_use]
     pub fn exit_status(&self) -> u8 {
         match self {
@@ -150,18 +164,30 @@ impl LaunchReport {
     }
 }
 
-/// Runs `hylla launch` against this process's folder, home folder and search path. With
-/// neither a type nor a name it runs the launch screen.
+/// Runs `hylla launch` against this process's folder, home folder and search path. It refuses
+/// `--name` with no type before it opens anything. With none of a type, `--name` and `--saved`
+/// it runs the launch screen.
 ///
 /// # Errors
 /// The data root, the settings store, the running binary, this folder or the prompt file's path
-/// cannot be read, or the launch screen cannot use the terminal. A launch
-/// the core stops is no error: it is [`LaunchReport::Stopped`].
+/// cannot be read, or the launch screen cannot use the terminal. A launch the core stops, and
+/// `--name` with no type, are no error: each is [`LaunchReport::Stopped`].
 #[cfg(unix)]
 pub async fn run(env: &HostEnv, args: LaunchArgs) -> anyhow::Result<LaunchReport> {
     use hylla_runtime::launch_preview;
 
-    if args.agent_type.is_none() && args.name.is_none() {
+    /// The refusal of `--name` with no type, after the command's `hylla launch: `.
+    const NAME_NEEDS_TYPE: &str = "--name names a new agent and needs its type: hylla launch \
+                                   <TYPE> --name=<NAME>. To start an agent a workflow saved, \
+                                   the word is --saved=<NAME>.";
+
+    if args.name.is_some() && args.agent_type.is_none() {
+        return Ok(LaunchReport::Stopped {
+            stop: NAME_NEEDS_TYPE.to_owned(),
+            exit: 2,
+        });
+    }
+    if args.agent_type.is_none() && args.saved.is_none() {
         return crate::cmd::launch_screen::run(env, args.plain).await;
     }
     let preview = args.preview;
@@ -212,14 +238,15 @@ pub(crate) mod unix {
         env: &HostEnv,
         args: LaunchArgs,
     ) -> anyhow::Result<LaunchAsk> {
-        let who = match (args.agent_type, args.name) {
-            (Some(name), agent_name) => LaunchWho::Type {
+        let who = match (args.agent_type, args.saved) {
+            (Some(name), None) => LaunchWho::Type {
                 name,
                 start_folder: std::env::current_dir().context("read this folder")?,
-                agent_name,
+                agent_name: args.name,
             },
             (None, Some(name)) => LaunchWho::Saved { name },
-            (None, None) => unreachable!("a caller gives TYPE or --name"),
+            (None, None) => unreachable!("a caller gives TYPE or --saved"),
+            (Some(_), Some(_)) => unreachable!("the parser refuses TYPE with --saved"),
         };
         let prompt = match (args.prompt, args.prompt_file) {
             (Some(text), None) => Some(PromptFrom::Text(text)),
