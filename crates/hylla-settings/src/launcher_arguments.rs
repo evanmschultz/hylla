@@ -4,7 +4,8 @@ use thiserror::Error;
 
 use crate::key_shape::{KeyRule, key_like};
 
-const VALUE_LIMIT: usize = 65_536;
+/// The most bytes one value of a start line may hold.
+pub const VALUE_LIMIT: usize = 65_536;
 const TOTAL_LIMIT: usize = 262_144;
 
 #[derive(Clone, Copy)]
