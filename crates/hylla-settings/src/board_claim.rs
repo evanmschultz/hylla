@@ -1,11 +1,13 @@
 //! One living holder per board name. A `hylla serve --board-channel <name>`
 //! holds an OS lock on a file named for its name while it runs, so a second
 //! serve on the same name is refused at start and the person cannot take a
-//! connected session off the board. An agent record is metadata, which no
-//! serve reads. A removal of a session from the board reads those records once
-//! its lock is held ([`remove_free_living_board_identity`]), and a start
-//! saves its record before it reads the locks: each side makes its own hold
-//! visible before it reads the other's, so the two never both win.
+//! connected session off the board. An agent record is metadata: no serve
+//! consults one to claim its name (a serve still runs the lost pass over
+//! records at its start, which is upkeep and decides no claim). A removal of a
+//! session from the board reads those records once its lock is held
+//! ([`remove_free_living_board_identity`]), and a start saves its record
+//! before it reads the locks: each side makes its own hold visible before it
+//! reads the other's, so the two never both win.
 //!
 //! The OS lets go of the lock when the holder ends however it ends, so a
 //! crashed session never keeps its name. The file is never removed: a lock on

@@ -701,9 +701,9 @@ where
 /// Answers `true` when no serve holds it, and `false` when one does, once the record is removed.
 /// A name the board knows as an older name of another session answers `false` the same way.
 ///
-/// The record is committed before the locks are read. A serve reads no record: a serve that holds
-/// the name's lock when the locks are read moves the start on to the next name, and a serve that
-/// takes it later binds.
+/// The record is committed before the locks are read. A serve consults no record to claim its
+/// name: a serve that holds the name's lock when the locks are read moves the start on to the next
+/// name, and a serve that takes it later binds.
 ///
 /// # Errors
 /// [`AgentStartError::Read`] when the board's names could not be read, and
@@ -4670,7 +4670,7 @@ mod tests {
         }
 
         /// A serve that binds once a start's record is committed, before the start reads the
-        /// locks, binds: a serve reads no record. The start then finds the lock held, removes
+        /// locks, binds: a serve consults no record to claim its name. The start then finds the lock held, removes
         /// its record and draws the next number, so only the serve holds the name. Fails when a
         /// serve reads the records, or a start keeps a name whose lock it found held.
         #[tokio::test]
