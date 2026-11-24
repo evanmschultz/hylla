@@ -13,14 +13,16 @@
 //! 4. The board entry is minted from the record, when the line has a `{board_config}` slot.
 //! 5. The line is filled with the record's values, and the caller is told what starts.
 //! 6. The program starts with no shell, in the record's start folder, with the terminal's input
-//!    and output. The record is bound living, and the launch waits for the program's end.
-//! 7. The record is marked ended.
+//!    and output. From here one owner task holds it: the task binds the record living and waits
+//!    for the program's end, and the launch waits for the task's answer.
+//! 7. The owner task marks the record ended.
 //!
 //! Before a record of this launch exists, a stop leaves nothing but the host folder a new start
 //! claims, which no step of a launch removes. Once a record exists, every stop removes it while
-//! it is still starting, and removes the run folder the mint made. One stop keeps it: a saved
-//! start whose line needs a home folder and was given none leaves the record as found. Each stop
-//! says what it left in [`LaunchError`].
+//! it is still starting, and removes the run folder the mint made. Two stops keep it: a saved
+//! start whose line needs a home folder and was given none leaves the record as found, and a
+//! started program whose end a stop could not confirm leaves the record, its name and the run
+//! folder in place. Each stop says what it left in [`LaunchError`].
 //!
 //! While it waits, the launch takes in the terminal's interrupt, quit and hangup signals and
 //! keeps waiting: the terminal sends them to the program too, and the program decides.
@@ -41,6 +43,8 @@ use hylla_settings::{
     AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey, AgentTypeStartLine,
     AgentTypeStartLineError, LineSource, LineWord, SettingsDb, SettingsError, ShortId,
 };
+
+use tokio::sync::oneshot;
 
 use crate::agent_start::{AgentStartError, DrawAgent, board_admission, draw_agent};
 use crate::board_connection::{FolderLeft, MintSaved, MintSavedError, RecordLeft, mint_saved};
@@ -72,6 +76,9 @@ const BOARD_CONFIG_STAND_IN: &str = "{board_config}";
 
 /// What a preview shows in place of a prompt that a launch reads from a file.
 const PROMPT_STAND_IN: &str = "{prompt}";
+
+/// How long a stop waits for the program's end after it asks the program to stop.
+const STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// Which agent a launch starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,6 +235,46 @@ impl std::fmt::Display for ChildEnd {
     }
 }
 
+/// What a stop of the started program saw. Only the wait after the stop request decides it:
+/// a stop request that fails says nothing, since a program that already ended cannot be stopped.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ChildStop {
+    /// The wait after the stop request confirmed the program's end, and this is how it ended.
+    Ended(ChildEnd),
+    /// The wait after the stop request failed, so the program's end is not confirmed.
+    WaitFailed(std::io::Error),
+    /// The wait after the stop request gave no answer within this bound, so the program's end
+    /// is not confirmed.
+    NoAnswer(Duration),
+}
+
+impl ChildStop {
+    /// Whether the program's end was confirmed. Only a confirmed end lets a stop free the
+    /// record's name or remove what the launch made.
+    fn confirmed(&self) -> bool {
+        matches!(self, Self::Ended(_))
+    }
+}
+
+impl std::fmt::Display for ChildStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ended(end) => write!(f, "it ended ({end})"),
+            Self::WaitFailed(err) => write!(
+                f,
+                "its end could not be confirmed: the wait after the stop failed ({})",
+                chained(err)
+            ),
+            Self::NoAnswer(waited) => write!(
+                f,
+                "its end could not be confirmed: the wait after the stop gave no answer within \
+                 {waited:?}"
+            ),
+        }
+    }
+}
+
 /// The end line: the agent's name and how its program ended, and why its record was not
 /// marked ended when that write failed.
 impl std::fmt::Display for Launched {
@@ -329,9 +376,17 @@ pub enum RecordState {
     NotConfirmed,
     /// The record was marked ended.
     MarkedEnded,
-    /// The record could not be marked ended, and may still read as living.
+    /// The record was not marked ended, and may still read as living: its end write failed, or
+    /// the program's end could not be confirmed.
     LeftLiving {
         /// The record's short id.
+        short_id: ShortId,
+    },
+    /// The starting record was kept, with its name and any run folder, because the program's
+    /// end could not be confirmed after a stop. Nothing frees the name while the program may
+    /// still run.
+    EndNotConfirmed {
+        /// The record's short id, by which a person finds the record.
         short_id: ShortId,
     },
 }
@@ -346,6 +401,11 @@ impl std::fmt::Display for RecordState {
             Self::NotConfirmed => f.write_str("not confirmed removed"),
             Self::MarkedEnded => f.write_str("marked ended"),
             Self::LeftLiving { short_id } => write!(f, "left living (short id {short_id})"),
+            Self::EndNotConfirmed { short_id } => write!(
+                f,
+                "kept with its name and any run folder, since the program's end could not be \
+                 confirmed (short id {short_id})"
+            ),
         }
     }
 }
@@ -361,7 +421,8 @@ pub struct LaunchError {
     pub record: RecordState,
     /// What this stop did with the run folder the mint made: `Some` when it removed it or
     /// tried to. `None` when it did not touch one: none was made, the mint's own stop cleaned
-    /// its folder up, or the folder is kept, as after a failed wait.
+    /// its folder up, or the folder is kept, as after a failed wait or a stop that could not
+    /// confirm the program's end.
     pub folder: Option<FolderLeft>,
     /// Why it stopped.
     pub source: LaunchFault,
@@ -463,12 +524,35 @@ pub enum LaunchFault {
         /// The start's own fault.
         cause: std::io::Error,
     },
-    /// The record could not be marked living. The program was stopped.
-    #[error("the agent could not be marked living, so its program was stopped: {}", chained(.0))]
-    Bind(Box<SettingsError>),
-    /// The wait for the program failed. The program was stopped.
-    #[error("the wait for the program failed, so it was stopped: {}", chained(.0))]
-    Wait(std::io::Error),
+    /// The record could not be marked living, so the program was asked to stop.
+    #[error(
+        "the agent could not be marked living ({}), so its program was asked to stop, and {stop}",
+        chained(.cause)
+    )]
+    Bind {
+        /// Why the record could not be marked living.
+        cause: Box<SettingsError>,
+        /// What the stop saw.
+        stop: ChildStop,
+    },
+    /// The wait for the program failed, so the program was asked to stop.
+    #[error(
+        "the wait for the program failed ({}), so it was asked to stop, and {stop}",
+        chained(.cause)
+    )]
+    Wait {
+        /// Why the wait failed.
+        cause: std::io::Error,
+        /// What the stop saw.
+        stop: ChildStop,
+    },
+    /// The task that owns the started program ended before it answered, as when the runtime
+    /// shuts down. The program's end and the record's state are not known.
+    #[error(
+        "the task that owns the program ended before it answered, so the program's end and its \
+         record's state are not known"
+    )]
+    OwnerLost,
 }
 
 /// Why a prompt file was not taken. It names the path and the reason, never the contents.
@@ -1046,13 +1130,26 @@ struct Begun {
 /// and a prompt file taken. Then, on both: the board entry is minted from the record when the
 /// line has a `{board_config}` slot; the line is filled with the record's values; `starting`
 /// is called; the program starts with no shell, by its absolute path, in the record's start
-/// folder, with the terminal's input and output; the record is marked living; the launch waits,
-/// taking in the terminal's interrupt, quit and hangup signals; and the record is marked ended.
+/// folder, with the terminal's input and output; one owner task takes the program, marks the
+/// record living, waits, taking in the terminal's interrupt, quit and hangup signals, marks the
+/// record ended, and answers this function.
 ///
 /// Every stop after a record of this launch exists removes it, as a starting record only, and
 /// removes the run folder the mint made. A saved start stopped by [`LaunchFault::NoHome`]
-/// leaves its record as found: the fault is in the caller's environment, not in the record. A failed bind stops the program, waits for it, and
-/// then removes both.
+/// leaves its record as found: the fault is in the caller's environment, not in the record. A
+/// failed bind or a failed wait asks the program to stop and waits a few seconds for its end.
+/// Only a confirmed end lets the stop act: after a failed bind it removes the record and the
+/// run folder, and after a failed wait it marks the record ended. When the end is not confirmed,
+/// a failed bind keeps the record, its name and the run folder
+/// ([`RecordState::EndNotConfirmed`]), and a failed wait leaves the record living
+/// ([`RecordState::LeftLiving`]); the fault says the end is not confirmed.
+///
+/// A dropped future: before the program starts, the launch stops where it stands, and a record
+/// it saved stays starting and holds its name. Once the
+/// program has started, the owner task holds it, the program keeps running, and the owner marks
+/// the record living and, when the program ends, ended, just as when the caller waits. One case
+/// leaves the record unfinished: the runtime itself ends before the program does, and the
+/// record stays as the owner task left it.
 ///
 /// # Errors
 /// [`LaunchError`], with the step, what was left of the record and the run folder, and the
@@ -1061,8 +1158,12 @@ struct Begun {
 /// [`LaunchFault::Draw`]; [`LaunchFault::Mint`]; [`LaunchFault::Line`] at the fill;
 /// [`LaunchFault::NotText`]; [`LaunchFault::BeforeWord`]; [`LaunchFault::NoHome`];
 /// [`LaunchFault::Signals`];
-/// [`LaunchFault::Spawn`]; [`LaunchFault::Bind`]; [`LaunchFault::Wait`]. How the program
+/// [`LaunchFault::Spawn`]; [`LaunchFault::Bind`]; [`LaunchFault::Wait`];
+/// [`LaunchFault::OwnerLost`] when the owner task ended before it answered. How the program
 /// ended is never an error: it is [`Launched::end`].
+///
+/// # Panics
+/// When the owner task panicked before it answered: its panic is passed on.
 pub async fn launch_agent(
     ask: LaunchAsk,
     starting: impl FnOnce(&Starting),
@@ -1315,11 +1416,11 @@ async fn run_begun(
         .map(|minted| minted.connection.config_path.as_path());
     let folder = minted
         .as_ref()
-        .map(|minted| minted.connection.run.root().as_std_path());
+        .map(|minted| minted.connection.run.root().as_std_path().to_path_buf());
     let (spec, program) = match child_of(context, &begun, board_config).await {
         Ok(child) => child,
         Err((step, fault)) => {
-            return Err(undone(settings, &begun.short_id, folder, step, fault).await);
+            return Err(undone(settings, &begun.short_id, folder.as_deref(), step, fault).await);
         }
     };
     starting(&Starting {
@@ -1328,72 +1429,192 @@ async fn run_begun(
         type_name: begun.type_name.clone(),
         folder: PathBuf::from(&begun.start_folder),
     });
-    let end = run_child(context, &begun, &spec, program, folder).await?;
-    let end_write = settings
-        .agent_record_mark_ended(&begun.short_id, SystemTime::now().into())
-        .await
-        .map(|_ended| ());
-    // The host claim the record names is let go only once the record is marked ended.
-    drop(begun.host);
-    Ok(Launched {
+    Box::pin(run_child(settings, begun, &spec, program, folder)).await
+}
+
+/// Starts the child of `spec` from `program` in the record's start folder, and hands it to one
+/// spawned owner task, which binds the record living, waits for the child's end and marks the
+/// record ended. A stop before the child starts removes the record and the run `folder`. The
+/// owner runs on when this future is dropped, so the record is finished either way.
+///
+/// # Panics
+/// When the owner task panicked before it answered: its panic is passed on.
+async fn run_child(
+    settings: &SettingsDb,
+    begun: Begun,
+    spec: &ChildSpec,
+    program: PathBuf,
+    folder: Option<PathBuf>,
+) -> Result<Launched, LaunchError> {
+    let short_id = begun.short_id.clone();
+    let signals = match Signals::take() {
+        Ok(signals) => signals,
+        Err(err) => {
+            let fault = LaunchFault::Signals(err);
+            let step = LaunchStep::Signals;
+            return Err(undone(settings, &short_id, folder.as_deref(), step, fault).await);
+        }
+    };
+    let mut command = command_of(&program, spec, Path::new(&begun.start_folder));
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(cause) => {
+            let fault = LaunchFault::Spawn { program, cause };
+            let step = LaunchStep::Spawn;
+            return Err(undone(settings, &short_id, folder.as_deref(), step, fault).await);
+        }
+    };
+    let owned = Owned {
+        settings: settings.clone(),
         short_id: begun.short_id,
         name: begun.name,
-        end,
+        folder,
+        host: begun.host,
+        signals,
+    };
+    let (reply, answer) = oneshot::channel();
+    // WHY: no await comes between the program's start and this spawn, so a dropped caller always
+    // leaves the started program with its owner.
+    let owner = tokio::spawn(own(owned, child, reply));
+    match answer.await {
+        // Dropping the join handle detaches the task; it does not stop it.
+        Ok(answer) => answer,
+        // The owner answers on every path that returns, so a closed reply means it ended early.
+        Err(_closed) => match owner.await {
+            Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
+            Err(_) | Ok(()) => Err(LaunchError {
+                step: LaunchStep::Wait,
+                record: RecordState::LeftLiving { short_id },
+                folder: None,
+                source: LaunchFault::OwnerLost,
+            }),
+        },
+    }
+}
+
+/// What the owner of a started child holds until the child's end.
+struct Owned {
+    settings: SettingsDb,
+    short_id: ShortId,
+    name: String,
+    /// The run folder the mint made, which a failed bind removes once the child's end is
+    /// confirmed.
+    folder: Option<PathBuf>,
+    /// The host claim a new record names, held while the owner runs.
+    host: Option<Arc<AgentHost>>,
+    signals: Signals,
+}
+
+/// Owns one started child from the bind to its end, and answers the caller through `reply`.
+/// It runs to its end whether or not the caller still listens.
+async fn own(
+    owned: Owned,
+    child: tokio::process::Child,
+    reply: oneshot::Sender<Result<Launched, LaunchError>>,
+) {
+    // WHY ignored: a caller that went away needs no answer; the record is finished either way.
+    let _ = reply.send(Box::pin(own_child(owned, child)).await);
+}
+
+/// Binds the record living, waits for `child`'s end, and marks the record ended. A failed bind
+/// or a failed wait stops the child, and acts on the record only as far as the stop confirms
+/// the child's end.
+async fn own_child(
+    owned: Owned,
+    mut child: tokio::process::Child,
+) -> Result<Launched, LaunchError> {
+    let Owned {
+        settings,
+        short_id,
+        name,
+        folder,
+        host,
+        mut signals,
+    } = owned;
+    if let Err(err) = settings.agent_record_mark_living(&short_id).await {
+        return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
+    }
+    let status = match signals.wait(&mut child).await {
+        Ok(status) => status,
+        Err(err) => return Err(wait_failed(&settings, &short_id, &mut child, err).await),
+    };
+    let end_write = settings
+        .agent_record_mark_ended(&short_id, SystemTime::now().into())
+        .await
+        .map(|_ended| ());
+    // The host claim the record names is let go only after the ended mark was tried.
+    drop(host);
+    Ok(Launched {
+        short_id,
+        name,
+        end: child_end(status),
         end_write,
     })
 }
 
-/// Starts the child of `spec` from `program` in the record's start folder, binds the record
-/// living, and waits for the child's end. A stop before the bind holds removes the record and
-/// the run `folder`; a failed wait stops the child and marks the record ended.
-async fn run_child(
-    context: &Context<'_>,
-    begun: &Begun,
-    spec: &ChildSpec,
-    program: PathBuf,
+/// The stop a failed living-state write gives, after `child` is asked to stop. A confirmed end
+/// removes the starting record `short_id` and the run `folder`. An end not confirmed keeps
+/// both, and the record's name, since the program may still run:
+/// [`RecordState::EndNotConfirmed`].
+async fn bind_failed<C: OwnedChild>(
+    settings: &SettingsDb,
+    short_id: &ShortId,
     folder: Option<&Path>,
-) -> Result<ChildEnd, LaunchError> {
-    let (settings, short_id) = (context.settings, &begun.short_id);
-    let mut signals = match Signals::take() {
-        Ok(signals) => signals,
-        Err(err) => {
-            let fault = LaunchFault::Signals(err);
-            return Err(undone(settings, short_id, folder, LaunchStep::Signals, fault).await);
-        }
+    child: &mut C,
+    cause: SettingsError,
+) -> LaunchError {
+    let stopped = stop_child(child, STOP_WAIT).await;
+    let confirmed = stopped.confirmed();
+    let fault = LaunchFault::Bind {
+        cause: Box::new(cause),
+        stop: stopped,
     };
-    let mut command = command_of(&program, spec, Path::new(&begun.start_folder));
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(cause) => {
-            let fault = LaunchFault::Spawn { program, cause };
-            return Err(undone(settings, short_id, folder, LaunchStep::Spawn, fault).await);
-        }
-    };
-    if let Err(err) = settings.agent_record_mark_living(short_id).await {
-        stop_child(&mut child).await;
-        let fault = LaunchFault::Bind(Box::new(err));
-        return Err(undone(settings, short_id, folder, LaunchStep::Bind, fault).await);
+    if confirmed {
+        return undone(settings, short_id, folder, LaunchStep::Bind, fault).await;
     }
-    match signals.wait(&mut child).await {
-        Ok(status) => Ok(child_end(status)),
-        Err(err) => {
-            stop_child(&mut child).await;
-            let ended = settings
-                .agent_record_mark_ended(short_id, SystemTime::now().into())
-                .await;
-            let record = match ended {
-                Ok(_ended) => RecordState::MarkedEnded,
-                Err(_) => RecordState::LeftLiving {
-                    short_id: short_id.clone(),
-                },
-            };
-            Err(LaunchError {
-                step: LaunchStep::Wait,
-                record,
-                folder: None,
-                source: LaunchFault::Wait(err),
-            })
+    LaunchError {
+        step: LaunchStep::Bind,
+        record: RecordState::EndNotConfirmed {
+            short_id: short_id.clone(),
+        },
+        folder: None,
+        source: fault,
+    }
+}
+
+/// The stop a failed first wait gives, after `child` is asked to stop. A confirmed end marks the
+/// living record `short_id` ended, and the fault says how the program ended. An end not
+/// confirmed leaves the record living: [`RecordState::LeftLiving`]. The run folder is kept
+/// either way.
+async fn wait_failed<C: OwnedChild>(
+    settings: &SettingsDb,
+    short_id: &ShortId,
+    child: &mut C,
+    cause: std::io::Error,
+) -> LaunchError {
+    let stopped = stop_child(child, STOP_WAIT).await;
+    let left_living = || RecordState::LeftLiving {
+        short_id: short_id.clone(),
+    };
+    let record = if stopped.confirmed() {
+        let ended = settings
+            .agent_record_mark_ended(short_id, SystemTime::now().into())
+            .await;
+        match ended {
+            Ok(_ended) => RecordState::MarkedEnded,
+            Err(_) => left_living(),
         }
+    } else {
+        left_living()
+    };
+    LaunchError {
+        step: LaunchStep::Wait,
+        record,
+        folder: None,
+        source: LaunchFault::Wait {
+            cause,
+            stop: stopped,
+        },
     }
 }
 
@@ -1445,12 +1666,46 @@ async fn child_of(
     Ok((spec, program))
 }
 
-/// Stops a started child and waits for it, so it is gone before its record is removed.
-async fn stop_child(child: &mut tokio::process::Child) {
-    // WHY ignored: a child that already ended cannot be stopped, and the wait after it reaps it
-    // either way; the stop's own result says nothing the caller acts on.
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+/// The two calls a stop makes on the one child a launch started. It is private so a test can
+/// stand in for a child whose wait fails or never answers; [`tokio::process::Child`] is the one
+/// real implementation.
+trait OwnedChild {
+    /// Asks this child, and nothing else, to stop.
+    ///
+    /// # Errors
+    /// The request's own fault, as for a child that already ended.
+    fn send_stop(&mut self) -> std::io::Result<()>;
+
+    /// Waits for this child's end and reaps it.
+    fn end(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<std::process::ExitStatus>> + Send;
+}
+
+impl OwnedChild for tokio::process::Child {
+    fn send_stop(&mut self) -> std::io::Result<()> {
+        self.start_kill()
+    }
+
+    fn end(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<std::process::ExitStatus>> + Send {
+        self.wait()
+    }
+}
+
+/// Asks the started `child` to stop, and waits up to `bound` for its end. The wait decides
+/// what the stop saw: a confirmed end with how the child ended, or an end not confirmed, with
+/// why. The stop goes to this one child handle and to nothing else.
+async fn stop_child<C: OwnedChild>(child: &mut C, bound: Duration) -> ChildStop {
+    // WHY ignored: a child that already ended cannot be stopped; the wait below decides.
+    let _ = child.send_stop();
+    let waited = tokio::time::timeout(bound, child.end()).await;
+    match waited {
+        Ok(Ok(status)) => ChildStop::Ended(child_end(status)),
+        Ok(Err(err)) => ChildStop::WaitFailed(err),
+        Err(_elapsed) => ChildStop::NoAnswer(bound),
+    }
 }
 
 /// How `status` says the child ended.
@@ -2193,9 +2448,9 @@ mod tests {
     /// `codex` line has no board entry, so no mint runs; the start folder is not there, so the
     /// start fails and no program runs.
     ///
-    /// Red: in `run_child`, change
-    /// `return Err(undone(settings, short_id, folder, LaunchStep::Spawn, fault).await);` to
-    /// `return Err(stop(LaunchStep::Spawn, RecordState::LeftAsFound, fault));`.
+    /// Red: in `run_child`, in the `Err(cause)` arm of `command.spawn()`, change
+    /// `return Err(undone(settings, &short_id, folder.as_deref(), step, fault).await);` to
+    /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
     #[tokio::test]
     async fn a_failed_spawn_removes_the_record() {
         let f = fixture().await;
@@ -2315,6 +2570,328 @@ mod tests {
         assert!(
             f.record(&short_id).await.is_some(),
             "the saved record is kept"
+        );
+    }
+
+    /// How a stand-in child's wait answers.
+    #[derive(Debug, Clone, Copy)]
+    enum Answer {
+        /// The wait fails with an error.
+        Fails,
+        /// The wait never answers.
+        Never,
+        /// The wait reaps a child that the kill signal ended.
+        Exits,
+    }
+
+    /// A stand-in for a started child. It is no process, so its stop request goes nowhere: the
+    /// request always fails, as for a child that already ended, and the wait answers as told.
+    struct StandInChild {
+        answer: Answer,
+        stops: usize,
+    }
+
+    impl StandInChild {
+        fn new(answer: Answer) -> Self {
+            Self { answer, stops: 0 }
+        }
+    }
+
+    impl OwnedChild for StandInChild {
+        fn send_stop(&mut self) -> std::io::Result<()> {
+            self.stops += 1;
+            Err(std::io::Error::other("the stand-in has no process to stop"))
+        }
+
+        fn end(
+            &mut self,
+        ) -> impl std::future::Future<Output = std::io::Result<std::process::ExitStatus>> + Send
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            let answer = self.answer;
+            Box::pin(async move {
+                match answer {
+                    Answer::Fails => Err(std::io::Error::other("the stand-in's wait fails")),
+                    Answer::Never => std::future::pending().await,
+                    Answer::Exits => Ok(std::process::ExitStatus::from_raw(KILL_SIGNAL)),
+                }
+            })
+        }
+    }
+
+    /// The kill signal's number, which a stop sends.
+    const KILL_SIGNAL: i32 = 9;
+
+    /// The longest any wait of these tests takes before it fails.
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// How often a bounded poll looks again.
+    const POLL: Duration = Duration::from_millis(20);
+
+    /// Whether the record `short_id` reaches `want` within [`BOUND`].
+    async fn reaches(f: &Fixture, short_id: &ShortId, want: AgentState) -> bool {
+        let deadline = tokio::time::Instant::now() + BOUND;
+        loop {
+            if f.record(short_id)
+                .await
+                .is_some_and(|record| record.state == want)
+            {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// A run folder with one file in it, as a mint leaves one.
+    fn run_folder(f: &Fixture) -> PathBuf {
+        let folder = f.temp.path().join("agent-run");
+        std::fs::create_dir_all(&folder).expect("the run folder");
+        std::fs::write(folder.join("board.json"), b"{}").expect("the run folder's file");
+        folder
+    }
+
+    /// A stop whose wait fails has not seen the child end, even though it asked the child to
+    /// stop.
+    ///
+    /// Red: in `stop_child`, change `Ok(Err(err)) => ChildStop::WaitFailed(err),` to
+    /// `Ok(Err(_err)) => ChildStop::Ended(ChildEnd::Unknown),`.
+    #[tokio::test]
+    async fn a_wait_that_fails_after_the_stop_is_not_an_exit() {
+        let mut child = StandInChild::new(Answer::Fails);
+        let stopped = stop_child(&mut child, STOP_WAIT).await;
+        assert!(matches!(stopped, ChildStop::WaitFailed(_)), "{stopped:?}");
+        assert!(!stopped.confirmed(), "{stopped:?}");
+        assert_eq!(child.stops, 1, "the stop was asked once");
+        assert!(
+            stopped.to_string().contains("could not be confirmed"),
+            "{stopped}"
+        );
+    }
+
+    /// A stop whose wait never answers ends at its bound, with the end not confirmed. The bound
+    /// here is short so the test is quick; the outer bound is the test's own.
+    ///
+    /// Red: in `stop_child`, change
+    /// `let waited = tokio::time::timeout(bound, child.end()).await;` to
+    /// `let waited = Ok::<_, tokio::time::error::Elapsed>(child.end().await);`.
+    #[tokio::test]
+    async fn a_wait_that_never_answers_ends_at_the_bound() {
+        let mut child = StandInChild::new(Answer::Never);
+        let bound = Duration::from_millis(50);
+        let stopped = tokio::time::timeout(BOUND, stop_child(&mut child, bound))
+            .await
+            .expect("the stop ends at its own bound");
+        assert!(
+            matches!(stopped, ChildStop::NoAnswer(waited) if waited == bound),
+            "{stopped:?}"
+        );
+        assert!(!stopped.confirmed(), "{stopped:?}");
+        assert_eq!(child.stops, 1, "the stop was asked once");
+    }
+
+    /// A real child this test starts, stopped through the same function, is reaped: a confirmed
+    /// end by the kill signal, and the child is gone. The stop goes to this child alone.
+    ///
+    /// Red: in `stop_child`, change
+    /// `let waited = tokio::time::timeout(bound, child.end()).await;` to
+    /// `let waited = Ok::<_, tokio::time::error::Elapsed>(Ok(std::os::unix::process::ExitStatusExt::from_raw(9)));`.
+    #[tokio::test]
+    async fn a_stopped_child_that_is_reaped_is_a_confirmed_exit() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sleeper = temp.path().join("sleeper");
+        std::fs::write(&sleeper, "#!/bin/sh\nexec sleep 30\n").expect("the stand-in");
+        std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in's mode");
+        let mut child = tokio::process::Command::new(&sleeper)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("the stand-in starts");
+        let stopped = stop_child(&mut child, STOP_WAIT).await;
+        assert!(
+            matches!(stopped, ChildStop::Ended(ChildEnd::Signalled(KILL_SIGNAL))),
+            "{stopped:?}"
+        );
+        assert!(stopped.confirmed(), "{stopped:?}");
+        assert!(child.id().is_none(), "the child was reaped");
+    }
+
+    /// A failed bind whose stop could not confirm the program's end keeps the starting record,
+    /// its name and the run folder, and says so with the short id.
+    ///
+    /// Red: in `bind_failed`, change `let confirmed = stopped.confirmed();` to
+    /// `let confirmed = true;`.
+    #[tokio::test]
+    async fn a_failed_bind_with_an_unconfirmed_stop_keeps_the_record_and_the_folder() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let folder = run_folder(&f);
+        let mut child = StandInChild::new(Answer::Fails);
+        let cause = SettingsError::CorruptRow("the bind".to_owned());
+        let err = bind_failed(
+            &f.settings,
+            &short_id,
+            Some(folder.as_path()),
+            &mut child,
+            cause,
+        )
+        .await;
+        let kept = RecordState::EndNotConfirmed {
+            short_id: short_id.clone(),
+        };
+        assert_eq!((err.step, &err.record), (LaunchStep::Bind, &kept));
+        assert!(err.folder.is_none(), "the folder was not touched: {err}");
+        let words = err.to_string();
+        assert!(words.contains("could not be confirmed"), "{words}");
+        assert!(words.contains(short_id.as_str()), "{words}");
+        let record = f.record(&short_id).await.expect("the record is kept");
+        assert_eq!(record.state, AgentState::Starting);
+        assert!(folder.join("board.json").exists(), "the run folder is kept");
+    }
+
+    /// The control: a failed bind whose stop confirmed the program's end removes the starting
+    /// record and the run folder.
+    ///
+    /// Red: in `bind_failed`, change `if confirmed {` to `if false {`.
+    #[tokio::test]
+    async fn a_failed_bind_with_a_confirmed_stop_removes_them() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let folder = run_folder(&f);
+        let mut child = StandInChild::new(Answer::Exits);
+        let cause = SettingsError::CorruptRow("the bind".to_owned());
+        let err = bind_failed(
+            &f.settings,
+            &short_id,
+            Some(folder.as_path()),
+            &mut child,
+            cause,
+        )
+        .await;
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Bind, &RecordState::Removed)
+        );
+        assert!(
+            matches!(err.folder, Some(FolderLeft::Removed)),
+            "the folder was removed: {err}"
+        );
+        assert!(err.to_string().contains("it ended (signal 9)"), "{err}");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+        assert!(!folder.exists(), "the run folder is gone");
+    }
+
+    /// A failed first wait whose stop could not confirm the program's end leaves the record
+    /// living, and says the end is not confirmed. The control: a confirmed stop marks it ended
+    /// and says how the program ended.
+    ///
+    /// Red: in `wait_failed`, change `let record = if stopped.confirmed() {` to
+    /// `let record = if true {`. Red for the control: change
+    /// `Ok(_ended) => RecordState::MarkedEnded,` to `Ok(_ended) => left_living(),`.
+    #[tokio::test]
+    async fn a_failed_first_wait_with_an_unconfirmed_stop_leaves_the_record_living() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        f.settings
+            .agent_record_mark_living(&short_id)
+            .await
+            .expect("living");
+        let mut child = StandInChild::new(Answer::Fails);
+        let cause = std::io::Error::other("the first wait");
+        let err = wait_failed(&f.settings, &short_id, &mut child, cause).await;
+        let living = RecordState::LeftLiving {
+            short_id: short_id.clone(),
+        };
+        assert_eq!((err.step, &err.record), (LaunchStep::Wait, &living));
+        assert!(err.to_string().contains("could not be confirmed"), "{err}");
+        let record = f.record(&short_id).await.expect("the record is kept");
+        assert_eq!(record.state, AgentState::Living);
+
+        let mut child = StandInChild::new(Answer::Exits);
+        let cause = std::io::Error::other("the first wait");
+        let err = wait_failed(&f.settings, &short_id, &mut child, cause).await;
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Wait, &RecordState::MarkedEnded)
+        );
+        assert!(err.to_string().contains("it ended (signal 9)"), "{err}");
+        let record = f.record(&short_id).await.expect("the record is kept");
+        assert_eq!(record.state, AgentState::Ended);
+    }
+
+    /// Puts a stand-in for the program `word` in `folder` that waits for the file `gate`, writes
+    /// `gate.seen` once it saw the gate, then exits 0. It gives up after about thirty seconds, so
+    /// a failed test leaves no program behind.
+    fn waiting_stand_in(folder: &Path, word: &str, gate: &Path) {
+        let gate = gate.to_str().expect("utf8");
+        let script = format!(
+            "#!/bin/sh\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do sleep 0.05; \
+             i=$((i+1)); done\n[ -e '{gate}' ] && : > '{gate}.seen'\nexit 0\n"
+        );
+        let program = folder.join(word);
+        std::fs::write(&program, script).expect("the stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in's mode");
+    }
+
+    /// A launch whose future is dropped after its program started still marks the record ended
+    /// when the program ends: the owner task holds the program, not the caller, and the program
+    /// runs on until it sees the gate. Before the program ends the record is living.
+    ///
+    /// Red: in `run_child`, change `let owner = tokio::spawn(own(owned, child, reply));` to
+    /// `let owner = tokio::spawn(async {}); own(owned, child, reply).await;`.
+    #[tokio::test]
+    async fn a_dropped_launch_after_the_spawn_still_ends_the_record_when_the_program_ends() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let gate = f.temp.path().join("gate");
+        waiting_stand_in(&f.bin, "codex", &gate);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let (told, heard) = std::sync::mpsc::channel();
+        let mut launch = Box::pin(launch_agent(f.ask(who, None), move |starting| {
+            // WHY ignored: the test reads the short id once; a closed channel fails it below.
+            let _ = told.send(starting.short_id.clone());
+        }));
+        let short_id = tokio::time::timeout(BOUND, async {
+            let mut short_id = None;
+            loop {
+                tokio::select! {
+                    end = &mut launch => panic!("the launch ended before the drop: {end:?}"),
+                    () = tokio::time::sleep(POLL) => {}
+                }
+                if short_id.is_none() {
+                    short_id = heard.try_recv().ok();
+                }
+                if let Some(short_id) = &short_id {
+                    let living = f
+                        .record(short_id)
+                        .await
+                        .is_some_and(|record| record.state == AgentState::Living);
+                    if living {
+                        return short_id.clone();
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the program started and its record is living");
+        drop(launch);
+        let record = f.record(&short_id).await.expect("the record");
+        assert_eq!(record.state, AgentState::Living, "the program still runs");
+        std::fs::write(&gate, b"").expect("the gate file");
+        assert!(
+            reaches(&f, &short_id, AgentState::Ended).await,
+            "the record is marked ended once the program ends"
+        );
+        assert!(
+            f.temp.path().join("gate.seen").exists(),
+            "the program ran on after the drop until it saw the gate"
         );
     }
 
