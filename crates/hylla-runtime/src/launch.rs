@@ -2008,12 +2008,14 @@ impl<W: SignalWatch> Watch<'_, W> {
 
     /// Runs `work`, the step `step`, to its end while it watches the signals beside it. The
     /// first signal hands the caller its line at once; the step is never cut off, and later
-    /// signals change nothing.
+    /// signals change nothing. A signal that is already there is seen before the step is
+    /// asked, so a step that ends at once does not hide it.
     async fn during<T>(&mut self, step: LaunchStep, work: impl Future<Output = T>) -> T {
         let mut work = std::pin::pin!(work);
         loop {
             tokio::select! {
-                done = &mut work => return done,
+                // WHY biased: the signals are asked first, so a waiting signal is always seen.
+                biased;
                 signal = self.source.next_signal(step) => {
                     if self.seen.is_none() {
                         self.seen = Some(signal);
@@ -2022,6 +2024,7 @@ impl<W: SignalWatch> Watch<'_, W> {
                         stopping(stopping_words(step));
                     }
                 }
+                done = &mut work => return done,
             }
         }
     }
@@ -3281,6 +3284,27 @@ mod tests {
             child: &mut tokio::process::Child,
         ) -> impl Future<Output = std::io::Result<std::process::ExitStatus>> + Send {
             child.wait()
+        }
+    }
+
+    /// A signal that is already there is seen though the step ends at its first poll.
+    ///
+    /// Red: in `Watch::during`, remove the line `biased;`: the step's branch then wins about
+    /// half of the rounds, so one of the 64 rounds sees no signal.
+    #[tokio::test]
+    async fn a_signal_already_there_is_seen_though_the_step_ends_at_once() {
+        for round in 0..64 {
+            let mut watch = Watch {
+                source: StandInSignals {
+                    after: None,
+                    during: Some(LaunchStep::Fill),
+                    count: 1,
+                },
+                stopping: None,
+                seen: None,
+            };
+            watch.during(LaunchStep::Fill, std::future::ready(())).await;
+            assert_eq!(watch.seen, Some(StopSignal::Interrupt), "round {round}");
         }
     }
 
