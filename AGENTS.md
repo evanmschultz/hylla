@@ -6,11 +6,18 @@ product feature. This file holds what must be in view at every start.
 
 ## Standing order
 
-- Each app update bumps the version by one patch step (0.0.2, 0.0.3, ...); orch does it as part of
-  the install duty. At release, when the repository moves to the hylla-up organisation, every
-  version goes back to 0.0.1. (Developer, 2026-11-23, on card
-  build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23: "We should bump the
-  version nums starting now. Each build gets its semver bumped.")
+- Each app update bumps the shared version (the `hylla` program and the Mac app) by one patch
+  step (0.0.2, 0.0.3, ...); orch does it as part of the install duty. At release, when the
+  repository moves to the hylla-up organisation, every version, the phone app's too, goes back to
+  0.0.1. (Developer, 2026-11-23, on
+  card build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23: "We should bump
+  the version nums starting now. Each build gets its semver bumped.")
+- The phone app has its own version; it moves one patch step only when the phone app is built and
+  uploaded. Orch builds it and uploads it to TestFlight only when a change reaches it: a file the
+  phone app is built from changed since its last upload, or no record says when it was last uploaded. (Developer, 2026-11-24, on card
+  progress-where-we-are-and-how-we-move-again-2026-11-19: "the iOS apps are separate so their
+  semvers don’t need to match core or desktop"; and his "Yes" on card
+  q-orch-phone-app-build-bump-and-upload-only-when-the-phone-changed-2026-11-24.)
 
 ## Where things live
 
@@ -292,11 +299,17 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - Two changes need no gate round: docs or rules only, and the install script alone
   (`scripts/stable-install.sh` and its test file). Each lands by its own pull request. The install
   script's own tests run first, and a verifier reads it. (Developer, 2026-11-21.)
-- Neither of those two changes lands while a gate round runs: a moved main voids the round. After
-  a docs or rules change lands, orch merges main into every worktree in the same turn and tells
-  every session the new words. After the merge into each lane, orch runs the constitution install
-  there, runs that lane's session start hook, and writes on the rules change's card the list of
-  checkouts whose start hook loads the new rules.
+- A docs or rules change (AGENTS.md, the constitutions, a skill) is merged into main at once,
+  also while a gate round runs. This is permanent, never a one-time exception. A round that was
+  running goes on: its result is on the batch's own commit. In the same turn orch merges main into
+  every worktree, except the gate's checkout while its round runs, and tells every session the new
+  words. The install script alone waits for a running round to end. (Developer,
+  2026-11-24, on card
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
+  "any change to the docs like agents Md or constitutions gets immediately merged in main and all
+  worktrees pull it down and all agents get a notice of the change!") After the merge into each
+  lane, orch runs the constitution install there, runs that lane's session start hook, and writes
+  on the rules change's card the list of checkouts whose start hook loads the new rules.
   (Developer, 2026-11-24, "Yes" on card
   rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.)
 - A tooling change lands through its gate round: `xtask/`, `.claude/hooks/`, and `scripts/` other
