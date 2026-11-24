@@ -657,7 +657,8 @@ impl Serve {
     /// `hylla serve` behind the gate built into `hylla`, the way a minted `.mcp.json` entry
     /// launches it: `record` is a persisted mint record naming that serve as its upstream. The
     /// gate runs with an EMPTY `PATH`, so no separate `lagom` can stand in for it.
-    fn spawn_behind_gate(record: &Path, data_dir: &Path, no_path: &Path) -> Self {
+    /// `digest` is the record's SHA-256, which the entry carries and the gate checks at start.
+    fn spawn_behind_gate(record: &Path, digest: &str, data_dir: &Path, no_path: &Path) -> Self {
         let mut command = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
         command.env("HYLLA_DATA_DIR", data_dir).env("PATH", no_path);
         command.args([
@@ -665,6 +666,8 @@ impl Serve {
             hylla_harness::GATE_ACTION,
             "--record",
             record.to_str().expect("utf8"),
+            "--sha256",
+            digest,
         ]);
         Self::spawn_command(command)
     }
@@ -1209,11 +1212,9 @@ async fn through_the_gate_waiting_items_arrive_and_are_acknowledged_every_time()
     )
     .expect("mint");
     let record_path = fixture.data_dir.with_file_name("mint.json");
-    std::fs::write(
-        &record_path,
-        serde_json::to_vec(&record).expect("record serializes"),
-    )
-    .expect("write the mint record");
+    let record_bytes = serde_json::to_vec(&record).expect("record serializes");
+    let sha = hylla_harness::RecordDigest::of(&record_bytes).to_string();
+    std::fs::write(&record_path, &record_bytes).expect("write the mint record");
     let no_path = fixture.data_dir.with_file_name("empty-path");
     std::fs::create_dir_all(&no_path).expect("create the empty PATH dir");
     let work = fixture.work().await;
@@ -1226,7 +1227,7 @@ async fn through_the_gate_waiting_items_arrive_and_are_acknowledged_every_time()
             let key = format!("r{run:02}-{n}");
             waiting.push((fixture.comment(CARD, &key, &text, &[ASKER]).await, text));
         }
-        let mut serve = Serve::spawn_behind_gate(&record_path, &fixture.data_dir, &no_path);
+        let mut serve = Serve::spawn_behind_gate(&record_path, &sha, &fixture.data_dir, &no_path);
         let init = serve.initialize();
         assert_eq!(
             init["capabilities"]["experimental"]["claude/channel"],

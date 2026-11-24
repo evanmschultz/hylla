@@ -206,7 +206,9 @@ pub(crate) enum Conffile {
 
 /// Decides one shipped key under the dpkg conffile rule and writes its record.
 ///
-/// A row is UNEDITED when its current hash equals the hash recorded when it was seeded, or equals
+/// A row whose record holds a hash is UNEDITED only when its current hash equals the recorded one:
+/// that hash is the baseline, so a row the user set back to an earlier shipped body is an edit and
+/// is kept. A row with no record, or with a record that holds no hash, is unedited when it equals
 /// one of `previously_shipped` — the bodies earlier releases wrote before any hash was recorded.
 /// Without that list, a row seeded by a release that kept no record could never be proven
 /// unedited, so every install that predates the record would keep a stale default forever.
@@ -238,6 +240,9 @@ pub(crate) fn conffile_verdict(
             Conffile::Replace
         }
         (None, Some(_)) => {
+            // Rare edge, card edge-a-row-first-met-edited-then-set-to-an-old-shipped-body-is-replaced-at-reseed-2026-11-24:
+            // this record holds no hash, so a row first met edited and later set to an earlier
+            // shipped body reads as never edited at the next seed.
             insert_record(s.write()?, set, key, None, now)?;
             Conffile::EditedKept
         }
@@ -248,7 +253,9 @@ pub(crate) fn conffile_verdict(
             }
             Conffile::Current
         }
-        (Some(recorded), Some(cur)) if recorded.as_deref() == Some(cur) || old_default(cur) => {
+        (Some(recorded), Some(cur))
+            if recorded.as_deref() == Some(cur) || (recorded.is_none() && old_default(cur)) =>
+        {
             update_record(s.write()?, set, key, shipped, now)?;
             Conffile::Replace
         }

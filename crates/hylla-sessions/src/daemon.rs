@@ -21,9 +21,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::exits::Board;
 use crate::proto::{
-    self, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity, InputStalled, Listed,
-    Mismatch, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes,
-    Resize, Tag,
+    self, AlreadyThere, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity,
+    InputStalled, Listed, Mismatch, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused,
+    Rename, ResetModes, Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
@@ -151,6 +151,15 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 /// The test fault under which a debug daemon cannot read a request for the
 /// closed terminals, as a daemon from before that request could not.
 pub const NO_LIST_CLOSED_FAULT: &str = "no-list-closed";
+
+/// The test fault under which a debug daemon cannot read a request that only
+/// creates a session, as a daemon from before that request could not.
+pub const NO_CREATE_FAULT: &str = "no-create";
+
+/// The test fault under which a debug daemon that has just created a session
+/// for its opener waits for a handover to count the sessions before it
+/// attaches the opener: the moment a handover can fall between the two.
+pub const OPEN_WAITS_FOR_HANDOVER_FAULT: &str = "open-waits-for-handover";
 
 /// A worker thread's gate: paused or held, it parks between units of work,
 /// where nothing it has taken is half done; stopped, it ends there.
@@ -788,6 +797,9 @@ pub(crate) struct About {
     pub(crate) argv: Vec<String>,
     #[serde(default)]
     pub(crate) started_ms: Option<u64>,
+    /// The space it was opened in; `None` for an ordinary terminal.
+    #[serde(default)]
+    pub(crate) space: Option<String>,
 }
 
 /// Milliseconds since the Unix epoch: a time every client reads the same
@@ -931,6 +943,7 @@ pub(crate) struct Sink {
 /// What a connection asks for, after its `Hello`.
 enum Request {
     Open(Open),
+    Create(Open),
     Attach(AttachOnly),
     List,
     ListClosed,
@@ -1074,6 +1087,14 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             .map(Request::Attach)
             .map(Some),
         Some((Tag::List, _)) => Ok(Some(Request::List)),
+        // A test fault: answered as a daemon from before the request that only
+        // creates, so a client's tests meet that daemon for real.
+        Some((Tag::Create, _)) if crate::handover::fault(NO_CREATE_FAULT) => {
+            Err(ProtoError::UnknownTag(Tag::Create as u8))
+        }
+        Some((Tag::Create, body)) => proto::parse::<Open>(Tag::Create, &body)
+            .map(Request::Create)
+            .map(Some),
         // A test fault: answered as a daemon from before the closed record
         // reads it, so the app's tests meet that daemon for real.
         Some((Tag::ListClosed, _)) if crate::handover::fault(NO_LIST_CLOSED_FAULT) => {
@@ -1234,6 +1255,19 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             held_name.clone_from(&open.session);
             open_session(core, &open)
         }
+        Request::Create(open) => {
+            held_name.clone_from(&open.session);
+            match open_session(core, &open) {
+                // Left as it is: nobody attaches, and its client keeps it.
+                Ok((_, false)) => {
+                    let there = AlreadyThere {
+                        session: open.session,
+                    };
+                    return proto::write_json(&mut stream, Tag::AlreadyThere, &there);
+                }
+                found => found,
+            }
+        }
         Request::Attach(attach) => {
             from = attach.from;
             held_name.clone_from(&attach.session);
@@ -1258,6 +1292,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
         }
     };
+    if created && crate::handover::fault(OPEN_WAITS_FOR_HANDOVER_FAULT) {
+        wait_for_count(core, Instant::now() + timeouts.open);
+    }
     let (cols, rows) = pty::get_size(&session.control).unwrap_or_else(|e| {
         // An ended or hung-up session's terminal may no longer answer; its
         // replay then parses at the client's own size.
@@ -1306,6 +1343,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             resumed,
             sizes,
             input_timeout_ms: Some(u64::try_from(timeouts.input.as_millis()).unwrap_or(u64::MAX)),
+            space: lock(&session.about).space.clone(),
         };
         proto::write_json(&mut stream, Tag::Attached, &attached)?;
         // The client reads frames until the declared length, so an empty ring
@@ -1506,6 +1544,7 @@ fn listing(sessions: &Sessions) -> Vec<Listed> {
                 ring_bytes: sink.ring.cap(),
                 exited: sink.exited,
                 name: about.name,
+                space: about.space,
                 owner: about.owner,
                 argv: about.argv,
                 command: None,
@@ -1538,6 +1577,18 @@ fn listing(sessions: &Sessions) -> Vec<Listed> {
         .collect();
     listed.sort_by(|a, b| a.session.cmp(&b.session));
     listed
+}
+
+/// Under [`OPEN_WAITS_FOR_HANDOVER_FAULT`]: waits, at most until `deadline`,
+/// for a handover to count the sessions.
+fn wait_for_count(core: &Core, deadline: Instant) {
+    while !core.frozen() {
+        if Instant::now() >= deadline {
+            log!("hylla-sessions: no handover counted the sessions within the open's bound");
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// Never blocks the caller, as [`refuse`]; the frame is the same in every
@@ -1604,13 +1655,22 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
     if open.ring_bytes == 0 {
         return Err("ring_bytes must be above zero".into());
     }
+    if let Some(name) = &open.name {
+        let Some(max_chars) = open.name_max_chars else {
+            return Err(
+                "a terminal's name must come with its declared limit (`name_max_chars`)".into(),
+            );
+        };
+        check_name(name, max_chars)?;
+    }
     let pty::Pty { master, mut child } =
         pty::spawn(open).map_err(|e| format!("cannot start {:?}: {e}", open.argv))?;
     let about = About {
-        name: None,
+        name: open.name.clone(),
         owner: None,
         argv: open.argv.clone(),
         started_ms: Some(now_ms()),
+        space: open.space.clone(),
     };
     let mut ring = Ring::new(open.ring_bytes);
     ring.resized(open.cols, open.rows);
@@ -1926,6 +1986,9 @@ mod tests {
             cols: 80,
             rows: 24,
             ring_bytes: 1024,
+            space: None,
+            name: None,
+            name_max_chars: None,
         }
     }
 

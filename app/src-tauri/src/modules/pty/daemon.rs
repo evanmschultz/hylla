@@ -1029,6 +1029,9 @@ pub(crate) fn open_request(
         cols,
         rows,
         ring_bytes,
+        space: None,
+        name: None,
+        name_max_chars: None,
     })
 }
 
@@ -1111,6 +1114,9 @@ mod tests {
             cols: 80,
             rows: 24,
             ring_bytes: 64 * 1024,
+            space: None,
+            name: None,
+            name_max_chars: None,
         }
     }
 
@@ -1535,6 +1541,9 @@ mod tests {
             cols: 80,
             rows: 24,
             ring_bytes: 64 * 1024,
+            space: None,
+            name: None,
+            name_max_chars: None,
         };
         proto::write_json(&mut opener, Tag::Open, &open).expect("open");
         let (tag, body) = proto::read_frame(&mut opener)

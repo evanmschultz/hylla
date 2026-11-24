@@ -14,9 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::proto::{
-    self, AttachOnly, Attached, Dismiss, Exited, Handover, HandoverResult, Hello, Identity,
-    InputStalled, Listed, Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL, ProtoError,
-    Refused, Rename, ResetModes, Resize, Tag,
+    self, AlreadyThere, AttachOnly, Attached, Dismiss, Exited, Handover, HandoverResult, Hello,
+    Identity, InputStalled, Listed, Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL,
+    ProtoError, Refused, Rename, ResetModes, Resize, Tag,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -358,11 +358,20 @@ pub struct Client {
 /// The first attach of a connection, as the daemon answered it.
 fn attach_reply(conn: &mut Conn) -> Result<(Attached, Vec<u8>), ClientError> {
     let (tag, body) = conn.frame()?;
+    attach_answered(conn, tag, &body)
+}
+
+/// The first attach of a connection, from the answer's first frame on.
+fn attach_answered(
+    conn: &mut Conn,
+    tag: Tag,
+    body: &[u8],
+) -> Result<(Attached, Vec<u8>), ClientError> {
     let attached: Attached = match tag {
-        Tag::Attached => proto::parse(tag, &body).map_err(ClientError::Proto)?,
-        Tag::Refused => return Err(refused(&body)),
+        Tag::Attached => proto::parse(tag, body).map_err(ClientError::Proto)?,
+        Tag::Refused => return Err(refused(body)),
         Tag::NoSession => {
-            let missing: NoSession = proto::parse(tag, &body).map_err(ClientError::Proto)?;
+            let missing: NoSession = proto::parse(tag, body).map_err(ClientError::Proto)?;
             return Err(ClientError::NoSession(missing.session));
         }
         got => return Err(unexpected(Tag::Attached, got)),
@@ -398,6 +407,25 @@ impl Client {
         Self::handshake(socket, &open.session, conn)
     }
 
+    /// Creates `open.session` and attaches to it, only if the daemon does not
+    /// hold a session of that name. One it holds is left as it is: nothing
+    /// attaches to it, its client is not taken over, and the answer is
+    /// [`Created::AlreadyThere`]. A daemon that predates this request cannot
+    /// read it and answers [`ClientError::Refused`], having created and taken
+    /// over nothing.
+    pub fn create(socket: &Path, open: &Open, timeout: Duration) -> Result<Created, ClientError> {
+        let mut conn = Conn::connect(socket, timeout)?;
+        conn.write_json(Tag::Create, open)?;
+        let (tag, body) = conn.frame()?;
+        if tag == Tag::AlreadyThere {
+            let _: AlreadyThere = proto::parse(tag, &body).map_err(ClientError::Proto)?;
+            return Ok(Created::AlreadyThere);
+        }
+        let reply = attach_answered(&mut conn, tag, &body)?;
+        Self::joined(socket, &open.session, conn, reply)
+            .map(|client| Created::New(Box::new(client)))
+    }
+
     /// Attaches to `session` only if the daemon holds it; one it does not is
     /// [`ClientError::NoSession`], and nothing is started.
     pub fn attach(socket: &Path, session: &str, timeout: Duration) -> Result<Self, ClientError> {
@@ -413,7 +441,17 @@ impl Client {
     }
 
     fn handshake(socket: &Path, session: &str, mut conn: Conn) -> Result<Self, ClientError> {
-        let (attached, replay) = attach_reply(&mut conn)?;
+        let reply = attach_reply(&mut conn)?;
+        Self::joined(socket, session, conn, reply)
+    }
+
+    /// The client of a connection whose attach the daemon has answered.
+    fn joined(
+        socket: &Path,
+        session: &str,
+        conn: Conn,
+        (attached, replay): (Attached, Vec<u8>),
+    ) -> Result<Self, ClientError> {
         let offset = attached.offset;
         let io = |e: io::Error| ClientError::Proto(e.into());
         let read = conn.stream.try_clone().map_err(io)?;
@@ -490,6 +528,14 @@ impl Client {
             writer: self.writer,
         })
     }
+}
+
+/// What a [`Client::create`] found.
+pub enum Created {
+    /// The daemon created the session, and this client is attached to it.
+    New(Box<Client>),
+    /// The daemon already held a session of that name, and left it as it is.
+    AlreadyThere,
 }
 
 /// An attached connection, split.
@@ -1042,6 +1088,9 @@ mod tests {
             cols: 80,
             rows: 24,
             ring_bytes: 1024,
+            space: None,
+            name: None,
+            name_max_chars: None,
         }
     }
 
@@ -1057,6 +1106,7 @@ mod tests {
             resumed,
             sizes: Vec::new(),
             input_timeout_ms: None,
+            space: None,
         }
     }
 

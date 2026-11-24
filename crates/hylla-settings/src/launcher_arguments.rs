@@ -231,6 +231,15 @@ fn needs_separator(word: Argument<'_>) -> bool {
 }
 
 impl Template<'_> {
+    /// Whether word `w` of place `c` is the last word of the whole line.
+    fn ends_line(&self, c: usize, w: usize) -> bool {
+        c + 1 == self.components.len()
+            && self
+                .components
+                .get(c)
+                .is_some_and(|place| w + 1 == place.words.len())
+    }
+
     fn fixed_size(&self) -> Result<usize, ArgumentError> {
         let mut total = WRAPPER.iter().map(|s| s.len() + 1).sum();
         charge(&mut total, self.before.len() + 1, Location::Before)?;
@@ -238,7 +247,11 @@ impl Template<'_> {
     }
 
     /// Checks every declaration, even one that a particular fill would omit.
-    /// The key screen of the before text and of every word runs first.
+    /// The key screen of the before text and of every word runs first. A word
+    /// that holds the first prompt needs a literal `--` before it, or is a
+    /// `--flag=` word, or is the last word of the line, as a person types it,
+    /// with no dash before its slot, since a filled word that starts with a
+    /// dash is refused there.
     pub fn validate(&self) -> Result<(), ArgumentError> {
         screen(self.before, Location::Before)?;
         for (c, component) in self.components.iter().enumerate() {
@@ -287,7 +300,11 @@ impl Template<'_> {
             for (w, word) in component.words.iter().enumerate() {
                 let at = Location::Argument(c, w);
                 let guard_survives = |needed: &u16| *needed & !present == 0;
-                if needs_separator(word) && !guards.iter().any(guard_survives) {
+                let dash_led = leading_literal_bytes(word).next() == Some(b'-');
+                if needs_separator(word)
+                    && (dash_led || !self.ends_line(c, w))
+                    && !guards.iter().any(guard_survives)
+                {
                     return Err(at.error(Failure::PromptPosition));
                 }
                 if literal_separator(word) && !guards.contains(&mask) {
@@ -309,15 +326,34 @@ impl Template<'_> {
     /// Returns the entire argument vector, including the shell's `argv[0]`.
     /// It runs [`Self::validate`] first, so a line that was never saved is
     /// screened for key-like text too; filled values are free text and are not.
+    ///
+    /// # Errors
+    /// The first check [`Self::words`] fails.
     pub fn argv(&self, values: &Values<'_>) -> Result<Vec<String>, ArgumentError> {
-        self.validate()?;
-        values.validate()?;
-        let mut total = self.fixed_size()?;
-        let mut out: Vec<_> = WRAPPER
+        let words = self.words(values)?;
+        Ok(WRAPPER
             .into_iter()
             .chain([self.before])
             .map(str::to_owned)
-            .collect();
+            .chain(words.into_iter().map(|(_, word)| word))
+            .collect())
+    }
+
+    /// Returns the words that follow the before text, each with the index of
+    /// the place it came from, and no wrapper: the call as a person types it.
+    /// An optional place whose slot has no value is left out. It runs
+    /// [`Self::validate`] first. A first prompt with no `--` before it may
+    /// stand only as the last word, and its filled word may not start with a
+    /// dash, so no value turns into a flag.
+    ///
+    /// # Errors
+    /// The first failing check, a missing value, a size limit, or
+    /// [`Failure::PromptPosition`] for an unguarded prompt that starts with a dash.
+    pub fn words(&self, values: &Values<'_>) -> Result<Vec<(usize, String)>, ArgumentError> {
+        self.validate()?;
+        values.validate()?;
+        let mut total = self.fixed_size()?;
+        let mut out = Vec::new();
         let mut separated = false;
         'component: for (c, component) in self.components.iter().enumerate() {
             for (w, word) in component.words.iter().enumerate() {
@@ -334,7 +370,8 @@ impl Template<'_> {
             }
             for (w, word) in component.words.iter().enumerate() {
                 let at = Location::Argument(c, w);
-                if !separated && needs_separator(word) {
+                let unguarded = !separated && needs_separator(word);
+                if unguarded && !self.ends_line(c, w) {
                     return Err(at.error(Failure::PromptPosition));
                 }
                 charge(&mut total, 1, at)?;
@@ -349,7 +386,10 @@ impl Template<'_> {
                     charge(&mut total, text.len(), at)?;
                     arg.push_str(text);
                 }
-                out.push(arg);
+                if unguarded && arg.starts_with('-') {
+                    return Err(at.error(Failure::PromptPosition));
+                }
+                out.push((c, arg));
                 separated |= literal_separator(word);
             }
         }
