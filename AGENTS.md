@@ -58,7 +58,7 @@ Developer's order, 2026-11-13. The crates are too coupled and the build is slow 
 Developer's order, 2026-11-14.
 
 - We leave no trash, whoever made it. Clean what is yours. Report what is not, in the same turn:
-  a plain small fix goes to orch; a complex one goes to the developer on your own Q card, and orch
+  a plain small fix goes to orch2; a complex one goes to the developer on your own Q card, and orch2
   adds its view there.
 - Whatever you start, you clean up: a test removes what it made, a script its scratch files, a
   session its helpers' output, a tool its old state. No separate watcher does it for you.
@@ -87,9 +87,10 @@ Developer's order, 2026-11-15 and 2026-11-19.
 - Workflow agents keep your limits. They use read-only git, write to the board only when the
   brief says so, and run at most one heavy run at a time, as the shared rule "read-only work never
   waits for load" says.
-- A workflow agent runs on its session's model family: a Claude session's agents on Claude, an
-  OpenAI session's on OpenAI, a Kimi session's on Kimi. (Developer, 2026-10-29, on card
-  q-unblock-agents-2026-10-29: "yes, all agents should always inherit their own model families.")
+- Every agent a session starts, in a workflow or not, runs on its session's model family: a
+  Claude session's agents on Claude, an OpenAI session's on OpenAI, a Kimi session's on Kimi.
+  (Developer, 2026-10-29, on card q-unblock-agents-2026-10-29: "yes, all agents should always
+  inherit their own model families.")
 - A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
 - A workflow agent runs no test unless its brief names it.
   (Orch removes these two lines once every agent's commands run through Hylla.)
@@ -103,11 +104,11 @@ if old.
 - When you meet an anti-pattern, bad code, a poor test or a wrong structure, old or new, put it on a
   card in the same turn: what it is, where, why it is wrong, and how big the fix looks. Go on with
   your own piece.
-- A plain, small fix goes to orch only. Orch has it done then or soon after, when it fits the
+- A plain, small fix goes to orch2 only. Orch2 has it done then or soon after, when it fits the
   developer's intent, and notes it on the progress card.
 - A complex or heavy one goes to the developer, with the research and a recommendation: you post
-  the Q card, and orch adds its view there.
-- Do not fix it yourself beyond the module you are already touching, unless orch or the developer
+  the Q card, and orch2 adds its view there.
+- Do not fix it yourself beyond the module you are already touching, unless orch2 or the developer
   says so in words.
 
 ## Nothing is dropped: the queue keeps us honest
@@ -115,15 +116,15 @@ if old.
 Developer's order, 2026-11-21, on card
 q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-19.
 
-- Every open question, owed step and later refinement gets a card. Orch gives it a queue row and
+- Every open question, owed step and later refinement gets a card. Orch2 gives it a queue row and
   links it to the cards it touches.
 - A question is asked and answered before its work can start. Until then keep moving on the rest,
   in the order of his priorities.
-- The queue row reminds its owner, or orch, to bring him the question, the wayfinding or the
+- The queue row reminds its owner, or orch2, to bring him the question, the wayfinding or the
   grilling in time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
-- Orch gives the card of an answer of his its queue row in the same turn orch reads the answer. The
-  row names who does it (its assignee) and its rank: a row without both is never handed out. Orch
+- Orch2 gives the card of an answer of his its queue row in the same turn orch2 reads the answer. The
+  row names who does it (its assignee) and its rank: a row without both is never handed out. Orch2
   keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
   sees its next piece at once; orch still cuts its branch.
 - Before the work of a queued piece starts, its owner runs a research and debate pass. The pass
@@ -133,7 +134,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   That rule goes for all queued stuff.")
 - The daily audit of his words (see "Board state") lists three more things: every queue row with no
   rank or no assignee; every row blocked by a card that is Done or archived; every worktree or branch
-  that holds unlanded work and has no row. Orch fixes or cards each the same day. (Developer,
+  that holds unlanded work and has no row. Orch2 fixes or cards each the same day. (Developer,
   2026-11-23, on card
   answer-the-load-balancer-in-hylla-and-work-queued-to-a-ready-agent-where-it-stands-2026-11-23:
   "we NEED to make sure this shit NEVER happens again!")
@@ -162,8 +163,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   "if any agent loses its connection to the board channel it should try to notify me through chat.")
 - Two orchs split the load. Orch owns git, the gate, landing, installs and the build disks. Orch2
   owns the developer's questions and answers, the research teams and every queue row, and uses
-  read-only git. Where this file gives orch a question, a queue row or the daily audit, that is
-  orch2's. Ask each for its part. (Developer, 2026-11-24, on card
+  read-only git. Where this file gives orch a developer's question or answer, a queue row or the
+  daily audit, that is orch2's. Ask each for its part. (Developer, 2026-11-24, on card
   split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24: "you guys decide where the
   split is".)
 - A decision of yours about what a name, an id or a record means goes to the developer first, as a
@@ -184,15 +185,15 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   top-level cards only.
 - Every session asks the developer directly, on its own Q card, when the thing needs him. Other
   work goes to the agents it touches, on the piece's card. Ask orch for the big picture and for
-  architecture. Ask orch also for load, heavy slots, the gate, landing, queue order and untangling
-  two sessions. When that needs the developer, you both bring it: you post the Q card, and orch
-  adds its view there. No session relays another's question. A helper is not a session: its
-  parent asks its question, on the parent's own Q card. (Developer, 2026-11-21, on card
-  afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
+  architecture. Ask orch also for load, heavy slots, the gate, landing and untangling two
+  sessions; ask orch2 for queue order. When that needs the developer, you both bring it: you post
+  the Q card, and the orch you asked adds its view there. No session relays another's question. A
+  helper is not a session: its parent asks its question, on the parent's own Q card. (Developer,
+  2026-11-21, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
 - Before you ask him, search the board (mixed search; keyword for a helper). Where the question
   says where things stand, name the cards the search found, or write "searched for <words>, found
   none". Check each claim in the question against the code, a log or his own words, or mark it
-  unverified. Orch's view on a session's question follows the same rule. (Developer, 2026-11-21.)
+  unverified. The view of the orch you asked follows the same rule. (Developer, 2026-11-21.)
 - A question's text never changes after it is asked. When a fact or a word must change, close it
   and ask it again, whole, on the same card. To close it, answer it yourself: "Closed by <your
   name>. This is not the developer's answer. Replaced by <the new question, as a link>." Never
@@ -216,7 +217,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   developer questions and answers in their true state" says. The moment he is not needed, move the
   card to where its work is.
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
-  words, with a link to his answer. A "settled" list holds nothing. Orch runs the audit of his
+  words, with a link to his answer. A "settled" list holds nothing. Orch2 runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
 - Before a compaction, a restart or a close, write the hand-off card the `handoff-guard:handoff`
   skill asks for. After a compaction, a resume or a start under an earlier session's name, read
@@ -225,8 +226,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   assigned or reassigned to it. Orch may read any hand-off card it needs. None of this needs the
   developer's yes. (Developer, 2026-11-21.)
 - The board queue holds who owns what. A session reads it before starting, asking or creating.
-  A card in Ready or Running has a queue row with its owner; orch writes the rows, and a session
-  reports the state of its own row. The state `failed` is a verifier's finding: only orch sets and
+  A card in Ready or Running has a queue row with its owner; orch2 writes the rows, and a session
+  reports the state of its own row. The state `failed` is a verifier's finding: only orch2 sets and
   clears it.
 
 ## Git and worktrees
@@ -345,9 +346,9 @@ Source: developer on q-ledger-progress-change-notes-2026-10-31 ("Any edit, gets 
 
 Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.
 
-No agent sits idle behind a block. Tell orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
+No agent sits idle behind a block. Tell orch2 the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch2. Orch2 reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
 
-An agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to orch: "stopped by the developer's hand, waiting for his word". It starts no work after that until he speaks in its terminal. This stop is not a block: orch dispatches nothing for it.
+An agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to orch and orch2: "stopped by the developer's hand, waiting for his word". It starts no work after that until he speaks in its terminal. This stop is not a block: orch2 dispatches nothing for it.
 
 Archive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.
 
@@ -487,7 +488,7 @@ This is the crate map's target, which only the developer rules. It starts no pie
 
 ## shared: verifiers read main as work goes on
 
-Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A read holds an install or a merge only when it finds something unsafe.
+Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A change to a stored data format, or to code that signals processes, is read by a verifier before it lands. Everything else lands on a green gate and is read after. Where AGENTS.md names its own read or no gate round (a crate move, the install script, docs only), that rule holds. A read after landing holds an install or a merge only when it finds something unsafe.
 
 <!-- constitution:shared:end -->
 
