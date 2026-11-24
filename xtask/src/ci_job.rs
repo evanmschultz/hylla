@@ -2085,7 +2085,11 @@ fn e2e_inputs<'a>(
 ) -> (Option<PathBuf>, Option<&'a Path>) {
     if name == E2E {
         (
-            gate_checkout::target_dir(root, cargo_target_dir),
+            if gate_checkout::is_gate(root) {
+                gate_checkout::gate_target(root)
+            } else {
+                gate_checkout::target_dir(root, cargo_target_dir)
+            },
             job_marker,
         )
     } else {
@@ -2108,7 +2112,7 @@ fn run_job_steps(
     runner: &mut CommandRunner<'_>,
     took: &mut Vec<job_times::StepTime>,
 ) -> Verdict {
-    let _e2e_running = if name == E2E {
+    let e2e_running_guard = if name == E2E {
         match gate_checkout::e2e_running(root, target_dir, job_marker) {
             Ok(mark) => mark,
             Err(e) => return Verdict::Fail(format!("{e:#}")),
@@ -2116,7 +2120,8 @@ fn run_job_steps(
     } else {
         None
     };
-    match run_steps_with(root, name, steps, runner, took) {
+    let child_target = e2e_running_guard.as_ref().and(target_dir);
+    match run_steps_with(root, name, steps, child_target, runner, took) {
         Ok(()) => Verdict::Pass,
         Err(e) => Verdict::Fail(format!("{e:#}")),
     }
@@ -2240,6 +2245,7 @@ fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
         root,
         "test",
         steps,
+        None,
         &mut CommandRunner {
             status: &mut Command::status,
             output: &mut Command::output,
@@ -2252,13 +2258,16 @@ fn run_steps_with(
     root: &Path,
     job: &str,
     steps: &[Step],
+    child_target: Option<&Path>,
     runner: &mut CommandRunner<'_>,
     took: &mut Vec<job_times::StepTime>,
 ) -> Result<()> {
     let mut failed: Vec<&str> = Vec::new();
     for step in steps {
         println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
-        let ran = job_times::timed(took, job, &step.label, || run_step(root, step, runner));
+        let ran = job_times::timed(took, job, &step.label, || {
+            run_step(root, step, child_target, runner)
+        });
         if let Err(e) = ran {
             eprintln!("\x1b[31m{e:#}\x1b[0m");
             failed.push(&step.label);
@@ -2273,7 +2282,12 @@ fn run_steps_with(
     }
 }
 
-fn run_step(root: &Path, step: &Step, runner: &mut CommandRunner<'_>) -> Result<()> {
+fn run_step(
+    root: &Path,
+    step: &Step,
+    child_target: Option<&Path>,
+    runner: &mut CommandRunner<'_>,
+) -> Result<()> {
     match &step.action {
         Action::Task(f) => f(root).with_context(|| format!("step failed: {}", step.label)),
         Action::Cmd {
@@ -2285,7 +2299,7 @@ fn run_step(root: &Path, step: &Step, runner: &mut CommandRunner<'_>) -> Result<
         } => {
             let mut c = Command::new(program);
             c.args(args).current_dir(cwd).envs(env.iter().copied());
-            if let Some(dir) = target_dir {
+            if let Some(dir) = target_dir.as_deref().or(child_target) {
                 println!("  CARGO_TARGET_DIR={}", dir.display());
                 c.env("CARGO_TARGET_DIR", dir);
             }
@@ -4545,6 +4559,103 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn gate_e2e_children_take_the_checkout_target() {
+        let gate = gate_checkout::tests::checkout(true);
+        let root = gate.path();
+        let config = root.join(".hylla/cargo-build.toml");
+        let competing = root.join("sibling");
+        let expected = root.join("configured");
+        let inputs = || e2e_inputs(E2E, root, Some(competing.as_os_str()), None);
+        for text in [None, Some("[build]\ntarget-dir = '  '")] {
+            if let Some(text) = text {
+                std::fs::write(&config, text).unwrap();
+            }
+            let (target, marker) = inputs();
+            let verdict = run_job_steps(
+                root,
+                E2E,
+                target.as_deref(),
+                marker,
+                &[cmd(root, "observe", &[])],
+                &mut CommandRunner {
+                    status: &mut |_| panic!("no child without a configured target"),
+                    output: &mut |_| panic!("no output probe"),
+                },
+                &mut Vec::new(),
+            );
+            assert!(
+                matches!(verdict, Verdict::Fail(text) if text.contains("cargo-build.toml") && text.contains("target-dir"))
+            );
+        }
+        std::fs::write(config, "[build]\ntarget-dir = 'configured'").unwrap();
+        let other_volume = tempfile::tempdir().unwrap();
+        let other_target = other_volume.path().join("build");
+        let configured_mark = root.join(gate_checkout::E2E_RUNNING_FILE);
+        let other_mark = other_volume.path().join(gate_checkout::E2E_RUNNING_FILE);
+        let (target, marker) = e2e_inputs(E2E, root, Some(other_target.as_os_str()), None);
+        let mut observed = false;
+        let verdict = run_job_steps(
+            root,
+            E2E,
+            target.as_deref(),
+            marker,
+            &[cmd(root, "observe", &[])],
+            &mut CommandRunner {
+                status: &mut |_| {
+                    assert!(configured_mark.is_file());
+                    assert!(!other_mark.exists());
+                    observed = true;
+                    Ok(std::process::ExitStatus::default())
+                },
+                output: &mut |_| panic!("no output probe"),
+            },
+            &mut Vec::new(),
+        );
+        assert!(matches!(verdict, Verdict::Pass) && observed);
+        assert!(!configured_mark.exists());
+        let spec = "app/tests/e2e/zoom.spec.ts";
+        std::fs::create_dir_all(root.join("app/tests/e2e")).unwrap();
+        std::fs::write(root.join(spec), "").unwrap();
+        let mapped = gate_map::E2eSpecs::Specs([spec.to_owned()].into());
+        for mut steps in [
+            e2e_steps(root, None, E2eScope::PullRequest),
+            e2e_mapped_steps(root, None, &mapped).0,
+        ] {
+            steps.retain(|s| matches!(s.action, Action::Cmd { .. }));
+            let mut configs = Vec::new();
+            let mut status = |c: &mut Command| {
+                assert_eq!(
+                    c.get_envs()
+                        .find(|(key, _)| *key == "CARGO_TARGET_DIR")
+                        .and_then(|(_, value)| value),
+                    Some(expected.as_os_str())
+                );
+                if Path::new(c.get_program()).ends_with("playwright") {
+                    configs.push(c.get_args().nth(2).unwrap().to_string_lossy().into_owned());
+                }
+                Ok(std::process::ExitStatus::default())
+            };
+            let (target, marker) = inputs();
+            let verdict = run_job_steps(
+                root,
+                E2E,
+                target.as_deref(),
+                marker,
+                &steps,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut |_| panic!("no output probe"),
+                },
+                &mut Vec::new(),
+            );
+            assert!(matches!(verdict, Verdict::Pass));
+            for config in [E2E_CONFIGS[0], E2E_SETUP_CONFIGS[0], E2E_SETUP_CONFIGS[1]] {
+                assert!(configs.iter().any(|seen| seen == config), "{configs:?}");
+            }
+        }
+    }
+
     /// The marker `run_jobs_reusing_with` read reaches the e2e job with its build folder; no
     /// other job gets either.
     #[test]
@@ -4735,6 +4846,7 @@ pub(crate) mod tests {
             &root(),
             TEST,
             &steps,
+            None,
             &mut CommandRunner {
                 status: &mut Command::status,
                 output: &mut Command::output,
