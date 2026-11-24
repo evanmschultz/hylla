@@ -4,7 +4,9 @@
 //! is keyed by that id, so a type the user renamed is still the same shipped row. The seed follows
 //! the conffile rule of [`conffile_verdict`]: a removed type stays removed, an edited one is
 //! kept and reported, an unedited one moves to a newer shipped body. A shipped row passes the
-//! checks a normal [`SettingsDb::agent_type_upsert`] makes, in the transaction it is written in.
+//! checks a normal [`SettingsDb::agent_type_upsert`] makes, in the transaction it is written in,
+//! but one: its start profile is checked against the start profiles the same release ships, not
+//! the store, since the shipped types and the shipped start rows are seeded in either order.
 
 use serde_json::Value as Json;
 
@@ -19,8 +21,9 @@ use crate::seed::{
     Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
     record_shipped, seed_read_first, shipped_row_id, unreadable,
 };
+use crate::start_rows::shipped_start_profile_names;
 use crate::util;
-use crate::{LagomAsset, SealDriverError, SettingsDb, SettingsError};
+use crate::{LagomAsset, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 /// The shipped agent types: ordinary rows the user edits or removes like any other.
 const SEED_AGENT_TYPES: &str = include_str!("../seed/agent_types.json");
@@ -100,9 +103,11 @@ fn shipped_agent_types() -> Result<Vec<ShippedAgentType>, SettingsError> {
 }
 
 /// Parses a shipped agent-type file. A shipped name or naming rule the write would refuse
-/// refuses the seed, so no shipped row can hold what a user could not write.
+/// refuses the seed, so no shipped row can hold what a user could not write, and so does a
+/// profile that is not empty and names no start profile this release ships.
 fn parse_shipped(text: &str) -> Result<Vec<ShippedAgentType>, SettingsError> {
     let seeds: Vec<SeedAgentType> = serde_json::from_str(text)?;
+    let start_profiles = shipped_start_profile_names()?;
     seeds
         .into_iter()
         .map(|seed| {
@@ -118,6 +123,7 @@ fn parse_shipped(text: &str) -> Result<Vec<ShippedAgentType>, SettingsError> {
             let declaration = declaration.into_declaration(&id)?;
             check_name(&declaration.name)?;
             check_naming_rule(&declaration.naming_rule)?;
+            check_shipped_profile(&id, &declaration.profile, &start_profiles)?;
             Ok(ShippedAgentType {
                 hash: canonical_hash(&declared_json(&declaration))?,
                 id,
@@ -126,6 +132,21 @@ fn parse_shipped(text: &str) -> Result<Vec<ShippedAgentType>, SettingsError> {
             })
         })
         .collect()
+}
+
+/// Refuses a shipped profile that is not empty and names none of the start profiles in
+/// `shipped`.
+fn check_shipped_profile(
+    id: &str,
+    profile: &str,
+    shipped: &[ProfileName],
+) -> Result<(), SettingsError> {
+    if profile.is_empty() || shipped.iter().any(|p| p.as_str() == profile) {
+        return Ok(());
+    }
+    Err(SettingsError::CorruptRow(format!(
+        "shipped agent type {id:?} names the unshipped start profile {profile:?}"
+    )))
 }
 
 /// The declared fields the conffile hash covers: everything but the id and the timestamps.
@@ -214,7 +235,8 @@ impl SettingsDb {
     ///
     /// # Errors
     /// A malformed shipped seed, a shipped name, naming rule or lagom limit the write would
-    /// refuse, a stored row that does not read back, timestamp or driver failures.
+    /// refuse, a shipped profile that names no start profile this release ships, a stored row
+    /// that does not read back, timestamp or driver failures.
     pub async fn seed_default_agent_types(&self) -> Result<ShippedSeedReport, SettingsError> {
         self.seed_agent_types(shipped_agent_types()?).await
     }
@@ -365,14 +387,29 @@ mod tests {
             .expect("a shipped id")
     }
 
-    async fn seeded() -> SettingsDb {
+    /// An in-memory store holding the shipped start rows and no agent type, so a write of a
+    /// shipped body finds the start profile it names.
+    async fn with_start_rows() -> SettingsDb {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_start_rows()
+            .await
+            .expect("seed the start rows");
+        db
+    }
+
+    async fn seeded() -> SettingsDb {
+        let db = with_start_rows().await;
         db.seed_default_agent_types().await.expect("seed");
         db
     }
 
+    /// The file at `path`, opened, with the shipped start rows.
     async fn open_file(path: &Utf8PathBuf) -> SettingsDb {
-        SettingsDb::open(path).await.expect("open the file")
+        let db = SettingsDb::open(path).await.expect("open the file");
+        db.seed_default_start_rows()
+            .await
+            .expect("seed the start rows");
+        db
     }
 
     fn temp_file() -> (tempfile::TempDir, Utf8PathBuf) {
@@ -443,7 +480,7 @@ mod tests {
     /// with its own lagom limit.
     #[tokio::test]
     async fn a_fresh_store_holds_exactly_the_three_shipped_types() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_start_rows().await;
         let report = db.seed_default_agent_types().await.expect("seed");
         assert_eq!(
             report.inserted,
@@ -482,7 +519,7 @@ mod tests {
     /// orch at a time holds the name.
     #[tokio::test]
     async fn the_shipped_naming_rules_count_builders_and_researchers_and_keep_one_orch() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_start_rows().await;
         db.seed_default_agent_types().await.expect("seed");
         let listed = db.agent_type_list(None).await.expect("list");
         let rules: Vec<(&str, &str)> = listed
@@ -505,11 +542,11 @@ mod tests {
         );
     }
 
-    /// Each shipped body is one a person could write: the normal create accepts it on an
-    /// empty store and stores it as shipped.
+    /// Each shipped body is one a person could write: the normal create accepts it on a store
+    /// holding only the shipped start rows, and stores it as shipped.
     #[tokio::test]
     async fn every_shipped_entry_passes_the_writes_own_checks() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_start_rows().await;
         for t in shipped_agent_types().expect("the shipped seed parses") {
             let row = db
                 .agent_type_upsert(None, &t.declaration.stated())
@@ -519,11 +556,12 @@ mod tests {
         }
     }
 
-    /// The shipped file holds no verifier, no headless default, and empty constitutions, start
-    /// profile, first-prompt parts and skills; the two cut-off and done choices are the code's
-    /// own defaults.
+    /// The shipped file holds no verifier, no headless default, and empty constitutions,
+    /// first-prompt parts and skills; the two cut-off and done choices are the code's own
+    /// defaults. The start profiles are pinned by
+    /// `the_shipped_builder_and_researcher_start_with_claude_code`.
     #[test]
-    fn the_shipped_file_holds_no_verifier_no_headless_default_and_nothing_to_point_at() {
+    fn the_shipped_file_holds_no_verifier_no_headless_default_and_no_parts_to_point_at() {
         let lowered = SEED_AGENT_TYPES.to_lowercase();
         assert!(!lowered.contains("verifier"), "no verifier entry ships");
         assert!(!lowered.contains("headless"), "no headless default ships");
@@ -534,7 +572,6 @@ mod tests {
         for t in &types {
             let d = &t.declaration;
             assert!(d.constitutions.is_empty(), "{}", d.name);
-            assert!(d.profile.is_empty(), "{}", d.name);
             assert!(d.prompt_parts.is_empty(), "{}", d.name);
             assert!(d.skills.is_empty(), "{}", d.name);
             assert_eq!(d.when_cut_off, WhenCutOff::default(), "{}", d.name);
@@ -545,6 +582,193 @@ mod tests {
                 d.name
             );
         }
+    }
+
+    /// The builder and the researcher start with the shipped `claude-code` start profile, and
+    /// the orch names none: no launcher starts it. Each profile named is one the same release
+    /// ships. The control is the orch, whose empty profile the shipped file keeps.
+    #[test]
+    fn the_shipped_builder_and_researcher_start_with_claude_code() {
+        let types = shipped_agent_types().expect("the shipped seed parses");
+        let mut profiles: Vec<(&str, &str)> = types
+            .iter()
+            .map(|t| &t.declaration)
+            .map(|d| (d.name.as_str(), d.profile.as_str()))
+            .collect();
+        profiles.sort_unstable();
+        assert_eq!(
+            profiles,
+            [
+                ("builder", "claude-code"),
+                ("orch", ""),
+                ("researcher", "claude-code"),
+            ]
+        );
+        let shipped = shipped_start_profile_names().expect("start profiles");
+        assert!(
+            shipped.iter().any(|p| p.as_str() == "claude-code"),
+            "{shipped:?}"
+        );
+    }
+
+    /// A fresh store seeds the shipped types and the shipped start rows in either order, and
+    /// ends with the same types and the `claude-code` profile they name. The control is the
+    /// normal write: once both are seeded, it accepts the shipped builder's body as it is.
+    #[tokio::test]
+    async fn a_fresh_store_seeds_the_types_and_the_start_rows_in_either_order() {
+        let claude_code = ProfileName::parse("claude-code").expect("a profile name");
+        for types_first in [true, false] {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            if types_first {
+                db.seed_default_agent_types().await.expect("seed types");
+                db.seed_default_start_rows().await.expect("seed rows");
+            } else {
+                db.seed_default_start_rows().await.expect("seed rows");
+                db.seed_default_agent_types().await.expect("seed types");
+            }
+            for id in [BUILDER, RESEARCHER, ORCH] {
+                assert_eq!(
+                    declaration(&db, id).await,
+                    Some(shipped(id).declaration),
+                    "{id}, types first: {types_first}"
+                );
+            }
+            db.start_profile_get(&claude_code)
+                .await
+                .expect("the claude-code start profile is seeded");
+            db.agent_type_upsert(Some(BUILDER), &shipped(BUILDER).declaration.stated())
+                .await
+                .expect("control: the write accepts the shipped builder");
+        }
+    }
+
+    /// A store seeded by the release whose builder and researcher named no start profile moves
+    /// the unedited builder to `claude-code` under the same id, and keeps the researcher the
+    /// user edited, named in the report. The builder has no seed record, so only its
+    /// `previously_shipped` body marks it unedited. The control is the orch, whose body did not
+    /// change: the seed leaves it alone and reports nothing for it.
+    #[tokio::test]
+    async fn an_unedited_type_moves_to_the_start_profile_and_an_edited_one_is_kept() {
+        let mut file: Json = serde_json::from_str(SEED_AGENT_TYPES).expect("the shipped file");
+        for index in [0_usize, 1] {
+            file[index]["declaration"]["profile"] = Json::from("");
+            file[index]["previously_shipped"] = Json::Array(Vec::new());
+        }
+        let earlier = parse_shipped(&file.to_string()).expect("earlier file");
+        let db = with_start_rows().await;
+        db.seed_agent_types(earlier).await.expect("earlier seed");
+        db.conn()
+            .execute(
+                "DELETE FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
+                [
+                    Value::Text(AGENT_TYPE_SEED_SET.to_owned()),
+                    Value::Text(BUILDER.to_owned()),
+                ],
+            )
+            .await
+            .expect("a builder row seeded before records were kept");
+        let created_at = db
+            .agent_type_get(BUILDER)
+            .await
+            .expect("get")
+            .expect("row")
+            .created_at;
+        let mut edited = declaration(&db, RESEARCHER)
+            .await
+            .expect("the earlier researcher");
+        assert_eq!(edited.profile, "", "the earlier release named no profile");
+        edited.skills = vec!["research-and-debate".to_owned()];
+        db.agent_type_upsert(Some(RESEARCHER), &edited.stated())
+            .await
+            .expect("edit");
+
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report.updated, keys(&[BUILDER]), "{report:?}");
+        assert_eq!(report.edited_kept, keys(&[RESEARCHER]), "{report:?}");
+        assert!(report.inserted.is_empty(), "{report:?}");
+        let moved = declaration(&db, BUILDER).await.expect("the builder");
+        assert_eq!(moved, shipped(BUILDER).declaration);
+        assert_eq!(moved.profile, "claude-code");
+        let moved_at = db
+            .agent_type_get(BUILDER)
+            .await
+            .expect("get")
+            .expect("row")
+            .created_at;
+        assert_eq!(moved_at, created_at, "the same row, moved");
+        assert_eq!(declaration(&db, RESEARCHER).await, Some(edited));
+        assert_eq!(
+            declaration(&db, ORCH).await,
+            Some(shipped(ORCH).declaration)
+        );
+    }
+
+    /// A user who clears the profile of a shipped builder or researcher keeps that edit at the
+    /// next seed, although the cleared body equals one an earlier release shipped: the row has a
+    /// seed record, and the record is the baseline. The control beside it is
+    /// `an_unedited_type_moves_to_the_start_profile_and_an_edited_one_is_kept`, where an untouched
+    /// row with no record still moves. Control for this test: letting `conffile_verdict` treat a
+    /// recorded row that equals a `previously_shipped` body as unedited turns it red.
+    #[tokio::test]
+    async fn a_cleared_profile_survives_the_next_seed() {
+        let db = seeded().await;
+        for id in [BUILDER, RESEARCHER] {
+            let mut cleared = declaration(&db, id).await.expect("the shipped type");
+            assert_eq!(cleared.profile, "claude-code", "{id}");
+            cleared.profile = String::new();
+            db.agent_type_upsert(Some(id), &cleared.stated())
+                .await
+                .expect("clear the profile");
+        }
+
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(
+            report.edited_kept,
+            keys(&[BUILDER, RESEARCHER]),
+            "{report:?}"
+        );
+        assert!(report.updated.is_empty(), "{report:?}");
+        for id in [BUILDER, RESEARCHER] {
+            let kept = declaration(&db, id).await.expect("the type");
+            assert_eq!(kept.profile, "", "{id}: the cleared profile is kept");
+        }
+    }
+
+    /// A type row the seed first meets already edited stays the user's when the user later sets it
+    /// to a body an earlier release shipped. A type's row gets its id only from a seed, so the
+    /// store is one whose row was seeded before records were kept; the record with no hash is then
+    /// written by the ordinary seed.
+    #[tokio::test]
+    #[ignore = "turn back on and fix once the feature is built; card edge-a-row-first-met-edited-then-set-to-an-old-shipped-body-is-replaced-at-reseed-2026-11-24"]
+    async fn a_row_first_met_edited_stays_the_users_after_it_takes_an_old_body() {
+        let db = seeded().await;
+        let mut own = shipped(BUILDER).declaration;
+        own.skills = vec!["research-and-debate".to_owned()];
+        db.agent_type_upsert(Some(BUILDER), &own.stated())
+            .await
+            .expect("the user's own builder");
+        db.conn()
+            .execute(
+                "DELETE FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
+                [
+                    Value::Text(AGENT_TYPE_SEED_SET.to_owned()),
+                    Value::Text(BUILDER.to_owned()),
+                ],
+            )
+            .await
+            .expect("a builder row seeded before records were kept");
+        let report = db.seed_default_agent_types().await.expect("first seed");
+        assert_eq!(report.edited_kept, keys(&[BUILDER]), "{report:?}");
+
+        let mut old_body = shipped(BUILDER).declaration;
+        old_body.profile = String::new();
+        db.agent_type_upsert(Some(BUILDER), &old_body.stated())
+            .await
+            .expect("set to the body an earlier release shipped");
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report.edited_kept, keys(&[BUILDER]), "{report:?}");
+        assert!(report.updated.is_empty(), "{report:?}");
+        assert_eq!(declaration(&db, BUILDER).await, Some(old_body));
     }
 
     /// A removed shipped type stays removed at the next seed and after a real close and
@@ -758,7 +982,7 @@ mod tests {
     /// removes their type, the next seed writes the shipped one under its fixed id.
     #[tokio::test]
     async fn a_seed_leaves_a_shipped_name_the_user_already_holds() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_start_rows().await;
         let mut theirs = shipped(BUILDER).declaration;
         theirs.naming_rule = "b-{n}".to_owned();
         let other = db
@@ -829,8 +1053,9 @@ mod tests {
     }
 
     /// The seed makes the write's own checks on what it ships: a naming rule that does not
-    /// parse refuses the file, and a lagom limit that names no ceiling refuses the seed and
-    /// writes no row and no record, the types before it in the file included.
+    /// parse refuses the file, so does a profile no shipped start profile has, and a lagom
+    /// limit that names no ceiling refuses the seed and writes no row and no record, the types
+    /// before it in the file included.
     #[tokio::test]
     async fn the_seed_refuses_a_shipped_body_the_write_would_refuse() {
         let bad_rule = parse_shipped(&shipped_with(0, "naming_rule", "{type}-{count}"));
@@ -839,6 +1064,15 @@ mod tests {
             "{:?}",
             bad_rule.err()
         );
+        let unshipped = parse_shipped(&shipped_with(0, "profile", "no-such-profile"));
+        assert!(
+            matches!(
+                &unshipped,
+                Err(SettingsError::CorruptRow(m)) if m.contains("no-such-profile")
+            ),
+            "{:?}",
+            unshipped.err()
+        );
         let blank = parse_shipped(&shipped_with(0, "name", ""));
         assert!(
             matches!(&blank, Err(SettingsError::InvalidAgentTypeName { .. })),
@@ -846,7 +1080,7 @@ mod tests {
             blank.err()
         );
 
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_start_rows().await;
         let last = shipped_agent_types().expect("parses").len() - 1;
         let unknown = parse_shipped(&shipped_with(last, "lagom_limit", "no-such-ceiling"))
             .expect("a lagom limit is checked against the store, not the file");

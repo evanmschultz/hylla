@@ -801,6 +801,15 @@ pub enum SettingsError {
         field: &'static str,
     },
 
+    /// An agent type names a start profile that no `start_profiles` row
+    /// holds, so no start line could be built for an agent of that type. An
+    /// empty profile names none and is not refused.
+    #[error("agent type profile names start profile {name:?}, which does not exist")]
+    UnknownStartProfile {
+        /// The profile name the type gave.
+        name: String,
+    },
+
     /// A reset of a shipped agent type found the row under the shipped id
     /// renamed by the user. The reset would take that name away, so nothing
     /// is written.
@@ -1132,6 +1141,7 @@ impl SettingsError {
             | Self::InvalidAgentTypeName { .. }
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }
+            | Self::UnknownStartProfile { .. }
             | Self::InvalidFreshOrKept { .. }
             | Self::InvalidNamingRule { .. }
             | Self::InvalidDeclaredRunName { .. }

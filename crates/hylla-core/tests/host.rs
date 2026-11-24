@@ -7,6 +7,7 @@
 #![cfg(unix)]
 
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
@@ -16,6 +17,8 @@ use hylla_core::{Backoff, HostState, SpawnFn, kept_host, kept_host_with};
 use hylla_runtime::core_host::{CoreHost, CoreRegistry, ForkLock, HostLimits, StartGate};
 use hylla_sessions::serve::Start;
 
+/// The socket the daemon of these hosts serves. No test binds it.
+const SOCKET: &str = "/tmp/hc/s.sock";
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
 const LIMITS: HostLimits = HostLimits {
@@ -105,6 +108,11 @@ impl Log {
         );
         lines.clone()
     }
+}
+
+/// The socket each host is given.
+fn socket() -> PathBuf {
+    PathBuf::from(SOCKET)
 }
 
 /// The line of the failed try `tried` of 3.
@@ -199,7 +207,13 @@ fn dropping_the_kept_host_returns_at_once_and_the_host_stops() {
         }
         LOG.push(line);
     }
-    let kept = kept_host(Start::Serve, hylla_sessions::fork_lock(), sink, LIMITS);
+    let kept = kept_host(
+        Start::Serve,
+        socket(),
+        hylla_sessions::fork_lock(),
+        sink,
+        LIMITS,
+    );
     LOG.until("the host's start", STARTED);
     assert!(
         matches!(kept.settled_within(BOUND), HostState::Hosting(_)),
@@ -228,7 +242,13 @@ fn the_hosts_fork_lock_is_the_daemons() {
     fn sink(line: &str) {
         LOG.push(line);
     }
-    let kept = kept_host(Start::Import, hylla_sessions::fork_lock(), sink, LIMITS);
+    let kept = kept_host(
+        Start::Import,
+        socket(),
+        hylla_sessions::fork_lock(),
+        sink,
+        LIMITS,
+    );
 
     let HostState::Hosting(handed_out) = kept.settled_within(BOUND) else {
         panic!("no host within {BOUND:?}: {:#?}", *LOG.lines());
@@ -258,7 +278,13 @@ fn refused_limits_are_one_line_and_no_host_with_no_second_try() {
         ..LIMITS
     };
 
-    let kept = kept_host(Start::Serve, hylla_sessions::fork_lock(), sink, refused);
+    let kept = kept_host(
+        Start::Serve,
+        socket(),
+        hylla_sessions::fork_lock(),
+        sink,
+        refused,
+    );
 
     assert!(
         matches!(kept.settled_within(BOUND), HostState::Without),
@@ -282,6 +308,7 @@ fn a_start_that_fails_twice_is_tried_again_and_the_host_then_runs() {
 
     let kept = kept_host_with(
         Start::Serve,
+        socket(),
         hylla_sessions::fork_lock(),
         sink,
         LIMITS,
@@ -315,6 +342,7 @@ fn a_start_that_always_fails_is_tried_three_times_then_given_up() {
 
     let kept = kept_host_with(
         Start::Serve,
+        socket(),
         hylla_sessions::fork_lock(),
         sink,
         LIMITS,
@@ -343,6 +371,7 @@ fn dropping_the_handle_while_the_starter_waits_ends_the_tries_at_once() {
     let (spawn, ended) = failing(u32::MAX, Arc::clone(&tried));
     let kept = kept_host_with(
         Start::Serve,
+        socket(),
         hylla_sessions::fork_lock(),
         sink,
         LIMITS,
@@ -380,6 +409,7 @@ fn a_start_that_succeeds_after_the_drop_runs_no_piece() {
     let (spawn, ended) = held(entered_tx, go, Some(Arc::clone(&called)));
     let kept = kept_host_with(
         Start::Serve,
+        socket(),
         hylla_sessions::fork_lock(),
         sink,
         LIMITS,
@@ -415,6 +445,7 @@ fn a_start_that_succeeds_before_the_drop_runs_its_pieces() {
     let (spawn, ended) = held(entered_tx, go, Some(Arc::clone(&called)));
     let kept = kept_host_with(
         Start::Serve,
+        socket(),
         hylla_sessions::fork_lock(),
         sink,
         LIMITS,
@@ -465,6 +496,7 @@ fn a_host_not_kept_within_the_keep_wait_runs_no_piece_and_is_not_kept() {
     });
     let kept = kept_host_with(
         Start::Serve,
+        socket(),
         hylla_sessions::fork_lock(),
         sink,
         LIMITS,
@@ -498,6 +530,7 @@ fn the_handle_comes_back_before_the_first_try_ends() {
     let hooking = thread::spawn(move || {
         let kept = kept_host_with(
             Start::Serve,
+            socket(),
             hylla_sessions::fork_lock(),
             sink,
             LIMITS,
@@ -530,4 +563,35 @@ fn the_handle_comes_back_before_the_first_try_ends() {
     drop(kept);
     LOG.until("the host's stop", STOPPED);
     starter_ended(&ended);
+}
+
+/// The started line names the socket the host's starter was given. The path is not the one the
+/// other tests give, and holds a space, so a path made up or cut by the starter fails here.
+#[test]
+fn the_started_line_names_the_socket_it_was_given() {
+    const GIVEN: &str = "/tmp/hc/a given/s.sock";
+    static LOG: Log = Log::new();
+    fn sink(line: &str) {
+        LOG.push(line);
+    }
+    let kept = kept_host(
+        Start::Serve,
+        PathBuf::from(GIVEN),
+        hylla_sessions::fork_lock(),
+        sink,
+        LIMITS,
+    );
+
+    let log = LOG.until("the host's start", STARTED);
+    let started: Vec<&String> = log
+        .iter()
+        .filter(|line| line.starts_with(STARTED))
+        .collect();
+    assert_eq!(started.len(), 1, "{log:#?}");
+    assert!(
+        started[0].ends_with(&format!(" socket={GIVEN}")),
+        "{log:#?}"
+    );
+    drop(kept);
+    LOG.until("the host's stop", STOPPED);
 }

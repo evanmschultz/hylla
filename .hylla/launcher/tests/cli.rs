@@ -514,7 +514,7 @@ fn the_warn_posts_one_card_and_the_alarm_one_comment_through_the_launchers_own_g
         "the post goes through the gate"
     );
     assert_eq!(
-        served[4..],
+        served[6..],
         [
             "--",
             w.hylla.to_str().unwrap(),

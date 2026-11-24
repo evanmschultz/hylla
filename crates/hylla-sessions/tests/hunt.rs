@@ -75,6 +75,9 @@ fn run(session: &str, script: &str) -> Open {
         cols: 80,
         rows: 24,
         ring_bytes: 64 * 1024,
+        space: None,
+        name: None,
+        name_max_chars: None,
     }
 }
 

@@ -30,7 +30,7 @@ use time::OffsetDateTime;
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::key_shape::{KeyRule, key_like};
 use crate::launcher_arguments::{
-    Argument, ArgumentError, Component, Failure, Location, Part, Template, check_words,
+    Argument, ArgumentError, Component, Failure, Location, Part, Template, Values, check_words,
 };
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
@@ -38,7 +38,9 @@ use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 mod shipped;
 
-pub(crate) use shipped::{START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET};
+pub(crate) use shipped::{
+    START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET, shipped_start_profile_names,
+};
 pub use shipped::{StartRowsHeldBack, StartRowsSeed};
 
 /// One part of a stored word: literal text, or the name of a slot.
@@ -160,7 +162,8 @@ pub struct StartProfile {
     pub uuid: String,
     /// The declared name, the row's key.
     pub name: ProfileName,
-    /// The text that runs before the command.
+    /// The shell text that stands before the program word on the line, as
+    /// written: it takes no slot, so no value is ever put into shell text.
     pub before: String,
     /// The components, in launch order; one may stand more than once.
     pub components: Vec<StartEntry>,
@@ -198,8 +201,8 @@ pub enum ProfileFault {
         /// The component in the first place.
         component: Option<ProfileName>,
     },
-    /// A word holds the first prompt with no literal `--` before it and is no
-    /// `--flag=` word.
+    /// A word holds the first prompt with no literal `--` before it, is no
+    /// `--flag=` word and is not the last word of the line.
     PromptPosition {
         /// The component that holds the word.
         component: ProfileName,
@@ -271,7 +274,7 @@ impl std::fmt::Display for ProfileFault {
             Self::PromptPosition { component, word } => write!(
                 f,
                 "word {word} of component {:?} holds the first prompt with no \"--\" before \
-                 it and is no --flag= word",
+                 it, is no --flag= word and is not the last word of the line",
                 component.as_str()
             ),
             Self::UnknownSlot { component, slot } => write!(
@@ -451,9 +454,50 @@ pub enum StartRowsError {
         /// The first component it names that is not ready.
         component: ProfileName,
     },
+    /// The values given do not fill a stored profile: a required value is
+    /// missing, a value is too long or holds a NUL byte, the line passes its
+    /// size limit, or a first prompt with no `--` before it starts with a
+    /// dash. No value is shown.
+    #[error("start profile {:?} cannot be filled: {reason}", .profile.as_str())]
+    Unfilled {
+        /// The profile being filled.
+        profile: ProfileName,
+        /// Where the fill stopped and why.
+        reason: ArgumentError,
+    },
     /// Storage, reconstruction or contention failure.
     #[error(transparent)]
     Storage(#[from] SettingsError),
+}
+
+/// Where one entry of a filled start line came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LineSource {
+    /// The profile's before text.
+    Before,
+    /// The component at this place of the profile.
+    Component(ProfileName),
+}
+
+/// One entry of a filled start line with the row that put it there, so each
+/// word of the call traces back to a saved row a person can read and edit.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LineWord {
+    /// The before text, or the component whose words made this word.
+    pub source: LineSource,
+    /// The before text as written, or one whole filled word.
+    pub text: String,
+}
+
+/// Shows the source and the size, never the text: a filled word may hold a
+/// value such as the first prompt, and a `Debug` form ends up in logs.
+impl std::fmt::Debug for LineWord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineWord")
+            .field("source", &self.source)
+            .field("text", &format_args!("<{} bytes>", self.text.len()))
+            .finish()
+    }
 }
 
 fn quoted(names: &[ProfileName]) -> String {
@@ -685,10 +729,19 @@ fn component_present(tx: &Transaction, name: &ProfileName) -> Result<bool, Setti
 }
 
 fn profile_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+    start_profile_declared_on(tx, name.as_str())
+}
+
+/// Whether a start profile named exactly `name` exists, read in the caller's
+/// transaction. A name not in the form the store writes matches none.
+pub(crate) fn start_profile_declared_on(
+    tx: &Transaction,
+    name: &str,
+) -> Result<bool, SettingsError> {
     let mut rows = tx
         .query(
             "SELECT 1 FROM start_profiles WHERE name = ?1",
-            [Value::Text(name.as_str().to_owned())],
+            [Value::Text(name.to_owned())],
         )
         .seal()?;
     Ok(rows.next().is_some())
@@ -852,6 +905,82 @@ fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault,
     fault.ok_or_else(|| {
         SettingsError::CorruptRow(format!("the start line check answered {e} out of place"))
     })
+}
+
+/// Fills `profile` with `values` from the component words in `words`: the
+/// before text first when it is not empty, then each filled word, each named
+/// by the row it came from.
+fn filled_line(
+    profile: &StartProfile,
+    words: &Loaded,
+    values: &Values<'_>,
+) -> Result<Vec<LineWord>, StartRowsError> {
+    if let Some(fault) = profile_fault(&profile.before, &profile.components, words)? {
+        screen_stored(fault.texts())?;
+        return Err(StartRowsError::Profile {
+            profile: profile.name.clone(),
+            fault,
+        });
+    }
+    let parts: BTreeMap<&ProfileName, Vec<Vec<Part<'_>>>> = words
+        .iter()
+        .map(|(name, words)| {
+            let parts = words
+                .iter()
+                .map(|w| w.iter().map(StartPart::borrowed).collect())
+                .collect();
+            (name, parts)
+        })
+        .collect();
+    let arguments: BTreeMap<&ProfileName, Vec<Argument<'_>>> = parts
+        .iter()
+        .map(|(name, c)| (*name, c.iter().map(Vec::as_slice).collect()))
+        .collect();
+    let mut places = Vec::with_capacity(profile.components.len());
+    for entry in &profile.components {
+        let words = arguments.get(&entry.component).ok_or_else(|| {
+            corrupt(
+                "start_components",
+                entry.component.as_str(),
+                "was not loaded for its profile",
+            )
+        })?;
+        places.push(Component {
+            optional: entry.optional,
+            words,
+        });
+    }
+    let template = Template {
+        before: &profile.before,
+        components: &places,
+    };
+    let filled = template
+        .words(values)
+        .map_err(|reason| StartRowsError::Unfilled {
+            profile: profile.name.clone(),
+            reason,
+        })?;
+    let mut line = Vec::with_capacity(filled.len() + 1);
+    if !profile.before.is_empty() {
+        line.push(LineWord {
+            source: LineSource::Before,
+            text: profile.before.clone(),
+        });
+    }
+    for (place, text) in filled {
+        let entry = profile.components.get(place).ok_or_else(|| {
+            corrupt(
+                "start_profiles",
+                profile.name.as_str(),
+                "filled a place it does not hold",
+            )
+        })?;
+        line.push(LineWord {
+            source: LineSource::Component(entry.component.clone()),
+            text,
+        });
+    }
+    Ok(line)
 }
 
 /// Checks a component's words on their own, naming the slot from the words.
@@ -1348,6 +1477,37 @@ impl SettingsDb {
             .await
     }
 
+    /// The line start profile `name` makes with `values`, read from its stored
+    /// rows in one read: the before text first, when it is not empty, then
+    /// every word of every place that stays, each named by the row it came
+    /// from. Only the before text is shell text; every other entry is one
+    /// whole word, and a value only ever fills a word.
+    ///
+    /// # Errors
+    /// [`StartRowsError::ProfileNotFound`]; [`StartRowsError::Unfilled`] when
+    /// `values` do not fill the profile; [`StartRowsError::Profile`] when the
+    /// stored rows cannot make a start line; [`StartRowsError::StoredKeyLikeName`]
+    /// when that refusal would show a key-like stored name; storage failures.
+    pub async fn start_line(
+        &self,
+        name: &ProfileName,
+        values: &Values<'_>,
+    ) -> Result<Vec<LineWord>, StartRowsError> {
+        let read = name.clone();
+        let (profile, words) = self
+            .conn()
+            .with_read(move |conn| -> Result<_, StartRowsError> {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
+                let profile = profile_row(&tx, &read)?;
+                let words = load_words(&tx, &profile.components, None)?;
+                tx.rollback().seal()?;
+                Ok((profile, words))
+            })
+            .await?;
+        let words = words.map_err(|missing| stored_names_missing(&profile.name, &missing))?;
+        filled_line(&profile, &words, values)
+    }
+
     /// Deletes a start profile; `Ok(false)` when none was stored. The
     /// components it named are untouched.
     ///
@@ -1687,12 +1847,13 @@ mod tests {
         no_profiles(&db).await;
     }
 
-    /// The first prompt needs a literal `--` before it or a `--flag=` word.
+    /// The first prompt needs a literal `--` before it, a `--flag=` word, or
+    /// the last word of the line.
     #[tokio::test]
     async fn profile_with_prompt_outside_a_guard_is_refused() {
         let (_dir, _path, db) = store().await;
         component(&db, "tool", &[vec![text("tool")]]).await;
-        component(&db, "prompt", &[vec![slot("prompt")]]).await;
+        component(&db, "prompt", &[vec![slot("prompt")], vec![text("--last")]]).await;
         component(&db, "guard", &[vec![text("--")]]).await;
         let refused = db
             .start_profile_create(
@@ -1817,7 +1978,11 @@ mod tests {
             ),
             "{refused:?}"
         );
-        let unguarded = [vec![text("tool")], vec![slot("prompt")]];
+        let unguarded = [
+            vec![text("tool")],
+            vec![slot("prompt")],
+            vec![text("--last")],
+        ];
         let refused = db.start_component_update(&name("tool"), &unguarded).await;
         assert!(
             matches!(
@@ -1874,7 +2039,10 @@ mod tests {
             .expect("b");
 
         let refused = db
-            .start_component_update(&name("shared"), &[vec![slot("prompt")]])
+            .start_component_update(
+                &name("shared"),
+                &[vec![slot("prompt")], vec![text("--last")]],
+            )
             .await;
         assert!(
             matches!(
@@ -2403,7 +2571,7 @@ mod tests {
         let (_dir, path, db) = store().await;
         component(&db, "tool", &[vec![text("tool")]]).await;
         let guard = component(&db, "guard", &[vec![text("--")]]).await;
-        component(&db, "prompt", &[vec![slot("prompt")]]).await;
+        component(&db, "prompt", &[vec![slot("prompt")], vec![text("--last")]]).await;
         db.start_profile_create(
             &name("p"),
             "",
