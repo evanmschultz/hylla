@@ -2588,6 +2588,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-core"
+version = "0.0.1"
+dependencies = [
+ "hylla-runtime",
+ "hylla-sessions",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "hylla-deps"
 version = "0.0.1"
 dependencies = [
