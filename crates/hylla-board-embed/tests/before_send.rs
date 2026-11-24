@@ -142,6 +142,7 @@ async fn a_piece_made_private_during_an_earlier_single_retry_is_not_sent() {
 
     rig.worker("w1").turn().await;
 
+    // "a" was answered alone, so "b" is charged with no probe.
     assert_eq!(
         rig.model.texts(),
         texts(&[&["a", "b", "c"], &["a"], &["b"]])

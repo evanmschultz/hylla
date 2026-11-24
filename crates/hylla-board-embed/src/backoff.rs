@@ -37,6 +37,11 @@ impl Backoff {
     pub fn piece_delay_ms(&self, tries: u32) -> i64 {
         self.delay_ms(u64::from(tries).saturating_add(1))
     }
+
+    /// The cap: no delay is longer.
+    pub fn largest_delay_ms(&self) -> i64 {
+        self.max_ms
+    }
 }
 
 #[cfg(test)]
@@ -77,5 +82,12 @@ mod tests {
         assert_eq!(backoff.provider_delay_ms(2), 400);
         assert_eq!(backoff.piece_delay_ms(0), 100);
         assert_eq!(backoff.piece_delay_ms(3), 800);
+    }
+
+    #[test]
+    fn the_largest_delay_is_the_cap() {
+        let backoff = Backoff::new(100, 1_000);
+        assert_eq!(backoff.largest_delay_ms(), 1_000);
+        assert_eq!(backoff.delay_ms(u64::MAX), backoff.largest_delay_ms());
     }
 }

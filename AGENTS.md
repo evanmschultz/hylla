@@ -66,6 +66,10 @@ Developer's order, 2026-11-14.
   incremental state within its limit, a running language server). It has a stated limit and a tool
   that holds it, never a habit.
 - Write evidence only when a run fails, and remove it when its card is done.
+- Write a log or probe output only in your session scratchpad, or in the evidence folder of the
+  card it serves when a run fails. Never write one loose on the build disk. (Developer,
+  2026-11-23, answer A on card
+  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
 - Code for an idea we dropped goes out when you meet it: a dead leftover as its own small piece;
   anything a person could still want, by the developer's ruling.
 
@@ -83,6 +87,9 @@ Developer's order, 2026-11-15 and 2026-11-19.
 - Workflow agents keep your limits. They use read-only git, write to the board only when the
   brief says so, and run at most one heavy run at a time, as the shared rule "read-only work never
   waits for load" says.
+- A workflow agent runs on its session's model family: a Claude session's agents on Claude, an
+  OpenAI session's on OpenAI, a Kimi session's on Kimi. (Developer, 2026-10-29, on card
+  q-unblock-agents-2026-10-29: "yes, all agents should always inherit their own model families.")
 - A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
 - A workflow agent runs no test unless its brief names it.
   (Orch removes these two lines once every agent's commands run through Hylla.)
@@ -115,6 +122,21 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - The queue row reminds its owner, or orch, to bring him the question, the wayfinding or the
   grilling in time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
+- Orch gives the card of an answer of his its queue row in the same turn orch reads the answer. The
+  row names who does it (its assignee) and its rank: a row without both is never handed out. Orch
+  keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
+  sees its next piece at once; orch still cuts its branch.
+- Before the work of a queued piece starts, its owner runs a research and debate pass. The pass
+  checks that the ticket is still right and good, and asks him where needed. (Developer,
+  2026-11-23, on card bc-performance-keep-1-2026-11-23: "before each of their work gets done
+  research and debate are done to make sure the work ticket is actually good and ask me as needed.
+  That rule goes for all queued stuff.")
+- The daily audit of his words (see "Board state") lists three more things: every queue row with no
+  rank or no assignee; every row blocked by a card that is Done or archived; every worktree or branch
+  that holds unlanded work and has no row. Orch fixes or cards each the same day. (Developer,
+  2026-11-23, on card
+  answer-the-load-balancer-in-hylla-and-work-queued-to-a-ready-agent-where-it-stands-2026-11-23:
+  "we NEED to make sure this shit NEVER happens again!")
 - An answer or a new idea of his does not change the order of work. He often speaks of things
   several steps ahead. It changes what we build, not when. Give it a card, as above; orch gives it
   its queue row. Keep the order. An answer unblocks its piece; the piece keeps its place in the
@@ -127,7 +149,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 - All communication goes through the board. Chat is three to five words plus a card's title and
   column, unless the developer asks in chat.
-- Write short sentences, one idea each, common words, active voice.
+- Write the Karpathy way: short sentences, one idea each, common words, active voice.
 - Write no clock time or date of writing in a card or comment: the board stamps every entry. Write
   a time only for a goal or an estimate, when needed.
 - Notify the developer only to ask him something or to answer him. Address a session (`to`) only
@@ -210,6 +232,9 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   reads the list before it makes or removes a worktree. After a change to that file, or a move of
   the project's folder, orch asks him to approve them again.
   (Developer, 2026-11-22, on card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f.)
+- A builder's branch lives under one day and merges only main; only orch's batch branch merges
+  builders' branches. (Developer, 2026-11-23, answer B on card
+  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
 - Land through a pull request. The local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI is off by the
   developer's ruling, so the local gate stands alone.
@@ -219,6 +244,13 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - Neither of those two changes lands while a gate round runs: a moved main voids the round. After
   a docs or rules change lands, orch merges main into every worktree in the same turn and tells
   every session the new words.
+- A tooling change lands through its gate round: `xtask/`, `.claude/hooks/`, and `scripts/` other
+  than the install script named above. After it lands, orch merges main into every open worktree
+  in the same turn, so every session has the fix at once. (Developer, 2026-11-23, on card
+  answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23,
+  asked whether tooling may land without a gate round: "B. But we need to get those fixes super
+  fast! And they always need to go into main and pulled to open worktrees so they get the benefit
+  immediately." B was: keep the gate round.)
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
@@ -282,6 +314,12 @@ Immediately before dispatching a code-only helper, the parent reads its current 
 Source: developer answer A on f3f1bf26-c5de-4616-a01d-ef50db1c5c17.
 
 Source: developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph).
+
+## shared: note every card edit
+
+When you change a card's title or text, add one short comment in the same turn: what changed, with a short before and after. Add one 'See what changed' link when the board has it. This holds for every card edit. A new comment, a move or an answer needs no note.
+
+Source: developer on q-ledger-progress-change-notes-2026-10-31 ("Any edit, gets this treatment. NOT any new thread comment") and on q-card-edit-line-links-2026-10-31 ("One link is fine for now").
 
 ## shared: keep owned work in its true state
 
@@ -409,11 +447,11 @@ Only heavy runs wait: the machine file lists them. Each agent runs one at a time
 
 A real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.
 
-Source: developer on ALMANAC, 2026-10-24 ("What the fuck else are we stupidly queueing when load doesn't affect them?").
+Source: developer, 2026-10-24 ("What the fuck else are we stupidly queueing when load doesn't affect them?").
 
 ## shared: a failing test means we built something wrong
 
-Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out, once, alone, and still suspect the code. Never raise a timeout or wait for a quiet machine.
+Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. Never raise a timeout or wait for a quiet machine.
 
 ## shared: build what a good engineer would
 
@@ -425,7 +463,7 @@ One core, a daemon, is the back end and runs by itself. It owns ingest, the lang
 
 Put no new logic into a client crate (`hylla-cli`, `hylla-mcp`, `hylla-fe-api`, the app's or the phone's Rust). If a piece must add logic and no core home exists yet, tell orch before building. A fix of an existing rule where it lives today is not held.
 
-This is the crate map's target, which only the developer rules. It starts no refactor. Whether the session daemon joins the core or stays a second daemon is the developer's to rule; do not assume it.
+This is the crate map's target, which only the developer rules. It starts no piece by itself: orch gives out each move. The session daemon is the core daemon: all core work moves into it, and it is renamed to core. (Developer, on card plan-one-core-daemon-what-you-decided-what-the-code-is-and-five-questions-2026-11-16.)
 
 ## shared: verifiers read main as work goes on
 

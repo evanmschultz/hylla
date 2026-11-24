@@ -296,7 +296,7 @@ pub struct ServeArgs {
 /// [`ShadowSessionIdentity::is_hollow`]. The fact that an identity flag was
 /// supplied is preserved by returning `Some` even when BOTH values normalize
 /// to `None`: `AuthorityBinding::from_optional_parts` can then enforce that the
-/// full artifact tuple accompanies it, and [`build_server`] rejects the hollow
+/// full artifact tuple accompanies it, and [`build_parts`] rejects the hollow
 /// result before touching storage.
 fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
     if args.session_id.is_none() && args.shadow_id.is_none() {
@@ -436,13 +436,30 @@ async fn refuse_a_pin_that_sees_nothing(
 /// the binding is unrestricted (manual full-surface serving); per-kind/language/
 /// tool narrowing remains a later `.mcp.json`/lagom concern.
 pub async fn run(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<()> {
-    let server = build_server(env, args).await?;
+    let (server, board_embed) = build_parts(env, args).await?;
+    // Stopgap until the core daemon starts it: card move-the-board-embed-worker-start-to-the-core-daemon-2026-11-17.
+    let board_embed = board_embed.map(BoardEmbedStart::spawn);
     tracing::info!("hylla: serving MCP over stdio");
-    hylla_mcp::serve_stdio(server)
-        .await
-        .context("serve MCP over stdio")?;
+    let served = hylla_mcp::serve_stdio(server).await;
+    if let Some(worker) = board_embed {
+        worker.stop().await;
+    }
+    served.context("serve MCP over stdio")?;
     tracing::info!("hylla: stdio client disconnected, server stopped");
     Ok(())
+}
+
+/// What an unpinned serve starts the board embedding worker with.
+struct BoardEmbedStart {
+    dirs: hylla_config::DataDirs,
+    cascade: hylla_config::Cascade,
+    settings: hylla_settings::SettingsDb,
+}
+
+impl BoardEmbedStart {
+    fn spawn(self) -> hylla_work::board_embed::BoardEmbedTask {
+        hylla_work::board_embed::spawn_board_embed(self.dirs, self.cascade, self.settings)
+    }
 }
 
 /// Builds the fully-wired, crash-recovered [`HyllaServer`] `run` serves — the
@@ -461,7 +478,14 @@ pub async fn run(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<()> 
 /// serves whatever that declaration's state — part-declared, malformed, or a
 /// `models.*`/`providers.*` row in settings.db that cannot be read, which is
 /// left out and named.
-async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<HyllaServer> {
+///
+/// Beside the server comes what starts the board embedding worker, for an
+/// unpinned serve only: a card-pinned serve is a short-lived agent's, and
+/// its worker would only poll a lease another serve holds.
+async fn build_parts(
+    env: &common::HostEnv,
+    args: &ServeArgs,
+) -> anyhow::Result<(HyllaServer, Option<BoardEmbedStart>)> {
     let authority = AuthorityBinding::from_optional_parts(
         args.artifact_id.clone(),
         args.branch.clone(),
@@ -776,6 +800,11 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         hylla_work::Author::new(PROJECTION_AUTHOR).context("name the projection's author")?,
         common::own_gate()?,
     );
+    let board_embed = card_pin.is_none().then(|| BoardEmbedStart {
+        dirs: dirs.clone(),
+        cascade: board_cascade.clone(),
+        settings: settings.clone(),
+    });
     let server =
         HyllaServer::claiming_gdd_wal(scope, Arc::new(storage), &wal_root, content_embedding)
             .with_context(|| format!("claim this serve's GDD write-ahead log under {wal_root}"))?;
@@ -873,7 +902,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     for kept in &recovery.kept {
         eprintln!("hylla serve: {kept}");
     }
-    Ok(server)
+    Ok((server, board_embed))
 }
 
 /// Whose questions the board channel watches: the `--board-channel` author,
@@ -963,6 +992,11 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    /// The server [`build_parts`] builds, without starting anything.
+    async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<HyllaServer> {
+        Ok(build_parts(env, args).await?.0)
+    }
 
     #[derive(Debug, Parser)]
     struct ServeParser {

@@ -170,7 +170,7 @@ fn check_fence(
     tx: &Connection,
     key: &ScopeKey,
     fence: &BoardEmbedFence,
-    now_ms: i64,
+    lease_valid: impl FnOnce(i64) -> bool,
 ) -> Result<Result<Held, BoardEmbedFenceLost>, SqliteError> {
     let row = tx
         .query_row(
@@ -201,7 +201,7 @@ fn check_fence(
     if to_epoch(epoch)? != fence.epoch {
         return Ok(Err(BoardEmbedFenceLost::OldEpoch));
     }
-    if lease.is_none_or(|until| until <= now_ms) {
+    if !lease.is_some_and(lease_valid) {
         return Ok(Err(BoardEmbedFenceLost::LeaseExpired));
     }
     Ok(Ok(Held {
@@ -210,8 +210,30 @@ fn check_fence(
     }))
 }
 
+/// The row's owner, epoch and lease end, or `None` when the scope has no row.
+type LeaseRow = (Option<String>, i64, Option<i64>);
+
+fn read_lease(conn: &Connection, key: &ScopeKey) -> Result<Option<LeaseRow>, SqliteError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT owner, epoch, lease_until_ms FROM board_embed_state WHERE {KEY_WHERE}"
+            ),
+            (key.kind, &key.artifact, &key.branch),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
+}
+
+fn lease_live(row: &LeaseRow, now_ms: i64) -> bool {
+    row.0.is_some() && row.2.is_some_and(|until| until > now_ms)
+}
+
 /// Claims an unowned or ended lease on `conn` under the next epoch, in one
-/// immediate transaction.
+/// immediate transaction. A lease seen live by a read outside the transaction
+/// is refused without taking the write lock, so the claims a waiting worker
+/// makes every turn never hold up the board's writes; the check inside the
+/// transaction decides every claim that goes on.
 fn claim(
     conn: &mut Connection,
     key: &ScopeKey,
@@ -219,25 +241,13 @@ fn claim(
     clock: &BoardEmbedClock,
     lease_ms: i64,
 ) -> Result<Option<BoardEmbedFence>, SqliteError> {
+    if read_lease(conn, key)?.is_some_and(|row| lease_live(&row, clock())) {
+        return Ok(None);
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now_ms = clock();
     let until = now_ms.saturating_add(lease_ms);
-    let row = tx
-        .query_row(
-            &format!(
-                "SELECT owner, epoch, lease_until_ms FROM board_embed_state WHERE {KEY_WHERE}"
-            ),
-            (key.kind, &key.artifact, &key.branch),
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    let epoch = match row {
+    let epoch = match read_lease(&tx, key)? {
         None => {
             tx.execute(
                 "INSERT INTO board_embed_state (scope_kind, artifact_id, branch, owner, epoch, lease_until_ms)
@@ -246,11 +256,11 @@ fn claim(
             )?;
             1
         }
-        Some((held, epoch, lease)) => {
-            if held.is_some() && lease.is_some_and(|until| until > now_ms) {
+        Some(row) => {
+            if lease_live(&row, now_ms) {
                 return Ok(None);
             }
-            let epoch = to_epoch(epoch)?.checked_add(1).ok_or_else(|| {
+            let epoch = to_epoch(row.1)?.checked_add(1).ok_or_else(|| {
                 SqliteError::CorruptRow("board_embed_state epoch overflow".to_owned())
             })?;
             tx.execute(
@@ -275,6 +285,10 @@ fn claim(
         epoch,
         lease_until_ms: until,
     }))
+}
+
+pub(super) fn scan_state(conn: &Connection, scope: &Scope) -> Result<BoardEmbedState, SqliteError> {
+    read_state(conn, &ScopeKey::of(scope), 0)
 }
 
 fn read_state(
@@ -361,7 +375,7 @@ impl SqliteStorage {
                 // Read only now that the write lock is held: a lease that
                 // ended during the wait is judged ended.
                 let now_ms = clock();
-                let held = match check_fence(&tx, &key, &fence, now_ms)? {
+                let held = match check_fence(&tx, &key, &fence, |until| until > now_ms)? {
                     Ok(held) => held,
                     Err(lost) => return Ok(Err(BoardEmbedRefused::FenceLost(lost))),
                 };
@@ -393,6 +407,34 @@ impl SqliteStorage {
         let clock = Arc::clone(clock);
         self.conn
             .with_conn(move |conn| claim(conn, &key, &owner, &clock, lease_ms))
+            .await
+    }
+
+    /// Checks the stored fence and generation without extending the lease. The lease
+    /// must be live and have at least `minimum_remaining_ms` left at the read.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_embed_admits(
+        &self,
+        scope: &Scope,
+        fence: &BoardEmbedFence,
+        clock: &BoardEmbedClock,
+        generation: &str,
+        minimum_remaining_ms: u64,
+    ) -> Result<bool, SqliteError> {
+        let key = ScopeKey::of(scope);
+        let fence = fence.clone();
+        let clock = Arc::clone(clock);
+        let generation = generation.to_owned();
+        self.conn
+            .with_read(move |conn| {
+                let held = check_fence(conn, &key, &fence, |until| {
+                    let now = clock();
+                    until > now && until.abs_diff(now) >= minimum_remaining_ms
+                })?;
+                Ok(held.is_ok_and(|held| require_generation(&held, &generation).is_ok()))
+            })
             .await
     }
 

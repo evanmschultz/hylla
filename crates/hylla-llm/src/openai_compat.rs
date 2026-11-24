@@ -52,6 +52,9 @@ pub struct DeclaredWidth {
 /// truthful without a runtime override parameter nobody asked for.
 pub struct OpenAiCompat {
     client: reqwest::Client,
+    guarded_client: std::sync::OnceLock<reqwest::Client>,
+    request_timeout: Duration,
+    connect_timeout: Duration,
     /// e.g. `"http://localhost:11434/v1"` — no trailing slash assumed; paths
     /// are joined with an explicit `/`.
     base_url: String,
@@ -133,6 +136,9 @@ impl OpenAiCompat {
             .map_err(|e| LlmError::Transport(format!("bounded client build failed: {e}")))?;
         Ok(Self {
             client,
+            guarded_client: Default::default(),
+            request_timeout,
+            connect_timeout,
             base_url: base_url.into(),
             model: model.into(),
             api_key,
@@ -482,11 +488,28 @@ struct ChatCompletionsResponse {
 #[async_trait::async_trait]
 impl Embedder for OpenAiCompat {
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        if let Some(observer) = &self.embedding_observer {
-            observer
-                .admit(inputs)
-                .map_err(LlmError::EmbeddingAdmission)?;
-        }
+        self.embed_observed(inputs, None).await
+    }
+
+    async fn embed_admitted(
+        &self,
+        inputs: &[&str],
+        admission: &dyn crate::traits::RequestAdmission,
+    ) -> Result<Vec<Vec<f32>>, LlmError> {
+        self.embed_observed(inputs, Some(admission)).await
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model
+    }
+}
+
+impl OpenAiCompat {
+    async fn embed_observed(
+        &self,
+        inputs: &[&str],
+        admission: Option<&dyn crate::traits::RequestAdmission>,
+    ) -> Result<Vec<Vec<f32>>, LlmError> {
         let started = Instant::now();
         let mut report = EmbeddingRequestReport {
             http_requests: 1,
@@ -496,7 +519,10 @@ impl Embedder for OpenAiCompat {
             usage: None,
             outcome: EmbeddingRequestOutcome::Transport,
         };
-        let result = self.embed_request(inputs, &mut report).await;
+        let result = self.embed_request(inputs, &mut report, admission).await;
+        if matches!(result, Err(LlmError::EmbeddingAdmission(_))) {
+            return result;
+        }
         report.elapsed = started.elapsed();
         report.outcome = match &result {
             Ok(_) => EmbeddingRequestOutcome::Accepted,
@@ -519,16 +545,11 @@ impl Embedder for OpenAiCompat {
         result
     }
 
-    fn model_id(&self) -> &str {
-        &self.model
-    }
-}
-
-impl OpenAiCompat {
     async fn embed_request(
         &self,
         inputs: &[&str],
         report: &mut EmbeddingRequestReport,
+        admission: Option<&dyn crate::traits::RequestAdmission>,
     ) -> Result<Vec<Vec<f32>>, LlmError> {
         let url = format!("{}/embeddings", self.base_url);
         let body = EmbeddingsRequest {
@@ -540,11 +561,43 @@ impl OpenAiCompat {
                 .map(|declared| declared.width.get()),
         };
 
-        let resp = self
-            .authed(self.client.post(&url).json(&body))
-            .send()
-            .await
-            .map_err(map_transport)?;
+        // An automatic redirect or replay would bypass call-scoped admission.
+        let client = if admission.is_some() {
+            if let Some(client) = self.guarded_client.get() {
+                client
+            } else {
+                let guarded = reqwest::Client::builder()
+                    .timeout(self.request_timeout)
+                    .connect_timeout(self.connect_timeout)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never())
+                    .build()
+                    .map_err(|e| {
+                        LlmError::Transport(format!("guarded client build failed: {e}"))
+                    })?;
+                self.guarded_client.get_or_init(|| guarded)
+            }
+        } else {
+            &self.client
+        };
+        let request = self.authed(client.post(&url).json(&body));
+        if let Some(permission) = admission {
+            permission
+                .admit()
+                .await
+                .map_err(LlmError::EmbeddingAdmission)?;
+        }
+        if let Some(observer) = &self.embedding_observer {
+            observer
+                .admit(inputs)
+                .map_err(LlmError::EmbeddingAdmission)?;
+        }
+        if let Some(permission) = admission {
+            permission
+                .dispatch()
+                .map_err(LlmError::EmbeddingAdmission)?;
+        }
+        let resp = request.send().await.map_err(map_transport)?;
 
         let status = resp.status();
         report.status = Some(status.as_u16());

@@ -13,7 +13,7 @@ use hylla_runtime::command_run::{
     COMMAND_RUN_PIECE, COMMAND_RUN_SCHEMA_VERSION, COMMAND_RUN_TIMEOUT_CEILING, CommandRunAsk,
     CommandRunError, CommandRunListing, CommandRunOutcome, CommandRunOutput, CommandRunOwner,
     CommandRunRecord, CommandRunState, CommandRunStep, CommandRunStore, CommandRunStoreError,
-    FileCommandRunStore, MemoryCommandRunStore, RecordReadError, register_command_runs,
+    FileCommandRunStore, FolderHold, MemoryCommandRunStore, RecordReadError, register_command_runs,
 };
 use hylla_runtime::core_host::{CoreRegistry, HostCall, TestHost};
 use hylla_settings::{DeclaredRun, DeclaredRunRow};
@@ -51,6 +51,7 @@ fn ask<'a>(declared: &'a DeclaredRunRow, folder: &'a str, asker: &'a str) -> Com
         card: None,
         timeout: Duration::from_secs(600),
         env_key_names: NO_KEYS,
+        hold_until_released: false,
     }
 }
 
@@ -108,7 +109,7 @@ fn file_owner(root: &Path) -> Arc<CommandRunOwner<FileCommandRunStore>> {
     ))
 }
 
-/// A host whose only piece is the owner's start-up pass.
+/// A host over the owner's start-up pass and its tick.
 fn host_over<S: CommandRunStore + 'static>(owner: &Arc<CommandRunOwner<S>>) -> TestHost {
     let mut registry = CoreRegistry::new();
     register_command_runs(&mut registry, Arc::clone(owner));
@@ -145,6 +146,8 @@ fn stored(state: CommandRunState, folder: &str) -> CommandRunRecord {
         output_bytes: 0,
         output_bytes_cut: 0,
         depends_on: None,
+        folder_hold: FolderHold::for_state(state, false),
+        hold_until_released: false,
     }
 }
 
@@ -245,7 +248,7 @@ fn a_second_ask_in_the_same_folder_is_refused_until_the_first_ends() {
 }
 
 #[test]
-fn a_live_run_already_stored_holds_its_folder_until_the_start_up_pass() {
+fn a_live_run_already_stored_holds_its_folder_through_the_start_up_pass() {
     let store = Arc::new(MemoryCommandRunStore::new());
     let left_running = stored(CommandRunState::Running, "/work/a");
     store.put_new(&left_running).expect("stored");
@@ -266,9 +269,12 @@ fn a_live_run_already_stored_holds_its_folder_until_the_start_up_pass() {
     assert_eq!(pass.marked_lost.len(), 1);
     assert_eq!(pass.marked_lost[0].run_id, left_running.run_id);
 
-    owner
-        .ask(&ask(&row, "/work/a", "builder-b"), at(12))
-        .expect("the lost run no longer holds the folder");
+    // A Lost run's process may still work in the folder, so the folder stays held.
+    assert!(matches!(
+        owner.ask(&ask(&row, "/work/a", "builder-b"), at(12)),
+        Err(CommandRunError::FolderBusy { run_id, state: CommandRunState::Lost, .. })
+            if run_id == left_running.run_id
+    ));
 }
 
 #[test]
@@ -707,12 +713,14 @@ fn the_start_up_pass_goes_on_past_a_failed_write_and_names_the_run() {
     assert_eq!(now.ended_at_ms, Some(ms(50)));
     assert_eq!(owner.get(fails.run_id).expect("reads"), Some(fails.clone()));
 
-    // The run not marked still holds its folder; the marked one freed its own.
+    // The run not marked still holds its folder, and so does the run marked Lost.
     assert!(matches!(
         owner.ask(&ask(&row, "/work/a", "builder-b"), at(51)),
         Err(CommandRunError::FolderBusy { run_id, .. }) if run_id == fails.run_id
     ));
-    owner
-        .ask(&ask(&row, "/work/b", "builder-b"), at(51))
-        .expect("the lost run no longer holds the folder");
+    assert!(matches!(
+        owner.ask(&ask(&row, "/work/b", "builder-b"), at(51)),
+        Err(CommandRunError::FolderBusy { run_id, state: CommandRunState::Lost, .. })
+            if run_id == live.run_id
+    ));
 }

@@ -242,13 +242,23 @@ async fn the_fill_queues_each_row_once_in_pages_and_keeps_what_is_queued() {
             rusqlite::params![id("b"), at(2).value()],
         )
         .expect("failed row");
-        VectorIndex::apply_embedding_outcomes(
-            &store,
-            &scope(),
-            vec![embedded("c", "work.question", 3, TEXT, 0)],
+        // The worker's own vector of a row queued and published mid-fill.
+        conn.execute(
+            "INSERT INTO board_embed_queue (scope_kind, artifact_id, branch, node_id, version_start)
+             VALUES ('artifact', 'hylla.work', 'main', ?1, ?2)",
+            rusqlite::params![id("c"), at(3).value()],
         )
-        .await
-        .expect("a vector");
+        .expect("c waits");
+        let report = done(
+            publish(
+                &store,
+                &fence,
+                MODEL,
+                vec![embedded("c", "work.question", 3, TEXT, 0)],
+            )
+            .await,
+        );
+        assert_eq!(report.embedded, 1, "{format:?}: a vector");
         let mut pages = Vec::new();
         loop {
             let page = done(fill(&store, &fence, MODEL, 3).await);
