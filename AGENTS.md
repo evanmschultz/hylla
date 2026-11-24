@@ -149,6 +149,19 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 - All communication goes through the board. Chat is three to five words plus a card's title and
   column, unless the developer asks in chat.
+- One exception: if your connection to the board is lost, say so at once in chat, in one line that
+  ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
+  connection is back, put what you did meanwhile on the progress card. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
+  "if any agent loses its connection to the board channel it should try to notify me through chat.")
+- Two orchs split the load. Orch owns git, the gate, landing, installs and the build disks. Orch2
+  owns the developer's questions and answers, the research teams and every queue row, and uses
+  read-only git. Where this file gives orch a question, a queue row or the daily audit, that is
+  orch2's. Ask each for its part. (Developer, 2026-11-24, on card
+  split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24: "you guys decide where the
+  split is".)
+- A decision of yours about what a name, an id or a record means goes to the developer first, as a
+  question on your own Q card. "No user sees it" is not a reason to decide alone. (Developer, 2026-11-24, "Yes" on card
+  q-orch-i-ruled-the-name-lock-without-asking-you-do-you-agree-with-what-i-change-2026-11-24.)
 - Write the Karpathy way: short sentences, one idea each, common words, active voice.
 - Write no clock time or date of writing in a card or comment: the board stamps every entry. Write
   a time only for a goal or an estimate, when needed.
