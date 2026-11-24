@@ -144,6 +144,7 @@ pub use macos::install;
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::panic::{AssertUnwindSafe, UnwindSafe};
     use std::sync::OnceLock;
 
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
@@ -277,7 +278,71 @@ mod macos {
         _sel: Sel,
         _sender: *mut AnyObject,
     ) -> usize {
-        let system = system_quit_now();
+        reply_or_cancel(system_quit_now, terminate_reply, || {
+            if let Some(app) = APP.get() {
+                bound_the_hold(app);
+            }
+        })
+    }
+
+    /// What AppKit is told of a `terminate:`, with no panic leaving here:
+    /// AppKit calls `applicationShouldTerminate:`, and a Rust unwind must not
+    /// cross its frames. A panic while reading why the app quits makes the
+    /// quit the person's. When `reply` panics, the system's quit still goes
+    /// through, since cancelling it calls the Mac's shutdown, restart or
+    /// logout off. A person's quit is cancelled and `bound` runs, so the app
+    /// still quits within [`super::HOLD_MAX`] even if the page was never told
+    /// to save; a bound that panics too lets the quit through at once, since
+    /// a quit held with no bound leaves no way out but Force Quit.
+    fn reply_or_cancel(
+        system_quit: impl FnOnce() -> bool + UnwindSafe,
+        reply: impl FnOnce(bool) -> usize + UnwindSafe,
+        bound: impl FnOnce() + UnwindSafe,
+    ) -> usize {
+        let system = unless_panic("reading why the app quits", system_quit) == Some(true);
+        if let Some(answer) = unless_panic("answering the quit", move || reply(system)) {
+            return answer;
+        }
+        if system {
+            return TERMINATE_NOW;
+        }
+        match unless_panic("bounding the held quit", bound) {
+            Some(()) => TERMINATE_CANCEL,
+            None => TERMINATE_NOW,
+        }
+    }
+
+    /// `body`'s value, or `None` when it panics. The log line and the
+    /// panic's payload are handled under their own catch, so nothing unwinds
+    /// into AppKit; a payload whose drop panics is forgotten instead.
+    fn unless_panic<T>(what: &str, body: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
+        let payload = match std::panic::catch_unwind(body) {
+            Ok(value) => return Some(value),
+            Err(payload) => payload,
+        };
+        let logged = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            log::error!("quit: {what} panicked: {}", said(&*payload));
+        }));
+        let dropped = std::panic::catch_unwind(AssertUnwindSafe(move || drop(payload)));
+        for again in [logged.err(), dropped.err()].into_iter().flatten() {
+            std::mem::forget(again);
+        }
+        None
+    }
+
+    /// A panic's message, when it carries one.
+    fn said(payload: &(dyn std::any::Any + Send)) -> &str {
+        payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message")
+    }
+
+    /// What AppKit is told of a `terminate:`, `system` when the Mac's
+    /// shutdown, restart or logout asks for it: now, or cancelled while the
+    /// page saves.
+    fn terminate_reply(system: bool) -> usize {
         if answer_now(system) == Answer::Quit {
             if system {
                 // No page is told and no bound is started. The bound of an
@@ -308,6 +373,79 @@ mod macos {
                 );
                 TERMINATE_NOW
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// The answer a quit's reason alone gives: now for the system's.
+        fn echo(system: bool) -> usize {
+            if system {
+                TERMINATE_NOW
+            } else {
+                TERMINATE_CANCEL
+            }
+        }
+
+        /// A person's quit whose answer panics is cancelled and bounded, and
+        /// the panic goes no further.
+        #[test]
+        fn a_persons_quit_whose_answer_panics_is_cancelled_and_bounded() {
+            let bounded = AtomicBool::new(false);
+            let answer = reply_or_cancel(
+                || false,
+                |_| panic!("a test panic"),
+                || bounded.store(true, Ordering::SeqCst),
+            );
+            assert_eq!(answer, TERMINATE_CANCEL);
+            assert!(bounded.load(Ordering::SeqCst));
+            let formatted = reply_or_cancel(|| false, |_| panic!("a {TERMINATE_NOW}"), || ());
+            assert_eq!(formatted, TERMINATE_CANCEL);
+        }
+
+        /// The Mac's shutdown, restart or logout goes through even when its
+        /// answer panics: a cancel would call it off.
+        #[test]
+        fn the_systems_quit_goes_through_when_its_answer_panics() {
+            let answer = reply_or_cancel(|| true, |_| panic!("a test"), || panic!("a bound"));
+            assert_eq!(answer, TERMINATE_NOW);
+        }
+
+        /// A quit that cannot be bounded is never held.
+        #[test]
+        fn a_quit_whose_bound_panics_goes_through() {
+            let answer = reply_or_cancel(|| false, |_| panic!("a test"), || panic!("a bound"));
+            assert_eq!(answer, TERMINATE_NOW);
+        }
+
+        /// A panic while reading why the app quits makes the quit the
+        /// person's, and the answer still comes from `reply`.
+        #[test]
+        fn a_panic_reading_why_counts_the_quit_as_the_persons() {
+            let answer = reply_or_cancel(|| panic!("a test"), echo, || ());
+            assert_eq!(answer, TERMINATE_CANCEL);
+        }
+
+        /// An answer that returns is passed on as it is, with the reason read.
+        #[test]
+        fn a_quit_answer_that_returns_is_kept() {
+            assert_eq!(reply_or_cancel(|| true, echo, || ()), TERMINATE_NOW);
+            assert_eq!(reply_or_cancel(|| false, echo, || ()), TERMINATE_CANCEL);
+        }
+
+        /// A panic's message is read whether it was a literal or formatted.
+        #[test]
+        fn a_panics_message_is_read() {
+            let literal: Box<dyn std::any::Any + Send> = Box::new("literal");
+            let formatted: Box<dyn std::any::Any + Send> = Box::new("formatted 1".to_owned());
+            let other: Box<dyn std::any::Any + Send> = Box::new(1_u8);
+            assert_eq!(said(&*literal), "literal");
+            assert_eq!(said(&*formatted), "formatted 1");
+            assert_eq!(said(&*other), "no message");
         }
     }
 }
