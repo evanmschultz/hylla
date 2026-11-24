@@ -1,9 +1,10 @@
 //! Opens an ordinary terminal through the session daemon and types one line into it.
 //!
-//! This is a client of the daemon over its socket. It sends one open request. Only when the
-//! daemon answers that it created the session does it write the line, once, on that same
-//! connection. Once the terminal shows the line back, it lets go of the connection, and the shell
-//! runs on.
+//! This is a client of the daemon over its socket. It sends one request that only creates: a
+//! session of that name that is already there is left as it is, and its client keeps it. Only
+//! when the daemon answers that it created the session does it write the line, once, on that
+//! same connection. Once the terminal shows the line back, it lets go of the connection, and the
+//! shell runs on.
 //!
 //! The open request's environment can hold a secret word. Nothing here formats the request, its
 //! environment or the line. Every reason an outcome carries is fixed words. The daemon's own
@@ -21,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_sessions::client::{Reader, Writer};
-use hylla_sessions::{Client, ClientError, Event, Open};
+use hylla_sessions::{Client, ClientError, Created, Event, Open};
 
 /// What the Enter key of a keyboard sends. A terminal in its line mode turns it into a line
 /// feed, and a shell that edits its own line takes it as the end of the line.
@@ -51,7 +52,8 @@ pub enum Outcome {
     Typed,
     /// Nothing was sent to a daemon, so no terminal exists.
     NotCreated(Reason),
-    /// The daemon already held a session of that name. Nothing was typed into it.
+    /// The daemon already held a session of that name. Nothing was typed into it, nothing was
+    /// attached to it, and its client was not taken over.
     Existing,
     /// The open request may have been written, so the shell may exist and may hold the
     /// environment. The line was written at most once. Nothing more is written.
@@ -106,6 +108,10 @@ pub enum Reason {
     /// The open failed in another way, after its request may have been written.
     #[error("the open failed after its request may have been written")]
     OpenFailed,
+    /// The daemon attached this call to a session that was already there, where it should have
+    /// said the session was there. Its client may have been taken over.
+    #[error("the session daemon attached a session that was already there")]
+    AttachedExisting,
     /// The one write of the line failed. It may have reached the daemon in part.
     #[error("the write of the line failed")]
     LineNotWritten,
@@ -176,8 +182,10 @@ impl Typing {
 /// sent. The call returns within `within`, cut to one hour.
 ///
 /// The open request is written at most once, and so is the line. No failure is tried again. A
-/// daemon that already holds a session of that name attaches this call to it, as any open does,
-/// so a client that was attached to it is taken over; nothing is typed.
+/// daemon that already holds a session of that name says so and leaves it as it is: nothing is
+/// typed, and a client attached to it is not taken over. A daemon that predates that request
+/// cannot read it and refuses, which is [`Outcome::Unknown`]: it created nothing, but this call
+/// cannot tell that refusal from another.
 ///
 /// A thread does the talking, so a daemon that hangs cannot hold the caller past the bound. Once
 /// the caller has stopped waiting, that thread writes no line. Each of its reads and writes is
@@ -260,16 +268,17 @@ fn talk(
     if left.is_zero() || state.load(Ordering::SeqCst) != WAITING {
         return Outcome::Unknown(Reason::Unanswered);
     }
-    let opened = Client::open(socket, &open, left);
+    let opened = Client::create(socket, &open, left);
     // The environment is held no longer than the open needs it.
     drop(open);
     let mut client = match opened {
-        Ok(client) => client,
+        Ok(Created::New(client)) => *client,
+        Ok(Created::AlreadyThere) => return Outcome::Existing,
         Err(e) => return open_failed(&e),
     };
     if !client.attached().created {
         let_go(client);
-        return Outcome::Existing;
+        return Outcome::Unknown(Reason::AttachedExisting);
     }
     // The caller's bound ended first: it has answered already, and no line is written.
     if state
@@ -384,6 +393,9 @@ mod tests {
             cols: 80,
             rows: 24,
             ring_bytes: 1024,
+            space: None,
+            name: None,
+            name_max_chars: None,
         }
     }
 
@@ -400,6 +412,7 @@ mod tests {
             resumed: false,
             sizes: Vec::new(),
             input_timeout_ms: None,
+            space: None,
         };
         let mut answer = Vec::new();
         proto::write_json(&mut answer, Tag::Attached, &attached).expect("frame the answer");
@@ -430,7 +443,7 @@ mod tests {
             stream
                 .set_read_timeout(Some(BOUND))
                 .expect("bound the stand-in's reads");
-            for wanted in [Tag::Hello, Tag::Open] {
+            for wanted in [Tag::Hello, Tag::Create] {
                 let frame = proto::read_frame(&mut stream).expect("read a frame");
                 assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
             }

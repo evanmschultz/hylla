@@ -42,6 +42,8 @@ const VARIABLE: &str = "HYLLA_START_HANDOFF";
 const SECRET: &str = "word-7f3a9c1e-secret";
 /// The session every check opens.
 const SESSION: &str = "agent-1";
+/// The variable that names the test faults a debug daemon plays.
+const FAULT_VAR: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
 
 /// Not a check of its own: a copy of this binary that a check below starts, with [`ROLE`] among
 /// its arguments, runs a daemon here. Run plainly, it returns at once.
@@ -74,12 +76,22 @@ struct Started {
 
 impl Started {
     fn new(socket: &Path) -> Self {
-        let mut child = Command::new(std::env::current_exe().expect("this binary's path"))
+        Self::with_fault(socket, None)
+    }
+
+    /// A daemon that plays the test fault `fault`, when one is given.
+    fn with_fault(socket: &Path, fault: Option<&str>) -> Self {
+        let mut command = Command::new(std::env::current_exe().expect("this binary's path"));
+        command
             .args(["--exact", DAEMON_TEST, "--nocapture", "--", ROLE])
             .arg(socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(fault) = fault {
+            command.env(FAULT_VAR, fault);
+        }
+        let mut child = command
             .spawn()
             .expect("start a copy of this binary as the daemon");
         let stderr = child.stderr.take().expect("piped stderr");
@@ -139,6 +151,9 @@ fn shell(session: &str, folder: &Path) -> Open {
         cols: 80,
         rows: 24,
         ring_bytes: 64 * 1024,
+        space: None,
+        name: None,
+        name_max_chars: None,
     }
 }
 
@@ -302,6 +317,64 @@ fn a_session_already_there_is_told_and_gets_no_line() {
     end_shell(third);
 }
 
+/// Has the shell `client` is attached to print a mark, on that same connection, and gives what
+/// the client read until the mark. A client taken over fails here.
+fn still_holds(client: &mut Client) -> String {
+    client
+        .send(b"printf 'end-%s\\n' $((40+2))\r")
+        .expect("the client still types");
+    read_until(client, "end-42")
+}
+
+/// It fails when the call takes the session away from the client attached to it, or when that
+/// client hears anything of the call.
+#[test]
+fn a_client_attached_to_a_session_already_there_keeps_it_and_hears_nothing() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let out = folder.join("told");
+    let _daemon = Started::new(&socket);
+    let mut first = Client::open(&socket, &shell(SESSION, &folder), CALL).expect("open the first");
+    assert!(first.attached().created);
+    let line = telling_line(&out);
+
+    let (outcome, _) = call(&socket, shell(SESSION, &folder), &line, CALL);
+    assert_eq!(outcome, Outcome::Existing);
+
+    let seen = still_holds(&mut first);
+    assert!(
+        !seen.contains("told"),
+        "the call's line reached the first client: {seen:?}"
+    );
+    assert!(!out.exists(), "the shell ran the call's line");
+    end_shell(first);
+}
+
+/// It fails when a daemon that cannot read the request that only creates is reported as
+/// anything but unknown, when it takes a session from its client, or when it creates one.
+#[test]
+fn a_daemon_from_before_the_create_request_is_unknown_and_creates_or_takes_nothing() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let _daemon = Started::with_fault(&socket, Some(hylla_sessions::daemon::NO_CREATE_FAULT));
+    let mut first = Client::open(&socket, &shell(SESSION, &folder), CALL).expect("open the first");
+    let line = b"true";
+
+    for session in [SESSION, "agent-2"] {
+        let (outcome, _) = call(&socket, shell(session, &folder), line, CALL);
+        assert_eq!(outcome, Outcome::Unknown(Reason::Refused), "{session}");
+        says_nothing_secret(outcome, line);
+    }
+
+    let listed = list(&socket, CALL).expect("list the sessions");
+    let names: Vec<&str> = listed.iter().map(|s| s.session.as_str()).collect();
+    assert_eq!(names, [SESSION], "{listed:#?}");
+    still_holds(&mut first);
+    end_shell(first);
+}
+
 /// It fails when a line that is not one plain line, or a zero bound, is sent to the daemon
 /// instead of refused first.
 #[test]
@@ -359,7 +432,7 @@ fn stand_in<T: Send + 'static>(
         stream
             .set_read_timeout(Some(BOUND))
             .expect("bound the stand-in's reads");
-        for wanted in [Tag::Hello, Tag::Open] {
+        for wanted in [Tag::Hello, Tag::Create] {
             match proto::read_frame(&mut stream) {
                 Ok(Some((tag, _))) if tag == wanted => {}
                 other => {
@@ -414,9 +487,15 @@ fn frames_until_closed(stream: &mut UnixStream) -> Vec<Frame> {
 
 /// The answer of a daemon that created the session, with an empty replay.
 fn created_answer() -> Vec<u8> {
+    attached_answer(true)
+}
+
+/// The answer of a daemon that attached the call, which says whether it `created` the session,
+/// with an empty replay.
+fn attached_answer(created: bool) -> Vec<u8> {
     let attached = Attached {
         pid: 1,
-        created: true,
+        created,
         truncated: false,
         replay_bytes: 0,
         cols: 80,
@@ -425,6 +504,7 @@ fn created_answer() -> Vec<u8> {
         resumed: false,
         sizes: Vec::new(),
         input_timeout_ms: None,
+        space: None,
     };
     let mut answer = Vec::new();
     proto::write_json(&mut answer, Tag::Attached, &attached).expect("frame the answer");
@@ -503,6 +583,30 @@ fn a_line_the_daemon_speaks_against_is_unknown_and_is_written_once() {
         recorded(&seen),
         vec![(Tag::Input, b"echo typed\r".to_vec())],
         "frames after the open request"
+    );
+}
+
+/// It fails when a daemon that answers a create by attaching the call to a session it did not
+/// create gets the line, or when that is reported as anything but unknown for that reason.
+#[test]
+fn a_create_answered_by_an_attach_to_a_session_already_there_is_unknown_and_gets_no_line() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&attached_answer(false))
+            .expect("answer the open");
+        frames_until_closed(&mut stream)
+    });
+    let line = b"echo typed";
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, CALL);
+    assert_eq!(outcome, Outcome::Unknown(Reason::AttachedExisting));
+    says_nothing_secret(outcome, line);
+    let frames = recorded(&seen);
+    assert!(
+        frames.is_empty(),
+        "frames after the open request: {frames:?}"
     );
 }
 
