@@ -314,11 +314,10 @@ mod tests {
     #[test]
     fn a_changed_dependency_list_reaches_its_holder() {
         let lock = real_lock();
-        let head = lock.replacen(
-            "name = \"hylla-model\"\nversion = \"0.0.1\"\ndependencies = [\n \"camino\",\n",
-            "name = \"hylla-model\"\nversion = \"0.0.1\"\ndependencies = [\n",
-            1,
-        );
+        let packages = parse_lock(&lock).unwrap();
+        let version = &resolve(&packages, "hylla-model").unwrap().1;
+        let prefix = format!("name = \"hylla-model\"\nversion = \"{version}\"\ndependencies = [\n");
+        let head = lock.replacen(&format!("{prefix} \"camino\",\n"), &prefix, 1);
         assert_ne!(head, lock, "the anchor moved");
         let got = lock_reaches(&lock, &head).unwrap();
         assert!(got.contains("hylla-model"), "{got:?}");
