@@ -95,7 +95,7 @@ axum = { version = "=0.8.9", features = ["ws"] }
 getrandom = "=0.4.3"
 uuid = { version = "=1.26.1", features = ["v4"] }
 tauri-plugin-dialog = "=2.7.3"
-hylla-remote-link = { version = "=0.0.1", path = "../../crates/hylla-remote-link" }
+hylla-remote-link = { version = "=0.0.6", path = "../../crates/hylla-remote-link" }
 # WHY: the pairing link rendered as an SVG QR next to where it is minted; svg only, no image stack.
 qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
 # WHY optional: this plugin embeds an HTTP automation server that can drive the
