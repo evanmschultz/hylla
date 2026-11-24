@@ -1252,6 +1252,24 @@ fn read_ring(channel: &UnixStream, len: u64, deadline: Instant) -> Result<Vec<u8
 mod tests {
     use super::*;
 
+    /// It fails when a session an older daemon hands over, which says
+    /// nothing of a space, no longer reads, or when a space is lost on the
+    /// way to the new daemon.
+    #[test]
+    fn a_carried_session_reads_with_or_without_its_space() {
+        let older = br#"{"name":"s","pid":7,"ring_cap":1024,"truncated":false,"written":0,"ring_len":0,"exited":null,"status":null,"closed":false,"moved":null,"about":{"name":"main","argv":["/bin/sh"]}}"#;
+        let carried: Carried = serde_json::from_slice(older).expect("an older session reads");
+        assert_eq!(carried.about.name.as_deref(), Some("main"));
+        assert_eq!(carried.about.space, None);
+
+        let mut spaced = carried;
+        spaced.about.space = Some("work".into());
+        let sent = serde_json::to_vec(&spaced).expect("a session writes");
+        let read: Carried = serde_json::from_slice(&sent).expect("it reads back");
+        assert_eq!(read.about.space.as_deref(), Some("work"));
+        assert_eq!(read.about.name.as_deref(), Some("main"));
+    }
+
     /// A new daemon that closes its channel yet goes on running must not
     /// hold the old one, every terminal paused, until the whole handover
     /// deadline: the old daemon cannot serve anyone while it waits.

@@ -157,6 +157,16 @@ pub enum Tag {
     /// A saved tab on one of them is gone for good; a saved tab on a session
     /// that is neither listed nor here lost its shell some other way.
     ClosedListing = 32,
+    /// Client → daemon, the request after `Hello`: an [`Open`] that only
+    /// creates. A session of that name that is already there is left as it
+    /// is: nobody is attached to it and its client is not taken over. The
+    /// daemon answers [`Tag::Attached`] for a session it created, or
+    /// [`Tag::AlreadyThere`]. A daemon that predates it cannot read the tag
+    /// and refuses the connection, so it creates and takes over nothing.
+    Create = 33,
+    /// Daemon → client, the answer to [`Tag::Create`] for a session that was
+    /// already there: [`AlreadyThere`], then the connection closes.
+    AlreadyThere = 34,
 }
 
 impl Tag {
@@ -174,6 +184,8 @@ impl Tag {
             30 => Self::Own,
             31 => Self::ListClosed,
             32 => Self::ClosedListing,
+            33 => Self::Create,
+            34 => Self::AlreadyThere,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -277,6 +289,19 @@ pub struct Open {
     /// Output kept for the next client to attach. Declared by the caller,
     /// because the app already holds this setting.
     pub ring_bytes: usize,
+    /// The space the session belongs to, kept with it for its whole life,
+    /// across a handover too. `None` for an ordinary terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    /// The person's own name for the session, held to the rule a [`Rename`]
+    /// is held to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The longest `name` kept, in characters, as the client's settings
+    /// declare it (`terminal.sessions` `name_max_chars`). A name sent
+    /// without it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_max_chars: Option<u64>,
 }
 
 pub use crate::ring::SizeAt;
@@ -315,6 +340,17 @@ pub struct Attached {
     /// the client declares now. `None` from a daemon that does not say.
     #[serde(default)]
     pub input_timeout_ms: Option<u64>,
+    /// The space the session belongs to, as the daemon keeps it. A client
+    /// that asked for a space and reads `None` here met a daemon that does
+    /// not keep one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// The answer to [`Tag::Create`] for a session that was already there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlreadyThere {
+    pub session: String,
 }
 
 /// Attach to `session` only if it exists: a client restoring what it had
@@ -398,6 +434,10 @@ pub struct Listed {
     /// The person's own name for it, when they gave one.
     #[serde(default)]
     pub name: Option<String>,
+    /// The space it belongs to, as it was opened with; `None` for an
+    /// ordinary terminal.
+    #[serde(default)]
+    pub space: Option<String>,
     /// The device that has control of it, as [`Own`] last recorded; `None`
     /// when nobody has used it.
     #[serde(default)]
@@ -555,6 +595,52 @@ mod tests {
         let newer = br#"{"pid":7,"created":false,"truncated":false,"replay_bytes":0,"cols":80,"rows":24,"input_timeout_ms":4333}"#;
         let attached: Attached = parse(Tag::Attached, newer).unwrap();
         assert_eq!(attached.input_timeout_ms, Some(4333));
+    }
+
+    /// It fails when a request or an answer from a build that predates the
+    /// space and the name no longer parses, or when an ordinary open gains
+    /// keys an older daemon would see.
+    #[test]
+    fn the_shapes_from_before_the_space_and_the_name_still_read() {
+        let open = br#"{"session":"s","argv":["/bin/sh"],"cwd":null,"env":[],"cols":80,"rows":24,"ring_bytes":1024}"#;
+        let open: Open = parse(Tag::Open, open).unwrap();
+        assert_eq!(
+            (
+                open.space.as_deref(),
+                open.name.as_deref(),
+                open.name_max_chars
+            ),
+            (None, None, None)
+        );
+        let sent = serde_json::to_string(&open).unwrap();
+        assert!(!sent.contains("space") && !sent.contains("name"), "{sent}");
+
+        let listed = br#"{"session":"s","pid":7,"ring_bytes":1024,"exited":null,"name":"main"}"#;
+        let listed: Listed = parse(Tag::Listing, listed).unwrap();
+        assert_eq!((listed.name.as_deref(), listed.space), (Some("main"), None));
+
+        let attached =
+            br#"{"pid":7,"created":true,"truncated":false,"replay_bytes":0,"cols":80,"rows":24}"#;
+        let attached: Attached = parse(Tag::Attached, attached).unwrap();
+        assert_eq!(attached.space, None);
+    }
+
+    /// It fails when the space or the name is lost on the way through the
+    /// wire.
+    #[test]
+    fn an_open_with_a_space_and_a_name_round_trips() {
+        let open = br#"{"session":"s","argv":["/bin/sh"],"cwd":null,"env":[],"cols":80,"rows":24,"ring_bytes":1024,"space":"work","name":"Build","name_max_chars":40}"#;
+        let open: Open = parse(Tag::Create, open).unwrap();
+        assert_eq!(open.space.as_deref(), Some("work"));
+        assert_eq!(open.name.as_deref(), Some("Build"));
+        assert_eq!(open.name_max_chars, Some(40));
+        let again: Open = parse(Tag::Open, &serde_json::to_vec(&open).unwrap()).unwrap();
+        assert_eq!(again, open);
+        assert_eq!(Tag::from_byte(Tag::Create as u8), Some(Tag::Create));
+        assert_eq!(
+            Tag::from_byte(Tag::AlreadyThere as u8),
+            Some(Tag::AlreadyThere)
+        );
     }
 
     #[test]

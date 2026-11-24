@@ -273,6 +273,9 @@ fn shell(session: &str) -> Open {
         cols: 80,
         rows: 24,
         ring_bytes: 256 * 1024,
+        space: None,
+        name: None,
+        name_max_chars: None,
     }
 }
 
@@ -1620,6 +1623,101 @@ fn a_stopped_shell_does_not_stall_a_handover() {
         .send(b"exit 9\n")
         .expect("send after the move");
     assert_eq!(exit_code(&stopped), Some(9));
+}
+
+/// A handover that counts the sessions after a new session is in but before
+/// its opener is attached refuses that opener with the moving words, and the
+/// session stays listed, with its space, in the daemon that serves on. It
+/// fails when the opener is attached or hears no reason, or when the session
+/// or its space is lost.
+#[test]
+fn a_handover_between_an_open_and_its_attach_refuses_the_opener_and_keeps_the_session() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    // The new daemon never answers, so the old one stays counted until the
+    // handover's bound and then serves on; the opener waits for the count.
+    let faults = "hang-after-ready,open-waits-for-handover";
+    let _old = Daemon::start_with(&socket, Some(faults), "30000");
+    let opening = {
+        let socket = socket.clone();
+        let open = Open {
+            space: Some("space-7".into()),
+            ..shell("caught")
+        };
+        thread::spawn(move || {
+            Client::open(&socket, &open, Duration::from_secs(30)).map(|c| c.attached())
+        })
+    };
+    listed_until(&socket, "the new session listed", |now| {
+        now.iter().any(|l| l.session == "caught")
+    });
+
+    let handed = hand_over(&socket, 4000);
+    assert!(
+        matches!(handed, Err(ClientError::HandoverFailed(_))),
+        "{handed:?}"
+    );
+    match opening.join().expect("the opening thread") {
+        Err(ClientError::Refused(why)) => {
+            assert!(why.contains("moving to a newer version"), "{why}");
+        }
+        other => panic!("the opener was not refused: {other:?}"),
+    }
+    let listed = list(&socket, TIMEOUT).expect("list");
+    let caught: Vec<&Listed> = listed.iter().filter(|l| l.session == "caught").collect();
+    assert_eq!(caught.len(), 1, "{listed:?}");
+    assert_eq!(caught[0].space.as_deref(), Some("space-7"));
+    assert_eq!(caught[0].exited, None, "{listed:?}");
+    let mut again = Client::attach(&socket, "caught", TIMEOUT).expect("attach to it");
+    assert_eq!(again.attached().space.as_deref(), Some("space-7"));
+    again.send(b"echo ca$((1+1))ught\n").expect("send");
+    read_until(&mut again, "ca2ught");
+}
+
+/// A handover that counts the sessions after a new session is in but before
+/// its opener is attached, and then succeeds, carries the session, with its
+/// space, to the new daemon, and the opener is not attached. It fails when the
+/// new daemon loses the session or its space, or when the opener is attached
+/// to a daemon that gave the session up.
+#[test]
+fn a_handover_that_succeeds_between_an_open_and_its_attach_carries_the_session_and_its_space() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start_with(&socket, Some("open-waits-for-handover"), "30000");
+    let opening = {
+        let socket = socket.clone();
+        let open = Open {
+            space: Some("space-7".into()),
+            ..shell("caught")
+        };
+        thread::spawn(move || {
+            Client::open(&socket, &open, Duration::from_secs(30)).map(|c| c.attached())
+        })
+    };
+    listed_until(&socket, "the new session listed", |now| {
+        now.iter().any(|l| l.session == "caught")
+    });
+
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    match opening.join().expect("the opening thread") {
+        Err(ClientError::Refused(why)) => {
+            assert!(why.contains("moving to a newer version"), "{why}");
+        }
+        // The old daemon may exit before its refusal reaches the opener.
+        Err(ClientError::DaemonGone) => {}
+        other => panic!("the opener was not refused: {other:?}"),
+    }
+    let listed = list(&socket, TIMEOUT).expect("list");
+    let caught: Vec<&Listed> = listed.iter().filter(|l| l.session == "caught").collect();
+    assert_eq!(caught.len(), 1, "{listed:?}");
+    assert_eq!(caught[0].space.as_deref(), Some("space-7"));
+    assert_eq!(caught[0].exited, None, "{listed:?}");
+    let mut again = Client::attach(&socket, "caught", TIMEOUT).expect("attach to it");
+    assert_eq!(again.attached().space.as_deref(), Some("space-7"));
+    again.send(b"echo ca$((1+1))ught\n").expect("send");
+    read_until(&mut again, "ca2ught");
 }
 
 /// One request on a connection that already said hello, and the frame that
