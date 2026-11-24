@@ -186,16 +186,21 @@ pub struct BoardSearchReportDto {
     pub not_in_states: usize,
     /// Kept by the filters and matched by no part of the query.
     pub not_matched: usize,
-    /// Pieces of text this search embedded before ranking.
+    /// Pieces of board text this search embedded: always 0, since a search
+    /// embeds only its query; `not_embedded_yet` counts pieces with no vector.
     pub embedded_now: usize,
     /// Node ids of text the embedding model's input cap refuses; vector
     /// search cannot reach them.
     pub not_embedded: Vec<String>,
+    /// Pieces of text on cards shown to you that have no vector and were not
+    /// refused by the model's cap, so meaning cannot rank them. Each waits for
+    /// the board's embed worker, is held from the model by policy (such as a
+    /// private column), or failed; only the waiting ones are sure to arrive.
+    pub not_embedded_yet: usize,
     /// Vector hits on nodes written after this read, left out.
     pub newer_than_view: usize,
-    /// Node ids of text that changed while this search embedded it: ranked
-    /// by the text this search read, with no vector saved, so the next search
-    /// embeds the new text.
+    /// Node ids of text that changed while this search embedded it: always
+    /// empty, since a search embeds no board text.
     pub changed_while_embedding: Vec<String>,
     /// Cards whose nearest piece is under the model's declared similarity
     /// threshold, so meaning did not return them.
@@ -570,6 +575,7 @@ fn output(page: BoardSearchAnswer, all_reasons: bool) -> BoardSearchOutput {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            not_embedded_yet: page.filtered.not_embedded_yet,
             newer_than_view: page.filtered.newer_than_view,
             changed_while_embedding: page
                 .filtered
@@ -620,7 +626,7 @@ impl HyllaServer {
     /// Declares the board search setting (orch-only).
     #[tool(
         name = "hylla_settings_board_search_set",
-        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model. The model is checked when asked; the board's vector index is made when the person approves, before the setting is applied, and a model gone by then applies nothing. Off by default. embed_comments also embeds comments for vector and mixed search; omitted, it keeps the stored value (off when none is stored). The next such search embeds any comment not embedded yet."
+        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model. The model is checked when asked; the board's vector index is made when the person approves, before the setting is applied, and a model gone by then applies nothing. Off by default. embed_comments also embeds comments for vector and mixed search; omitted, it keeps the stored value (off when none is stored). The board's embed worker embeds any comment not embedded yet; a search embeds only its query."
     )]
     async fn hylla_settings_board_search_set_tool(
         &self,
@@ -680,7 +686,7 @@ impl HyllaServer {
             cursor: params.cursor,
         };
         // The person's own columns are not an agent's to search: their cards
-        // are neither returned nor counted (DL-574 item 3).
+        // are neither returned nor counted.
         let started = std::time::Instant::now();
         let withheld = match self.settings_db().ok() {
             Some(db) => hylla_work::board_columns(db)
@@ -776,7 +782,7 @@ impl HyllaServer {
     }
 
     /// Checks the named model, then writes the row. This call only ever runs
-    /// against the copy a settings request tries (DL-631 item 2), so it makes
+    /// against the copy a settings request tries, so it makes
     /// nothing outside `settings.db`: the board's vector index is made after
     /// the person's yes is recorded, by the host that recorded it.
     async fn run_board_search_settings_set(
@@ -1609,9 +1615,12 @@ mod tests {
                 .expect("the deciding host makes the index"),
             "made now"
         );
+        // A search embeds its query alone: both cards wait for the board's
+        // embed worker, and the answer says so.
         let vector = server.run_board_search(heron()).await.expect("vector");
-        assert_eq!(vector.filtered.embedded_now, 2);
-        assert_eq!(vector.cards.len(), 2);
+        assert_eq!(vector.filtered.embedded_now, 0);
+        assert_eq!(vector.filtered.not_embedded_yet, 2);
+        assert!(vector.cards.is_empty(), "{:?}", vector.cards);
         assert_eq!(vector.modes.len(), 3);
         let mixed = server
             .run_board_search(BoardSearchParams {
@@ -1621,11 +1630,9 @@ mod tests {
             })
             .await
             .expect("mixed");
-        assert_eq!(mixed.filtered.embedded_now, 0, "already embedded");
-        assert_eq!(
-            mixed.cards[0].card_id, "a",
-            "the keyword match leads the fusion"
-        );
+        assert_eq!(mixed.filtered.embedded_now, 0);
+        assert_eq!(mixed.filtered.not_embedded_yet, 2);
+        assert_eq!(mixed.cards[0].card_id, "a", "the keyword match leads");
     }
 
     /// A stored setting that cannot be read is the operator's declaration to

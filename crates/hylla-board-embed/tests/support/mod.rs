@@ -10,8 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use async_trait::async_trait;
 use hylla_board_embed::{
     Declared, Fence, Fenced, Page, Phase, PieceFailure, PieceNow, PieceResult, Pieces, PortError,
-    Published, Refused, Settings, Store, StoreState, TextResult, Timer, Waiting, Worker,
+    Published, Refused, SetAside, Settings, Store, StoreState, TextResult, Timer, Waiting, Worker,
 };
+
+/// The fake store's mark for a parked row: never due by time.
+pub const PARKED: i64 = i64::MAX;
 use hylla_model::{ArtifactRef, HashHex, NodeId, NodeIdBuilder, Snapshot};
 
 pub use model::FakeModel;
@@ -46,6 +49,7 @@ pub fn settings() -> Settings {
         no_key_wait_ms: 300_000,
         idle_wait_ms: 10_000,
         held_wait_ms: 120_000,
+        failed_retry_wait_ms: 86_400_000,
     }
 }
 
@@ -77,15 +81,29 @@ impl Log {
     }
 }
 
-/// A manual clock: only `sleep` and the test move it.
+/// A manual clock: only `sleep` and the test move it. The wall time and the
+/// elapsed time are kept apart, so a test can step the wall time back.
 #[derive(Clone)]
 pub struct FakeTimer {
     now: Arc<Mutex<i64>>,
+    elapsed: Arc<Mutex<i64>>,
     log: Log,
 }
 
 impl FakeTimer {
+    /// Moves the wall time and the elapsed time forward.
     pub fn advance(&self, ms: i64) {
+        *lock(&self.now) += ms;
+        *lock(&self.elapsed) += ms;
+    }
+
+    /// Steps the wall time back; the elapsed time stays.
+    pub fn step_back(&self, ms: i64) {
+        *lock(&self.now) -= ms;
+    }
+
+    /// Steps the wall time forward; the elapsed time stays.
+    pub fn step_forward(&self, ms: i64) {
         *lock(&self.now) += ms;
     }
 }
@@ -94,6 +112,10 @@ impl FakeTimer {
 impl Timer for FakeTimer {
     fn now_ms(&self) -> i64 {
         *lock(&self.now)
+    }
+
+    fn elapsed_ms(&self) -> i64 {
+        *lock(&self.elapsed)
     }
 
     async fn sleep(&self, ms: i64) {
@@ -114,6 +136,8 @@ pub struct QueueRow {
     pub node_id: NodeId,
     pub version_start: Snapshot,
     pub tries: u32,
+    /// When a waiting row is due; when a failed row failed, as the real
+    /// store keeps it.
     pub next_try_ms: i64,
     pub state: RowState,
 }
@@ -137,7 +161,19 @@ pub struct StoreRow {
     pub refuse_publish: Option<Refused>,
     pub published: Vec<Vec<PieceResult>>,
     pub failures: Vec<PieceFailure>,
+    /// The store's time at each entry of `failures`.
+    pub failed_at: Vec<i64>,
+    /// Held pieces set aside, with their wait.
     pub defers: Vec<(NodeId, i64)>,
+    /// Pieces set aside as parked.
+    pub parked: Vec<NodeId>,
+    /// Pieces set aside as gone.
+    pub gone: Vec<NodeId>,
+    /// Unparks that found a parked row and wrote.
+    pub unparks: u32,
+    /// Stale retries that found a row due and wrote, with the wait each
+    /// was asked with.
+    pub stale_retries: Vec<i64>,
     pub provider_failed: Vec<(String, i64)>,
     pub recovered: u32,
     pub claims: Vec<String>,
@@ -146,6 +182,7 @@ pub struct StoreRow {
     pub generations: Vec<(String, String)>,
     /// Runs inside each renew.
     pub on_renew: Option<Hook>,
+    pub admission_error: Option<PortError>,
 }
 
 impl StoreRow {
@@ -227,6 +264,22 @@ impl FakeStore {
 
 #[async_trait]
 impl Store for FakeStore {
+    async fn admits(
+        &self,
+        fence: &Fence,
+        generation: &str,
+        minimum_ms: u64,
+    ) -> Result<bool, PortError> {
+        let now = self.timer.now_ms();
+        let row = self.row();
+        if let Some(error) = &row.admission_error {
+            return Err(error.clone());
+        }
+        Ok(row.check(fence, now).is_ok()
+            && row.generation.as_deref() == Some(generation)
+            && row.lease_until_ms.abs_diff(now) >= minimum_ms)
+    }
+
     async fn claim(&self, owner: &str, lease_ms: i64) -> Result<Option<Fence>, PortError> {
         self.call("claim", |row, now| {
             if row.owner.is_some() && row.lease_until_ms > now {
@@ -421,30 +474,106 @@ impl Store for FakeStore {
                 queued.next_try_ms = now + failure.retry_in_ms;
                 if queued.tries >= failure.max_tries {
                     queued.state = RowState::Failed;
+                    queued.next_try_ms = now;
                 }
             }
             row.failures.push(failure.clone());
+            row.failed_at.push(now);
             Ok(Ok(()))
         })
         .await
     }
 
-    async fn defer(
+    async fn set_aside(
         &self,
         fence: &Fence,
         generation: &str,
-        piece: &Waiting,
-        retry_in_ms: i64,
+        aside: &SetAside,
     ) -> Result<Fenced<()>, PortError> {
-        self.call_for("defer", generation, |row, now| {
+        self.call_for("set_aside", generation, |row, now| {
             if let Err(refused) = row.check_generation(fence, now, generation) {
                 return Ok(Err(refused));
             }
-            if let Some(queued) = row.row(&piece.node_id, piece.version_start) {
-                queued.next_try_ms = now + retry_in_ms;
+            for piece in &aside.held {
+                if let Some(queued) = row.row(&piece.node_id, piece.version_start) {
+                    queued.next_try_ms = now.saturating_add(aside.retry_in_ms);
+                }
+                row.defers.push((piece.node_id.clone(), aside.retry_in_ms));
             }
-            row.defers.push((piece.node_id.clone(), retry_in_ms));
+            for piece in &aside.parked {
+                if let Some(queued) = row.row(&piece.node_id, piece.version_start) {
+                    queued.next_try_ms = PARKED;
+                }
+                row.parked.push(piece.node_id.clone());
+            }
+            for piece in &aside.gone {
+                row.queue.retain(|q| {
+                    !(q.node_id == piece.node_id
+                        && q.version_start == piece.version_start
+                        && q.state == RowState::Waiting)
+                });
+                row.gone.push(piece.node_id.clone());
+            }
             Ok(Ok(()))
+        })
+        .await
+    }
+
+    /// Like the real store, it checks the fence only when a row is parked.
+    async fn unpark(&self, fence: &Fence, generation: &str) -> Result<Fenced<u64>, PortError> {
+        self.call_for("unpark", generation, |row, now| {
+            let parked = |q: &QueueRow| q.state == RowState::Waiting && q.next_try_ms == PARKED;
+            if !row.queue.iter().any(parked) {
+                return Ok(Ok(0));
+            }
+            if let Err(refused) = row.check_generation(fence, now, generation) {
+                return Ok(Err(refused));
+            }
+            let mut woken = 0;
+            for queued in row.queue.iter_mut().filter(|q| parked(q)) {
+                queued.next_try_ms = 0;
+                woken += 1;
+            }
+            row.unparks += 1;
+            Ok(Ok(woken))
+        })
+        .await
+    }
+
+    /// Like the real store, it checks the fence only when a row is due, and
+    /// wakes the oldest due row only.
+    async fn retry_stale(
+        &self,
+        fence: &Fence,
+        generation: &str,
+        older_than_ms: i64,
+    ) -> Result<Fenced<u64>, PortError> {
+        self.call_for("retry_stale", generation, |row, now| {
+            let cutoff = now.saturating_sub(older_than_ms);
+            let due = |q: &QueueRow| q.state == RowState::Failed && q.next_try_ms <= cutoff;
+            if !row.queue.iter().any(due) {
+                return Ok(Ok(0));
+            }
+            if let Err(refused) = row.check_generation(fence, now, generation) {
+                return Ok(Err(refused));
+            }
+            let oldest = row
+                .queue
+                .iter_mut()
+                .filter(|q| due(q))
+                .min_by(|a, b| {
+                    (a.next_try_ms, &a.node_id, a.version_start).cmp(&(
+                        b.next_try_ms,
+                        &b.node_id,
+                        b.version_start,
+                    ))
+                })
+                .expect("a due row");
+            oldest.state = RowState::Waiting;
+            oldest.tries = oldest.tries.saturating_sub(1);
+            oldest.next_try_ms = 0;
+            row.stale_retries.push(older_than_ms);
+            Ok(Ok(1))
         })
         .await
     }
@@ -488,6 +617,7 @@ pub struct PiecesRow {
     pub declared: Result<Declared, String>,
     pub revision: u64,
     pub revision_fails: bool,
+    pub admission: Option<Result<bool, PortError>>,
     /// Fails the next revision read only.
     pub revision_fails_once: bool,
     /// Moves the revision after every read of it.
@@ -498,6 +628,8 @@ pub struct PiecesRow {
     pub on_read: Option<ReadHook>,
     /// Runs at the start of each revision read.
     pub on_revision: Option<RevisionHook>,
+    /// What `parked_lifted` answers.
+    pub parked_lifted: bool,
 }
 
 pub type ReadHook = Box<dyn FnMut(&NodeId, &mut PiecesRow) + Send>;
@@ -529,6 +661,13 @@ impl Pieces for FakePieces {
         self.row().declared.clone().map_err(PortError::new)
     }
 
+    async fn still_allowed(&self, revision: u64, _: &str) -> Result<bool, PortError> {
+        if let Some(answer) = self.row().admission.clone() {
+            return answer;
+        }
+        Ok(self.revision().await? == revision)
+    }
+
     async fn revision(&self) -> Result<u64, PortError> {
         self.log.push("pieces.revision");
         let mut row = self.row();
@@ -558,6 +697,11 @@ impl Pieces for FakePieces {
         }
         Ok(row.pieces.get(node_id).cloned().unwrap_or(PieceNow::Gone))
     }
+
+    async fn parked_lifted(&self) -> Result<bool, PortError> {
+        self.log.push("pieces.parked_lifted");
+        Ok(self.row().parked_lifted)
+    }
 }
 
 type Hook = Box<dyn FnMut() + Send>;
@@ -580,6 +724,7 @@ impl Rig {
         let log = Log::default();
         let timer = FakeTimer {
             now: Arc::new(Mutex::new(1_000)),
+            elapsed: Arc::new(Mutex::new(0)),
             log: log.clone(),
         };
         let store = FakeStore {
@@ -599,13 +744,19 @@ impl Rig {
                 refuse_publish: None,
                 published: Vec::new(),
                 failures: Vec::new(),
+                failed_at: Vec::new(),
                 defers: Vec::new(),
+                parked: Vec::new(),
+                gone: Vec::new(),
+                unparks: 0,
+                stale_retries: Vec::new(),
                 provider_failed: Vec::new(),
                 recovered: 0,
                 claims: Vec::new(),
                 releases: 0,
                 generations: Vec::new(),
                 on_renew: None,
+                admission_error: None,
             })),
             timer: timer.clone(),
             log: log.clone(),
@@ -617,12 +768,14 @@ impl Rig {
                 }),
                 revision: 1,
                 revision_fails: false,
+                admission: None,
                 revision_fails_once: false,
                 revision_moves: false,
                 pieces: HashMap::new(),
                 read_fails: HashSet::new(),
                 on_read: None,
                 on_revision: None,
+                parked_lifted: true,
             })),
             log: log.clone(),
         };
@@ -637,12 +790,16 @@ impl Rig {
     }
 
     pub fn worker(&self, owner: &str) -> FakeWorker {
+        self.worker_with(owner, settings())
+    }
+
+    pub fn worker_with(&self, owner: &str, settings: Settings) -> FakeWorker {
         Worker::new(
             self.store.clone(),
             self.pieces.clone(),
             self.model.clone(),
             self.timer.clone(),
-            settings(),
+            settings,
             owner,
         )
     }
