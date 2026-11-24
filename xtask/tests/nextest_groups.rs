@@ -1,4 +1,4 @@
-//! The nextest limits the gate relies on (DL-771): `default` is capped and `gate` takes the whole
+//! The nextest limits the gate relies on: `default` is capped and `gate` takes the whole
 //! machine, the `timing` group runs its members one at a time, and a test that starts a language
 //! server or a compile takes two slots.
 //!
@@ -164,7 +164,7 @@ fn threads<'a>(config: &'a toml::Value, profile: &str) -> Option<&'a toml::Value
 
 /// Every nextest config xtask runs caps `default` at 6 tests, half of the 12-core reference
 /// machine, so a run beside the gate leaves it the rest; `gate` inherits `default` and runs on
-/// every core (DL-771). A config without `gate` would refuse the gate's `--profile gate`. `ci`
+/// every core. A config without `gate` would refuse the gate's `--profile gate`. `ci`
 /// keeps every core where it is declared, as it had before the cap.
 #[test]
 fn default_is_capped_and_gate_takes_the_whole_machine_in_every_config() {
@@ -188,6 +188,8 @@ fn default_is_capped_and_gate_takes_the_whole_machine_in_every_config() {
             .as_table()
             .expect("a table")
             .keys()
+            // The root config's gate also writes the JUnit report a gate round reads.
+            .filter(|k| !(rel == ".config/nextest.toml" && k.as_str() == "junit"))
             .collect();
         assert_eq!(
             keys,

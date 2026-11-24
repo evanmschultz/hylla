@@ -14,10 +14,11 @@ compile_error!(
 fn main() -> std::process::ExitCode {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // An older build's terminal-session daemon restarting this executable to
-    // hand its terminals over; it must never open a window or read the app's
-    // state. The daemon itself runs as its own program, `hylla-sessions`.
+    // hand its terminals over, or this executable started as the daemon, which
+    // then serves with the core's host; it must never open a window or read the
+    // app's state. The daemon itself runs as its own program, `hylla-sessions`.
     #[cfg(unix)]
-    if let Some(code) = hylla_sessions::serve::app_entry(&argv) {
+    if let Some(code) = hylla_core::app_entry(&argv) {
         return code;
     }
     // First, before any window: an agent this app spawned launched it as its lagom gate or as the

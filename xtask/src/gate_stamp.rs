@@ -21,7 +21,7 @@ pub struct Pass {
     pub gate: String,
     pub tiers: BTreeSet<String>,
     pub scope: serde_json::Value,
-    /// The tests that timed out and then passed alone twice (DL-600), which the pull request names.
+    /// The tests that timed out and then passed alone twice, which the pull request names.
     pub flakes: Vec<String>,
 }
 
@@ -324,10 +324,12 @@ pub fn record_changed(
     scope: &serde_json::Value,
     jobs: &[&str],
 ) -> Result<PathBuf> {
-    record_changed_reusing(root, before, scope, jobs, &[], &[])
+    record_changed_reusing(root, before, scope, jobs, &[], &[], &[])
 }
 
 /// `passed_by` names, for each job, the run that passed it on this tree ([`JobLedger::passed_by`]).
+/// `reruns` names each test that timed out and then passed alone twice, so a pass that leaned on
+/// a rerun never reads as one that did not.
 pub(crate) fn record_changed_reusing(
     root: &Path,
     before: &serde_json::Value,
@@ -335,6 +337,7 @@ pub(crate) fn record_changed_reusing(
     jobs: &[&str],
     reused: &[serde_json::Value],
     passed_by: &[serde_json::Value],
+    reruns: &[serde_json::Value],
 ) -> Result<PathBuf> {
     if completion_identity(root)? != *before {
         bail!("changed-job receipt: HEAD, tree or origin/main moved during the run");
@@ -353,7 +356,7 @@ pub(crate) fn record_changed_reusing(
         "schema": 1, "command": "ci-job changed", "head": head,
         "tree": before["tree"], "base": before["base"], "scope": scope,
         "jobs": jobs, "quiet_before": true, "quiet_after": true,
-        "reused": reused, "passed_by": passed_by,
+        "reused": reused, "passed_by": passed_by, "reruns": reruns,
     });
     std::fs::write(&tmp, serde_json::to_string_pretty(&doc)? + "\n")?;
     std::fs::rename(&tmp, &path)?;
@@ -382,6 +385,51 @@ pub struct JobPass {
     /// The run's start, in Unix seconds.
     pub at: u64,
     pub head: String,
+    /// The tests that timed out in this pass and then passed alone twice.
+    pub reruns: Vec<Rerun>,
+}
+
+/// A test that timed out in a step, then passed alone twice, so its step passed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rerun {
+    /// The tool that ran it: `nextest` or `vitest`, or `gate-plan` for a test the gate-plan
+    /// recipe reran in the run whose tier stamp this run reused.
+    pub suite: String,
+    /// The test, as its tool names it alone.
+    pub test: String,
+}
+
+/// The tests a tier stamp's pass reran and then passed alone twice, from its `flakes`. That run
+/// names its flakes for the whole run, not by tier, so each one is named under every job the
+/// stamp covers. A `flakes` that is not a list of names is an error, never "no reruns".
+pub fn stamp_reruns(source_pass: &serde_json::Value) -> Result<Vec<Rerun>> {
+    let field = &source_pass["flakes"];
+    if field.is_null() {
+        return Ok(Vec::new());
+    }
+    field
+        .as_array()
+        .context("a tier stamp's pass whose `flakes` is not a list")?
+        .iter()
+        .map(|f| {
+            Ok(Rerun {
+                suite: "gate-plan".to_owned(),
+                test: f
+                    .as_str()
+                    .context("a tier stamp's flake that is not a name")?
+                    .to_owned(),
+            })
+        })
+        .collect()
+}
+
+impl Rerun {
+    /// How a receipt names it: its tool, its name, and how many reruns passed.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "suite": self.suite, "test": self.test, "passes": crate::gate_flakes::RERUNS,
+        })
+    }
 }
 
 /// What a per-job pass is keyed by. HEAD's tree binds every tracked byte, the gate's own source
@@ -477,18 +525,21 @@ impl JobLedger {
         self.at += secs;
     }
 
-    /// Records this run's real PASS of `job`. Only the job loop holds a [`ci_job::RealPass`],
-    /// so nothing else can write one. A checkout that moved records nothing and says why.
+    /// Records this run's real PASS of `job`, with the tests it passed only by `reruns`. Only the
+    /// job loop holds a [`ci_job::RealPass`], so nothing else can write one. A checkout that moved
+    /// records nothing and says why.
     pub(crate) fn record(
         &mut self,
         job: &str,
         _proof: ci_job::RealPass,
+        reruns: &[Rerun],
     ) -> Result<Option<PathBuf>> {
         let pass = JobPass {
             job: job.to_owned(),
             run: self.run.clone(),
             at: self.at,
             head: self.head.clone(),
+            reruns: reruns.to_vec(),
         };
         self.credited.push((pass.clone(), false));
         if let Err(why) = (self.still)() {
@@ -502,6 +553,7 @@ impl JobLedger {
             "schema": 1, "tree": self.key.tree, "base": self.key.base,
             "passes": self.recorded.iter().map(|(p, f)| serde_json::json!({
                 "job": p.job, "run": p.run, "at": p.at, "head": p.head, "fingerprint": f,
+                "reruns": p.reruns.iter().map(Rerun::json).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
         let parent = self.path.parent().expect("a ledger path has a directory");
@@ -541,9 +593,12 @@ impl JobLedger {
                     && let Some(step) = stamped.iter().rev().find(|s| s["job"] == *job)
                 {
                     let source = &step["source_pass"];
+                    let reruns =
+                        stamp_reruns(source).with_context(|| format!("{job}: its tier stamp"))?;
                     return Ok(serde_json::json!({
                         "job": job, "tier_stamp": step["stamp"], "gate": source["gate"],
                         "head": source["head"], "reused": true,
+                        "reruns": reruns.iter().map(Rerun::json).collect::<Vec<_>>(),
                     }));
                 }
                 let (pass, reused) = credit.with_context(|| {
@@ -554,6 +609,7 @@ impl JobLedger {
                 Ok(serde_json::json!({
                     "job": job, "run": pass.run, "at": pass.at, "head": pass.head,
                     "reused": reused,
+                    "reruns": pass.reruns.iter().map(Rerun::json).collect::<Vec<_>>(),
                 }))
             })
             .collect()
@@ -611,6 +667,7 @@ fn job_passes(path: &Path, doc: &serde_json::Value) -> Result<Vec<(JobPass, serd
                 .as_u64()
                 .with_context(|| format!("{}: a job pass without `at`", path.display()))?,
             head: field("head")?,
+            reruns: job_reruns(path, p.get("reruns"))?,
         };
         let fingerprint = p
             .get("fingerprint")
@@ -619,6 +676,50 @@ fn job_passes(path: &Path, doc: &serde_json::Value) -> Result<Vec<(JobPass, serd
         out.push((pass, fingerprint));
     }
     Ok(out)
+}
+
+/// The reruns one recorded pass names: none when a pass written before reruns existed has no
+/// field. A field that is present must be a list, so an explicit null is an error. Each entry
+/// must name its suite (`nextest` or `vitest`) and its test, and record
+/// [`RERUNS`](crate::gate_flakes::RERUNS) passes; anything else is an error, never "no reruns",
+/// so the job runs again.
+fn job_reruns(path: &Path, field: Option<&serde_json::Value>) -> Result<Vec<Rerun>> {
+    let Some(field) = field else {
+        return Ok(Vec::new());
+    };
+    let list = field.as_array().with_context(|| {
+        format!(
+            "{}: a job pass whose `reruns` is not a list",
+            path.display()
+        )
+    })?;
+    list.iter()
+        .map(|r| {
+            let text = |k: &str| {
+                r[k].as_str()
+                    .map(str::to_owned)
+                    .with_context(|| format!("{}: a job pass rerun without `{k}`", path.display()))
+            };
+            let suite = text("suite")?;
+            let test = text("test")?;
+            if suite != "nextest" && suite != "vitest" {
+                bail!("{}: a job pass rerun of suite `{suite}`", path.display());
+            }
+            if test.is_empty() {
+                bail!("{}: a job pass rerun that names no test", path.display());
+            }
+            let want = u64::from(crate::gate_flakes::RERUNS);
+            match r["passes"].as_u64() {
+                Some(n) if n == want => {}
+                _ => bail!(
+                    "{}: a job pass rerun of {test} records {} passes, not {want}",
+                    path.display(),
+                    r["passes"]
+                ),
+            }
+            Ok(Rerun { suite, test })
+        })
+        .collect()
 }
 
 /// The heads a per-job record names, for `gate-run prune`; `None` when it is gone.
@@ -764,6 +865,199 @@ mod tests {
         let now = completion_identity(root).unwrap();
         git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         assert!(record_changed(root, &now, &scope, &["test"]).is_err());
+    }
+
+    /// The receipt names each test a job passed only by its reruns; a run with none writes an
+    /// empty list, never no field.
+    #[test]
+    fn a_receipt_names_each_rerun_and_a_run_with_none_names_none() {
+        let d = repo();
+        let root = d.path();
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let before = completion_identity(root).unwrap();
+        let scope = serde_json::json!({"merge_base": before["base"]});
+        let read = |p: PathBuf| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+        };
+        let plain = read(record_changed(root, &before, &scope, &["test"]).unwrap());
+        assert_eq!(plain["reruns"], serde_json::json!([]));
+        let rerun = serde_json::json!({
+            "job": "test", "suite": "nextest", "test": "b::x slow", "passes": 2,
+        });
+        let path = record_changed_reusing(
+            root,
+            &before,
+            &scope,
+            &["test"],
+            &[],
+            &[],
+            std::slice::from_ref(&rerun),
+        )
+        .unwrap();
+        assert_eq!(read(path)["reruns"], serde_json::json!([rerun]));
+    }
+
+    /// A recorded pass reads back the reruns it names; one written before reruns existed names
+    /// none; a `reruns` that is not a list of named tests makes the record unusable, never "no
+    /// reruns".
+    #[test]
+    fn a_job_pass_reads_back_its_reruns_and_refuses_a_malformed_list() {
+        let d = tempfile::tempdir().unwrap();
+        let key = JobKey {
+            tree: "a".repeat(40),
+            base: "b".repeat(40),
+            fingerprint: serde_json::json!({}),
+        };
+        let path = d
+            .path()
+            .join(format!("{}-{}{JOBS_SUFFIX}", key.tree, key.base));
+        let reused = |reruns: Option<serde_json::Value>| {
+            let mut pass = serde_json::json!({
+                "job": "test", "run": "r", "at": 1, "head": "c".repeat(40), "fingerprint": {},
+            });
+            if let Some(r) = reruns {
+                pass["reruns"] = r;
+            }
+            let doc = serde_json::json!({
+                "schema": 1, "tree": key.tree, "base": key.base, "passes": [pass],
+            });
+            std::fs::write(&path, doc.to_string()).unwrap();
+            let still: Still = Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+            JobLedger::open(d.path(), key.clone(), &"c".repeat(40), true, still)
+                .unwrap()
+                .reuse("test")
+        };
+        let slow = Rerun {
+            suite: "nextest".to_owned(),
+            test: "b::x slow".to_owned(),
+        };
+        assert_eq!(
+            reused(Some(
+                serde_json::json!([{"suite": "nextest", "test": "b::x slow", "passes": 2}])
+            ))
+            .unwrap()
+            .reruns,
+            [slow]
+        );
+        assert!(reused(None).unwrap().reruns.is_empty());
+        for bad in [
+            serde_json::json!("b::x slow"),
+            serde_json::json!([{"test": "b::x slow", "passes": 2}]),
+        ] {
+            assert!(reused(Some(bad.clone())).is_none(), "{bad}");
+        }
+        assert!(
+            reused(None).is_some(),
+            "a pass with no `reruns` is still usable"
+        );
+    }
+
+    /// Every rerun entry of a recorded pass must record both passing reruns. An entry with
+    /// another count, no count, an unknown suite or no test name makes the record unusable, so
+    /// the job runs again; a pass with no rerun list at all, or an empty one, is still reused, and
+    /// one whose rerun list is an explicit null is not.
+    #[test]
+    fn a_job_pass_rerun_that_records_another_count_is_never_reused() {
+        let d = tempfile::tempdir().unwrap();
+        let key = JobKey {
+            tree: "a".repeat(40),
+            base: "b".repeat(40),
+            fingerprint: serde_json::json!({}),
+        };
+        let path = d
+            .path()
+            .join(format!("{}-{}{JOBS_SUFFIX}", key.tree, key.base));
+        let reused = |reruns: Option<serde_json::Value>| {
+            let mut pass = serde_json::json!({
+                "job": "test", "run": "r", "at": 1, "head": "c".repeat(40), "fingerprint": {},
+            });
+            if let Some(r) = reruns {
+                pass["reruns"] = r;
+            }
+            let doc = serde_json::json!({
+                "schema": 1, "tree": key.tree, "base": key.base, "passes": [pass],
+            });
+            std::fs::write(&path, doc.to_string()).unwrap();
+            let still: Still = Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+            JobLedger::open(d.path(), key.clone(), &"c".repeat(40), true, still)
+                .unwrap()
+                .reuse("test")
+        };
+        let entry = |suite: &str, test: &str, passes: serde_json::Value| {
+            let mut e = serde_json::json!({"suite": suite, "test": test, "passes": passes});
+            if passes.is_null() {
+                e.as_object_mut().unwrap().remove("passes");
+            }
+            serde_json::json!([e])
+        };
+        for suite in ["nextest", "vitest"] {
+            assert!(
+                reused(Some(entry(suite, "b::x slow", serde_json::json!(2)))).is_some(),
+                "{suite}"
+            );
+        }
+        for bad in [
+            entry("nextest", "b::x slow", serde_json::json!(1)),
+            entry("nextest", "b::x slow", serde_json::json!(3)),
+            entry("nextest", "b::x slow", serde_json::json!(0)),
+            entry("nextest", "b::x slow", serde_json::json!("2")),
+            entry("nextest", "b::x slow", serde_json::Value::Null),
+            entry("gate-plan", "b::x slow", serde_json::json!(2)),
+            entry("nextest", "", serde_json::json!(2)),
+        ] {
+            assert!(reused(Some(bad.clone())).is_none(), "{bad}");
+        }
+        assert!(
+            reused(None).is_some(),
+            "a pass with no `reruns` is still usable"
+        );
+        assert!(
+            reused(Some(serde_json::json!([]))).is_some(),
+            "a pass with an empty `reruns` is still usable"
+        );
+        assert!(
+            reused(Some(serde_json::Value::Null)).is_none(),
+            "a pass whose `reruns` is null is never reused"
+        );
+    }
+
+    /// A job the receipt credits only through a tier stamp names that stamp's flakes as its
+    /// reruns, never "none"; a stamp whose `flakes` is not a list of names fails the receipt.
+    #[test]
+    fn a_job_reused_from_a_tier_stamp_names_its_flakes_as_reruns() {
+        let d = tempfile::tempdir().unwrap();
+        let key = JobKey {
+            tree: "a".repeat(40),
+            base: "b".repeat(40),
+            fingerprint: serde_json::json!({}),
+        };
+        let still: Still = Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+        let ledger = JobLedger::open(d.path(), key, &"c".repeat(40), true, still).unwrap();
+        let stamped = |flakes: serde_json::Value| {
+            [serde_json::json!({
+                "job": "frontend-static", "stamp": "/s.json",
+                "source_pass": {"gate": "recipe", "head": "h", "flakes": flakes},
+            })]
+        };
+        let by = ledger
+            .passed_by(
+                &["frontend-static"],
+                &stamped(serde_json::json!(["vitest a > b"])),
+            )
+            .unwrap();
+        assert_eq!(
+            by[0]["reruns"],
+            serde_json::json!([{"suite": "gate-plan", "test": "vitest a > b", "passes": 2}])
+        );
+        let none = ledger
+            .passed_by(&["frontend-static"], &stamped(serde_json::json!([])))
+            .unwrap();
+        assert_eq!(none[0]["reruns"], serde_json::json!([]));
+        assert!(
+            ledger
+                .passed_by(&["frontend-static"], &stamped(serde_json::json!([1])))
+                .is_err()
+        );
     }
 
     /// A clean tree records and reads back; a second commit with the same tree reads the same
