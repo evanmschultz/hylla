@@ -13,9 +13,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use hylla_runtime::command_run::{
-    COMMAND_RUN_PIECE, COMMAND_RUN_SCHEMA_VERSION, CommandRunListing, CommandRunOwner,
-    CommandRunRecord, CommandRunState, CommandRunStore, CommandRunStoreError,
-    MemoryCommandRunStore, RecordReadError, StartUpPass, UnreadableRun, register_command_runs,
+    COMMAND_RUN_PIECE, COMMAND_RUN_RETRY_INTERVAL, COMMAND_RUN_SCHEMA_VERSION, CommandRunListing,
+    CommandRunOwner, CommandRunRecord, CommandRunState, CommandRunStore, CommandRunStoreError,
+    FolderHold, MemoryCommandRunStore, RecordReadError, StartUpPass, UnreadableRun,
+    register_command_runs,
 };
 use hylla_runtime::core_host::{
     CallKind, CoreHost, CoreRegistry, ForkLock, HostClock, HostConfig, HostLimits, HostReport,
@@ -249,6 +250,8 @@ fn stored(state: CommandRunState, folder: &str) -> CommandRunRecord {
         output_bytes: 0,
         output_bytes_cut: 0,
         depends_on: None,
+        folder_hold: FolderHold::for_state(state, false),
+        hold_until_released: false,
     }
 }
 
@@ -367,7 +370,8 @@ async fn the_test_host_returns_what_the_pass_found_in_its_call() {
         .as_ref()
         .expect("the start-up pass succeeds");
     assert_eq!(ran.piece, COMMAND_RUN_PIECE);
-    assert_eq!(ran.wake_at, None);
+    // One run is not marked, so the pass asks to wake for the tick's retry.
+    assert_eq!(ran.wake_at, Some(at(T0) + COMMAND_RUN_RETRY_INTERVAL));
     assert_eq!(call.notes.len(), 1, "saw {:?}", call.notes);
     assert_eq!(call.notes[0].piece, COMMAND_RUN_PIECE);
     assert_names_all_three(&call.notes[0].note, &entries);

@@ -18,13 +18,13 @@ pub mod record;
 pub mod store;
 
 pub use owner::{
-    COMMAND_RUN_PIECE, COMMAND_RUN_TIMEOUT_CEILING, CommandRunAsk, CommandRunError,
-    CommandRunOutcome, CommandRunOutput, CommandRunOwner, CommandRunStep, NotMarkedRun,
-    StartUpPass, StartUpPassError, register_command_runs,
+    COMMAND_RUN_PIECE, COMMAND_RUN_RETRY_INTERVAL, COMMAND_RUN_TIMEOUT_CEILING, CommandRunAsk,
+    CommandRunError, CommandRunOutcome, CommandRunOutput, CommandRunOwner, CommandRunStep,
+    LostMarkRetry, NotMarkedRun, StartUpPass, StartUpPassError, register_command_runs,
 };
 pub use record::{
-    COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState, RecordEncodeError,
-    RecordReadError,
+    COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState, FOLDER_FREED_NOTE, FolderHold,
+    FreedWhy, HeldWhy, RecordEncodeError, RecordReadError,
 };
 pub use store::{
     CommandRunListing, CommandRunStore, CommandRunStoreError, FileCommandRunStore,

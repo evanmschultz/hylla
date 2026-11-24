@@ -5,11 +5,14 @@
 //! code, when the process never started) and ended (Running to a final state). Any other step is
 //! refused and changes nothing, and a final state never changes again.
 //!
-//! The owner is the only writer of its store. It holds each folder that has a run Asked or
-//! Running: the runs it asked, and the live runs it read from the store at its first ask or its
-//! start-up pass. So the one-run-per-folder rule reads the whole store once, not on every ask. A
-//! spawner drives `started`, `start_failed` and `ended`, and writes the output to the record's
-//! output path.
+//! The owner is the only writer of its store. It holds each folder whose run holds it: a run
+//! Asked or Running, and a run that ended but whose record says its folder is still held (see
+//! [`crate::command_run::record::FolderHold`]). It knows the runs it asked, and reads the rest
+//! from the store at its first ask or its start-up pass, so the one-run-per-folder rule reads the
+//! whole store once, not on every ask, and again after a release, so a second record in that
+//! folder can hold it. The hold lives in the record, so a restart and any number
+//! of start-up passes keep it. Only `release_folder` frees a held folder. A spawner drives
+//! `started`, `start_failed` and `ended`, and writes the output to the record's output path.
 //!
 //! Folders are compared as written: `.` parts, repeated separators and a trailing separator are
 //! dropped, and no link or `..` is resolved. So two spellings of one folder through a link or a
@@ -28,15 +31,20 @@ use hylla_config::providers::EnvVarName;
 use hylla_settings::DeclaredRunRow;
 use uuid::Uuid;
 
-use super::record::{COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState};
+use super::record::{
+    COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState, FOLDER_FREED_NOTE, FolderHold,
+};
 use super::store::{CommandRunStore, CommandRunStoreError, UnreadableRun};
 use crate::core_host::{CoreRegistry, PieceOutcome};
 
 /// The longest timeout a run may ask for.
 pub const COMMAND_RUN_TIMEOUT_CEILING: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The piece name the start-up pass registers under.
+/// The piece name the start-up pass and its tick register under.
 pub const COMMAND_RUN_PIECE: &str = "command-runs";
+
+/// How long the tick waits before it tries again to mark Lost a run the store failed to mark.
+pub const COMMAND_RUN_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Where a refused environment key name was declared, as a refusal names it. It is a config-key
 /// shaped label, never the refused name.
@@ -59,6 +67,8 @@ pub struct CommandRunAsk<'a> {
     /// The names of the environment keys passed to the run. Never a value: each must pass
     /// [`EnvVarName::parse`].
     pub env_key_names: &'a [String],
+    /// Whether the folder stays held after any end, a clean one too, until it is released.
+    pub hold_until_released: bool,
 }
 
 /// How a running run ended.
@@ -106,6 +116,8 @@ pub enum CommandRunStep {
     StartFailed,
     /// Running to a final state.
     End,
+    /// A held folder released: only from a final state.
+    ReleaseFolder,
 }
 
 /// Why the owner refused or failed. A refusal changes nothing.
@@ -126,6 +138,9 @@ pub enum CommandRunError {
     /// The asker is empty or only white space, so the record could not say who asked.
     #[error("the asker is blank")]
     AskerBlank,
+    /// The releaser is empty or only white space, so the record could not say who released.
+    #[error("the releaser is blank")]
+    ReleaserBlank,
     /// The timeout is shorter than one millisecond.
     #[error("the timeout is zero")]
     TimeoutZero,
@@ -153,13 +168,16 @@ pub enum CommandRunError {
     /// The store cannot establish whether the request key was already used.
     #[error("the stored request keys cannot be verified")]
     RequestKeysUncertain,
-    /// Another run in the same folder is Asked or Running.
-    #[error("run {run_id} is already asked or running in {}", .folder.display())]
+    /// Another run holds the folder: it is Asked or Running, or it ended and its folder is held
+    /// until released.
+    #[error("run {run_id} holds {}: it is {}", .folder.display(), .state.name())]
     FolderBusy {
         /// The folder.
         folder: PathBuf,
         /// The run that holds it.
         run_id: Uuid,
+        /// The state of the run that holds it.
+        state: CommandRunState,
     },
     /// A time passed in lies before the Unix epoch or past what milliseconds in a `u64` hold.
     #[error("the time given cannot be stored in milliseconds since the Unix epoch")]
@@ -190,8 +208,8 @@ pub enum CommandRunError {
 pub struct StartUpPass {
     /// Each run marked Lost, as now stored.
     pub marked_lost: Vec<CommandRunRecord>,
-    /// Each live run the store failed to mark Lost. It still holds its folder, and the pass went
-    /// on past it.
+    /// Each live run the store failed to mark Lost. It still holds its folder, the pass went on
+    /// past it, and the tick tries it again.
     pub not_marked: Vec<NotMarkedRun>,
     /// Each run whose record could not be read. The pass went on past them.
     pub unreadable: Vec<UnreadableRun>,
@@ -226,6 +244,66 @@ impl fmt::Display for StartUpPass {
         write_capped(f, "unreadable", &self.unreadable, |f, run| {
             write!(f, "{:?}: {}", run.place, OneLine(&run.reason))
         })
+    }
+}
+
+/// What one tick's retry did: each run it marked Lost, and each it still could not mark. When
+/// the start-up pass itself failed, the tick runs the whole pass instead, and says so here.
+#[derive(Debug, Default)]
+pub struct LostMarkRetry {
+    /// Each run marked Lost, as now stored.
+    pub marked_lost: Vec<CommandRunRecord>,
+    /// Each run still not marked. It still holds its folder, and the next tick tries it again.
+    pub not_marked: Vec<NotMarkedRun>,
+    /// Each run whose record could not be read, when the tick ran the whole start-up pass.
+    pub unreadable: Vec<UnreadableRun>,
+    /// Why the store could not be listed, when the tick tried the whole start-up pass and it
+    /// failed again. The next tick tries it again.
+    pub pass_failed: Option<CommandRunStoreError>,
+}
+
+impl LostMarkRetry {
+    /// Whether the retry had nothing to try.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.marked_lost.is_empty()
+            && self.not_marked.is_empty()
+            && self.unreadable.is_empty()
+            && self.pass_failed.is_none()
+    }
+
+    /// Whether something is still left to try, so the tick asks to wake again.
+    #[must_use]
+    pub fn left_to_try(&self) -> bool {
+        !self.not_marked.is_empty() || self.pass_failed.is_some()
+    }
+}
+
+/// One line for a log, written as the start-up pass writes its own: the two counts, then each
+/// run marked Lost by id, each run not marked by id with its reason, and each unreadable record
+/// by place with its reason, each kind capped at [`StartUpPass::LINE_LIST_CAP`]; last, when the
+/// whole pass failed again, why.
+impl fmt::Display for LostMarkRetry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "command runs on tick: {} marked lost, {} not marked",
+            self.marked_lost.len(),
+            self.not_marked.len()
+        )?;
+        write_capped(f, "marked lost", &self.marked_lost, |f, record| {
+            write!(f, "{}", record.run_id)
+        })?;
+        write_capped(f, "not marked", &self.not_marked, |f, run| {
+            write!(f, "{}: {}", run.run_id, OneLine(&run.reason))
+        })?;
+        write_capped(f, "unreadable", &self.unreadable, |f, run| {
+            write!(f, "{:?}: {}", run.place, OneLine(&run.reason))
+        })?;
+        if let Some(reason) = &self.pass_failed {
+            write!(f, "; start-up pass failed again: {}", OneLine(reason))?;
+        }
+        Ok(())
     }
 }
 
@@ -284,38 +362,50 @@ pub struct NotMarkedRun {
     pub reason: CommandRunStoreError,
 }
 
-/// Why the registered start-up pass failed.
+/// Why the registered start-up pass or its tick failed.
 #[derive(Debug, thiserror::Error)]
 pub enum StartUpPassError {
-    /// The pass itself failed.
+    /// The pass or the tick's retry itself failed.
     #[error(transparent)]
     Pass(#[from] CommandRunError),
-    /// The blocking thread the pass ran on did not finish.
-    #[error("the start-up pass did not finish: {0}")]
+    /// The blocking thread the pass or the retry ran on did not finish.
+    #[error("the start-up pass or its tick did not finish: {0}")]
     Join(#[from] tokio::task::JoinError),
 }
 
-/// A run Asked or Running that holds its folder.
+/// A run that holds its folder.
 #[derive(Debug, Clone, Copy)]
 struct Hold {
     run_id: Uuid,
+    /// The run's state as last stored, so a refused ask can name it.
+    state: CommandRunState,
     /// This owner asked it, so its process is not lost and the start-up pass leaves it.
     asked_here: bool,
 }
 
-/// The folders held by a run Asked or Running.
+/// The folders held by a run, and the live runs the store failed to mark Lost.
 #[derive(Debug, Default)]
 struct Holds {
-    /// Whether the live runs already in the store were read in.
+    /// Whether the held folders already in the store were read in.
     loaded: bool,
     by_folder: HashMap<PathBuf, Hold>,
     by_key: HashMap<Uuid, Uuid>,
     keys_uncertain: bool,
+    /// Each live run the last start-up pass or tick failed to mark Lost, for the tick to retry.
+    not_marked: Vec<Uuid>,
+    /// Whether a start-up pass began and did not finish, so the tick runs the whole pass.
+    pass_pending: bool,
+}
+
+/// Whether the record's run holds its folder: it is live, or its record says the folder is held.
+fn holds_folder(record: &CommandRunRecord) -> bool {
+    !record.state.is_final() || record.folder_hold.is_held()
 }
 
 impl Holds {
-    /// Holds the folder of each live record whose folder is not held yet. A second live record
-    /// in a held folder is not held: a rare edge. Fix once the feature is built; card
+    /// Holds the folder of each record that holds it and whose folder is not held yet. A second
+    /// such record in a held folder is not held until the first is released and the store is
+    /// read again: a rare edge. Fix once the feature is built; card
     /// edge-two-live-run-records-in-one-folder-only-the-first-holds-it-2026-11-17.
     fn hold_live(&mut self, listing: &super::store::CommandRunListing) {
         self.keys_uncertain = !listing.unreadable.is_empty();
@@ -325,17 +415,33 @@ impl Holds {
                 self.keys_uncertain |= self.by_key.insert(key, record.run_id).is_some();
             }
         }
-        for record in listing
-            .records
-            .iter()
-            .filter(|record| !record.state.is_final())
-        {
-            self.by_folder.entry(record.folder.clone()).or_insert(Hold {
+        for record in listing.records.iter().filter(|record| holds_folder(record)) {
+            let hold = self.by_folder.entry(record.folder.clone()).or_insert(Hold {
                 run_id: record.run_id,
+                state: record.state,
                 asked_here: false,
             });
+            if hold.run_id == record.run_id {
+                hold.state = record.state;
+            }
         }
         self.loaded = true;
+    }
+
+    /// Brings the folder's hold in line with the record as now stored: the run keeps holding a
+    /// folder its record says it holds, with its new state, and frees one its record frees.
+    fn follow(&mut self, record: &CommandRunRecord) {
+        if !holds_folder(record) {
+            self.release(record);
+            return;
+        }
+        if let Some(hold) = self
+            .by_folder
+            .get_mut(&record.folder)
+            .filter(|hold| hold.run_id == record.run_id)
+        {
+            hold.state = record.state;
+        }
     }
 
     /// Frees the record's folder when this run holds it.
@@ -359,14 +465,15 @@ impl Holds {
 /// The owner of command runs over a store.
 pub struct CommandRunOwner<S> {
     store: S,
-    /// Each folder held by a run Asked or Running. The lock also makes each step one read and one
-    /// write that no other step comes between.
+    /// Each folder a run holds: one Asked or Running, or one whose record says its folder is
+    /// still held. The lock also makes each step one read and one write that no other step comes
+    /// between.
     holds: Mutex<Holds>,
 }
 
 impl<S: CommandRunStore> CommandRunOwner<S> {
-    /// An owner over `store`. It reads the live runs already stored at its first ask or its
-    /// start-up pass, whichever comes first.
+    /// An owner over `store`. It reads the runs already stored that hold their folders at its
+    /// first ask or its start-up pass, whichever comes first.
     pub fn new(store: S) -> Self {
         Self {
             store,
@@ -390,7 +497,8 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
     /// [`CommandRunError::AskerBlank`], [`CommandRunError::TimeoutZero`],
     /// [`CommandRunError::TimeoutOverCeiling`], [`CommandRunError::EnvKeyNameInvalid`],
     /// [`CommandRunError::TimeOutOfRange`],
-    /// [`CommandRunError::FolderBusy`] with the run that holds the folder, or a store failure.
+    /// [`CommandRunError::FolderBusy`] with the run that holds the folder and its state, or a
+    /// store failure.
     pub fn ask(
         &self,
         ask: &CommandRunAsk<'_>,
@@ -459,6 +567,7 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
                     && record.declared_run_id == ask.declared.id
                     && record.declared_run_name == ask.declared.declaration.name
                     && record.argv == ask.declared.declaration.argv
+                    && record.hold_until_released == ask.hold_until_released
                 {
                     return Ok(record);
                 }
@@ -469,6 +578,7 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
             return Err(CommandRunError::FolderBusy {
                 folder,
                 run_id: hold.run_id,
+                state: hold.state,
             });
         }
         let run_id = Uuid::new_v4();
@@ -492,6 +602,8 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
             output_bytes: 0,
             output_bytes_cut: 0,
             depends_on: None,
+            folder_hold: FolderHold::for_state(CommandRunState::Asked, ask.hold_until_released),
+            hold_until_released: ask.hold_until_released,
         };
         if let Err(error) = self.store.put_new(&record) {
             // A final sync can fail after the record became visible.
@@ -505,6 +617,7 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
             folder,
             Hold {
                 run_id,
+                state: CommandRunState::Asked,
                 asked_here: true,
             },
         );
@@ -534,11 +647,12 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         record.state = CommandRunState::Running;
         record.started_at_ms = Some(started_at_ms);
         self.store.replace(&record)?;
+        holds.follow(&record);
         Ok(record)
     }
 
     /// Marks that the run's process never started: Asked to Failed with no exit code, ended at
-    /// `now`. The run frees its folder.
+    /// `now`. The run frees its folder, unless it asked to hold it until released.
     ///
     /// # Errors
     /// [`CommandRunError::NotFound`], [`CommandRunError::StepRefused`] from any state but
@@ -560,12 +674,15 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         }
         record.state = CommandRunState::Failed { code: None };
         record.ended_at_ms = Some(ended_at_ms);
+        record.folder_hold = FolderHold::never_started(record.hold_until_released);
         self.store.replace(&record)?;
-        holds.release(&record);
+        holds.follow(&record);
         Ok(record)
     }
 
     /// Marks the run ended: Running to the final state `outcome` names, with its output's size.
+    /// The folder's hold follows [`FolderHold::for_state`]: an end with an exit code frees it,
+    /// unless the run asked to hold it until released; any other end keeps it held.
     ///
     /// # Errors
     /// [`CommandRunError::NotFound`], [`CommandRunError::StepRefused`] from any state but
@@ -591,8 +708,9 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         record.ended_at_ms = Some(ended_at_ms);
         record.output_bytes = output.bytes;
         record.output_bytes_cut = output.bytes_cut;
+        record.folder_hold = FolderHold::for_state(record.state, record.hold_until_released);
         self.store.replace(&record)?;
-        holds.release(&record);
+        holds.follow(&record);
         Ok(record)
     }
 
@@ -605,39 +723,44 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
     }
 
     /// The start-up pass: every run still Asked or Running becomes Lost, ended at `now`, since
-    /// its process died with the host that owned it. A run this owner asked is left alone. A
-    /// broken record is named in the result and does not stop the pass. A live run the store
-    /// fails to mark is named in the result, still holds its folder, and does not stop the pass
-    /// either; a later pass tries it again. A second pass marks nothing new.
+    /// its process died with the host that owned it. A Lost run keeps its folder held, since its
+    /// process may still work there. A run this owner asked is left alone. A broken record is
+    /// named in the result and does not stop the pass. A live run the store fails to mark is
+    /// named in the result, still holds its folder, and does not stop the pass either; the tick
+    /// ([`Self::retry_lost_marks`]) and a later pass try it again. A second pass marks nothing
+    /// new and frees nothing: every folder a record holds stays held. A pass that fails is run
+    /// whole by the next tick.
     ///
     /// # Errors
     /// [`CommandRunError::TimeOutOfRange`], or a failure of the store's list.
     pub fn mark_lost_at_start(&self, now: SystemTime) -> Result<StartUpPass, CommandRunError> {
-        let ended_at_ms = millis(now)?;
         let mut holds = self.lock();
+        holds.pass_pending = true;
+        let ended_at_ms = millis(now)?;
+        let pass = self.pass(&mut holds, ended_at_ms)?;
+        holds.pass_pending = false;
+        Ok(pass)
+    }
+
+    /// The start-up pass's walk over the whole store, under the lock.
+    fn pass(
+        &self,
+        holds: &mut Holds,
+        ended_at_ms: u64,
+    ) -> Result<StartUpPass, CommandRunStoreError> {
         let listing = self.store.list()?;
         holds.hold_live(&listing);
+        holds.not_marked.clear();
         let mut marked_lost = Vec::new();
         let mut not_marked = Vec::new();
-        for mut record in listing.records {
-            if record.state.is_final() {
-                holds.release(&record);
+        for record in listing.records {
+            if record.state.is_final() || holds.asked_here(&record) {
+                holds.follow(&record);
                 continue;
             }
-            if holds.asked_here(&record) {
-                continue;
-            }
-            record.state = CommandRunState::Lost;
-            record.ended_at_ms = Some(ended_at_ms);
-            match self.store.replace(&record) {
-                Ok(()) => {
-                    holds.release(&record);
-                    marked_lost.push(record);
-                }
-                Err(reason) => not_marked.push(NotMarkedRun {
-                    run_id: record.run_id,
-                    reason,
-                }),
+            match self.mark_lost(record, ended_at_ms, holds) {
+                Ok(record) => marked_lost.push(record),
+                Err(run) => not_marked.push(run),
             }
         }
         Ok(StartUpPass {
@@ -647,16 +770,140 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         })
     }
 
-    /// The stored record of `run_id`. A final one frees its folder, so a step whose write landed
-    /// but then reported a failure does not hold the folder until a restart.
+    /// The tick's retry: each live run the last start-up pass or tick failed to mark Lost is
+    /// read again and, if still live, marked Lost, ended at `now`. Only those runs are tried,
+    /// never a run this owner asked. A run still not marked keeps its folder held and is tried
+    /// on the next tick. A run found final already is dropped from the list, and its folder
+    /// follows its record.
+    ///
+    /// When a start-up pass began and did not finish, the tick runs the whole pass instead, with
+    /// the same rule for a run this owner asked. If the store's list fails again, the result
+    /// says why, and the next tick tries again.
+    ///
+    /// # Errors
+    /// [`CommandRunError::TimeOutOfRange`]. A failed list, read or write is named in the result
+    /// instead.
+    pub fn retry_lost_marks(&self, now: SystemTime) -> Result<LostMarkRetry, CommandRunError> {
+        let ended_at_ms = millis(now)?;
+        let mut holds = self.lock();
+        let mut retry = LostMarkRetry::default();
+        if holds.pass_pending {
+            match self.pass(&mut holds, ended_at_ms) {
+                Ok(pass) => {
+                    holds.pass_pending = false;
+                    retry.marked_lost = pass.marked_lost;
+                    retry.not_marked = pass.not_marked;
+                    retry.unreadable = pass.unreadable;
+                }
+                Err(reason) => retry.pass_failed = Some(reason),
+            }
+            return Ok(retry);
+        }
+        for run_id in std::mem::take(&mut holds.not_marked) {
+            let record = match self.store.get(run_id) {
+                Ok(Some(record)) => record,
+                // The store never removes a run; nothing is left to mark.
+                Ok(None) => continue,
+                Err(reason) => {
+                    holds.not_marked.push(run_id);
+                    retry.not_marked.push(NotMarkedRun { run_id, reason });
+                    continue;
+                }
+            };
+            if record.state.is_final() || holds.asked_here(&record) {
+                holds.follow(&record);
+                continue;
+            }
+            match self.mark_lost(record, ended_at_ms, &mut holds) {
+                Ok(record) => retry.marked_lost.push(record),
+                Err(run) => retry.not_marked.push(run),
+            }
+        }
+        Ok(retry)
+    }
+
+    /// Frees the folder a final run holds, and writes on its record who released it and when.
+    /// The run's state does not change. This is the only way a held folder is freed: no restart,
+    /// start-up pass, tick, ask or time frees it. It ends nothing and signals nothing.
+    ///
+    /// A run that does not hold its folder is returned as stored, with nothing written: a second
+    /// release keeps the first one's name and time.
+    ///
+    /// # Errors
+    /// [`CommandRunError::ReleaserBlank`], [`CommandRunError::TimeOutOfRange`],
+    /// [`CommandRunError::NotFound`], [`CommandRunError::StepRefused`] for a run Asked or
+    /// Running, or a store failure.
+    pub fn release_folder(
+        &self,
+        run_id: Uuid,
+        by: &str,
+        now: SystemTime,
+    ) -> Result<CommandRunRecord, CommandRunError> {
+        if by.trim().is_empty() {
+            return Err(CommandRunError::ReleaserBlank);
+        }
+        let at_ms = millis(now)?;
+        let mut holds = self.lock();
+        let mut record = self.stored(run_id, &mut holds)?;
+        if !record.state.is_final() {
+            return Err(CommandRunError::StepRefused {
+                run_id,
+                state: record.state,
+                step: CommandRunStep::ReleaseFolder,
+            });
+        }
+        let FolderHold::Held { why } = record.folder_hold else {
+            return Ok(record);
+        };
+        record.folder_hold = FolderHold::Released {
+            was: why,
+            by: by.to_owned(),
+            at_ms,
+            note: FOLDER_FREED_NOTE.to_owned(),
+        };
+        self.store.replace(&record)?;
+        holds.release(&record);
+        // Another record may hold the same folder (the edge at `Holds::hold_live`): the next
+        // ask reads the store again, so that one holds it.
+        holds.loaded = false;
+        Ok(record)
+    }
+
+    /// Marks one live record Lost, ended at `ended_at_ms`, with its folder held. A failed write
+    /// is returned, and the run is kept for the tick to retry.
+    fn mark_lost(
+        &self,
+        mut record: CommandRunRecord,
+        ended_at_ms: u64,
+        holds: &mut Holds,
+    ) -> Result<CommandRunRecord, NotMarkedRun> {
+        record.state = CommandRunState::Lost;
+        record.ended_at_ms = Some(ended_at_ms);
+        record.folder_hold = FolderHold::for_state(record.state, record.hold_until_released);
+        match self.store.replace(&record) {
+            Ok(()) => {
+                holds.follow(&record);
+                Ok(record)
+            }
+            Err(reason) => {
+                holds.not_marked.push(record.run_id);
+                Err(NotMarkedRun {
+                    run_id: record.run_id,
+                    reason,
+                })
+            }
+        }
+    }
+
+    /// The stored record of `run_id`. A record that no longer holds its folder frees it, so a
+    /// step whose write landed but then reported a failure does not hold the folder until a
+    /// restart. A record that holds its folder keeps it held.
     fn stored(&self, run_id: Uuid, holds: &mut Holds) -> Result<CommandRunRecord, CommandRunError> {
         let record = self
             .store
             .get(run_id)?
             .ok_or(CommandRunError::NotFound { run_id })?;
-        if record.state.is_final() {
-            holds.release(&record);
-        }
+        holds.follow(&record);
         Ok(record)
     }
 
@@ -667,21 +914,48 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
     }
 }
 
-/// Puts the owner's start-up pass on `registry` under [`COMMAND_RUN_PIECE`]. The pass runs on a
-/// blocking thread, since the store is sync. It wants no wake time.
+/// Puts the owner's start-up pass and its tick on `registry` under [`COMMAND_RUN_PIECE`]. Both
+/// run on a blocking thread, since the store is sync.
 ///
-/// The pass's [`StartUpPass`] goes to the host as the call's note, every time the pass succeeds,
-/// even when it found nothing, so a log shows the pass ran. A pass that fails is the piece's
-/// failure and carries no note.
+/// Its [`StartUpPass`] goes to the host as the call's note, every time the pass succeeds, even
+/// when it found nothing, so a log shows the pass ran. While a run is not marked, the pass asks
+/// to wake after [`COMMAND_RUN_RETRY_INTERVAL`]; otherwise it wants no wake time. A pass that
+/// fails is the piece's failure and carries no note; the tick runs it again.
+///
+/// The tick runs [`CommandRunOwner::retry_lost_marks`]. When it had something to try, its
+/// [`LostMarkRetry`] goes to the host as the note, and while something is left to try it asks
+/// to wake again after [`COMMAND_RUN_RETRY_INTERVAL`]. With nothing to try it says nothing and
+/// wants no wake time.
 pub fn register_command_runs<S>(registry: &mut CoreRegistry, owner: Arc<CommandRunOwner<S>>)
 where
     S: CommandRunStore + 'static,
 {
+    let tick_owner = Arc::clone(&owner);
     registry.on_start_noting(COMMAND_RUN_PIECE, move |now| {
         let owner = Arc::clone(&owner);
         async move {
             let pass = tokio::task::spawn_blocking(move || owner.mark_lost_at_start(now)).await??;
-            Ok::<_, StartUpPassError>(PieceOutcome::noted(None, pass))
+            let wake_at = if pass.not_marked.is_empty() {
+                None
+            } else {
+                now.checked_add(COMMAND_RUN_RETRY_INTERVAL)
+            };
+            Ok::<_, StartUpPassError>(PieceOutcome::noted(wake_at, pass))
+        }
+    });
+    registry.on_tick_noting(COMMAND_RUN_PIECE, move |now| {
+        let owner = Arc::clone(&tick_owner);
+        async move {
+            let retry = tokio::task::spawn_blocking(move || owner.retry_lost_marks(now)).await??;
+            if retry.is_empty() {
+                return Ok::<_, StartUpPassError>(PieceOutcome::default());
+            }
+            let wake_at = if retry.left_to_try() {
+                now.checked_add(COMMAND_RUN_RETRY_INTERVAL)
+            } else {
+                None
+            };
+            Ok(PieceOutcome::noted(wake_at, retry))
         }
     });
 }

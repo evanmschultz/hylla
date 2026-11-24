@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use hylla_runtime::command_run::{
     COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState, CommandRunStore,
-    CommandRunStoreError, FileCommandRunStore, MemoryCommandRunStore, RecordReadError,
+    CommandRunStoreError, FileCommandRunStore, FolderHold, MemoryCommandRunStore, RecordReadError,
 };
 use uuid::Uuid;
 
@@ -33,6 +33,8 @@ fn record(state: CommandRunState, asked_at_ms: u64) -> CommandRunRecord {
         output_bytes: 0,
         output_bytes_cut: 0,
         depends_on: None,
+        folder_hold: FolderHold::for_state(state, false),
+        hold_until_released: false,
     }
 }
 
