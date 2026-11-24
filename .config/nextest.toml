@@ -31,8 +31,15 @@ slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
 test-threads = 6
 
+# Only the gate's profile writes the JUnit report: a failed test step in a gate round reads it
+# to tell a test that only timed out from one that failed (`xtask/src/ci_job/reruns.rs`).
+# nextest writes it to `target/nextest/gate/junit.xml` in the workspace root. A plain run
+# writes none, so it leaves no report file in a checkout.
+[profile.gate.junit]
+path = "junit.xml"
+
 # The gate takes the whole machine. Like every profile here it inherits `default`: its filter,
-# timeouts, test groups and overrides, so only the thread count differs.
+# timeouts, test groups and overrides, so only the thread count and the report differ.
 [profile.gate]
 test-threads = "num-cpus"
 

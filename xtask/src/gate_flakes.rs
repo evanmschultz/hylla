@@ -1,5 +1,6 @@
-//! The gate's load-flake rule (DL-600 items 2-3): a test that failed only by running out of time
-//! is re-run alone, by its exact id, twice, and counts only when both re-runs pass. Any other
+//! The gate's load-flake rule, from the shared rule "a failing test means we built something
+//! wrong": a test that failed only by running out of time is re-run alone, by its exact id,
+//! twice, and counts only when both re-runs pass. Any other
 //! failure is real and is never re-run. The failed tests come from the tool's own reports, never
 //! from its console text, because console wording is not a contract and a report is.
 //!
@@ -8,7 +9,7 @@
 //! group is re-run whole, because its tests after a failure never ran.
 //!
 //! `cargo xtask gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <args>]`
-//! runs one §2.1 recipe step this way, and `gate-flakes real-app ... --filter <set> --junit <path>
+//! runs one gate-plan recipe step this way, and `gate-flakes real-app ... --filter <set> --junit <path>
 //! -- <nextest command>` the real-app tier, reading nextest's JUnit report. Each confirmed flake goes in `<run>/ledger.tsv`, with the
 //! load at its first failure and at each re-run; `gate-flakes note --run <dir>` turns the ledger
 //! into the verdict's suffix, and `gate-plan --record --flakes` writes it into the stamp, so the
@@ -403,7 +404,7 @@ const VITEST_TIMEOUT_STACK: &str = "Error: STACK_TRACE_ERROR";
 pub const VITEST: &str = "4.1.12";
 
 /// Where a project's pinned vitest is not [`VITEST`]. In `ci-job lint`, because a vitest bump is a
-/// front-end change, which runs no xtask test (DL-440), and a timeout read the old way would then
+/// front-end change, which runs no xtask test, and a timeout read the old way would then
 /// be called real, or a real failure a timeout.
 pub fn vitest_pin_problems(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -1406,7 +1407,7 @@ pub fn alone_passed(
     Ok(())
 }
 
-/// How many times a timed-out test is re-run alone. Both must pass (DL-600 item 2).
+/// How many times a timed-out test is re-run alone. Both must pass.
 pub const RERUNS: u32 = 2;
 
 /// What re-running a step's timeouts came to.
@@ -1441,6 +1442,47 @@ pub fn settle(
         out.flakes.push(u);
     }
     Ok(out)
+}
+
+/// What a `ci-job` test step may re-run alone: its timed-out tests, only when the runner's own
+/// clock ended every failed test ([`Signal::NextestTimeout`] for a nextest test,
+/// [`Signal::VitestTimeout`] for a vitest one). A timeout beside any other failure is never
+/// re-run: the reasons the step fails with come back instead, and so does a report that cannot be
+/// read or names nothing to re-run. A nextest test that panicked and then hung is a real failure:
+/// its panic is an assertion that failed, whatever ended it.
+pub fn timeouts_alone(
+    what: &str,
+    exit_ok: bool,
+    report: Result<Report>,
+) -> std::result::Result<Vec<Unit>, Vec<String>> {
+    let j = judged(what, exit_ok, report);
+    let mut real = j.real;
+    for u in &j.timeouts {
+        match (&u.first.id, &u.first.cause) {
+            (TestId::Nextest { .. }, Cause::Timeout(Signal::NextestTimeout))
+                if u.first.detail.contains("panicked at") =>
+            {
+                real.push(format!(
+                    "{}: it panicked, then timed out; a panic is never rerun",
+                    u.label()
+                ));
+            }
+            (TestId::Nextest { .. }, Cause::Timeout(Signal::NextestTimeout))
+            | (TestId::Vitest { .. }, Cause::Timeout(Signal::VitestTimeout)) => {}
+            (_, Cause::Timeout(s)) => real.push(format!(
+                "{}: {s}, which is not the runner's own test timeout",
+                u.label()
+            )),
+            (_, Cause::Real(why)) => real.push(format!("{}: {why}", u.label())),
+        }
+    }
+    if !real.is_empty() {
+        return Err(real);
+    }
+    if j.timeouts.is_empty() {
+        return Err(vec![format!("{what}: no failed test timed out")]);
+    }
+    Ok(j.timeouts)
 }
 
 /// One machine load reading: the 1- and 5-minute load averages.
@@ -1669,14 +1711,14 @@ pub fn playwright_list_line(id: &TestId) -> Option<String> {
 }
 
 /// The reporter that writes the gate's second vitest report, through vitest's Reporter API.
-const VITEST_REPORTER: &str = include_str!("gate_flakes_vitest_reporter.mjs");
+pub(crate) const VITEST_REPORTER: &str = include_str!("gate_flakes_vitest_reporter.mjs");
 
 /// The environment variable that names the second report's file for [`VITEST_REPORTER`].
-const VITEST_REPORT_VAR: &str = "GATE_FLAKES_VITEST_REPORT";
+pub(crate) const VITEST_REPORT_VAR: &str = "GATE_FLAKES_VITEST_REPORT";
 
 /// The arguments the gate adds so vitest writes its JSON report to `out`, and the gate's own
 /// report through `reporter`, beside its console.
-fn vitest_report_args(out: &Path, reporter: &Path) -> Vec<String> {
+pub(crate) fn vitest_report_args(out: &Path, reporter: &Path) -> Vec<String> {
     vec![
         "--reporter=default".to_owned(),
         "--reporter=json".to_owned(),
@@ -1715,6 +1757,14 @@ impl Place {
     }
 }
 
+/// Both vitest reports of one run, read from `out` (the JSON report) and `extra` (the gate's own).
+pub(crate) fn read_vitest_files(out: &Path, extra: &Path) -> Result<Report> {
+    read_json(out).and_then(|d| {
+        let x = read_json(extra).context("the gate's second vitest report")?;
+        read_vitest(&d, &x)
+    })
+}
+
 fn read_json(path: &Path) -> Result<Value> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("no report at {}", path.display()))?;
@@ -1748,11 +1798,7 @@ fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Re
         c.env(key, value);
     }
     let ok = status_ok(&mut c, &format!("{} {}", bin.display(), args.join(" ")))?;
-    let report = read_json(out).and_then(|d| {
-        let x = read_json(&extra).context("the gate's second vitest report")?;
-        read_vitest(&d, &x)
-    });
-    Ok((ok, report))
+    Ok((ok, read_vitest_files(out, &extra)))
 }
 
 /// The e2e setting that keeps a failed test's browser protocol capture
@@ -2108,7 +2154,7 @@ fn step(
         println!(
             "GATE_FLAKE_CARD: {} `{}` timed out under load ({signal}; {}) and passed alone \
              {RERUNS} times; first failure kept in {}. It needs a card: make it fast and \
-             deterministic, never a raised timeout (DL-600).",
+             deterministic, never a raised timeout.",
             suite.name(),
             flake.id,
             flake.load,
@@ -4106,7 +4152,7 @@ exit "$CODE"
 
     /// In the gate's marked checkout the first run and each re-run take every core, past the
     /// config's cap, through the environment: a `--maxWorkers` would lose to each project's own
-    /// config (DL-771).
+    /// config.
     #[test]
     fn the_gate_checkouts_vitest_runs_take_every_core() {
         let fake = Fake::new(E2E_ONE);
@@ -4132,7 +4178,7 @@ exit "$CODE"
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[0].starts_with("vitest run --reporter=default --reporter=json"));
         // Outside the gate's marked checkout no run sets a worker count: each sees only what its
-        // caller had, so the config's cap holds (DL-771).
+        // caller had, so the config's cap holds.
         assert!(!calls.iter().any(|c| c.contains("maxWorkers")), "{calls:?}");
         let inherited =
             std::env::var(gate_checkout::VITEST_WORKERS_ENV).unwrap_or_else(|_| "unset".to_owned());
@@ -4959,5 +5005,94 @@ exit "$CODE"
         );
         std::fs::write(fake.run_dir().join(LEDGER), "nonsense\ta\tb\tc\n").unwrap();
         assert!(super::run(fake.root(), &s(&["note", "--run", &run])).is_err());
+    }
+
+    /// The reasons a step fails with, or the one unit it may rerun.
+    fn alone(
+        exit_ok: bool,
+        report: Result<Report>,
+    ) -> std::result::Result<Vec<String>, Vec<String>> {
+        timeouts_alone("step", exit_ok, report).map(|u| u.iter().map(Unit::label).collect())
+    }
+
+    /// A ci-job step reruns only when every failed test ran out of the runner's own time:
+    /// nextest's `test timeout`, or vitest's `Test timed out in <n>ms.` and the stand-in line its
+    /// JSON report records. An assertion, a timeout beside one, an unreadable report or an exit
+    /// that disagrees with the report is a reason to fail, never a rerun.
+    #[test]
+    fn a_step_reruns_only_when_every_failure_timed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |cases: &[JunitCase]| read_junit(&junit(cases), dir.path());
+        let timed_out = (("b::x", "slow"), Some(("test timeout", "")));
+        let text = panicked("wrong", "assertion failed");
+        let wrong = (("b::x", "wrong"), Some((FAILED, text.as_str())));
+        assert_eq!(
+            alone(false, read(&[timed_out])),
+            Ok(vec!["b::x slow".to_owned()])
+        );
+        assert!(alone(false, read(&[wrong])).is_err());
+        let mixed = alone(false, read(&[timed_out, wrong])).unwrap_err();
+        assert!(mixed.iter().any(|r| r.contains("wrong")), "{mixed:?}");
+        assert!(alone(false, Err(anyhow!("no JUnit report"))).is_err());
+        assert!(
+            alone(false, read(&[(("b::x", "ok"), None)])).is_err(),
+            "a red exit, no failure"
+        );
+        assert!(
+            alone(true, read(&[timed_out])).is_err(),
+            "a green exit over a failure"
+        );
+        let text = panicked("hung", "assertion failed");
+        let hung = alone(
+            false,
+            read(&[(("b::x", "hung"), Some(("test timeout", text.as_str())))]),
+        )
+        .unwrap_err();
+        assert!(hung[0].contains("panicked, then timed out"), "{hung:?}");
+        let id = TestId::Nextest {
+            binary: "b::x".to_owned(),
+            test: "inner".to_owned(),
+        };
+        let inner = Report {
+            ran: vec![(id.clone(), false)],
+            failures: vec![Failure {
+                id,
+                cause: Cause::Timeout(Signal::VitestTimeout),
+                detail: String::new(),
+                at: None,
+            }],
+            ..Report::default()
+        };
+        let inner = alone(false, Ok(inner)).unwrap_err();
+        assert!(
+            inner[0].contains("not the runner's own test timeout"),
+            "a nextest test whose inner vitest run timed out: {inner:?}"
+        );
+
+        let first = probe(VITEST_PROBES, "timeout-once-first");
+        let extra = probe(VITEST_PROBES, "timeout-once-first-extra");
+        let vitest = |message: &str| {
+            let mut d = first.clone();
+            d["testResults"][0]["assertionResults"][0]["failureMessages"] =
+                serde_json::json!([message]);
+            alone(false, read_vitest(&d, &extra))
+        };
+        let name = "/checkout/probes/vitest/timeout-once.test.mjs > probe times out once";
+        assert_eq!(
+            alone(false, read_vitest(&first, &extra)),
+            Ok(vec![name.to_owned()])
+        );
+        assert_eq!(
+            vitest(
+                "Error: Test timed out in 5000ms.\nIf this is a long-running test, pass a timeout"
+            ),
+            Ok(vec![name.to_owned()])
+        );
+        assert!(vitest("AssertionError: expected 1 to be 2").is_err());
+        let wait = vitest("Error: Timed out in waitFor!").unwrap_err();
+        assert!(
+            wait[0].contains("not the runner's own test timeout"),
+            "{wait:?}"
+        );
     }
 }
