@@ -262,6 +262,7 @@ impl AgentStarts for SettingsStarts {
                 who: LaunchWho::Type {
                     name,
                     start_folder: PathBuf::from(folder),
+                    agent_name: None,
                 },
                 prompt: Some(PromptFrom::Text(prompt)),
                 extra,
