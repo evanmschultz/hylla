@@ -7,6 +7,18 @@
 //!   named by [`FAULT_BUILD`].
 //! - The shipped check takes the program built without it, named by [`SHIPPED_BUILD`].
 //!
+//! To repeat the proof, from the checkout's root, with `<out>` a build folder:
+//! 1. Build the fault program: `cargo build --manifest-path app/src-tauri/Cargo.toml
+//!    --target-dir <out> --release --locked --features start-fault,tauri/custom-protocol
+//!    --bin hylla-sessions`.
+//! 2. Run the proof, then the control, with `HYLLA_CORE_RELEASE_FAULT_DAEMON` set to
+//!    `<out>/release/hylla-sessions`: `cargo test --locked -p hylla-core --test release_daemon --
+//!    --ignored --exact <the test's name> --nocapture`.
+//! 3. Build the shipped program: the first command without `start-fault`. It replaces the fault
+//!    program, so none is left in the folder.
+//! 4. Run the shipped check the same way, with `HYLLA_CORE_RELEASE_SHIPPED_DAEMON` set to that
+//!    path, or to the daemon program inside a built app bundle.
+//!
 //! Each check starts its own daemon from that program, on a socket in a temporary folder, and
 //! ends only that child, through the handle it holds. Every wait is bounded and names what it
 //! waits for. Each fact that holds prints one line.
