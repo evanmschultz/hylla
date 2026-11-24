@@ -731,6 +731,18 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_admin_agent_type_start_line",
+        summary: "Orch-only, reads only: fills the start profile of one agent type, named by \
+                  its id or its name, with the example values given, and shows the start line \
+                  word by word, each word with the saved component it came from, or before for \
+                  the text before the program. line joins the words by single spaces for \
+                  reading; it is not quoted shell text. Starts nothing and writes nothing.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_admin_declared_run_upsert",
         summary: "Orch-only: creates one declared run, or replaces the one its id names. \
                   argv is the program, then its arguments, never split by a shell; \
@@ -1775,6 +1787,7 @@ mod tests {
             "hylla_admin_agent_type_get",
             "hylla_admin_agent_type_list",
             "hylla_admin_agent_type_delete",
+            "hylla_admin_agent_type_start_line",
             "hylla_admin_declared_run_upsert",
             "hylla_admin_declared_run_get",
             "hylla_admin_declared_run_list",
@@ -1973,6 +1986,7 @@ mod tests {
             ("hylla_admin_agent_type_get", Sm),
             ("hylla_admin_agent_type_list", Sm),
             ("hylla_admin_agent_type_delete", Sm),
+            ("hylla_admin_agent_type_start_line", Sm),
             ("hylla_admin_declared_run_upsert", Sm),
             ("hylla_admin_declared_run_get", Sm),
             ("hylla_admin_declared_run_list", Sm),
