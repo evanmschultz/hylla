@@ -21,8 +21,9 @@
 //! claims, which no step of a launch removes. Once a record exists, every stop removes it while
 //! it is still starting, and removes the run folder the mint made. Two stops keep it: a saved
 //! start whose line needs a home folder and was given none leaves the record as found, and a
-//! started program whose end a stop could not confirm leaves the record, its name and the run
-//! folder in place. Each stop says what it left in [`LaunchError`].
+//! started program whose end is not confirmed leaves the record, its name and the run folder in
+//! place. A failed wait for the program sends it no signal: a failed wait does not show that the
+//! process is still this launch's. Each stop says what it left in [`LaunchError`].
 //!
 //! The launch takes in the terminal's interrupt, quit and hangup signals from before its first
 //! step, so none of them ends it by default. Before the program starts, the first one stops the
@@ -428,7 +429,7 @@ pub enum RecordState {
     /// The record was marked ended.
     MarkedEnded,
     /// The record was not marked ended, and may still read as living: its end write failed, or
-    /// the program's end could not be confirmed.
+    /// the wait for the program failed and its end is not known.
     LeftLiving {
         /// The record's short id.
         short_id: ShortId,
@@ -608,16 +609,16 @@ pub enum LaunchFault {
         /// What the stop saw.
         stop: ChildStop,
     },
-    /// The wait for the program failed, so the program was asked to stop.
+    /// The wait for the program failed. The program was sent no signal: a failed wait does not
+    /// show that the process is still this launch's.
     #[error(
-        "the wait for the program failed ({}), so it was asked to stop, and {stop}",
+        "the wait for the program failed ({}); no signal was sent to it, since a failed wait \
+         does not show the process is still this launch's, so its end is not known",
         chained(.cause)
     )]
     Wait {
         /// Why the wait failed.
         cause: std::io::Error,
-        /// What the stop saw.
-        stop: ChildStop,
     },
     /// The task that owns the started program ended before it answered, as when the runtime
     /// shuts down. The program's end and the record's state are not known.
@@ -1222,12 +1223,12 @@ struct Begun {
 /// Every stop after a record of this launch exists removes it, as a starting record only, and
 /// removes the run folder the mint made. A saved start stopped by [`LaunchFault::NoHome`]
 /// leaves its record as found: the fault is in the caller's environment, not in the record. A
-/// failed bind or a failed wait asks the program to stop and waits a few seconds for its end.
-/// Only a confirmed end lets the stop act: after a failed bind it removes the record and the
-/// run folder, and after a failed wait it marks the record ended. When the end is not confirmed,
-/// a failed bind keeps the record, its name and the run folder
-/// ([`RecordState::EndNotConfirmed`]), and a failed wait leaves the record living
-/// ([`RecordState::LeftLiving`]); the fault says the end is not confirmed.
+/// failed bind asks the program to stop and waits a few seconds for its end. Only a confirmed
+/// end lets the stop act: it removes the record and the run folder. When the end is not
+/// confirmed, the record, its name and the run folder are kept
+/// ([`RecordState::EndNotConfirmed`]). A failed wait for the program sends it no signal, since
+/// a failed wait does not show that the process is still this launch's: the record stays living
+/// ([`RecordState::LeftLiving`]) and the fault says the end is not known.
 ///
 /// A dropped future: before the program starts, the launch stops where it stands, and a record
 /// it saved stays starting and holds its name. Once the
@@ -1723,7 +1724,7 @@ async fn own_child<W: SignalWatch>(
     }
     let status = match signals.wait_child(&mut child).await {
         Ok(status) => status,
-        Err(err) => return Err(wait_failed(&settings, &short_id, &mut child, err).await),
+        Err(err) => return Err(wait_failed(&short_id, err)),
     };
     let end_write = settings
         .agent_record_mark_ended(&short_id, SystemTime::now().into())
@@ -1769,39 +1770,18 @@ async fn bind_failed<C: OwnedChild>(
     }
 }
 
-/// The stop a failed first wait gives, after `child` is asked to stop. A confirmed end marks the
-/// living record `short_id` ended, and the fault says how the program ended. An end not
-/// confirmed leaves the record living: [`RecordState::LeftLiving`]. The run folder is kept
-/// either way.
-async fn wait_failed<C: OwnedChild>(
-    settings: &SettingsDb,
-    short_id: &ShortId,
-    child: &mut C,
-    cause: std::io::Error,
-) -> LaunchError {
-    let stopped = stop_child(child, STOP_WAIT).await;
-    let left_living = || RecordState::LeftLiving {
-        short_id: short_id.clone(),
-    };
-    let record = if stopped.confirmed() {
-        let ended = settings
-            .agent_record_mark_ended(short_id, SystemTime::now().into())
-            .await;
-        match ended {
-            Ok(_ended) => RecordState::MarkedEnded,
-            Err(_) => left_living(),
-        }
-    } else {
-        left_living()
-    };
+/// The stop a failed first wait gives. It is handed no child: a failed wait does not show that
+/// the process is still this launch's, so the program is sent no signal and asked nothing. The
+/// living record `short_id`, its name and the run folder are kept:
+/// [`RecordState::LeftLiving`].
+fn wait_failed(short_id: &ShortId, cause: std::io::Error) -> LaunchError {
     LaunchError {
         step: LaunchStep::Wait,
-        record,
-        folder: None,
-        source: LaunchFault::Wait {
-            cause,
-            stop: stopped,
+        record: RecordState::LeftLiving {
+            short_id: short_id.clone(),
         },
+        folder: None,
+        source: LaunchFault::Wait { cause },
     }
 }
 
@@ -3100,42 +3080,31 @@ mod tests {
         assert!(!folder.exists(), "the run folder is gone");
     }
 
-    /// A failed first wait whose stop could not confirm the program's end leaves the record
-    /// living, and says the end is not confirmed. The control: a confirmed stop marks it ended
-    /// and says how the program ended.
+    /// A failed first wait leaves the record living, with its name, and says that no signal was
+    /// sent and the end is not known. The branch is handed no child, so it can ask nothing of
+    /// the program.
     ///
-    /// Red: in `wait_failed`, change `let record = if stopped.confirmed() {` to
-    /// `let record = if true {`. Red for the control: change
-    /// `Ok(_ended) => RecordState::MarkedEnded,` to `Ok(_ended) => left_living(),`.
+    /// Red: in `wait_failed`, change `record: RecordState::LeftLiving {` to
+    /// `record: RecordState::EndNotConfirmed {`.
     #[tokio::test]
-    async fn a_failed_first_wait_with_an_unconfirmed_stop_leaves_the_record_living() {
+    async fn a_failed_first_wait_sends_no_signal_and_leaves_the_record_living() {
         let f = fixture().await;
         let short_id = f.save("builder", "builder9").await;
         f.settings
             .agent_record_mark_living(&short_id)
             .await
             .expect("living");
-        let mut child = StandInChild::new(Answer::Fails);
-        let cause = std::io::Error::other("the first wait");
-        let err = wait_failed(&f.settings, &short_id, &mut child, cause).await;
+        let err = wait_failed(&short_id, std::io::Error::other("the first wait"));
         let living = RecordState::LeftLiving {
             short_id: short_id.clone(),
         };
         assert_eq!((err.step, &err.record), (LaunchStep::Wait, &living));
-        assert!(err.to_string().contains("could not be confirmed"), "{err}");
+        let words = err.to_string();
+        assert!(words.contains("no signal was sent"), "{words}");
+        assert!(words.contains("its end is not known"), "{words}");
         let record = f.record(&short_id).await.expect("the record is kept");
         assert_eq!(record.state, AgentState::Living);
-
-        let mut child = StandInChild::new(Answer::Exits);
-        let cause = std::io::Error::other("the first wait");
-        let err = wait_failed(&f.settings, &short_id, &mut child, cause).await;
-        assert_eq!(
-            (err.step, &err.record),
-            (LaunchStep::Wait, &RecordState::MarkedEnded)
-        );
-        assert!(err.to_string().contains("it ended (signal 9)"), "{err}");
-        let record = f.record(&short_id).await.expect("the record is kept");
-        assert_eq!(record.state, AgentState::Ended);
+        assert!(record.holds_name, "{record:?}");
     }
 
     /// Puts a stand-in for the program `word` in `folder` that waits for the file `gate`, writes
