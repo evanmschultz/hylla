@@ -943,6 +943,84 @@ fn a_long_line_wrapped_inside_its_end_proves_it() {
     assert!(rest.is_empty(), "frames after the line: {rest:?}");
 }
 
+/// The outcome of a call whose stand-in shows `line` back with a wrap of a space, a carriage
+/// return and an erase to the end of the line after each of its first `ats` bytes, on a
+/// terminal `cols` columns wide, with the call bounded by `within`. It fails when the call
+/// writes more than the line.
+fn shown_wrapped_at(line: &[u8], ats: &'static [usize], cols: u16, within: Duration) -> Outcome {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let shown = line.to_vec();
+    let seen = stand_in(&socket, move |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        let mut out = b"$ ".to_vec();
+        let mut from = 0;
+        for &at in ats {
+            out.extend_from_slice(&shown[from..at]);
+            out.extend_from_slice(b" \r\x1b[K");
+            from = at;
+        }
+        out.extend_from_slice(&shown[from..]);
+        out.extend_from_slice(b"\r\n");
+        proto::write_frame(&mut stream, Tag::Output, &out).expect("show the wrapped line");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let mut open = shell(SESSION, dir.path());
+    open.cols = cols;
+    let (outcome, _) = call(&socket, open, line, within);
+    let mut typed = line.to_vec();
+    typed.push(b'\r');
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, typed)));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+    outcome
+}
+
+/// It fails when the width the open asks for does not reach the proof: two wraps 14 bytes apart
+/// inside a long line's end must prove it on a terminal 14 columns wide, which can wrap twice
+/// there, and must not on one 80 columns wide, which can wrap only once.
+#[test]
+fn two_wraps_in_the_line_s_end_prove_it_only_on_a_narrow_terminal() {
+    let mut line = b"echo ".to_vec();
+    line.extend((0..195).map(|at| b'a' + at % 26));
+    assert_eq!(
+        shown_wrapped_at(&line, &[185, 199], 14, CALL),
+        Outcome::Typed
+    );
+    assert_eq!(
+        shown_wrapped_at(&line, &[185, 199], 80, SHORT),
+        Outcome::Unknown(Reason::Unfinished)
+    );
+}
+
+/// It fails when start-up text that shows the line's bytes each on a line of its own proves the
+/// line. The stand-in shows that text after it took the line `true`, and nothing after.
+#[test]
+fn the_line_s_bytes_each_on_its_own_line_do_not_prove_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"true";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        proto::write_frame(&mut stream, Tag::Output, b"t\r\nr\r\nu\r\ne\r\n")
+            .expect("show the line's bytes on lines of their own");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, b"true\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
 /// It fails when a prompt that holds a short line's bytes, shown before the daemon read the
 /// line, proves the line. The stand-in shows the prompt `$ ` before it reads the line `$`,
 /// and shows nothing after.
