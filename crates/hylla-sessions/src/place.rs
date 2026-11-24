@@ -16,7 +16,7 @@
 //! its place, at the end, when it becomes ready. A place held from creation would leave a gap in
 //! every listing until then, and a client could read that gap as a tab it lost.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::daemon::About;
 
@@ -124,7 +124,7 @@ pub(crate) fn new_tab(
         .filter_map(|about| about.tab.as_deref())
         .collect();
     Place {
-        tab: tab_id(&taken, session),
+        tab: tab_id(|id| taken.contains(id), session),
         at,
         pane: 0,
     }
@@ -132,14 +132,14 @@ pub(crate) fn new_tab(
 
 /// `session` as a tab id, or, while a live tab holds that id, `session` with `+` and the lowest
 /// number none holds.
-fn tab_id(taken: &HashSet<&str>, session: &str) -> String {
-    if !taken.contains(session) {
+fn tab_id(taken: impl Fn(&str) -> bool, session: &str) -> String {
+    if !taken(session) {
         return session.to_owned();
     }
     let mut n: u64 = 1;
     loop {
         let id = format!("{session}+{n}");
-        if !taken.contains(id.as_str()) {
+        if !taken(&id) {
             return id;
         }
         n += 1;
@@ -202,31 +202,34 @@ pub(crate) fn settle(seats: &mut [(&str, &mut About)]) {
         .collect();
     for members in groups.into_values() {
         let mut tabs: Vec<Tab> = Vec::new();
+        // Where each tab id sits in `tabs`, so a shell finds its tab without a walk.
+        let mut tab_at: HashMap<String, usize> = HashMap::new();
         let mut unplaced = Vec::new();
         for i in members {
             let Some(place) = seats[i].1.place() else {
                 unplaced.push(i);
                 continue;
             };
-            match tabs.iter_mut().find(|tab| tab.id == place.tab) {
-                Some(tab) => {
+            match tab_at.get(&place.tab) {
+                Some(&found) => {
+                    let tab = &mut tabs[found];
                     tab.at = tab.at.min(place.at);
                     tab.shells.push(i);
                 }
-                None => tabs.push(Tab {
-                    at: place.at,
-                    id: place.tab,
-                    shells: vec![i],
-                }),
+                None => {
+                    tab_at.insert(place.tab.clone(), tabs.len());
+                    tabs.push(Tab {
+                        at: place.at,
+                        id: place.tab,
+                        shells: vec![i],
+                    });
+                }
             }
         }
         tabs.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
         unplaced.sort_by_key(|&i| id_order(seats[i].0));
         for i in unplaced {
-            let id = {
-                let held: HashSet<&str> = taken.iter().map(String::as_str).collect();
-                tab_id(&held, seats[i].0)
-            };
+            let id = tab_id(|id| taken.contains(id), seats[i].0);
             taken.insert(id.clone());
             tabs.push(Tab {
                 at: u64::MAX,

@@ -82,6 +82,9 @@ hylla-recovery = { path = "../../crates/hylla-recovery" }
 # since it serves a unix socket), and on every platform the replay ring and the terminal modes
 # every replay restores.
 hylla-sessions = { path = "../../crates/hylla-sessions" }
+# The core daemon's two entries: the daemon program and the app started as the daemon serve the
+# terminal daemon with the core's host inside it (unix only; elsewhere the crate is empty).
+hylla-core = { path = "../../crates/hylla-core" }
 # `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP
 # server from this binary and a desktop-only install needs no `hylla` on PATH.
 hylla-cli = { path = "../../crates/hylla-cli" }
@@ -104,6 +107,9 @@ tauri-plugin-wdio-webdriver = { version = "=1.5.1", optional = true }
 # The real-app test tier: a WebDriver server inside the running app, which is the
 # only way to reach a real WKWebView on macOS. NEVER enable for a release build.
 wdio = ["dep:tauri-plugin-wdio-webdriver"]
+# The release proof that the daemon program serves on when its core's start panics: the core's
+# start panics when HYLLA_CORE_START_FAULT is "panic". NEVER enable for a build that ships.
+start-fault = ["hylla-core/start-fault"]
 
 [dev-dependencies]
 # WHY: decodes the rendered QR so a test proves it carries exactly the link the panel shows.

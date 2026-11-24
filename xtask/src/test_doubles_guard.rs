@@ -1,6 +1,7 @@
 //! Gate: no dependency edge outside `[dev-dependencies]` may enable the
-//! `test-doubles` feature or the desktop's `wdio` feature, and no `[features]`
-//! key other than the feature itself may enable either.
+//! `test-doubles` feature, the desktop's `wdio` feature or the `start-fault`
+//! feature, and no `[features]` key other than the feature itself may enable
+//! any of them.
 //!
 //! Cargo features are public on stable, so a test double gated behind one
 //! cannot be made unreachable by construction. What IS enforceable is the
@@ -110,9 +111,10 @@ use anyhow::{Context, Result};
 use toml::de::{DeTable, DeValue};
 
 /// The feature names no production dependency edge may enable: the test
-/// doubles, and the desktop's `wdio`, which serves WebDriver and arms test
-/// faults (`app/src-tauri/src/wdio_fault.rs`).
-const FEATURES: [&str; 2] = ["test-doubles", "wdio"];
+/// doubles; the desktop's `wdio`, which serves WebDriver and arms test
+/// faults (`app/src-tauri/src/wdio_fault.rs`); and `start-fault`, which makes
+/// the core's start panic on demand (`crates/hylla-core/src/entry.rs`).
+const FEATURES: [&str; 3] = ["test-doubles", "wdio", "start-fault"];
 
 /// [`FEATURES`] as a report names them.
 fn feature_names() -> String {
@@ -587,6 +589,27 @@ mod tests {
                 .map(|v| (v.line, v.section.as_str()))
                 .collect::<Vec<_>>(),
             [(2, "[features]")]
+        );
+    }
+
+    /// `start-fault` makes the core's start panic when a variable is set: a
+    /// default or a production edge that enables it would ship that switch.
+    #[test]
+    fn flags_a_default_and_a_production_dependency_enabling_start_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[features]\ndefault = [\"start-fault\"]\nstart-fault = [\"hylla-core/start-fault\"]\n\n[dependencies]\nhylla-core = { path = \"../hylla-core\", features = [\"start-fault\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(
+            violations
+                .iter()
+                .map(|v| (v.line, v.section.as_str()))
+                .collect::<Vec<_>>(),
+            [(2, "[features]"), (6, "[dependencies]")]
         );
     }
 
@@ -1901,7 +1924,7 @@ mod tests {
     /// The refusal names every feature it guards, so a reader knows which
     /// one to move.
     #[test]
-    fn the_refusal_names_both_guarded_features() {
+    fn the_refusal_names_every_guarded_feature() {
         let dir = tempfile::tempdir().unwrap();
         write_manifest(
             dir.path(),
@@ -1912,8 +1935,8 @@ mod tests {
         let refused = check(dir.path()).expect_err("a default enabling wdio");
         assert_eq!(
             refused.to_string(),
-            "`test-doubles` or `wdio` is enabled outside [dev-dependencies]: move the entry \
-             under [dev-dependencies], or drop the feature from it"
+            "`test-doubles` or `wdio` or `start-fault` is enabled outside [dev-dependencies]: move \
+             the entry under [dev-dependencies], or drop the feature from it"
         );
     }
 
