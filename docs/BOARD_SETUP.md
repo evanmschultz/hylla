@@ -97,7 +97,7 @@ Only the variable NAME is saved. The key stays in `OPENROUTER_API_KEY`.
 
 ## 4. Save the phone push
 
-**ntfy is being removed (DL-549); do not set it up.** Apple push (`apns`) replaces it. An
+**ntfy is being removed; do not set it up.** Apple push (`apns`) replaces it. An
 existing ntfy setup stays on beside Apple push until
 Apple push is proven on your phone; then it is switched off and removed. Declare both with
 `"kind":"ntfy,apns"` — see "Phone alerts for questions" in the README for the `apns` keys.
