@@ -250,6 +250,12 @@ impl StopSignal {
             Self::Quit => 3,
         }
     }
+
+    /// The exit status a command gives when this signal ends it: 128 and the signal's number.
+    #[must_use]
+    pub fn exit_status(self) -> u8 {
+        u8::try_from(self.number() + SIGNAL_BASE).unwrap_or(u8::MAX)
+    }
 }
 
 /// What the signal did to the launch, in plain words.
@@ -519,9 +525,22 @@ impl LaunchError {
     #[must_use]
     pub fn exit_status(&self) -> u8 {
         if let LaunchFault::Signalled { signal } = &self.source {
-            return u8::try_from(signal.number() + SIGNAL_BASE).unwrap_or(u8::MAX);
+            return signal.exit_status();
         }
         STOPPED
+    }
+
+    /// The core's words for a launch that stopped because the given name is held, by another
+    /// agent or on the board: the same words the stop shows for its cause. `None` for every
+    /// other stop.
+    #[must_use]
+    pub fn name_taken(&self) -> Option<String> {
+        match &self.source {
+            LaunchFault::Draw(draw) if matches!(**draw, AgentStartError::NameTaken { .. }) => {
+                Some(draw.to_string())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -2197,6 +2216,28 @@ impl Signals {
     }
 }
 
+/// The terminal's interrupt, quit and hangup signals, for a caller that shows a screen of its own
+/// before and between launches. A launch takes these three in for the whole process, so after a
+/// launch that came back none of them ends the process by its default action. The caller waits
+/// here beside its screen, and ends the process itself when one arrives.
+pub struct TerminalSignals(Signals);
+
+impl TerminalSignals {
+    /// Starts to hear the three signals. From this call on none of them ends the process by
+    /// its default action.
+    ///
+    /// # Errors
+    /// The signal streams cannot be made.
+    pub fn watch() -> std::io::Result<Self> {
+        Signals::take().map(Self)
+    }
+
+    /// Waits for the next of the three signals.
+    pub async fn next(&mut self) -> StopSignal {
+        self.0.next_signal(LaunchStep::Signals).await
+    }
+}
+
 /// Where a launch learns of the terminal's signals. It is private so a test can make a signal
 /// arrive at a chosen step without sending a real one; [`Signals`] is the one real
 /// implementation. Each step is named so a stand-in can choose; the real streams do not look.
@@ -3637,6 +3678,26 @@ mod tests {
         }
     }
 
+    /// A hangup that reaches the process is heard by the terminal watch and does not end the
+    /// process.
+    ///
+    /// Red: in `TerminalSignals::next`, change `self.0.next_signal(LaunchStep::Signals).await` to
+    /// `std::future::pending().await`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hangup_is_heard_by_the_terminal_watch() {
+        let mut watch = TerminalSignals::watch().expect("the streams");
+        // SAFETY: raise sends the signal to this process only, and the watch has taken it in.
+        let sent = unsafe { libc::raise(libc::SIGHUP) };
+        assert_eq!(sent, 0, "the hangup was sent");
+        let heard = tokio::time::timeout(Duration::from_secs(5), watch.next()).await;
+        assert_eq!(
+            heard.ok(),
+            Some(StopSignal::Hangup),
+            "the hangup was not heard"
+        );
+        assert_eq!(StopSignal::Hangup.exit_status(), 129);
+    }
+
     /// Puts a stand-in for the program `word` in `folder` that leaves the file `marker` when it
     /// runs.
     fn marking_stand_in(folder: &Path, word: &str, marker: &Path) {
@@ -4473,6 +4534,57 @@ mod tests {
         assert_eq!(ordinary.exit_status(), 1);
     }
 
+    /// A stop gives the core's words for a taken name only when the given name is held, by an
+    /// agent or on the board. A bad name, used-up saves, a signal and a missing program give
+    /// none.
+    ///
+    /// Red: in `LaunchError::name_taken`, change
+    /// `LaunchFault::Draw(draw) if matches!(**draw, AgentStartError::NameTaken { .. }) => {` to
+    /// `LaunchFault::Draw(draw) if true => {`.
+    #[test]
+    fn the_stop_gives_the_core_s_words_only_when_the_given_name_is_taken() {
+        let draw = |err: AgentStartError| {
+            let fault = LaunchFault::Draw(Box::new(err));
+            stop(LaunchStep::Record, RecordState::NoneSaved, fault)
+        };
+        let name = || "ana".to_owned();
+        for (by, said) in [
+            (
+                TakenBy::Agent,
+                "the name ana is held by another agent Hylla started.",
+            ),
+            (TakenBy::Board, "ana is already connected on the board,"),
+        ] {
+            let err = draw(AgentStartError::NameTaken { name: name(), by });
+            let words = err.name_taken().expect("the core's words for a taken name");
+            assert!(words.starts_with(said), "{words}");
+            assert!(err.to_string().contains(&words), "{err}");
+        }
+        let others = [
+            draw(AgentStartError::GivenNameInvalid { name: name() }),
+            draw(AgentStartError::GivenNameHyphen { name: name() }),
+            draw(AgentStartError::SavesUsedUp {
+                type_id: "coder".to_owned(),
+                tries: 5,
+            }),
+            stop(
+                LaunchStep::Mint,
+                RecordState::Removed,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt,
+                },
+            ),
+            stop(
+                LaunchStep::Line,
+                RecordState::NoneSaved,
+                LaunchFault::ProgramNotFound { word: name() },
+            ),
+        ];
+        for err in others {
+            assert_eq!(err.name_taken(), None, "{err:?}");
+        }
+    }
+
     /// A cause under a fault's words.
     #[derive(Debug)]
     struct Under(&'static str, Option<Box<Under>>);
@@ -4889,6 +5001,7 @@ mod tests {
                 .contains("the name ana is held by another agent Hylla started"),
             "{err}"
         );
+        assert!(err.name_taken().is_some(), "{err:?}");
         let left = std::fs::read(&path).expect("the prompt file is left");
         assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
         assert!(!started, "nothing started");
