@@ -155,6 +155,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   several steps ahead. It changes what we build, not when: that he answered now does not mean its
   work starts now. Keep the order. An answer unblocks its piece; the piece keeps its place in the
   queue.
+- A standing order of his that moves rows: gate and tooling fixes are always the highest priority.
+  Orch2 ranks them ahead of every other row of the builder that holds them, and gives a second
+  builder the follow-ups when one fix would wait behind another fix; there too they rank first.
+  (Developer, 2026-11-24, on card
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
+  "Gate and tooling fixes are always highest priority.")
 - Only he changes the order, in words. One exception: orch may run a small queued piece beside
   big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
   q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
@@ -223,9 +229,22 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 - The board is a kanban: every card sits in its true column, and moves in the same turn its state
   changes.
+- The board shows the real state, always. The moment he has answered every question on a card, or
+  has heard an answer he asked for, the session that asked moves it in the same turn: out of
+  Discussions to where its work now is (Ready, Running, Backlog, Done or Deferred). A card he need
+  not answer or acknowledge is never in Discussions.
+- Before a session ends any turn, it checks every card it owns or asked on: work started is in
+  Running; work specified and startable is in Ready; work owed but not ready is in Backlog; work
+  finished with its proof is in Done; a blocked piece stays in its column. A wrong column is fixed
+  then, not later.
+- Orch2 reads every column once an hour and moves, or names to its owner, every card in a wrong
+  column.
+  (These three bullets go when Hylla workflows are proven to keep the board in its true state by
+  themselves. Developer, 2026-11-24, on card
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
+  "We NEED board to actually show it’s REAL state. ALWAYS.")
 - Discussions holds only what the developer must answer or acknowledge, as the shared rule "keep
-  developer questions and answers in their true state" says. The moment he is not needed, move the
-  card to where its work is.
+  developer questions and answers in their true state" says.
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
   words, with a link to his answer. A "settled" list holds nothing. Orch2 runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
