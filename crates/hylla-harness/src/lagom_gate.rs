@@ -270,7 +270,8 @@ fn parse_gate(args: &[OsString]) -> Result<GateInvocation, LagomGateError> {
         digest
             .parse::<RecordDigest>()
             .map_err(|e| LagomGateError::DigestMalformed {
-                reason: format!("`{digest}`: {e}"),
+                // The supplied text is never shown: it is unvalidated and may hold anything.
+                reason: e.to_string(),
             })?;
     Ok(GateInvocation {
         record: Utf8PathBuf::from(record),
@@ -663,6 +664,41 @@ mod tests {
             }
         }
         assert!(!started(&marker), "a malformed digest reached the upstream");
+    }
+
+    /// The refusal of a malformed digest says what is wrong with its form and never repeats the
+    /// supplied text, which is unvalidated and could hold anything.
+    ///
+    /// Control: putting the supplied digest back into `DigestMalformed`'s reason in `parse_gate`
+    /// turns this red.
+    #[test]
+    fn a_malformed_digest_is_never_repeated_in_its_refusal() {
+        let sentinel = "SENTINEL-not-a-digest\nsecond line";
+        let argv: Vec<OsString> = [
+            "/bin/hylla",
+            GATE_SUBCOMMAND,
+            GATE_ACTION,
+            "--record",
+            "/m",
+            "--sha256",
+            sentinel,
+            "--",
+            "/bin/true",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let err = gate_invocation(&argv)
+            .expect("claimed")
+            .expect_err("refused");
+        assert!(
+            matches!(err, LagomGateError::DigestMalformed { .. }),
+            "{err:?}"
+        );
+        for shown in [err.to_string(), format!("{err:?}")] {
+            assert!(!shown.contains("SENTINEL"), "{shown}");
+            assert!(!shown.contains("second line"), "{shown}");
+        }
     }
 
     /// A trailing upstream other than the recorded one never starts: refused before any spawn.
