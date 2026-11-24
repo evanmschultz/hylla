@@ -119,6 +119,9 @@ fn shell(session: &str, ring_bytes: usize) -> Open {
         cols: 80,
         rows: 24,
         ring_bytes,
+        space: None,
+        name: None,
+        name_max_chars: None,
     }
 }
 

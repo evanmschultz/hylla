@@ -5,7 +5,7 @@
       "name": "builder",
       "constitutions": [],
       "lagom_limit": "builder",
-      "profile": "",
+      "profile": "claude-code",
       "prompt_parts": [],
       "skills": [],
       "naming_rule": "{type}{n}",
@@ -14,7 +14,21 @@
       "when_cut_off": "bring_back",
       "fresh_or_kept": "follow_board"
     },
-    "previously_shipped": []
+    "previously_shipped": [
+      {
+        "name": "builder",
+        "constitutions": [],
+        "lagom_limit": "builder",
+        "profile": "",
+        "prompt_parts": [],
+        "skills": [],
+        "naming_rule": "{type}{n}",
+        "start_folder_rule": "",
+        "working_folder_rule": "",
+        "when_cut_off": "bring_back",
+        "fresh_or_kept": "follow_board"
+      }
+    ]
   },
   {
     "id": "a8d47e02-5c1f-4b39-8e6a-71f3c09b2d5e",
@@ -22,7 +36,7 @@
       "name": "researcher",
       "constitutions": [],
       "lagom_limit": "researcher",
-      "profile": "",
+      "profile": "claude-code",
       "prompt_parts": [],
       "skills": [],
       "naming_rule": "{type}{n}",
@@ -31,7 +45,21 @@
       "when_cut_off": "bring_back",
       "fresh_or_kept": "follow_board"
     },
-    "previously_shipped": []
+    "previously_shipped": [
+      {
+        "name": "researcher",
+        "constitutions": [],
+        "lagom_limit": "researcher",
+        "profile": "",
+        "prompt_parts": [],
+        "skills": [],
+        "naming_rule": "{type}{n}",
+        "start_folder_rule": "",
+        "working_folder_rule": "",
+        "when_cut_off": "bring_back",
+        "fresh_or_kept": "follow_board"
+      }
+    ]
   },
   {
     "id": "c2e95b7d-1a60-4f8c-b4d3-9e0a6f27c18b",

@@ -507,6 +507,9 @@ mod tests {
             cols: 80,
             rows: 24,
             ring_bytes: 1024,
+            space: None,
+            name: None,
+            name_max_chars: None,
         }
     }
 

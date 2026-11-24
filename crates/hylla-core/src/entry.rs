@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -36,8 +37,9 @@ const LIMITS: HostLimits = HostLimits {
 /// The start of every line the host writes to the daemon's log.
 const LINE_START: &str = "hylla-core: host";
 
-/// The most characters of a report a log line keeps, counted before any is escaped, so one
-/// piece's long words cannot flood the daemon's log.
+/// The most characters of a report a log line keeps, so one piece's long words cannot flood the
+/// daemon's log. They are counted before any is escaped; those of a note's line that is already
+/// written by the rule are counted as written.
 const LINE_CAP: usize = 1000;
 
 /// The longest a new host's own thread waits for the starter to keep it, or give it up, before
@@ -106,6 +108,12 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 /// The hook that starts the core's host inside the daemon. It returns at once with what the
 /// daemon keeps, and the host starts on a thread of its own.
 ///
+/// The starter keeps the socket the daemon serves, as the hook's context names it, and each try's
+/// started line names it. A daemon that took over has an empty environment, so a piece that needs
+/// the core's files must find them from this path, never from the environment. The host itself
+/// holds no copy, and no piece takes it yet: the first one that needs it gets it where the pieces
+/// are registered.
+///
 /// A start that fails is one line in the daemon's log and is tried again after a wait. The wait
 /// is 1 s at first, doubles after each try, and is at most 60 s. There are at most 8 tries, about
 /// two minutes in all. After the last one, one line says the daemon serves without a core host
@@ -127,6 +135,7 @@ pub fn core_hook_with(limits: HostLimits) -> ServeHook {
     ServeHook::new(move |context| {
         let kept: Kept = Box::new(kept_host(
             context.start(),
+            context.socket().to_owned(),
             context.fork_lock(),
             context.log_sink(),
             limits,
@@ -135,19 +144,21 @@ pub fn core_hook_with(limits: HostLimits) -> ServeHook {
     })
 }
 
-/// Starts the core's host in a daemon that came in by `start` and whose forks hold
-/// `fork_lock`, with the daemon's own tries. The host writes one line to `sink` for each thing
-/// it reports; see [`kept_host_with`].
+/// Starts the core's host in a daemon that came in by `start`, serves `socket` and whose forks
+/// hold `fork_lock`, with the daemon's own tries. The host writes one line to `sink` for each
+/// thing it reports; see [`kept_host_with`].
 #[doc(hidden)]
 #[must_use]
 pub fn kept_host(
     start: Start,
+    socket: PathBuf,
     fork_lock: &'static Mutex<()>,
     sink: fn(&str),
     limits: HostLimits,
 ) -> KeptHost {
     kept_host_with(
         start,
+        socket,
         fork_lock,
         sink,
         limits,
@@ -171,8 +182,13 @@ pub fn kept_host(
 /// be made is one line too, and no host.
 #[doc(hidden)]
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a test seam: each argument is one thing a test replaces"
+)]
 pub fn kept_host_with(
     start: Start,
+    socket: PathBuf,
     fork_lock: &'static Mutex<()>,
     sink: fn(&str),
     limits: HostLimits,
@@ -184,6 +200,7 @@ pub fn kept_host_with(
     let starter = Starter {
         shared: Arc::clone(&shared),
         start,
+        socket,
         fork_lock,
         sink,
         limits,
@@ -347,6 +364,9 @@ impl Shared {
 struct Starter {
     shared: Arc<Shared>,
     start: Start,
+    /// The socket the daemon serves: the core's one home of the path. Each try's started line
+    /// names it. A piece that needs it gets it from here when it is registered; none does yet.
+    socket: PathBuf,
     fork_lock: &'static Mutex<()>,
     sink: fn(&str),
     limits: HostLimits,
@@ -418,12 +438,12 @@ impl Starter {
 
     /// A new config for one try. The host writes one line to the sink for each thing it reports.
     fn config(&self) -> HostConfig {
-        let (start, sink) = (self.start, self.sink);
+        let (start, sink, socket) = (self.start, self.sink, self.socket.clone());
         HostConfig {
             limits: self.limits,
             clock: Arc::new(SystemClock),
             report: Box::new(move |report| {
-                if let Some(line) = report_line(start, &report) {
+                if let Some(line) = report_line(start, &socket, &report) {
                     sink(&line);
                 }
             }),
@@ -452,15 +472,17 @@ fn registry() -> CoreRegistry {
     CoreRegistry::new()
 }
 
-/// The one line the daemon's log gets for `report`, from a daemon that came in by `start`, or
-/// none for a wake, which each call's own line already dates.
-fn report_line(start: Start, report: &HostReport) -> Option<String> {
+/// The one line the daemon's log gets for `report`, from a daemon that came in by `start` and
+/// serves `socket`, or none for a wake, which each call's own line already dates. The started
+/// line names the socket last, so a path with spaces stays whole at the end of the line.
+fn report_line(start: Start, socket: &Path, report: &HostReport) -> Option<String> {
     let said = match report {
         HostReport::Started { at } => {
             format!(
-                "started; start={} at_ms={}",
+                "started; start={} at_ms={} socket={}",
                 start_label(start),
-                millis(*at)
+                millis(*at),
+                socket.display()
             )
         }
         HostReport::Woke { .. } => return None,
@@ -479,7 +501,11 @@ fn report_line(start: Start, report: &HostReport) -> Option<String> {
             wake_at: None,
         } => format!("{piece} {} ran; no wake asked", call_label(*call)),
         HostReport::Noted { piece, call, note } => {
-            format!("{piece} {} noted: {}", call_label(*call), note.line())
+            let head = format!("{piece} {} noted: ", call_label(*call));
+            if note.line_is_written() {
+                return Some(written_note_line(&head, note.line()));
+            }
+            format!("{head}{}", note.line())
         }
         HostReport::Failed { piece, call, error } => {
             format!("{piece} {} failed: {error}", call_label(*call))
@@ -518,6 +544,20 @@ fn log_line(said: &str) -> String {
     format!("{LINE_START} {}", OneLine::cut_at(said, LINE_CAP))
 }
 
+/// The log line of a note whose line is already written by the rule of
+/// [`hylla_runtime::one_line`]. `head` is escaped by the rule. The note's line is kept as
+/// written and only cut, so no escape in it is escaped again and a cut never splits one. The
+/// line keeps at most [`LINE_CAP`] characters after [`LINE_START`]: `head` whole, then what
+/// room it leaves for the note's line.
+fn written_note_line(head: &str, written: &str) -> String {
+    let room = LINE_CAP.saturating_sub(head.chars().count());
+    format!(
+        "{LINE_START} {}{}",
+        OneLine::whole(head),
+        OneLine::written_cut_at(written, room)
+    )
+}
+
 fn start_label(start: Start) -> &'static str {
     match start {
         Start::Serve => "serve",
@@ -540,12 +580,137 @@ fn millis(at: SystemTime) -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt;
+    use std::path::PathBuf;
+
+    use hylla_runtime::command_run::{
+        CommandRunStoreError, LostMarkRetry, RecordReadError, StartUpPass, UnreadableRun,
+    };
+    use hylla_runtime::core_host::PieceNote;
+
     use super::*;
+
+    /// The socket the daemon of these lines serves.
+    const SOCKET: &str = "/tmp/hc/s.sock";
+
+    /// A value whose `Display` is the text it holds, as it stands.
+    struct AsItStands(String);
+
+    impl fmt::Display for AsItStands {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    /// The log line of `note`, returned by the tick of the piece `scan`.
+    fn noted_line(note: PieceNote) -> String {
+        report_line(
+            Start::Serve,
+            Path::new(SOCKET),
+            &HostReport::Noted {
+                piece: "scan",
+                call: CallKind::Tick,
+                note,
+            },
+        )
+        .expect("a note is a line")
+    }
+
+    #[test]
+    fn a_line_break_in_a_noted_reason_reaches_the_log_with_one_escape() {
+        let retry = LostMarkRetry {
+            pass_failed: Some(CommandRunStoreError::Io {
+                place: PathBuf::from("/runs/x"),
+                source: io::Error::other("first\nsecond \\ third"),
+            }),
+            ..LostMarkRetry::default()
+        };
+
+        let line = noted_line(PieceNote::written(retry));
+
+        assert_eq!(
+            line,
+            concat!(
+                "hylla-core: host scan tick noted: command runs on tick: 0 marked lost, ",
+                "0 not marked; start-up pass failed again: /runs/x: first\\nsecond \\\\ third"
+            )
+        );
+    }
+
+    /// The place of an unreadable record is written in a path's `Debug` form, whose escapes
+    /// are not all the rule's. The log keeps each as the pass wrote it, once.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_place_with_a_quote_a_line_break_and_a_byte_that_is_no_text_is_kept_once() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let place = PathBuf::from(OsString::from_vec(b"/runs/a\"b\nc\xff".to_vec()));
+        let place_written = format!("{place:?}");
+        assert!(place_written.contains("a\\\"b\\nc\\x"), "{place_written}");
+        let pass = StartUpPass {
+            unreadable: vec![UnreadableRun {
+                place,
+                reason: RecordReadError::Io(io::Error::other("first\nsecond")),
+                folder: None,
+            }],
+            ..StartUpPass::default()
+        };
+
+        let line = noted_line(PieceNote::written(pass));
+
+        assert_eq!(
+            line,
+            format!(
+                "hylla-core: host scan tick noted: command runs at start: 0 marked lost, \
+                 0 not marked, 1 unreadable; unreadable {place_written}: \
+                 the record file cannot be read: first\\nsecond"
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_written_note_is_cut_without_splitting_an_escape() {
+        let head = "scan tick noted: ";
+        let room = LINE_CAP - head.chars().count();
+        let fits = "a".repeat(room - 3);
+        let written = format!("{fits}\\u{{1b}}tail");
+
+        let line = noted_line(PieceNote::written(AsItStands(written)));
+
+        assert_eq!(line, format!("hylla-core: host {head}{fits} [cut]"));
+    }
+
+    #[test]
+    fn a_written_note_that_fits_is_kept_as_written() {
+        let written = "one\\ntwo\\\\three\\u{1b}".to_owned();
+
+        let line = noted_line(PieceNote::written(AsItStands(written.clone())));
+
+        assert_eq!(line, format!("hylla-core: host scan tick noted: {written}"));
+    }
+
+    #[test]
+    fn a_note_not_said_to_be_written_is_escaped() {
+        let line = noted_line(PieceNote::new("first\nsecond\\n".to_owned()));
+
+        assert_eq!(
+            line,
+            "hylla-core: host scan tick noted: first\\nsecond\\\\n"
+        );
+    }
+
+    #[test]
+    fn a_line_break_in_a_note_said_to_be_written_is_still_one_line() {
+        let line = noted_line(PieceNote::written(AsItStands("first\nsecond".to_owned())));
+
+        assert_eq!(line, "hylla-core: host scan tick noted: first\\nsecond");
+    }
 
     #[test]
     fn every_report_is_one_line_that_names_the_host() {
         let line = report_line(
             Start::Import,
+            Path::new(SOCKET),
             &HostReport::Panicked {
                 piece: "scan",
                 call: CallKind::Tick,
@@ -562,7 +727,7 @@ mod tests {
     #[test]
     fn a_host_that_did_not_start_writes_one_line_that_says_so() {
         assert_eq!(
-            report_line(Start::Serve, &HostReport::NotStarted).as_deref(),
+            report_line(Start::Serve, Path::new(SOCKET), &HostReport::NotStarted).as_deref(),
             Some(concat!(
                 "hylla-core: host not started; ",
                 "the daemon did not hold it when its pieces were due"
@@ -574,13 +739,17 @@ mod tests {
     fn a_wake_writes_no_line() {
         let at = UNIX_EPOCH + Duration::from_millis(1_234);
 
-        assert_eq!(report_line(Start::Serve, &HostReport::Woke { at }), None);
+        assert_eq!(
+            report_line(Start::Serve, Path::new(SOCKET), &HostReport::Woke { at }),
+            None
+        );
     }
 
     #[test]
     fn a_long_report_is_cut_at_the_cap_and_says_so() {
         let line = report_line(
             Start::Serve,
+            Path::new(SOCKET),
             &HostReport::Panicked {
                 piece: "scan",
                 call: CallKind::Tick,
@@ -595,19 +764,20 @@ mod tests {
     }
 
     #[test]
-    fn the_started_line_names_how_the_daemon_came_in() {
+    fn the_started_line_names_how_the_daemon_came_in_and_its_socket() {
         let at = UNIX_EPOCH + Duration::from_millis(1_234);
+        let socket = Path::new(SOCKET);
 
-        let served = report_line(Start::Serve, &HostReport::Started { at });
-        let taken = report_line(Start::Import, &HostReport::Started { at });
+        let served = report_line(Start::Serve, socket, &HostReport::Started { at });
+        let taken = report_line(Start::Import, socket, &HostReport::Started { at });
 
         assert_eq!(
             served.as_deref(),
-            Some("hylla-core: host started; start=serve at_ms=1234")
+            Some("hylla-core: host started; start=serve at_ms=1234 socket=/tmp/hc/s.sock")
         );
         assert_eq!(
             taken.as_deref(),
-            Some("hylla-core: host started; start=import at_ms=1234")
+            Some("hylla-core: host started; start=import at_ms=1234 socket=/tmp/hc/s.sock")
         );
     }
 }

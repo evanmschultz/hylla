@@ -47,10 +47,7 @@ pub use archive_purge::{
     ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
     ArchivePurgeResult, AttachmentCleanup, AttachmentCleanupError, AttachmentCleanupResult,
 };
-pub use assignment::{
-    Assignment, AssignmentError, AssignmentRecord, AssignmentSet, DeclaredJob, HolderEnded,
-    JobDecision, JobRefusal, TrustedSession,
-};
+pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet, HolderEnded};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, BoardDeletion, CardPatch, ColumnChange, MoveOutcome,

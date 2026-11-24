@@ -22,9 +22,13 @@
 
 #[cfg(unix)]
 mod entry;
+#[cfg(unix)]
+mod open_and_type;
 
 #[cfg(unix)]
 pub use entry::{app_entry, core_hook, main_from};
+#[cfg(unix)]
+pub use open_and_type::{Outcome, Reason, open_and_type};
 
 #[cfg(unix)]
 #[doc(hidden)]
