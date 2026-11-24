@@ -10,7 +10,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
-use hylla_config::{Cascade, DATA_DIR_VAR, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
+use hylla_config::{
+    Cascade, DATA_DIR_VAR, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs,
+};
 use hylla_harness::GateProgram;
 use hylla_model::{
     ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
@@ -18,7 +20,11 @@ use hylla_model::{
 use hylla_runtime::board_connection::{
     BoardConnection, BoardConnectionError, BoardConnectionRequest, mint_board_connection,
 };
-use hylla_settings::{SettingsDb, ShortId};
+use hylla_runtime::{
+    DrawAgent, DrawnAgent, MintSaved, MintSavedError, RecordLeft, SavedConnection, board_admission,
+    draw_agent, mint_saved,
+};
+use hylla_settings::{AgentState, SettingsDb, ShortId};
 use hylla_work::{Author, NewWorkNode, WorkGraph, WorkNodeKind};
 use serde_json::{Value, json};
 
@@ -187,6 +193,22 @@ impl Fixture {
             .join(format!("agent-{short_id}"))
     }
 
+    /// The data dirs of this fixture's data root.
+    fn dirs(&self) -> DataDirs {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(std::iter::once((
+            DATA_DIR_VAR.to_owned(),
+            self.data_dir().to_str().expect("utf8").to_owned(),
+        ))));
+        resolve_data_dirs(&cascade, None).expect("data dirs")
+    }
+
+    /// The built `hylla`, which is both the gate and the serve.
+    fn program() -> GateProgram {
+        GateProgram::new(Utf8PathBuf::from(env!("CARGO_BIN_EXE_hylla")))
+            .expect("an absolute program")
+    }
+
     /// Mints the connection for `type_id` as `name`, short id `short_id`, through the core.
     async fn mint(
         &self,
@@ -195,15 +217,9 @@ impl Fixture {
         name: &str,
         short_id: &str,
     ) -> Result<BoardConnection, BoardConnectionError> {
-        let mut cascade = Cascade::new();
-        cascade.push(Layer::from_pairs(std::iter::once((
-            DATA_DIR_VAR.to_owned(),
-            self.data_dir().to_str().expect("utf8").to_owned(),
-        ))));
-        let dirs = resolve_data_dirs(&cascade, None).expect("data dirs");
+        let dirs = self.dirs();
         let short_id = ShortId::parse(short_id).expect("a short id");
-        let program = GateProgram::new(Utf8PathBuf::from(env!("CARGO_BIN_EXE_hylla")))
-            .expect("an absolute program");
+        let program = Self::program();
         mint_board_connection(&BoardConnectionRequest {
             settings,
             dirs: &dirs,
@@ -216,6 +232,55 @@ impl Fixture {
         })
         .await
     }
+
+    /// Draws and saves an agent of `type_id` as starting: under `name` when given, else by the
+    /// type's rule. Its start folder is made under this fixture's root.
+    async fn draw(&self, settings: &SettingsDb, type_id: &str, name: Option<&str>) -> DrawnAgent {
+        let start = self.dir.path().join("start");
+        std::fs::create_dir_all(&start).expect("the start folder");
+        draw_agent(DrawAgent {
+            settings: settings.clone(),
+            admission: board_admission(&self.dirs()).expect("the sessions folder"),
+            type_id: type_id.to_owned(),
+            name: name.map(str::to_owned),
+            terminal: None,
+            start_folder: start.to_str().expect("utf8").to_owned(),
+            hylla_made_start_folder: false,
+            working_folder: None,
+            started_at: std::time::SystemTime::now(),
+            host: None,
+        })
+        .await
+        .expect("a saved start")
+    }
+
+    /// Mints the board entry of the saved start `short_id` through the core.
+    async fn mint_saved(
+        &self,
+        settings: &SettingsDb,
+        short_id: &ShortId,
+    ) -> Result<SavedConnection, MintSavedError> {
+        let dirs = self.dirs();
+        let program = Self::program();
+        mint_saved(MintSaved {
+            settings,
+            dirs: &dirs,
+            short_id,
+            program: &program,
+            server_name: SERVER,
+            probe_timeout: Duration::from_secs(30),
+        })
+        .await
+    }
+}
+
+/// The state of the record kept under `short_id`; `None` when no record has it.
+async fn record_state(settings: &SettingsDb, short_id: &ShortId) -> Option<AgentState> {
+    settings
+        .agent_record_get(short_id)
+        .await
+        .expect("the record read")
+        .map(|record| record.state)
 }
 
 /// A stored agent type over the ceiling `limit`; answers its id.
@@ -582,4 +647,194 @@ async fn a_name_an_agent_record_holds_is_minted() {
             .is_some(),
         "the record still holds its name"
     );
+}
+
+/// One launch: a drawn start's entry is minted from its saved record. The run folder is named
+/// by the record's short id, the entry binds the record's name, and the record stays starting.
+///
+/// Red: in `mint_saved` in `crates/hylla-runtime/src/board_connection.rs`, the line
+/// `        name: &agent.name,` becomes `        name: "other",`.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_launch_mints_the_entry_of_the_saved_name_and_short_id() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-builder", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, None).await;
+    let saved = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect("an entry");
+    assert_eq!(saved.short_id, drawn.short_id);
+    assert_eq!(saved.name, drawn.name);
+    assert_eq!(saved.type_id, type_id);
+    assert_eq!(saved.start_folder, fixture.dir.path().join("start"));
+    assert_eq!(saved.working_folder, None);
+    assert_eq!(saved.connection.name, drawn.name);
+    let folder = fixture.run_folder(drawn.short_id.as_str());
+    assert_eq!(saved.connection.run.root().as_std_path(), folder);
+    assert_eq!(
+        saved.connection.config_path,
+        folder.join("claude").join("board.json")
+    );
+    let args = strings(&entry_of(&saved.connection)["args"]);
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "--board-channel" && pair[1] == drawn.name),
+        "the entry binds the saved name: {args:?}"
+    );
+    assert_eq!(
+        record_state(&settings, &drawn.short_id).await,
+        Some(AgentState::Starting)
+    );
+}
+
+/// A mint that refuses removes the saved record and leaves no run folder. The name given is
+/// the person's, which the mint refuses before its probe.
+///
+/// Red: in `mint_saved`, inside the `else` of the failed mint, the line
+/// `                remove_saved(ask.settings, &agent.short_id).await` becomes
+/// `                RecordLeft::LeftAsFound`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_mint_removes_the_saved_record() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-person", "builder").await;
+    let drawn = fixture
+        .draw(&settings, &type_id, Some(hylla_work::DEVELOPER))
+        .await;
+    let err = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect_err("the person's name");
+    assert!(
+        matches!(
+            &err,
+            MintSavedError::Mint {
+                source: BoardConnectionError::Person { .. },
+                record: RecordLeft::Removed,
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(record_state(&settings, &drawn.short_id).await, None);
+    assert!(
+        !fixture.run_folder(drawn.short_id.as_str()).exists(),
+        "no run folder is left"
+    );
+}
+
+/// A record that is living already is refused, and nothing is minted or removed.
+///
+/// Red: in `mint_saved`, the line `    if record.state != AgentState::Starting {` becomes
+/// `    if false {`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mint_for_a_living_record_is_refused() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-living", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, None).await;
+    settings
+        .agent_record_mark_living(&drawn.short_id)
+        .await
+        .expect("living");
+    let err = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect_err("a living record");
+    assert!(
+        matches!(
+            &err,
+            MintSavedError::NotStarting {
+                state: AgentState::Living,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(
+        !fixture.run_folder(drawn.short_id.as_str()).exists(),
+        "nothing is minted"
+    );
+    assert_eq!(
+        record_state(&settings, &drawn.short_id).await,
+        Some(AgentState::Living)
+    );
+}
+
+/// A second mint of one saved start finds the first's run folder, and leaves the record and
+/// that folder as found: they belong to the launch already running.
+///
+/// Red: in `mint_saved`, the line `                RecordLeft::LeftAsFound` becomes
+/// `                remove_saved(ask.settings, &agent.short_id).await`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_mint_of_one_saved_start_leaves_the_record() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-twice", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, None).await;
+    let first = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect("the first entry");
+    let err = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect_err("a second mint");
+    assert!(
+        matches!(
+            &err,
+            MintSavedError::Mint {
+                source: BoardConnectionError::RunDir(
+                    hylla_harness::RunDirError::RunDirExists { .. }
+                ),
+                record: RecordLeft::LeftAsFound,
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        record_state(&settings, &drawn.short_id).await,
+        Some(AgentState::Starting)
+    );
+    assert!(
+        first.connection.config_path.exists(),
+        "the first entry is kept"
+    );
+}
+
+/// A name a live session holds after the draw is refused as already connected, and the saved
+/// record is removed.
+///
+/// Red: in `mint_saved`, the line `BoardConnectionError::RunDir(RunDirError::RunDirExists { .. })`
+/// gets ` | BoardConnectionError::Claim(_)` at its end, so a held name is left as found.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_name_is_refused_already_connected() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-held", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, None).await;
+    let sessions = fixture.dirs().board_sessions().path.into_std_path_buf();
+    let held = hylla_settings::claim_board_name(&sessions, &drawn.name).expect("a live session");
+    let err = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect_err("a held name");
+    assert!(
+        matches!(
+            &err,
+            MintSavedError::Mint {
+                source: BoardConnectionError::Claim(
+                    hylla_settings::BoardNameClaimError::Taken { .. }
+                ),
+                record: RecordLeft::Removed,
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(
+        err.to_string().contains("is already connected"),
+        "the words say so: {err}"
+    );
+    assert_eq!(record_state(&settings, &drawn.short_id).await, None);
+    drop(held);
 }
