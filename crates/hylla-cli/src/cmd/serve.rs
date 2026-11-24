@@ -280,7 +280,7 @@ pub struct ServeArgs {
     #[arg(long)]
     pub agent_id: Option<String>,
     /// Prompt profile every `hylla_enrichment_context` answer carries the body
-    /// of (DL-253). Pinned here rather than asked of the agent: a summarizing
+    /// of. Pinned here rather than asked of the agent: a summarizing
     /// agent names no profile, so this is what makes an edited template reach
     /// the run. Omitted serves no prompt at all — never a guessed profile.
     #[arg(long)]
@@ -460,12 +460,6 @@ impl BoardEmbedStart {
     fn spawn(self) -> hylla_work::board_embed::BoardEmbedTask {
         hylla_work::board_embed::spawn_board_embed(self.dirs, self.cascade, self.settings)
     }
-}
-
-/// The server [`build_parts`] builds, without starting anything.
-#[cfg(test)]
-async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<HyllaServer> {
-    Ok(build_parts(env, args).await?.0)
 }
 
 /// Builds the fully-wired, crash-recovered [`HyllaServer`] `run` serves — the
@@ -998,6 +992,11 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    /// The server [`build_parts`] builds, without starting anything.
+    async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<HyllaServer> {
+        Ok(build_parts(env, args).await?.0)
+    }
 
     #[derive(Debug, Parser)]
     struct ServeParser {

@@ -4668,6 +4668,10 @@ mod tests {
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
             (
+                "tools/board_embed_failed.rs",
+                include_str!("tools/board_embed_failed.rs"),
+            ),
+            (
                 "tools/board_search.rs",
                 include_str!("tools/board_search.rs"),
             ),
