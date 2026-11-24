@@ -60,6 +60,10 @@ tracing = { workspace = true }
 # `agent_routes.updated_at` is an `OffsetDateTime`; `hylla routes list` renders
 # the repo's own stamp rather than deriving a second one.
 time = { workspace = true }
+# The launch screen (`hylla launch` with no type) draws with ratatui's parts and reads
+# keys through crossterm. The developer said yes to both: card
+# order-hylla-launch-one-command-that-makes-and-binds-name-and-short-id-then-runs-the-rest-2026-11-24,
+# question "Launch 4 of 4".
 ratatui-core = "=0.1.2"
 ratatui-widgets = "=0.3.2"
 ratatui-crossterm = "=0.1.2"

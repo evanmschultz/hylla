@@ -107,8 +107,10 @@ pub struct FsWatchState {
 }
 
 impl FsWatchState {
-    // Every section under this lock leaves the maps whole wherever it panics,
-    // so a poisoned lock still guards valid state.
+    // A section under this lock changes the maps only after the step that can fail, so a panic
+    // leaves them as they were and a poisoned lock still guards that state. One section is
+    // narrower: `remove_legacy_paths` panics when the maps were already inconsistent, after it may
+    // have removed an OS watch. The lock taken next guards that same state; it repairs nothing.
     fn lock_inner(&self) -> MutexGuard<'_, Option<WatchInner>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }

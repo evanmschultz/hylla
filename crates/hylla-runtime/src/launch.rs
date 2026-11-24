@@ -43,7 +43,7 @@ use std::time::{Duration, SystemTime};
 
 use hylla_config::DataDirs;
 use hylla_harness::GateProgram;
-use hylla_settings::launcher_arguments::Values;
+use hylla_settings::launcher_arguments::{VALUE_LIMIT, Values};
 use hylla_settings::{
     AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey, AgentTypeStartLine,
     AgentTypeStartLineError, LineSource, LineWord, SettingsDb, SettingsError, ShortId,
@@ -153,6 +153,9 @@ pub struct LaunchAsk {
 /// What a launch would start, read with nothing saved.
 #[derive(Debug, Clone)]
 pub struct LaunchPreview {
+    /// The id of the agent type this preview read. The type's row and its line come from one
+    /// read, so this is the type whose line was filled, whoever holds the name later.
+    pub type_id: String,
     /// The agent type's name.
     pub type_name: String,
     /// The agent type's naming rule, as stored.
@@ -169,9 +172,25 @@ pub struct LaunchPreview {
     /// The slots whose values the launch makes when it saves: `name` and `id` on a new start,
     /// and `board_config` when the line has that slot.
     pub made_at_save: Vec<&'static str>,
+    /// The indexes in `words` of the words that hold a stand-in for a value the launch makes
+    /// when it saves, in order. The word that holds the prompt is never one of them.
+    pub made_at: Vec<usize>,
     /// The file the prompt is read from, when it comes from one. The preview does not read it,
     /// and shows `{prompt}` in its place.
     pub prompt_from_file: Option<PathBuf>,
+    /// The file the launch would start, found on the caller's search path as the launch finds
+    /// it, or the core's words for why none would start.
+    pub program: PreviewProgram,
+}
+
+/// The file a launch would start, as its preview finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewProgram {
+    /// The absolute path of the file the launch would start.
+    Found(PathBuf),
+    /// The core's words for why the launch would start no program: the program is not on the
+    /// search path, or the line gives no child.
+    NoProgram(String),
 }
 
 /// What the caller is told just before the program starts.
@@ -674,6 +693,12 @@ pub enum PromptFileFault {
     /// The file is not UTF-8 text.
     #[error("is not UTF-8 text")]
     NotText,
+    /// The file holds more bytes than one value of a start line may hold.
+    #[error(
+        "holds more than {} bytes, the most one value of a start line may hold",
+        VALUE_LIMIT
+    )]
+    TooLarge,
     /// The file was read and could not be removed, so the prompt is not used.
     #[error("was read, but could not be removed ({0})")]
     NotRemoved(#[source] std::io::Error),
@@ -810,7 +835,8 @@ fn program_path(spec: &ChildSpec, search_path: Option<&OsStr>) -> Result<PathBuf
 ///
 /// The file must be a regular file, not a link, with one name only, owned by the owner of
 /// `owner_of`, and closed to group and others: its mode bits for them are zero. It is checked
-/// before it is opened and again on the open handle. A refused file is left where it is.
+/// before it is opened and again on the open handle. It may hold at most [`VALUE_LIMIT`] bytes,
+/// the most one value of a start line may hold. A refused file is left where it is.
 ///
 /// # Errors
 /// [`PromptFileError`], naming the path and the reason, never the contents:
@@ -818,8 +844,8 @@ fn program_path(spec: &ChildSpec, search_path: Option<&OsStr>) -> Result<PathBuf
 /// [`PromptFileFault::NotAFile`], [`PromptFileFault::OwnerUnknown`],
 /// [`PromptFileFault::NotYours`], [`PromptFileFault::OpenToOthers`],
 /// [`PromptFileFault::Linked`], [`PromptFileFault::Changed`], [`PromptFileFault::Read`],
-/// [`PromptFileFault::NotText`], or [`PromptFileFault::NotRemoved`] when it was read and could
-/// not be removed.
+/// [`PromptFileFault::TooLarge`], [`PromptFileFault::NotText`], or
+/// [`PromptFileFault::NotRemoved`] when it was read and could not be removed.
 pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, PromptFileError> {
     use std::io::Read as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -842,7 +868,13 @@ pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, P
         Err(err) => return Err(fail(PromptFileFault::Read(err))),
     };
     private_file(&seen, owner).map_err(fail)?;
-    let mut file = std::fs::File::open(path).map_err(|err| fail(PromptFileFault::Read(err)))?;
+    let file = open_prompt(path).map_err(|err| {
+        fail(if err.raw_os_error() == Some(libc::ELOOP) {
+            PromptFileFault::Changed
+        } else {
+            PromptFileFault::Read(err)
+        })
+    })?;
     let opened = file
         .metadata()
         .map_err(|err| fail(PromptFileFault::Read(err)))?;
@@ -850,12 +882,31 @@ pub(crate) fn take_prompt_file(path: &Path, owner_of: &Path) -> Result<String, P
         return Err(fail(PromptFileFault::Changed));
     }
     private_file(&opened, owner).map_err(fail)?;
+    let limit = VALUE_LIMIT as u64;
+    if opened.len() > limit {
+        return Err(fail(PromptFileFault::TooLarge));
+    }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
         .map_err(|err| fail(PromptFileFault::Read(err)))?;
+    if bytes.len() as u64 > limit {
+        return Err(fail(PromptFileFault::TooLarge));
+    }
     let text = String::from_utf8(bytes).map_err(|_| fail(PromptFileFault::NotText))?;
     std::fs::remove_file(path).map_err(|err| fail(PromptFileFault::NotRemoved(err)))?;
     Ok(text)
+}
+
+/// Opens the prompt file at `path` for reading.
+fn open_prompt(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // O_NOFOLLOW refuses a link swapped in after the check; O_NONBLOCK keeps a swapped-in pipe
+    // from holding the open until a writer comes.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
 }
 
 /// Refuses a file that is not regular, not `owner`'s, open to group or others, or with a
@@ -1016,23 +1067,45 @@ async fn saved_record(settings: &SettingsDb, name: &str) -> Result<AgentRecord, 
     Ok(record)
 }
 
-/// The preview of a filled `line`, with the stand-in slots `made` and those the line adds.
+/// The preview of a filled `line` and its `program`. A `new_start` makes the name and the
+/// short id at the save; the board entry is made when the line has its slot.
 fn preview_of(
     line: AgentTypeStartLine,
-    made: &[&'static str],
+    new_start: bool,
     prompt: Option<&PromptFrom>,
+    program: PreviewProgram,
 ) -> LaunchPreview {
-    let mut made_at_save = made.to_vec();
+    let mut made: Vec<(&'static str, &'static str)> = Vec::new();
+    if new_start {
+        made.extend([("name", NAME_STAND_IN), ("id", ID_STAND_IN)]);
+    }
     if line.uses_board_config {
-        made_at_save.push("board_config");
+        made.push(("board_config", BOARD_CONFIG_STAND_IN));
     }
     let prompt_from_file = match prompt {
         Some(PromptFrom::File(path)) => Some(path.clone()),
         Some(PromptFrom::Text(_)) | None => None,
     };
     let prompt_at = prompt_index(&line.words, line.extra_at);
-    let declared = line.agent_type.declaration;
+    // The prompt is the caller's text and may hold anything, and the before text takes no slot.
+    let made_at = line
+        .words
+        .iter()
+        .enumerate()
+        .filter(|(at, word)| {
+            Some(*at) != prompt_at
+                && matches!(word.source, LineSource::Component(_))
+                && made
+                    .iter()
+                    .any(|(_, stand_in)| word.text.contains(stand_in))
+        })
+        .map(|(at, _)| at)
+        .collect();
+    let made_at_save = made.iter().map(|(slot, _)| *slot).collect();
+    let row = line.agent_type;
+    let declared = row.declaration;
     LaunchPreview {
+        type_id: row.id,
         type_name: declared.name,
         naming_rule: declared.naming_rule,
         words: line.words,
@@ -1040,8 +1113,37 @@ fn preview_of(
         has_prompt_place: line.has_prompt_place,
         prompt_at,
         made_at_save,
+        made_at,
         prompt_from_file,
+        program,
     }
+}
+
+/// What a preview of the filled `line` shows for its program: the file the launch `ask`
+/// would start, or the core's words for why none would start.
+fn preview_program(line: &AgentTypeStartLine, ask: &LaunchAsk) -> PreviewProgram {
+    let extra = &ask.extra;
+    match line_program(line, extra, ask.home.as_deref(), ask.search_path.as_deref()) {
+        Ok(path) => PreviewProgram::Found(path),
+        Err((_step, fault)) => PreviewProgram::NoProgram(fault.to_string()),
+    }
+}
+
+/// The file the filled `line` starts: the line made into a child, with the caller's `extra`
+/// words and `home` folder, and its program word found on `search_path`.
+///
+/// # Errors
+/// At [`LaunchStep::Line`] every fault [`child_spec`] gives; at [`LaunchStep::Program`]
+/// [`LaunchFault::ProgramNotFound`].
+fn line_program(
+    line: &AgentTypeStartLine,
+    extra: &[String],
+    home: Option<&Path>,
+    search_path: Option<&OsStr>,
+) -> Result<PathBuf, (LaunchStep, LaunchFault)> {
+    let spec =
+        child_spec(line, extra, home, NAME_STAND_IN).map_err(|fault| (LaunchStep::Line, fault))?;
+    program_path(&spec, search_path).map_err(|fault| (LaunchStep::Program, fault))
 }
 
 /// The literal word that ends a program's flags, so every word after it is plain text.
@@ -1080,6 +1182,63 @@ impl LaunchPreview {
             };
             fault.to_string()
         })
+    }
+
+    /// The line a person reads for the program: its absolute path, or the core's words for why
+    /// none was found.
+    #[must_use]
+    pub fn program_line(&self) -> String {
+        match &self.program {
+            PreviewProgram::Found(path) => format!("program: {}", path.display()),
+            PreviewProgram::NoProgram(words) => format!("program: {words}"),
+        }
+    }
+
+    /// The lines a person reads, in order: the type and its naming rule, every word with the
+    /// row it came from, where the extra words go, what the save makes, the prompt's file when
+    /// one holds it, and the program.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "preview of agent type {} (naming rule {}). Nothing is saved or started.",
+            self.type_name, self.naming_rule
+        )];
+        for word in &self.words {
+            let source = match &word.source {
+                LineSource::Before => "before",
+                LineSource::Component(name) => name.as_str(),
+            };
+            lines.push(format!("{source}: {:?}", word.text));
+        }
+        let place = self
+            .extra_at
+            .and_then(|at| self.words.get(at).map(|word| (at, &word.text)));
+        lines.push(place.map_or_else(
+            || "extra words go at the end".to_owned(),
+            |(at, text)| format!("extra words go before word {at}, {text:?}"),
+        ));
+        lines.push(if self.made_at_save.is_empty() {
+            "made at the save: nothing".to_owned()
+        } else {
+            format!("made at the save: {}", self.made_at_save.join(", "))
+        });
+        if let Some(path) = &self.prompt_from_file {
+            lines.push(format!(
+                "the prompt is read from {} when the launch runs",
+                path.display()
+            ));
+        }
+        lines.push(self.program_line());
+        lines
+    }
+
+    /// The exit status a command gives for this preview: 1 when no program was found, else 0.
+    #[must_use]
+    pub fn exit_status(&self) -> u8 {
+        match self.program {
+            PreviewProgram::Found(_) => 0,
+            PreviewProgram::NoProgram(_) => 1,
+        }
     }
 }
 
@@ -1132,7 +1291,10 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// board entry's path is a stand-in on both, and so is a prompt that comes from a file: the
 /// preview never reads or removes that file, and checks only that the line has a place for a
 /// prompt. A preview with no prompt is not refused for a profile with no place for one: it says
-/// so in [`LaunchPreview::has_prompt_place`]. A refusal leaves everything as found.
+/// so in [`LaunchPreview::has_prompt_place`]. The program is looked for on the ask's search
+/// path as a launch looks for it; a program not found, or a line that gives no child, is no
+/// refusal: the preview says so in [`LaunchPreview::program`]. A refusal leaves everything as
+/// found.
 ///
 /// # Errors
 /// [`LaunchError`] at [`LaunchStep::Record`] when the saved record cannot be read, is missing
@@ -1148,14 +1310,16 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
             let line = type_line(&ask.settings, prompt, name, folder)
                 .await
                 .map_err(none)?;
-            Ok(preview_of(line, &["name", "id"], prompt))
+            let program = preview_program(&line, ask);
+            Ok(preview_of(line, true, prompt, program))
         }
         LaunchWho::Saved { name } => {
             let record = saved_record(&ask.settings, name).await?;
             let line = saved_line(&ask.settings, prompt, &record)
                 .await
                 .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
-            Ok(preview_of(line, &[], prompt))
+            let program = preview_program(&line, ask);
+            Ok(preview_of(line, false, prompt, program))
         }
     }
 }
@@ -1174,10 +1338,7 @@ struct Context<'a> {
 impl Context<'_> {
     /// Checks that the filled `line` gives a child, and that its program is on the search path.
     fn check_program(&self, line: &AgentTypeStartLine) -> Result<(), (LaunchStep, LaunchFault)> {
-        let spec = child_spec(line, self.extra, self.home, NAME_STAND_IN)
-            .map_err(|fault| (LaunchStep::Line, fault))?;
-        program_path(&spec, self.search_path).map_err(|fault| (LaunchStep::Program, fault))?;
-        Ok(())
+        line_program(line, self.extra, self.home, self.search_path).map(|_path| ())
     }
 }
 
@@ -1210,15 +1371,16 @@ struct Begun {
 ///
 /// The streams that take in those three signals are made first, before any step, and are the
 /// ones the owner task takes. Before the program starts, the launch asks between its steps,
-/// without waiting, whether one of them has arrived: at the start, after the prompt file, after
-/// the record, after the mint, after the fill, and right before the program starts. While a
-/// step runs it watches them beside the step. A step is never cut off in the middle: a signal
-/// that arrives while a step runs hands `calls.stopping` one line at once, the step runs to
-/// its end, and then the launch stops with [`LaunchFault::Signalled`]. A Ctrl-C during the mint
-/// so takes effect when the mint has answered, at most its probe's bound later. Further signals
-/// are taken in and change nothing. The stop follows the same rule as every other: before a
-/// record exists nothing is saved; after, the starting record and the run folder are removed,
-/// or the mint's own stop says what it left when the mint failed.
+/// without waiting, whether one of them has arrived: at the start, right before the prompt file
+/// is taken, after the prompt file, after the record, after the mint, after the fill, and right
+/// before the program starts. A stop before the prompt file is taken leaves the file unread,
+/// where it was. While a step runs it watches them beside the step. A step is never cut off in
+/// the middle: a signal that arrives while a step runs hands `calls.stopping` one line at once,
+/// the step runs to its end, and then the launch stops with [`LaunchFault::Signalled`]. A
+/// Ctrl-C during the mint so takes effect when the mint has answered, at most its probe's bound
+/// later. Further signals are taken in and change nothing. The stop follows the same rule as
+/// every other: before a record exists nothing is saved; after, the starting record and the run
+/// folder are removed, or the mint's own stop says what it left when the mint failed.
 ///
 /// Every stop after a record of this launch exists removes it, as a starting record only, and
 /// removes the run folder the mint made. A saved start stopped by [`LaunchFault::NoHome`]
@@ -1313,7 +1475,8 @@ async fn launch_watched<W: SignalWatch>(
 
 /// Checks the line, finds the program and takes the prompt, then draws and saves a new record of
 /// the type `type_name`. Every stop before the draw leaves no record of this launch saved; a
-/// signal that `watch` sees during or after the draw removes the record drawn.
+/// signal that `watch` sees right before the prompt file is taken leaves the file unread; a
+/// signal it sees during or after the draw removes the record drawn.
 async fn new_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
@@ -1327,6 +1490,13 @@ async fn new_start<W: SignalWatch>(
         .await
         .map_err(|fault| none((LaunchStep::Line, fault)))?;
     context.check_program(&line).map_err(none)?;
+    // Asked before the prompt file is taken, so a stop here leaves the file where it was.
+    if let Some(signal) = watch.arrived(LaunchStep::Program) {
+        return Err(none((
+            LaunchStep::Program,
+            LaunchFault::Signalled { signal },
+        )));
+    }
     let prompt =
         prompt_text(prompt, context.dirs).map_err(|fault| none((LaunchStep::PromptFile, fault)))?;
     if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {
@@ -1387,7 +1557,8 @@ async fn new_start<W: SignalWatch>(
 
 /// Reads the starting record that holds `name`, then checks its line, finds the program and
 /// takes the prompt. A stop at the read, or for a missing home folder, leaves the record as
-/// found; every other stop removes it, a signal that `watch` sees after the read too.
+/// found; every other stop removes it, a signal that `watch` sees after the read too. A signal
+/// it sees right before the prompt file is taken leaves the file unread.
 async fn saved_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
@@ -1411,17 +1582,24 @@ async fn saved_start<W: SignalWatch>(
         Ok(line) => context.check_program(&line).map(|()| line),
         Err(fault) => Err((LaunchStep::Line, fault)),
     };
-    let checked = checked.and_then(|line| {
-        prompt_text(prompt, context.dirs)
-            .map(|prompt| (line, prompt))
-            .map_err(|fault| (LaunchStep::PromptFile, fault))
-    });
-    let (line, prompt) = match checked {
-        Ok(found) => found,
+    let line = match checked {
+        Ok(line) => line,
         Err((step, fault @ LaunchFault::NoHome)) => {
             return Err(stop(step, RecordState::LeftAsFound, fault));
         }
         Err((step, fault)) => {
+            return Err(undone(context.settings, &short_id, None, step, fault).await);
+        }
+    };
+    // Asked before the prompt file is taken, so a stop here leaves the file where it was.
+    if let Some(signal) = watch.arrived(LaunchStep::Program) {
+        let step = LaunchStep::Program;
+        return Err(signalled(context.settings, &short_id, None, step, signal).await);
+    }
+    let prompt = match prompt_text(prompt, context.dirs) {
+        Ok(prompt) => prompt,
+        Err(fault) => {
+            let step = LaunchStep::PromptFile;
             return Err(undone(context.settings, &short_id, None, step, fault).await);
         }
     };
@@ -1484,7 +1662,9 @@ async fn signalled(
 }
 
 /// Removes the starting record `short_id`, and says what was done. A refused removal is logged
-/// with its cause, which the record state does not carry.
+/// with its cause, which the record state does not carry. A short id is never given twice, so a
+/// record that another start saved under the same name is never removed here. Two launches that
+/// read the same starting record hold the same short id, so this cannot tell them apart.
 async fn remove_record(settings: &SettingsDb, short_id: &ShortId) -> RecordState {
     match settings.agent_record_remove_failed_start(short_id).await {
         Ok(()) => RecordState::Removed,
@@ -1989,12 +2169,14 @@ impl<W: SignalWatch> Watch<'_, W> {
 
     /// Runs `work`, the step `step`, to its end while it watches the signals beside it. The
     /// first signal hands the caller its line at once; the step is never cut off, and later
-    /// signals change nothing.
+    /// signals change nothing. A signal that is already there is seen before the step is
+    /// asked, so a step that ends at once does not hide it.
     async fn during<T>(&mut self, step: LaunchStep, work: impl Future<Output = T>) -> T {
         let mut work = std::pin::pin!(work);
         loop {
             tokio::select! {
-                done = &mut work => return done,
+                // WHY biased: the signals are asked first, so a waiting signal is always seen.
+                biased;
                 signal = self.source.next_signal(step) => {
                     if self.seen.is_none() {
                         self.seen = Some(signal);
@@ -2003,6 +2185,7 @@ impl<W: SignalWatch> Watch<'_, W> {
                         stopping(stopping_words(step));
                     }
                 }
+                done = &mut work => return done,
             }
         }
     }
@@ -2023,13 +2206,15 @@ impl<W: SignalWatch> Watch<'_, W> {
     }
 }
 
-/// The line the caller is handed when a signal arrives while `step` runs.
+/// The line the caller is handed when a signal arrives while `step` runs. It says only where
+/// the launch stops: what the stop leaves is known only once the step ends, and the stop's own
+/// words say it.
 fn stopping_words(step: LaunchStep) -> &'static str {
     match step {
-        LaunchStep::Record => "stopping after the agent record; nothing is left",
-        LaunchStep::Mint => "stopping after the board entry; nothing is left",
-        LaunchStep::Fill => "stopping after the start line is filled; nothing is left",
-        _ => "stopping after this step; nothing is left",
+        LaunchStep::Record => "stopping after the agent record",
+        LaunchStep::Mint => "stopping after the board entry",
+        LaunchStep::Fill => "stopping after the start line is filled",
+        _ => "stopping after this step",
     }
 }
 
@@ -2044,6 +2229,10 @@ mod tests {
 
     /// The home folder the child-spec tests resolve `$HOME` to.
     const HOME: &str = "/home/someone";
+
+    /// The text of a prompt file a stopped launch must leave as it was: two lines and a
+    /// non-ASCII letter.
+    const PROMPT_BYTES: &[u8] = "first line\nsecond: \u{fc}ber".as_bytes();
 
     /// A data root under a temp folder that is removed when this is dropped; its settings with
     /// the shipped start rows and agent types; and a folder holding a stand-in `claude` and a
@@ -2501,6 +2690,73 @@ mod tests {
         assert!(matches!(err.why, PromptFileFault::NotAbsolute), "{err:?}");
     }
 
+    /// The prompt file's open does not follow a link, even to a regular file.
+    ///
+    /// Red: in `open_prompt`, change `.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)` to
+    /// `.custom_flags(libc::O_NONBLOCK)`.
+    #[test]
+    fn a_link_at_the_prompt_file_open_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("prompt");
+        private_text(&target, b"hello", 0o600);
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("the link");
+        let err = open_prompt(&link).expect_err("a link");
+        assert_eq!(err.raw_os_error(), Some(libc::ELOOP), "{err:?}");
+    }
+
+    /// The prompt file's open of a named pipe returns at once, with no writer, so a pipe swapped
+    /// in cannot hold the launch.
+    ///
+    /// Red: in `open_prompt`, change `.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)` to
+    /// `.custom_flags(libc::O_NOFOLLOW)`.
+    #[test]
+    fn a_prompt_file_open_of_a_pipe_returns_at_once() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let pipe = temp.path().join("pipe");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).expect("no NUL");
+        // SAFETY: name is a NUL-terminated path that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(open_prompt(&pipe).is_ok());
+        });
+        let opened = got
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the open returns with no writer");
+        assert!(opened, "the pipe opens with no writer");
+    }
+
+    /// A prompt file one byte over the limit is refused and left with its bytes.
+    ///
+    /// Red: in `take_prompt_file`, change `let limit = VALUE_LIMIT as u64;` to
+    /// `let limit = VALUE_LIMIT as u64 + 1;`.
+    #[test]
+    fn a_prompt_file_over_the_limit_is_refused_and_left() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        let text = vec![b'a'; VALUE_LIMIT + 1];
+        private_text(&path, &text, 0o600);
+        let err = take_prompt_file(&path, temp.path()).expect_err("too large");
+        assert!(matches!(err.why, PromptFileFault::TooLarge), "{err:?}");
+        assert_eq!(std::fs::read(&path).expect("the file is left"), text);
+    }
+
+    /// A prompt file of exactly the limit is taken.
+    ///
+    /// Red: in `take_prompt_file`, change `if opened.len() > limit {` to
+    /// `if opened.len() >= limit {`.
+    #[test]
+    fn a_prompt_file_at_the_limit_is_taken() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("prompt");
+        private_text(&path, &vec![b'a'; VALUE_LIMIT], 0o600);
+        let taken = take_prompt_file(&path, temp.path()).expect("the prompt");
+        assert_eq!(taken.len(), VALUE_LIMIT);
+        assert!(!path.exists(), "the file is removed");
+    }
+
     /// A prompt file that is not UTF-8 is refused and left.
     ///
     /// Red: in `take_prompt_file`, change
@@ -2635,8 +2891,8 @@ mod tests {
     /// A line refused after a saved name is read removes the starting record, and says so: the
     /// prompt starts with a dash and has no `--` before it.
     ///
-    /// Red: in `saved_start`, change
-    /// `return Err(undone(context.settings, &short_id, None, step, fault).await);` to
+    /// Red: in `saved_start`, in the `Err((step, fault))` arm of `let line = match checked {`,
+    /// change `return Err(undone(context.settings, &short_id, None, step, fault).await);` to
     /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
     #[tokio::test]
     async fn a_refused_line_after_a_saved_name_is_read_removes_the_record() {
@@ -2660,7 +2916,8 @@ mod tests {
     /// A prompt file refused on the saved path removes the starting record, says so, and leaves
     /// the file.
     ///
-    /// Red: in `saved_start`, change
+    /// Red: in `saved_start`, in the `Err(fault)` arm of
+    /// `let prompt = match prompt_text(prompt, context.dirs) {`, change
     /// `return Err(undone(context.settings, &short_id, None, step, fault).await);` to
     /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
     #[tokio::test]
@@ -3184,6 +3441,42 @@ mod tests {
         );
     }
 
+    /// `signalled`, which every saved-path stop calls, removes only the short id it is given.
+    /// A short id is never given twice, so once that record is gone and another start holds the
+    /// same name under a new short id, the stop leaves the new record.
+    ///
+    /// Red: in `agent_record_remove_failed_start` in hylla-settings, change
+    /// `WHERE short_id = ?1 AND state = ?2` to `WHERE (short_id = ?1 OR 1) AND state = ?2`.
+    #[tokio::test]
+    async fn a_saved_stop_leaves_the_record_that_holds_the_name_now() {
+        let f = fixture().await;
+        let read = f.save("builder", "builder9").await;
+        let mut again = f.record(&read).await.expect("the read record").agent;
+        f.settings
+            .agent_record_remove_failed_start(&read)
+            .await
+            .expect("the read record goes");
+        again.short_id = ShortId::parse("ghjkmn").expect("a short id");
+        f.settings
+            .agent_record_save(&again)
+            .await
+            .expect("another start saves the name");
+
+        let step = LaunchStep::Record;
+        let err = signalled(&f.settings, &read, None, step, StopSignal::Interrupt).await;
+
+        let left = RecordState::NotRemoved {
+            short_id: read.clone(),
+        };
+        assert_eq!((err.step, &err.record), (step, &left), "{err}");
+        let now = f
+            .record(&again.short_id)
+            .await
+            .expect("the new record is kept");
+        assert_eq!(now.state, AgentState::Starting);
+        assert!(now.holds_name, "the new record still holds the name");
+    }
+
     /// A stand-in for the signal streams. It sends no real signal: an interrupt is found at the
     /// question after one chosen step, or arrives while one chosen step runs, as often as told.
     struct StandInSignals {
@@ -3219,6 +3512,27 @@ mod tests {
             child: &mut tokio::process::Child,
         ) -> impl Future<Output = std::io::Result<std::process::ExitStatus>> + Send {
             child.wait()
+        }
+    }
+
+    /// A signal that is already there is seen though the step ends at its first poll.
+    ///
+    /// Red: in `Watch::during`, remove the line `biased;`: the step's branch then wins about
+    /// half of the rounds, so one of the 64 rounds sees no signal.
+    #[tokio::test]
+    async fn a_signal_already_there_is_seen_though_the_step_ends_at_once() {
+        for round in 0..64 {
+            let mut watch = Watch {
+                source: StandInSignals {
+                    after: None,
+                    during: Some(LaunchStep::Fill),
+                    count: 1,
+                },
+                stopping: None,
+                seen: None,
+            };
+            watch.during(LaunchStep::Fill, std::future::ready(())).await;
+            assert_eq!(watch.seen, Some(StopSignal::Interrupt), "round {round}");
         }
     }
 
@@ -3304,7 +3618,7 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.exit_status(), 130);
-        assert_eq!(told, ["stopping after the board entry; nothing is left"]);
+        assert_eq!(told, ["stopping after the board entry"]);
         assert!(!started, "the caller was not told of a start");
         assert!(!marker.exists(), "no program was started");
         let (short_id, stored) = the_one_short_id(&f).await;
@@ -3430,6 +3744,98 @@ mod tests {
         assert!(given.is_empty(), "no short id was given");
     }
 
+    /// An interrupt found at the question right before the prompt file is taken, on a new start,
+    /// saves nothing and leaves the file where it was, unread, byte for byte.
+    ///
+    /// Red: in `new_start`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::Program) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_before_the_prompt_file_on_a_new_start_leaves_the_file() {
+        let f = fixture().await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Program),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let err = launch_watched(f.ask(who, prompt), noting(&mut started), signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Program, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        let left = std::fs::read(&path).expect("the prompt file is left");
+        assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// An interrupt found at the question right before the prompt file is taken, on the saved
+    /// path, removes the starting record as every stop after the read does, and leaves the file
+    /// where it was, unread, byte for byte.
+    ///
+    /// Red: in `saved_start`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::Program) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_before_the_prompt_file_on_the_saved_path_leaves_the_file() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Program),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let err = launch_watched(f.ask(who, prompt), noting(&mut started), signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Program, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        let left = std::fs::read(&path).expect("the prompt file is left");
+        assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
+        assert!(!started, "nothing started");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+    }
+
     /// An interrupt found at the question after a saved record is read removes that record, and
     /// nothing is started.
     ///
@@ -3509,6 +3915,424 @@ mod tests {
         assert!(!stored, "the record is gone");
     }
 
+    /// An interrupt found at the question after the fill, on a line with no board entry, so no
+    /// mint and no run folder, removes the record, and the program is never started. A signal
+    /// found between steps hands over no line.
+    ///
+    /// Red: in `run_begun`, change `if let Some(signal) = watch.arrived(LaunchStep::Fill) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_after_the_fill_removes_the_record_and_starts_nothing() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::Fill),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Fill, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert!(err.folder.is_none(), "no mint ran, so no run folder: {err}");
+        assert!(told.is_empty(), "{told:?}");
+        assert!(!started, "the caller was not told of a start");
+        assert!(!marker.exists(), "no program was started");
+        let (_, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone");
+    }
+
+    /// An interrupt found at the question after the prompt file, on the saved path, removes the
+    /// starting record, and nothing is started. The file was taken before the question, so it
+    /// is gone.
+    ///
+    /// Red: in `saved_start`, change
+    /// `if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {` to
+    /// `if let Some(signal) = None::<StopSignal> {`.
+    #[tokio::test]
+    async fn an_interrupt_after_the_prompt_file_on_the_saved_path_removes_the_record() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let short_id = f.save("coder", "coder9").await;
+        let path = f.temp.path().join("prompt");
+        private_text(&path, PROMPT_BYTES, 0o600);
+        let who = LaunchWho::Saved {
+            name: "coder9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: Some(LaunchStep::PromptFile),
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let prompt = Some(PromptFrom::File(path.clone()));
+        let err = launch_watched(f.ask(who, prompt), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::PromptFile, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert!(!path.exists(), "the prompt file was taken");
+        assert!(told.is_empty(), "{told:?}");
+        assert!(!started, "nothing started");
+        assert!(!marker.exists(), "no program was started");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+    }
+
+    /// An interrupt that arrives while the draw runs hands the caller the stopping line at once,
+    /// in the record step's words. Once the draw has answered, the launch stops at the record
+    /// step with the signal's fault: the record drawn is removed, so it holds no name, and
+    /// nothing is started.
+    ///
+    /// Red: in `new_start`, change
+    /// `let drawn = match watch.during(LaunchStep::Record, draw).await {` to
+    /// `let drawn = match draw.await {`.
+    #[tokio::test]
+    async fn an_interrupt_during_the_draw_removes_the_record_drawn() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Record),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        let words = err.to_string();
+        assert!(
+            words.contains("interrupted before the program started"),
+            "{err}"
+        );
+        assert!(words.contains("record: removed"), "{err}");
+        assert_eq!(told, ["stopping after the agent record"]);
+        assert!(!started, "the caller was not told of a start");
+        assert!(!marker.exists(), "no program was started");
+        let (_, stored) = the_one_short_id(&f).await;
+        assert!(!stored, "the record is gone, and its name with it");
+    }
+
+    /// A draw that fails after an interrupt arrived while it ran stops with the signal's fault,
+    /// not the draw's, and saves nothing: the type's rule has no counter, and its one name is
+    /// held.
+    ///
+    /// Red: in `new_start`, change
+    /// `let fault = watch.fault(LaunchStep::Record, LaunchFault::Draw(Box::new(err)));` to
+    /// `let fault = LaunchFault::Draw(Box::new(err));`.
+    #[tokio::test]
+    async fn an_interrupt_during_a_failed_draw_gives_the_signals_fault() {
+        let f = fixture().await;
+        f.add_type("solo", "claude-code", "lead").await;
+        let held = f.save("solo", "lead").await;
+        let who = LaunchWho::Type {
+            name: "solo".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Record),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::NoneSaved),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert_eq!(told, ["stopping after the agent record"]);
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert_eq!(given.into_iter().collect::<Vec<_>>(), [held]);
+    }
+
+    /// An interrupt that arrives while a saved record is read hands the caller the stopping
+    /// line at once. Once the read has answered, the launch stops at the record step with the
+    /// signal's fault: the record read is removed, and nothing is started.
+    ///
+    /// Red: in `saved_start`, change
+    /// `let record = match watch.during(LaunchStep::Record, read).await {` to
+    /// `let record = match read.await {`.
+    #[tokio::test]
+    async fn an_interrupt_during_the_saved_read_removes_the_record() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "codex", &marker);
+        let short_id = f.save("coder", "coder9").await;
+        let who = LaunchWho::Saved {
+            name: "coder9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Record),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert!(err.to_string().contains("record: removed"), "{err}");
+        assert_eq!(told, ["stopping after the agent record"]);
+        assert!(!started, "nothing started");
+        assert!(!marker.exists(), "no program was started");
+        assert!(f.record(&short_id).await.is_none(), "the record is gone");
+    }
+
+    /// A saved read that fails after an interrupt arrived while it ran stops with the signal's
+    /// fault, not the read's, and leaves the records as found: no record holds the name.
+    ///
+    /// Red: in `saved_start`, change `err.source = watch.fault(LaunchStep::Record, err.source);`
+    /// to `let _ = &mut err;`.
+    #[tokio::test]
+    async fn an_interrupt_during_a_failed_saved_read_gives_the_signals_fault() {
+        let f = fixture().await;
+        let who = LaunchWho::Saved {
+            name: "nobody9".to_owned(),
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Record),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Record, &RecordState::LeftAsFound),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert_eq!(told, ["stopping after the agent record"]);
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A fill that fails after an interrupt arrived while it ran stops at the fill with the
+    /// signal's fault, not the fill's, and removes the record. The profile puts the prompt last,
+    /// right after the agent type's one-value flag and its value, with no `--`, so it saves.
+    /// The check before the record fills a stand-in for a prompt from a file and passes; the
+    /// real fill fails, because the file's text starts with a dash. The control, with no
+    /// signal, shows the fill's own fault.
+    ///
+    /// Red: in `run_begun`, change `let fault = watch.fault(step, fault);` to
+    /// `let fault = fault;`.
+    #[tokio::test]
+    async fn an_interrupt_during_a_failed_fill_gives_the_signals_fault() {
+        let f = fixture().await;
+        let entries = [
+            ("claude-program", false),
+            ("claude-agent-type", false),
+            ("claude-first-prompt", true),
+        ]
+        .map(|(name, optional)| StartEntry {
+            component: ProfileName::parse(name).expect("a name"),
+            optional,
+        });
+        f.settings
+            .start_profile_create(
+                &ProfileName::parse("bare-prompt").expect("a name"),
+                "",
+                &entries,
+            )
+            .await
+            .expect("the profile");
+        f.add_type("plain", "bare-prompt", "{type}{n}").await;
+        let marker = f.temp.path().join("started");
+        marking_stand_in(&f.bin, "claude", &marker);
+        let dashed = |file: &str| {
+            let path = f.temp.path().join(file);
+            private_text(&path, b"-x", 0o600);
+            let who = LaunchWho::Type {
+                name: "plain".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+            };
+            f.ask(who, Some(PromptFrom::File(path)))
+        };
+
+        let unsignalled = StandInSignals {
+            after: None,
+            during: None,
+            count: 0,
+        };
+        let control = launch_watched(dashed("control"), quiet(), unsignalled)
+            .await
+            .expect_err("the fill refuses the prompt");
+        assert_eq!(
+            (control.step, &control.record),
+            (LaunchStep::Fill, &RecordState::Removed),
+            "{control}"
+        );
+        assert!(
+            matches!(control.source, LaunchFault::Line(_)),
+            "{control:?}"
+        );
+
+        let signals = StandInSignals {
+            after: None,
+            during: Some(LaunchStep::Fill),
+            count: 1,
+        };
+        let mut started = false;
+        let mut told = Vec::new();
+        let calls = LaunchCalls {
+            starting: Box::new(|_| started = true),
+            stopping: Box::new(|words| told.push(words.to_owned())),
+        };
+        let err = launch_watched(dashed("prompt"), calls, signals)
+            .await
+            .expect_err("interrupted");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Fill, &RecordState::Removed),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                err.source,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.exit_status(), 130);
+        assert_eq!(told, ["stopping after the start line is filled"]);
+        assert!(!started, "the caller was not told of a start");
+        assert!(!marker.exists(), "no program was started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert_eq!(given.len(), 2, "each launch drew one short id: {given:?}");
+        for short_id in given {
+            assert!(f.record(&short_id).await.is_none(), "{short_id} is gone");
+        }
+    }
+
     /// A launch a terminal signal stopped gives 128 and the signal's number as its exit status,
     /// and names the signal in plain words. Every other stop gives 1.
     ///
@@ -3581,6 +4405,9 @@ mod tests {
     ///
     /// Red: in `preview_of`, change `let prompt_at = prompt_index(&line.words, line.extra_at);`
     /// to `let prompt_at = line.extra_at;`.
+    ///
+    /// The preview also gives the id of the type it read. Red: in `preview_of`, change
+    /// `type_id: row.id,` to `type_id: String::new(),`.
     #[tokio::test]
     async fn a_preview_says_whether_the_profile_has_a_prompt_place_and_where_the_prompt_is() {
         let f = fixture().await;
@@ -3611,6 +4438,7 @@ mod tests {
                 .await
                 .expect("a preview");
             assert!(call.has_prompt_place, "{type_name}");
+            assert_eq!(call.type_id, f.type_id(type_name).await, "{type_name}");
             let at = call.prompt_at.expect("the prompt's word");
             assert_eq!(call.words[at].text, prompt, "{type_name}: {call:?}");
             assert_eq!(call.extra_at, Some(at - guard_words), "{type_name}");
@@ -3630,6 +4458,162 @@ mod tests {
         assert_eq!(quiet.prompt_at, None);
         let words = quiet.no_prompt_place().expect("the core's words");
         assert!(words.contains("no place for a first prompt"), "{words}");
+    }
+
+    /// A preview of a new start looks for the program on the ask's search path, as a launch
+    /// does, and shows the absolute path of the file that would start.
+    ///
+    /// Red: in `preview_program`, change `Ok(path) => PreviewProgram::Found(path),` to
+    /// `Ok(_path) => PreviewProgram::NoProgram(String::new()),`.
+    #[tokio::test]
+    async fn a_preview_shows_the_absolute_path_of_the_program_it_found() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let call = launch_preview(&f.ask(who, None)).await.expect("a preview");
+        assert_eq!(call.program, PreviewProgram::Found(f.bin.join("claude")));
+        assert_eq!(call.exit_status(), 0);
+    }
+
+    /// A preview whose program is not on the search path is no refusal: it carries the core's
+    /// words for the miss, and its exit status is 1.
+    ///
+    /// Red: in `LaunchPreview::exit_status`, change `PreviewProgram::NoProgram(_) => 1,` to
+    /// `PreviewProgram::NoProgram(_) => 0,`.
+    #[tokio::test]
+    async fn a_preview_with_no_program_on_the_search_path_says_so_and_gives_1() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let mut ask = f.ask(who, None);
+        ask.search_path = None;
+        let call = launch_preview(&ask).await.expect("a miss is no refusal");
+        let words = LaunchFault::ProgramNotFound {
+            word: "claude".to_owned(),
+        }
+        .to_string();
+        assert_eq!(call.program, PreviewProgram::NoProgram(words.clone()));
+        assert_eq!(call.program_line(), format!("program: {words}"));
+        assert_eq!(call.exit_status(), 1);
+    }
+
+    /// A preview of a saved name looks for the program too.
+    ///
+    /// Red: in `launch_preview`, change `Ok(preview_of(line, false, prompt, program))` to
+    /// `Ok(preview_of(line, false, prompt, PreviewProgram::NoProgram(String::new())))`.
+    #[tokio::test]
+    async fn a_preview_of_a_saved_name_shows_its_program() {
+        let f = fixture().await;
+        f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let call = launch_preview(&f.ask(who, None)).await.expect("a preview");
+        assert_eq!(call.program, PreviewProgram::Found(f.bin.join("claude")));
+    }
+
+    /// A preview whose line gives no child is no refusal either: with no home folder, as the
+    /// daemon may ask, it carries the core's words for the fault, and its exit status is 1.
+    ///
+    /// Red: in `preview_program`, change
+    /// `Err((_step, fault)) => PreviewProgram::NoProgram(fault.to_string()),` to
+    /// `Err((_step, _fault)) => PreviewProgram::NoProgram(String::new()),`.
+    #[tokio::test]
+    async fn a_preview_whose_line_gives_no_child_says_so_and_gives_1() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let mut ask = f.ask(who, None);
+        ask.home = None;
+        let call = launch_preview(&ask).await.expect("no child is no refusal");
+        let words = LaunchFault::NoHome.to_string();
+        assert_eq!(call.program, PreviewProgram::NoProgram(words));
+        assert_eq!(call.exit_status(), 1);
+    }
+
+    /// The core lists the words that hold a stand-in for what the save makes: the board entry
+    /// and the name on a new start, the board entry alone on a saved start. A prompt that holds
+    /// a stand-in's text is the caller's and is not listed.
+    ///
+    /// Red: in `preview_of`, change `.any(|(_, stand_in)| word.text.contains(stand_in))` to
+    /// `.any(|_| true)`.
+    #[tokio::test]
+    async fn a_preview_lists_the_words_the_save_makes() {
+        let f = fixture().await;
+        let prompt = Some(PromptFrom::Text(NAME_STAND_IN.to_owned()));
+        let made = |call: &LaunchPreview| -> Vec<String> {
+            call.made_at
+                .iter()
+                .map(|at| call.words[*at].text.clone())
+                .collect()
+        };
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let new = launch_preview(&f.ask(who, prompt.clone()))
+            .await
+            .expect("a preview");
+        assert_eq!(made(&new), [BOARD_CONFIG_STAND_IN, NAME_STAND_IN]);
+
+        f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".to_owned(),
+        };
+        let saved = launch_preview(&f.ask(who, prompt))
+            .await
+            .expect("a preview");
+        assert_eq!(made(&saved), [BOARD_CONFIG_STAND_IN]);
+        assert_eq!(saved.made_at_save, ["board_config"]);
+    }
+
+    /// The lines a person reads of a preview of the shipped builder, in order, with the program
+    /// last.
+    ///
+    /// Red: in `LaunchPreview::lines`, change `lines.push(self.program_line());` to
+    /// `let _ = self.program_line();`.
+    #[tokio::test]
+    async fn a_preview_gives_the_lines_a_person_reads() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+        };
+        let prompt = Some(PromptFrom::Text("hello".to_owned()));
+        let call = launch_preview(&f.ask(who, prompt))
+            .await
+            .expect("a preview");
+        let program = format!("program: {}", f.bin.join("claude").display());
+        assert_eq!(
+            call.lines(),
+            [
+                "preview of agent type builder (naming rule {type}{n}). Nothing is saved or \
+                 started.",
+                "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
+                 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
+                "claude-program: \"claude\"",
+                "claude-board-connection: \"--mcp-config\"",
+                "claude-board-connection: \"{board_config}\"",
+                "claude-channels: \"--dangerously-load-development-channels\"",
+                "claude-channels: \"server:hylla_board\"",
+                "claude-name: \"--name\"",
+                "claude-name: \"{name}\"",
+                "claude-permission-mode: \"--permission-mode\"",
+                "claude-permission-mode: \"auto\"",
+                "claude-agent-type: \"--append-system-prompt\"",
+                "claude-agent-type: \"Your Hylla agent type is builder.\"",
+                "claude-first-prompt: \"hello\"",
+                "extra words go before word 10, \"--append-system-prompt\"",
+                "made at the save: name, id, board_config",
+                program.as_str(),
+            ]
+        );
     }
 
     /// A type with no start profile is listed with the core's words for why it cannot be
