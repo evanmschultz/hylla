@@ -148,9 +148,10 @@ pub const KEPT_DROP_BOUND: Duration = Duration::from_secs(1);
 /// `None`. A hook that panics is caught, logged in one line of the daemon's
 /// own, and the daemon serves without it: the terminals come first. The
 /// standard panic hook also writes its own lines. These catches hold only in a
-/// build whose panics unwind. A build with `panic = "abort"`, as the release
-/// profiles are, cannot catch a panic in the hook or in the kept value's drop,
-/// and it ends the daemon with every terminal.
+/// build whose panics unwind, as every build of the desktop app does, and its
+/// daemon program refuses to compile otherwise. A build with `panic = "abort"`,
+/// as the root workspace's release profile sets, cannot catch a panic in the
+/// hook or in the kept value's drop, and it ends the daemon with every terminal.
 pub struct ServeHook(HookFn);
 
 /// The function a [`ServeHook`] holds.
