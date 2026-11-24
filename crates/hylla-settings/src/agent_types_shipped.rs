@@ -703,6 +703,37 @@ mod tests {
         );
     }
 
+    /// A user who clears the profile of a shipped builder or researcher keeps that edit at the
+    /// next seed, although the cleared body equals one an earlier release shipped: the row has a
+    /// seed record, and the record is the baseline. The control beside it is
+    /// `an_unedited_type_moves_to_the_start_profile_and_an_edited_one_is_kept`, where an untouched
+    /// row with no record still moves. Control for this test: letting `conffile_verdict` treat a
+    /// recorded row that equals a `previously_shipped` body as unedited turns it red.
+    #[tokio::test]
+    async fn a_cleared_profile_survives_the_next_seed() {
+        let db = seeded().await;
+        for id in [BUILDER, RESEARCHER] {
+            let mut cleared = declaration(&db, id).await.expect("the shipped type");
+            assert_eq!(cleared.profile, "claude-code", "{id}");
+            cleared.profile = String::new();
+            db.agent_type_upsert(Some(id), &cleared.stated())
+                .await
+                .expect("clear the profile");
+        }
+
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(
+            report.edited_kept,
+            keys(&[BUILDER, RESEARCHER]),
+            "{report:?}"
+        );
+        assert!(report.updated.is_empty(), "{report:?}");
+        for id in [BUILDER, RESEARCHER] {
+            let kept = declaration(&db, id).await.expect("the type");
+            assert_eq!(kept.profile, "", "{id}: the cleared profile is kept");
+        }
+    }
+
     /// A removed shipped type stays removed at the next seed and after a real close and
     /// reopen of the file, and a review does not list it.
     #[tokio::test]
