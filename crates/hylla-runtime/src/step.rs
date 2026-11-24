@@ -61,11 +61,15 @@ impl RenderedPrompts {
     /// step; [`RuntimeError::StepPrompt`] with [`StepPromptFault::NotRendered`].
     pub(crate) fn cover(&self, definition: &WorkflowDefinition) -> Result<(), RuntimeError> {
         refuse_agent_of_type(definition)?;
-        match agent_steps(&definition.graph)
+        self.cover_keys(&definition.graph)
+    }
+
+    fn cover_keys(&self, graph: &Graph) -> Result<(), RuntimeError> {
+        match prompt_steps(graph)
             .into_iter()
-            .find(|(_, _, key)| !self.0.contains_key(*key))
+            .find(|(_, key)| !self.0.contains_key(*key))
         {
-            Some((step, _, key)) => Err(RuntimeError::StepPrompt {
+            Some((step, key)) => Err(RuntimeError::StepPrompt {
                 step: step.to_owned(),
                 key: Box::new(key.clone()),
                 source: Box::new(StepPromptFault::NotRendered),
@@ -109,11 +113,24 @@ fn first_agent_of_type(graph: &Graph) -> Option<(&str, &str)> {
 /// `agent_of_type` step is not one: its `agent_type` names an agent type, never a route.
 pub fn agent_steps(graph: &Graph) -> Vec<(&str, &str, &PromptKey)> {
     let mut out = Vec::new();
-    collect(graph, &mut out);
+    visit_steps(graph, &mut |id, route, key| {
+        if let Some(route) = route {
+            out.push((id, route, key));
+        }
+    });
     out
 }
 
-fn collect<'a>(graph: &'a Graph, out: &mut Vec<(&'a str, &'a str, &'a PromptKey)>) {
+fn prompt_steps(graph: &Graph) -> Vec<(&str, &PromptKey)> {
+    let mut out = Vec::new();
+    visit_steps(graph, &mut |id, _, key| out.push((id, key)));
+    out
+}
+
+fn visit_steps<'a>(
+    graph: &'a Graph,
+    visit: &mut impl FnMut(&'a str, Option<&'a str>, &'a PromptKey),
+) {
     for node in &graph.nodes {
         match node {
             Node::Agent {
@@ -121,14 +138,14 @@ fn collect<'a>(graph: &'a Graph, out: &mut Vec<(&'a str, &'a str, &'a PromptKey)
                 agent_type,
                 prompt,
                 ..
-            } => out.push((id, agent_type, prompt)),
-            Node::AgentOfType { .. } => {}
+            } => visit(id, Some(agent_type), prompt),
+            Node::AgentOfType { id, task, .. } => visit(id, None, task),
             Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
-                collect(body, out)
+                visit_steps(body, visit);
             }
             Node::Conditional { arms, .. } => {
                 for arm in arms {
-                    collect(&arm.body, out);
+                    visit_steps(&arm.body, visit);
                 }
             }
         }
@@ -155,8 +172,15 @@ pub async fn render_step_prompts(
     definition: &WorkflowDefinition,
 ) -> Result<RenderedPrompts, RuntimeError> {
     refuse_agent_of_type(definition)?;
+    render_prompt_keys(db, &definition.graph).await
+}
+
+async fn render_prompt_keys(
+    db: &SettingsDb,
+    graph: &Graph,
+) -> Result<RenderedPrompts, RuntimeError> {
     let mut texts = HashMap::new();
-    for (step, _, key) in agent_steps(&definition.graph) {
+    for (step, key) in prompt_steps(graph) {
         if texts.contains_key(key) {
             continue;
         }
@@ -234,8 +258,15 @@ pub async fn declared_routes(
     definition: &WorkflowDefinition,
 ) -> Result<BTreeMap<String, AgentRouteRow>, RuntimeError> {
     refuse_agent_of_type(definition)?;
+    read_step_routes(db, &definition.graph).await
+}
+
+async fn read_step_routes(
+    db: &SettingsDb,
+    graph: &Graph,
+) -> Result<BTreeMap<String, AgentRouteRow>, RuntimeError> {
     let mut rows = BTreeMap::new();
-    for (step, kind, _) in agent_steps(&definition.graph) {
+    for (step, kind, _) in agent_steps(graph) {
         if rows.contains_key(kind) {
             continue;
         }
@@ -595,7 +626,7 @@ mod tests {
             nodes.push(Node::AgentOfType {
                 id: "build".into(),
                 agent_type: "builder".into(),
-                task: PromptKey::new("g", "builder", "build"),
+                task: PromptKey::new("g", "index", "assemble"),
                 inputs: hylla_workflow::Inputs::new(),
             });
         }
@@ -662,6 +693,53 @@ mod tests {
             let text = refused.expect("refused").to_string();
             assert!(text.contains("cannot be started yet"), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn nested_typed_step_needs_its_task_prompt_but_no_headless_route() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_agent_routes().await.expect("seed routes");
+        assert!(
+            db.routes_get("builder")
+                .await
+                .expect("read routes")
+                .is_none()
+        );
+        let group = ProfileName::parse("g").expect("group name");
+        db.group_create(&group).await.expect("create group");
+        db.prompt_upsert(&[], &group, "enrichment", "act", "Summarize the notes.")
+            .await
+            .expect("save ordinary prompt");
+        db.prompt_upsert(&[], &group, "index", "assemble", "Build the index.")
+            .await
+            .expect("save typed task");
+
+        let mixed = pipeline(true);
+        let ordinary = render_prompt_keys(&db, &pipeline(false).graph)
+            .await
+            .expect("render ordinary step");
+        let typed_key = PromptKey::new("g", "index", "assemble");
+        assert!(matches!(
+            ordinary.cover_keys(&mixed.graph),
+            Err(RuntimeError::StepPrompt { step, key, source })
+                if step == "build" && *key == typed_key && matches!(*source, StepPromptFault::NotRendered)
+        ));
+
+        let rendered = render_prompt_keys(&db, &mixed.graph)
+            .await
+            .expect("render both steps");
+        rendered
+            .cover_keys(&mixed.graph)
+            .expect("both steps have prompts");
+        assert_eq!(
+            rendered.0[&PromptKey::new("g", "enrichment", "act")],
+            "Summarize the notes."
+        );
+        assert_eq!(rendered.0[&typed_key], "Build the index.");
+        let routes = read_step_routes(&db, &mixed.graph)
+            .await
+            .expect("read ordinary route");
+        assert_eq!(routes.keys().collect::<Vec<_>>(), ["enrichment"]);
     }
 
     #[test]
