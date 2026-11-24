@@ -425,7 +425,7 @@ One core, a daemon, is the back end and runs by itself. It owns ingest, the lang
 
 Put no new logic into a client crate (`hylla-cli`, `hylla-mcp`, `hylla-fe-api`, the app's or the phone's Rust). If a piece must add logic and no core home exists yet, tell orch before building. A fix of an existing rule where it lives today is not held.
 
-This is the crate map's target, which only the developer rules. It starts no refactor. Whether the session daemon joins the core or stays a second daemon is the developer's to rule; do not assume it.
+This is the crate map's target, which only the developer rules. It starts no piece by itself: orch gives out each move. The session daemon is the core daemon: all core work moves into it, and it is renamed to core. (Developer, on card plan-one-core-daemon-what-you-decided-what-the-code-is-and-five-questions-2026-11-16.)
 
 ## shared: verifiers read main as work goes on
 
