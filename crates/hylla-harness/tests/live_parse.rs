@@ -34,6 +34,7 @@ async fn run_fixture(mode: OutputMode, name: &str) -> hylla_harness::RunOutcome 
         cwd: dir.workspace(),
         timeout_ms: 10_000,
         transcript: dir.transcript(),
+        output: hylla_harness::spawn::TranscriptOptions::default(),
     };
 
     SpawnEngine::new(2)

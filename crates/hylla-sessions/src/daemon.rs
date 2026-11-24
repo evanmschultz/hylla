@@ -350,14 +350,13 @@ impl Core {
     }
 
     /// Drops what the start-up hook gave this daemon to keep, once it serves
-    /// no more. A panic in that drop is logged, never passed on: the caller is
-    /// on its way out and must still get there.
+    /// no more. The drop runs on a thread of its own and is waited for at most
+    /// [`crate::serve::KEPT_DROP_BOUND`]; a panic in it is logged, never passed
+    /// on. The caller is on its way out and must still get there.
     pub(crate) fn release_kept(&self) {
         let kept = lock(&self.kept).take();
-        if let Some(kept) = kept
-            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(kept))).is_err()
-        {
-            log!("hylla-sessions: what the start-up hook left to keep panicked as it was dropped");
+        if let Some(kept) = kept {
+            crate::serve::drop_within(kept, crate::serve::KEPT_DROP_BOUND, log_line);
         }
     }
 
@@ -529,7 +528,8 @@ impl Daemon {
     /// Runs until killed or handed over. A failure to accept or to start
     /// one connection's thread costs that one connection, never the daemon:
     /// exiting here would take every shell it holds down with it. What the
-    /// start-up hook gave this daemon to keep is dropped as this returns.
+    /// start-up hook gave this daemon to keep is dropped as this returns,
+    /// waited for at most [`crate::serve::KEPT_DROP_BOUND`].
     pub fn serve(self) -> Result<(), DaemonError> {
         let core = self.core;
         let served = accept(&core);
@@ -539,7 +539,8 @@ impl Daemon {
 
     /// Holds `value` for as long as this daemon serves: dropped once
     /// [`Daemon::serve`] returns, or as a handover that worked ends this
-    /// process.
+    /// process, each drop waited for at most
+    /// [`crate::serve::KEPT_DROP_BOUND`].
     pub(crate) fn keep(&self, value: Box<dyn Any + Send>) {
         *lock(&self.core.kept) = Some(value);
     }
@@ -1036,8 +1037,11 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             let result = crate::handover::give(core, &request);
             if result.new_pid.is_some() {
                 // The new daemon holds the socket now: this one's kept value
-                // goes before a slow asker can hold it alive any longer.
+                // goes before a slow asker can hold it alive any longer. Its
+                // drop is waited for only so long: a drop that blocks must not
+                // keep this daemon from answering and exiting.
                 core.release_kept();
+                log!("hylla-sessions: the handover worked; telling the asker");
             }
             let told = proto::write_json(&mut stream, Tag::HandoverResult, &result);
             if let Some(pid) = result.new_pid {
