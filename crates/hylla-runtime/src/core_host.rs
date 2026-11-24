@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
+use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::runtime::Handle;
@@ -477,7 +478,9 @@ pub enum HostReport {
         /// The time the call was given.
         called_at: SystemTime,
     },
-    /// The host saw its stop and calls nothing more.
+    /// The host saw its stop and calls nothing more. Each call whose result is ready is reported
+    /// before this, as usual; a call that ends at the moment of the stop may go unreported, and a
+    /// call still running is left and never reported.
     Stopped,
 }
 
@@ -580,8 +583,11 @@ pub struct LoopDied {
 /// developer's open decision.
 ///
 /// Dropping the host tells it to stop and does not wait. [`CoreHost::shutdown`] stops it and
-/// waits within a bound. Either way a call still running is left: a task is dropped when the
-/// runtime shuts down, and work that blocks its thread goes on until it returns.
+/// waits within a bound. Either way the host first reports each call whose result is ready, with
+/// its note, then [`HostReport::Stopped`]. A call that ends at the moment of the stop may go
+/// unreported. A call still running is left and never reported:
+/// a task is dropped when the runtime shuts down, and work that blocks its thread goes on until it
+/// returns.
 pub struct CoreHost {
     stop: Option<oneshot::Sender<()>>,
     done: mpsc::Receiver<()>,
@@ -649,7 +655,8 @@ impl CoreHost {
     }
 
     /// How the host's loop died, when a panic in its report function or its clock ended it.
-    /// `None` while the loop runs or after it ended by the stop.
+    /// `None` while the loop runs or after it ended by the stop. A panic in the report of the stop
+    /// itself counts as a death.
     #[must_use]
     pub fn died(&self) -> Option<LoopDied> {
         self.death.get().cloned()
@@ -765,6 +772,11 @@ impl HostLoop {
                 }
                 () = sleep => {}
             }
+        }
+        // The stop wins the select, so a call that returned just before it is still waiting here.
+        // It is reported; a call still running is not waited for.
+        while let Some(Some(finished)) = self.in_flight.next().now_or_never() {
+            self.finish(finished);
         }
         (self.report)(HostReport::Stopped);
     }

@@ -197,8 +197,17 @@ pub struct StartUpPass {
     pub unreadable: Vec<UnreadableRun>,
 }
 
+impl StartUpPass {
+    /// The most entries of each kind the log line lists. The counts stay exact, and the pass
+    /// itself keeps every entry.
+    pub const LINE_LIST_CAP: usize = 20;
+}
+
 /// One line for a log: the three counts, then each run marked Lost by id, each run not marked by
-/// id with its reason, and each unreadable record by place with its reason.
+/// id with its reason, and each unreadable record by place with its reason. Each kind lists at
+/// most [`StartUpPass::LINE_LIST_CAP`] entries, then says how many more there are. A place is
+/// written in its quoted, escaped form and a reason with its control characters escaped, so a
+/// folder's name cannot break the line or forge another.
 impl fmt::Display for StartUpPass {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -208,14 +217,59 @@ impl fmt::Display for StartUpPass {
             self.not_marked.len(),
             self.unreadable.len()
         )?;
-        for record in &self.marked_lost {
-            write!(f, "; marked lost {}", record.run_id)?;
-        }
-        for run in &self.not_marked {
-            write!(f, "; not marked {}: {}", run.run_id, run.reason)?;
-        }
-        for run in &self.unreadable {
-            write!(f, "; unreadable {}: {}", run.place.display(), run.reason)?;
+        write_capped(f, "marked lost", &self.marked_lost, |f, record| {
+            write!(f, "{}", record.run_id)
+        })?;
+        write_capped(f, "not marked", &self.not_marked, |f, run| {
+            write!(f, "{}: {}", run.run_id, OneLine(&run.reason))
+        })?;
+        write_capped(f, "unreadable", &self.unreadable, |f, run| {
+            write!(f, "{:?}: {}", run.place, OneLine(&run.reason))
+        })
+    }
+}
+
+/// Writes `; <label> <entry>` for at most [`StartUpPass::LINE_LIST_CAP`] entries, then
+/// `; and <M> more <label>` when there are more.
+fn write_capped<T>(
+    f: &mut fmt::Formatter<'_>,
+    label: &str,
+    entries: &[T],
+    entry: impl Fn(&mut fmt::Formatter<'_>, &T) -> fmt::Result,
+) -> fmt::Result {
+    for item in entries.iter().take(StartUpPass::LINE_LIST_CAP) {
+        write!(f, "; {label} ")?;
+        entry(f, item)?;
+    }
+    let more = entries.len().saturating_sub(StartUpPass::LINE_LIST_CAP);
+    if more > 0 {
+        write!(f, "; and {more} more {label}")?;
+    }
+    Ok(())
+}
+
+/// A text written with every control character and each line or paragraph separator escaped, so
+/// it stays on one line.
+struct OneLine<T>(T);
+
+impl<T: fmt::Display> fmt::Display for OneLine<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write as _;
+        write!(Escaping(f), "{}", self.0)
+    }
+}
+
+/// Passes text on to a formatter with the characters [`OneLine`] names escaped.
+struct Escaping<'a, 'b>(&'a mut fmt::Formatter<'b>);
+
+impl fmt::Write for Escaping<'_, '_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for c in text.chars() {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                write!(self.0, "{}", c.escape_default())?;
+            } else {
+                fmt::Write::write_char(self.0, c)?;
+            }
         }
         Ok(())
     }

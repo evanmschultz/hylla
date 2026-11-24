@@ -169,13 +169,15 @@ fn any_note(reports: &[HostReport]) -> bool {
         .any(|report| matches!(report, HostReport::Noted { .. }))
 }
 
-/// A store in memory that fails to replace one chosen run, lists one unreadable record, or fails
-/// its list.
+/// A store in memory that fails to replace one chosen run, lists chosen unreadable records, or
+/// fails its list.
 #[derive(Default)]
 struct TestStore {
     inner: MemoryCommandRunStore,
     replace_fails_for: Option<Uuid>,
-    unreadable_at: Option<PathBuf>,
+    /// The text of the failed replace's error, or [`DISK_FULL`].
+    replace_failure_text: Option<&'static str>,
+    unreadable_at: Vec<PathBuf>,
     list_fails: bool,
 }
 
@@ -194,7 +196,7 @@ impl CommandRunStore for TestStore {
         if self.replace_fails_for == Some(record.run_id) {
             return Err(CommandRunStoreError::Io {
                 place: replace_failure_place(record.run_id),
-                source: io::Error::other(DISK_FULL),
+                source: io::Error::other(self.replace_failure_text.unwrap_or(DISK_FULL)),
             });
         }
         self.inner.replace(record)
@@ -212,7 +214,7 @@ impl CommandRunStore for TestStore {
             });
         }
         let mut listing = self.inner.list()?;
-        if let Some(place) = &self.unreadable_at {
+        for place in &self.unreadable_at {
             listing.unreadable.push(UnreadableRun {
                 place: place.clone(),
                 reason: RecordReadError::Missing,
@@ -265,7 +267,7 @@ fn three_entries() -> ThreeEntries {
     let held = stored(CommandRunState::Asked, "/work/b");
     let store = TestStore {
         replace_fails_for: Some(held.run_id),
-        unreadable_at: Some(PathBuf::from(BROKEN_PLACE)),
+        unreadable_at: vec![PathBuf::from(BROKEN_PLACE)],
         ..TestStore::default()
     };
     store.put_new(&lost).expect("stored");
@@ -322,7 +324,7 @@ fn assert_names_all_three(note: &PieceNote, entries: &ThreeEntries) {
     );
     let line = format!(
         "command runs at start: 1 marked lost, 1 not marked, 1 unreadable; marked lost {}; \
-         not marked {}: {}: {DISK_FULL}; unreadable {BROKEN_PLACE}: the record file is missing",
+         not marked {}: {}: {DISK_FULL}; unreadable \"{BROKEN_PLACE}\": the record file is missing",
         entries.lost,
         entries.held,
         held_place.display(),
@@ -435,4 +437,121 @@ async fn a_pass_whose_list_fails_leaves_no_note_in_the_test_hosts_call() {
         .expect_err("the start-up pass fails");
     assert_eq!(failed.piece, COMMAND_RUN_PIECE);
     assert!(call.notes.is_empty(), "saw {:?}", call.notes);
+}
+
+/// The line the start-up pass gives the test host over `store`.
+async fn pass_line(store: TestStore) -> (StartUpPass, String) {
+    let owner = Arc::new(CommandRunOwner::new(store));
+    let mut host = TestHost::new(registry_over(&owner));
+    let call = host.start(at(T0)).await;
+    assert_eq!(call.notes.len(), 1, "saw {:?}", call.notes);
+    let note = call.notes.into_iter().next().expect("one note").note;
+    let line = note.line().to_owned();
+    let pass = note
+        .downcast::<StartUpPass>()
+        .expect("the note holds the start-up pass");
+    (pass, line)
+}
+
+const FORGED: &str = "command runs at start: 0 marked lost, 0 not marked, 0 unreadable";
+
+#[tokio::test]
+async fn a_place_named_with_a_newline_cannot_forge_a_second_line() {
+    let place = PathBuf::from(format!("/runs/x\n{FORGED}"));
+    let (pass, line) = pass_line(TestStore {
+        unreadable_at: vec![place.clone()],
+        ..TestStore::default()
+    })
+    .await;
+
+    assert!(!line.contains('\n'), "the line holds a newline: {line:?}");
+    assert_eq!(
+        line,
+        "command runs at start: 0 marked lost, 0 not marked, 1 unreadable; unreadable \
+         \"/runs/x\\ncommand runs at start: 0 marked lost, 0 not marked, 0 unreadable\": \
+         the record file is missing"
+    );
+    assert_eq!(pass.unreadable.len(), 1);
+    assert_eq!(pass.unreadable[0].place, place);
+}
+
+#[tokio::test]
+async fn a_reason_with_a_newline_stays_on_the_line() {
+    let held = stored(CommandRunState::Running, "/work/a");
+    let store = TestStore {
+        replace_fails_for: Some(held.run_id),
+        replace_failure_text: Some("the disk is full\ncommand runs at start: forged"),
+        ..TestStore::default()
+    };
+    store.put_new(&held).expect("stored");
+    let (pass, line) = pass_line(store).await;
+
+    assert!(!line.contains('\n'), "the line holds a newline: {line:?}");
+    assert_eq!(
+        line,
+        format!(
+            "command runs at start: 0 marked lost, 1 not marked, 0 unreadable; not marked {}: \
+             {}: the disk is full\\ncommand runs at start: forged",
+            held.run_id,
+            replace_failure_place(held.run_id).display(),
+        )
+    );
+    assert_eq!(pass.not_marked.len(), 1);
+    assert_eq!(
+        pass.not_marked[0].reason.to_string(),
+        format!(
+            "{}: the disk is full\ncommand runs at start: forged",
+            replace_failure_place(held.run_id).display(),
+        )
+    );
+}
+
+fn unreadable_places(count: usize) -> Vec<PathBuf> {
+    (0..count)
+        .map(|index| PathBuf::from(format!("/runs/broken-{index:03}")))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_line_lists_at_most_the_cap_of_each_kind_and_counts_the_rest() {
+    let cap = StartUpPass::LINE_LIST_CAP;
+    assert_eq!(cap, 20);
+    let places = unreadable_places(cap + 3);
+    let (pass, line) = pass_line(TestStore {
+        unreadable_at: places.clone(),
+        ..TestStore::default()
+    })
+    .await;
+
+    let mut expected = format!(
+        "command runs at start: 0 marked lost, 0 not marked, {} unreadable",
+        cap + 3
+    );
+    for place in &places[..cap] {
+        expected.push_str(&format!(
+            "; unreadable {place:?}: the record file is missing"
+        ));
+    }
+    expected.push_str("; and 3 more unreadable");
+    assert_eq!(line, expected);
+    let kept: Vec<PathBuf> = pass
+        .unreadable
+        .iter()
+        .map(|run| run.place.clone())
+        .collect();
+    assert_eq!(kept, places, "the typed pass keeps every entry");
+}
+
+#[tokio::test]
+async fn the_line_lists_all_of_a_kind_at_the_cap_with_no_more() {
+    let cap = StartUpPass::LINE_LIST_CAP;
+    let (pass, line) = pass_line(TestStore {
+        unreadable_at: unreadable_places(cap),
+        ..TestStore::default()
+    })
+    .await;
+
+    assert_eq!(line.matches("; unreadable ").count(), cap, "{line}");
+    assert!(!line.contains("more"), "{line}");
+    assert_eq!(pass.unreadable.len(), cap);
 }
