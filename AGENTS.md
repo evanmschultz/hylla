@@ -315,6 +315,12 @@ Source: developer answer A on f3f1bf26-c5de-4616-a01d-ef50db1c5c17.
 
 Source: developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph).
 
+## shared: note every card edit
+
+When you change a card's title or text, add one short comment in the same turn: what changed, with a short before and after. Add one 'See what changed' link when the board has it. This holds for every card edit. A new comment, a move or an answer needs no note.
+
+Source: developer on q-ledger-progress-change-notes-2026-10-31 ("Any edit, gets this treatment. NOT any new thread comment") and on q-card-edit-line-links-2026-10-31 ("One link is fine for now").
+
 ## shared: keep owned work in its true state
 
 Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.
@@ -441,11 +447,11 @@ Only heavy runs wait: the machine file lists them. Each agent runs one at a time
 
 A real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.
 
-Source: developer on ALMANAC, 2026-10-24 ("What the fuck else are we stupidly queueing when load doesn't affect them?").
+Source: developer, 2026-10-24 ("What the fuck else are we stupidly queueing when load doesn't affect them?").
 
 ## shared: a failing test means we built something wrong
 
-Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out, once, alone, and still suspect the code. Never raise a timeout or wait for a quiet machine.
+Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. Never raise a timeout or wait for a quiet machine.
 
 ## shared: build what a good engineer would
 
