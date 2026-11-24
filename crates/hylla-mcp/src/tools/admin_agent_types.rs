@@ -181,7 +181,8 @@ pub struct AgentTypeDeclarationWire {
     pub constitutions: Vec<String>,
     /// The name of a declared lagom ceiling, such as `builder`.
     pub lagom_limit: String,
-    /// The name of a start profile.
+    /// The name of a start profile, or empty for a type no launcher starts. A
+    /// name no start profile has is refused.
     pub profile: String,
     /// First-prompt part names, in order.
     pub prompt_parts: Vec<String>,
@@ -248,7 +249,7 @@ pub struct AgentTypeOutput {
     pub constitutions: Vec<String>,
     /// The name of the lagom ceiling.
     pub lagom_limit: String,
-    /// The name of the start profile.
+    /// The name of the start profile, or empty for a type no launcher starts.
     pub profile: String,
     /// First-prompt part names, in order.
     pub prompt_parts: Vec<String>,
@@ -502,7 +503,7 @@ mod tests {
             "name": name,
             "constitutions": ["shared", "build-rules"],
             "lagom_limit": lagom_limit,
-            "profile": "start-builder",
+            "profile": "",
             "prompt_parts": ["role", "card"],
             "skills": ["build", "test"],
             "naming_rule": "builder-{n}",
@@ -893,5 +894,62 @@ mod tests {
         let data = taken.data.as_ref().expect("data");
         assert_eq!(data["hylla_error"], "agent-type-name-taken", "{taken:?}");
         assert_eq!(data["name"], "researcher-type", "{taken:?}");
+    }
+
+    /// A profile that names no start profile reaches the wire as invalid
+    /// params tagged as the caller's own declaration, and writes nothing. The
+    /// control: on a store holding the shipped start rows, `claude-code` is
+    /// saved and read back as sent.
+    #[tokio::test]
+    async fn an_unknown_start_profile_is_refused_and_a_known_one_round_trips() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_start_rows()
+            .await
+            .expect("seed the start rows");
+        let server = orch_server(db.clone()).await;
+        let mut declared = wire("profile-type", "builder");
+        declared.profile = "no-such-profile".to_owned();
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: declared,
+            })
+            .await
+            .expect_err("an unknown start profile must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "invalid-declaration", "{err:?}");
+        assert!(err.message.contains("no-such-profile"), "{err:?}");
+        assert!(
+            db.agent_type_list(None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused entry wrote a row"
+        );
+
+        let mut declared = wire("profile-type", "builder");
+        declared.profile = "claude-code".to_owned();
+        let created = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: declared,
+            })
+            .await
+            .expect("control: a shipped start profile exists")
+            .agent_type;
+        assert_eq!(created.profile, "claude-code");
+        let got = server
+            .run_admin_agent_type_get(AdminAgentTypeGetParams {
+                id: Some(created.id),
+                name: None,
+            })
+            .await
+            .expect("get")
+            .agent_type
+            .expect("found");
+        assert_eq!(got.profile, "claude-code");
     }
 }

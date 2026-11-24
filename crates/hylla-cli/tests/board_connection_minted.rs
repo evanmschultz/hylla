@@ -224,7 +224,7 @@ async fn stored_type(settings: &SettingsDb, name: &str, limit: &str) -> String {
         name: name.to_owned(),
         constitutions: Vec::new(),
         lagom_limit: limit.to_owned(),
-        profile: "start-builder".to_owned(),
+        profile: String::new(),
         prompt_parts: Vec::new(),
         skills: Vec::new(),
         naming_rule: "{type}-{n}".to_owned(),

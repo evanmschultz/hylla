@@ -142,6 +142,7 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
             required(&[&[Text("tool")]]),
             optional(&[&[Slot("model")], &[Text("--")]]),
             optional(&[&[Slot("prompt")]]),
+            required(&[&[Text("--last")]]),
         ],
     };
     assert_eq!(
@@ -200,6 +201,7 @@ fn data_cannot_supply_the_guard_or_program() {
             &[Text("tool")],
             &[Slot("model")],
             &[Slot("prompt")],
+            &[Text("--last")],
         ])],
     };
     assert_eq!(
@@ -207,6 +209,15 @@ fn data_cannot_supply_the_guard_or_program() {
         Failure::PromptPosition
     );
     for prefix in ["--", "--=", "---p=", "--p_q=", "--é=", "x--p="] {
+        let parts = [Text(prefix), Slot("prompt")];
+        let words: [Argument<'_>; 3] = [&[Text("tool")], &parts, &[Text("--last")]];
+        let t = Template {
+            before: "",
+            components: &[required(&words)],
+        };
+        assert_eq!(t.validate().unwrap_err().failure, Failure::PromptPosition);
+    }
+    for prefix in ["--", "--=", "---p=", "--p_q=", "--é="] {
         let parts = [Text(prefix), Slot("prompt")];
         let words: [Argument<'_>; 2] = [&[Text("tool")], &parts];
         let t = Template {
@@ -223,6 +234,49 @@ fn data_cannot_supply_the_guard_or_program() {
         ],
     };
     assert_eq!(t.validate().unwrap_err().failure, Failure::Program);
+}
+
+/// A first prompt typed as the last word needs no `--` before it, as a person
+/// types it; its value may not start with a dash, so it cannot become a flag.
+/// Control: drop the `arg.starts_with('-')` refusal in `Template::words` and
+/// the dash case passes; drop the `ends_line` allowance and the plain case
+/// fails.
+#[test]
+fn a_last_word_prompt_needs_no_guard_but_may_not_start_with_a_dash() {
+    let template = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")], &[Text("--name")], &[Slot("name")]]),
+            optional(&[&[Slot("prompt")]]),
+        ],
+    };
+    assert_eq!(template.validate(), Ok(()));
+    let mut values = Values {
+        name: Some("b1"),
+        prompt: Some("Read your card."),
+        ..Values::default()
+    };
+    assert_eq!(
+        template.words(&values).unwrap(),
+        [
+            (0, "tool".to_owned()),
+            (0, "--name".to_owned()),
+            (0, "b1".to_owned()),
+            (1, "Read your card.".to_owned()),
+        ]
+    );
+    for dashed in ["-p", "--dangerously-skip-permissions"] {
+        values.prompt = Some(dashed);
+        assert_eq!(
+            template.words(&values).unwrap_err(),
+            ArgumentError {
+                location: Location::Argument(1, 0),
+                failure: Failure::PromptPosition,
+            }
+        );
+    }
+    values.prompt = None;
+    assert_eq!(template.words(&values).unwrap().len(), 3);
 }
 
 #[test]
