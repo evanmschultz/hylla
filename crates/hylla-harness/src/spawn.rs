@@ -30,7 +30,10 @@
 //! - **Verbatim transcript.** Every byte the child writes to stdout is teed to
 //!   `transcript.ndjson` EXACTLY as received (no line-normalization, no loss) for
 //!   the audit trail, while the same stream is line-split and fed to a
-//!   [`LineParser`] that folds it into normalized [`RunEvent`]s.
+//!   [`LineParser`] that folds it into normalized [`RunEvent`]s. Two options in
+//!   [`crate::spawn::TranscriptOptions`], both off by default, also write the child's
+//!   stderr into the transcript and cap the bytes the transcript keeps; the engine
+//!   still reads both pipes to their end, so a capped child never blocks on a full pipe.
 //!
 //! Concurrency across concurrent runs is bounded by a [`Semaphore`]; the permit
 //! is held for the full spawn→reap lifetime so at most `max_concurrency` children
@@ -38,7 +41,7 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
@@ -46,7 +49,7 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::outcome::{CapturedStderr, OutcomeStatus, RunEvent, RunOutcome, Usage};
@@ -98,6 +101,14 @@ impl<T> AbortOnDropJoinHandle<T> {
     /// [`Drop::drop`] or after an explicit abort elsewhere).
     fn abort(&self) {
         self.0.abort();
+    }
+
+    /// Abort the task and wait until it has stopped, so it writes nothing after the
+    /// run returns.
+    async fn stop(&mut self) {
+        self.0.abort();
+        // An aborted task: its JoinError is expected and holds nothing to keep.
+        let _ = (&mut self.0).await;
     }
 }
 
@@ -191,6 +202,47 @@ pub struct SpawnRequest {
     /// Transcript sink — child stdout is appended here verbatim. Normally the
     /// seeded run dir's [`SeededRunDir::transcript`] (exists + fsynced).
     pub transcript: Utf8PathBuf,
+    /// What else goes into the transcript and how much of it is kept. The default
+    /// writes stdout only, with no cap.
+    pub output: TranscriptOptions,
+}
+
+/// Two options on what the transcript receives. Both are off by default, and then
+/// the transcript holds every stdout byte and nothing else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TranscriptOptions {
+    /// Write the child's stderr into the transcript too, verbatim, as it arrives.
+    ///
+    /// Each stream keeps its own byte order. Between the streams the transcript
+    /// holds the chunks in the order their drains reached the write lock after
+    /// reading them; the lock is first come, first served. A chunk of one stream is
+    /// never split by the other: every chunk is written whole under that lock.
+    /// The parser still sees stdout only, and [`RunOutcome::stderr`] is filled as
+    /// when this is off.
+    pub stderr_into_transcript: bool,
+    /// Keep at most this many bytes of child output in the transcript. With
+    /// [`Self::stderr_into_transcript`] on, both streams count against it together.
+    ///
+    /// Past the cap the engine keeps reading both pipes to their end and drops what
+    /// does not fit, so the child never blocks because the file is full. A chunk that
+    /// crosses the cap is cut at the cap, so a cut run adds exactly this many bytes
+    /// to the transcript. The parser still receives every stdout line: the cap limits the file,
+    /// not the parse. `None` keeps every byte.
+    pub byte_cap: Option<u64>,
+}
+
+/// What the transcript received during one run: the counts a caller records.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TranscriptCapture {
+    /// Bytes of child output this run handed to the transcript. When [`Self::cut`]
+    /// is true this equals the cap. After an I/O error it can exceed what reached
+    /// the file.
+    pub bytes_written: u64,
+    /// Bytes the child wrote to the captured streams (stdout, and stderr when
+    /// [`TranscriptOptions::stderr_into_transcript`] is on), kept or not.
+    pub bytes_seen: u64,
+    /// The byte cap dropped at least one byte.
+    pub cut: bool,
 }
 
 impl std::fmt::Debug for SpawnRequest {
@@ -207,6 +259,7 @@ impl std::fmt::Debug for SpawnRequest {
             .field("cwd", &self.cwd)
             .field("timeout_ms", &self.timeout_ms)
             .field("transcript", &self.transcript)
+            .field("output", &self.output)
             .finish()
     }
 }
@@ -236,6 +289,7 @@ impl SpawnRequest {
             cwd: profile.cwd.clone().unwrap_or_else(|| dir.workspace()),
             timeout_ms: profile.timeout_ms,
             transcript: dir.transcript(),
+            output: TranscriptOptions::default(),
         }
     }
 }
@@ -320,6 +374,16 @@ pub struct TracedRun {
     pub result: Result<RunOutcome, SpawnError>,
     /// What became of the child process, whatever the result.
     pub fate: ChildFate,
+}
+
+/// A traced run together with what its transcript received.
+#[derive(Debug)]
+pub struct CapturedRun {
+    /// Exactly what [`SpawnEngine::run_traced`] returns for the same run.
+    pub traced: TracedRun,
+    /// The transcript's counts as the run returns, whatever the result. All zero when
+    /// the transcript was never opened.
+    pub capture: TranscriptCapture,
 }
 
 /// Bounded headless spawn engine.
@@ -415,15 +479,37 @@ impl SpawnEngine {
         cancel: CancellationToken,
         spawned: Option<oneshot::Sender<()>>,
     ) -> TracedRun {
+        self.run_captured(req, parser, cancel, spawned).await.traced
+    }
+
+    /// Drive `req` exactly as [`Self::run_traced`] does, and also say what the
+    /// transcript received: the bytes kept, the bytes seen, and whether the cap cut it.
+    pub async fn run_captured(
+        &self,
+        req: SpawnRequest,
+        parser: Box<dyn LineParser>,
+        cancel: CancellationToken,
+        spawned: Option<oneshot::Sender<()>>,
+    ) -> CapturedRun {
         let mut fate = ChildFate::NeverSpawned;
+        let mut sink = None;
         let result = self
-            .run_inner(req, parser, cancel, spawned, &mut fate)
+            .run_inner(req, parser, cancel, spawned, &mut fate, &mut sink)
             .await;
-        TracedRun { result, fate }
+        let capture = match sink.as_deref() {
+            Some(sink) => sink.settle().await,
+            None => TranscriptCapture::default(),
+        };
+        CapturedRun {
+            traced: TracedRun { result, fate },
+            capture,
+        }
     }
 
     /// The run itself. It writes the child's fate through `fate` at the points where the
-    /// fate changes, so every return path carries the right fate without naming it.
+    /// fate changes, so every return path carries the right fate without naming it. It
+    /// hands the transcript sink out through `sink_out` once the file is open, so the
+    /// caller can read its counts on every return path.
     async fn run_inner(
         &self,
         req: SpawnRequest,
@@ -431,6 +517,7 @@ impl SpawnEngine {
         cancel: CancellationToken,
         spawned: Option<oneshot::Sender<()>>,
         fate: &mut ChildFate,
+        sink_out: &mut Option<Arc<TranscriptSink>>,
     ) -> Result<RunOutcome, SpawnError> {
         if req.argv.is_empty() {
             return Err(SpawnError::EmptyArgv);
@@ -475,6 +562,8 @@ impl SpawnEngine {
             .open(req.transcript.as_std_path())
             .await
             .map_err(|source| SpawnError::Io { source })?;
+        let sink = Arc::new(TranscriptSink::new(transcript, req.output.byte_cap));
+        *sink_out = Some(Arc::clone(&sink));
 
         let mut child = build_command(&req)
             .spawn()
@@ -501,19 +590,24 @@ impl SpawnEngine {
             .expect("child stderr is piped in build_command");
 
         // Drain runs concurrently with the deadline/cancel race so a chatty child
-        // can't fill the pipe and deadlock us. It owns stdout + the transcript
-        // file + the parser, returning the folded events at EOF. Wrapped in an
-        // abort-on-drop guard: a bare `JoinHandle` merely DETACHES on drop, so
+        // can't fill the pipe and deadlock us. It owns stdout + the parser and
+        // writes through the transcript sink, returning the folded events at EOF.
+        // Wrapped in an abort-on-drop guard: a bare `JoinHandle` merely DETACHES on drop, so
         // the `child.wait()` `?` early-return below (or any external drop of
         // this run future) would otherwise leak the task holding stdout +
         // the transcript file open. Explicit abort+join on the elapsed legs
         // stays — `abort()` is idempotent, so this composes safely with them.
-        let mut drain =
-            AbortOnDropJoinHandle(tokio::spawn(drain_stdout(stdout, transcript, parser)));
+        let mut drain = AbortOnDropJoinHandle(tokio::spawn(drain_stdout(
+            stdout,
+            Arc::clone(&sink),
+            parser,
+        )));
         // Same reason stdout is drained concurrently: a child that fills the
-        // stderr pipe while we wait on exit would deadlock. Separate task, and
-        // its bytes never touch the transcript.
-        let mut errdrain = AbortOnDropJoinHandle(tokio::spawn(drain_stderr(stderr)));
+        // stderr pipe while we wait on exit would deadlock. Separate task; its
+        // bytes reach the transcript only when the request asks for it.
+        let wants_stderr = req.output.stderr_into_transcript;
+        let err_sink = wants_stderr.then(|| Arc::clone(&sink));
+        let mut errdrain = AbortOnDropJoinHandle(tokio::spawn(drain_stderr(stderr, err_sink)));
 
         let reason = {
             let deadline = tokio::time::sleep(Duration::from_millis(req.timeout_ms));
@@ -570,6 +664,7 @@ impl SpawnEngine {
                         // Aborted task: JoinError(Cancelled) expected, nothing to
                         // salvage — awaited only to guarantee it has stopped.
                         let _ = (&mut drain).await;
+                        errdrain.stop().await;
                         return Err(e);
                     }
                 }
@@ -586,17 +681,23 @@ impl SpawnEngine {
         // the abort loses nothing. JoinError only on panic/abort; surface as io.
         let (events, drain_err) =
             match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut drain).await {
-                Ok(joined) => joined.map_err(|e| SpawnError::Io {
-                    source: std::io::Error::other(e),
-                })?,
+                Ok(Ok(drained)) => drained,
+                Ok(Err(e)) => {
+                    errdrain.stop().await;
+                    return Err(SpawnError::Io {
+                        source: std::io::Error::other(e),
+                    });
+                }
                 Err(_elapsed) => {
                     drain.abort();
                     // Aborted task: awaited only to guarantee it has stopped.
                     let _ = (&mut drain).await;
+                    errdrain.stop().await;
                     return Err(SpawnError::DrainTimeout);
                 }
             };
         if let Some(source) = drain_err {
+            errdrain.stop().await;
             return Err(SpawnError::Io { source });
         }
 
@@ -707,7 +808,8 @@ async fn bounded_reap(
 ///
 /// stderr is PIPED, not nulled: a non-zero exit is an `Ok` [`RunOutcome`], so
 /// discarding it would leave a failed agent reporting an exit code and nothing
-/// else. It is drained into [`RunOutcome::stderr`], never the transcript.
+/// else. It is drained into [`RunOutcome::stderr`], and into the transcript only
+/// when [`TranscriptOptions::stderr_into_transcript`] is on.
 fn build_command(req: &SpawnRequest) -> Command {
     let mut cmd = Command::new(&req.argv[0]);
     cmd.args(&req.argv[1..])
@@ -726,15 +828,90 @@ fn build_command(req: &SpawnRequest) -> Command {
     cmd
 }
 
+/// The transcript file, shared by the stdout drain and, when
+/// [`TranscriptOptions::stderr_into_transcript`] is on, the stderr drain.
+///
+/// Every chunk is written whole while one lock is held, so a chunk of one stream
+/// is never split by the other. The lock is fair (first come, first served), so
+/// between the streams the file keeps the order in which the drains reached the
+/// lock after reading their chunks. The counts change only under the lock; they are atomics so a caller can
+/// read them without it, even after a drain was aborted.
+struct TranscriptSink {
+    file: Mutex<tokio::fs::File>,
+    /// [`TranscriptOptions::byte_cap`].
+    cap: Option<u64>,
+    written: AtomicU64,
+    seen: AtomicU64,
+    cut: AtomicBool,
+}
+
+impl TranscriptSink {
+    fn new(file: tokio::fs::File, cap: Option<u64>) -> Self {
+        Self {
+            file: Mutex::new(file),
+            cap,
+            written: AtomicU64::new(0),
+            seen: AtomicU64::new(0),
+            cut: AtomicBool::new(false),
+        }
+    }
+
+    /// Count `chunk` as seen and write as much of it as the cap leaves room for.
+    /// Past the cap nothing is written and the call returns at once, so the drain
+    /// that called it goes on reading its pipe.
+    async fn write_chunk(&self, chunk: &[u8]) -> std::io::Result<()> {
+        let mut file = self.file.lock().await;
+        self.seen.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+        let keep = match self.cap {
+            None => chunk.len(),
+            Some(cap) => {
+                let room = cap.saturating_sub(self.written.load(Ordering::SeqCst));
+                usize::try_from(room).map_or(chunk.len(), |room| room.min(chunk.len()))
+            }
+        };
+        if keep < chunk.len() {
+            self.cut.store(true, Ordering::SeqCst);
+        }
+        if keep > 0 {
+            file.write_all(&chunk[..keep]).await?;
+            self.written.fetch_add(keep as u64, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// Wait until every write so far has reached the file.
+    async fn flush(&self) -> std::io::Result<()> {
+        self.file.lock().await.flush().await
+    }
+
+    /// Wait for every write already handed to the file, then read the counts. The
+    /// run has stopped both drains by then, so the counts match the file unless a
+    /// write failed.
+    async fn settle(&self) -> TranscriptCapture {
+        // A flush error was already returned by the drain that met it.
+        let _ = self.flush().await;
+        self.capture()
+    }
+
+    fn capture(&self) -> TranscriptCapture {
+        TranscriptCapture {
+            bytes_written: self.written.load(Ordering::SeqCst),
+            bytes_seen: self.seen.load(Ordering::SeqCst),
+            cut: self.cut.load(Ordering::SeqCst),
+        }
+    }
+}
+
 /// Tee child stdout to the transcript VERBATIM while folding complete lines
 /// through `parser`. Returns the folded events plus any I/O error (returned
 /// alongside, not via `Result`, so a mid-stream failure still yields the events
-/// captured up to that point). Bytes hit the transcript exactly as received;
-/// only the parser's view is line-split (and newline-trimmed) — the transcript
-/// keeps every original byte, including blank lines and the final newline.
+/// captured up to that point). Bytes hit the transcript exactly as received, up to
+/// the sink's cap; only the parser's view is line-split (and newline-trimmed) — the
+/// transcript keeps every original byte, including blank lines and the final
+/// newline. The parser gets every line, cap or no cap.
 async fn drain_stdout(
     mut stdout: tokio::process::ChildStdout,
-    mut transcript: tokio::fs::File,
+    transcript: Arc<TranscriptSink>,
     mut parser: Box<dyn LineParser>,
 ) -> (Vec<RunEvent>, Option<std::io::Error>) {
     let mut events = Vec::new();
@@ -748,7 +925,7 @@ async fn drain_stdout(
             Err(e) => break Some(e),
         };
         let chunk = &buf[..n];
-        if let Err(e) = transcript.write_all(chunk).await {
+        if let Err(e) = transcript.write_chunk(chunk).await {
             break Some(e);
         }
         for &b in chunk {
@@ -773,10 +950,13 @@ async fn drain_stdout(
 
 /// Drain child stderr into a BOUNDED tail, counting whatever the bound drops.
 /// Returns the capture plus any I/O error alongside (not via `Result`) so a
-/// mid-stream failure still yields the bytes read so far. Never touches the
-/// transcript: stdout is the audit stream, stderr is the diagnostic.
+/// mid-stream failure still yields the bytes read so far. With no `transcript` it
+/// never touches the file: stdout is the audit stream, stderr is the diagnostic.
+/// With one (the request asked for stderr in the transcript) each chunk is also
+/// written there, after the tail took it, so the tail is filled exactly as without.
 async fn drain_stderr(
     mut stderr: tokio::process::ChildStderr,
+    transcript: Option<Arc<TranscriptSink>>,
 ) -> (CapturedStderr, Option<std::io::Error>) {
     let mut tail: Vec<u8> = Vec::new();
     let mut truncated_bytes: u64 = 0;
@@ -794,6 +974,15 @@ async fn drain_stderr(
             tail.drain(..drop_n);
             truncated_bytes += drop_n as u64;
         }
+        if let Some(sink) = &transcript
+            && let Err(e) = sink.write_chunk(&buf[..n]).await
+        {
+            break Some(e);
+        }
+    };
+    let flush_err = match &transcript {
+        Some(sink) => sink.flush().await.err(),
+        None => None,
     };
 
     (
@@ -803,7 +992,7 @@ async fn drain_stderr(
             text: String::from_utf8_lossy(&tail).into_owned(),
             truncated_bytes,
         },
-        io_err,
+        io_err.or(flush_err),
     )
 }
 
@@ -1029,6 +1218,7 @@ mod tests {
             cwd: dir.workspace(),
             timeout_ms,
             transcript: dir.transcript(),
+            output: TranscriptOptions::default(),
         }
     }
 
@@ -1049,6 +1239,7 @@ mod tests {
             cwd: Utf8PathBuf::from("/work/run"),
             timeout_ms: 120_000,
             transcript: Utf8PathBuf::from("/work/run/transcript.jsonl"),
+            output: TranscriptOptions::default(),
         };
 
         for rendered in [format!("{r:?}"), format!("{r:#?}")] {
@@ -2119,5 +2310,286 @@ mod tests {
         // env_clear ⇒ HYLLA_LEAK unset in the child ⇒ empty expansion.
         assert_eq!(bytes, b"[]", "child must not inherit parent env");
         assert_eq!(out.status, OutcomeStatus::Success);
+    }
+
+    /// A request running `script` under `sh` with the given transcript options. The
+    /// deadline only turns a hang (a child blocked on a full pipe) into a loud
+    /// `TimedOut`; no assertion depends on how fast the host is.
+    fn opts_req(dir: &SeededRunDir, script: &str, output: TranscriptOptions) -> SpawnRequest {
+        let mut r = req(dir, vec!["sh", "-c", script], 60_000);
+        r.output = output;
+        r
+    }
+
+    /// Run `r` through `run_captured`; return the outcome, the counts and the file.
+    async fn run_capturing(
+        dir: &SeededRunDir,
+        r: SpawnRequest,
+    ) -> (RunOutcome, TranscriptCapture, Vec<u8>) {
+        let captured = SpawnEngine::new(1)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+        let out = captured.traced.result.expect("run");
+        let bytes = tokio::fs::read(dir.transcript().as_std_path())
+            .await
+            .expect("read transcript");
+        (out, captured.capture, bytes)
+    }
+
+    #[tokio::test]
+    async fn both_options_off_keep_stderr_out_of_the_transcript() {
+        let (_tmp, dir) = seeded("eo-off").await;
+        let r = opts_req(
+            &dir,
+            "printf 'out\\n'; printf 'err\\n' >&2",
+            TranscriptOptions::default(),
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(bytes, b"out\n");
+        assert_eq!(out.stderr.text, "err\n");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 4,
+                cut: false,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn stderr_option_writes_both_streams_into_the_transcript_in_their_own_order() {
+        let (_tmp, dir) = seeded("eo-stderr").await;
+        let script = "i=0; while [ $i -lt 200 ]; do \
+                      printf 'o%d\\n' $i; printf 'e%d\\n' $i >&2; i=$((i+1)); done";
+        let r = opts_req(
+            &dir,
+            script,
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: None,
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        let text = String::from_utf8(bytes.clone()).expect("utf8 transcript");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 400, "every line of both streams: {text}");
+        let expect_o: Vec<String> = (0..200).map(|i| format!("o{i}")).collect();
+        let expect_e: Vec<String> = (0..200).map(|i| format!("e{i}")).collect();
+        let got_o: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|l| l.starts_with('o'))
+            .collect();
+        let got_e: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|l| l.starts_with('e'))
+            .collect();
+        assert_eq!(got_o, expect_o, "stdout keeps its own order");
+        assert_eq!(got_e, expect_e, "stderr keeps its own order");
+
+        // The tail is filled as when the option is off; the parser sees stdout only.
+        let tail: String = expect_e.iter().map(|l| format!("{l}\n")).collect();
+        assert_eq!(out.stderr.text, tail);
+        assert_eq!(out.stderr.truncated_bytes, 0);
+        let parsed: Vec<RunEvent> = expect_o
+            .iter()
+            .map(|l| RunEvent::Raw {
+                value: serde_json::json!({ "line": l }),
+            })
+            .collect();
+        assert_eq!(out.events, parsed);
+
+        let len = bytes.len() as u64;
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: len,
+                bytes_seen: len,
+                cut: false,
+            }
+        );
+    }
+
+    /// A child writes 1 MiB to each stream against a small cap. It can only exit
+    /// by itself if the engine went on reading both pipes past the cap: a pipe
+    /// holds far less than 1 MiB, so a stopped reader leaves it blocked until the
+    /// deadline, which reads as `TimedOut`.
+    #[tokio::test]
+    async fn cap_cuts_the_file_and_the_child_is_drained_to_its_end() {
+        let (_tmp, dir) = seeded("eo-cap").await;
+        let mib: u64 = 1024 * 1024;
+        let cap: u64 = 1000;
+        let script = format!("yes a | head -c {mib}; yes b | head -c {mib} >&2");
+        let r = opts_req(
+            &dir,
+            &script,
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: Some(cap),
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(
+            out.status,
+            OutcomeStatus::Success,
+            "the child exited by itself"
+        );
+        assert_eq!(bytes.len() as u64, cap, "a cut file holds exactly the cap");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: cap,
+                bytes_seen: 2 * mib,
+                cut: true,
+            }
+        );
+        // The tail still holds the end of stderr, as with no cap.
+        assert!(out.stderr.text.ends_with("b\n"), "{:?}", out.stderr.text);
+        assert_eq!(
+            out.stderr.truncated_bytes + out.stderr.text.len() as u64,
+            mib
+        );
+    }
+
+    #[tokio::test]
+    async fn cap_not_reached_is_not_cut() {
+        let (_tmp, dir) = seeded("eo-cap-room").await;
+        let r = opts_req(
+            &dir,
+            "printf 'hello\\n'; printf 'x\\n' >&2",
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: Some(1_000_000),
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(bytes.len(), 8, "{bytes:?}");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 8,
+                bytes_seen: 8,
+                cut: false,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_crossing_the_cap_is_cut_at_the_cap() {
+        let (_tmp, dir) = seeded("eo-cross").await;
+        let r = opts_req(
+            &dir,
+            "printf 'abcdefghij'",
+            TranscriptOptions {
+                stderr_into_transcript: false,
+                byte_cap: Some(4),
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(bytes, b"abcd");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 10,
+                cut: true,
+            }
+        );
+    }
+
+    /// The same rule at the sink, with chunk edges fixed by the test rather than by
+    /// how the pipe was read: the second chunk crosses the cap and is cut there, and
+    /// a chunk past the cap writes nothing.
+    #[tokio::test]
+    async fn sink_cuts_the_crossing_chunk_at_the_cap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("t");
+        let file = tokio::fs::File::create(&path).await.expect("create");
+        let sink = TranscriptSink::new(file, Some(5));
+        sink.write_chunk(b"abc").await.expect("write");
+        sink.write_chunk(b"defg").await.expect("write");
+        sink.write_chunk(b"hi").await.expect("write");
+        sink.flush().await.expect("flush");
+
+        assert_eq!(tokio::fs::read(&path).await.expect("read"), b"abcde");
+        assert_eq!(
+            sink.capture(),
+            TranscriptCapture {
+                bytes_written: 5,
+                bytes_seen: 9,
+                cut: true,
+            }
+        );
+    }
+
+    /// Output that fills the cap exactly is not cut; the next byte is.
+    #[tokio::test]
+    async fn sink_filled_to_the_cap_exactly_is_not_cut() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("t");
+        let file = tokio::fs::File::create(&path).await.expect("create");
+        let sink = TranscriptSink::new(file, Some(4));
+        sink.write_chunk(b"ab").await.expect("write");
+        sink.write_chunk(b"cd").await.expect("write");
+        sink.flush().await.expect("flush");
+
+        assert_eq!(tokio::fs::read(&path).await.expect("read"), b"abcd");
+        assert_eq!(
+            sink.capture(),
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 4,
+                cut: false,
+            }
+        );
+
+        sink.write_chunk(b"e").await.expect("write");
+        sink.flush().await.expect("flush");
+        assert_eq!(tokio::fs::read(&path).await.expect("read"), b"abcd");
+        assert_eq!(
+            sink.capture(),
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 5,
+                cut: true,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn parser_gets_every_stdout_line_when_the_file_is_cut() {
+        let (_tmp, dir) = seeded("eo-parse").await;
+        let script = "i=0; while [ $i -lt 1000 ]; do echo \"line $i\"; i=$((i+1)); done";
+        let r = opts_req(
+            &dir,
+            script,
+            TranscriptOptions {
+                stderr_into_transcript: false,
+                byte_cap: Some(16),
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(bytes, b"line 0\nline 1\nli");
+        assert!(capture.cut);
+        assert_eq!(capture.bytes_written, 16);
+        let parsed: Vec<RunEvent> = (0..1000)
+            .map(|i| RunEvent::Raw {
+                value: serde_json::json!({ "line": format!("line {i}") }),
+            })
+            .collect();
+        assert_eq!(out.events, parsed);
     }
 }

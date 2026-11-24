@@ -63,7 +63,8 @@ pub use rundir::{
 pub use seed::{SensitiveCopy, SensitiveCopyError, SpawnCredentials};
 pub use settings_boundary::{from_settings_json, to_settings_json};
 pub use spawn::{
-    ChildFate, LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest, TracedRun,
+    CapturedRun, ChildFate, LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest,
+    TracedRun, TranscriptCapture, TranscriptOptions,
 };
 pub use workflow::{
     AgentRoute, AgentRunEnd, PreparedAgentRun, WorkflowAgentSpawner, WorkflowSpawnError,
