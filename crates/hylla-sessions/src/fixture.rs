@@ -2,8 +2,10 @@
 //! [`LIFETIME`] fault places one end of a socket pair on [`LIFETIME_FD`] and
 //! keeps the other end. This daemon, and every daemon it hands over to, holds
 //! that end and exits by itself once the test's end closes. So a test that
-//! fails, or is killed, leaves no daemon and no shell behind, and nothing has
-//! to signal a pid it looked up. No release build holds any of this.
+//! fails, or is killed, leaves no daemon behind, and nothing has to signal a
+//! pid it looked up. The daemon's exit closes its terminals, so each shell
+//! gets a hang-up; a shell that ignores the hang-up outlives the test. No
+//! release build holds any of this.
 
 use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
