@@ -53,7 +53,6 @@ mod board_sessions;
 mod board_settled;
 mod board_sync;
 mod change_set;
-mod command;
 mod composite;
 mod concept_analogy;
 mod db;
@@ -151,7 +150,7 @@ pub use board_fresh_or_kept::{
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
-    BoardIdentity, BoardNames, shipped_board_aliases,
+    BoardIdentity, BoardNames, HeldBindError, shipped_board_aliases,
 };
 pub use board_queue::{
     BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,
@@ -166,12 +165,6 @@ pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use change_set::{
     DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,
     SqlRow, SqlValue,
-};
-pub use command::{
-    CommandAction, CommandAttemptId, CommandBinding, CommandContinuation, CommandControllerId,
-    CommandError, CommandEventId, CommandFingerprint, CommandOutboxEntry, CommandPrincipal,
-    CommandRequestId, CommandRunId, CommandState, CommandStepId, CommandTerminalEvidence,
-    CommandTerminalOutcome,
 };
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use declared_runs::{DeclaredRun, DeclaredRunRow};

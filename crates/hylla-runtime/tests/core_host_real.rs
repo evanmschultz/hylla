@@ -1,0 +1,739 @@
+//! The core's real host, driven through a fake clock the test sets by hand.
+//!
+//! No test sleeps to pass time: every time is a value the test sets on the fake clock. Each wait
+//! is a bounded receive that names what it waited for. A piece that blocks its thread is released
+//! by the test through a channel, and it gives up after the same bound, so no thread outlives a
+//! failed test for long.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures::channel::oneshot;
+use futures::future::BoxFuture;
+use hylla_runtime::core_host::{
+    CallKind, CoreHost, CoreRegistry, ForkLock, HostClock, HostConfig, HostLimits, HostReport,
+    ShutdownOutcome,
+};
+
+/// The failure bound of every wait. A passing test never waits this long.
+const BOUND: Duration = Duration::from_secs(10);
+
+const LONGEST: u64 = 60;
+const LIMIT: u64 = 10;
+
+fn at(secs: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(secs)
+}
+
+const T0: u64 = 1_000;
+
+#[derive(Debug, thiserror::Error)]
+#[error("the store is closed")]
+struct StoreClosed;
+
+struct FakeState {
+    now: SystemTime,
+    waiters: Vec<(SystemTime, oneshot::Sender<()>)>,
+    /// Each sleep the host asked for: the time then, and the time it asked to wake.
+    asked: Vec<(SystemTime, SystemTime)>,
+}
+
+/// A clock the test drives. A sleep completes when the test sets the time to or past it.
+struct FakeClock {
+    state: Mutex<FakeState>,
+    asked_signal: Condvar,
+}
+
+impl FakeClock {
+    fn new(now: SystemTime) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(FakeState {
+                now,
+                waiters: Vec::new(),
+                asked: Vec::new(),
+            }),
+            asked_signal: Condvar::new(),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
+        self.state.lock().expect("no test thread panicked")
+    }
+
+    fn set(&self, now: SystemTime) {
+        let mut state = self.state();
+        state.now = now;
+        let waiters = std::mem::take(&mut state.waiters);
+        for (wake, tx) in waiters {
+            if wake <= now {
+                // The host may have dropped this sleep for another one.
+                let _ = tx.send(());
+            } else {
+                state.waiters.push((wake, tx));
+            }
+        }
+    }
+
+    /// Waits until the host has asked to sleep until `wake`: it has done all it had to do.
+    fn wait_for_sleep_until(&self, wake: SystemTime) {
+        let state = self.state();
+        let (state, timeout) = self
+            .asked_signal
+            .wait_timeout_while(state, BOUND, |state| {
+                !state.asked.iter().any(|(_, asked)| *asked == wake)
+            })
+            .expect("no test thread panicked");
+        assert!(
+            !timeout.timed_out(),
+            "waited {BOUND:?} for the host to sleep until {wake:?}; it asked {:?}",
+            state.asked
+        );
+    }
+
+    /// The longest single sleep the host asked for, measured from the time it asked.
+    fn longest_sleep_asked(&self) -> Duration {
+        self.state()
+            .asked
+            .iter()
+            .map(|(now, wake)| wake.duration_since(*now).unwrap_or(Duration::ZERO))
+            .max()
+            .unwrap_or(Duration::ZERO)
+    }
+}
+
+impl HostClock for FakeClock {
+    fn now(&self) -> SystemTime {
+        self.state().now
+    }
+
+    fn sleep_until(&self, wake: SystemTime) -> BoxFuture<'static, ()> {
+        let mut state = self.state();
+        let now = state.now;
+        state.asked.push((now, wake));
+        self.asked_signal.notify_all();
+        if wake <= now {
+            return Box::pin(async {});
+        }
+        let (tx, rx) = oneshot::channel();
+        state.waiters.retain(|(_, tx)| !tx.is_canceled());
+        state.waiters.push((wake, tx));
+        Box::pin(async move {
+            // A dropped sender only happens when the clock is gone; then wake too.
+            let _ = rx.await;
+        })
+    }
+}
+
+/// The host's reports, read with a bounded wait.
+struct Reports(Receiver<HostReport>);
+
+impl Reports {
+    /// Every report up to and including the first that `done` accepts.
+    fn until(&self, what: &str, done: impl Fn(&HostReport) -> bool) -> Vec<HostReport> {
+        let mut seen = Vec::new();
+        loop {
+            match self.0.recv_timeout(BOUND) {
+                Ok(report) => {
+                    let last = done(&report);
+                    seen.push(report);
+                    if last {
+                        return seen;
+                    }
+                }
+                Err(_) => panic!("waited {BOUND:?} for {what}; saw {seen:?}"),
+            }
+        }
+    }
+
+    /// Every report up to the point where one report met `first` and one met `second`, in any
+    /// order.
+    fn until_both(
+        &self,
+        what: &str,
+        first: impl Fn(&HostReport) -> bool,
+        second: impl Fn(&HostReport) -> bool,
+    ) -> Vec<HostReport> {
+        let mut seen: Vec<HostReport> = Vec::new();
+        while !(seen.iter().any(&first) && seen.iter().any(&second)) {
+            match self.0.recv_timeout(BOUND) {
+                Ok(report) => seen.push(report),
+                Err(_) => panic!("waited {BOUND:?} for {what}; saw {seen:?}"),
+            }
+        }
+        seen
+    }
+
+    /// Every report that has arrived so far, without waiting.
+    fn drain(&self) -> Vec<HostReport> {
+        self.0.try_iter().collect()
+    }
+}
+
+fn ran(report: &HostReport, name: &str, kind: CallKind) -> bool {
+    matches!(report, HostReport::Ran { piece, call, .. } if *piece == name && *call == kind)
+}
+
+fn woke(report: &HostReport, secs: u64) -> bool {
+    matches!(report, HostReport::Woke { at: woke_at } if *woke_at == at(secs))
+}
+
+fn overdue(report: &HostReport, name: &str) -> bool {
+    matches!(report, HostReport::Overdue { piece, .. } if *piece == name)
+}
+
+fn limits() -> HostLimits {
+    HostLimits {
+        longest_sleep: Duration::from_secs(LONGEST),
+        piece_limit: Duration::from_secs(LIMIT),
+        // Real time: shutdown waits this long for a piece that still blocks.
+        shutdown_limit: Duration::from_secs(1),
+    }
+}
+
+fn spawn(registry: CoreRegistry, clock: &Arc<FakeClock>) -> (CoreHost, Reports) {
+    spawn_with_lock(registry, clock, ForkLock::new())
+}
+
+fn spawn_with_lock(
+    registry: CoreRegistry,
+    clock: &Arc<FakeClock>,
+    fork_lock: ForkLock,
+) -> (CoreHost, Reports) {
+    let (tx, rx) = mpsc::channel();
+    let config = HostConfig {
+        limits: limits(),
+        clock: Arc::clone(clock) as Arc<dyn HostClock>,
+        report: Box::new(move |report| {
+            // The test may have stopped reading; the report is then dropped.
+            let _ = tx.send(report);
+        }),
+        fork_lock,
+    };
+    let host = CoreHost::spawn(registry, config).expect("the host starts");
+    (host, Reports(rx))
+}
+
+fn stop(host: CoreHost) {
+    assert_eq!(host.shutdown(), ShutdownOutcome::Finished);
+}
+
+type Seen = Arc<Mutex<Vec<SystemTime>>>;
+
+fn seen() -> Seen {
+    Arc::new(Mutex::new(Vec::new()))
+}
+
+fn read(seen: &Seen) -> Vec<SystemTime> {
+    seen.lock().expect("no test thread panicked").clone()
+}
+
+/// Registers a tick under `piece` that records each time it is given and wants `wake`.
+fn record_tick(
+    registry: &mut CoreRegistry,
+    piece: &'static str,
+    seen: &Seen,
+    wake: Option<SystemTime>,
+) {
+    let seen = Arc::clone(seen);
+    registry.on_tick(piece, move |now| {
+        let seen = Arc::clone(&seen);
+        async move {
+            seen.lock().expect("no test thread panicked").push(now);
+            Ok::<_, StoreClosed>(wake)
+        }
+    });
+}
+
+/// A gate a piece blocks its thread on until the test opens it, or the bound passes.
+#[derive(Clone)]
+struct Gate {
+    entered: Arc<Mutex<Sender<()>>>,
+    open: Arc<Mutex<Receiver<()>>>,
+}
+
+struct GateKeys {
+    entered: Receiver<()>,
+    open: Sender<()>,
+}
+
+impl GateKeys {
+    fn wait_entered(&self, what: &str) {
+        self.entered
+            .recv_timeout(BOUND)
+            .unwrap_or_else(|_| panic!("waited {BOUND:?} for {what} to block"));
+    }
+
+    fn open(&self) {
+        self.open.send(()).expect("the blocked piece still waits");
+    }
+}
+
+fn gate() -> (Gate, GateKeys) {
+    let (entered_tx, entered) = mpsc::channel();
+    let (open, open_rx) = mpsc::channel();
+    (
+        Gate {
+            entered: Arc::new(Mutex::new(entered_tx)),
+            open: Arc::new(Mutex::new(open_rx)),
+        },
+        GateKeys { entered, open },
+    )
+}
+
+impl Gate {
+    /// Blocks this thread, with no await, until the test opens the gate.
+    fn block(&self) {
+        let _ = self
+            .entered
+            .lock()
+            .expect("no test thread panicked")
+            .send(());
+        let _ = self
+            .open
+            .lock()
+            .expect("no test thread panicked")
+            .recv_timeout(BOUND);
+    }
+}
+
+/// Registers a tick under `piece` whose first call blocks on `gate`; later calls return at once.
+/// `calls` counts every call.
+fn blocking_tick(
+    registry: &mut CoreRegistry,
+    piece: &'static str,
+    gate: &Gate,
+    calls: &Arc<AtomicUsize>,
+) {
+    let gate = gate.clone();
+    let calls = Arc::clone(calls);
+    registry.on_tick(piece, move |_| {
+        let gate = gate.clone();
+        let calls = Arc::clone(&calls);
+        async move {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                gate.block();
+            }
+            Ok::<_, StoreClosed>(None)
+        }
+    });
+}
+
+#[test]
+fn the_starts_run_once_then_a_tick_comes_at_the_time_asked_and_not_before() {
+    let clock = FakeClock::new(at(T0));
+    let starts = seen();
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    let start_seen = Arc::clone(&starts);
+    registry.on_start("reminders", move |now| {
+        let start_seen = Arc::clone(&start_seen);
+        async move {
+            start_seen
+                .lock()
+                .expect("no test thread panicked")
+                .push(now);
+            Ok::<_, StoreClosed>(Some(now + Duration::from_secs(30)))
+        }
+    });
+    record_tick(&mut registry, "reminders", &ticks, None);
+    let (host, reports) = spawn(registry, &clock);
+
+    let first = reports.until("the start to run", |r| ran(r, "reminders", CallKind::Start));
+    assert!(matches!(first[0], HostReport::Started { at: began } if began == at(T0)));
+    clock.wait_for_sleep_until(at(T0 + 30));
+    assert!(read(&ticks).is_empty(), "no tick before the time asked");
+
+    clock.set(at(T0 + 30));
+    let round = reports.until("the first tick", |r| ran(r, "reminders", CallKind::Tick));
+    assert!(woke(&round[0], T0 + 30), "saw {round:?}");
+    clock.set(at(T0 + 90));
+    reports.until("the second tick", |r| ran(r, "reminders", CallKind::Tick));
+
+    assert_eq!(read(&starts), vec![at(T0)]);
+    assert_eq!(read(&ticks), vec![at(T0 + 30), at(T0 + 90)]);
+    stop(host);
+}
+
+#[test]
+fn with_no_wake_time_asked_a_tick_comes_after_the_longest_sleep() {
+    let clock = FakeClock::new(at(T0));
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    record_tick(&mut registry, "idle", &ticks, None);
+    let (host, reports) = spawn(registry, &clock);
+
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    assert!(read(&ticks).is_empty(), "no tick before the longest sleep");
+    clock.set(at(T0 + LONGEST));
+    reports.until("the tick after one longest sleep", |r| {
+        ran(r, "idle", CallKind::Tick)
+    });
+    clock.wait_for_sleep_until(at(T0 + 2 * LONGEST));
+    clock.set(at(T0 + 2 * LONGEST));
+    reports.until("the tick after two longest sleeps", |r| {
+        ran(r, "idle", CallKind::Tick)
+    });
+
+    assert_eq!(read(&ticks), vec![at(T0 + LONGEST), at(T0 + 2 * LONGEST)]);
+    stop(host);
+}
+
+#[test]
+fn after_a_wall_clock_jump_the_tick_comes_at_once_with_the_jumped_time() {
+    let clock = FakeClock::new(at(T0));
+    let ticks = seen();
+    let mut registry = CoreRegistry::new();
+    // Asks for a time far past the longest sleep, so the host must cap its sleep.
+    record_tick(&mut registry, "late", &ticks, Some(at(T0 + 10_000)));
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+    clock.set(at(T0 + LONGEST));
+    reports.until("the first tick", |r| ran(r, "late", CallKind::Tick));
+    clock.wait_for_sleep_until(at(T0 + 2 * LONGEST));
+
+    clock.set(at(T0 + 5_000));
+    let round = reports.until("the tick after the jump", |r| {
+        ran(r, "late", CallKind::Tick)
+    });
+    assert!(woke(&round[0], T0 + 5_000), "saw {round:?}");
+
+    assert_eq!(read(&ticks), vec![at(T0 + LONGEST), at(T0 + 5_000)]);
+    assert!(
+        clock.longest_sleep_asked() <= Duration::from_secs(LONGEST),
+        "the host asked to sleep {:?} at once",
+        clock.longest_sleep_asked()
+    );
+    stop(host);
+}
+
+#[test]
+fn an_overdue_piece_is_named_and_the_next_piece_still_runs() {
+    let clock = FakeClock::new(at(T0));
+    let (gate, keys) = gate();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let next = seen();
+    let mut registry = CoreRegistry::new();
+    blocking_tick(&mut registry, "slow", &gate, &calls);
+    record_tick(&mut registry, "next", &next, None);
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+    clock.set(at(T0 + LONGEST));
+    keys.wait_entered("the slow piece");
+    reports.until("the next piece's first tick", |r| {
+        ran(r, "next", CallKind::Tick)
+    });
+    clock.set(at(T0 + LONGEST + LIMIT));
+    let late = reports.until("the slow piece to be overdue", |r| overdue(r, "slow"));
+    assert!(
+        matches!(
+            late.last(),
+            Some(HostReport::Overdue { piece: "slow", call: CallKind::Tick, called_at })
+                if *called_at == at(T0 + LONGEST)
+        ),
+        "saw {late:?}"
+    );
+    clock.set(at(T0 + 2 * LONGEST));
+    reports.until("the next piece's later tick", |r| {
+        ran(r, "next", CallKind::Tick)
+    });
+
+    assert_eq!(read(&next), vec![at(T0 + LONGEST), at(T0 + 2 * LONGEST)]);
+    keys.open();
+    reports.until("the slow piece to return", |r| {
+        ran(r, "slow", CallKind::Tick)
+    });
+    stop(host);
+}
+
+#[test]
+fn an_overdue_tick_is_not_started_twice_and_runs_again_after_it_returns() {
+    let clock = FakeClock::new(at(T0));
+    let (gate, keys) = gate();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let steady = seen();
+    let mut registry = CoreRegistry::new();
+    blocking_tick(&mut registry, "stuck", &gate, &calls);
+    record_tick(&mut registry, "steady", &steady, None);
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    let mut log = Vec::new();
+
+    clock.set(at(T0 + LONGEST));
+    keys.wait_entered("the stuck piece");
+    log.extend(reports.until("the first round", |r| ran(r, "steady", CallKind::Tick)));
+    clock.set(at(T0 + LONGEST + LIMIT));
+    log.extend(reports.until("the first overdue", |r| overdue(r, "stuck")));
+    for round in [2, 3] {
+        clock.set(at(T0 + round * LONGEST));
+        log.extend(reports.until("a later round", |r| ran(r, "steady", CallKind::Tick)));
+    }
+    keys.open();
+    log.extend(reports.until("the stuck call to return", |r| {
+        ran(r, "stuck", CallKind::Tick)
+    }));
+    clock.set(at(T0 + 4 * LONGEST));
+    log.extend(reports.until("the stuck piece's next call", |r| {
+        ran(r, "stuck", CallKind::Tick)
+    }));
+    log.extend(reports.drain());
+
+    let story: Vec<String> = log
+        .iter()
+        .filter_map(|report| match report {
+            HostReport::Woke { at: woke_at } => Some(format!(
+                "woke {}",
+                woke_at.duration_since(at(T0)).expect("after T0").as_secs()
+            )),
+            HostReport::Overdue { piece: "stuck", .. } => Some("overdue".to_owned()),
+            HostReport::Ran { piece: "stuck", .. } => Some("ran".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        story,
+        vec![
+            "woke 60", "overdue", "woke 120", "overdue", "woke 180", "overdue", "ran", "woke 240",
+            "ran"
+        ]
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    stop(host);
+}
+
+#[test]
+fn a_piece_that_blocks_its_thread_does_not_delay_another_piece() {
+    let clock = FakeClock::new(at(T0));
+    let (gate, keys) = gate();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let other = seen();
+    let mut registry = CoreRegistry::new();
+    blocking_tick(&mut registry, "blocker", &gate, &calls);
+    record_tick(&mut registry, "other", &other, None);
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+    clock.set(at(T0 + LONGEST));
+    keys.wait_entered("the blocking piece");
+    reports.until("the other piece's tick", |r| {
+        ran(r, "other", CallKind::Tick)
+    });
+    // The blocker holds one worker now, so this tick needs the other worker and the host's loop.
+    clock.set(at(T0 + 2 * LONGEST));
+    reports.until("the other piece's tick while one blocks", |r| {
+        ran(r, "other", CallKind::Tick)
+    });
+
+    assert_eq!(read(&other), vec![at(T0 + LONGEST), at(T0 + 2 * LONGEST)]);
+    keys.open();
+    reports.until("the blocking piece to return", |r| {
+        ran(r, "blocker", CallKind::Tick)
+    });
+    stop(host);
+}
+
+#[test]
+fn a_panicking_piece_is_named_and_the_others_still_run() {
+    let clock = FakeClock::new(at(T0));
+    let after = seen();
+    let mut registry = CoreRegistry::new();
+    registry.on_tick("boom", |_| async { broke() });
+    record_tick(&mut registry, "after", &after, None);
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+    clock.set(at(T0 + LONGEST));
+    let round = reports.until_both(
+        "a report on the panicking piece and the other piece's tick",
+        |r| {
+            matches!(
+                r,
+                HostReport::Panicked { .. } | HostReport::Ran { piece: "boom", .. }
+            )
+        },
+        |r| ran(r, "after", CallKind::Tick),
+    );
+    assert_one_panic_named_boom(&round);
+    clock.set(at(T0 + 2 * LONGEST));
+    reports.until("the other piece's next tick", |r| {
+        ran(r, "after", CallKind::Tick)
+    });
+
+    assert_eq!(read(&after), vec![at(T0 + LONGEST), at(T0 + 2 * LONGEST)]);
+    stop(host);
+}
+
+fn broke() -> Result<Option<SystemTime>, StoreClosed> {
+    panic!("the piece broke")
+}
+
+fn assert_one_panic_named_boom(round: &[HostReport]) {
+    let panicked: Vec<_> = round
+        .iter()
+        .filter(|r| matches!(r, HostReport::Panicked { .. }))
+        .collect();
+    assert!(
+        matches!(
+            panicked.as_slice(),
+            [HostReport::Panicked { piece: "boom", call: CallKind::Tick, message: Some(message) }]
+                if message == "the piece broke"
+        ),
+        "saw {round:?}"
+    );
+}
+
+#[test]
+fn a_failing_piece_is_reported_with_its_error_and_the_others_still_run() {
+    let clock = FakeClock::new(at(T0));
+    let runs = seen();
+    let mut registry = CoreRegistry::new();
+    registry.on_tick("write", |_| async { Err(StoreClosed) });
+    record_tick(&mut registry, "runs", &runs, Some(at(T0 + LONGEST + 5)));
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+    clock.set(at(T0 + LONGEST));
+    let round = reports.until_both(
+        "the failing piece's report and the other piece's tick",
+        |r| {
+            matches!(
+                r,
+                HostReport::Failed { .. } | HostReport::Ran { piece: "write", .. }
+            )
+        },
+        |r| ran(r, "runs", CallKind::Tick),
+    );
+    let failed: Vec<String> = round
+        .iter()
+        .filter_map(|r| match r {
+            HostReport::Failed {
+                piece,
+                call: CallKind::Tick,
+                error,
+            } => Some(format!("{piece}: {error}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, vec!["write: the store is closed"], "saw {round:?}");
+    // The working piece's wake time still leads the host.
+    clock.wait_for_sleep_until(at(T0 + LONGEST + 5));
+    assert_eq!(read(&runs), vec![at(T0 + LONGEST)]);
+    stop(host);
+}
+
+#[test]
+fn shutdown_returns_within_its_bound_while_a_piece_still_blocks() {
+    let clock = FakeClock::new(at(T0));
+    let (gate, keys) = gate();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut registry = CoreRegistry::new();
+    blocking_tick(&mut registry, "hold", &gate, &calls);
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+    clock.set(at(T0 + LONGEST));
+    keys.wait_entered("the holding piece");
+    let (done_tx, done) = mpsc::channel();
+    let stopper = thread::spawn(move || {
+        let _ = done_tx.send(host.shutdown());
+    });
+    // Shorter than the gate's own give-up time, so a shutdown that waits for the piece fails.
+    let outcome = done.recv_timeout(limits().shutdown_limit * 2 + Duration::from_secs(3));
+    keys.open();
+
+    assert_eq!(
+        outcome.expect("shutdown returned while the piece blocked"),
+        ShutdownOutcome::Finished
+    );
+    stopper.join().expect("the stopping thread ends");
+    assert!(
+        reports
+            .drain()
+            .iter()
+            .any(|r| matches!(r, HostReport::Stopped)),
+        "the host reports its stop"
+    );
+}
+
+#[test]
+fn the_fork_lock_given_is_the_one_handed_out() {
+    let clock = FakeClock::new(at(T0));
+    let given = ForkLock::new();
+    let (host, _reports) = spawn_with_lock(CoreRegistry::new(), &clock, given.clone());
+
+    let handed_out = host.fork_lock();
+
+    assert!(handed_out.is_same(&given));
+    assert!(!handed_out.is_same(&ForkLock::new()));
+    drop(handed_out.hold());
+    stop(host);
+}
+
+#[test]
+fn after_the_wall_clock_jumps_back_the_tick_comes_at_once_and_limits_count_from_the_new_time() {
+    let clock = FakeClock::new(at(T0));
+    let (back_gate, back_keys) = gate();
+    let (held_gate, held_keys) = gate();
+    let back_calls = Arc::new(AtomicUsize::new(0));
+    let held_calls = Arc::new(AtomicUsize::new(0));
+    let mut registry = CoreRegistry::new();
+    blocking_tick(&mut registry, "back", &back_gate, &back_calls);
+    blocking_tick(&mut registry, "held", &held_gate, &held_calls);
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+    clock.set(at(T0 + LONGEST));
+    back_keys.wait_entered("the piece that returns after the jump");
+    held_keys.wait_entered("the piece that stays held");
+    clock.wait_for_sleep_until(at(T0 + LONGEST + LIMIT));
+    // Far before the last wake. The return of the first call wakes the host's loop.
+    clock.set(at(100));
+    back_keys.open();
+    reports.until("the wake right after the jump", |r| woke(r, 100));
+    reports.until("the next call after the jump", |r| {
+        ran(r, "back", CallKind::Tick)
+    });
+    clock.wait_for_sleep_until(at(100 + LIMIT));
+    clock.set(at(100 + LIMIT));
+    let late = reports.until("the held piece to be overdue", |r| overdue(r, "held"));
+    assert!(
+        matches!(
+            late.last(),
+            Some(HostReport::Overdue { piece: "held", call: CallKind::Tick, called_at })
+                if *called_at == at(T0 + LONGEST)
+        ),
+        "saw {late:?}"
+    );
+
+    held_keys.open();
+    reports.until("the held piece to return", |r| {
+        ran(r, "held", CallKind::Tick)
+    });
+    assert_eq!(back_calls.load(Ordering::SeqCst), 2);
+    stop(host);
+}
+
+#[test]
+fn a_longest_sleep_of_zero_is_refused() {
+    let clock = FakeClock::new(at(T0));
+    let config = HostConfig {
+        limits: HostLimits {
+            longest_sleep: Duration::ZERO,
+            ..limits()
+        },
+        clock: clock as Arc<dyn HostClock>,
+        report: Box::new(|_| {}),
+        fork_lock: ForkLock::new(),
+    };
+
+    let refused = CoreHost::spawn(CoreRegistry::new(), config).err();
+
+    assert_eq!(
+        refused.map(|error| error.kind()),
+        Some(std::io::ErrorKind::InvalidInput)
+    );
+}

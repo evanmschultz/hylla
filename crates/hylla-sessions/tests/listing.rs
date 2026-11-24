@@ -219,7 +219,7 @@ fn a_name_is_kept_until_taken_away_and_a_bad_one_is_refused() {
     assert!(!rename(&daemon.socket, "gone", Some("x"), NAME_MAX, TIMEOUT).unwrap());
 }
 
-/// Who has control of a terminal is the terminal's own state (DL-660): the
+/// Who has control of a terminal is the terminal's own state: the
 /// app relaunching and a phone coming back on a new link each arrive on a new
 /// connection, and each must find control where a person last left it. An
 /// owner a terminal would act on is refused, and the kept one stays.
@@ -276,7 +276,7 @@ fn control_is_kept_by_the_daemon_across_new_connections() {
 
 /// A terminal a person closed, from any device and by either way of closing,
 /// is remembered by the daemon, so a relaunched app drops its saved tab and
-/// keeps every other tab whose shell is gone (DL-661). The record goes only
+/// keeps every other tab whose shell is gone. The record goes only
 /// with the daemon itself.
 #[test]
 fn a_closed_terminal_is_remembered_until_the_daemon_goes() {

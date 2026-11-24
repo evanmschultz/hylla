@@ -1608,7 +1608,7 @@ mod tests {
                     "claude",
                     "--name=b1",
                     "--append-system-prompt",
-                    "Your Hylla agent type id is 0b5c1f6e-2a4d-4c3b-9e7f-1d2a3b4c5d6e.",
+                    "Your Hylla agent type is builder.",
                     "--model=opus",
                     "--settings=/s/settings.json",
                     "--permission-mode=auto",
@@ -1640,20 +1640,20 @@ mod tests {
         );
     }
 
-    /// With no prompt and no model, the claude-code line tells the agent its type's id in one
+    /// With no prompt and no model, the claude-code line tells the agent its type's name in one
     /// word right after its flag, holds no `--` guard, and two types change only that word.
-    /// Fails when the type sentence moves, splits, carries the type's name, or a bare guard is
+    /// Fails when the type sentence moves, splits, carries the type's id, or a bare guard is
     /// left without its prompt.
     #[tokio::test]
-    async fn the_claude_code_line_carries_the_type_id_in_one_word() {
+    async fn the_claude_code_line_carries_the_type_name_in_one_word() {
         let db = memory().await;
         db.seed_default_start_rows().await.expect("seed");
         let builder = claude_values("builder", BUILDER_ID);
         let builder = start_line(&db, "claude-code", &builder).await;
         let verifier = claude_values("verifier", VERIFIER_ID);
         let verifier = start_line(&db, "claude-code", &verifier).await;
-        for (argv, type_id) in [(&builder, BUILDER_ID), (&verifier, VERIFIER_ID)] {
-            let sentence = format!("Your Hylla agent type id is {type_id}.");
+        for (argv, type_name) in [(&builder, "builder"), (&verifier, "verifier")] {
+            let sentence = format!("Your Hylla agent type is {type_name}.");
             assert!(
                 argv.windows(2)
                     .any(|pair| pair[0] == "--append-system-prompt" && pair[1] == sentence),
@@ -1668,20 +1668,13 @@ mod tests {
         let [at] = differ.as_slice() else {
             panic!("one word differs: {differ:?}");
         };
-        assert_eq!(
-            builder[*at],
-            format!("Your Hylla agent type id is {BUILDER_ID}.")
-        );
-        assert_eq!(
-            verifier[*at],
-            format!("Your Hylla agent type id is {VERIFIER_ID}.")
-        );
+        assert_eq!(builder[*at], "Your Hylla agent type is builder.");
+        assert_eq!(verifier[*at], "Your Hylla agent type is verifier.");
     }
 
-    /// The type is ordinary data: no check narrows it. No shipped line places `{type}`, so
-    /// two type names with one id give the same line; a user's own profile that places
-    /// `{type}` gets the name as it is given, whatever its letters. Fails when a type value is
-    /// screened or changed on its way, or a shipped line starts to carry the name.
+    /// The type is ordinary data: no check narrows it. The claude-code line and a user's own
+    /// profile that places `{type}` get the name as it is given, whatever its letters; the
+    /// codex line places no type. Fails when a type value is screened or changed on its way.
     #[tokio::test]
     async fn a_type_value_is_ordinary_data_in_every_profile() {
         fn typed(agent_type: &str) -> Values<'_> {
@@ -1692,13 +1685,13 @@ mod tests {
         }
         let db = memory().await;
         db.seed_default_start_rows().await.expect("seed");
-        for shipped in SHIPPED_PROFILES {
-            assert_eq!(
-                start_line(&db, shipped, &typed("Équipe")).await,
-                start_line(&db, shipped, &typed("builder")).await,
-                "{shipped}"
-            );
-        }
+        let named = start_line(&db, "claude-code", &typed("Équipe")).await;
+        assert!(
+            named
+                .iter()
+                .any(|word| word == "Your Hylla agent type is Équipe."),
+            "{named:?}"
+        );
         assert_eq!(
             start_line(&db, "codex", &typed("Équipe")).await,
             line_after("", &["codex", "--model=gpt"])
@@ -1718,6 +1711,40 @@ mod tests {
             start_line(&db, "mine", &typed("Équipe")).await,
             line_after("", &["codex", "--type=Équipe"])
         );
+    }
+
+    /// A store seeded by a release whose claude-code line carried the type's id moves that
+    /// unedited row to the name sentence at the next seed. Fails when the seed keeps the id
+    /// sentence in a row the user never edited.
+    #[tokio::test]
+    async fn an_unedited_id_sentence_moves_to_the_name_sentence() {
+        let earlier = SEED_START_COMPONENTS
+            .replacen(
+                "Your Hylla agent type is ",
+                "Your Hylla agent type id is ",
+                1,
+            )
+            .replacen("\"slot\": \"type\"", "\"slot\": \"type_id\"", 1);
+        assert_ne!(earlier, SEED_START_COMPONENTS);
+        let db = memory().await;
+        db.seed_start_rows(&earlier, SEED_START_PROFILES)
+            .await
+            .expect("the earlier release");
+        let values = claude_values("builder", BUILDER_ID);
+        let with_id = format!("Your Hylla agent type id is {BUILDER_ID}.");
+        assert!(
+            start_line(&db, "claude-code", &values)
+                .await
+                .contains(&with_id)
+        );
+        db.seed_default_start_rows().await.expect("this release");
+        let now = start_line(&db, "claude-code", &values).await;
+        assert!(
+            now.iter()
+                .any(|word| word == "Your Hylla agent type is builder."),
+            "{now:?}"
+        );
+        assert!(!now.contains(&with_id), "{now:?}");
     }
 
     /// The seeded profile builds this exact line, word for word, and drops the optional model
