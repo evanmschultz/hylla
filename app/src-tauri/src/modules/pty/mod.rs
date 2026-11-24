@@ -4382,6 +4382,7 @@ mod tests {
                             resumed: false,
                             sizes: Vec::new(),
                             input_timeout_ms: None,
+                            space: None,
                         };
                         proto::write_json(&mut stream, Tag::Attached, &attached).unwrap();
                         proto::write_replay(&mut stream, b"").unwrap();

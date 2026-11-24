@@ -28,7 +28,7 @@ async fn with_window_and_type(db: &SettingsDb) -> String {
         name: "builder".to_owned(),
         constitutions: Vec::new(),
         lagom_limit: "builder".to_owned(),
-        profile: "start-builder".to_owned(),
+        profile: String::new(),
         prompt_parts: Vec::new(),
         skills: Vec::new(),
         naming_rule: "{type}-{n}".to_owned(),

@@ -29,8 +29,8 @@ pub mod terminals;
 
 #[cfg(unix)]
 pub use client::{
-    Client, ClientError, Event, Parts, dismiss, handover, identify, list, list_closed, rename,
-    reset_modes, set_owner,
+    Client, ClientError, Created, Event, Parts, Watch, dismiss, handover, identify, list,
+    list_closed, rename, reset_modes, set_owner, watch,
 };
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
@@ -38,8 +38,8 @@ pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 pub use process::ClosingSession;
 #[cfg(unix)]
 pub use proto::{
-    Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open, Owner,
-    PROTOCOL, Resize,
+    AlreadyThere, Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open,
+    Owner, PROTOCOL, Resize,
 };
 #[cfg(unix)]
 pub use pty::{fork_lock, wait_exited};
