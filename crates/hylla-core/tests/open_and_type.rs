@@ -943,6 +943,84 @@ fn a_long_line_wrapped_inside_its_end_proves_it() {
     assert!(rest.is_empty(), "frames after the line: {rest:?}");
 }
 
+/// The outcome of a call whose stand-in shows `line` back with a wrap of a space, a carriage
+/// return and an erase to the end of the line after each of its first `ats` bytes, on a
+/// terminal `cols` columns wide, with the call bounded by `within`. It fails when the call
+/// writes more than the line.
+fn shown_wrapped_at(line: &[u8], ats: &'static [usize], cols: u16, within: Duration) -> Outcome {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let shown = line.to_vec();
+    let seen = stand_in(&socket, move |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        let mut out = b"$ ".to_vec();
+        let mut from = 0;
+        for &at in ats {
+            out.extend_from_slice(&shown[from..at]);
+            out.extend_from_slice(b" \r\x1b[K");
+            from = at;
+        }
+        out.extend_from_slice(&shown[from..]);
+        out.extend_from_slice(b"\r\n");
+        proto::write_frame(&mut stream, Tag::Output, &out).expect("show the wrapped line");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let mut open = shell(SESSION, dir.path());
+    open.cols = cols;
+    let (outcome, _) = call(&socket, open, line, within);
+    let mut typed = line.to_vec();
+    typed.push(b'\r');
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, typed)));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+    outcome
+}
+
+/// It fails when the width the open asks for does not reach the proof: two wraps 14 bytes apart
+/// inside a long line's end must prove it on a terminal 14 columns wide, which can wrap twice
+/// there, and must not on one 80 columns wide, which can wrap only once.
+#[test]
+fn two_wraps_in_the_line_s_end_prove_it_only_on_a_narrow_terminal() {
+    let mut line = b"echo ".to_vec();
+    line.extend((0..195).map(|at| b'a' + at % 26));
+    assert_eq!(
+        shown_wrapped_at(&line, &[185, 199], 14, CALL),
+        Outcome::Typed
+    );
+    assert_eq!(
+        shown_wrapped_at(&line, &[185, 199], 80, SHORT),
+        Outcome::Unknown(Reason::Unfinished)
+    );
+}
+
+/// It fails when start-up text that shows the line's bytes each on a line of its own proves the
+/// line. The stand-in shows that text after it took the line `true`, and nothing after.
+#[test]
+fn the_line_s_bytes_each_on_its_own_line_do_not_prove_it() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let line = b"true";
+    let seen = stand_in(&socket, |mut stream| {
+        stream
+            .write_all(&created_answer())
+            .expect("answer the open");
+        let input = proto::read_frame(&mut stream).expect("read the line");
+        proto::write_frame(&mut stream, Tag::Output, b"t\r\nr\r\nu\r\ne\r\n")
+            .expect("show the line's bytes on lines of their own");
+        (input, frames_until_closed(&mut stream))
+    });
+
+    let (outcome, _) = call(&socket, shell(SESSION, dir.path()), line, SHORT);
+    assert_eq!(outcome, Outcome::Unknown(Reason::Unfinished));
+    let (input, rest) = recorded(&seen);
+    assert_eq!(input, Some((Tag::Input, b"true\r".to_vec())));
+    assert!(rest.is_empty(), "frames after the line: {rest:?}");
+}
+
 /// It fails when a prompt that holds a short line's bytes, shown before the daemon read the
 /// line, proves the line. The stand-in shows the prompt `$ ` before it reads the line `$`,
 /// and shows nothing after.
@@ -1220,4 +1298,79 @@ fn a_line_dropped_and_then_shown_on_the_joined_connection_is_still_dropped() {
     assert_eq!(again, [Tag::Hello, Tag::Attach], "the attach again");
     assert!(later.is_empty(), "frames after the attach again: {later:?}");
     assert!(!third, "the call connected a third time");
+}
+
+/// It fails when a launch line of several hundred bytes, built by the line builder and typed on a
+/// terminal 40 columns wide, is not proven typed, or when the program it starts does not run once
+/// with exactly its words: a word split, joined, expanded or run as a command, or the line run
+/// twice. The program is `/bin/sh` itself: its script word appends each word after its name to a
+/// file, on a line of its own. Each `!!` follows a lone quote, so a history scanner that took an
+/// escaped quote as opening a quoted run would find it outside quotes and expand it.
+#[test]
+fn a_launch_line_of_hundreds_of_bytes_is_typed_narrow_and_runs_once_with_its_words() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let folder = fs::canonicalize(dir.path()).expect("the folder's real path");
+    let out = folder.join("told");
+    let _daemon = Started::new(&socket);
+    let hostile = [
+        "'",
+        "!!",
+        "''",
+        r"\",
+        r"\'",
+        r"x\",
+        ";touch p;#",
+        "$(touch q)",
+        "`touch r`",
+        ";",
+        "*",
+        "~",
+        "-n",
+        " ",
+        r"a'\'b\\",
+        "   ",
+    ];
+    let words: Vec<&str> = hostile.into_iter().cycle().take(64).collect();
+    let script = format!(r#"printf '%s\n' "$@" >> '{}'"#, out.display());
+    let mut argv = vec!["-c", script.as_str(), "launch"];
+    argv.extend(&words);
+    let line = hylla_core::launch_line(Path::new("/bin/sh"), &argv).expect("build the line");
+    assert!(
+        (400..1000).contains(&line.len()),
+        "the line is {} bytes",
+        line.len()
+    );
+    let mut quoted = false;
+    let bare = line.iter().any(|byte| {
+        if *byte == b'\'' {
+            quoted = !quoted;
+        }
+        *byte == b'!' && !quoted
+    });
+    assert!(
+        bare,
+        "no `!` stands outside quotes when every quote is taken to open or close a run"
+    );
+    let mut open = shell(SESSION, &folder);
+    open.cols = 40;
+
+    let (outcome, _) = call(&socket, open, &line, CALL);
+    assert_eq!(outcome, Outcome::Typed);
+    says_nothing_secret(outcome, &line);
+
+    let second = shell_has_run_what_it_got(&socket, SESSION);
+    let told = fs::read_to_string(&out).expect("the program wrote its words");
+    let want: String = words.iter().map(|word| format!("{word}\n")).collect();
+    assert_eq!(
+        told, want,
+        "the program ran with other words, or more than once"
+    );
+    for made in ["p", "q", "r"] {
+        assert!(
+            !folder.join(made).exists(),
+            "a word ran as a command: it made {made}"
+        );
+    }
+    end_shell(second);
 }

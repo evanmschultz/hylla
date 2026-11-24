@@ -1,12 +1,17 @@
-//! `hylla_admin_agent_type_{upsert,get,list,delete}` — orchestrator MCP surface
-//! for the types of agent a user defines, over the `settings.db` agent-type rows.
+//! `hylla_admin_agent_type_{upsert,get,list,delete,start_line}` — orchestrator MCP
+//! surface for the types of agent a user defines, over the `settings.db` agent-type
+//! rows, and the start line a type's start profile fills, shown word by word.
 //!
 //! Orch-only authority is enforced once at the shared
 //! [`rmcp::ServerHandler::call_tool`] dispatch boundary, not in these handlers.
 //! Every rule a type must follow is the storage leaf's; this surface lowers the
 //! wire shape, makes one call, and carries the refusal out by its own tag.
 
-use hylla_settings::{AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff};
+use hylla_settings::launcher_arguments::Values;
+use hylla_settings::{
+    AgentTypeFreshOrKept, AgentTypeKey, AgentTypeRow, AgentTypeStartLineError, AgentTypeWrite,
+    LineSource, LineWord, StartRowsError, WhenCutOff,
+};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -47,6 +52,22 @@ pub(crate) enum AdminAgentTypeToolError {
         /// The field the update left out.
         field: &'static str,
     },
+    /// No agent type has the name.
+    #[error("no agent type is named {name:?}")]
+    UnknownName {
+        /// The name the call named.
+        name: String,
+    },
+    /// The type names no start profile, so no launcher starts it.
+    #[error("agent type {name:?} names no start profile, so it has no start line")]
+    NoStartProfile {
+        /// The type's name.
+        name: String,
+    },
+    /// The start profile is not stored, cannot make a start line, or the values
+    /// do not fill it, in the store's own words.
+    #[error(transparent)]
+    StartLine(#[from] StartRowsError),
     /// A get named neither an id nor a name, or both.
     #[error("give exactly one of id or name")]
     InvalidKey,
@@ -96,6 +117,19 @@ impl From<hylla_settings::SettingsError> for AdminAgentTypeToolError {
     }
 }
 
+/// Carries the store's refusal of an agent type's start line onto the tags
+/// this surface already gives.
+impl From<AgentTypeStartLineError> for AdminAgentTypeToolError {
+    fn from(err: AgentTypeStartLineError) -> Self {
+        match err {
+            AgentTypeStartLineError::UnknownId { id } => Self::UnknownId { id },
+            AgentTypeStartLineError::UnknownName { name } => Self::UnknownName { name },
+            AgentTypeStartLineError::NoStartProfile { name } => Self::NoStartProfile { name },
+            AgentTypeStartLineError::Line(inner) => Self::StartLine(*inner),
+        }
+    }
+}
+
 impl From<AdminAgentTypeToolError> for rmcp::ErrorData {
     fn from(err: AdminAgentTypeToolError) -> Self {
         let message = err.to_string();
@@ -135,6 +169,21 @@ impl From<AdminAgentTypeToolError> for rmcp::ErrorData {
                     "field": field,
                 })),
             ),
+            AdminAgentTypeToolError::UnknownName { name } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "unknown-agent-type",
+                    "name": name,
+                })),
+            ),
+            AdminAgentTypeToolError::NoStartProfile { name } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "agent-type-has-no-start-profile",
+                    "name": name,
+                })),
+            ),
+            AdminAgentTypeToolError::StartLine(inner) => start_line_error(message, inner),
             AdminAgentTypeToolError::InvalidKey => rmcp::ErrorData::invalid_params(
                 message,
                 Some(serde_json::json!({ "hylla_error": "invalid-agent-type-key" })),
@@ -165,6 +214,26 @@ impl From<AdminAgentTypeToolError> for rmcp::ErrorData {
             AdminAgentTypeToolError::Settings(inner) => inner.into(),
         }
     }
+}
+
+/// Carries a start line refusal out by its own tag, naming the profile it is
+/// about. A storage failure takes the settings arm, as every other call does.
+fn start_line_error(message: String, err: StartRowsError) -> rmcp::ErrorData {
+    let (tag, profile) = match err {
+        StartRowsError::ProfileNotFound { name } => ("unknown-start-profile", Some(name)),
+        StartRowsError::Unfilled { profile, .. } => ("start-line-unfilled", Some(profile)),
+        StartRowsError::Profile { profile, .. } => ("start-profile-cannot-start", Some(profile)),
+        StartRowsError::StoredKeyLikeName { .. } => ("start-profile-cannot-start", None),
+        StartRowsError::Storage(inner) => {
+            return crate::tools::settings::SettingsModelToolError::from(inner).into();
+        }
+        _ => return rmcp::ErrorData::internal_error(message, None),
+    };
+    let mut data = serde_json::json!({ "hylla_error": tag });
+    if let Some(profile) = profile {
+        data["profile"] = serde_json::json!(profile.as_str());
+    }
+    rmcp::ErrorData::invalid_params(message, Some(data))
 }
 
 /// Caller-supplied agent type. Every field but `when_cut_off` and
@@ -328,6 +397,162 @@ pub struct AdminAgentTypeDeleteParams {
     pub id: String,
 }
 
+/// Example values for the slots a start profile's words name. Each is optional:
+/// a place whose slot has no value is left out when it is optional, and the
+/// fill refuses it when it is required. A value may be private text, such as
+/// the first prompt, so `Debug` shows only which values are given and their
+/// sizes.
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartLineValuesWire {
+    /// `{name}`: the agent's name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `{id}`: the agent's id.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// `{type}`: unused here; the store fills it with the name of the type read.
+    #[serde(default, rename = "type")]
+    pub agent_type: Option<String>,
+    /// `{type_id}`: unused here; the store fills it with the id of the type read.
+    #[serde(default)]
+    pub type_id: Option<String>,
+    /// `{start_folder}`: the folder the agent starts in.
+    #[serde(default)]
+    pub start_folder: Option<String>,
+    /// `{working_folder}`: the folder the agent works in.
+    #[serde(default)]
+    pub working_folder: Option<String>,
+    /// `{model}`: the model the agent runs on.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `{settings_file}`: the agent's settings file.
+    #[serde(default)]
+    pub settings_file: Option<String>,
+    /// `{board_config}`: the agent's board connection file.
+    #[serde(default)]
+    pub board_config: Option<String>,
+    /// `{prompt}`: the first prompt.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+impl StartLineValuesWire {
+    /// The values as the fill takes them.
+    fn values(&self) -> Values<'_> {
+        Values {
+            name: self.name.as_deref(),
+            id: self.id.as_deref(),
+            agent_type: self.agent_type.as_deref(),
+            type_id: self.type_id.as_deref(),
+            start_folder: self.start_folder.as_deref(),
+            working_folder: self.working_folder.as_deref(),
+            model: self.model.as_deref(),
+            settings_file: self.settings_file.as_deref(),
+            board_config: self.board_config.as_deref(),
+            prompt: self.prompt.as_deref(),
+        }
+    }
+}
+
+impl std::fmt::Debug for StartLineValuesWire {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let size = |v: &Option<String>| v.as_ref().map(String::len);
+        f.debug_struct("StartLineValuesWire")
+            .field("name", &size(&self.name))
+            .field("id", &size(&self.id))
+            .field("type", &size(&self.agent_type))
+            .field("type_id", &size(&self.type_id))
+            .field("start_folder", &size(&self.start_folder))
+            .field("working_folder", &size(&self.working_folder))
+            .field("model", &size(&self.model))
+            .field("settings_file", &size(&self.settings_file))
+            .field("board_config", &size(&self.board_config))
+            .field("prompt", &size(&self.prompt))
+            .finish()
+    }
+}
+
+/// Selects one type by exactly one of its id or its name, and the example
+/// values its start profile is filled with.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdminAgentTypeStartLineParams {
+    /// The type's id.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The type's name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The example values; left out means none.
+    #[serde(default)]
+    pub values: StartLineValuesWire,
+}
+
+/// One word of a filled start line and the saved row it came from.
+#[derive(Serialize, JsonSchema)]
+pub struct StartLineWordOutput {
+    /// `before` for the start profile's text before the program, or else the
+    /// name of the saved start component whose words made this word.
+    pub source: String,
+    /// The word exactly as it goes on the line; the text before the program
+    /// is shell text, shown as written.
+    pub text: String,
+}
+
+impl From<LineWord> for StartLineWordOutput {
+    fn from(word: LineWord) -> Self {
+        let source = match word.source {
+            LineSource::Before => "before".to_owned(),
+            LineSource::Component(component) => component.as_str().to_owned(),
+        };
+        Self {
+            source,
+            text: word.text,
+        }
+    }
+}
+
+/// Shows the source and the size, never the text: a word may hold a value
+/// such as the first prompt.
+impl std::fmt::Debug for StartLineWordOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartLineWordOutput")
+            .field("source", &self.source)
+            .field("text", &format_args!("<{} bytes>", self.text.len()))
+            .finish()
+    }
+}
+
+/// The start line one type's start profile makes with the values given.
+#[derive(Serialize, JsonSchema)]
+pub struct AdminAgentTypeStartLineOutput {
+    /// The type's id.
+    pub id: String,
+    /// The type's name.
+    pub agent_type: String,
+    /// The start profile the type names.
+    pub profile: String,
+    /// Every word of the line, in order, each with the row it came from.
+    pub words: Vec<StartLineWordOutput>,
+    /// The words joined by single spaces, for reading only. It is NOT quoted
+    /// shell text: a word that holds a space reads as two here.
+    pub line: String,
+}
+
+/// Shows the words' sources and sizes, never the line's text.
+impl std::fmt::Debug for AdminAgentTypeStartLineOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminAgentTypeStartLineOutput")
+            .field("id", &self.id)
+            .field("agent_type", &self.agent_type)
+            .field("profile", &self.profile)
+            .field("words", &self.words)
+            .field("line", &format_args!("<{} bytes>", self.line.len()))
+            .finish()
+    }
+}
+
 /// The type as the write left it.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AdminAgentTypeUpsertOutput {
@@ -412,6 +637,36 @@ impl HyllaServer {
             deleted,
         })
     }
+
+    /// Reads the line the type's start profile makes; every rule of the fill
+    /// and every refusal is the store's.
+    async fn run_admin_agent_type_start_line(
+        &self,
+        params: AdminAgentTypeStartLineParams,
+    ) -> Result<AdminAgentTypeStartLineOutput, AdminAgentTypeToolError> {
+        let db = self.settings_db()?;
+        let key = match (params.id.as_deref(), params.name.as_deref()) {
+            (Some(id), None) => AgentTypeKey::Id(id),
+            (None, Some(name)) => AgentTypeKey::Name(name),
+            _ => return Err(AdminAgentTypeToolError::InvalidKey),
+        };
+        let shown = db
+            .agent_type_start_line(key, &params.values.values())
+            .await?;
+        let (row, words) = (shown.agent_type, shown.words);
+        let line = words
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(AdminAgentTypeStartLineOutput {
+            id: row.id,
+            agent_type: row.declaration.name,
+            profile: row.declaration.profile,
+            words: words.into_iter().map(Into::into).collect(),
+            line,
+        })
+    }
 }
 
 #[tool_router(router = admin_agent_types_tool_router, vis = "pub(crate)")]
@@ -480,13 +735,34 @@ impl HyllaServer {
             .map(Json)
             .map_err(rmcp::ErrorData::from)
     }
+
+    /// Shows the start line one agent type's start profile makes, word by word.
+    #[tool(
+        name = "hylla_admin_agent_type_start_line",
+        description = "Orch-only, reads only: fills the start profile of one agent type, \
+                       named by its id or its name, with the example values given, and shows \
+                       the start line word by word, each word with the saved component it came \
+                       from, or before for the text before the program. line joins the words \
+                       by single spaces for reading; it is not quoted shell text. type and \
+                       type_id come from the type read; values given for them are ignored. \
+                       Starts nothing and writes nothing."
+    )]
+    async fn hylla_admin_agent_type_start_line_tool(
+        &self,
+        Parameters(params): Parameters<AdminAgentTypeStartLineParams>,
+    ) -> Result<Json<AdminAgentTypeStartLineOutput>, rmcp::ErrorData> {
+        self.run_admin_agent_type_start_line(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use hylla_settings::SettingsDb;
+    use hylla_settings::{ProfileName, SettingsDb};
     use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
@@ -951,5 +1227,257 @@ mod tests {
             .agent_type
             .expect("found");
         assert_eq!(got.profile, "claude-code");
+    }
+
+    /// The text before the program in the shipped claude-code start profile.
+    const CLAUDE_BEFORE: &str = "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
+        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000";
+    /// The developer's example: fable9, a builder, with a neutral board path.
+    const FABLE9_BOARD: &str = "/s/fable9.mcp.json";
+    const FIRST_PROMPT: &str = "Read your newest hand-off card.";
+    /// The line a person types to start fable9, each word with the component
+    /// that puts it there.
+    const FABLE9_LINE: [(&str, &str); 15] = [
+        ("before", CLAUDE_BEFORE),
+        ("claude-program", "claude"),
+        ("claude-board-connection", "--mcp-config"),
+        ("claude-board-connection", FABLE9_BOARD),
+        ("claude-channels", "--dangerously-load-development-channels"),
+        ("claude-channels", "server:hylla_board"),
+        ("claude-name", "--name"),
+        ("claude-name", "fable9"),
+        ("claude-model", "--model"),
+        ("claude-model", "claude-fable-5-2"),
+        ("claude-permission-mode", "--permission-mode"),
+        ("claude-permission-mode", "auto"),
+        ("claude-agent-type", "--append-system-prompt"),
+        ("claude-agent-type", "Your Hylla agent type is builder."),
+        ("claude-first-prompt", FIRST_PROMPT),
+    ];
+    const START_LINE_TOOL: &str = "hylla_admin_agent_type_start_line";
+
+    /// A server over a store holding the shipped start rows and agent types.
+    async fn shipped_server() -> (SettingsDb, HyllaServer) {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_start_rows()
+            .await
+            .expect("seed the start rows");
+        db.seed_default_agent_types()
+            .await
+            .expect("seed the agent types");
+        let server = orch_server(db.clone()).await;
+        (db, server)
+    }
+
+    fn fable9_values() -> StartLineValuesWire {
+        serde_json::from_value(serde_json::json!({
+            "name": "fable9",
+            "type": "builder",
+            "model": "claude-fable-5-2",
+            "board_config": FABLE9_BOARD,
+            "prompt": FIRST_PROMPT,
+        }))
+        .expect("the example values parse")
+    }
+
+    fn by_name(name: &str, values: StartLineValuesWire) -> AdminAgentTypeStartLineParams {
+        AdminAgentTypeStartLineParams {
+            id: None,
+            name: Some(name.to_owned()),
+            values,
+        }
+    }
+
+    fn traced(shown: &AdminAgentTypeStartLineOutput) -> Vec<(&str, &str)> {
+        shown
+            .words
+            .iter()
+            .map(|word| (word.source.as_str(), word.text.as_str()))
+            .collect()
+    }
+
+    /// The shipped builder type with the fable9 example shows every word of
+    /// the line a person types, in order, each with its component, and `line`
+    /// joins them by single spaces; `Debug` of the values and of the answer
+    /// shows neither the first prompt nor the board path. Control: the same
+    /// call with no model shows no word of the optional `claude-model` place,
+    /// and every other word stays.
+    #[tokio::test]
+    async fn the_builder_type_shows_the_fable9_line_word_by_word() {
+        let (_db, server) = shipped_server().await;
+        let shown = server
+            .run_admin_agent_type_start_line(by_name("builder", fable9_values()))
+            .await
+            .expect("the builder type fills");
+        assert_eq!(traced(&shown), FABLE9_LINE);
+        let joined = FABLE9_LINE
+            .iter()
+            .map(|(_, text)| *text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(shown.line, joined);
+        assert_eq!(shown.agent_type, "builder");
+        assert_eq!(shown.profile, "claude-code");
+        for shown_debug in [format!("{:?}", fable9_values()), format!("{shown:?}")] {
+            assert!(!shown_debug.contains(FIRST_PROMPT), "{shown_debug}");
+            assert!(!shown_debug.contains(FABLE9_BOARD), "{shown_debug}");
+        }
+
+        let mut no_model = fable9_values();
+        no_model.model = None;
+        let shown = server
+            .run_admin_agent_type_start_line(by_name("builder", no_model))
+            .await
+            .expect("an optional place may have no value");
+        let expected: Vec<(&str, &str)> = FABLE9_LINE
+            .iter()
+            .copied()
+            .filter(|(source, _)| *source != "claude-model")
+            .collect();
+        assert_eq!(traced(&shown), expected);
+    }
+
+    /// The shipped orch type names no start profile, and is refused in plain
+    /// words that name it, with its own tag. Control: the builder type, asked
+    /// the same way, fills.
+    #[tokio::test]
+    async fn a_type_with_no_start_profile_is_refused_in_plain_words() {
+        let (_db, server) = shipped_server().await;
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_start_line(by_name("orch", fable9_values()))
+            .await
+            .expect_err("a type with no start profile has no line")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            err.message,
+            "agent type \"orch\" names no start profile, so it has no start line"
+        );
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(
+            data["hylla_error"], "agent-type-has-no-start-profile",
+            "{err:?}"
+        );
+        assert_eq!(data["name"], "orch", "{err:?}");
+
+        server
+            .run_admin_agent_type_start_line(by_name("builder", fable9_values()))
+            .await
+            .expect("control: the builder type fills");
+    }
+
+    /// A name and an id no type has are each refused as an unknown agent type,
+    /// naming what was asked for. Control: the builder type's own id fills.
+    #[tokio::test]
+    async fn an_unknown_type_is_refused_and_a_known_id_fills() {
+        let (db, server) = shipped_server().await;
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_start_line(by_name("no-such-type", fable9_values()))
+            .await
+            .expect_err("an unknown name must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(err.message, "no agent type is named \"no-such-type\"");
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "unknown-agent-type", "{err:?}");
+        assert_eq!(data["name"], "no-such-type", "{err:?}");
+
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_start_line(AdminAgentTypeStartLineParams {
+                id: Some("no-such-id".to_owned()),
+                name: None,
+                values: fable9_values(),
+            })
+            .await
+            .expect_err("an unknown id must refuse")
+            .into();
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "unknown-agent-type", "{err:?}");
+        assert_eq!(data["id"], "no-such-id", "{err:?}");
+
+        let builder = db
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("get")
+            .expect("the builder type is shipped");
+        let shown = server
+            .run_admin_agent_type_start_line(AdminAgentTypeStartLineParams {
+                id: Some(builder.id.clone()),
+                name: None,
+                values: fable9_values(),
+            })
+            .await
+            .expect("control: the builder type's id fills");
+        assert_eq!(shown.id, builder.id);
+        assert_eq!(traced(&shown), FABLE9_LINE);
+    }
+
+    /// Values that do not fill the profile are refused in the store's own
+    /// words, tagged and naming the profile. Control: the same type with the
+    /// example values fills.
+    #[tokio::test]
+    async fn values_that_do_not_fill_are_refused_in_the_stores_words() {
+        let (_db, server) = shipped_server().await;
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_start_line(by_name("builder", StartLineValuesWire::default()))
+            .await
+            .expect_err("a required place with no value must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let unfilled = "start profile \"claude-code\" cannot be filled: ";
+        assert!(err.message.starts_with(unfilled), "{err:?}");
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "start-line-unfilled", "{err:?}");
+        assert_eq!(data["profile"], "claude-code", "{err:?}");
+
+        server
+            .run_admin_agent_type_start_line(by_name("builder", fable9_values()))
+            .await
+            .expect("control: the example values fill");
+    }
+
+    /// A type whose start profile is no longer stored is refused in the store's
+    /// own words, tagged and naming the profile. Control: before the profile
+    /// is deleted, the same call fills.
+    #[tokio::test]
+    async fn a_type_whose_start_profile_is_gone_is_refused_in_the_stores_words() {
+        let (db, server) = shipped_server().await;
+        server
+            .run_admin_agent_type_start_line(by_name("builder", fable9_values()))
+            .await
+            .expect("control: the builder type fills");
+        let profile = ProfileName::parse("claude-code").expect("a profile name");
+        assert!(db.start_profile_delete(&profile).await.expect("delete"));
+
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_start_line(by_name("builder", fable9_values()))
+            .await
+            .expect_err("a profile that is gone must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(err.message, "no start profile named \"claude-code\"");
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "unknown-start-profile", "{err:?}");
+        assert_eq!(data["profile"], "claude-code", "{err:?}");
+    }
+
+    /// The start line tool is advertised and classed as reading, so it never
+    /// waits for the person. Control: the upsert of the same family is classed
+    /// as writing and waits.
+    #[test]
+    fn the_start_line_tool_is_advertised_and_reads_only() {
+        use crate::tools::settings_request::needs_approval;
+
+        let spec = crate::registry::find(START_LINE_TOOL).expect("registered");
+        assert!(!spec.mutating, "{START_LINE_TOOL} is classed as a write");
+        assert!(!spec.planned);
+        assert_eq!(spec.authority, crate::registry::AuthorityClass::Sm);
+        assert!(!needs_approval(START_LINE_TOOL));
+        let routed = HyllaServer::combined_tool_router().list_all();
+        assert!(
+            routed.iter().any(|tool| tool.name == START_LINE_TOOL),
+            "{START_LINE_TOOL} is not advertised"
+        );
+        assert!(needs_approval("hylla_admin_agent_type_upsert"));
     }
 }
