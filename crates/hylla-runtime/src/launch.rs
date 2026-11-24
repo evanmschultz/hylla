@@ -153,6 +153,9 @@ pub struct LaunchAsk {
 /// What a launch would start, read with nothing saved.
 #[derive(Debug, Clone)]
 pub struct LaunchPreview {
+    /// The id of the agent type this preview read. The type's row and its line come from one
+    /// read, so this is the type whose line was filled, whoever holds the name later.
+    pub type_id: String,
     /// The agent type's name.
     pub type_name: String,
     /// The agent type's naming rule, as stored.
@@ -1063,8 +1066,10 @@ fn preview_of(
         Some(PromptFrom::Text(_)) | None => None,
     };
     let prompt_at = prompt_index(&line.words, line.extra_at);
-    let declared = line.agent_type.declaration;
+    let row = line.agent_type;
+    let declared = row.declaration;
     LaunchPreview {
+        type_id: row.id,
         type_name: declared.name,
         naming_rule: declared.naming_rule,
         words: line.words,
@@ -4276,6 +4281,9 @@ mod tests {
     ///
     /// Red: in `preview_of`, change `let prompt_at = prompt_index(&line.words, line.extra_at);`
     /// to `let prompt_at = line.extra_at;`.
+    ///
+    /// The preview also gives the id of the type it read. Red: in `preview_of`, change
+    /// `type_id: row.id,` to `type_id: String::new(),`.
     #[tokio::test]
     async fn a_preview_says_whether_the_profile_has_a_prompt_place_and_where_the_prompt_is() {
         let f = fixture().await;
@@ -4306,6 +4314,7 @@ mod tests {
                 .await
                 .expect("a preview");
             assert!(call.has_prompt_place, "{type_name}");
+            assert_eq!(call.type_id, f.type_id(type_name).await, "{type_name}");
             let at = call.prompt_at.expect("the prompt's word");
             assert_eq!(call.words[at].text, prompt, "{type_name}: {call:?}");
             assert_eq!(call.extra_at, Some(at - guard_words), "{type_name}");

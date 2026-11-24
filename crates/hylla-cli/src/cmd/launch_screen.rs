@@ -1354,6 +1354,7 @@ mod tests {
     /// the prompt last, in the word the core names. Extra words go before the prompt.
     fn call(prompt: &str) -> LaunchPreview {
         LaunchPreview {
+            type_id: "type-builder".to_owned(),
             type_name: "builder".to_owned(),
             naming_rule: "{type}{n}".to_owned(),
             words: vec![
@@ -1375,6 +1376,7 @@ mod tests {
     /// alone.
     fn call_with_no_prompt_place() -> LaunchPreview {
         LaunchPreview {
+            type_id: "type-quiet".to_owned(),
             type_name: "quiet".to_owned(),
             naming_rule: "{type}{n}".to_owned(),
             words: vec![word(Some("claude-program"), "claude")],
