@@ -851,3 +851,37 @@ fn an_empty_prompt_stays_as_an_empty_last_word() {
         ["claude", "--append-system-prompt", "b1"]
     );
 }
+
+/// Extra words go at the first word of what guards the prompt. A `--flag={prompt}` word has
+/// no guard, so the place is the prompt word itself; a `--` before a listed flag pair wins
+/// over the flag. Control: in `Template::fill`, change `.unwrap_or(here)` to
+/// `.unwrap_or(0)`, or `first_separator.or(flag)` to `flag.or(first_separator)`, and this
+/// fails.
+#[test]
+fn extra_words_go_at_the_first_word_of_the_prompt_guard() {
+    let values = Values {
+        prompt: Some("go"),
+        ..Values::default()
+    };
+    let attached = Template {
+        before: "",
+        components: &[required(&[
+            &[Text("codex")],
+            &[Text("--x="), Slot("prompt")],
+            &[Text("--last")],
+        ])],
+    };
+    assert_eq!(attached.fill(&values).unwrap().extra_at, Some(1));
+
+    let both = Template {
+        before: "",
+        components: &[required(&[
+            &[Text("claude")],
+            &[Text("--")],
+            &[Text("--append-system-prompt")],
+            &[Text("v")],
+            &[Slot("prompt")],
+        ])],
+    };
+    assert_eq!(both.fill(&values).unwrap().extra_at, Some(1));
+}

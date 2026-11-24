@@ -1784,6 +1784,95 @@ mod tests {
         );
     }
 
+    /// The start line says where a caller's extra words go: at the first word of what guards
+    /// the first prompt, so the prompt still stands by the prompt-position rule. The shipped
+    /// claude-code profile guards it by `--append-system-prompt`, whose value it follows; the
+    /// shipped codex profile by its `--`. With no prompt given there is no place; a profile
+    /// with no `{prompt}` slot has no prompt place at all. Two words put at that place leave
+    /// the prompt last and right after its guard. Red: in `Template::fill`, change
+    /// `extra_at = Some(first_separator.or(flag).unwrap_or(here));` to
+    /// `extra_at = Some(here);`, and the claude-code and codex places fail.
+    #[tokio::test]
+    async fn the_start_line_says_where_extra_words_go() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let claude = db
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &fable9_values())
+            .await
+            .expect("the builder fills");
+        assert_eq!(claude.agent_type.declaration.profile, "claude-code");
+        let flag = claude
+            .words
+            .iter()
+            .position(|word| word.text == "--append-system-prompt")
+            .expect("the claude-code line holds its guard flag");
+        assert_eq!(claude.extra_at, Some(flag));
+        assert!(claude.has_prompt_place);
+        assert!(claude.uses_board_config);
+
+        let with_profile = |type_name: &str, profile: &str| {
+            let mut declared = claude.agent_type.declaration.clone();
+            declared.name = type_name.to_owned();
+            declared.profile = profile.to_owned();
+            declared.stated()
+        };
+        db.agent_type_upsert(None, &with_profile("codex-builder", "codex"))
+            .await
+            .expect("a codex type");
+        let codex_values = Values {
+            prompt: Some(FIRST_PROMPT),
+            ..Values::default()
+        };
+        let codex = db
+            .agent_type_start_line(AgentTypeKey::Name("codex-builder"), &codex_values)
+            .await
+            .expect("the codex type fills");
+        let separator = codex
+            .words
+            .iter()
+            .position(|word| word.text == "--")
+            .expect("the codex line holds its --");
+        assert_eq!(codex.extra_at, Some(separator));
+        assert!(codex.has_prompt_place);
+        assert!(!codex.uses_board_config);
+
+        let no_prompt = Values {
+            prompt: None,
+            ..fable9_values()
+        };
+        let unprompted = db
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &no_prompt)
+            .await
+            .expect("the builder fills with no prompt");
+        assert_eq!(unprompted.extra_at, None);
+        assert!(unprompted.has_prompt_place);
+
+        db.start_profile_create(&name("no-prompt"), "", &places(&[("codex-program", false)]))
+            .await
+            .expect("a profile with no prompt slot");
+        db.agent_type_upsert(None, &with_profile("no-prompt-type", "no-prompt"))
+            .await
+            .expect("a type with no prompt place");
+        let placeless = db
+            .agent_type_start_line(AgentTypeKey::Name("no-prompt-type"), &codex_values)
+            .await
+            .expect("the type fills");
+        assert_eq!(placeless.extra_at, None);
+        assert!(!placeless.has_prompt_place);
+        assert!(!placeless.uses_board_config);
+
+        for (line, guard_back) in [(&claude, 3), (&codex, 2)] {
+            let at = line.extra_at.expect("a place for extra words");
+            let mut words: Vec<&str> = line.words.iter().map(|word| word.text.as_str()).collect();
+            let guard = words[at];
+            words.insert(at, "--extra-two");
+            words.insert(at, "--extra-one");
+            assert_eq!(words.last(), Some(&FIRST_PROMPT), "{words:?}");
+            assert_eq!(words[words.len() - guard_back], guard, "{words:?}");
+        }
+    }
+
     /// No word the developer does not type comes back. Control, one per line: put the
     /// `claude-settings` place back in the claude-code profile, or `claude-only-board-connection`,
     /// or the `--` word in `claude-first-prompt`, or the one-word `--model={model}`, or
