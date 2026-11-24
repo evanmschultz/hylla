@@ -36,8 +36,9 @@ const LIMITS: HostLimits = HostLimits {
 /// The start of every line the host writes to the daemon's log.
 const LINE_START: &str = "hylla-core: host";
 
-/// The most characters of a report a log line keeps, counted before any is escaped, so one
-/// piece's long words cannot flood the daemon's log.
+/// The most characters of a report a log line keeps, so one piece's long words cannot flood the
+/// daemon's log. They are counted before any is escaped; those of a note's line that is already
+/// written by the rule are counted as written.
 const LINE_CAP: usize = 1000;
 
 /// The longest a new host's own thread waits for the starter to keep it, or give it up, before
@@ -479,7 +480,11 @@ fn report_line(start: Start, report: &HostReport) -> Option<String> {
             wake_at: None,
         } => format!("{piece} {} ran; no wake asked", call_label(*call)),
         HostReport::Noted { piece, call, note } => {
-            format!("{piece} {} noted: {}", call_label(*call), note.line())
+            let head = format!("{piece} {} noted: ", call_label(*call));
+            if note.line_is_written() {
+                return Some(written_note_line(&head, note.line()));
+            }
+            format!("{head}{}", note.line())
         }
         HostReport::Failed { piece, call, error } => {
             format!("{piece} {} failed: {error}", call_label(*call))
@@ -518,6 +523,20 @@ fn log_line(said: &str) -> String {
     format!("{LINE_START} {}", OneLine::cut_at(said, LINE_CAP))
 }
 
+/// The log line of a note whose line is already written by the rule of
+/// [`hylla_runtime::one_line`]. `head` is escaped by the rule. The note's line is kept as
+/// written and only cut, so no escape in it is escaped again and a cut never splits one. The
+/// line keeps at most [`LINE_CAP`] characters after [`LINE_START`]: `head` whole, then what
+/// room it leaves for the note's line.
+fn written_note_line(head: &str, written: &str) -> String {
+    let room = LINE_CAP.saturating_sub(head.chars().count());
+    format!(
+        "{LINE_START} {}{}",
+        OneLine::whole(head),
+        OneLine::written_cut_at(written, room)
+    )
+}
+
 fn start_label(start: Start) -> &'static str {
     match start {
         Start::Serve => "serve",
@@ -540,7 +559,127 @@ fn millis(at: SystemTime) -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt;
+    use std::path::PathBuf;
+
+    use hylla_runtime::command_run::{
+        CommandRunStoreError, LostMarkRetry, RecordReadError, StartUpPass, UnreadableRun,
+    };
+    use hylla_runtime::core_host::PieceNote;
+
     use super::*;
+
+    /// A value whose `Display` is the text it holds, as it stands.
+    struct AsItStands(String);
+
+    impl fmt::Display for AsItStands {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    /// The log line of `note`, returned by the tick of the piece `scan`.
+    fn noted_line(note: PieceNote) -> String {
+        report_line(
+            Start::Serve,
+            &HostReport::Noted {
+                piece: "scan",
+                call: CallKind::Tick,
+                note,
+            },
+        )
+        .expect("a note is a line")
+    }
+
+    #[test]
+    fn a_line_break_in_a_noted_reason_reaches_the_log_with_one_escape() {
+        let retry = LostMarkRetry {
+            pass_failed: Some(CommandRunStoreError::Io {
+                place: PathBuf::from("/runs/x"),
+                source: io::Error::other("first\nsecond \\ third"),
+            }),
+            ..LostMarkRetry::default()
+        };
+
+        let line = noted_line(PieceNote::written(retry));
+
+        assert_eq!(
+            line,
+            concat!(
+                "hylla-core: host scan tick noted: command runs on tick: 0 marked lost, ",
+                "0 not marked; start-up pass failed again: /runs/x: first\\nsecond \\\\ third"
+            )
+        );
+    }
+
+    /// The place of an unreadable record is written in a path's `Debug` form, whose escapes
+    /// are not all the rule's. The log keeps each as the pass wrote it, once.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_place_with_a_quote_a_line_break_and_a_byte_that_is_no_text_is_kept_once() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let place = PathBuf::from(OsString::from_vec(b"/runs/a\"b\nc\xff".to_vec()));
+        let place_written = format!("{place:?}");
+        assert!(place_written.contains("a\\\"b\\nc\\x"), "{place_written}");
+        let pass = StartUpPass {
+            unreadable: vec![UnreadableRun {
+                place,
+                reason: RecordReadError::Io(io::Error::other("first\nsecond")),
+                folder: None,
+            }],
+            ..StartUpPass::default()
+        };
+
+        let line = noted_line(PieceNote::written(pass));
+
+        assert_eq!(
+            line,
+            format!(
+                "hylla-core: host scan tick noted: command runs at start: 0 marked lost, \
+                 0 not marked, 1 unreadable; unreadable {place_written}: \
+                 the record file cannot be read: first\\nsecond"
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_written_note_is_cut_without_splitting_an_escape() {
+        let head = "scan tick noted: ";
+        let room = LINE_CAP - head.chars().count();
+        let fits = "a".repeat(room - 3);
+        let written = format!("{fits}\\u{{1b}}tail");
+
+        let line = noted_line(PieceNote::written(AsItStands(written)));
+
+        assert_eq!(line, format!("hylla-core: host {head}{fits} [cut]"));
+    }
+
+    #[test]
+    fn a_written_note_that_fits_is_kept_as_written() {
+        let written = "one\\ntwo\\\\three\\u{1b}".to_owned();
+
+        let line = noted_line(PieceNote::written(AsItStands(written.clone())));
+
+        assert_eq!(line, format!("hylla-core: host scan tick noted: {written}"));
+    }
+
+    #[test]
+    fn a_note_not_said_to_be_written_is_escaped() {
+        let line = noted_line(PieceNote::new("first\nsecond\\n".to_owned()));
+
+        assert_eq!(
+            line,
+            "hylla-core: host scan tick noted: first\\nsecond\\\\n"
+        );
+    }
+
+    #[test]
+    fn a_line_break_in_a_note_said_to_be_written_is_still_one_line() {
+        let line = noted_line(PieceNote::written(AsItStands("first\nsecond".to_owned())));
+
+        assert_eq!(line, "hylla-core: host scan tick noted: first\\nsecond");
+    }
 
     #[test]
     fn every_report_is_one_line_that_names_the_host() {

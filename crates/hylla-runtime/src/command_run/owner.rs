@@ -269,6 +269,12 @@ impl StartUpPass {
 /// written in the quoted, escaped form of a path's `Debug`, which is not the rule of
 /// [`crate::one_line`]. A reason is written whole, by that rule. So a folder's name cannot break
 /// the line or forge another, and an escape in a reason cannot pass for an escaped character.
+/// Every part is escaped here, where the line joins them, so the line goes to the host as a
+/// [`PieceNote::written`] note and a log writer escapes none of it again. A reason's own `;`
+/// and `:` are written as they are, so a reason can read like a further entry: only the counts
+/// at the head of the line are exact.
+///
+/// [`PieceNote::written`]: crate::core_host::PieceNote::written
 impl fmt::Display for StartUpPass {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -936,11 +942,14 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
             at_ms,
             note: FOLDER_FREED_NOTE.to_owned(),
         };
-        self.store.replace(&record)?;
-        holds.release(&record);
+        let replaced = self.store.replace(&record);
         // Another record may hold the same folder (the edge at `Holds::hold_live`): the next
-        // ask reads the store again, so that one holds it.
+        // ask reads the store again, so that one holds it. A final sync can fail after the
+        // record was written, so both steps run whatever the result: this run's hold goes, and
+        // the read puts it back when the store still says the run holds the folder.
+        holds.release(&record);
         holds.loaded = false;
+        replaced?;
         Ok(record)
     }
 
@@ -1026,7 +1035,8 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
 /// run on a blocking thread, since the store is sync.
 ///
 /// Its [`StartUpPass`] goes to the host as the call's note, every time the pass succeeds, even
-/// when it found nothing, so a log shows the pass ran. While a run is not marked, the pass asks
+/// when it found nothing, so a log shows the pass ran. Both notes say their line is already
+/// written by the rule of [`crate::one_line`]. While a run is not marked, the pass asks
 /// to wake after [`COMMAND_RUN_RETRY_INTERVAL`]; otherwise it wants no wake time. A pass that
 /// fails is the piece's failure and carries no note; the tick runs it again.
 ///
@@ -1048,7 +1058,7 @@ where
             } else {
                 now.checked_add(COMMAND_RUN_RETRY_INTERVAL)
             };
-            Ok::<_, StartUpPassError>(PieceOutcome::noted(wake_at, pass))
+            Ok::<_, StartUpPassError>(PieceOutcome::noted_written(wake_at, pass))
         }
     });
     registry.on_tick_noting(COMMAND_RUN_PIECE, move |now| {
@@ -1063,7 +1073,7 @@ where
             } else {
                 None
             };
-            Ok(PieceOutcome::noted(wake_at, retry))
+            Ok(PieceOutcome::noted_written(wake_at, retry))
         }
     });
 }

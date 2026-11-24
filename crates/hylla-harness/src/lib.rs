@@ -22,6 +22,8 @@ pub mod gate;
 pub mod lagom_gate;
 pub mod outcome;
 pub mod parse;
+#[cfg(target_os = "macos")]
+pub mod proc_probe;
 pub mod profile;
 pub mod promote;
 pub mod rundir;

@@ -1299,3 +1299,138 @@ fn only_an_unreadable_run_folder_of_the_store_is_set_aside() {
         ))
     ));
 }
+
+/// A memory store whose replace of one chosen run lands and then reports a failure, a set number
+/// of times, as a final sync that fails after the record was written does.
+struct LandsThenFails {
+    inner: MemoryCommandRunStore,
+    fails: Uuid,
+    failures_left: Mutex<u32>,
+}
+
+impl CommandRunStore for LandsThenFails {
+    fn put_new(&self, record: &CommandRunRecord) -> Result<(), CommandRunStoreError> {
+        self.inner.put_new(record)
+    }
+
+    fn replace(&self, record: &CommandRunRecord) -> Result<(), CommandRunStoreError> {
+        self.inner.replace(record)?;
+        if record.run_id == self.fails && fails_now(&self.failures_left) {
+            return Err(CommandRunStoreError::Io {
+                place: PathBuf::from(FAILED_PLACE),
+                source: io::Error::other("the test double fails after this write"),
+            });
+        }
+        Ok(())
+    }
+
+    fn get(&self, run_id: Uuid) -> Result<Option<CommandRunRecord>, CommandRunStoreError> {
+        self.inner.get(run_id)
+    }
+
+    fn list(&self) -> Result<CommandRunListing, CommandRunStoreError> {
+        self.inner.list()
+    }
+
+    fn output_path(&self, run_id: Uuid) -> Option<PathBuf> {
+        self.inner.output_path(run_id)
+    }
+}
+
+#[test]
+fn a_release_whose_write_landed_and_then_failed_lets_the_second_record_hold_the_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("runs");
+    let first = write_old(&root, CommandRunState::Passed);
+    let second = write_old(&root, CommandRunState::Passed);
+    let files = FileCommandRunStore::open(&root).expect("the root opens");
+    let inner = MemoryCommandRunStore::new();
+    for (id, asked_at_ms) in [(first, 1_000), (second, 5_000)] {
+        let mut record = files.get(id).expect("reads").expect("stored");
+        record.asked_at_ms = asked_at_ms;
+        inner.put_new(&record).expect("stored");
+    }
+    let owner = CommandRunOwner::new(LandsThenFails {
+        inner,
+        fails: first,
+        failures_left: Mutex::new(1),
+    });
+    assert_eq!(
+        probe(&owner, FOLDER, at(10)),
+        Folder::HeldBy(first, CommandRunState::Passed)
+    );
+
+    assert!(matches!(
+        owner.release_folder(first, "orch", at(11)),
+        Err(CommandRunError::Store(CommandRunStoreError::Io { .. }))
+    ));
+    assert_eq!(
+        probe(&owner, FOLDER, at(12)),
+        Folder::HeldBy(second, CommandRunState::Passed),
+        "the failed release already let the second record hold the folder"
+    );
+    let released = owner
+        .release_folder(first, "someone else", at(12))
+        .expect("the record already says released");
+
+    assert!(
+        matches!(
+            &released.folder_hold,
+            FolderHold::Released { by, at_ms: 11_000, .. } if by == "orch"
+        ),
+        "the first release's write stands: {released:?}"
+    );
+    assert_eq!(
+        probe(&owner, FOLDER, at(13)),
+        Folder::HeldBy(second, CommandRunState::Passed)
+    );
+}
+
+/// A release whose write did not land frees nothing: the next ask reads the store again, and the
+/// record there still holds the folder.
+#[test]
+fn a_release_whose_write_did_not_land_leaves_the_folder_held() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("runs");
+    let id = write_old(&root, CommandRunState::Passed);
+    let record = FileCommandRunStore::open(&root)
+        .expect("the root opens")
+        .get(id)
+        .expect("reads")
+        .expect("stored");
+    let inner = MemoryCommandRunStore::new();
+    inner.put_new(&record).expect("stored");
+    let owner = CommandRunOwner::new(FailsFirst {
+        inner,
+        fails: id,
+        failures_left: Mutex::new(1),
+        list_failures_left: Mutex::new(0),
+    });
+    assert_eq!(
+        probe(&owner, FOLDER, at(10)),
+        Folder::HeldBy(id, CommandRunState::Passed)
+    );
+
+    assert!(matches!(
+        owner.release_folder(id, "orch", at(11)),
+        Err(CommandRunError::Store(CommandRunStoreError::Io { .. }))
+    ));
+
+    assert_eq!(
+        probe(&owner, FOLDER, at(12)),
+        Folder::HeldBy(id, CommandRunState::Passed)
+    );
+}
+
+#[tokio::test]
+async fn the_pass_and_the_tick_say_their_note_lines_are_already_written() {
+    let (_owner, mut host, _id) = failing_mark(1, 0);
+
+    let start = host.start(at(50)).await;
+    let tick = host.tick(at(60)).await;
+
+    assert_eq!(start.notes.len(), 1);
+    assert!(start.notes[0].note.line_is_written());
+    assert_eq!(tick.notes.len(), 1);
+    assert!(tick.notes[0].note.line_is_written());
+}

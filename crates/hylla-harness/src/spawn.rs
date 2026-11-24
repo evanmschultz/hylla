@@ -42,6 +42,8 @@
 //!   [`crate::spawn::TranscriptOptions`], both off by default, also write the child's
 //!   stderr into the transcript and cap the bytes the transcript keeps; the engine
 //!   still reads both pipes to their end, so a capped child never blocks on a full pipe.
+//!   A failed transcript write is the same: nothing more is written, both pipes are still
+//!   read to their end, and the run returns that error.
 //!
 //! Concurrency across concurrent runs is bounded by a [`Semaphore`]; the permit
 //! is held from the spawn until the run returns, so at most `max_concurrency` runs
@@ -110,18 +112,11 @@ const STDERR_TAIL_LIMIT: usize = 64 * 1024;
 /// `JoinHandle` drop only DETACHES the task — it keeps running. For the drain
 /// task (owns stdout + the transcript file) that means every non-explicit exit
 /// path (a `?` early-return, an external drop of the owning future) leaks it
-/// silently. This guard makes abort-on-exit the DEFAULT for every path;
-/// `abort()` is idempotent so it composes with the existing explicit
-/// abort+join calls on the elapsed/error legs (harmless double-abort).
+/// silently. This guard makes abort-on-exit the DEFAULT for every path. A leg that
+/// must know the task has ended calls [`Self::stop`], which also waits for it.
 struct AbortOnDropJoinHandle<T>(tokio::task::JoinHandle<T>);
 
 impl<T> AbortOnDropJoinHandle<T> {
-    /// Delegates to the inner handle; idempotent (safe to call again in
-    /// [`Drop::drop`] or after an explicit abort elsewhere).
-    fn abort(&self) {
-        self.0.abort();
-    }
-
     /// Abort the task and wait until it has stopped, so it writes nothing after the
     /// run returns.
     async fn stop(&mut self) {
@@ -254,8 +249,8 @@ pub struct TranscriptOptions {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TranscriptCapture {
     /// Bytes of child output this run handed to the transcript. When [`Self::cut`]
-    /// is true this equals the cap. After an I/O error it can exceed what reached
-    /// the file.
+    /// is true this equals the cap. After an I/O error, or a last flush that did not
+    /// return within its bound, it can exceed what reached the file.
     pub bytes_written: u64,
     /// Bytes the child wrote to the captured streams (stdout, and stderr when
     /// [`TranscriptOptions::stderr_into_transcript`] is on), kept or not.
@@ -457,10 +452,27 @@ pub struct SpawnEngine {
     exit_settle: Duration,
     /// The group reading: [`read_group`], unless a test scripts it.
     read_group: GroupReader,
+    /// What the transcript sink writes to: [`plain_file`], unless a test scripts it.
+    transcript_writer: TranscriptWrap,
+    /// The wait for the transcript's last flush after a run: [`POST_KILL_DRAIN_TIMEOUT`],
+    /// unless a test shortens it.
+    settle_bound: Duration,
 }
 
 /// Reads whether a process group is empty. A seam, so a test can script the reading.
 type GroupReader = fn(i32) -> GroupSeen;
+
+/// What the transcript sink writes to.
+type TranscriptWriter = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
+
+/// Turns the open transcript file into the sink's writer. A seam, so a test can put a
+/// writer that fails or stalls in the file's place.
+type TranscriptWrap = fn(tokio::fs::File) -> TranscriptWriter;
+
+/// The writer of a real run: the open file itself.
+fn plain_file(file: tokio::fs::File) -> TranscriptWriter {
+    Box::new(file)
+}
 
 /// What a run writes as it goes, so every return path carries it without naming it.
 struct RunTrack {
@@ -500,6 +512,8 @@ impl SpawnEngine {
             forgotten: Arc::new(AtomicUsize::new(0)),
             exit_settle: EXIT_SETTLE_TIMEOUT,
             read_group,
+            transcript_writer: plain_file,
+            settle_bound: POST_KILL_DRAIN_TIMEOUT,
         }
     }
 
@@ -518,6 +532,21 @@ impl SpawnEngine {
     #[cfg(test)]
     fn with_group_reader(mut self, read: GroupReader) -> Self {
         self.read_group = read;
+        self
+    }
+
+    /// This engine with `wrap` in place of the plain transcript file.
+    #[cfg(test)]
+    fn with_transcript_writer(mut self, wrap: TranscriptWrap) -> Self {
+        self.transcript_writer = wrap;
+        self
+    }
+
+    /// This engine with `bound` in place of [`POST_KILL_DRAIN_TIMEOUT`] for the wait on the
+    /// transcript's last flush.
+    #[cfg(test)]
+    fn with_settle_bound(mut self, bound: Duration) -> Self {
+        self.settle_bound = bound;
         self
     }
 
@@ -606,7 +635,7 @@ impl SpawnEngine {
             .run_inner(req, parser, cancel, spawned, &mut track)
             .await;
         let capture = match track.sink.as_deref() {
-            Some(sink) => sink.settle().await,
+            Some(sink) => sink.settle(self.settle_bound).await,
             None => TranscriptCapture::default(),
         };
         CapturedRun {
@@ -674,7 +703,10 @@ impl SpawnEngine {
             .open(req.transcript.as_std_path())
             .await
             .map_err(|source| SpawnError::Io { source })?;
-        let sink = Arc::new(TranscriptSink::new(transcript, req.output.byte_cap));
+        let sink = Arc::new(TranscriptSink::boxed(
+            (self.transcript_writer)(transcript),
+            req.output.byte_cap,
+        ));
         track.sink = Some(Arc::clone(&sink));
 
         let mut child = build_command(&req)
@@ -707,8 +739,8 @@ impl SpawnEngine {
         // Wrapped in an abort-on-drop guard: a bare `JoinHandle` merely DETACHES on drop, so
         // the wait-error early return below (or any external drop of
         // this run future) would otherwise leak the task holding stdout +
-        // the transcript file open. Explicit abort+join on the elapsed legs
-        // stays — `abort()` is idempotent, so this composes safely with them.
+        // the transcript file open. A leg that runs out stops it and waits for it,
+        // so it writes nothing after the run returns.
         let mut drain = AbortOnDropJoinHandle(tokio::spawn(drain_stdout(
             stdout,
             Arc::clone(&sink),
@@ -773,8 +805,8 @@ impl SpawnEngine {
                 }
                 // Reap the (now-killed) child so it isn't left a zombie — BOUNDED
                 // because a leader wedged past SIGKILL must not hang the run
-                // forever. On elapse abort+join the drain (it may be blocked on a
-                // still-open pipe) so it can never outlive this call, then fail
+                // forever. On elapse stop both drains (one may be blocked on a
+                // still-open pipe) so neither can outlive this call, then fail
                 // loud with the teardown disposition.
                 match bounded_reap(
                     &mut child,
@@ -789,10 +821,7 @@ impl SpawnEngine {
                         status
                     }
                     Err(e) => {
-                        drain.abort();
-                        // Aborted task: JoinError(Cancelled) expected, nothing to
-                        // salvage — awaited only to guarantee it has stopped.
-                        let _ = (&mut drain).await;
+                        drain.stop().await;
                         errdrain.stop().await;
                         return Err(e);
                     }
@@ -805,9 +834,8 @@ impl SpawnEngine {
         // Bound it either way (fail-loud over an unbounded await): a descendant wedged past
         // its SIGKILL, a `setsid` descendant that escaped `killpg` (see module docstring),
         // or a helper left running must not hang the run forever. Bound via `&mut drain` so
-        // on elapse we still hold the handle to abort+join it (a dropped `JoinHandle` merely
-        // detaches, leaking the task); the transcript bytes are already durably written, so
-        // the abort loses nothing. JoinError only on panic/abort; surface as io.
+        // on elapse we still hold the handle to stop it (a dropped `JoinHandle` merely
+        // detaches, leaking the task). JoinError only on panic/abort; surface as io.
         let (events, drain_err) =
             match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut drain).await {
                 Ok(Ok(drained)) => drained,
@@ -818,34 +846,27 @@ impl SpawnEngine {
                     });
                 }
                 Err(_elapsed) => {
-                    drain.abort();
-                    // Aborted task: awaited only to guarantee it has stopped.
-                    let _ = (&mut drain).await;
+                    drain.stop().await;
                     errdrain.stop().await;
                     return Err(SpawnError::DrainTimeout);
                 }
             };
-        if let Some(source) = drain_err {
-            errdrain.stop().await;
-            return Err(SpawnError::Io { source });
-        }
 
         // Bounded for the same reason as the stdout drain: a process still holding the
-        // write end must not hang the run. Surfaced fail-loud rather than yielding a
-        // silently empty diagnostic, which is the defect this capture exists to fix.
+        // write end must not hang the run. A drain that runs out fails the run, so a
+        // caller never reads an empty stderr as the child's whole diagnostic. An error the
+        // stdout drain met waits for this drain too, so stderr is still read to its end.
         let (stderr, stderr_err) =
             match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut errdrain).await {
                 Ok(joined) => joined.map_err(|e| SpawnError::Io {
                     source: std::io::Error::other(e),
                 })?,
                 Err(_elapsed) => {
-                    errdrain.abort();
-                    // Aborted task: awaited only to guarantee it has stopped.
-                    let _ = (&mut errdrain).await;
+                    errdrain.stop().await;
                     return Err(SpawnError::DrainTimeout);
                 }
             };
-        if let Some(source) = stderr_err {
+        if let Some(source) = drain_err.or(stderr_err) {
             return Err(SpawnError::Io { source });
         }
 
@@ -999,32 +1020,47 @@ fn build_command(req: &SpawnRequest) -> Command {
 /// between the streams the file keeps the order in which the drains reached the
 /// lock after reading their chunks. The counts change only under the lock; they are atomics so
 /// a caller can read them without it, even after a drain was aborted.
+///
+/// The first write or flush that fails is returned to the drain that met it, once. After
+/// it the sink writes and flushes nothing: it only counts what it is given, so both drains
+/// go on reading their pipes to the end.
 struct TranscriptSink {
-    file: Mutex<tokio::fs::File>,
+    file: Mutex<TranscriptWriter>,
     /// [`TranscriptOptions::byte_cap`].
     cap: Option<u64>,
     written: AtomicU64,
     seen: AtomicU64,
     cut: AtomicBool,
+    /// A write or a flush failed. It changes only under the lock.
+    failed: AtomicBool,
 }
 
 impl TranscriptSink {
-    fn new(file: tokio::fs::File, cap: Option<u64>) -> Self {
+    #[cfg(test)]
+    fn new(file: impl tokio::io::AsyncWrite + Send + Unpin + 'static, cap: Option<u64>) -> Self {
+        Self::boxed(Box::new(file), cap)
+    }
+
+    fn boxed(file: TranscriptWriter, cap: Option<u64>) -> Self {
         Self {
             file: Mutex::new(file),
             cap,
             written: AtomicU64::new(0),
             seen: AtomicU64::new(0),
             cut: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
         }
     }
 
     /// Count `chunk` as seen and write as much of it as the cap leaves room for.
-    /// Past the cap nothing is written and the call returns at once, so the drain
-    /// that called it goes on reading its pipe.
+    /// Past the cap, or after a failed write or flush, nothing is written and the call
+    /// returns at once, so the drain that called it goes on reading its pipe.
     async fn write_chunk(&self, chunk: &[u8]) -> std::io::Result<()> {
         let mut file = self.file.lock().await;
         self.seen.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+        if self.failed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let keep = match self.cap {
             None => chunk.len(),
             Some(cap) => {
@@ -1036,23 +1072,39 @@ impl TranscriptSink {
             self.cut.store(true, Ordering::SeqCst);
         }
         if keep > 0 {
-            file.write_all(&chunk[..keep]).await?;
+            if let Err(e) = file.write_all(&chunk[..keep]).await {
+                self.failed.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
             self.written.fetch_add(keep as u64, Ordering::SeqCst);
         }
         Ok(())
     }
 
-    /// Wait until every write so far has reached the file.
+    /// Wait until every write so far has reached the file. After a failed write or flush
+    /// it does nothing.
     async fn flush(&self) -> std::io::Result<()> {
-        self.file.lock().await.flush().await
+        let mut file = self.file.lock().await;
+        if self.failed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let flushed = file.flush().await;
+        if flushed.is_err() {
+            self.failed.store(true, Ordering::SeqCst);
+        }
+        flushed
     }
 
-    /// Wait for every write already handed to the file, then read the counts. The
-    /// run has stopped both drains by then, so the counts match the file unless a
-    /// write failed.
-    async fn settle(&self) -> TranscriptCapture {
-        // A flush error was already returned by the drain that met it.
-        let _ = self.flush().await;
+    /// Wait, for at most `bound`, for every write already handed to the file, then read
+    /// the counts. The run has stopped both drains by then, so the counts match the file
+    /// unless a write failed or the flush did not return within `bound`. One leg differs:
+    /// when the wait on the child failed, the drains are only aborted, not waited for, so
+    /// one may still be ending and the counts may trail it. The counts need no lock, so a
+    /// flush or a lock that never returns cannot hold them back.
+    async fn settle(&self, bound: Duration) -> TranscriptCapture {
+        // A flush error was already returned by the drain that met it, and a flush that
+        // ran out changes nothing the caller reads here.
+        let _ = tokio::time::timeout(bound, self.flush()).await;
         self.capture()
     }
 
@@ -1071,7 +1123,9 @@ impl TranscriptSink {
 /// captured up to that point). Bytes hit the transcript exactly as received, up to
 /// the sink's cap; only the parser's view is line-split (and newline-trimmed) — the
 /// transcript keeps every original byte, including blank lines and the final
-/// newline. The parser gets every line, cap or no cap.
+/// newline. The parser gets every line, cap or no cap. A failed transcript write does
+/// not end the read: the pipe is read to its end, so the child never blocks on it, and
+/// the first error is returned.
 async fn drain_stdout(
     mut stdout: tokio::process::ChildStdout,
     transcript: Arc<TranscriptSink>,
@@ -1080,16 +1134,20 @@ async fn drain_stdout(
     let mut events = Vec::new();
     let mut line: Vec<u8> = Vec::new();
     let mut buf = vec![0u8; READ_CHUNK];
+    let mut write_err: Option<std::io::Error> = None;
 
-    let io_err = loop {
+    let read_err = loop {
         let n = match stdout.read(&mut buf).await {
             Ok(0) => break None,
             Ok(n) => n,
             Err(e) => break Some(e),
         };
         let chunk = &buf[..n];
-        if let Err(e) = transcript.write_chunk(chunk).await {
-            break Some(e);
+        // The sink writes nothing after its first error, so the read goes on.
+        if let Err(e) = transcript.write_chunk(chunk).await
+            && write_err.is_none()
+        {
+            write_err = Some(e);
         }
         for &b in chunk {
             line.push(b);
@@ -1108,7 +1166,7 @@ async fn drain_stdout(
 
     // Durably flush the audit trail. A flush error is reported like any other.
     let flush_err = transcript.flush().await.err();
-    (events, io_err.or(flush_err))
+    (events, write_err.or(read_err).or(flush_err))
 }
 
 /// Drain child stderr into a BOUNDED tail, counting whatever the bound drops.
@@ -1117,6 +1175,8 @@ async fn drain_stdout(
 /// never touches the file: stdout is the audit stream, stderr is the diagnostic.
 /// With one (the request asked for stderr in the transcript) each chunk is also
 /// written there, after the tail took it, so the tail is filled exactly as without.
+/// A failed transcript write does not end the read: the pipe is read to its end, so the
+/// child never blocks on it, and the first error is returned.
 async fn drain_stderr(
     mut stderr: tokio::process::ChildStderr,
     transcript: Option<Arc<TranscriptSink>>,
@@ -1124,8 +1184,9 @@ async fn drain_stderr(
     let mut tail: Vec<u8> = Vec::new();
     let mut truncated_bytes: u64 = 0;
     let mut buf = vec![0u8; READ_CHUNK];
+    let mut write_err: Option<std::io::Error> = None;
 
-    let io_err = loop {
+    let read_err = loop {
         let n = match stderr.read(&mut buf).await {
             Ok(0) => break None,
             Ok(n) => n,
@@ -1137,10 +1198,12 @@ async fn drain_stderr(
             tail.drain(..drop_n);
             truncated_bytes += drop_n as u64;
         }
+        // The sink writes nothing after its first error, so the read goes on.
         if let Some(sink) = &transcript
             && let Err(e) = sink.write_chunk(&buf[..n]).await
+            && write_err.is_none()
         {
-            break Some(e);
+            write_err = Some(e);
         }
     };
     let flush_err = match &transcript {
@@ -1155,7 +1218,7 @@ async fn drain_stderr(
             text: String::from_utf8_lossy(&tail).into_owned(),
             truncated_bytes,
         },
-        io_err.or(flush_err),
+        write_err.or(read_err).or(flush_err),
     )
 }
 
@@ -3119,5 +3182,372 @@ mod tests {
         );
         assert_eq!(engine.forgotten_children(), 2, "clones share the count");
         assert_eq!(lines.len(), 2, "{lines:?}");
+    }
+
+    const WRITE_REFUSED: &str = "the transcript write was refused";
+    const FLUSH_REFUSED: &str = "the transcript flush was refused";
+
+    /// What a scripted transcript writer does with a flush.
+    enum FlushDoes {
+        Works,
+        Fails,
+        /// Never returns. The caller's bound is what ends the wait.
+        Stalls,
+        /// The first flush works; every later one never returns.
+        StallsAfterFirst,
+    }
+
+    /// A transcript writer in the file's place: it keeps nothing, counts the writes it
+    /// was asked for, and fails or stalls as scripted.
+    struct ScriptedWriter {
+        write_fails: bool,
+        on_flush: FlushDoes,
+        writes: Arc<AtomicUsize>,
+        flushes: AtomicUsize,
+    }
+
+    impl tokio::io::AsyncWrite for ScriptedWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            std::task::Poll::Ready(if self.write_fails {
+                Err(std::io::Error::other(WRITE_REFUSED))
+            } else {
+                Ok(buf.len())
+            })
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            match self.on_flush {
+                FlushDoes::Works => std::task::Poll::Ready(Ok(())),
+                FlushDoes::Fails => {
+                    std::task::Poll::Ready(Err(std::io::Error::other(FLUSH_REFUSED)))
+                }
+                FlushDoes::Stalls => std::task::Poll::Pending,
+                FlushDoes::StallsAfterFirst => {
+                    if self.flushes.fetch_add(1, Ordering::SeqCst) == 0 {
+                        std::task::Poll::Ready(Ok(()))
+                    } else {
+                        std::task::Poll::Pending
+                    }
+                }
+            }
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    fn scripted(write_fails: bool, on_flush: FlushDoes) -> ScriptedWriter {
+        ScriptedWriter {
+            write_fails,
+            on_flush,
+            writes: Arc::new(AtomicUsize::new(0)),
+            flushes: AtomicUsize::new(0),
+        }
+    }
+
+    /// Every write is taken. The first flush works; every later one never returns.
+    fn stall_later_flushes(_file: tokio::fs::File) -> TranscriptWriter {
+        Box::new(scripted(false, FlushDoes::StallsAfterFirst))
+    }
+
+    /// Every write fails; a flush works.
+    fn refuse_writes(_file: tokio::fs::File) -> TranscriptWriter {
+        Box::new(scripted(true, FlushDoes::Works))
+    }
+
+    /// Every write is taken; every flush fails.
+    fn refuse_flushes(_file: tokio::fs::File) -> TranscriptWriter {
+        Box::new(scripted(false, FlushDoes::Fails))
+    }
+
+    /// Run `r` through `run_captured` with `wrap` in place of the transcript file.
+    async fn run_with_writer(r: SpawnRequest, wrap: TranscriptWrap) -> CapturedRun {
+        SpawnEngine::new(1)
+            .with_transcript_writer(wrap)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await
+    }
+
+    /// The text of the io error a run returned. Fails loud on any other result.
+    fn io_error_text(result: &Result<RunOutcome, SpawnError>) -> String {
+        match result {
+            Err(SpawnError::Io { source }) => source.to_string(),
+            other => panic!("expected an io error, got {other:?}"),
+        }
+    }
+
+    /// More than a pipe holds, so the child cannot write it all unless its pipe is read on.
+    const FLOOD_BYTES: u64 = 1024 * 1024;
+
+    /// A transcript write fails while the child writes only to stderr, with stderr in the
+    /// transcript. The run returns that error, and the child was read to its end and exited
+    /// by itself. Fails if the stderr drain stops at the failed write: the pipe then closes,
+    /// the child dies early on its next write and fewer bytes are seen.
+    #[tokio::test]
+    async fn a_failed_transcript_write_still_drains_a_child_that_writes_stderr() {
+        let (_tmp, dir) = seeded("eo-write-fails-stderr").await;
+        let r = opts_req(
+            &dir,
+            &format!("head -c {FLOOD_BYTES} /dev/zero >&2"),
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: None,
+            },
+        );
+        let captured = run_with_writer(r, refuse_writes).await;
+
+        assert_eq!(io_error_text(&captured.traced.result), WRITE_REFUSED);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 0,
+                bytes_seen: FLOOD_BYTES,
+                cut: false,
+            }
+        );
+        assert!(captured.end.leader_reaped, "{:?}", captured.end);
+        assert_ne!(
+            captured.end.group,
+            GroupSeen::NotRead,
+            "the deadline arm ran"
+        );
+    }
+
+    /// The same for stdout: a failed transcript write does not stop the stdout drain.
+    #[tokio::test]
+    async fn a_failed_transcript_write_still_drains_a_child_that_writes_stdout() {
+        let (_tmp, dir) = seeded("eo-write-fails-stdout").await;
+        let r = opts_req(
+            &dir,
+            &format!("head -c {FLOOD_BYTES} /dev/zero"),
+            TranscriptOptions::default(),
+        );
+        let captured = run_with_writer(r, refuse_writes).await;
+
+        assert_eq!(io_error_text(&captured.traced.result), WRITE_REFUSED);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 0,
+                bytes_seen: FLOOD_BYTES,
+                cut: false,
+            }
+        );
+        assert!(captured.end.leader_reaped, "{:?}", captured.end);
+        assert_ne!(
+            captured.end.group,
+            GroupSeen::NotRead,
+            "the deadline arm ran"
+        );
+    }
+
+    /// The stdout drain meets the failed write, and a helper the leader left running then
+    /// writes to stderr, with stderr in the transcript. The helper starts only after the
+    /// leader's stdout is whole, so the stdout drain is the one that meets the error. The
+    /// run returns that error only after stderr was read to its end. Fails if the error from
+    /// the stdout drain cuts the stderr drain short: fewer bytes are seen.
+    #[tokio::test]
+    async fn a_failed_write_met_on_stdout_still_drains_stderr_to_its_end() {
+        let (_tmp, dir) = seeded("eo-write-fails-stdout-then-stderr").await;
+        let r = opts_req(
+            &dir,
+            &format!("head -c {FLOOD_BYTES} /dev/zero; head -c {FLOOD_BYTES} /dev/zero >&2 &"),
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: None,
+            },
+        );
+        let captured = run_with_writer(r, refuse_writes).await;
+
+        assert_eq!(io_error_text(&captured.traced.result), WRITE_REFUSED);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 0,
+                bytes_seen: 2 * FLOOD_BYTES,
+                cut: false,
+            }
+        );
+        assert!(captured.end.leader_reaped, "{:?}", captured.end);
+    }
+
+    /// A transcript flush that fails is the run's error, and the counts still say what
+    /// was handed to the writer.
+    #[tokio::test]
+    async fn a_failed_transcript_flush_is_the_runs_error() {
+        let (_tmp, dir) = seeded("eo-flush-fails").await;
+        let r = opts_req(&dir, "printf 'out\\n'", TranscriptOptions::default());
+        let captured = run_with_writer(r, refuse_flushes).await;
+
+        assert_eq!(io_error_text(&captured.traced.result), FLUSH_REFUSED);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 4,
+                cut: false,
+            }
+        );
+    }
+
+    /// The sink returns its first failed write once. After it the sink asks the writer for
+    /// nothing, neither a write nor a flush, and still counts what it is given.
+    #[tokio::test]
+    async fn sink_writes_nothing_after_its_first_failed_write() {
+        let writer = scripted(true, FlushDoes::Fails);
+        let writes = Arc::clone(&writer.writes);
+        let sink = TranscriptSink::new(writer, None);
+
+        let err = sink.write_chunk(b"abc").await.expect_err("the write fails");
+        assert_eq!(err.to_string(), WRITE_REFUSED);
+        sink.write_chunk(b"de")
+            .await
+            .expect("a later chunk is dropped");
+        sink.flush().await.expect("no flush is asked for");
+
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            sink.capture(),
+            TranscriptCapture {
+                bytes_written: 0,
+                bytes_seen: 5,
+                cut: false,
+            }
+        );
+    }
+
+    /// The bound a settle test passes. Small, since the bound is the thing under test.
+    const SETTLE_BOUND: Duration = Duration::from_millis(20);
+
+    /// The last flush never returns: the settle ends at its bound and still gives the
+    /// counts. Fails, at the rendezvous deadline, if the settle waits for the flush.
+    #[tokio::test]
+    async fn settle_ends_at_its_bound_when_the_flush_never_returns() {
+        let sink = TranscriptSink::new(scripted(false, FlushDoes::Stalls), None);
+        sink.write_chunk(b"abc").await.expect("write");
+
+        let capture = tokio::time::timeout(RENDEZVOUS_DEADLINE, sink.settle(SETTLE_BOUND))
+            .await
+            .expect("the settle ended at its bound");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 3,
+                bytes_seen: 3,
+                cut: false,
+            }
+        );
+    }
+
+    /// The same when the writer's lock is never free.
+    #[tokio::test]
+    async fn settle_ends_at_its_bound_when_the_lock_is_held() {
+        let sink = TranscriptSink::new(scripted(false, FlushDoes::Works), None);
+        sink.write_chunk(b"abc").await.expect("write");
+        let held = sink.file.lock().await;
+
+        let capture = tokio::time::timeout(RENDEZVOUS_DEADLINE, sink.settle(SETTLE_BOUND))
+            .await
+            .expect("the settle ended at its bound");
+        drop(held);
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 3,
+                bytes_seen: 3,
+                cut: false,
+            }
+        );
+    }
+
+    /// The flush after the run never returns: the run still ends, at the engine's settle
+    /// bound, with its outcome and its counts. Fails, at the rendezvous deadline, if
+    /// `run_captured` waits for that flush without a bound.
+    #[tokio::test]
+    async fn a_run_ends_at_the_settle_bound_when_its_last_flush_never_returns() {
+        let (_tmp, dir) = seeded("eo-settle-stalls").await;
+        let r = opts_req(&dir, "printf 'out\\n'", TranscriptOptions::default());
+        let engine = SpawnEngine::new(1)
+            .with_transcript_writer(stall_later_flushes)
+            .with_settle_bound(SETTLE_BOUND);
+        let run = engine.run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None);
+        let captured = tokio::time::timeout(RENDEZVOUS_DEADLINE, run)
+            .await
+            .expect("the run ended at its settle bound");
+
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 4,
+                cut: false,
+            }
+        );
+    }
+
+    /// A deadline with stderr in the transcript: the run reads `TimedOut`, the leader is
+    /// reaped, and the file, the counts, the parser and the stderr capture agree on what
+    /// the child wrote before it was killed. The child writes one line to each stream as it
+    /// starts, so each stream has at least one; no assertion depends on how many more.
+    #[tokio::test]
+    async fn a_timeout_with_stderr_in_the_transcript_keeps_what_both_streams_wrote() {
+        let (_tmp, dir) = seeded("eo-timeout-stderr").await;
+        let script = "while :; do printf 'o\\n'; printf 'e\\n' >&2; sleep 0.05; done";
+        let mut r = opts_req(
+            &dir,
+            script,
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: None,
+            },
+        );
+        r.timeout_ms = 500;
+        let captured = SpawnEngine::new(1)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+        let out = captured.traced.result.expect("run");
+        let bytes = tokio::fs::read(dir.transcript().as_std_path())
+            .await
+            .expect("read transcript");
+
+        assert_eq!(out.status, OutcomeStatus::TimedOut);
+        assert_eq!(captured.traced.fate, ChildFate::LeaderReaped);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: bytes.len() as u64,
+                bytes_seen: bytes.len() as u64,
+                cut: false,
+            }
+        );
+        let text = String::from_utf8(bytes).expect("utf8");
+        let out_lines = text.lines().filter(|line| *line == "o").count();
+        let err_lines = text.lines().filter(|line| *line == "e").count();
+        assert_eq!(out_lines + err_lines, text.lines().count(), "{text:?}");
+        assert!(
+            out_lines >= 1 && err_lines >= 1,
+            "a stream wrote nothing: {text:?}"
+        );
+        assert_eq!(
+            out.events.len(),
+            out_lines,
+            "the parser got every stdout line"
+        );
+        assert_eq!(out.stderr.text, "e\n".repeat(err_lines));
+        assert_eq!(out.stderr.truncated_bytes, 0);
     }
 }
