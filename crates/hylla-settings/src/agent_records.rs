@@ -126,48 +126,6 @@ pub struct AgentRecord {
     pub holds_name: bool,
 }
 
-/// The proof that this process saved a starting record: its short id, name and type id, and
-/// the store that saved it. Only [`crate::SettingsDb::agent_record_save_start`] makes one, and
-/// it cannot be cloned. A board name claim takes it by value
-/// ([`crate::claim_living_own_start`]), so one save admits one claim: on the store that
-/// issued it, of the name that record holds, while the record is starting or living.
-///
-/// Cooperative: this check stops a mistake, not a hostile program of the same Mac user. The
-/// full fix is card
-/// core-a-trusted-core-process-owns-the-started-agents-board-connection-guard-2026-11-23.
-#[derive(Debug)]
-pub struct SavedStart {
-    short_id: ShortId,
-    name: String,
-    type_id: String,
-    store: crate::StoreToken,
-}
-
-impl SavedStart {
-    /// The saved record's short id.
-    #[must_use]
-    pub fn short_id(&self) -> &ShortId {
-        &self.short_id
-    }
-
-    /// The name the saved record holds.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The id of the saved record's agent type.
-    #[must_use]
-    pub fn type_id(&self) -> &str {
-        &self.type_id
-    }
-
-    /// Whether `db` is the store that issued this proof, or a clone of it.
-    pub(crate) fn issued_by(&self, db: &SettingsDb) -> bool {
-        self.store == db.store
-    }
-}
-
 /// The `SELECT` column list, in the order
 /// [`crate::agent_records::row_to_agent_record`] reads.
 const COLUMNS: &str = "short_id, name, type_id, terminal, start_folder, \
@@ -203,24 +161,9 @@ impl SettingsDb {
         &self,
         agent: &NewAgentRecord,
     ) -> Result<AgentRecord, SettingsError> {
-        self.agent_record_save_start(agent)
-            .await
-            .map(|(record, _)| record)
-    }
-
-    /// [`Self::agent_record_save`], answering also the [`crate::SavedStart`] that proves this
-    /// save to a board name claim.
-    ///
-    /// # Errors
-    /// As [`Self::agent_record_save`].
-    pub async fn agent_record_save_start(
-        &self,
-        agent: &NewAgentRecord,
-    ) -> Result<(AgentRecord, SavedStart), SettingsError> {
         check_new(agent)?;
         let started_at = utc_rfc3339(agent.started_at)?;
         let agent = agent.clone();
-        let store = self.store;
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
@@ -241,13 +184,7 @@ impl SettingsDb {
                 };
                 let written = row_to_agent_record(&row)?;
                 commit_with_lock_retry(tx)?;
-                let start = SavedStart {
-                    short_id: written.agent.short_id.clone(),
-                    name: written.agent.name.clone(),
-                    type_id: written.agent.type_id.clone(),
-                    store,
-                };
-                Ok((written, start))
+                Ok(written)
             })
             .await
     }
@@ -661,51 +598,6 @@ fn state_of(tx: &Transaction, short_id: &str) -> Result<Option<AgentState>, Sett
         )?)),
         None => Ok(None),
     }
-}
-
-/// The agent with `short_id`, read in the writer's transaction `tx`; `None` when no agent has
-/// it.
-///
-/// # Errors
-/// As [`crate::SettingsDb::agent_record_get`].
-pub(crate) fn agent_record_in(
-    tx: &Transaction,
-    short_id: &str,
-) -> Result<Option<AgentRecord>, SettingsError> {
-    let mut rows = tx
-        .query(
-            &format!("SELECT {COLUMNS} FROM agent_records WHERE short_id = ?1"),
-            [Value::Text(short_id.to_owned())],
-        )
-        .seal()?;
-    rows.next().map(|row| row_to_agent_record(&row)).transpose()
-}
-
-/// Why `record`, the one a start's proof names, does not admit that start's claim or bind of
-/// a name whose spellings are `spellings`; `None` when it does. The proof names the record's
-/// `name` and `type_id`. The claim and the bind both ask this, so a record that changed
-/// between them is judged by one rule.
-pub(crate) fn start_refusal(
-    record: Option<&AgentRecord>,
-    name: &str,
-    type_id: &str,
-    spellings: &[String],
-) -> Option<&'static str> {
-    let Some(record) = record else {
-        return Some("missing");
-    };
-    match record.state {
-        AgentState::Starting | AgentState::Living if record.holds_name => {}
-        AgentState::Lost => return Some("lost"),
-        _ => return Some("ended"),
-    }
-    if record.agent.name != name || !spellings.contains(&record.agent.name) {
-        return Some("holding another name");
-    }
-    if record.agent.type_id != type_id {
-        return Some("of another type");
-    }
-    None
 }
 
 /// `at` in UTC, in the RFC 3339 form every time column holds, so stored

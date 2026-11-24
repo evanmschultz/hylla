@@ -32,9 +32,8 @@ pub enum NameHoldError {
         /// The name as given.
         name: String,
     },
-    /// A name could not be held: another process or an agent's record holds
-    /// it, the board's names were changing, or the folder or the store cannot
-    /// be used.
+    /// A name could not be held: another process holds it, the board's names
+    /// were changing, or the folder or the store cannot be used.
     #[error(transparent)]
     Claim(#[from] BoardNameClaimError),
     /// A name could not be bound.

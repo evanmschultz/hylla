@@ -1803,7 +1803,9 @@ fn hold_walk(claim: HoldClaim, hold: HoldRow, output: OutputRow) {
                 && shown.contains(&format!("waiting limit of {limit}s")),
             "{shown}"
         );
-        let at_limit = lost_at(&h, since + limit).expect("both are lost at the limit");
+        // Each run's limit counts from its own end, and the two ends can fall in two seconds.
+        let last = end(a).max(end(b));
+        let at_limit = lost_at(&h, last + limit).expect("both are lost at the limit");
         assert_eq!(at_limit.past_limit, vec![a, b]);
         // Whatever kept the files locked ends. A hold file that was not held reads as before.
         let after = if hold == HoldRow::Held {

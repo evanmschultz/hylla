@@ -5,7 +5,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "exec npx -y @playwright/mcp@0.0.83 --headless --isolated --output-dir \"${CASCADE_SCRATCH_ROOT:-${TMPDIR:-/tmp}}/playwright-mcp-out\""
+        "d=\"$CASCADE_SCRATCH_ROOT\"; [ -n \"$d\" ] || d=\"$TMPDIR\"; [ -n \"$d\" ] || d=/tmp; exec npx -y @playwright/mcp@0.0.83 --headless --isolated --output-dir \"$d/playwright-mcp-out\""
       ]
     },
     "graphify": {
