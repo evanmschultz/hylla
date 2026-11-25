@@ -1128,12 +1128,13 @@ pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
 pub(crate) const HOLDER_NOT_BOUND: &str = "holder-not-bound";
 
 /// Board-state writes: no agent reaches one, its own card included.
-const BOARD_STATE_WRITES: [&str; 13] = [
+const BOARD_STATE_WRITES: [&str; 14] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
     "hylla_card_delete",
     "hylla_board_purge_archived",
+    "hylla_board_name_remove",
     "hylla_card_pin",
     "hylla_card_edit",
     "hylla_card_patch",

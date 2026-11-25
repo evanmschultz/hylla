@@ -90,6 +90,27 @@ pub enum BoardAction {
     },
     /// "Your order": every column's cards, top first, and the archived cards.
     Order,
+    /// Takes a session's name off the board.
+    Name {
+        /// Which name change to make.
+        #[command(subcommand)]
+        action: NameAction,
+    },
+}
+
+/// One change to the board's names.
+#[derive(Debug, Subcommand)]
+pub enum NameAction {
+    /// Takes one name off the board, so a message to it is refused, except on a card it wrote
+    /// on or while it is a default recipient. Refused while a living session or an agent Hylla
+    /// started holds it.
+    Remove {
+        /// The session's name.
+        name: String,
+        /// Confirms the removal; it cannot be undone.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// One column change.
@@ -370,6 +391,37 @@ fn tags(what: &str) -> BoardTags {
     }
 }
 
+/// Runs one `hylla board name` change through the core's removal, which holds every check.
+async fn name_change(
+    env: &common::HostEnv,
+    settings: &SettingsDb,
+    action: NameAction,
+) -> anyhow::Result<BoardReport> {
+    match action {
+        NameAction::Remove { name, yes } => {
+            anyhow::ensure!(
+                yes,
+                "taking {name} off the board cannot be undone; run `hylla board name remove \
+                 {name} --yes`"
+            );
+            let sessions = common::root_dirs(env)?.board_sessions();
+            let removed =
+                hylla_settings::remove_board_name(settings, sessions.path.as_std_path(), &name)
+                    .await?;
+            let line = format!(
+                "took {name} off the board: a message to {name} is now refused, except on a card \
+                 {name} wrote on or while {name} is a default recipient. What {name} wrote keeps \
+                 its text."
+            );
+            Ok(BoardReport::new(
+                "name-remove",
+                line,
+                json!({"name": removed.name, "id": removed.uuid}),
+            ))
+        }
+    }
+}
+
 /// Runs one `hylla board` action.
 ///
 /// # Errors
@@ -552,6 +604,7 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
         BoardAction::Kind { action } => tag(&s, "kind", action).await,
         BoardAction::Label { action } => tag(&s, "label", action).await,
         BoardAction::Card { action } => card_change(&s, &board, action).await,
+        BoardAction::Name { action } => name_change(env, &s.settings, action).await,
         BoardAction::Order => {
             let order = board.order().await?;
             let mut line = String::new();
