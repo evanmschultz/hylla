@@ -175,11 +175,13 @@ describe("marking up a file on the desktop", () => {
     expect(d.markup.disk.get(COPY)).toEqual(INKED);
   });
 
-  // The core's own words, as `hylla_work::NOT_HELD_NOTE` says them.
-  it("says what the core told about a name nobody holds", async () => {
+  // The core's own words, as `hylla_work::NOT_READ_NOTE` says them: the
+  // one note a comment from the desktop gets, which always names its
+  // recipients.
+  it("says what the core told about names it could not check", async () => {
     const note =
-      "nobody holds this name now; it is kept for the next agent that takes it";
-    const d = desk(undefined, { names: ["lead"], note });
+      "Hylla could not check who holds these names now; the message is stored";
+    const d = desk(undefined, { names: [], note });
     show(d);
     fireEvent.click(screen.getByRole("button", { name: "Mark up shot.png" }));
     const sheet = await screen.findByTestId("markup-sheet");
@@ -197,7 +199,7 @@ describe("marking up a file on the desktop", () => {
     );
     const status = screen.getByTestId("kanban-answer-status");
     expect(status.getAttribute("role")).toBe("status");
-    expect(status.textContent).toBe(`Marked copy sent. lead: ${note}`);
+    expect(status.textContent).toBe(`Marked copy sent. ${note}`);
   });
 
   it("says where the copy is when Preview does not open", async () => {

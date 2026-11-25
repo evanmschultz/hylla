@@ -70,10 +70,12 @@ pub async fn kanban_card_edit(
     kanban_card_edit_with_locks(work, settings, None, limits, request, by).await
 }
 
-/// [`crate::board_control::kanban_card_edit`], whose answer to a change of
-/// who the card goes to names each name it adds that nobody holds now, read
-/// by the board-name locks in `sessions`. With no folder every name counts
-/// as held.
+/// [`crate::board_control::kanban_card_edit`], where a change of who the card
+/// goes to checks each name it adds by the board-name locks in `sessions`
+/// ([`hylla_work::address_message`]): a name whose lock file is there and
+/// free is refused, a name with no lock file is added with no note, and with
+/// no folder every added name is stored with a note that it could not be
+/// checked.
 ///
 /// # Errors
 /// As [`crate::board_control::kanban_card_edit`].
@@ -109,27 +111,36 @@ pub async fn kanban_card_edit_with_locks(
         // card never reaches its maker, while the person changing it may be
         // one it goes to.
         let maker = work.maker(&card.id).await.map_err(CardChangeError::Work)?;
-        let to = crate::card_write::addressed::<CardChangeError>(
+        // Only a name this change adds is a new message: a name the card
+        // already reaches is not checked again.
+        let reached = crate::card_write::addressed::<CardChangeError>(
             work,
             settings,
+            sessions,
             &maker,
             Some(&request.card_id),
             &to,
+            hylla_work::SendTerms {
+                reached: &card.to,
+                ..hylla_work::SendTerms::default()
+            },
         )
         .await
         .or_else(|e| match e {
             // A card may go to no one, as one in the person's own column does.
             CardChangeError::Recipients(crate::card_write::RecipientError::NoneChosen) => {
-                Ok(Vec::new())
+                Ok(crate::card_write::Reached {
+                    to: Vec::new(),
+                    not_held: None,
+                })
             }
             other => Err(other),
         })?;
         let set = Board::new(work, settings)
-            .set_recipients_outcome(&card, &by, to)
+            .set_recipients_outcome(&card, &by, reached.to)
             .await
             .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-        // Only a name this change adds is newly reached.
-        let not_held = crate::card_write::nobody_holds(settings, sessions, &set.added).await;
+        let not_held = reached.not_held;
         return Ok(CardChangeOutcome {
             not_held,
             ..changed(&set.card)

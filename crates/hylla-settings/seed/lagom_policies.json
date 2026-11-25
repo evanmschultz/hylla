@@ -7,6 +7,7 @@
       "default_presence": "drop",
       "tools": {
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_available": { "presence": "keep" },
         "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
@@ -38,6 +39,7 @@
       "default_presence": "drop",
       "tools": {
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_available": { "presence": "keep" },
         "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
@@ -291,6 +293,7 @@
           }
         },
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_available": { "presence": "keep" },
         "hylla_board_next": { "presence": "keep" },
         "hylla_card_style": {
@@ -323,6 +326,7 @@
       "default_presence": "drop",
       "tools": {
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_available": { "presence": "keep" },
         "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
@@ -356,6 +360,7 @@
       "default_presence": "drop",
       "tools": {
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
         "hylla_board_entry_get": { "presence": "keep" },
         "hylla_board_get": { "presence": "keep" },

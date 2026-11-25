@@ -308,16 +308,18 @@ describe("marking up a file from a card on the phone", () => {
     expect((sent?.request as { key: string }).key).toBe(id);
   });
 
-  // The core's own words, as `hylla_work::NOT_HELD_NOTE` says them.
-  it("says what the core told about a name nobody holds", async () => {
+  // The core's own words, as `hylla_work::NOT_READ_NOTE` says them: the
+  // one note a comment from the desktop gets, which always names its
+  // recipients.
+  it("says what the core told about names it could not check", async () => {
     vi.stubEnv("MODE", "mobile");
     const note =
-      "nobody holds this name now; it is kept for the next agent that takes it";
+      "Hylla could not check who holds these names now; the message is stored";
     const d = desk(() => ({
       node_id: "hylla.work@main/comment/marked",
       card_id: CARD,
       attached: 1,
-      not_held: { names: ["lead"], note },
+      not_held: { names: [], note },
     }));
     d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
     open(d, [file("shot.png", "image/png")]);
@@ -332,7 +334,7 @@ describe("marking up a file from a card on the phone", () => {
     );
     const status = screen.getByTestId("kanban-answer-status");
     expect(status.getAttribute("role")).toBe("status");
-    expect(status.textContent).toBe(`Marked copy sent. lead: ${note}`);
+    expect(status.textContent).toBe(`Marked copy sent. ${note}`);
   });
 
   // Wrong fix: the words left out of the compare, the bug a comment had.

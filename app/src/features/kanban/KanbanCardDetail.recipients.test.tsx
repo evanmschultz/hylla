@@ -48,8 +48,8 @@ await vi.hoisted(async () => {
  * Who what the reader writes on a card goes to: whoever is involved, the
  * default recipients only on a run's step card or a reply to the reader's
  * own question, and Respond and Respond all, which
- * address exactly whom they say (DL-555 item 3). Then how far each item has
- * got with each recipient (DL-439 item 7).
+ * address exactly whom they say. Then how far each item has
+ * got with each recipient.
  */
 
 beforeEach(() => stubDraftStorage());
@@ -119,7 +119,7 @@ describe("the comment box's recipients", () => {
     );
   });
 
-  it("start without a default taken off this card, and a send goes without it; another card still has it (DL-694)", async () => {
+  it("start without a default taken off this card, and a send goes without it; another card still has it", async () => {
     // The card no longer goes to lead: a recipients change took lead off.
     const off = boardCard({
       to: ["planner"],
@@ -159,7 +159,7 @@ describe("the comment box's recipients", () => {
 
   // The order a send kept on the device is a list of its own: read as it
   // was, a default the card took off after it came back pre-ticked.
-  it("start without a default taken off this card after a send kept its order (DL-694)", async () => {
+  it("start without a default taken off this card after a send kept its order", async () => {
     const defaults = { defaults: ["lead", "orchestrator"] };
     const before = boardCard({ to: [ME, "lead", "orchestrator"] });
     const c = panel(before, client(), defaults);
@@ -209,7 +209,7 @@ describe("the comment box's recipients", () => {
     );
   });
 
-  it("keep a default the person ticks back on the To row after the card took it off (DL-694 item 2)", async () => {
+  it("keep a default the person ticks back on the To row after the card took it off", async () => {
     const off = boardCard({
       to: [ME, "lead"],
       history: [
@@ -240,7 +240,7 @@ describe("the comment box's recipients", () => {
     expect(chips()).toEqual(["lead", "orchestrator"]);
   });
 
-  it("start with a default added back to the card it was taken off (DL-694 item 2)", () => {
+  it("start with a default added back to the card it was taken off", () => {
     panel(
       boardCard({
         to: ["planner", "lead"],
@@ -351,7 +351,7 @@ describe("the comment box's recipients", () => {
     );
   });
 
-  it("offer the default recipients and the card's writers, never the reader", async () => {
+  it("offer the default recipients alone where the board read does not say who is offered, never the card's writers", async () => {
     panel(boardCard());
     fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
       key: "Enter",
@@ -361,7 +361,7 @@ describe("the comment box's recipients", () => {
       within(menu)
         .getAllByRole("menuitemcheckbox")
         .map((o) => o.textContent),
-    ).toEqual(["lead", "builder", "planner"]);
+    ).toEqual(["lead"]);
   });
 
   it("offer every session the board offers, though it has not written here, and no writer it does not offer", async () => {
@@ -392,7 +392,7 @@ describe("the comment box's recipients", () => {
   });
 
   it("offer a writer the board offers, in the board's order", async () => {
-    panel(boardCard(), client(), { participants: ["planner", ME] });
+    panel(boardCard(), client(), { participants: ["lead", "planner", ME] });
     fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
       key: "Enter",
     });
@@ -406,7 +406,7 @@ describe("the comment box's recipients", () => {
 
   it("keep a name the card goes to shown as picked, though the board no longer offers it", async () => {
     panel(boardCard({ to: ["valv"] }), client(), {
-      participants: ["planner", ME],
+      participants: ["lead", "planner", ME],
     });
     expect(chips()).toEqual(["valv"]);
     fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
@@ -450,6 +450,88 @@ describe("the comment box's recipients", () => {
     );
   });
 
+  // Catches: an untouched box that starts from the defaults sending them as
+  // picked, so the core never says which default it left out.
+  it("send no `to` where they start as the defaults, untouched, on a card in a column others see", async () => {
+    const c = panel(boardCard({ author: "builder", to: [ME] }), client(), {
+      defaults: ["orchestrator"],
+      participants: ["planner", ME, "orchestrator"],
+      columns: [{ name: "todo", position: 0 }],
+    });
+    expect(chips()).toEqual(["orchestrator"]);
+    await sendComment("Over to you.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Over to you.",
+      undefined,
+      [],
+    );
+  });
+
+  // Catches: a hand pick on a box that started from the defaults sent as no
+  // one picked, so the core sends to the defaults and not to the pick.
+  it("send the names picked by hand where they started as the defaults, on a card in a column others see", async () => {
+    const c = panel(boardCard({ author: "builder", to: [ME] }), client(), {
+      defaults: ["orchestrator"],
+      participants: ["planner", ME, "orchestrator"],
+      columns: [{ name: "todo", position: 0 }],
+    });
+    expect(chips()).toEqual(["orchestrator"]);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
+      key: "Enter",
+    });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "planner",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await sendComment("Over to you both.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Over to you both.",
+      ["orchestrator", "planner"],
+      [],
+    );
+  });
+
+  // Catches: a card in the person's own column sent as no one picked, which
+  // the core fills with no one there.
+  it("send the defaults shown where the card is in a column that is the person's alone", async () => {
+    const c = panel(boardCard({ author: "builder", to: [ME] }), client(), {
+      defaults: ["orchestrator"],
+      participants: ["planner", ME, "orchestrator"],
+      columns: [{ name: "todo", position: 0, private: true }],
+    });
+    await sendComment("Over to you.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Over to you.",
+      ["orchestrator"],
+      [],
+    );
+  });
+
+  // Catches: every untouched box sent as no one picked, though one that
+  // starts from the card's own recipients is not the core's fill.
+  it("send the card's own recipients as picked, untouched, on a card in a column others see", async () => {
+    const c = panel(boardCard(), client(), {
+      columns: [{ name: "todo", position: 0 }],
+    });
+    await sendComment("Looks right.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Looks right.",
+      DEFAULT_TO,
+      [],
+    );
+  });
+
   it("start as the card's author alone where the board offers it", () => {
     panel(boardCard({ author: "builder", to: [ME] }), client(), {
       defaults: ["orchestrator"],
@@ -458,7 +540,7 @@ describe("the comment box's recipients", () => {
     expect(chips()).toEqual(["builder"]);
   });
 
-  it("never send with no one picked, whatever @name the text types: nothing is read out of it (DL-681 item 2)", async () => {
+  it("never send with no one picked, whatever @name the text types: nothing is read out of it", async () => {
     const c = panel(boardCard());
     fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
     expect(chips()).toEqual([]);
@@ -526,7 +608,7 @@ describe("the comment box's recipients", () => {
       }),
       client(),
       {
-        participants: ["orch", ME],
+        participants: ["lead", "orch", ME],
         aliases: { orchestrator: "orch", "hylla-main": "orch" },
       },
     );
@@ -745,7 +827,7 @@ describe("the list of who gets it, opened while writing (card aeab5a86)", () => 
   });
 });
 
-describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
+describe("Respond and Respond all", () => {
   it("keeps unavailable writer actions blocked until the whole thread arrives", () => {
     const state = { thread_stale: true, thread_held: true };
     const c = client();
@@ -840,7 +922,7 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
     fireEvent.click(one);
     expect(chips()).toEqual(["builder"]);
   });
-  it("Respond all on a card another session started reaches everyone on it but the reader (DL-619 item 4)", async () => {
+  it("Respond all on a card another session started reaches everyone on it but the reader", async () => {
     const c = panel(
       boardCard({
         author: "valv",
@@ -971,7 +1053,7 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
         document.querySelector('[data-question-id="q-open"]') as HTMLElement,
       ).queryByRole("button", { name: /^Respond/ }),
     ).toBeNull();
-    // Answered, the other question opens folded (DL-613).
+    // Answered, the other question opens folded.
     unfold(
       `question by ${ME}`,
       document.querySelector('[data-question-id="q-done"]') as HTMLElement,
@@ -1191,7 +1273,9 @@ describe("who it goes to is kept with the text", () => {
         },
       ],
     });
-    panel(asked);
+    // builder and planner run: the board offers them.
+    const offered = { participants: ["builder", "planner", ME] };
+    panel(asked, client(), offered);
     const form = () => screen.getByTestId("kanban-answer-form");
     // The asker alone until the reader adds someone from the list.
     fireEvent.keyDown(
@@ -1206,7 +1290,7 @@ describe("who it goes to is kept with the text", () => {
     fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     cleanup();
-    const c = panel(asked);
+    const c = panel(asked, client(), offered);
     fireEvent.change(within(form()).getByRole("textbox"), {
       target: { value: "Yes." },
     });
@@ -1327,7 +1411,7 @@ describe("the pinned box's To row on a narrow screen", () => {
   // A sideways phone's Preview with the keyboard down, 874x402: the row alone
   // held, the label line over it scrolled up only as far as Send needed, and
   // was left cut in half at the area's top, its switch and fold arrow too.
-  // With Send drawn, the row folds into the label line, held whole (DL-641).
+  // With Send drawn, the row folds into the label line, held whole.
   /** The phone's tab bar on the page, as the phone draws it. */
   function phoneTabBar(): () => void {
     const bar = document.createElement("nav");
@@ -1384,12 +1468,16 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
-  // DL-641: where even the row would leave the box no room, the row folds
+  // Where even the row would leave the box no room, the row folds
   // into the label line, which is held, and the line keeps the whole list.
   it("folds the To row into the held label line where even the row would leave the box no room", async () => {
     const restore = pinnedAreaOf(80);
     try {
-      panel(boardCard());
+      // builder and planner run, and the default is not proven ended: the
+      // board offers them.
+      panel(boardCard(), client(), {
+        participants: ["builder", "planner", ME, "lead"],
+      });
       opened();
       const form = screen.getByTestId("kanban-comment-form");
       const top = form.querySelector("[data-composer-top]") as HTMLElement;
@@ -1622,7 +1710,10 @@ describe("the pinned box's To row on a narrow screen", () => {
       query.mock.calls.filter(([s]) => s === "[data-composer-to-summary]")
         .length;
     try {
-      panel(boardCard());
+      // builder and planner run: the board offers them.
+      panel(boardCard(), client(), {
+        participants: ["builder", "planner", ME],
+      });
       opened();
       const form = screen.getByTestId("kanban-comment-form");
       const top = form.querySelector("[data-composer-top]") as HTMLElement;
@@ -1684,7 +1775,7 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
-  // DL-641 item 2: who it goes to stays in sight on the line, the first name
+  // Who it goes to stays in sight on the line, the first name
   // never cut to nothing, however many there are; every name is heard.
   it.each([
     [["orchestrator-of-the-whole-board"], "To orchestrator-of-the-whole-board"],
@@ -2117,7 +2208,7 @@ describe("the pinned box's To row on a narrow screen", () => {
       const summary = top.querySelector(
         "[data-composer-to-summary]",
       ) as HTMLElement;
-      // The line's one button, which opens the row's list (DL-641).
+      // The line's one button, which opens the row's list.
       expect(summary.textContent).toBe("To lead");
       expect(
         within(summary)
@@ -2730,7 +2821,7 @@ describe("a reply's recipients", () => {
   });
 
   // A reply's To row kept on the device before the card took a default off.
-  it("start without a default the card took off after the person's pick was kept (DL-694)", async () => {
+  it("start without a default the card took off after the person's pick was kept", async () => {
     const question = {
       id: "q-open",
       author: "builder",
@@ -2781,7 +2872,7 @@ describe("a reply's recipients", () => {
   });
 });
 
-describe("how far each item has got (DL-439 item 7)", () => {
+describe("how far each item has got", () => {
   const sent = boardCard({
     comments: [
       {
@@ -2805,7 +2896,7 @@ describe("how far each item has got (DL-439 item 7)", () => {
 
   it("says each state in words, one line each, under the item", () => {
     panel(sent);
-    // Not the last comment, so it opens folded (DL-613).
+    // Not the last comment, so it opens folded.
     unfold(`comment by ${ME}`, entry("c-mine"));
     const lines = [
       ...entry("c-mine").querySelectorAll("[data-delivery-state]"),
@@ -2824,7 +2915,7 @@ describe("how far each item has got (DL-439 item 7)", () => {
 
   it("shows the times only when the line is opened, with the one fold arrow", () => {
     panel(sent);
-    // Not the last comment, so it opens folded (DL-613).
+    // Not the last comment, so it opens folded.
     unfold(`comment by ${ME}`, entry("c-mine"));
     const delivery = entry("c-mine").querySelector(
       "[data-testid='delivery']",
