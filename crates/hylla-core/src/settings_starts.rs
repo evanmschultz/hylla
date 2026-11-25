@@ -367,7 +367,8 @@ fn refused(refusal: &AgentStartError) -> SaveRefused {
 }
 
 /// The check's answer for `preview`, read for the type `type_id`: the line must be of that
-/// type, and its program must be found, so the typed command starts what the check read.
+/// type, and the file it starts must be found (the program, or the first wrapper of a wrapped
+/// line), so the typed command starts what the check read.
 fn preview_fits(
     preview: Result<LaunchPreview, LaunchError>,
     type_id: &str,
@@ -377,7 +378,9 @@ fn preview_fits(
         return Err(StartRefused::TypeChanged);
     }
     match preview.program {
-        PreviewProgram::Found(_) => Ok(()),
+        // On a wrapped line the launch starts the first wrapper, so that is the file that
+        // must be found; the words it is handed are found by the wrapper's own means.
+        PreviewProgram::Found(_) | PreviewProgram::Wrapped { .. } => Ok(()),
         PreviewProgram::NoProgram(_) => Err(StartRefused::NoProgram),
     }
 }
@@ -500,7 +503,7 @@ mod tests {
     };
     use hylla_runtime::{GateProgram, board_admission};
     use hylla_settings::launcher_arguments::VALUE_LIMIT;
-    use hylla_settings::{ProfileName, SettingsDb, StartEntry};
+    use hylla_settings::{ProfileName, SettingsDb, StartEntry, StartPart};
 
     use super::{
         OneStart, PreviewParts, RecordJob, RunRecordJob, SettingsStarts, TellUnheard, Unheard,
@@ -825,6 +828,54 @@ mod tests {
         assert_eq!(
             missing.check_start(&store.type_id, PROMPT, &[]),
             Err(StartRefused::NoProgram)
+        );
+        assert_eq!(store.given(&exec), 0);
+    }
+
+    /// It fails when a wrapped start line whose first wrapper the search path holds is
+    /// refused, or when one whose first wrapper it does not hold passes: on a wrapped line the
+    /// wrapper is the file the launch starts, and the program word is not looked for.
+    ///
+    /// Red: in `preview_fits`, change
+    /// `PreviewProgram::Found(_) | PreviewProgram::Wrapped { .. } => Ok(()),` to
+    /// `PreviewProgram::Found(_) => Ok(()),` and add
+    /// `PreviewProgram::Wrapped { .. } => Err(StartRefused::NoProgram),`.
+    #[test]
+    fn a_wrapped_start_passes_when_its_first_wrapper_is_found_and_is_refused_when_not() {
+        const WRAPPER_WORD: &str = "wrap";
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let settings = store.settings.clone();
+        exec.block(async move {
+            let word = |text: &str| vec![StartPart::Text(text.to_owned())];
+            settings
+                .start_component_update(
+                    &ProfileName::parse("claude-program").expect("a name"),
+                    &[word(WRAPPER_WORD), word(PROGRAM_WORD)],
+                )
+                .await
+                .expect("the wrapped program component");
+        });
+        let with_wrapper = place.root.join("wrapper-bin");
+        fs::create_dir(&with_wrapper).expect("make a folder");
+        let wrapper = with_wrapper.join(WRAPPER_WORD);
+        fs::write(&wrapper, "#!/bin/sh\n").expect("write the stand-in wrapper");
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
+            .expect("make the stand-in wrapper runnable");
+        let request = place.request(&store.type_id);
+
+        let found = store.starts(exec.runner(), &with_wrapper, &request);
+        assert_eq!(
+            found.check_start(&store.type_id, PROMPT, &[]),
+            Ok(()),
+            "the search path holds the wrapper and not the program"
+        );
+        let missing = store.starts(exec.runner(), &place.with_program, &request);
+        assert_eq!(
+            missing.check_start(&store.type_id, PROMPT, &[]),
+            Err(StartRefused::NoProgram),
+            "the search path holds the program and not the wrapper"
         );
         assert_eq!(store.given(&exec), 0);
     }
