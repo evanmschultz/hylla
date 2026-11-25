@@ -1579,7 +1579,7 @@ mod tests {
     const BEFORE_COMPONENTS: &str = include_str!("release_before/start_components.json");
     const BEFORE_PROFILES: &str = include_str!("release_before/start_profiles.json");
     /// The developer's example: fable9, a builder.
-    const FABLE9_BOARD: &str = "/Users/evanschultz/.hylla/agents/hylla/fable9.mcp.json";
+    const FABLE9_BOARD: &str = "/home/person/.hylla/agents/hylla/fable9.mcp.json";
     const FIRST_PROMPT: &str = "Read your newest hand-off card.";
     /// The line a person types today to start fable9, from the first word after its `cd`
     /// on, each word with the row that puts it there.
