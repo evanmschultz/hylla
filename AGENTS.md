@@ -1,8 +1,9 @@
 # Hylla: rules for agents
 
 Hylla is a local-first knowledge-graph app: a Rust workspace, a Tauri and React desktop app, and
-an iPhone and iPad app. Its kanban board is served over MCP. This file holds what must be in view at every start. Orch and
-orch2 are the two orchs; "Talking" says who owns what.
+an iPhone and iPad app. Its kanban board is served over MCP. This file holds what must be in view
+at every start. An orch is a session of the orch agent type; the board says which orch manages
+you ("Talking").
 
 ## Versions
 
@@ -21,16 +22,14 @@ orch2 are the two orchs; "Talking" says who owns what.
 
 ## Where things live
 
-- The order of work is the board: the newest order card, the Running column, and Discussions.
-  No file holds it.
+- The order of work is the queue: its ranked rows. No file holds it.
 - Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
   install` writes the shared rules into this file between its marker lines, and the role files
   and the skills, from it. Edit the JSON, then run the install. Never edit a written file.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
   off. At every start, read the titles of the Memory column's cards and open the ones your work
   touches. (The launcher will put those titles into the first prompt; this line goes then.)
-  Write a memory card rarely. A lasting rule found in memory moves to `constitutions/hylla.json`
-  or AGENTS.md only with the developer's yes. A lasting fact moves to its card at once.
+  Write a memory card rarely.
 - At every start, read the glossary on the board: card `glossary-2026-11-16` and the cards it
   links. Use its words. If it has no word for a thing you must name, ask the developer on your own
   Q card. (The launcher will put the glossary's titles and summaries into the first prompt; this
@@ -131,13 +130,13 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   links it to the cards it touches.
 - A question is asked and answered before its work can start. Until then keep moving on the rest,
   in the order of his priorities.
-- The queue row reminds its owner to bring him the question, the wayfinding or the grilling in
+- The queue row reminds its assignee to bring him the question, the wayfinding or the grilling in
   time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
 - A row without an assignee and a rank is never handed out. Orch2
   keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
   sees its next piece at once; orch still cuts its branch.
-- Before the work of a queued piece starts, its owner runs a research and debate pass. The pass
+- Before the work of a queued piece starts, its assignee runs a research and debate pass. The pass
   checks that the ticket is still right and good, and asks him where needed. (Developer,
   2026-11-23, on card bc-performance-keep-1-2026-11-23: "before each of their work gets done
   research and debate are done to make sure the work ticket is actually good and ask me as needed.
@@ -161,7 +160,9 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   builder the follow-ups when one fix would wait behind another fix; there too they rank first.
   (Developer, 2026-11-24, on card
   order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
-  "Gate and tooling fixes are always highest priority.")
+  "Gate and tooling fixes are always highest priority.") The second-builder clause is his ruling
+  too: his "B" on card
+  q-orch2-the-rules-read-ten-decisions-that-change-what-agents-do-2026-11-24.
 - Only he changes the order, in words. One exception: orch may run a small queued piece beside
   big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
   q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
@@ -174,20 +175,17 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
   connection is back, put what you did meanwhile on the progress card. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
   "if any agent loses its connection to the board channel it should try to notify me through chat.")
-- Two orchs split the load. Orch owns git, the gate, landing and the build disks. Orch does
-  the installs by default; any orch may install, as the orch rule "perform only the authorized
-  release duties" says. (Developer, 2026-11-24, on card
-  agent-lifespans-what-is-still-needed-by-21-00-pst-and-seven-questions-2026-11-24: "Orch{n} agents
-  can always install without my word.") Every session, each orch too, talks to the developer
-  directly, on its own Q card. An agent goes to orch for the big picture and for clarification.
-  Orch2 files each answer of his, runs the research teams, owns every queue row and the daily
-  audit, and uses read-only git. (Developer, 2026-11-24, on card
+- Your orch is the owner of your queue row. An orch takes a row over by writing its name as
+  owner; the board tells the one who had it and you. The duties only one orch holds at a time (the
+  gate and landing, filing his answers and the queue, the daily audit) are standing
+  rows on the board, each owned by one orch; no file names which orch. "Orch" is only the default
+  name of the orch agent type. Where this file still says orch or orch2 for any duty, read: the
+  orch that owns that duty's row. (Developer, 2026-11-24, on card
+  q-orch-many-orchs-the-queue-rows-owner-is-the-managing-orch-four-questions-2026-11-24: "Owner
+  and assignee is a good split. owner is the manager thing I was saying."; and on card
   q-orch2-nine-hand-off-cards-of-sessions-that-are-gone-sit-in-running-may-orch-read-and-archive-them-2026-11-24:
   "agents talk to me fucking directly. Go to orch for big picture and clarification as needed but
-  talk to me directly. ALL agents.") The two orchs draw the rest of the split themselves. (Developer,
-  2026-11-24, on card
-  split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24: "you guys decide where the
-  split is".)
+  talk to me directly. ALL agents.")
 - A decision of yours about what a name, an id or a record means goes to the developer first, as a
   question on your own Q card. "No user sees it" is not a reason to decide alone. (Developer, 2026-11-24, "Yes" on card
   q-orch-i-ruled-the-name-lock-without-asking-you-do-you-agree-with-what-i-change-2026-11-24.)
@@ -204,11 +202,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
 - Every session asks the developer directly, on its own Q card, when the thing needs him. Other
-  work goes to the agents it touches, on the piece's card. Ask orch for the big picture and for
-  architecture. Ask orch also for load, heavy slots, the gate, landing and untangling two
-  sessions; ask orch2 for queue order. The orch answers on the piece's card. When the answer needs
-  the developer, you post the Q card and the orch adds its view on it. It opens no second Q card for that question. No session relays another's question. A
-  helper is not a session: its parent asks its question, on the parent's own Q card. (Developer,
+  work goes to the agents it touches, on the piece's card. Ask your orch for the big picture and
+  for architecture; ask the orch that owns the gate row for load, heavy slots, the gate, landing
+  and untangling two sessions; ask the orch that owns the queue row for queue order. The orch
+  answers on the piece's card. When the answer needs the developer, you post the Q card and the
+  orch adds its view on it. It opens no second Q card for that question. No session relays
+  another's question. A helper is not a session: its parent asks its question, on the parent's own Q card. (Developer,
   2026-11-21, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
 - Before you ask him, search the board. Where the question
   says where things stand, name the cards the search found, or write "searched for <words>, found
@@ -240,8 +239,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   "keep owned work in its true state". A wrong column is fixed then, not later.
 - Orch2 reads every column once an hour and moves, or names to its owner, every card in a wrong
   column.
-  (These three bullets go when Hylla workflows are proven to keep the board in its true state by
-  themselves. Developer, 2026-11-24, on card
+  (Developer, 2026-11-24, on card
   order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
   "We NEED board to actually show it’s REAL state. ALWAYS.")
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
@@ -261,7 +259,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 ## Git and worktrees
 
 - Orch makes every worktree with worktrunk. Who may change git state: the shared rule "non-orch
-  agents use read-only git". Installs: see "Talking".
+  agents use read-only git". Installs: any orch, as the orch rule "perform only the
+  authorized release duties" says.
 - Worktrunk (`wt`) makes, lists and removes worktrees and copies their ignored files. Only orch
   runs a `wt` command that changes anything; any agent may run `wt list` and `wt ... --help`.
   Plain git does the rest. Worktrunk has no fetch, push or pull-request command: orch fetches with
@@ -320,10 +319,11 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 ## What no hook checks: these rules hold by your own hand
 
 - A helper writes to the board only when its brief says so.
-- Images go under the folders named for them, never beside code.
+- An image made for a test or for development is scratch: keep it in your session scratchpad, or
+  in the evidence folder of its card when a run fails, and remove it when the work is done. An
+  image a card needs is attached to the card with the board's attach tool and linked. Never leave
+  an image beside code.
 - We do not build telemetry into Hylla.
-- Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
-  asks for access, the answer is deny.
 - Library source (a crate's or a package's) is read from a public download of the version the lock
   file names, unpacked in your scratch folder and removed when the work is done; never from
   `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
@@ -425,7 +425,7 @@ PLANNING.md remains the developer/planner prototype until they approve its move.
 
 ## shared: keep lasting knowledge on the board, not in agent memory
 
-Board constitutions, skills and work cards take priority over agent memory. Put each lasting rule or procedure in `constitutions/hylla.json`, and each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
+Board constitutions, skills and work cards take priority over agent memory. A rule enters `constitutions/hylla.json` or AGENTS.md only with the developer's yes. Put each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
 
 Use memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.
 
@@ -467,7 +467,7 @@ Dependency state belongs in manifests/locks, not a prose pin ledger.
 
 The KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report as you go on to the next step. Its stated stops remain: a hard blocker, a fork, an approval, completion. Making or approving the card of one does not end it.
 
-Current sequence/staffing live on board order cards.
+Current sequence and staffing live in the board queue.
 
 MVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, "turn back on and fix once the feature is built; card <key>"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.
 
