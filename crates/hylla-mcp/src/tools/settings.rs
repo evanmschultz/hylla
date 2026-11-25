@@ -89,13 +89,11 @@ pub(crate) enum SettingsModelToolError {
         field: &'static str,
     },
     /// Redeclaring the queue can change who holds and how a stop reads, so only
-    /// the holder's own live serve may ask.
-    #[error(
-        "`hylla_settings_board_queue_set` refused: only a serve started with --board-channel {holder}, holding that name's lock, asks to change the board's queue"
-    )]
+    /// a holder's own live serve may ask.
+    #[error("`hylla_settings_board_queue_set` refused: {reason}")]
     HolderNotBound {
-        /// The current name of the declared holder.
-        holder: String,
+        /// Which serve may ask instead.
+        reason: String,
     },
 }
 
@@ -621,9 +619,39 @@ pub struct BoardQueueDto {
     pub triggers: Vec<QueueTriggerDto>,
     /// The name used to write handed-over work.
     pub writes_as: String,
-    /// The board name who alone sets or lifts a hold and hears an escalation
-    /// on a row with no owner.
-    pub holds_by: String,
+    /// Who alone sets or lifts a hold: one board name as a string, or a list of
+    /// name patterns such as `["orch", "orch{n}"]`, where `{n}` stands for a whole
+    /// number from 1 with no leading zero. An escalation on a row with no owner goes
+    /// to the first entry that names one name.
+    pub holds_by: HoldsByDto,
+}
+
+/// Who sets and lifts holds, as a caller writes it: one name, or name patterns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum HoldsByDto {
+    /// One board name, matched only by itself.
+    Name(String),
+    /// Name patterns, each a board name with at most one `{n}`.
+    Patterns(Vec<String>),
+}
+
+impl From<HoldsByDto> for hylla_settings::HoldsBy {
+    fn from(dto: HoldsByDto) -> Self {
+        match dto {
+            HoldsByDto::Name(name) => Self::one(name),
+            HoldsByDto::Patterns(entries) => Self::patterns(entries),
+        }
+    }
+}
+
+impl From<hylla_settings::HoldsBy> for HoldsByDto {
+    fn from(holds_by: hylla_settings::HoldsBy) -> Self {
+        match holds_by.one_name() {
+            Some(name) => Self::Name(name.to_owned()),
+            None => Self::Patterns(holds_by.texts().into_iter().map(str::to_owned).collect()),
+        }
+    }
 }
 
 impl From<BoardQueueDto> for hylla_settings::BoardQueue {
@@ -667,7 +695,7 @@ impl From<BoardQueueDto> for hylla_settings::BoardQueue {
                 })
                 .collect(),
             writes_as,
-            holds_by,
+            holds_by: holds_by.into(),
         }
     }
 }
@@ -712,7 +740,7 @@ impl From<hylla_settings::BoardQueue> for BoardQueueDto {
                 })
                 .collect(),
             writes_as,
-            holds_by,
+            holds_by: holds_by.into(),
         }
     }
 }
@@ -998,7 +1026,7 @@ impl HyllaServer {
     /// Replaces the whole board queue declaration (orch-only).
     #[tool(
         name = "hylla_settings_board_queue_set",
-        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again."
+        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under a name the current holds_by matches may ask; the person still decides. holds_by is one name, or a list of name patterns such as orch{n}, where {n} stands for a whole number from 1 with no leading zero. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again."
     )]
     async fn hylla_settings_board_queue_set_tool(
         &self,
@@ -1322,23 +1350,16 @@ impl HyllaServer {
     ) -> Result<BoardQueueSetOutput, SettingsModelToolError> {
         let db = self.settings_db()?;
         let queue: hylla_settings::BoardQueue = params.into();
-        queue.check()?;
         let names = db.board_names().await?;
-        queue.check_names(&names)?;
+        queue.check_set(&names)?;
         // The first declaration has no stored holder, so it names its own. A
         // corrupt row refuses here: `hylla settings set` is the way back.
-        let declared = db
-            .board_queue()
-            .await?
-            .map_or_else(|| queue.holds_by.clone(), |stored| stored.holds_by);
-        let holder = names.current(&declared);
-        if !self
-            .board_channel
-            .as_ref()
-            .is_some_and(|channel| channel.holds_name(holder))
-        {
+        let stored = db.board_queue().await?;
+        let deciding = stored.as_ref().unwrap_or(&queue);
+        let channel = self.board_channel.as_ref();
+        if !channel.is_some_and(|channel| channel.serve_is_holder(&names, deciding)) {
             return Err(SettingsModelToolError::HolderNotBound {
-                holder: holder.to_owned(),
+                reason: crate::board_channel::holder_not_bound_reason(channel, &names, deciding),
             });
         }
         let value =
@@ -1570,7 +1591,7 @@ mod tests {
             Some("b-z"),
         );
         let mut seize = changed.clone();
-        seize.holds_by = "b-z".to_owned();
+        seize.holds_by = hylla_settings::HoldsBy::one("b-z");
         let code = queue_code(
             bystander
                 .run_board_queue_set(BoardQueueDto::from(seize))
@@ -1596,7 +1617,7 @@ mod tests {
         .await
         .expect("aliases");
         let mut stored = hylla_settings::shipped_board_queue().expect("seed");
-        stored.holds_by = "orchestrator".to_owned();
+        stored.holds_by = hylla_settings::HoldsBy::one("orchestrator");
         db.setting_set(
             hylla_settings::BOARD_QUEUE_KEY,
             &serde_json::to_value(&stored).expect("JSON"),
@@ -1630,6 +1651,99 @@ mod tests {
                 .queue,
             dto
         );
+    }
+
+    /// The agent's door refuses each `holds_by` the person's door refuses, with the same
+    /// words, and writes nothing; a bare string is one name at both doors.
+    /// Red: in `run_board_queue_set`, change `queue.check_set(&names)?;` to
+    /// `queue.check()?;`.
+    #[tokio::test]
+    async fn the_agents_door_refuses_each_holds_by_the_persons_door_refuses() {
+        let dir = tempfile::tempdir().expect("locks");
+        let holder = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        let shipped = BoardQueueDto::from(hylla_settings::shipped_board_queue().expect("seed"));
+        let list = |entries: &[&str]| {
+            HoldsByDto::Patterns(entries.iter().map(|entry| (*entry).to_owned()).collect())
+        };
+        let key = format!("sk-ant-{}", "a".repeat(24));
+        for (holds_by, words) in [
+            (list(&[]), "holds_by is empty"),
+            (
+                list(&["orch", "{type}"]),
+                "holds_by entry 2 is not a name pattern",
+            ),
+            (
+                HoldsByDto::Name("orch{n}".to_owned()),
+                "is one name, and a name holds no slot",
+            ),
+            (list(&["orch{n}", "orch{n}"]), "twice"),
+            (list(&["orch", "queue"]), "matches writes_as \"queue\""),
+            (
+                list(&["orch", key.as_str()]),
+                "holds_by entry 2 looks like a key",
+            ),
+        ] {
+            let dto = BoardQueueDto {
+                holds_by,
+                ..shipped.clone()
+            };
+            let refused = holder.run_board_queue_set(dto).await.expect_err(words);
+            assert!(refused.to_string().contains(words), "{words}: {refused}");
+            assert!(!refused.to_string().contains(&key), "{refused}");
+            let row = holder.run_board_queue_get().await.expect("read");
+            assert!(!row.found, "{words}: {row:?}");
+        }
+        let one = BoardQueueDto {
+            holds_by: HoldsByDto::Name("orch".to_owned()),
+            ..shipped
+        };
+        assert_eq!(
+            holder
+                .run_board_queue_set(one.clone())
+                .await
+                .expect("one name")
+                .queue,
+            one
+        );
+    }
+
+    /// A serve bound under an older name of a holder is told to start one under the
+    /// current name, and nothing is written.
+    /// Red: in `BoardChannel::serve_is_holder`, change `names.current(me) == me && ` to
+    /// nothing.
+    #[tokio::test]
+    async fn a_serve_under_an_older_name_of_the_holder_is_told_the_current_name() {
+        let dir = tempfile::tempdir().expect("locks");
+        let holder = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        let db = holder.settings.as_ref().expect("settings");
+        db.setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"orchestrator": "orch"}}),
+        )
+        .await
+        .expect("aliases");
+        let shipped = hylla_settings::shipped_board_queue().expect("seed");
+        let mut changed = shipped.clone();
+        changed.quiet_seconds += 1;
+        let old_name = bound_as(
+            orch_server().await.with_settings(db.clone()),
+            &dir,
+            "orchestrator",
+            Some("orchestrator"),
+        );
+        let refused = old_name
+            .run_board_queue_set(BoardQueueDto::from(changed))
+            .await
+            .expect_err("an older name");
+        assert!(
+            refused.to_string().contains(
+                "this serve holds orchestrator, an older name of orch; start a serve with \
+                 --board-channel orch"
+            ),
+            "{refused}"
+        );
+        assert_eq!(queue_code(refused), serde_json::json!("holder-not-bound"));
+        assert!(!old_name.run_board_queue_get().await.expect("read").found);
     }
 
     /// A holder and a writer that aliases make one name are refused as a

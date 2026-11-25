@@ -408,6 +408,64 @@ async fn what_the_queue_cannot_act_on_is_refused() {
     assert_eq!(work.assignments().await.expect("all"), Vec::new());
 }
 
+/// Under the shipped `holds_by`, `orch` and `orch2` each write a stop and lift it, and
+/// `fable2` is refused, both a stop and a lift, with the words that name the patterns.
+/// Red: in `BoardQueue::holds`, change `self.holds_by.matches(current)` to `false`.
+#[tokio::test]
+async fn every_name_holds_by_matches_stops_and_lifts_and_another_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let held = state(QueueStateMeans::Held);
+    let waiting = state(QueueStateMeans::Waiting);
+    for holder in ["orch", "orch2"] {
+        let on = card(&work, &format!("held-by-{holder}")).await;
+        let stop = AssignmentSet {
+            state: held.clone(),
+            author: Author::new(holder).expect("author"),
+            ..set(&on, None, "b-an1", 1)
+        };
+        let stopped = write(&work, stop.clone(), None).await;
+        let lift = AssignmentSet {
+            state: waiting.clone(),
+            ..stop
+        };
+        let stranger_lift = AssignmentSet {
+            author: Author::new("fable2").expect("author"),
+            ..lift.clone()
+        };
+        let reason = match try_write(&work, stranger_lift, Some(stopped.version)).await {
+            Err(AssignmentError::Work(WorkError::BadAssignment { reason })) => reason,
+            other => panic!("{holder}: {other:?}"),
+        };
+        assert_eq!(
+            reason,
+            format!(
+                "{holder} set this hold; you write as fable2, and only a session whose board \
+                 name matches holds_by (`orch`, `orch{{n}}` (orch, orch1, orch2, …)) can change \
+                 it."
+            )
+        );
+        let lifted = write(&work, lift, Some(stopped.version)).await;
+        assert_eq!(lifted.record.state, waiting, "{holder}");
+    }
+    let on = card(&work, "held-by-a-stranger").await;
+    let stranger = AssignmentSet {
+        state: held,
+        author: Author::new("fable2").expect("author"),
+        ..set(&on, None, "b-an1", 1)
+    };
+    let reason = match try_write(&work, stranger, None).await {
+        Err(AssignmentError::Work(WorkError::BadAssignment { reason })) => reason,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        reason,
+        "you write as fable2; only a session whose board name matches holds_by (`orch`, \
+         `orch{n}` (orch, orch1, orch2, …)) writes a stop here; an assignee stops by its own \
+         report. hylla settings set board.queue changes holds_by."
+    );
+}
+
 /// A blocker's id may be a card, an assignment or a question, and reads back.
 #[tokio::test]
 async fn a_typed_blocker_reads_back() {
