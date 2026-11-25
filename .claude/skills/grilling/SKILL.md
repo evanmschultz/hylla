@@ -18,7 +18,7 @@ otherwise one `GRILLING: <the plan>` card in Discussions. Search the board first
 parent if one holds this plan. Under it, make one sub-card per group of connected questions, in
 Running. A group holds about five questions at most; split a bigger one. No other card holds a
 question. Make no "settled" card and no card of your own readings. Without the question tool, give
-the group to the session that started you, as the shared rule says.
+the group to the session that started you, as AGENTS.md "Talking" says.
 
 **grilling: every question is a board question.**
 Ask each question with the question tool on its group's sub-card, never as text in a card's body.
@@ -47,9 +47,8 @@ guessing at an answer you have not heard. Open every askable group at once; he c
 A question that depends on another open question waits in a later group.
 
 **grilling: write each question in full.**
-Each question follows the shared rule "ask once with a clear decision". One decision per question.
-Give: a short title; what the thing is; where it stands now; each choice and what it does; your
-recommendation and why. End with the reply form: "Reply yes to take the recommendation, or name
+Each question follows the shared rule "ask once with a clear decision", with a short title. End
+with the reply form: "Reply yes to take the recommendation, or name
 another choice." Write it so yes accepts your recommendation.
 
 **grilling: find the facts yourself.**
