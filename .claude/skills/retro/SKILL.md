@@ -21,7 +21,7 @@ constitution and your role's limits still apply.
 4. Write one card:
    - With any proposal, or a waiting tokeneconomizer proposal: a `Q:` card in Discussions titled `Q: retro <session>: <n> proposals`. One question per proposal, worst first. Each says what the change is, the evidence, what a yes changes, what a no keeps, and your recommendation. Then the tokeneconomizer status in three lines at most.
    - With none: a card in Done titled `RETRO: <session>: nothing to propose`, holding the tokeneconomizer status, sent to nobody.
-5. Link the card from the hand-off card. A session whose board tools cannot create or search cards puts the same text on its hand-off card, addressed to orch2, who files it.
+5. Link the card from the hand-off card. A session whose board tools cannot create or search cards puts the same text on its hand-off card, addressed to its orch, who files it.
 
 **retro: full mode steps.**
 1. Read the sources for the session named, or this one: its context, its cards and hand-off cards, and its transcript if needed. For all sessions: first make the retro's own card, titled `RETRO: all sessions`. Then read each session's cards and hand-off cards, and ask each live session, in one short line addressed to it on the retro's card, what failed, what wasted tokens and which tool was awkward. A session answers in a comment on that card; the retro never waits for an answer. This is an exception to the notify rule in AGENTS.md: a full retro, which only the developer starts, may address each live session once on the retro's own card.
@@ -30,7 +30,7 @@ constitution and your role's limits still apply.
 4. Write one `Q:` card as in bounded mode, worst first, one question per proposal. If there is nothing to propose, say so on a Done card. For all sessions, the helper gives the `Q:` card's text to the session that started it, and that session posts the `Q:` card. That session also reads the sessions' replies that come later, as comments on the retro's card, and gives each defect they name its own card as in step 5.
 5. Give each defect that is not already a proposal on the `Q:` card its own card, routed as AGENTS.md "Bad code found on the way" says, and ask orch2 for its queue row.
 
-**retro: memories, in both modes.** Read every built-in memory note of this session and every card in the Memory column that carries this session's type. For each, propose one of: delete, its card holds it; move to AGENTS.md or a constitution, which needs the developer's yes; keep, still short-term, naming the card that will replace it. Memory holds short-term notes only. In bounded mode this is one of the three findings at most, and it costs no extra tool call beyond one listing.
+**retro: memories, in both modes.** Read every card in the Memory column that carries this session's type. For each, propose one of: delete, its card holds it; move to AGENTS.md or a constitution, which needs the developer's yes; keep, still short-term, naming the card that will replace it. Memory holds short-term notes only. In bounded mode this is one of the three findings at most, and it costs no extra tool call beyond one listing.
 
 **retro: categories.**
 - Navigation: was the right file or card slow to find? Is there a hidden link between files? Would a navigation pointer help? Use when finding something took long.
