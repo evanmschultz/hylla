@@ -6,7 +6,8 @@
 //! decides who may ask.
 //!
 //! The handler's own checks run before anything is made, except the board sessions folder the
-//! admission read makes. Then a terminal id is recorded, and the launch's own refusals come after
+//! admission read makes. One of them starts a process: the read of the login shell's search path
+//! runs the account's login shell, and it comes before the settings are read. Then a terminal id is recorded, and the launch's own refusals come after
 //! that, so each of them uses up one id. The answer's words come from fixed text or from errors
 //! that hold no prompt. No log line and no panic holds a word of the ask.
 
@@ -71,8 +72,10 @@ const OPEN_ATTEMPTS: NonZeroU32 = match NonZeroU32::new(3) {
     None => NonZeroU32::MIN,
 };
 
-/// The longest a launch can take, with every bound of its steps added up: the settings read,
-/// the login shell, the id file's lock, the open and the four record calls.
+/// The waits of a launch's bounded steps, added up: the settings read, the login shell, the id
+/// file's lock, the open and the four record calls. It is not the launch's elapsed time: the
+/// wait for the daemon's fork lock before the login shell has no bound, and the work between
+/// the waits is not counted.
 const LONGEST: Duration = SETTINGS_WAIT
     .saturating_add(CAPTURE_TIMEOUT)
     .saturating_add(ID_LOCK)
@@ -82,7 +85,7 @@ const LONGEST: Duration = SETTINGS_WAIT
     .saturating_add(WAIT)
     .saturating_add(WAIT);
 
-// A client waits up to its bound for the answer, so the launch must end first.
+// A client waits up to its bound for the answer, so the bounded waits must add up to less.
 const _: () = assert!(LONGEST.as_millis() < AGENT_LAUNCH_BOUND.as_millis());
 
 /// The words of the refusal while no core host runs.
@@ -185,7 +188,7 @@ impl Asks {
         ];
         let search_path = login_search_path(&shell, &env, self.fork_lock)
             .ok_or_else(|| refused("path-unread", "the login shell gave no PATH"))?;
-        // The open below makes a missing file, so a missing one is refused first.
+        // Told apart from an unreadable file. The open itself never makes the file either.
         if !matches!(dirs.settings_db.path.as_std_path().try_exists(), Ok(true)) {
             return Err(refused(
                 "settings-missing",
@@ -280,7 +283,8 @@ async fn read_rows(
     type_name: String,
 ) -> Result<Read, AgentLaunchAnswer> {
     let unreadable = |_| refused("settings-unreadable", SETTINGS_UNREADABLE_WORDS);
-    let settings = SettingsDb::open_with_lock_budget(&settings_db.path, open_budget())
+    // Never the open that makes the file: one moved away after the check above is refused.
+    let settings = SettingsDb::open_existing_with_lock_budget(&settings_db.path, open_budget())
         .await
         .map_err(unreadable)?;
     let bounds = settings
@@ -632,6 +636,49 @@ mod tests {
             .expect("read the root")
             .collect();
         assert!(made.is_empty(), "the refusal made {made:?}");
+    }
+
+    /// It fails when the read of the settings makes a `settings.db` that is not there, as when
+    /// the file was moved away after the check that it is there, or when a file that is there is
+    /// refused as unreadable.
+    #[test]
+    fn a_settings_database_moved_away_before_its_open_is_refused_and_not_made() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("sessions.sock");
+        let host = kept(&socket, Box::new(CoreHost::spawn_gated));
+        let run = host.runtimes().runner().expect("a running host");
+        let dirs = DataDirs::of_terminal_sessions_socket(&socket).expect("the data root");
+        let path = dirs.settings_db.path.as_std_path().to_owned();
+        let code = |read: Result<Read, AgentLaunchAnswer>| match read {
+            Ok(_) => "read".to_owned(),
+            Err(answer) => code_of(&answer).to_owned(),
+        };
+
+        let (made, was_made) = mpsc::sync_channel(1);
+        let at = dirs.settings_db.path.clone();
+        run(Box::pin(async move {
+            let opened = SettingsDb::open(&at).await.is_ok();
+            // WHY: the receiver is gone only once the check has already failed.
+            let _ = made.try_send(opened);
+        }));
+        assert_eq!(was_made.recv_timeout(BOUND), Ok(true), "the control file");
+        let there = code(read_settings(
+            &run,
+            dirs.settings_db.clone(),
+            "builder".to_owned(),
+        ));
+        assert_ne!(there, "settings-unreadable", "a file that is there");
+        assert!(path.exists(), "the control file stays");
+
+        let moved = dir.path().join("moved-away.db");
+        std::fs::rename(&path, &moved).expect("move the file away");
+        let gone = code(read_settings(
+            &run,
+            dirs.settings_db.clone(),
+            "builder".to_owned(),
+        ));
+        assert_eq!(gone, "settings-unreadable");
+        assert!(!path.exists(), "the read made a settings.db");
     }
 
     /// It fails when the answer finds the host's runtime once, when it is made, and not at each
