@@ -133,9 +133,10 @@ matches that was seen last; with none seen it gives the patterns in words, which
 no session a message can go to. Keep one plain name in the list.
 
 An update keeps a stored `holds_by` as it is: a store that holds the one name
-`"orch"` lets only `orch` in until the row is set again. A list is stored as a
-list, and a build from before lists cannot read it: store a list only when every
-running Hylla program is the new build. To keep the other fields of the queue,
+`"orch"` lets only `orch` in until the row is set again. Older builds cannot
+read a stored array; a one-element literal list is stored as a string. So store a
+pattern or more than one entry only when every running Hylla program is the new
+build. To keep the other fields of the queue,
 read the row with `hylla settings get board.queue`, change only `holds_by` and set
 it; `hylla settings reset board.queue` replaces the whole row with the shipped one.
 One name given at a set must be a board name a serve can bind (lowercase letters,
