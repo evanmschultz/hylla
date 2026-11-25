@@ -10,7 +10,7 @@ constitution and your role's limits still apply.
 
 **triage: who runs it.** Orch runs triage, when the developer asks or when cards arrive in Backlog or addressed to orch. The developer may name a card or a state in plain words: "what needs me", "look at <card>", "move <card> to Ready", "what can agents take".
 
-**triage: categories and states.** A triaged card has one category and one state. Category is the title's first word: `BUG:` (something is broken) or `FEAT:` (new or better behaviour). State is the column:
+**triage: categories and states.** A triaged card has one category and one state. Category is the title's first word: `BUG:` (something is broken) or `FEAT:` (new or better behaviour). State is the column, or for needs-info the queue row:
 - untriaged: Backlog, no category word, no owner.
 - needs-info: its queue row is blocked, linked to the triage notes or the `Q:` card it waits on.
 - ready for an agent: Ready, with a brief and an owner role.
@@ -39,11 +39,10 @@ Let the decider pick. Every card is a titled link.
 **triage: apply the outcome.**
 - Ready for an agent: write the brief (appendix A), name the owner role, move the card to Ready.
 - Needs the developer: same brief shape, plus why an agent cannot do it. Put the decision on a `Q:` card in Discussions, one question per decision, each complete: what it is, where it stands, what each answer does, your recommendation.
-- Needs info: write triage notes (appendix B) as a comment addressed to the reporter's session, leave the card in its column, and ask orch to set its queue row to blocked with a link to that comment. If the reporter is the developer, the questions go on a `Q:` card and the blocked card links it.
+- Needs info: write triage notes (appendix B) as a comment addressed to the reporter's session, leave the card in its column, and ask orch2 to set its queue row to blocked with a link to that comment. If the reporter is the developer, the questions go on a `Q:` card and the blocked card links it.
 - Will not be done, already built: the outcome links where it lives, then Done. Write no `OUT:` card.
 - Will not be done, rejected bug: the outcome explains why, politely, then Done.
 - Will not be done, rejected feature: the developer rules it. Then add this card to its `OUT:` card, or make one (appendix C), and give this card an outcome that links it, then Done. If he says "later, not never", it is a deferral: Deferred, with his ruling linked.
-- Before MVP, a rare edge case is a child card of the release card with its declared skip, not a block.
 - Every move happens in the same turn as the decision.
 
 **triage: quick override.** If the developer says "move <card> to Ready", trust him. Say what you will do (column, brief, outcome), then do it. Skip grilling. If he moves a card to Ready with no brief, ask whether he wants one written.
