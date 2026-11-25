@@ -1201,6 +1201,31 @@ impl<'a> QueueWrite<'a> {
         Ok(())
     }
 
+    /// Hands over what `who`'s report of `id`, already placed in this write in a
+    /// state that `means` so, leaves to do: settles the queue, hands `who` its next
+    /// work when the report finished or stopped `id`, and releases what waited on a
+    /// finished `id`. `source` is the report's own version, which each line names.
+    /// Answers the cause of the release, for [`Self::hand_over_stopped`] to run
+    /// once every report of this write is placed and followed.
+    pub(crate) fn follow_report(
+        &mut self,
+        id: &NodeId,
+        who: &str,
+        means: QueueStateMeans,
+        source: QueueEventSource,
+    ) -> Result<Cause, WorkError> {
+        self.settle()?;
+        if matches!(means, QueueStateMeans::Finished | QueueStateMeans::Held) {
+            let mut stopped = Cause::new(QueueTrigger::Finished, who, Some(source.clone()));
+            self.hand_over(who, &mut stopped)?;
+        }
+        let mut freed = Cause::new(QueueTrigger::Released, who, Some(source));
+        if means == QueueStateMeans::Finished {
+            self.release(id, &mut freed)?;
+        }
+        Ok(freed)
+    }
+
     /// Every row this write changed that is already on the board, as its
     /// old and new versions, with what goes with them. A row new with this
     /// write is its caller's to create.
@@ -1888,15 +1913,7 @@ impl WorkGraph {
 
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.place(next);
-        write.settle()?;
-        if matches!(to.means, QueueStateMeans::Finished | QueueStateMeans::Held) {
-            let mut stopped = Cause::new(QueueTrigger::Finished, &current, Some(source.clone()));
-            write.hand_over(&current, &mut stopped)?;
-        }
-        let mut freed = Cause::new(QueueTrigger::Released, &current, Some(source));
-        if to.means == QueueStateMeans::Finished {
-            write.release(id, &mut freed)?;
-        }
+        let mut freed = write.follow_report(id, &current, to.means, source)?;
         write.hand_over_stopped(&mut freed)?;
         if let Some(after_read) = after_read {
             after_read().await;
