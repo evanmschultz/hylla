@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "40ee8ee9803153330531e2bff2861a33647c59268d543175156c415ea9d56d31",
+  "digest": "44ad3e92fb468ba8ddb7db5acb538d4f066008d3f6895e7fdeea97006ee91c3e",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -242,13 +242,13 @@
         {
           "id": "orch-perform-only-the-authorized-release-duties",
           "title": "Orch: perform only the authorized release duties",
-          "body": "After a green merge, any orch installs what changed and is ready, at any hour, and never asks the developer for a go-ahead. Find the parts the change reaches (the `hylla` program the sessions run, the Mac app, the phone app) and build and install exactly those, from one commit. Never forget a reached part. The `hylla` program and the Mac app share database files: they go together. Name for each install what changed and what did not. Back up stable data first. Build and upload the phone app only as AGENTS.md, \"Versions\", says. Ask only for an app quit that only the developer can do. Install with the reviewed script, `scripts/stable-install.sh`.\n\nThis duty authorizes no other build workflow or process stop.",
+          "body": "After a green merge, any orch installs what changed and is ready, at any hour, and never asks the developer for a go-ahead. Find the parts the change reaches (the `hylla` program the sessions run, the Mac app, the phone app) and build and install exactly those, from one commit. Never forget a reached part. The `hylla` program and the Mac app share database files: they go together. Name for each install what changed and what did not. Back up stable data first. Build and upload the phone app only as AGENTS.md, \"Versions\", says. Ask only for an app quit that only the developer can do. Install with the reviewed script, `scripts/stable-install.sh`.\n\nThis duty authorizes no other build procedure or process stop.",
           "source": "card ruling-install-what-changed-and-is-ready-never-forget-a-part-2026-11-17"
         },
         {
           "id": "orch-follow-current-owned-package-release-definitions",
           "title": "Orch: follow current owned-package release definitions",
-          "body": "For bage/lagom, and Valv when applicable, perform the authorized package release flow, watch its result and update Hylla pins. Re-read actual origins, workflows and required assets at execution.\n\nRelease authority never permits unrelated publication or rewriting history.",
+          "body": "For bage/lagom, and Valv when applicable, perform the authorized package release flow, watch its result and update Hylla pins. Re-read actual origins, release workflows and required assets at execution.\n\nRelease authority never permits unrelated publication or rewriting history.",
           "source": "card constitution-orch-owned-release-draft; card 89591eba comment 4ccd1b3e"
         },
         {
@@ -306,7 +306,7 @@
         },
         {
           "id": "builder-run-meaningful-work-as-workflows",
-          "title": "Builder: run meaningful work as workflows",
+          "title": "Builder: run meaningful work as Claude Code workflows",
           "body": "A builder may hold several related cards and stays until all are closed and the verifier approves. Tests run once: report their result on the card so the verifier reads it, not runs it again.",
           "source": "card q-clean-up-13-of-14-2026-11-15"
         },
@@ -341,7 +341,7 @@
         },
         {
           "id": "planner-run-meaningful-work-as-workflows",
-          "title": "Planner: run meaningful work as workflows",
+          "title": "Planner: run meaningful work as Claude Code workflows",
           "body": "Research for a map or a grilling runs as a Claude Code workflow, so the talk with the developer is not held up by reading.",
           "source": "card q-clean-up-13-of-14-2026-11-15"
         }
@@ -370,8 +370,8 @@
         },
         {
           "id": "researcher-run-meaningful-work-as-workflows",
-          "title": "Researcher: run meaningful work as workflows",
-          "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. Every workflow agent of a researcher is read-only.",
+          "title": "Researcher: run meaningful work as Claude Code workflows",
+          "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. Every agent of a researcher's Claude Code workflow is read-only.",
           "source": "card q-clean-up-13-of-14-2026-11-15"
         }
       ]
@@ -405,8 +405,8 @@
         },
         {
           "id": "verifier-run-meaningful-work-as-workflows",
-          "title": "Verifier: run meaningful work as workflows",
-          "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. Every workflow agent of a verifier is read-only.",
+          "title": "Verifier: run meaningful work as Claude Code workflows",
+          "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. Every agent of a verifier's Claude Code workflow is read-only.",
           "source": "card q-clean-up-13-of-14-2026-11-15 (as researcher-run-meaningful-work-as-workflows)"
         },
         {
@@ -690,8 +690,8 @@
     {
       "name": "research-and-debate",
       "title": "research and debate",
-      "trigger": "Before research/debate workflow design or investigation.",
-      "index": "Owner: planner. Type: skill. Trigger: before research/debate workflow design or investigation.\n\nRequired: shared constitution and role limits; plan/test where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive.\n\nSource: approved research-and-debate addition on 31106d4e.",
+      "trigger": "Before research/debate Claude Code workflow design or investigation.",
+      "index": "Owner: planner. Type: skill. Trigger: before research/debate Claude Code workflow design or investigation.\n\nRequired: shared constitution and role limits; plan/test where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive.\n\nSource: approved research-and-debate addition on 31106d4e.",
       "requires": [
         "shared"
       ],

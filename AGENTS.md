@@ -88,21 +88,21 @@ Developer's order, 2026-11-14.
 
 Developer's order, 2026-11-15 and 2026-11-19.
 
-- You manage; a workflow does the work. Run every meaningful piece as a Claude Code workflow:
+- You manage; a Claude Code workflow does the work. Run every meaningful piece as a Claude Code workflow:
   workers side by side, a stage that tries to refute, a synthesis. Do only a small mechanical step
   by hand. Orch runs the gate, landing and its own git itself.
 - Why: your context stays small, and the work gets its extra reviews before a verifier session
   sees it.
 - Scout the work-list first. Read the result and check it yourself after. In the ready call, say
-  which workflow ran and what its refuters found.
-- Workflow agents keep your limits: see "What no hook checks" and the shared rules "non-orch agents
+  which Claude Code workflow ran and what its refuters found.
+- The agents of a Claude Code workflow keep your limits: see "What no hook checks" and the shared rules "non-orch agents
   use read-only git" and "read-only work never waits for load".
-- Every agent a session starts, in a workflow or not, runs on its session's model family: a
+- Every agent a session starts, in a Claude Code workflow or not, runs on its session's model family: a
   Claude session's agents on Claude, an OpenAI session's on OpenAI, a Kimi session's on Kimi.
   (Developer, 2026-10-29, on card q-unblock-agents-2026-10-29: "yes, all agents should always
   inherit their own model families.")
-- A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
-- A workflow agent runs no test unless its brief names it.
+- An agent of a Claude Code workflow calls a tool from `node_modules/.bin`, never through `pnpm exec`.
+- An agent of a Claude Code workflow runs no test unless its brief names it.
   (Orch removes these two lines once every agent's commands run through Hylla.)
 
 ## Bad code found on the way: report it, do not fix it alone
@@ -311,7 +311,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
-  reports anything confusing, contradicting or said twice. When several files change, a workflow
+  reports anything confusing, contradicting or said twice. When several files change, a Claude Code workflow
   with a refuter does that. Orch fixes what the read finds with the smallest change, lands it as
   the bullets above say, and runs the install. Each session then reads each changed file again,
   whole, and confirms on the card orch names. (Developer, 2026-11-21.)
