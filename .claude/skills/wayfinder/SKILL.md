@@ -50,8 +50,7 @@ when it is done.
   one group of connected questions: they are board questions on the ticket's own card, and no
   other card is made for them. The agent never answers for him.
 - **prototype** (with the developer): a cheap, rough thing to react to, when "how should it look or
-  behave" is the question. Attach it to the card. Until our prototype skill exists, say on the card
-  what will be made and get his word first.
+  behave" is the question. Run the prototype skill.
 - **task** (either): manual work a decision waits on, such as an account or a data move. Done when
   the work is done; the outcome records what was done and the facts later tickets need. Never a
   key or a secret.

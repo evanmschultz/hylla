@@ -227,6 +227,11 @@ pub struct LaunchCalls<'a> {
     /// program starts, with one line in the core's words. The step runs to its end, and then
     /// the launch stops. A signal between two steps stops the launch at once, with no line.
     pub stopping: StoppingCall<'a>,
+    /// Called once the launch listens for the terminal's signals, before its first step: the
+    /// signal the caller itself heard since it stopped watching for one, if any. The launch then
+    /// stops as for a signal of its own, with nothing saved. So no signal is lost between a
+    /// caller's own watch and the launch's.
+    pub heard_before: Box<dyn FnOnce() -> Option<StopSignal> + Send + 'a>,
 }
 
 /// One of the terminal's three signals a launch takes in.
@@ -249,6 +254,12 @@ impl StopSignal {
             Self::Interrupt => 2,
             Self::Quit => 3,
         }
+    }
+
+    /// The exit status a command gives when this signal ends it: 128 and the signal's number.
+    #[must_use]
+    pub fn exit_status(self) -> u8 {
+        u8::try_from(self.number() + SIGNAL_BASE).unwrap_or(u8::MAX)
     }
 }
 
@@ -519,9 +530,22 @@ impl LaunchError {
     #[must_use]
     pub fn exit_status(&self) -> u8 {
         if let LaunchFault::Signalled { signal } = &self.source {
-            return u8::try_from(signal.number() + SIGNAL_BASE).unwrap_or(u8::MAX);
+            return signal.exit_status();
         }
         STOPPED
+    }
+
+    /// The core's words for a launch that stopped because the given name is held, by another
+    /// agent or on the board: the same words the stop shows for its cause. `None` for every
+    /// other stop.
+    #[must_use]
+    pub fn name_taken(&self) -> Option<String> {
+        match &self.source {
+            LaunchFault::Draw(draw) if matches!(**draw, AgentStartError::NameTaken { .. }) => {
+                Some(draw.to_string())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1495,11 +1519,15 @@ async fn launch_watched<W: SignalWatch>(
     calls: LaunchCalls<'_>,
     source: W,
 ) -> Result<Launched, LaunchError> {
-    let LaunchCalls { starting, stopping } = calls;
+    let LaunchCalls {
+        starting,
+        stopping,
+        heard_before,
+    } = calls;
     let mut watch = Watch {
         source,
         stopping: Some(stopping),
-        seen: None,
+        seen: heard_before(),
     };
     if let Some(signal) = watch.arrived(LaunchStep::Signals) {
         let fault = LaunchFault::Signalled { signal };
@@ -2197,6 +2225,28 @@ impl Signals {
     }
 }
 
+/// The terminal's interrupt, quit and hangup signals, for a caller that shows a screen of its own
+/// before and between launches. A launch takes these three in for the whole process, so after a
+/// launch that came back none of them ends the process by its default action. The caller waits
+/// here beside its screen, and ends the process itself when one arrives.
+pub struct TerminalSignals(Signals);
+
+impl TerminalSignals {
+    /// Starts to hear the three signals. From this call on none of them ends the process by
+    /// its default action.
+    ///
+    /// # Errors
+    /// The signal streams cannot be made.
+    pub fn watch() -> std::io::Result<Self> {
+        Signals::take().map(Self)
+    }
+
+    /// Waits for the next of the three signals.
+    pub async fn next(&mut self) -> StopSignal {
+        self.0.next_signal(LaunchStep::Signals).await
+    }
+}
+
 /// Where a launch learns of the terminal's signals. It is private so a test can make a signal
 /// arrive at a chosen step without sending a real one; [`Signals`] is the one real
 /// implementation. Each step is named so a stand-in can choose; the real streams do not look.
@@ -2388,6 +2438,7 @@ mod tests {
         LaunchCalls {
             starting: Box::new(move |_| *started = true),
             stopping: Box::new(|_| {}),
+            heard_before: Box::new(|| None),
         }
     }
 
@@ -2396,6 +2447,7 @@ mod tests {
         LaunchCalls {
             starting: Box::new(|_| {}),
             stopping: Box::new(|_| {}),
+            heard_before: Box::new(|| None),
         }
     }
 
@@ -3503,6 +3555,7 @@ mod tests {
                 let _ = told.send(starting.short_id.clone());
             }),
             stopping: Box::new(|_| {}),
+            heard_before: Box::new(|| None),
         };
         let mut launch = Box::pin(launch_agent(f.ask(who, None), calls));
         let short_id = tokio::time::timeout(BOUND, async {
@@ -3637,6 +3690,26 @@ mod tests {
         }
     }
 
+    /// A hangup that reaches the process is heard by the terminal watch and does not end the
+    /// process.
+    ///
+    /// Red: in `TerminalSignals::next`, change `self.0.next_signal(LaunchStep::Signals).await` to
+    /// `std::future::pending().await`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hangup_is_heard_by_the_terminal_watch() {
+        let mut watch = TerminalSignals::watch().expect("the streams");
+        // SAFETY: raise sends the signal to this process only, and the watch has taken it in.
+        let sent = unsafe { libc::raise(libc::SIGHUP) };
+        assert_eq!(sent, 0, "the hangup was sent");
+        let heard = tokio::time::timeout(Duration::from_secs(5), watch.next()).await;
+        assert_eq!(
+            heard.ok(),
+            Some(StopSignal::Hangup),
+            "the hangup was not heard"
+        );
+        assert_eq!(StopSignal::Hangup.exit_status(), 129);
+    }
+
     /// Puts a stand-in for the program `word` in `folder` that leaves the file `marker` when it
     /// runs.
     fn marking_stand_in(folder: &Path, word: &str, marker: &Path) {
@@ -3701,6 +3774,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -3759,6 +3833,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let prompt = Some(PromptFrom::File(path.clone()));
         let err = launch_watched(f.ask(who, prompt), calls, signals)
@@ -3812,6 +3887,41 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains("record: none saved"), "{err}");
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A signal the caller heard before the launch listened stops the launch at its first
+    /// question: no record, no short id given, nothing started, and the signal's exit status.
+    ///
+    /// Red: in `launch_watched`, change `seen: heard_before(),` to `seen: None,`.
+    #[tokio::test]
+    async fn a_signal_the_caller_heard_before_stops_the_launch_with_nothing_saved() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let signals = StandInSignals {
+            after: None,
+            during: None,
+            count: 0,
+        };
+        let mut started = false;
+        let calls = LaunchCalls {
+            heard_before: Box::new(|| Some(StopSignal::Hangup)),
+            ..noting(&mut started)
+        };
+        let err = launch_watched(f.ask(who, None), calls, signals)
+            .await
+            .expect_err("hung up");
+        assert_eq!(
+            (err.step, &err.record, err.exit_status()),
+            (LaunchStep::Signals, &RecordState::NoneSaved, 129),
+            "{err}"
+        );
         assert!(!started, "nothing started");
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert!(given.is_empty(), "no short id was given");
@@ -4054,6 +4164,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4110,6 +4221,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let prompt = Some(PromptFrom::File(path.clone()));
         let err = launch_watched(f.ask(who, prompt), calls, signals)
@@ -4166,6 +4278,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4225,6 +4338,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4277,6 +4391,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4324,6 +4439,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(f.ask(who, None), calls, signals)
             .await
@@ -4420,6 +4536,7 @@ mod tests {
         let calls = LaunchCalls {
             starting: Box::new(|_| started = true),
             stopping: Box::new(|words| told.push(words.to_owned())),
+            heard_before: Box::new(|| None),
         };
         let err = launch_watched(dashed("prompt"), calls, signals)
             .await
@@ -4471,6 +4588,57 @@ mod tests {
         let fault = LaunchFault::LineHasNoProgram;
         let ordinary = stop(LaunchStep::Line, RecordState::NoneSaved, fault);
         assert_eq!(ordinary.exit_status(), 1);
+    }
+
+    /// A stop gives the core's words for a taken name only when the given name is held, by an
+    /// agent or on the board. A bad name, used-up saves, a signal and a missing program give
+    /// none.
+    ///
+    /// Red: in `LaunchError::name_taken`, change
+    /// `LaunchFault::Draw(draw) if matches!(**draw, AgentStartError::NameTaken { .. }) => {` to
+    /// `LaunchFault::Draw(draw) if true => {`.
+    #[test]
+    fn the_stop_gives_the_core_s_words_only_when_the_given_name_is_taken() {
+        let draw = |err: AgentStartError| {
+            let fault = LaunchFault::Draw(Box::new(err));
+            stop(LaunchStep::Record, RecordState::NoneSaved, fault)
+        };
+        let name = || "ana".to_owned();
+        for (by, said) in [
+            (
+                TakenBy::Agent,
+                "the name ana is held by another agent Hylla started.",
+            ),
+            (TakenBy::Board, "ana is already connected on the board,"),
+        ] {
+            let err = draw(AgentStartError::NameTaken { name: name(), by });
+            let words = err.name_taken().expect("the core's words for a taken name");
+            assert!(words.starts_with(said), "{words}");
+            assert!(err.to_string().contains(&words), "{err}");
+        }
+        let others = [
+            draw(AgentStartError::GivenNameInvalid { name: name() }),
+            draw(AgentStartError::GivenNameHyphen { name: name() }),
+            draw(AgentStartError::SavesUsedUp {
+                type_id: "coder".to_owned(),
+                tries: 5,
+            }),
+            stop(
+                LaunchStep::Mint,
+                RecordState::Removed,
+                LaunchFault::Signalled {
+                    signal: StopSignal::Interrupt,
+                },
+            ),
+            stop(
+                LaunchStep::Line,
+                RecordState::NoneSaved,
+                LaunchFault::ProgramNotFound { word: name() },
+            ),
+        ];
+        for err in others {
+            assert_eq!(err.name_taken(), None, "{err:?}");
+        }
     }
 
     /// A cause under a fault's words.
@@ -4889,6 +5057,7 @@ mod tests {
                 .contains("the name ana is held by another agent Hylla started"),
             "{err}"
         );
+        assert!(err.name_taken().is_some(), "{err:?}");
         let left = std::fs::read(&path).expect("the prompt file is left");
         assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
         assert!(!started, "nothing started");

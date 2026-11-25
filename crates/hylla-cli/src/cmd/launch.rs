@@ -121,6 +121,10 @@ pub enum LaunchReport {
         /// number for a launch a terminal signal stopped and 1 for every other stop; 2 for a
         /// line this command refuses, as for its other usage errors.
         exit: u8,
+        /// The core's words when the given name is taken: the launch screen then asks for the
+        /// name again. `None` for every other stop.
+        #[serde(skip)]
+        name_taken: Option<String>,
     },
 }
 
@@ -185,6 +189,7 @@ pub async fn run(env: &HostEnv, args: LaunchArgs) -> anyhow::Result<LaunchReport
         return Ok(LaunchReport::Stopped {
             stop: NAME_NEEDS_TYPE.to_owned(),
             exit: 2,
+            name_taken: None,
         });
     }
     if args.agent_type.is_none() && args.saved.is_none() {
@@ -220,7 +225,7 @@ pub(crate) mod unix {
     use anyhow::Context as _;
     use hylla_runtime::{
         LaunchAsk, LaunchCalls, LaunchError, LaunchPreview, LaunchWho, Launched, PreviewProgram,
-        PromptFrom, Starting, launch_agent,
+        PromptFrom, Starting, StopSignal, launch_agent,
     };
     use hylla_settings::{LineSource, SettingsDb};
 
@@ -272,9 +277,19 @@ pub(crate) mod unix {
     /// Starts what `ask` names in this terminal and reports how it ended, or why the core
     /// stopped it.
     pub(crate) async fn start(ask: LaunchAsk) -> LaunchReport {
+        start_after(ask, || None).await
+    }
+
+    /// [`start`] for a caller that watched the terminal's signals itself until now:
+    /// `heard_before` gives the one it heard since it stopped, asked once the launch listens.
+    pub(crate) async fn start_after(
+        ask: LaunchAsk,
+        heard_before: fn() -> Option<StopSignal>,
+    ) -> LaunchReport {
         let calls = LaunchCalls {
             starting: Box::new(print_starting),
             stopping: Box::new(print_stopping),
+            heard_before: Box::new(heard_before),
         };
         match launch_agent(ask, calls).await {
             Ok(launched) => ended(launched),
@@ -353,6 +368,7 @@ pub(crate) mod unix {
         LaunchReport::Stopped {
             stop: err.to_string(),
             exit: err.exit_status(),
+            name_taken: err.name_taken(),
         }
     }
 }
