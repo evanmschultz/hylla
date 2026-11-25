@@ -3556,7 +3556,7 @@ export function KanbanCardDetail({
   recipientsDefault?: readonly string[];
   /**
    * Who the board offers on any card, as the core decides: each session an
-   * agent holds now, the person and the defaults.
+   * agent holds now, the person and each default not proven ended.
    */
   participants?: readonly string[];
   /** Older names and the current name each means. */
@@ -3750,7 +3750,7 @@ export function KanbanCardDetail({
     () => ({ defaults: recipientsDefault, participants, aliases }),
     [recipientsDefault, participants, aliases],
   );
-  const choices = recipientChoices(names, writers, person);
+  const choices = recipientChoices(names, person);
   // A comment on a board card starts with whoever is involved in it and no
   // default beside them; on the reader's own card that names no one, with no
   // one. Where the card names no one but the reader and the board no longer

@@ -557,7 +557,7 @@ describe("a new card", () => {
   it("offers every session the board knows, once each by its current name, with only the defaults picked (DL-619)", async () => {
     const d = desk();
     const { form } = open(d.client, ["orchestrator", "reviewer"], {
-      participants: ["lead", "planner", "valv", "developer"],
+      participants: ["lead", "reviewer", "planner", "valv", "developer"],
       aliases: { orchestrator: "lead" },
     });
     fireEvent.change(within(form).getByLabelText("Title"), {
@@ -685,18 +685,16 @@ describe("a new card", () => {
   });
 });
 
-describe("a new card that reaches a name nobody holds", () => {
-  // The core's two notes, as `hylla_work::NOT_HELD_NOTE` and
-  // `hylla_work::NOT_READ_NOTE` say them.
-  const NOT_HELD =
-    "nobody holds this name now; it is kept for the next agent that takes it";
+describe("a new card whose names could not be checked", () => {
+  // The core's one note for a new card from the desktop, as
+  // `hylla_work::NOT_READ_NOTE` says it. The desktop always names who a card
+  // goes to, so the core skips no default of it: a name proven not running is
+  // refused instead.
   const NOT_READ =
     "Hylla could not check who holds these names now; the message is stored";
 
-  it.each([
-    { names: ["reviewer"], note: NOT_HELD },
-    { names: [], note: NOT_READ },
-  ])("hands what the core told, %j, to the board with the card made", async (notHeld) => {
+  it("hands what the core told to the board with the card made", async () => {
+    const notHeld = { names: [], note: NOT_READ };
     const d = desk(() => ({
       node_id: "hylla.work@main/card/new",
       card_id: "hylla.work@main/card/new",

@@ -967,9 +967,10 @@ pub struct KanbanBoard {
     #[serde(default)]
     pub recipients_default: Vec<String>,
     /// Everyone the person may pick on any card, each by the one name it
-    /// currently goes by: every session an agent holds now, the person, and
-    /// the declared defaults, as [`hylla_work::NamesOffered::offered`]. A
-    /// card's writer is pickable only when this list holds it.
+    /// currently goes by: each session whose lock is held now, the person,
+    /// and each declared default not proven ended, as
+    /// [`hylla_work::NamesOffered::offered`]. A card's writer is pickable
+    /// only when this list holds it.
     #[serde(default)]
     pub participants: Vec<String>,
     /// The sessions connected within the declared `board.sessions` window,

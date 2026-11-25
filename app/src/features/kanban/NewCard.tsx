@@ -95,7 +95,7 @@ export function NewCardPanel({
   recipientsDefault?: readonly string[];
   /**
    * Who the board offers, as the core decides: each session an agent holds
-   * now, the person and the defaults.
+   * now, the person and each default not proven ended.
    */
   participants?: readonly string[];
   /** Older names and the current name each means. */
@@ -115,7 +115,7 @@ export function NewCardPanel({
   const [links, setLinks] = useKeptLinks(NEW_CARD_DETAILS);
   const names = { defaults: recipientsDefault, participants, aliases };
   // Anyone the board offers may be picked; only the defaults start picked.
-  const choices = recipientChoices(names, [], person);
+  const choices = recipientChoices(names, person);
   // Kept with the title and details, so a kept card goes to whom was picked,
   // each by the name it goes by now. Unknown while the drafts are shut: the
   // defaults show, and none is kept.

@@ -1339,21 +1339,17 @@ describe("KanbanPage taking a session off the list (card 28e9f4e5 item 1)", () =
   });
 });
 
-describe("KanbanPage making a card that reaches a name nobody holds", () => {
-  // The core's two notes, as `hylla_work::NOT_HELD_NOTE` and
-  // `hylla_work::NOT_READ_NOTE` say them.
-  const NOT_HELD =
-    "nobody holds this name now; it is kept for the next agent that takes it";
+describe("KanbanPage making a card whose names could not be checked", () => {
+  // The core's one note for a new card from the desktop, as
+  // `hylla_work::NOT_READ_NOTE` says it. The desktop always names who a card
+  // goes to, so the core skips no default of it: a name proven not running is
+  // refused instead.
   const NOT_READ =
     "Hylla could not check who holds these names now; the message is stored";
 
-  it.each([
-    [
-      { names: ["valv"], note: NOT_HELD },
-      `Created “Ask valv”. valv: ${NOT_HELD}`,
-    ],
-    [{ names: [], note: NOT_READ }, `Created “Ask valv”. ${NOT_READ}`],
-  ])("says what the core told, %j, where it says the card was made", async (notHeld, said) => {
+  it("says what the core told where it says the card was made", async () => {
+    const notHeld = { names: [], note: NOT_READ };
+    const said = `Created “Ask valv”. ${NOT_READ}`;
     const d = desktop({
       hylla_kanban_board: () => ({
         ...boardOnly(false),

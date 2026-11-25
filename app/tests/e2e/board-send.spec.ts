@@ -46,19 +46,24 @@ const CHANNEL_METHOD = "notifications/claude/channel";
 interface BoardRead {
   person?: string | null;
   recipients_default?: string[];
+  participants?: string[];
   aliases?: Record<string, string>;
   free_cards: { id: string; version: string; writers?: string[] }[];
 }
 
 /**
  * The default recipients as the composer shows them: each by the name it
- * goes by now, once, never the person.
+ * goes by now, once, never the person, and only those the board's
+ * participants hold where the read lists them.
  */
 function shownDefaults(read: BoardRead): string[] {
   const person = read.person ?? null;
+  const now = (name: string) => read.aliases?.[name] ?? name;
+  const offered = (read.participants ?? []).map(now);
   const out: string[] = [];
   for (const name of read.recipients_default ?? []) {
-    const current = read.aliases?.[name] ?? name;
+    const current = now(name);
+    if (offered.length > 0 && !offered.includes(current)) continue;
     if (current !== person && !out.includes(current)) out.push(current);
   }
   return out;
@@ -719,6 +724,73 @@ test.describe("who the person's writes go to (live devserver)", () => {
       await askerSession.end();
     }
     expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a comment to a session that ran and ended is refused and says why", async ({
+    page,
+  }, info) => {
+    test.setTimeout(180_000);
+    const errors = collectBrowserErrors(page);
+    const card = mint(info);
+    const gone = `e2e-gone-${stamp(info)}`;
+    const said = `Over to you ${stamp(info)}`;
+    const participants = async () => (await boardRead(page)).participants ?? [];
+    // A session connects only on a board that declares how its channel
+    // polls; the same cadence as this file's other sessions.
+    settingsSet("board.channel", { poll_interval_ms: 200 });
+    const session = await connectSession(gone);
+    try {
+      workWrite("hylla_card_comment", {
+        card_key: card.key,
+        author: gone,
+        body: said,
+      });
+      // While it runs the board offers it: the control for what follows.
+      await expect.poll(participants, { timeout: 30_000 }).toContain(gone);
+    } finally {
+      await session.end();
+    }
+    // It ran and ended: its lock file is there and nobody holds it.
+    await expect.poll(participants, { timeout: 30_000 }).not.toContain(gone);
+
+    const detail = await openCard(page, card.id);
+    const form = detail.getByTestId("kanban-comment-form");
+    await form.getByRole("button", { name: "Add recipient" }).click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await expect(
+      menu.getByRole("menuitemcheckbox", { name: gone }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+
+    await entry(detail, said)
+      .getByRole("button", { name: `Respond to ${gone}` })
+      .click();
+    await expect(form.getByRole("textbox")).toBeFocused();
+    expect(await chips(form)).toEqual([gone]);
+    const text = `Are you there ${stamp(info)}`;
+    expect(await sendComment(page, form, text)).toEqual([gone]);
+    const refused = form.locator('[data-tone="error"]');
+    await expect(refused).toBeVisible({ timeout: 30_000 });
+    await expect(refused).toContainText("Comment not saved");
+    // The desktop's own words for the core's refusal.
+    await expect(refused).toContainText(
+      `${gone} is not running now, so nothing was sent. Send again when they are back, or pick someone else.`,
+    );
+    await expect(form.getByRole("textbox")).toHaveValue(text);
+    await expect(entry(detail, text)).toHaveCount(0);
+    await axeClean(page, '[data-testid="kanban-card-detail"]');
+    await picture(page, info, "send-refused-not-running", form);
+    // The whole window too: an element shot hides what else is drawn over it.
+    await picture(page, info, "send-refused-not-running-window");
+
+    // The one refusal asked for above, and nothing else.
+    const refusal =
+      /^Failed to load resource: the server responded with a status of 4\d\d/;
+    expect(errors.filter((e) => refusal.test(e))).toHaveLength(1);
+    const others = errors.filter((e) => !refusal.test(e));
+    expect(others, others.join("\n")).toHaveLength(0);
   });
 
   test("a comment reaches a board-channel session; the card says Delivered, then Received once acknowledged", async ({

@@ -1,15 +1,17 @@
-//! Whom the pickers offer: the sessions an agent holds now, then the person,
-//! then the declared defaults. Real SQLite for the settings; the lock read is
-//! a stand-in, or a lock this process takes, so no session or process is
-//! started. That the board read carries the list is proved in `hylla-fe-api`.
+//! Whom the pickers offer: the sessions whose lock is held now or cannot be
+//! read, then the person, then the declared defaults not proven ended. A name
+//! is offered only when a send would accept it. Real SQLite for the settings;
+//! the lock read is a stand-in, or a lock this process takes, so no session or
+//! process is started. That the board read carries the list is proved in
+//! `hylla-fe-api`.
 
 use camino::Utf8PathBuf;
 use hylla_settings::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, BoardAliases, BoardRecipients, NewAgentRecord,
     SettingsDb, SettingsError, ShortId, WhenCutOff,
 };
-use hylla_work::queue_holder::{HolderObservation, HolderUnknown};
-use hylla_work::{DEVELOPER, NamesOffered};
+use hylla_work::queue_holder::{HolderUnknown, NameLock};
+use hylla_work::{DEVELOPER, NamesOffered, SendTerms};
 use time::OffsetDateTime;
 
 /// Settings with one stored agent type and the shipped `board.sessions`
@@ -106,40 +108,55 @@ fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// A lock read that finds every lock free.
-fn all_free(_: &[String]) -> HolderObservation {
-    HolderObservation::Free
+/// A lock read that finds a lock file and none held, for every name.
+fn all_free(_: &[String]) -> NameLock {
+    NameLock::Free
 }
 
-/// A lock read that finds no lock file for any session.
-fn no_lock_file(_: &[String]) -> HolderObservation {
-    HolderObservation::Unknown(HolderUnknown::Missing)
+/// A lock read that finds every lock held.
+fn all_held(_: &[String]) -> NameLock {
+    NameLock::Held
+}
+
+/// A lock read that finds no lock file for any name.
+fn no_lock_file(_: &[String]) -> NameLock {
+    NameLock::NoLockFile
 }
 
 async fn offered_by<L>(db: &SettingsDb, lock: L) -> NamesOffered
 where
-    L: Fn(&[String]) -> HolderObservation,
+    L: Fn(&[String]) -> NameLock,
 {
-    hylla_work::names_offered_by(db, Some(lock))
-        .await
-        .expect("read")
+    hylla_work::names_offered_by(db, lock).await.expect("read")
 }
 
+/// It fails when a record alone offers a name, or a record and a held lock
+/// do not offer a session outside the window.
 #[tokio::test]
-async fn names_offered_while_a_record_holds_the_name_and_not_after_it_ends() {
+async fn names_offered_by_a_record_and_a_held_lock_and_not_by_a_record_alone() {
     let (db, type_id) = settings_with_type().await;
-    bound(&db, &["builder-1"]).await;
+    bound_long_ago(&db, "builder-1").await;
     let id = started(&db, &type_id, "aaaaaa", "builder-1").await;
     assert_eq!(
         offered_by(&db, all_free).await.offered,
+        names(&[DEVELOPER]),
+        "a record whose lock file is there and free offers nothing"
+    );
+    assert_eq!(
+        offered_by(&db, no_lock_file).await.offered,
+        names(&[DEVELOPER]),
+        "a record with no lock file offers nothing"
+    );
+    assert_eq!(
+        offered_by(&db, all_held).await.offered,
         names(&["builder-1", DEVELOPER]),
-        "a starting agent's name is offered"
+        "a record makes a session outside the window one to look at; its held lock offers it"
     );
     ended(&db, &id).await;
     assert_eq!(
-        offered_by(&db, all_free).await.offered,
+        offered_by(&db, all_held).await.offered,
         names(&[DEVELOPER]),
-        "an ended agent's name is hidden"
+        "with no record a session outside the window is not looked at"
     );
 }
 
@@ -148,14 +165,14 @@ async fn names_offered_by_a_held_lock_and_not_by_a_free_one_or_no_lock_file() {
     let (db, _) = settings_with_type().await;
     bound(&db, &["live", "gone", "never"]).await;
     let lock = |session: &[String]| match session[0].as_str() {
-        "live" => HolderObservation::Held,
-        "gone" => HolderObservation::Free,
-        _ => HolderObservation::Unknown(HolderUnknown::Missing),
+        "live" => NameLock::Held,
+        "gone" => NameLock::Free,
+        _ => NameLock::NoLockFile,
     };
     assert_eq!(
         offered_by(&db, lock).await.offered,
         names(&["live", DEVELOPER]),
-        "a free lock and a lock never made both mean no live session"
+        "a free lock is refused on a send, and no lock file means the session never ran here"
     );
 }
 
@@ -164,17 +181,17 @@ async fn names_offered_when_the_lock_cannot_tell() {
     let (db, _) = settings_with_type().await;
     bound(&db, &["io", "other", "unread"]).await;
     let lock = |session: &[String]| match session[0].as_str() {
-        "io" => HolderObservation::Unknown(HolderUnknown::Io {
+        "io" => NameLock::Unread(HolderUnknown::Io {
             operation: "query lock",
             code: Some(5),
         }),
-        "other" => HolderObservation::Unknown(HolderUnknown::UnsupportedPlatform),
-        _ => HolderObservation::Unknown(HolderUnknown::IdentityChanged),
+        "other" => NameLock::Unread(HolderUnknown::UnsupportedPlatform),
+        _ => NameLock::Unread(HolderUnknown::IdentityChanged),
     };
     assert_eq!(
         offered_by(&db, lock).await.offered,
         names(&["io", "other", "unread", DEVELOPER]),
-        "a lock that cannot be read is never read as free"
+        "a lock that cannot be read is offered, as a send stores the message with a note"
     );
 }
 
@@ -195,14 +212,14 @@ async fn names_offered_with_no_lock_folder_offer_every_bound_session_in_the_wind
     assert_eq!(
         offered().await,
         names(&["orch", "planner", DEVELOPER]),
-        "with no folder the locks cannot tell, unlike a folder with no lock file; \
-         a session outside the window is not offered"
+        "with no folder no lock can be read, unlike a folder with no lock file; \
+         a session outside the window is not looked at"
     );
     started(&db, &type_id, "aaaaaa", "old").await;
     assert_eq!(
         offered().await,
         names(&["old", "orch", "planner", DEVELOPER]),
-        "a record holding the name wins over the window"
+        "a record makes a session outside the window one to look at"
     );
 }
 
@@ -214,7 +231,7 @@ async fn names_offered_when_the_lock_cannot_tell_only_in_the_window() {
     bound(&db, &["recent"]).await;
     bound_long_ago(&db, "old").await;
     let unreadable = |_: &[String]| {
-        HolderObservation::Unknown(HolderUnknown::Io {
+        NameLock::Unread(HolderUnknown::Io {
             operation: "query lock",
             code: Some(5),
         })
@@ -228,34 +245,65 @@ async fn names_offered_when_the_lock_cannot_tell_only_in_the_window() {
     assert_eq!(
         offered_by(&db, unreadable).await.offered,
         names(&["old", "recent", DEVELOPER]),
-        "a record holding the name wins over the window"
+        "a record makes a session outside the window one to look at"
     );
 }
 
+/// It fails when a new record alone brings a name back, or a new agent that
+/// holds the lock does not.
 #[tokio::test]
-async fn names_offered_again_when_a_new_record_takes_the_name() {
+async fn names_offered_again_when_a_new_agent_takes_the_name_and_its_lock() {
     let (db, type_id) = settings_with_type().await;
-    bound(&db, &["builder-1"]).await;
+    bound_long_ago(&db, "builder-1").await;
     let first = started(&db, &type_id, "aaaaaa", "builder-1").await;
     ended(&db, &first).await;
     assert_eq!(offered_by(&db, all_free).await.offered, names(&[DEVELOPER]));
     started(&db, &type_id, "bbbbbb", "builder-1").await;
     assert_eq!(
         offered_by(&db, all_free).await.offered,
+        names(&[DEVELOPER]),
+        "a new record alone, with the old lock file still free, offers nothing"
+    );
+    assert_eq!(
+        offered_by(&db, all_held).await.offered,
         names(&["builder-1", DEVELOPER]),
-        "the name comes back with the new agent"
+        "the name comes back once the new agent holds its lock"
     );
 }
 
+/// It fails when the person is not always offered, when its lock is read, or
+/// when a default is offered that a send would skip, or not offered that a
+/// send would take.
 #[tokio::test]
-async fn names_offered_always_the_person_and_each_default() {
+async fn names_offered_always_the_person_and_each_default_a_send_would_take() {
     let (db, _) = settings_with_type().await;
-    bound(&db, &["orch", "planner"]).await;
-    defaults(&db, &["planner", "valv"]).await;
+    defaults(&db, &["d-held", "d-free", "d-never", "d-unread"]).await;
+    let seen = std::sync::Mutex::new(Vec::new());
+    let lock = |session: &[String]| {
+        seen.lock().expect("seen").push(session.to_vec());
+        match session[0].as_str() {
+            "d-held" => NameLock::Held,
+            "d-free" => NameLock::Free,
+            "d-never" => NameLock::NoLockFile,
+            _ => NameLock::Unread(HolderUnknown::UnsupportedPlatform),
+        }
+    };
+    assert_eq!(
+        offered_by(&db, lock).await.offered,
+        names(&[DEVELOPER, "d-held", "d-never", "d-unread"]),
+        "a default whose lock file is there and free is not offered; one that never ran is"
+    );
+    assert!(
+        seen.lock()
+            .expect("seen")
+            .iter()
+            .all(|session| !session.iter().any(|n| n == DEVELOPER)),
+        "the person's lock is never read"
+    );
     assert_eq!(
         offered_by(&db, all_free).await.offered,
-        names(&[DEVELOPER, "planner", "valv"]),
-        "a default nobody holds is still offered, after the person"
+        names(&[DEVELOPER]),
+        "the person is offered whatever the locks read"
     );
 }
 
@@ -265,19 +313,28 @@ async fn names_offered_a_held_default_once_in_the_sessions_place() {
     bound(&db, &["orch", "planner"]).await;
     defaults(&db, &["planner"]).await;
     started(&db, &type_id, "aaaaaa", "planner").await;
+    let planner_held = |session: &[String]| {
+        if session[0] == "planner" {
+            NameLock::Held
+        } else {
+            NameLock::Free
+        }
+    };
     assert_eq!(
-        offered_by(&db, all_free).await.offered,
+        offered_by(&db, planner_held).await.offered,
         names(&["planner", DEVELOPER]),
         "each name once, the held session first"
     );
 }
 
-/// A record or a lock under an older name holds the current one; the older
-/// name itself is offered only as an alias.
+/// A lock held under an older name offers the current one; a record under an
+/// older name makes the session one to look at, and its lock decides. The
+/// older name itself is offered only as an alias.
 #[tokio::test]
 async fn names_offered_under_another_name_of_the_same_session() {
     let (db, type_id) = settings_with_type().await;
     bound(&db, &["builder-new", "reviewer-new"]).await;
+    bound_long_ago(&db, "lead-new").await;
     let sessions = tempfile::tempdir().expect("sessions");
     db.board_aliases_set(
         sessions.path(),
@@ -285,6 +342,7 @@ async fn names_offered_under_another_name_of_the_same_session() {
             aliases: [
                 ("builder-old", "builder-new"),
                 ("reviewer-old", "reviewer-new"),
+                ("lead-old", "lead-new"),
             ]
             .into_iter()
             .map(|(old, new)| (old.to_owned(), new.to_owned()))
@@ -297,35 +355,54 @@ async fn names_offered_under_another_name_of_the_same_session() {
     let seen = std::sync::Mutex::new(Vec::new());
     let old_lock_held = |session: &[String]| {
         seen.lock().expect("seen").push(session.to_vec());
-        if session.iter().any(|n| n == "builder-old") {
-            HolderObservation::Held
+        if session
+            .iter()
+            .any(|n| n == "builder-old" || n == "reviewer-old")
+        {
+            NameLock::Held
         } else {
-            HolderObservation::Free
+            NameLock::NoLockFile
         }
     };
     let read = offered_by(&db, old_lock_held).await;
     assert_eq!(
         read.offered,
-        names(&["builder-new", DEVELOPER, "reviewer-new"]),
-        "the lock held under the old name holds the current one; a default by \
-         its old name is offered by its current one"
+        names(&["builder-new", "reviewer-new", DEVELOPER]),
+        "a lock held under the old name offers the current one; the default by \
+         its old name is the same session, offered once in the sessions' place"
     );
     assert_eq!(
         *seen.lock().expect("seen"),
         [
             names(&["builder-new", "builder-old"]),
+            names(&["reviewer-new", "reviewer-old"]),
             names(&["reviewer-new", "reviewer-old"])
-        ]
+        ],
+        "each session's names and the default's, current name first; lead-new is \
+         outside the window with no record, so not looked at"
     );
     assert_eq!(
         read.aliases.get("builder-old").map(String::as_str),
         Some("builder-new")
     );
-    started(&db, &type_id, "aaaaaa", "reviewer-old").await;
+    started(&db, &type_id, "aaaaaa", "lead-old").await;
     assert_eq!(
         offered_by(&db, all_free).await.offered,
-        names(&["reviewer-new", DEVELOPER]),
-        "a record under the old name holds the current one"
+        names(&[DEVELOPER]),
+        "a record under the old name alone offers nothing"
+    );
+    let lead_held = |session: &[String]| {
+        if session.iter().any(|n| n == "lead-old") {
+            NameLock::Held
+        } else {
+            NameLock::Free
+        }
+    };
+    assert_eq!(
+        offered_by(&db, lead_held).await.offered,
+        names(&["lead-new", DEVELOPER]),
+        "a record under the old name makes the session one to look at; its held lock offers \
+         the current name"
     );
 }
 
@@ -335,13 +412,13 @@ async fn names_offered_never_a_held_name_no_session_binds() {
     bound(&db, &["orch"]).await;
     started(&db, &type_id, "aaaaaa", "builder-1").await;
     assert_eq!(
-        offered_by(&db, all_free).await.offered,
-        names(&[DEVELOPER]),
-        "a record's name is offered only once it is a bound board identity"
+        offered_by(&db, all_held).await.offered,
+        names(&["orch", DEVELOPER]),
+        "a record's name is offered only once it is a bound board identity, even held"
     );
 }
 
-/// Holding decides who is offered; the window alone decides who may be
+/// The locks decide who is offered; the window alone decides who may be
 /// removed.
 #[tokio::test]
 async fn names_offered_leave_the_removable_sessions_to_the_window() {
@@ -351,20 +428,20 @@ async fn names_offered_leave_the_removable_sessions_to_the_window() {
     let removable = names(&["recent"]);
     let read = offered_by(&db, all_free).await;
     assert_eq!(read.offered, names(&[DEVELOPER]));
-    assert_eq!(read.removable, removable, "nobody holds a name");
+    assert_eq!(read.removable, removable, "no lock is held");
     started(&db, &type_id, "aaaaaa", "old").await;
-    let read = offered_by(&db, all_free).await;
+    let read = offered_by(&db, all_held).await;
     assert_eq!(
         read.offered,
-        names(&["old", DEVELOPER]),
-        "a session outside the window is offered while it is held"
+        names(&["old", "recent", DEVELOPER]),
+        "a session outside the window is offered while a record holds it and its lock is held"
     );
     assert_eq!(read.removable, removable, "holding changes no removal");
 }
 
 /// A stored agent state this build does not know makes the records
-/// unreadable. The list is then the window's sessions, not empty and not an
-/// error, and says why.
+/// unreadable. Only the window's sessions are then looked at, their locks
+/// still decide, and the read says why; it is not an error.
 #[tokio::test]
 async fn names_offered_fall_back_to_the_window_when_the_records_cannot_be_read() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -374,6 +451,7 @@ async fn names_offered_fall_back_to_the_window_when_the_records_cannot_be_read()
     bound(&db, &["builder-1", "planner"]).await;
     bound_long_ago(&db, "old").await;
     started(&db, &type_id, "aaaaaa", "builder-1").await;
+    started(&db, &type_id, "bbbbbb", "old").await;
     rusqlite::Connection::open(path.as_std_path())
         .expect("a plain connection")
         .execute(
@@ -382,11 +460,17 @@ async fn names_offered_fall_back_to_the_window_when_the_records_cannot_be_read()
         )
         .expect("a word written around the store");
 
-    let read = offered_by(&db, no_lock_file).await;
+    let read = offered_by(&db, all_held).await;
     assert_eq!(
         read.offered,
         names(&["builder-1", "planner", DEVELOPER]),
-        "the window's sessions, as the list was before holding decided it"
+        "the window's sessions whose locks are held; old's record cannot be read, so old is \
+         not looked at"
+    );
+    assert_eq!(
+        offered_by(&db, all_free).await.offered,
+        names(&[DEVELOPER]),
+        "the locks still decide"
     );
     assert_eq!(read.removable, names(&["builder-1", "planner"]));
     assert!(
@@ -403,9 +487,10 @@ async fn names_offered_a_readable_board_says_nothing_went_unread() {
     assert!(offered_by(&db, all_free).await.held_unread.is_none());
 }
 
-/// The real lock read in a folder: no lock file is not held, a lock this
-/// process takes is held, and a released one is free. The lock read answers
-/// only on macOS.
+/// The real lock read in a folder: no lock file is not offered, a lock this
+/// process takes is, a released one (a free lock file) is not, and a folder
+/// that is not there cannot be read, so the window's session is offered. The
+/// lock read answers only on macOS.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn names_offered_read_the_board_name_locks_in_the_folder() {
@@ -424,4 +509,108 @@ async fn names_offered_read_the_board_name_locks_in_the_folder() {
     assert_eq!(offered().await, names(&["orch", DEVELOPER]), "a held lock");
     drop(live);
     assert_eq!(offered().await, names(&[DEVELOPER]), "a released lock");
+    let absent = sessions.path().join("absent");
+    assert_eq!(
+        hylla_work::names_offered(db, Some(&absent))
+            .await
+            .expect("read")
+            .offered,
+        names(&["orch", DEVELOPER]),
+        "a sessions folder that is not there reads nothing, so it offers as a send stores"
+    );
+}
+
+/// It fails when a lost record offers a name whose lock is free, or does not
+/// offer one whose lock is held. The lock read answers only on macOS, where the
+/// lost pass proves a host gone.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn names_offered_a_lost_record_only_while_its_lock_is_held() {
+    let (db, type_id) = settings_with_type().await;
+    bound_long_ago(&db, "b-lost").await;
+    let hosts = tempfile::tempdir().expect("hosts");
+    let host = hylla_settings::AgentHost::claim(hosts.path()).expect("claim");
+    let agent = NewAgentRecord {
+        short_id: ShortId::parse("cccccc").expect("a short id"),
+        name: "b-lost".to_owned(),
+        type_id,
+        terminal: None,
+        start_folder: Utf8PathBuf::from("/agents/cccccc"),
+        hylla_made_start_folder: true,
+        working_folder: None,
+        started_at: at(1_800_000_000),
+        host: host.mark(),
+    };
+    db.agent_record_save(&agent).await.expect("saved");
+    drop(host);
+    let pass = db
+        .agent_records_lost_pass(hosts.path(), None)
+        .await
+        .expect("pass");
+    assert_eq!(pass.marked_lost.len(), 1, "{pass}");
+    assert_eq!(
+        offered_by(&db, all_free).await.offered,
+        names(&[DEVELOPER]),
+        "a lost record whose lock file is there and free"
+    );
+    assert_eq!(
+        offered_by(&db, all_held).await.offered,
+        names(&["b-lost", DEVELOPER]),
+        "a lost record whose lock is held"
+    );
+}
+
+/// It fails when the pickers offer a name a send refuses, for a session or a
+/// default, under any lock state.
+#[tokio::test]
+async fn names_offered_never_a_name_a_send_refuses() {
+    let (db, _) = settings_with_type().await;
+    let states = ["held", "free", "none", "unread"];
+    let sessions: Vec<String> = states.iter().map(|s| format!("s-{s}")).collect();
+    let declared: Vec<String> = states.iter().map(|s| format!("d-{s}")).collect();
+    for name in &sessions {
+        bound(&db, &[name.as_str()]).await;
+    }
+    db.board_recipients_set(&BoardRecipients {
+        default: declared.clone(),
+    })
+    .await
+    .expect("defaults");
+    let lock = |session: &[String]| match session[0].split_once('-').map(|(_, s)| s) {
+        Some("held") => NameLock::Held,
+        Some("free") => NameLock::Free,
+        Some("none") => NameLock::NoLockFile,
+        _ => NameLock::Unread(HolderUnknown::UnsupportedPlatform),
+    };
+    let offered = offered_by(&db, lock).await.offered;
+    let board = db.board_names().await.expect("names");
+    let others: Vec<String> = std::iter::once(DEVELOPER.to_owned())
+        .chain(declared.iter().cloned())
+        .collect();
+    for name in sessions.iter().chain(&declared) {
+        let sent = hylla_work::address_message(
+            &board,
+            &others,
+            DEVELOPER,
+            std::slice::from_ref(name),
+            SendTerms::default(),
+            lock,
+        );
+        if offered.contains(name) {
+            assert!(sent.is_ok(), "{name} is offered and refused: {sent:?}");
+        }
+        if name.ends_with("-free") {
+            assert!(
+                !offered.contains(name) && sent.is_err(),
+                "{name}: a lock file there and free is neither offered nor sent to"
+            );
+        }
+    }
+    assert_eq!(
+        offered,
+        names(&[
+            "s-held", "s-unread", DEVELOPER, "d-held", "d-none", "d-unread"
+        ]),
+        "a session with no lock file is sent to but never ran here, so it is not offered"
+    );
 }

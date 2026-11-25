@@ -31,8 +31,9 @@ await vi.hoisted(async () => {
 
 /**
  * What the core tells the sender of a comment, a reply or a decision about
- * the names it reached that nobody holds now: the card says it on its status
- * line, with the names, in the core's own words.
+ * the names it sent to: an asker kept though not running now, or names it
+ * could not check. The card says it on its status line, with the names, in
+ * the core's own words.
  */
 
 beforeEach(() => stubDraftStorage());
@@ -42,16 +43,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// The core's two notes, as `hylla_work::NOT_HELD_NOTE` and
-// `hylla_work::NOT_READ_NOTE` say them.
+// The core's notes, as `hylla_work::NOT_HELD_NOTE` and
+// `hylla_work::NOT_READ_NOTE` say them. A reply's asker not running is kept
+// with NOT_HELD. A comment from the desktop always names its recipients, so
+// the core skips no default of it: it is told only NOT_READ.
 const NOT_HELD =
   "nobody holds this name now; it is kept for the next agent that takes it";
 const NOT_READ =
   "Hylla could not check who holds these names now; the message is stored";
 
-const NOTES = [
+const NOT_READ_TOLD = { told: { names: [], note: NOT_READ }, words: NOT_READ };
+
+/** What the core tells of a comment from the desktop. */
+const COMMENT_NOTES = [NOT_READ_TOLD];
+
+/** What the core tells of a reply or a decision. */
+const ANSWER_NOTES = [
   { told: { names: ["lead"], note: NOT_HELD }, words: `lead: ${NOT_HELD}` },
-  { told: { names: [], note: NOT_READ }, words: NOT_READ },
+  NOT_READ_TOLD,
 ];
 
 /** The card open on a desktop whose comment and reply both answer `told`. */
@@ -98,8 +107,11 @@ function status(): HTMLElement {
   return line;
 }
 
-describe("a comment that reaches a name nobody holds", () => {
-  it.each(NOTES)("says what the core told: $words", async ({ told, words }) => {
+describe("a comment whose names could not be checked", () => {
+  it.each(COMMENT_NOTES)("says what the core told: $words", async ({
+    told,
+    words,
+  }) => {
     const d = panel(boardCard(), told);
     const form = screen.getByTestId("kanban-comment-form");
     fireEvent.change(within(form).getByRole("textbox"), {
@@ -131,7 +143,7 @@ describe("a comment that reaches a name nobody holds", () => {
   });
 });
 
-describe("a reply that reaches a name nobody holds", () => {
+describe("a reply that reaches an asker nobody holds", () => {
   const asked = () =>
     boardCard({
       comments: [],
@@ -147,7 +159,10 @@ describe("a reply that reaches a name nobody holds", () => {
       ],
     });
 
-  it.each(NOTES)("says what the core told: $words", async ({ told, words }) => {
+  it.each(ANSWER_NOTES)("says what the core told: $words", async ({
+    told,
+    words,
+  }) => {
     const d = panel(asked(), told);
     const form = screen.getByTestId("kanban-answer-form");
     fireEvent.change(within(form).getByRole("textbox"), {
@@ -164,7 +179,10 @@ describe("a reply that reaches a name nobody holds", () => {
 });
 
 describe("a decision that reaches a name nobody holds", () => {
-  it.each(NOTES)("says what the core told: $words", async ({ told, words }) => {
+  it.each(ANSWER_NOTES)("says what the core told: $words", async ({
+    told,
+    words,
+  }) => {
     const d = panel(settingsCard(), told);
     const form = screen.getByTestId("kanban-answer-form");
     await act(async () => {

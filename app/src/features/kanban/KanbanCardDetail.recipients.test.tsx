@@ -351,7 +351,7 @@ describe("the comment box's recipients", () => {
     );
   });
 
-  it("offer the default recipients and the card's writers, never the reader", async () => {
+  it("offer the default recipients alone where the board read does not say who is offered, never the card's writers", async () => {
     panel(boardCard());
     fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
       key: "Enter",
@@ -361,7 +361,7 @@ describe("the comment box's recipients", () => {
       within(menu)
         .getAllByRole("menuitemcheckbox")
         .map((o) => o.textContent),
-    ).toEqual(["lead", "builder", "planner"]);
+    ).toEqual(["lead"]);
   });
 
   it("offer every session the board offers, though it has not written here, and no writer it does not offer", async () => {
@@ -392,7 +392,7 @@ describe("the comment box's recipients", () => {
   });
 
   it("offer a writer the board offers, in the board's order", async () => {
-    panel(boardCard(), client(), { participants: ["planner", ME] });
+    panel(boardCard(), client(), { participants: ["lead", "planner", ME] });
     fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
       key: "Enter",
     });
@@ -406,7 +406,7 @@ describe("the comment box's recipients", () => {
 
   it("keep a name the card goes to shown as picked, though the board no longer offers it", async () => {
     panel(boardCard({ to: ["valv"] }), client(), {
-      participants: ["planner", ME],
+      participants: ["lead", "planner", ME],
     });
     expect(chips()).toEqual(["valv"]);
     fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
@@ -526,7 +526,7 @@ describe("the comment box's recipients", () => {
       }),
       client(),
       {
-        participants: ["orch", ME],
+        participants: ["lead", "orch", ME],
         aliases: { orchestrator: "orch", "hylla-main": "orch" },
       },
     );
@@ -1191,7 +1191,9 @@ describe("who it goes to is kept with the text", () => {
         },
       ],
     });
-    panel(asked);
+    // builder and planner run: the board offers them.
+    const offered = { participants: ["builder", "planner", ME] };
+    panel(asked, client(), offered);
     const form = () => screen.getByTestId("kanban-answer-form");
     // The asker alone until the reader adds someone from the list.
     fireEvent.keyDown(
@@ -1206,7 +1208,7 @@ describe("who it goes to is kept with the text", () => {
     fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     cleanup();
-    const c = panel(asked);
+    const c = panel(asked, client(), offered);
     fireEvent.change(within(form()).getByRole("textbox"), {
       target: { value: "Yes." },
     });
@@ -1389,7 +1391,11 @@ describe("the pinned box's To row on a narrow screen", () => {
   it("folds the To row into the held label line where even the row would leave the box no room", async () => {
     const restore = pinnedAreaOf(80);
     try {
-      panel(boardCard());
+      // builder and planner run, and the default is not proven ended: the
+      // board offers them.
+      panel(boardCard(), client(), {
+        participants: ["builder", "planner", ME, "lead"],
+      });
       opened();
       const form = screen.getByTestId("kanban-comment-form");
       const top = form.querySelector("[data-composer-top]") as HTMLElement;
@@ -1622,7 +1628,10 @@ describe("the pinned box's To row on a narrow screen", () => {
       query.mock.calls.filter(([s]) => s === "[data-composer-to-summary]")
         .length;
     try {
-      panel(boardCard());
+      // builder and planner run: the board offers them.
+      panel(boardCard(), client(), {
+        participants: ["builder", "planner", ME],
+      });
       opened();
       const form = screen.getByTestId("kanban-comment-form");
       const top = form.querySelector("[data-composer-top]") as HTMLElement;

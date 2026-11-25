@@ -91,19 +91,15 @@ describe("the marked copy in the sheet", () => {
   });
 });
 
-describe("a marked copy sent to a name nobody holds", () => {
-  // The core's two notes, as `hylla_work::NOT_HELD_NOTE` and
-  // `hylla_work::NOT_READ_NOTE` say them.
-  it.each([
-    {
-      names: ["lead"],
-      note: "nobody holds this name now; it is kept for the next agent that takes it",
-    },
-    {
+describe("a marked copy whose names could not be checked", () => {
+  // The core's one note for a comment from the desktop, as
+  // `hylla_work::NOT_READ_NOTE` says it. The desktop always names who a
+  // comment goes to, so the core skips no default of it.
+  it("hands what the core told to the card with the comment", async () => {
+    const notHeld = {
       names: [],
       note: "Hylla could not check who holds these names now; the message is stored",
-    },
-  ])("hands what the core told, %j, to the card with the comment", async (notHeld) => {
+    };
     const d = desktop({
       hylla_card_comment: () => ({
         node_id: "hylla.work@main/comment/new",

@@ -53,6 +53,20 @@ shares `settings.db`.
 - Every card, comment and answer the person writes names its recipients.
 - The person picks them on the screen. Text in the body never addresses
   anything.
+- The board's list of names offered holds only a name a send accepts. A
+  session is in it while its lock is held under any of its names, or while its
+  lock cannot be read. A session that ran and is not running now is not in it,
+  nor one with no lock file, which never ran here. The person is always in it.
+  A default recipient is in it unless it ran and is not running now. The
+  desktop's and the phone's pickers offer only the names this list holds, and
+  a To row that starts from the defaults starts with only those it holds. A
+  card's own recipients, a Respond, a Respond all and a pick the person kept
+  start as they are; a send to a name among them that ran and is not running
+  now is refused. The desktop and the phone
+  read the list again on every poll of the board, so a name comes off when its
+  agent ends and comes back when a new agent takes it. A session last seen
+  before the `board.sessions` window that no agent record holds is not looked
+  at, so it is not offered.
 - With no pick, a new card goes to the default recipients.
 - With no pick, a comment goes to the default recipients, less any the card took off.
 - With no pick, an answer goes to the asker first, then to that same list.

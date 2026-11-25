@@ -1449,21 +1449,23 @@ export interface CardAnswerOutcome {
   /** Why what the answer released was not pushed to the agents it held. */
   queue_push_failed?: string;
   /**
-   * The names the answer reached that nobody holds now, or that who holds
-   * them could not be checked. Absent when the core has nothing to tell.
+   * Present when the asker is not running now and gets the answer when a
+   * session takes the name, when a default recipient was left out because it
+   * is not running now, or when who runs under its names could not be
+   * checked. The answer is stored either way.
    */
   not_held?: NotHeld;
 }
 
 /**
- * The names a write reached that nobody holds now — mirror of
- * `hylla_fe_api::NotHeld`. The write is stored either way, and kept for each
- * name.
+ * What the core told the sender of a stored write about its names: a reply's
+ * asker not running now, defaults left out because they are not running, or
+ * that who runs could not be checked — mirror of `hylla_fe_api::NotHeld`.
  */
 export interface NotHeld {
   /**
-   * Each such name, as the write stores it. Empty when who holds the names
-   * could not be checked.
+   * Each such name. Empty when who runs could not be checked, or when the
+   * note names each name itself.
    */
   names: string[];
   /** What that means for the write, in the core's own words. */
@@ -1536,9 +1538,9 @@ export interface CardChangeOutcome {
   /** Why what a move, an archive or a restore released was not pushed to the agents it held. */
   queue_push_failed?: string;
   /**
-   * The names an edit of who the card goes to added that nobody holds now,
-   * or that who holds them could not be checked. Absent when the core has
-   * nothing to tell.
+   * Present when who runs under a name an edit of who the card goes to added
+   * could not be checked. The write is stored then; an added name not running
+   * refuses the edit.
    */
   not_held?: NotHeld;
 }
@@ -1560,8 +1562,9 @@ export interface CardWriteOutcome {
   /** How many files were attached with it. */
   attached: number;
   /**
-   * The names it reached that nobody holds now, or that who holds them could
-   * not be checked. Absent when the core has nothing to tell.
+   * Present when a default recipient was left out because it is not running
+   * now, or when who runs under its names could not be checked. The write is
+   * stored either way.
    */
   not_held?: NotHeld;
 }
