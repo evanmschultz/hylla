@@ -501,7 +501,7 @@ pub(crate) fn enforce_write_authority(
     }
 }
 
-/// Authority write-BAND ceiling gate (DL-92 — lagom bounds gate WRITES
+/// Authority write-BAND ceiling gate (lagom bounds gate WRITES
 /// too, not just reads) — the ONE shared helper every `Wm` write handler that
 /// mints at a band NOT fixed by the read pin routes, so the whole class is closed
 /// at a single funnel and a per-tool omission can never reopen it.
@@ -548,7 +548,7 @@ pub(crate) fn enforce_write_band_ceiling(
     Ok(())
 }
 
-/// EM4B orch-only settings-admin refusal (DL-89): a lagom-BOUND spawn — a gated
+/// EM4B orch-only settings-admin refusal: a lagom-BOUND spawn — a gated
 /// agent — reached an [`AuthorityClass::Sm`](crate::registry::AuthorityClass::Sm)
 /// settings tool. The model-tiering settings family (`hylla_settings_model_*`) is
 /// orch-only + config-mutation-free: a bound spawn can never read OR
@@ -564,14 +564,15 @@ pub(crate) struct SettingsAdminForbidden {
 }
 
 /// Orch-only gate for the [`AuthorityClass::Sm`](crate::registry::AuthorityClass::Sm)
-/// settings-admin family (EM4B, DL-89) — the authority analog of
+/// settings-admin family (EM4B) — the authority analog of
 /// [`enforce_write_authority`] for a class whose rule is the INVERSE: a WgS write
 /// REQUIRES a bound session identity, an Sm settings op FORBIDS a bound spawn.
 ///
-/// `binding == None` = an UNBOUND (manual) serve — the orchestrator's own
-/// full-authority connection (only the orchestrating consumer harness runs
-/// unbound) → `Ok(())`. `binding == Some(_)` = ANY lagom-pinned spawn (a
-/// gated internal/workflow agent) → refused [`SettingsAdminForbidden`].
+/// `binding == None` = a serve with no authority tuple → `Ok(())`. Every serve
+/// started by hand runs so, whoever started it, and so does a minted board
+/// connection, whose limit alone narrows its tools. `binding == Some(_)` = ANY
+/// lagom-pinned spawn (a gated internal/workflow agent) → refused
+/// [`SettingsAdminForbidden`].
 ///
 /// Structural and explicitly NON-WIDENABLE by policy: there is no Sm pin
 /// dimension a lagom policy could grant. The shared MCP dispatcher applies this
@@ -1207,7 +1208,7 @@ mod tests {
         }
     }
 
-    // --- DL-92 write-BAND ceiling gate (`enforce_write_band_ceiling`): PURE.
+    // --- The write-BAND ceiling gate (`enforce_write_band_ceiling`): PURE.
 
     fn at(band: i64) -> SnapshotPredicate {
         SnapshotPredicate::At(Snapshot::committed(band).unwrap())
@@ -1243,7 +1244,7 @@ mod tests {
     }
 
     /// Bound, write band PAST the ceiling → typed refusal naming BOTH numbers,
-    /// never clamped (DL-92: a bound spawn cannot mint state above its pin).
+    /// never clamped: a bound spawn cannot mint state above its pin.
     #[test]
     fn write_band_bound_over_ceiling_is_snapshot_bound_exceeded() {
         let binding = bound_write(Some(identity("sess-1")));
