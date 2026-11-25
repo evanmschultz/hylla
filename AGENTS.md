@@ -167,6 +167,15 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   "Gate and tooling fixes are always highest priority.") The second-builder clause is his ruling
   too: his "B" on card
   q-orch2-the-rules-read-ten-decisions-that-change-what-agents-do-2026-11-24.
+- A fix he said yes to (to the gate, the tooling, the machine set-up, or a fault) ranks within its
+  assignee's first three rows, unless he ranks it lower in words. It does not wait more than three days
+  unstarted: on day three orch2 brings it to him with the reason. No two rows of one assignee share a
+  rank. "Done" names a commit in main, or it is not done. An ask he repeats folds into its open
+  row; no second row is made beside it. The daily audit also lists every such row older than three
+  days with no branch, every row whose fix is already in main, every branch with a green ready call
+  that is in no batch after a day, and every live setting that is only in an untracked file.
+  (Developer, 2026-11-25, "Yes" to Gate fixes 1 of 2 on card
+  order-find-why-the-agreed-gate-tooling-and-machine-fixes-are-still-not-in-the-repo-and-get-them-in-2026-11-24.)
 - Only he changes the order, in words. One exception: orch may run a small queued piece beside
   big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
   q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
