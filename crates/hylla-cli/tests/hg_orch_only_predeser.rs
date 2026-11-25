@@ -367,11 +367,12 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// A queue write takes a key and a scope, or else a close handle or a row to repair, a choice the
 /// schema leaves to the handler, so a witness of only the required fields names none of them.
 /// A retry of failed board text takes one card or all, the same kind of choice. A synthesized
-/// name is no session on the board, so taking it off is refused naming it.
+/// name is no session on the board, so taking it off is refused naming it. A serve started by
+/// hand that holds no queue holder's name is refused a launch before the core is asked.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 21] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 22] = [
     ("assignment-invalid", "hylla_error"),
     ("not-approved", "approved_by"),
     ("invalid-declaration", "hylla_error"),
@@ -388,6 +389,7 @@ const WITNESS_DECLARATION_REFUSED: [(&str, &str); 21] = [
     ("invalid-phone-link", "refused"),
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
+    ("launch-not-allowed", "hylla_error"),
     ("name-not-on-board", "name"),
     ("no-such-terminal", "id"),
     ("retry-target-invalid", "field"),
