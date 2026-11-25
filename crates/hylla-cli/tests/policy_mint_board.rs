@@ -1815,3 +1815,51 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
         "{record}"
     );
 }
+
+/// It fails when lagom lets a minted session see or call `hylla_agent_launch` while its limit
+/// does not keep it, even under the board name the queue's holds_by names. It is a control on
+/// lagom alone: the refusal comes before the serve, so it does not reach the serve's own check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_minted_limit_without_the_launch_tool_refuses_it_under_the_holders_name() {
+    let fixture = Fixture::new().await;
+    let holder = hylla_settings::shipped_board_queue()
+        .expect("the shipped queue")
+        .holds_by;
+    settings_rows::settings_set(
+        &fixture.data_dir(),
+        "lagom.policy.no-launch",
+        r#"{"lagom_policy":1,"default_presence":"drop","tools":{"hylla_board_columns":{"presence":"keep"}}}"#,
+    );
+    let entry = entry_of(&fixture.mint(&[
+        "--ceiling",
+        "no-launch",
+        "--board-channel",
+        &holder,
+        "--card-scope",
+        "free",
+        "--serve",
+        "unbound",
+    ]));
+    let mut session = Gated::spawn(&entry);
+    session.initialize();
+    let listed = session.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(
+        names,
+        ["hylla_board_columns"],
+        "the control: the kept tool is seen"
+    );
+    let launched = session.call(
+        "hylla_agent_launch",
+        json!({"type": "builder", "name": "b-ada", "prompt": "p", "folder": "/abs/lane"}),
+    );
+    assert!(
+        is_lagom_refusal(&launched, "hylla_agent_launch"),
+        "{launched}"
+    );
+}
