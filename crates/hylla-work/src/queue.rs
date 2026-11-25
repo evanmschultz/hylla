@@ -1329,22 +1329,26 @@ impl<'a> QueueWrite<'a> {
         for card in &entering {
             self.enter(card)?;
         }
-        // A card's place holds the work on it, so every agent with work on a card this
-        // write moved may have something new to do.
+        self.holders_of_moved(&rows, &mut held);
+        for who in held {
+            self.hand_over(&who, cause)?;
+        }
+        Ok(())
+    }
+
+    /// Adds to `held`, once each, every session with work on a card this write moves. A
+    /// card's place holds the work on it, so each of them may have something new to do.
+    fn holders_of_moved(&self, rows: &BTreeMap<NodeId, Assignment>, held: &mut Vec<String>) {
         for record in rows.values().map(|row| &row.record) {
             if let Some(assignee) = &record.assignee
                 && self.moves.contains_key(&record.card)
             {
-                let current = rules.names.current(assignee).to_owned();
+                let current = self.rules.names.current(assignee).to_owned();
                 if !held.contains(&current) {
                     held.push(current);
                 }
             }
         }
-        for who in held {
-            self.hand_over(&who, cause)?;
-        }
-        Ok(())
     }
 
     /// Moves `card` into the queue's declared column in this write, written as the queue's
