@@ -41,7 +41,9 @@ use crate::{AgentTypeRow, ProfileName, SealDriverError, SettingsDb, SettingsErro
 mod declaration;
 mod shipped;
 
-pub use declaration::{START_COMPONENT_KEY_PREFIX, start_row_key_shown};
+pub use declaration::{
+    START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartRowSet, settings_key_shown,
+};
 pub(crate) use shipped::{
     START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET, shipped_start_profile_names,
 };
@@ -571,10 +573,13 @@ pub enum StartRowsError {
         /// Where the fill stopped and why.
         reason: ArgumentError,
     },
-    /// A component's declaration, or its name, as a caller typed it, is not one: not JSON of
-    /// the one shape a declaration takes, or no component name. No key-like text is shown.
-    #[error("start component declaration refused: {reason}")]
+    /// A start component's or start profile's declaration, or a name in it or in its key, as
+    /// a caller typed it, is not one: not JSON of the one shape a declaration takes, or no row
+    /// name. No key-like text is shown.
+    #[error("start {row} declaration refused: {reason}")]
     Declaration {
+        /// The kind of row: `component` or `profile`.
+        row: &'static str,
         /// What is wrong.
         reason: String,
     },
@@ -695,6 +700,16 @@ struct StoredEntry {
     optional: bool,
 }
 
+/// The one shape a profile's declaration takes: the seed file's, and what a person sets and
+/// reads back. `deny_unknown_fields` here and in each place, so a misspelled key is refused
+/// rather than dropped.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileDeclaration {
+    before_text: String,
+    components: Vec<StoredEntry>,
+}
+
 /// The words of each component a profile names, by name.
 type Loaded = BTreeMap<ProfileName, Vec<StartWord>>;
 
@@ -712,15 +727,19 @@ fn words_json(words: &[StartWord]) -> Result<String, SettingsError> {
     Ok(serde_json::to_string(words)?)
 }
 
-fn entries_json(entries: &[StartEntry]) -> Result<String, SettingsError> {
-    let stored: Vec<StoredEntry> = entries
+/// A profile's places in the shape the store writes them.
+fn stored_entries(entries: &[StartEntry]) -> Vec<StoredEntry> {
+    entries
         .iter()
         .map(|e| StoredEntry {
             component: e.component.as_str().to_owned(),
             optional: e.optional,
         })
-        .collect();
-    Ok(serde_json::to_string(&stored)?)
+        .collect()
+}
+
+fn entries_json(entries: &[StartEntry]) -> Result<String, SettingsError> {
+    Ok(serde_json::to_string(&stored_entries(entries))?)
 }
 
 /// A row that does not read, named by its stored name. A stored name is the
