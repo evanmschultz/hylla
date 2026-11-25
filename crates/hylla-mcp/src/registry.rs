@@ -849,7 +849,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         wire_name: "hylla_agent_launch",
         summary: "Launches an agent of the named type in a new tab of the desktop, under a free \
                   board name, in an absolute folder, and tells it the prompt first. Only a \
-                  serve that holds the board queue's holds_by name by its live lock may call \
+                  serve that holds by its live lock a name the board queue's holds_by matches may call \
                   it. launch-unknown means it may have started: hylla_terminal_list shows a terminal \
                   named for it if it did. Never launch again under a new name.",
         category: ToolCategory::Settings,

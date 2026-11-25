@@ -1881,7 +1881,7 @@ async fn a_minted_limit_without_the_launch_tool_refuses_it_under_the_holders_nam
     let fixture = Fixture::new().await;
     let holder = hylla_settings::shipped_board_queue()
         .expect("the shipped queue")
-        .holds_by;
+        .escalation_name(&hylla_settings::BoardNames::default());
     settings_rows::settings_set(
         &fixture.data_dir(),
         "lagom.policy.no-launch",
