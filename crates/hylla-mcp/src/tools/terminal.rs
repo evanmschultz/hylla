@@ -137,7 +137,8 @@ pub struct TerminalCloseOutput {
 pub const LAUNCH_TOOL: &str = "hylla_agent_launch";
 
 /// Launches an agent of a type in a new tab of the desktop. No `Debug`: the prompt must never
-/// reach a log line or an error's words.
+/// reach a log line or an error's words. rmcp's own records hold the arguments whole, so the CLI
+/// host holds rmcp at INFO whatever RUST_LOG declares (`RMCP_HELD` in `hylla-cli`'s host).
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentLaunchParams {
@@ -168,6 +169,25 @@ pub struct AgentLaunchOutput {
     pub terminal: Option<u32>,
     /// What happened, in plain words.
     pub said: String,
+    /// Set when the launch was allowed by the board name this serve holds and not by an agent
+    /// type's limit: the stopgap's code, what allowed the launch, and the card that holds its
+    /// owner, its question and its removal.
+    pub stopgap: Option<String>,
+}
+
+/// The code of the stopgap that lets a serve started by hand launch by the name it holds.
+const LAUNCH_BY_HELD_NAME: &str = "launch-by-held-name";
+
+/// The card that holds the stopgap's owner, the developer's ruling and what removes it.
+const LAUNCH_BY_HELD_NAME_CARD: &str = "stopgap-a-hand-started-session-may-launch-agents-by-the-board-name-it-holds-remove-when-every-session-has-its-type-2026-11-24";
+
+/// What a caller is told each time [`LAUNCH_BY_HELD_NAME`] allowed its launch.
+fn held_name_stopgap(holder: &str) -> String {
+    format!(
+        "{LAUNCH_BY_HELD_NAME}: this launch was allowed by the board name `{holder}` this \
+         session holds (queue setting holds_by), not by an agent type's limit. A stopgap; its \
+         owner, the ruling and its removal are on card {LAUNCH_BY_HELD_NAME_CARD}."
+    )
 }
 
 /// Why a launch started nothing, or may have started an agent no answer named.
@@ -215,6 +235,8 @@ pub(crate) enum AgentLaunchToolError {
         name: String,
         short_id: Option<String>,
         session: Option<String>,
+        /// What allowed the ask, when the held board name did: the agent may be running.
+        stopgap: Option<String>,
     },
     /// The terminal service is too old to read a launch ask.
     #[error("the terminal service is too old to launch an agent; nothing was started: {0}")]
@@ -263,6 +285,7 @@ impl From<AgentLaunchToolError> for rmcp::ErrorData {
                 name,
                 short_id,
                 session,
+                stopgap,
             } => rmcp::ErrorData::internal_error(
                 message,
                 Some(serde_json::json!({
@@ -270,6 +293,7 @@ impl From<AgentLaunchToolError> for rmcp::ErrorData {
                     "name": name,
                     "short_id": short_id,
                     "session": session,
+                    "stopgap": stopgap,
                 })),
             ),
             AgentLaunchToolError::TooOld(_) => rmcp::ErrorData::internal_error(
@@ -322,9 +346,11 @@ impl HyllaServer {
     /// session it does not grant. A serve started by hand may ask only while it holds, by its
     /// live lock, the board name the queue's `holds_by` names: no argument names the asker. That
     /// fallback goes once every session is started from an agent type.
-    async fn may_launch(&self) -> Result<(), AgentLaunchToolError> {
+    ///
+    /// Answers the held name when that name, and no limit, allowed the launch.
+    async fn may_launch(&self) -> Result<Option<String>, AgentLaunchToolError> {
         if self.minted_limit {
-            return Ok(());
+            return Ok(None);
         }
         let db = self
             .settings
@@ -345,7 +371,7 @@ impl HyllaServer {
             .as_ref()
             .is_some_and(|channel| channel.holds_name(holder))
         {
-            Ok(())
+            Ok(Some(holder.to_owned()))
         } else {
             Err(AgentLaunchToolError::NotTheHolder {
                 holder: holder.to_owned(),
@@ -357,17 +383,43 @@ impl HyllaServer {
         &self,
         params: AgentLaunchParams,
     ) -> Result<AgentLaunchOutput, AgentLaunchToolError> {
-        self.may_launch().await?;
+        let held_name = self.may_launch().await?;
         let service = self.terminal_service()?.clone();
+        // Said before the ask leaves: an ask whose answer is lost may still have started the
+        // agent, and what allowed it must be on record either way.
+        let stopgap = held_name.map(|holder| {
+            let words = held_name_stopgap(&holder);
+            tracing::warn!(code = LAUNCH_BY_HELD_NAME, holder = %holder, "{words}");
+            words
+        });
         let name = params.name.clone();
-        tokio::task::spawn_blocking(move || launch(&service, params))
+        let answer = tokio::task::spawn_blocking(move || launch(&service, params))
             .await
             // The task may have ended after the ask was sent whole.
             .unwrap_or(Err(AgentLaunchToolError::Unknown {
                 name,
                 short_id: None,
                 session: None,
-            }))
+                stopgap: None,
+            }));
+        match answer {
+            Ok(mut launched) => {
+                launched.stopgap = stopgap;
+                Ok(launched)
+            }
+            Err(AgentLaunchToolError::Unknown {
+                name,
+                short_id,
+                session,
+                ..
+            }) => Err(AgentLaunchToolError::Unknown {
+                name,
+                short_id,
+                session,
+                stopgap,
+            }),
+            Err(started_nothing) => Err(started_nothing),
+        }
     }
 }
 
@@ -498,6 +550,7 @@ fn launch(
             session,
             terminal,
             said: words,
+            stopgap: None,
         }),
         Ok(AgentLaunchAnswer::Unknown {
             short_id, session, ..
@@ -505,6 +558,7 @@ fn launch(
             name,
             short_id: Some(short_id),
             session: Some(session),
+            stopgap: None,
         }),
         Ok(AgentLaunchAnswer::Refused { code, words }) => {
             Err(AgentLaunchToolError::Refused { code, words })
@@ -526,6 +580,7 @@ fn launch(
             name,
             short_id: None,
             session: None,
+            stopgap: None,
         }),
         Err(AgentLaunchError::TooOld(why)) => Err(AgentLaunchToolError::TooOld(why)),
         Err(unsent @ AgentLaunchError::NotSent(_)) => {
@@ -934,9 +989,13 @@ mod tests {
                     .run_agent_launch(asked("b-ada"))
                     .await
                     .expect_err(what);
-                let (code, message, _) = wire(err);
+                let (code, message, data) = wire(err);
                 assert_eq!(code, LAUNCH_NOT_ALLOWED, "{what}: {message}");
                 assert!(!message.contains(SECRET), "{what}: {message}");
+                assert!(
+                    data.get("stopgap").is_none(),
+                    "{what}: a refused caller: {data}"
+                );
             }
             {
                 let unqueued =
@@ -969,6 +1028,10 @@ mod tests {
             );
             assert_eq!(out.terminal, Some(57));
             assert_eq!(out.said, "a builder was started");
+            let stopgap = out.stopgap.expect("a launch by the held name says so");
+            assert!(stopgap.starts_with("launch-by-held-name: "), "{stopgap}");
+            assert!(stopgap.contains(HOLDER), "{stopgap}");
+            assert!(stopgap.contains(LAUNCH_BY_HELD_NAME_CARD), "{stopgap}");
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
 
@@ -1009,6 +1072,7 @@ mod tests {
                     .await
                     .unwrap_or_else(|e| panic!("{what}: {}", wire(e).1));
                 assert_eq!(out.name, "b-ada", "{what}");
+                assert_eq!(out.stopgap, None, "{what}: a limit allowed it, no stopgap");
             }
             assert_eq!(calls.load(Ordering::SeqCst), 2);
         }
@@ -1156,7 +1220,37 @@ mod tests {
             assert_eq!(code, "launch-unknown", "{message}");
             assert!(message.contains("b-lost"), "{message}");
             assert_eq!(data["name"], serde_json::json!("b-lost"));
+            assert_eq!(
+                data["stopgap"],
+                serde_json::Value::Null,
+                "a limit allowed it"
+            );
             peered.join().expect("the lost peer");
+
+            // The same lost answer when the held board name allowed the ask: the agent may be
+            // running, so the unknown outcome keeps its code and says what allowed it.
+            let lost_held = dir.path().join("lost-held.sock");
+            let peered = peer(&lost_held, |_| {});
+            let locks = tempfile::tempdir().expect("locks");
+            let holder = speaking_as(
+                launcher(&lost_held, Some(HOLDER)).await,
+                &locks,
+                HOLDER,
+                Some(HOLDER),
+            );
+            let (code, _, data) = wire(
+                holder
+                    .run_agent_launch(asked("b-lost-held"))
+                    .await
+                    .expect_err("lost, by the held name"),
+            );
+            assert_eq!(code, "launch-unknown");
+            let stopgap = data["stopgap"]
+                .as_str()
+                .expect("the unknown outcome says it");
+            assert!(stopgap.starts_with("launch-by-held-name: "), "{stopgap}");
+            assert!(stopgap.contains(HOLDER), "{stopgap}");
+            peered.join().expect("the lost peer of the holder");
 
             let nobody = server(Some(&dir.path().join("none.sock")))
                 .await
