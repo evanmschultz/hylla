@@ -81,6 +81,10 @@ Developer's order, 2026-11-14.
   card is done. (Developer,
   2026-11-23, answer A on card
   answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
+- The output of a check that passed may be shown on the card of its piece: a short part of it,
+  pasted into the comment or result entry that reports the check; no file is added to the card for
+  it. (Developer, 2026-11-25, answer A to Proofs 3 of 3 on card
+  q-orch2-the-verifiers-result-on-a-card-and-proofs-in-the-cascade-eight-decisions-2026-11-25.)
 - Code for an idea we dropped goes out when you meet it: a dead leftover as its own small piece;
   anything a person could still want, by the developer's ruling.
 
