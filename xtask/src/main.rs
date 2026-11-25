@@ -577,6 +577,24 @@ mod ci_tests {
 
 #[cfg(test)]
 mod env_namespace_tests {
+    // “The xtask role is supposed to be hylla agent type ... No xtask naming.”
+    // Only the hook's read is allowed, not a writable key or another product setting.
+    fn hook_read(file: &std::ffi::OsStr, line: &str) -> bool {
+        file == "constitution.rs"
+            && line.trim()
+                == "let (selector, value) = match std::env::var_os(\"HYLLA_AGENT_TYPE\") {"
+    }
+
+    #[test]
+    fn the_hook_exception_is_one_read_of_one_key() {
+        let read = "let (selector, value) = match std::env::var_os(\"HYLLA_AGENT_TYPE\") {";
+        let hook = std::ffi::OsStr::new("constitution.rs");
+        assert!(hook_read(hook, read));
+        assert!(!hook_read(std::ffi::OsStr::new("other.rs"), read));
+        assert!(!hook_read(hook, &read.replace("AGENT_TYPE", "OTHER")));
+        assert!(!hook_read(hook, "cmd.env(\"HYLLA_AGENT_TYPE\", role);"));
+    }
+
     /// The product reads every `HYLLA_`-prefixed variable as configuration, and suites that pin
     /// a declared route refuse to run while one is set. A tooling knob under that prefix, set
     /// for a push, is inherited by every test the push spawns and fails them. Ranging over the
@@ -600,7 +618,7 @@ mod env_namespace_tests {
                 let opens_a_literal = line
                     .match_indices(&needle)
                     .any(|(at, _)| !line[..at].ends_with('\\'));
-                if opens_a_literal {
+                if opens_a_literal && !hook_read(path.file_name().unwrap(), line) {
                     found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
                 }
             }

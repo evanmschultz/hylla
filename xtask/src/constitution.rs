@@ -60,7 +60,6 @@ const STAMP: &str = ".claude/constitution/stamp.json";
 /// so the next install knows which bytes it may replace or remove.
 const PENDING: &str = ".claude/constitution/install-pending.json";
 const HOOK_BIN: &str = ".claude/constitution/bin/constitution-hook";
-const AGENT_TYPE_ENV: &str = "HYLLA_AGENT_TYPE";
 const LEGACY_ROLE_ENV: &str = "XTASK_ROLE";
 /// Set by Claude Code for a hook: the project the session runs in.
 const PROJECT_ENV: &str = "CLAUDE_PROJECT_DIR";
@@ -1330,15 +1329,15 @@ fn hook_answer() -> serde_json::Value {
     let mut input = String::new();
     // The input names the event's source; nothing here depends on it, so a read failure is not one.
     let _ = std::io::stdin().read_to_string(&mut input);
-    let (selector, value) = match std::env::var_os(AGENT_TYPE_ENV) {
-        Some(value) => (AGENT_TYPE_ENV, Some(value)),
+    let (selector, value) = match std::env::var_os("HYLLA_AGENT_TYPE") {
+        Some(value) => ("agent type (HYLLA_AGENT_TYPE)", Some(value)),
         None => (LEGACY_ROLE_ENV, std::env::var_os(LEGACY_ROLE_ENV)),
     };
     let (context, warning) = match hook_context(selector, value) {
         Ok(text) => (
             text,
             (selector == LEGACY_ROLE_ENV).then(|| {
-                format!("Role loaded from legacy {LEGACY_ROLE_ENV}; set {AGENT_TYPE_ENV} instead.")
+                format!("Role loaded from legacy {LEGACY_ROLE_ENV}; set HYLLA_AGENT_TYPE instead.")
             }),
         ),
         Err(why) => (
@@ -1366,7 +1365,7 @@ fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<Str
     let role = value
         .with_context(|| {
             format!(
-                "neither {AGENT_TYPE_ENV} nor {LEGACY_ROLE_ENV} is set; no role is ever assumed"
+                "neither HYLLA_AGENT_TYPE nor {LEGACY_ROLE_ENV} is set; no role is ever assumed"
             )
         })?
         .into_string()
@@ -1506,7 +1505,7 @@ mod tests {
             id: id.into(),
             title: format!("T {id}"),
             body: format!("B {id}"),
-            source: "fixture".into(),
+            source: "test".into(),
         }
     }
 
@@ -1604,7 +1603,7 @@ mod tests {
 
     #[test]
     fn absent_and_false_invocation_flags_preserve_serialized_bytes_and_digest() {
-        let legacy = r#"{"name":"build","title":"B","trigger":"Use it.","index":"I","requires":["shared"],"rules":[{"id":"b-a","title":"T b-a","body":"B b-a","source":"fixture"}]}"#;
+        let legacy = r#"{"name":"build","title":"B","trigger":"Use it.","index":"I","requires":["shared"],"rules":[{"id":"b-a","title":"T b-a","body":"B b-a","source":"test"}]}"#;
         let absent: Skill = serde_json::from_str(legacy).unwrap();
         assert!(!absent.disable_model_invocation);
         assert_eq!(serde_json::to_string(&absent).unwrap(), legacy);
@@ -1623,7 +1622,7 @@ mod tests {
         assert_eq!(content_digest(&d).unwrap(), digest);
         assert_eq!(
             skill_md(&d.skills[0]),
-            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: fixture\n"
+            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: test\n"
         );
         d.skills[0].disable_model_invocation = true;
         assert_ne!(content_digest(&d).unwrap(), digest);
