@@ -162,7 +162,9 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   builder the follow-ups when one fix would wait behind another fix; there too they rank first.
   (Developer, 2026-11-24, on card
   order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
-  "Gate and tooling fixes are always highest priority.")
+  "Gate and tooling fixes are always highest priority.") The second-builder clause is his ruling
+  too: his "B" on card
+  q-orch2-the-rules-read-ten-decisions-that-change-what-agents-do-2026-11-24.
 - Only he changes the order, in words. One exception: orch may run a small queued piece beside
   big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
   q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
@@ -239,8 +241,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   "keep owned work in its true state". A wrong column is fixed then, not later.
 - Orch2 reads every column once an hour and moves, or names to its owner, every card in a wrong
   column.
-  (These three bullets go when Hylla workflows are proven to keep the board in its true state by
-  themselves. Developer, 2026-11-24, on card
+  (Developer, 2026-11-24, on card
   order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24:
   "We NEED board to actually show it’s REAL state. ALWAYS.")
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
