@@ -275,6 +275,7 @@ fn req(agent_type: &str, step_key: &str) -> AgentSpawnRequest {
         step_key: step_key.into(),
         agent_type: agent_type.into(),
         name: None,
+        target: None,
         branch: "main".into(),
         snapshot: 5,
         authority: SpawnAuthority {

@@ -331,6 +331,17 @@ pub struct SpawnAuthority {
     pub artifact_id: String,
 }
 
+/// The destination declared by a typed step, never inferred from the running app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedStepTarget {
+    /// The project that owns the space.
+    pub project: String,
+    /// The declared space or the default space of this project.
+    pub space: String,
+    /// The declared start folder, if any.
+    pub start_folder: Option<String>,
+}
+
 /// The resolved request one agent step hands the spawner. Carries the run's
 /// PINNED `branch` + `snapshot` (lagom authority: the real impl mints a
 /// policy pinning these as fixed tool args, so the agent structurally cannot read
@@ -348,6 +359,7 @@ pub struct SpawnAuthority {
 ///     step_key: "s".into(),
 ///     agent_type: "a".into(),
 ///     name: None,
+///     target: None,
 ///     branch: "main".into(),
 ///     snapshot: 1,
 ///     authority: SpawnAuthority { workflow_id: "w".into(), artifact_id: "a".into() },
@@ -364,6 +376,7 @@ pub struct SpawnAuthority {
 ///     step_key: "s".into(),
 ///     agent_type: "a".into(),
 ///     name: None,
+///     target: None,
 ///     branch: "main".into(),
 ///     snapshot: 1,
 ///     authority: None,
@@ -383,6 +396,8 @@ pub struct AgentSpawnRequest {
     pub agent_type: String,
     /// Launch name declared by an `agent_of_type` step; route requests carry none.
     pub name: Option<String>,
+    /// Absent for routes and for typed steps without a declared project.
+    pub target: Option<TypedStepTarget>,
     /// Pinned branch — lagom policy bound.
     pub branch: String,
     /// Pinned snapshot — lagom policy bound.
@@ -1890,10 +1905,18 @@ async fn run_node<S: AgentSpawner + 'static>(
             id,
             agent_type,
             name,
+            project,
+            space,
+            start_folder,
             task,
             inputs,
         } => {
             let key = base_key.push(StepSeg::Step(id));
+            let target = project.map(|project| TypedStepTarget {
+                project,
+                space: space.unwrap_or_else(|| "default".to_owned()),
+                start_folder,
+            });
             let leaf = Leaf {
                 agent_type,
                 prompt: task,
@@ -1901,7 +1924,7 @@ async fn run_node<S: AgentSpawner + 'static>(
                 supplied: None,
                 step_def_hash,
                 for_each: None,
-                kind: LeafKind::OfType { name },
+                kind: LeafKind::OfType { name, target },
             };
             run_leaf(ctx, key, leaf, scopes, cause).await
         }
@@ -2223,7 +2246,10 @@ enum LeafKind {
     /// An `agent` step: [`AgentSpawner::spawn`] answers its route.
     Route,
     /// An `agent_of_type` step: [`AgentSpawner::start_of_type`] starts an agent of its type.
-    OfType { name: Option<String> },
+    OfType {
+        name: Option<String>,
+        target: Option<TypedStepTarget>,
+    },
 }
 
 /// A gated step that has completed, plus what settling its gate needs.
@@ -2584,7 +2610,11 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             agent_type: agent_type.clone(),
             name: match &kind {
                 LeafKind::Route => None,
-                LeafKind::OfType { name } => name.clone(),
+                LeafKind::OfType { name, .. } => name.clone(),
+            },
+            target: match &kind {
+                LeafKind::Route => None,
+                LeafKind::OfType { target, .. } => target.clone(),
             },
             branch: ctx.branch.clone(),
             snapshot: ctx.snapshot,
@@ -5327,6 +5357,9 @@ mod tests {
             id: id.into(),
             agent_type: ty.into(),
             name: None,
+            project: None,
+            space: None,
+            start_folder: None,
             task: PromptKey::new("g", ty, "build"),
             inputs: Inputs::new(),
         }
@@ -5344,12 +5377,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_agent_of_type_definition_preserves_an_optional_launch_name() {
+    async fn an_agent_of_type_request_carries_its_declared_name_and_target() {
         let stores = SharedStores::new().await;
-        for (run_id, name) in [
-            ("run-unnamed", None),
-            ("run-atlas", Some("atlas")),
-            ("run-nova", Some("nova")),
+        for (run_id, name, project, space, folder) in [
+            ("legacy", None, None, None, None),
+            ("partial", None, None, Some("review"), Some("/work/partial")),
+            (
+                "atlas",
+                Some("atlas"),
+                Some("alpha"),
+                Some("review"),
+                Some("/work/a"),
+            ),
+            (
+                "nova",
+                Some("nova"),
+                Some("beta"),
+                Some("review"),
+                Some("/work/b"),
+            ),
+            ("build", None, Some("alpha"), Some("build"), Some("/work/a")),
+            ("alpha-default", None, Some("alpha"), None, None),
+            ("beta-default", None, Some("beta"), None, Some("/work/beta")),
         ] {
             let mut wire = json!({
                 "id": "wf-launch", "name": "Launch", "schema_version": 3,
@@ -5358,8 +5407,15 @@ mod tests {
                     "task": {"group": "g", "node_type": "researcher", "action": "build"}
                 }], "edges": []}
             });
-            if let Some(name) = name {
-                wire["graph"]["nodes"][0]["name"] = json!(name);
+            for (field, value) in [
+                ("name", name),
+                ("project", project),
+                ("space", space),
+                ("start_folder", folder),
+            ] {
+                if let Some(value) = value {
+                    wire["graph"]["nodes"][0][field] = json!(value);
+                }
             }
             let definition = crate::def::CompositeLibrary::new()
                 .resolve(&wire)
@@ -5381,6 +5437,22 @@ mod tests {
                 panic!("expected one typed start, got {started:?}");
             };
             assert_eq!(request.name.as_deref(), name);
+            assert_eq!(
+                request.target.as_ref().map(|target| (
+                    target.project.as_str(),
+                    target.space.as_str(),
+                    target.start_folder.as_deref(),
+                )),
+                match run_id {
+                    "legacy" | "partial" => None,
+                    "atlas" => Some(("alpha", "review", Some("/work/a"))),
+                    "nova" => Some(("beta", "review", Some("/work/b"))),
+                    "build" => Some(("alpha", "build", Some("/work/a"))),
+                    "alpha-default" => Some(("alpha", "default", None)),
+                    "beta-default" => Some(("beta", "default", Some("/work/beta"))),
+                    _ => unreachable!(),
+                }
+            );
             assert_eq!(report.output["build"], json!({ "built": true }));
         }
     }

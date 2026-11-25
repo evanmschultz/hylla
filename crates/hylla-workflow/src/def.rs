@@ -352,6 +352,20 @@ pub enum Node {
         /// Optional launch name, passed as declared to the typed start.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Project that owns the launch space. No ambient project is implied.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        /// Space within the project; omission selects that project's default space.
+        #[serde(
+            default,
+            deserialize_with = "declared_space",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        space: Option<String>,
+        /// Start folder declared for the typed agent, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_folder: Option<String>,
         /// The prompt the task text renders from, rendered as an agent step's `prompt` is.
         task: PromptKey,
         /// Named inputs resolved from upstream steps.
@@ -398,6 +412,11 @@ pub enum Node {
         #[serde(default)]
         max_iterations: Option<u32>,
     },
+}
+
+// An absent field uses the project default; an explicit null is not a space selection.
+fn declared_space<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
 }
 
 impl Node {
@@ -1616,6 +1635,9 @@ mod tests {
                 id: "build".into(),
                 agent_type: "builder".into(),
                 name: None,
+                project: None,
+                space: None,
+                start_folder: None,
                 task: PromptKey::new("g", "builder", "build"),
                 inputs: Inputs::new(),
             }

@@ -1812,6 +1812,7 @@ mod tests {
             step_key: "start".to_owned(),
             agent_type: "builder".to_owned(),
             name: None,
+            target: None,
             branch: "main".to_owned(),
             snapshot: 5,
             authority: SpawnAuthority {

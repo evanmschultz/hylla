@@ -627,6 +627,9 @@ mod tests {
                 id: "build".into(),
                 agent_type: "builder".into(),
                 name: None,
+                project: None,
+                space: None,
+                start_folder: None,
                 task: PromptKey::new("g", "index", "assemble"),
                 inputs: hylla_workflow::Inputs::new(),
             });
