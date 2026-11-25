@@ -28,6 +28,7 @@ use hylla_sessions::proto::{self, Tag};
 use hylla_sessions::{
     Client, ClientError, Config, Daemon, Event, Listed, Open, Watch, list, watch,
 };
+use hylla_settings::launcher_arguments::VALUE_LIMIT;
 
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
@@ -311,7 +312,7 @@ enum Call {
 /// What the test double's check of a start does.
 enum Check {
     Passes,
-    Refuses,
+    Refuses(StartRefused),
 }
 
 /// What the test double's save does.
@@ -319,6 +320,8 @@ enum Save {
     /// Saves under [`SHORT_ID`], with the declared name or the drawn one.
     Saves,
     NameTaken,
+    /// Refuses with this reason.
+    Refuses(SaveRefused),
     Panics,
 }
 
@@ -380,7 +383,7 @@ impl AgentStarts for Records {
         });
         match self.check {
             Check::Passes => Ok(()),
-            Check::Refuses => Err(StartRefused),
+            Check::Refuses(why) => Err(why),
         }
     }
 
@@ -395,6 +398,7 @@ impl AgentStarts for Records {
                 name: name.unwrap_or(&self.drawn).into(),
             }),
             Save::NameTaken => Err(SaveRefused::NameTaken),
+            Save::Refuses(why) => Err(why),
             Save::Panics => panic!("the save panics"),
         }
     }
@@ -642,20 +646,79 @@ fn a_launch_with_no_declared_name_puts_the_drawn_name_on_the_line_and_the_tab() 
     end_shell(client);
 }
 
-/// It fails when a start the check refuses saves, writes or opens anything.
+/// It fails when a start the check refuses saves, writes or opens anything, or when the
+/// launch tells another cause than the one the check gave.
 #[test]
 fn a_start_the_check_refuses_saves_writes_and_opens_nothing() {
     let place = Place::new();
     let socket = place.socket();
     let _daemon = Started::new(&socket);
-    let records = Records::new(Check::Refuses, Save::Saves);
+    let causes = [
+        StartRefused::NoSuchType,
+        StartRefused::NoStartLine,
+        StartRefused::NoPromptPlace,
+        StartRefused::LineNotFilled,
+        StartRefused::NoProgram,
+    ];
+    for cause in causes {
+        let records = Records::new(Check::Refuses(cause), Save::Saves);
 
-    let launch = launch_in_tab(place.request(Some(NAME)), &records);
-    assert_eq!(launch, Launch::Refused(Refusal::StartRefused));
-    says_nothing_secret(&launch);
-    assert_eq!(records.calls(), [check_call(&WORDS)]);
+        let launch = launch_in_tab(place.request(Some(NAME)), &records);
+        assert_eq!(launch, Launch::Refused(Refusal::Start(cause)));
+        assert!(launch.to_string().contains(&cause.to_string()), "{launch}");
+        says_nothing_secret(&launch);
+        assert_eq!(records.calls(), [check_call(&WORDS)]);
+        place.nothing_made();
+        no_session(&socket, SESSION);
+    }
+}
+
+/// It fails when a declared name the save finds is no board name, or starts with a hyphen, is
+/// told as a plain refused save or as a taken name, when its prompt file stays, or when a
+/// record is taken back that was never saved.
+#[test]
+fn a_declared_name_the_save_refuses_is_told_by_its_own_kind_and_leaves_no_file() {
+    let place = Place::new();
+    let cases = [
+        (SaveRefused::GivenNameInvalid, Refusal::GivenNameInvalid),
+        (SaveRefused::GivenNameHyphen, Refusal::GivenNameHyphen),
+        (SaveRefused::Other, Refusal::SaveRefused),
+    ];
+    for (refused, told) in cases {
+        let records = Records::new(Check::Passes, Save::Refuses(refused));
+
+        let launch = launch_in_tab(place.request(Some(NAME)), &records);
+        assert_eq!(launch, Launch::Refused(told), "{refused:?}");
+        says_nothing_secret(&launch);
+        assert_eq!(records.calls(), saved_calls(Some(NAME)), "{refused:?}");
+        place.no_prompt_file();
+    }
+}
+
+/// It fails when a prompt longer than the launched command reads from its prompt file is not
+/// refused before the check, or when anything is written for it. Control: a prompt of exactly
+/// that size gets past this refusal to the check.
+#[test]
+fn a_prompt_longer_than_the_launched_command_reads_is_refused_before_anything_is_written() {
+    let place = Place::new();
+    let records = Records::new(Check::Refuses(StartRefused::NoSuchType), Save::Saves);
+    let mut request = place.request(Some(NAME));
+    request.prompt = "a".repeat(VALUE_LIMIT + 1);
+
+    let launch = launch_in_tab(request, &records);
+    assert_eq!(launch, Launch::Refused(Refusal::PromptTooLarge));
+    assert!(records.calls().is_empty(), "{:?}", records.calls());
     place.nothing_made();
-    no_session(&socket, SESSION);
+
+    let mut request = place.request(Some(NAME));
+    request.prompt = "a".repeat(VALUE_LIMIT);
+    let launch = launch_in_tab(request, &records);
+    assert_eq!(
+        launch,
+        Launch::Refused(Refusal::Start(StartRefused::NoSuchType)),
+        "control: a prompt of the most bytes reaches the check"
+    );
+    place.nothing_made();
 }
 
 /// It fails when an extra word with a letter outside ASCII, or an empty one, is not refused by

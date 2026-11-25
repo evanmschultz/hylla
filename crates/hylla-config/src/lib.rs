@@ -23,6 +23,7 @@ pub use board_embedding::resolve_board_embedding_identity;
 pub use board_search::{
     BOARD_SEARCH_KEY, BoardSearchChange, BoardSearchError, BoardSearchSettings,
 };
+pub mod account;
 pub mod batch_budget;
 pub mod board_channel;
 pub mod cascade;
@@ -60,6 +61,10 @@ pub mod weights;
 pub mod work_limits;
 pub mod workflow_run;
 
+pub use account::{
+    Account, AccountError, AccountField, HYLLA_COMMAND, HYLLA_LINK_DIR, HyllaLinkError,
+    account_from_passwd, hylla_link, installed_hylla,
+};
 pub use batch_budget::{
     EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens, validate_batch_definition,
 };
@@ -81,8 +86,8 @@ pub use components::{
     component, component_layer, merge_row, resolve_components, resolve_keys,
 };
 pub use data_dir::{
-    DATA_DIR_VAR, DataDirs, DataFlavor, GDD_WAL_DIR_KEY, HYLLA_APP_ID, PDFIUM_LIB_PATH_KEY,
-    PathProvenance, RealDataDirRule, ResolvedPath, TERMINAL_SESSIONS_SOCKET,
+    DATA_DIR_VAR, DataDirs, DataFlavor, GDD_WAL_DIR_KEY, GivenRootError, HYLLA_APP_ID,
+    PDFIUM_LIB_PATH_KEY, PathProvenance, RealDataDirRule, ResolvedPath, TERMINAL_SESSIONS_SOCKET,
     TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_gdd_wal_root, resolve_pdfium_lib_path,
     user_ssh_dir,
 };

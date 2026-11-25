@@ -194,6 +194,7 @@
         },
         "hylla_board_embed_failed": { "presence": "keep" },
         "hylla_board_embed_retry": { "presence": "keep" },
+        "hylla_board_name_remove": { "presence": "keep" },
         "hylla_board_pending": { "presence": "keep" },
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {

@@ -69,6 +69,7 @@ fn describe_provenance(p: &PathProvenance) -> String {
         PathProvenance::FedBase => "tauri-fed base".to_string(),
         PathProvenance::PlatformDefault => "platform default".to_string(),
         PathProvenance::UnderRoot => "under data root".to_string(),
+        PathProvenance::GivenRoot => "given root".to_string(),
         PathProvenance::DbPathOverride(inner) => format!("storage.db_path override ({inner})"),
         PathProvenance::Memory => "in-memory sentinel".to_string(),
     }

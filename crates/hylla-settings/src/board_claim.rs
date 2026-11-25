@@ -183,6 +183,130 @@ pub enum BoardNameClaimError {
     },
 }
 
+/// Why a name could not be taken off the board. On every one of these nothing was removed.
+#[derive(Debug, thiserror::Error)]
+pub enum BoardNameRemoveError {
+    /// The name is not a board name.
+    #[error("{name:?} is not a board name: only lowercase ASCII letters, digits, '-', '_' and '.'")]
+    InvalidName {
+        /// The name as given.
+        name: String,
+    },
+    /// No session is bound as the name.
+    #[error("no session on this board is called {name}; nothing was removed")]
+    NotOnBoard {
+        /// The name as given.
+        name: String,
+    },
+    /// The name is another name of a session, not a session of its own.
+    #[error("{name} is another name of {of}, not a session of its own; nothing was removed")]
+    Alias {
+        /// The name as given.
+        name: String,
+        /// The session it stands for.
+        of: String,
+    },
+    /// Other names still stand for the session, and would be left pointing at nothing.
+    #[error("the names {} still stand for {name}; nothing was removed", aliases.join(", "))]
+    AliasTarget {
+        /// The name as given.
+        name: String,
+        /// The names that stand for it.
+        aliases: Vec<String>,
+    },
+    /// The name means the person: the person's own board name, or the name the person goes by.
+    #[error("{name} is the person's name: it is never taken off the board")]
+    Person {
+        /// The name as given.
+        name: String,
+    },
+    /// A living session holds the name.
+    #[error(
+        "{name} is held by a living session: {}. Close it first; nothing was removed",
+        match holder {
+            Some(h) => h.to_string(),
+            None => "another Hylla process holds it right now".to_owned(),
+        }
+    )]
+    Held {
+        /// The name as given.
+        name: String,
+        /// Who holds it; `None` while it has not said who it is.
+        holder: Option<BoardNameHolder>,
+    },
+    /// An agent Hylla started holds the name, or another spelling of it, in its record.
+    #[error(
+        "{name} is held by an agent Hylla started, recorded as {record_name} (short id \
+         {short_id}). End that agent first; nothing was removed"
+    )]
+    HeldByAgent {
+        /// The name as given.
+        name: String,
+        /// The spelling the record holds.
+        record_name: String,
+        /// The record's short id.
+        short_id: String,
+    },
+    /// The board's names were being changed for the whole bounded wait.
+    #[error(
+        "the board's names are being changed right now: the lock {path} stayed held. Try \
+         again in a moment"
+    )]
+    NamesChanging {
+        /// The admission lock's file.
+        path: PathBuf,
+    },
+    /// settings.db could not be read or written.
+    #[error("settings.db could not be read or written for {name}: {source}")]
+    Store {
+        /// The name as given.
+        name: String,
+        /// Why. Boxed so this error stays small.
+        #[source]
+        source: Box<SettingsError>,
+    },
+    /// The lock file or its folder could not be used, or could not be proven to be the one
+    /// every reader sees.
+    #[error("could not {op} the board name lock {path}: {source}")]
+    Io {
+        /// What failed.
+        op: &'static str,
+        /// The lock file or its folder.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+impl BoardNameRemoveError {
+    /// The same refusal in a removal's words. A name that came to mean another session is
+    /// that session's other name now.
+    fn from_claim(claim: BoardNameClaimError) -> Self {
+        match claim {
+            BoardNameClaimError::Taken { name, holder } => Self::Held { name, holder },
+            BoardNameClaimError::InvalidName { name } => Self::InvalidName { name },
+            BoardNameClaimError::HeldByRecord {
+                name,
+                record_name,
+                short_id,
+            } => Self::HeldByAgent {
+                name,
+                record_name,
+                short_id,
+            },
+            BoardNameClaimError::IdentityChanged { given, now, .. } => Self::Alias {
+                name: given,
+                of: now,
+            },
+            BoardNameClaimError::Person { name } => Self::Person { name },
+            BoardNameClaimError::NamesChanging { path } => Self::NamesChanging { path },
+            BoardNameClaimError::Store { name, source } => Self::Store { name, source },
+            BoardNameClaimError::Io { op, path, source } => Self::Io { op, path, source },
+        }
+    }
+}
+
 fn io(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> BoardNameClaimError {
     let path = path.to_path_buf();
     move |source| BoardNameClaimError::Io { op, path, source }
@@ -963,7 +1087,7 @@ where
     if names.identity(&current).is_none() {
         return Ok(None);
     }
-    let (admitted, file) = admit_and_lock(dir, &current, Locked::Cleared, &mut || async {}).await?;
+    let held = admit_and_lock(dir, &current, Locked::Cleared, &mut || async {}).await?;
     inside().await;
     let names = settings.board_names().await.map_err(store)?;
     let now = names.current(given);
@@ -974,7 +1098,27 @@ where
             now: now.to_owned(),
         });
     }
-    for spelling in names.all_names_of(&current) {
+    remove_held(settings, dir, given, &names, &current, held).await
+}
+
+/// The end of a removal of `current`, the name `given` means in `names`, read under
+/// `held`, the admission lock and `current`'s lock: it reads the agent records for every
+/// name of the session and deletes both rows in one write transaction once the folder and
+/// both lock files are proven. It lets the locks go only after that commit. Answers what was
+/// removed; `Ok(None)` when no session is bound as `current` by then.
+async fn remove_held(
+    settings: &SettingsDb,
+    dir: &Path,
+    given: &str,
+    names: &crate::BoardNames,
+    current: &str,
+    held: (NamesChanging, File),
+) -> Result<Option<crate::BoardIdentity>, BoardNameClaimError> {
+    let store = |source| BoardNameClaimError::Store {
+        name: given.to_owned(),
+        source: Box::new(source),
+    };
+    for spelling in names.all_names_of(current) {
         if let Some(record) = settings
             .agent_record_holding_name(&spelling)
             .await
@@ -987,15 +1131,15 @@ where
             });
         }
     }
-    let (admitted, file) = (Arc::new(admitted), Arc::new(file));
+    let (admitted, file) = (Arc::new(held.0), Arc::new(held.1));
     // The store keeps the proof, and these clones of the locks with it, until its transaction
     // has ended, so a caller dropped while it waits cannot free the name before the commit.
     let proof = {
-        let (admitted, file, name) = (Arc::clone(&admitted), Arc::clone(&file), current.clone());
+        let (admitted, file, name) = (Arc::clone(&admitted), Arc::clone(&file), current.to_owned());
         move || admitted.proves(&name, &file)
     };
     let removed = settings
-        .board_identity_remove_proven(&current, proof)
+        .board_identity_remove_proven(current, proof)
         .await
         .map_err(store)?
         // A lock in a folder the path no longer names, or on a file its name no longer leads
@@ -1003,6 +1147,96 @@ where
         .map_err(io("check", dir))?;
     drop((admitted, file));
     Ok(removed)
+}
+
+/// Takes the session bound as `given` off the board, in `dir` (the data root's board
+/// sessions folder): its identity and the id kept for it as a writer go together, so the next
+/// session or writer under the name gets a new id. What it wrote keeps its text and the id it
+/// was written under. It takes the locks and the one write transaction
+/// [`remove_free_living_board_identity`] takes, and refuses more: a name not on the board, an
+/// alias, a name aliases still stand for, and the person's name, each read before the locks
+/// and again under them. A refusal or a failure deletes nothing.
+///
+/// # Errors
+/// [`BoardNameRemoveError::InvalidName`], [`BoardNameRemoveError::NotOnBoard`],
+/// [`BoardNameRemoveError::Alias`], [`BoardNameRemoveError::AliasTarget`] and
+/// [`BoardNameRemoveError::Person`] for a name it does not take off;
+/// [`BoardNameRemoveError::Held`] naming a living session;
+/// [`BoardNameRemoveError::HeldByAgent`] naming the record of an agent Hylla started;
+/// [`BoardNameRemoveError::NamesChanging`] when the admission lock stays held;
+/// [`BoardNameRemoveError::Store`] and [`BoardNameRemoveError::Io`] when settings.db, the
+/// folder or a lock file cannot be used, or the locks cannot be proven.
+pub async fn remove_board_name(
+    settings: &SettingsDb,
+    dir: &Path,
+    given: &str,
+) -> Result<crate::BoardIdentity, BoardNameRemoveError> {
+    remove_board_name_with(settings, dir, given, || async {}).await
+}
+
+/// [`remove_board_name`], running `inside` once both locks are held, before the names are
+/// read again, so a test can change them there.
+pub(crate) async fn remove_board_name_with<F, Fut>(
+    settings: &SettingsDb,
+    dir: &Path,
+    given: &str,
+    inside: F,
+) -> Result<crate::BoardIdentity, BoardNameRemoveError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    if !hylla_config::is_board_name(given) {
+        return Err(BoardNameRemoveError::InvalidName {
+            name: given.to_owned(),
+        });
+    }
+    let store = |source| BoardNameRemoveError::Store {
+        name: given.to_owned(),
+        source: Box::new(source),
+    };
+    // Read before the locks too, so a name that is not removable makes no lock file.
+    refuse_unremovable(&settings.board_names().await.map_err(store)?, given)?;
+    let held = admit_and_lock(dir, given, Locked::Cleared, &mut || async {})
+        .await
+        .map_err(BoardNameRemoveError::from_claim)?;
+    inside().await;
+    let names = settings.board_names().await.map_err(store)?;
+    refuse_unremovable(&names, given)?;
+    remove_held(settings, dir, given, &names, given, held)
+        .await
+        .map_err(BoardNameRemoveError::from_claim)?
+        .ok_or_else(|| BoardNameRemoveError::NotOnBoard {
+            name: given.to_owned(),
+        })
+}
+
+/// Refuses `given` when `names` say it is not a session this removal takes off.
+fn refuse_unremovable(names: &crate::BoardNames, given: &str) -> Result<(), BoardNameRemoveError> {
+    let name = given.to_owned();
+    let the_person = hylla_config::BOARD_PERSON;
+    if given == the_person || given == names.current(the_person) {
+        return Err(BoardNameRemoveError::Person { name });
+    }
+    if let Some(of) = names.aliases().get(given) {
+        return Err(BoardNameRemoveError::Alias {
+            name,
+            of: of.clone(),
+        });
+    }
+    let aliases: Vec<String> = names
+        .aliases()
+        .iter()
+        .filter(|(_, to)| to.as_str() == given)
+        .map(|(alias, _)| alias.clone())
+        .collect();
+    if !aliases.is_empty() {
+        return Err(BoardNameRemoveError::AliasTarget { name, aliases });
+    }
+    if names.identity(given).is_none() {
+        return Err(BoardNameRemoveError::NotOnBoard { name });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1758,6 +1992,258 @@ mod tests {
         );
         assert_eq!(rows_of(&db, "orch").await, (true, true));
         both_let_go(dir.path(), "orch");
+    }
+    /// Every settings row as `(key, value)`.
+    async fn all_rows(db: &SettingsDb) -> Vec<(String, serde_json::Value)> {
+        db.setting_list(None)
+            .await
+            .expect("rows")
+            .items
+            .into_iter()
+            .map(|row| (row.key, row.value))
+            .collect()
+    }
+
+    /// A name a session bound and nobody holds is taken off: both of its rows go, it is no
+    /// longer on the board, and no other row of the store changes. A second removal is
+    /// refused as not on the board. It fails when the removal deletes neither row, only one,
+    /// or more than the two.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_free_name_is_taken_off_and_nothing_else_changes() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"orchestrator": "orch"}}),
+        )
+        .await
+        .expect("aliases");
+        bound_writer(&db, "orch", "u-orch").await;
+        bound_writer(&db, "test1", "u-test1").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let before = all_rows(&db).await;
+        let removed = remove_board_name(&db, dir.path(), "test1")
+            .await
+            .expect("removed");
+        assert_eq!(
+            (removed.name.as_str(), removed.uuid.as_str()),
+            ("test1", "u-test1")
+        );
+        assert_eq!(rows_of(&db, "test1").await, (false, false));
+        let gone = [
+            format!("{}test1", crate::BOARD_IDENTITY_KEY_PREFIX),
+            format!("{}test1", crate::BOARD_AUTHOR_KEY_PREFIX),
+        ];
+        let kept: Vec<_> = before
+            .into_iter()
+            .filter(|(key, _)| !gone.contains(key))
+            .collect();
+        assert_eq!(all_rows(&db).await, kept, "only the two rows went");
+        let names = db.board_names().await.expect("names");
+        assert!(names.identity("test1").is_none());
+        match remove_board_name(&db, dir.path(), "test1").await {
+            Err(BoardNameRemoveError::NotOnBoard { name }) => assert_eq!(name, "test1"),
+            other => panic!("expected NotOnBoard, got {other:?}"),
+        }
+        both_let_go(dir.path(), "test1");
+    }
+
+    /// A name a living session holds is refused naming its holder, and both of its rows stay;
+    /// once the session lets it go the removal takes it. It fails when the removal does not
+    /// take the name's lock, or ignores that it is held.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_a_living_session_holds_is_not_taken_off() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        bound_writer(&db, "test1", "u-test1").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let living = claim_board_name(dir.path(), "test1").expect("a living session");
+        match remove_board_name(&db, dir.path(), "test1").await {
+            Err(BoardNameRemoveError::Held {
+                name,
+                holder: Some(holder),
+            }) => {
+                assert_eq!(name, "test1");
+                assert_eq!(holder.pid, std::process::id());
+            }
+            other => panic!("expected Held with its holder, got {other:?}"),
+        }
+        assert_eq!(rows_of(&db, "test1").await, (true, true));
+        drop(living);
+        remove_board_name(&db, dir.path(), "test1")
+            .await
+            .expect("taken off once let go");
+        assert_eq!(rows_of(&db, "test1").await, (false, false));
+        both_let_go(dir.path(), "test1");
+    }
+
+    /// A name the record of an agent Hylla started holds is refused naming the record, and
+    /// both rows stay. It fails when the removal reads no agent record.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_an_agents_record_holds_is_not_taken_off() {
+        let (db, type_id) = store_with_type().await;
+        bound_writer(&db, "test1", "u-test1").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let agent = held_by_record(&db, &type_id, "aaaaaa", "test1").await;
+        match remove_board_name(&db, dir.path(), "test1").await {
+            Err(BoardNameRemoveError::HeldByAgent {
+                name,
+                record_name,
+                short_id,
+            }) => {
+                assert_eq!(
+                    (name.as_str(), record_name.as_str(), short_id.as_str()),
+                    ("test1", "test1", "aaaaaa")
+                );
+            }
+            other => panic!("expected HeldByAgent, got {other:?}"),
+        }
+        assert_eq!(rows_of(&db, "test1").await, (true, true));
+        both_let_go(dir.path(), "test1");
+        end(&db, &agent).await;
+        remove_board_name(&db, dir.path(), "test1")
+            .await
+            .expect("taken off once the agent ended");
+        both_let_go(dir.path(), "test1");
+    }
+
+    /// A name that is not a board name, or that no session is bound as, is refused, and no
+    /// lock file is made for it. It fails when the removal answers success for a name it
+    /// did not take off.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_not_on_the_board_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(matches!(
+            remove_board_name(&db, dir.path(), "ghost").await,
+            Err(BoardNameRemoveError::NotOnBoard { .. })
+        ));
+        assert!(matches!(
+            remove_board_name(&db, dir.path(), "Bad Name").await,
+            Err(BoardNameRemoveError::InvalidName { .. })
+        ));
+        assert_eq!(std::fs::read_dir(dir.path()).expect("entries").count(), 0);
+    }
+
+    /// The person's own name, and the name the person goes by, are refused even when a row
+    /// is bound as it, and the row stays. It fails when the removal does not check the
+    /// person's name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_persons_name_is_never_taken_off() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"developer": "evan"}}),
+        )
+        .await
+        .expect("aliases");
+        bound_writer(&db, "evan", "u-evan").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        for given in [hylla_config::BOARD_PERSON, "evan"] {
+            match remove_board_name(&db, dir.path(), given).await {
+                Err(BoardNameRemoveError::Person { name }) => assert_eq!(name, given),
+                other => panic!("{given}: expected Person, got {other:?}"),
+            }
+        }
+        assert_eq!(rows_of(&db, "evan").await, (true, true));
+    }
+
+    /// An alias is refused naming what it stands for, and a name aliases stand for is
+    /// refused naming them; the session keeps both rows and the aliases stay. It fails when
+    /// the removal follows the alias, or takes off a name aliases still stand for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_alias_and_a_name_aliases_stand_for_are_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"old": "test1"}}),
+        )
+        .await
+        .expect("aliases");
+        bound_writer(&db, "test1", "u-test1").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        match remove_board_name(&db, dir.path(), "old").await {
+            Err(BoardNameRemoveError::Alias { name, of }) => {
+                assert_eq!((name.as_str(), of.as_str()), ("old", "test1"));
+            }
+            other => panic!("expected Alias, got {other:?}"),
+        }
+        match remove_board_name(&db, dir.path(), "test1").await {
+            Err(BoardNameRemoveError::AliasTarget { name, aliases }) => {
+                assert_eq!(name, "test1");
+                assert_eq!(aliases, ["old"]);
+            }
+            other => panic!("expected AliasTarget, got {other:?}"),
+        }
+        assert_eq!(rows_of(&db, "test1").await, (true, true));
+        let names = db.board_names().await.expect("names");
+        assert_eq!(names.current("old"), "test1", "the alias stays");
+    }
+
+    /// A session whose row went after the removal's first read, while it took its locks, is
+    /// refused as not on the board, and the removal deletes nothing more. It fails when the
+    /// removal answers success for a row that is gone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_gone_inside_the_hold_is_refused_as_not_on_the_board() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        bound_writer(&db, "test1", "u-test1").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gone = {
+            let db = db.clone();
+            move || async move {
+                db.setting_delete(&format!("{}test1", crate::BOARD_IDENTITY_KEY_PREFIX))
+                    .await
+                    .expect("deleted inside the hold");
+            }
+        };
+        assert!(matches!(
+            remove_board_name_with(&db, dir.path(), "test1", gone).await,
+            Err(BoardNameRemoveError::NotOnBoard { .. })
+        ));
+        assert_eq!(
+            rows_of(&db, "test1").await,
+            (false, true),
+            "the writer's id stays"
+        );
+        both_let_go(dir.path(), "test1");
+    }
+
+    /// A name an alias came to stand for after the removal's first read, while it took its
+    /// locks, is refused naming the alias, and both rows and the alias stay. It fails when the
+    /// removal does not read the names again under its locks.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_an_alias_came_to_stand_for_inside_the_hold_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        bound_writer(&db, "test1", "u-test1").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let aliased = {
+            let db = db.clone();
+            move || async move {
+                db.setting_set(
+                    crate::BOARD_ALIASES_KEY,
+                    &serde_json::json!({"aliases": {"old": "test1"}}),
+                )
+                .await
+                .expect("an alias set inside the hold");
+            }
+        };
+        match remove_board_name_with(&db, dir.path(), "test1", aliased).await {
+            Err(BoardNameRemoveError::AliasTarget { name, aliases }) => {
+                assert_eq!(name, "test1");
+                assert_eq!(aliases, ["old"]);
+            }
+            other => panic!("expected AliasTarget, got {other:?}"),
+        }
+        assert_eq!(rows_of(&db, "test1").await, (true, true));
+        let names = db.board_names().await.expect("names");
+        assert_eq!(names.current("old"), "test1", "the alias stays");
+        both_let_go(dir.path(), "test1");
     }
 }
 
