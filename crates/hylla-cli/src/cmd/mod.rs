@@ -94,8 +94,8 @@ pub enum Commands {
     Settings(settings::SettingsArgs),
     /// Keyword search over the corpus; omit a pin for open windows only.
     Search(search::SearchArgs),
-    /// The board: columns, card kinds, labels, colours, and card moves, pins,
-    /// archive, restore, edits and looks.
+    /// The board: columns, card kinds, labels, colours, card moves, pins,
+    /// archive, restore, edits and looks, and its names.
     Board(board::BoardArgs),
     /// The desktop's terminals: list them, or close one by its number.
     Terminal(terminal::TerminalArgs),
@@ -661,6 +661,20 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["hylla", "terminal", "close", "seven"]).is_err());
+    }
+
+    /// It fails when `board name remove` does not parse its name and `--yes`, or takes no name.
+    #[test]
+    fn parses_board_name_remove() {
+        assert!(matches!(
+            Cli::parse_from(["hylla", "board", "name", "remove", "test1", "--yes"]).command,
+            Commands::Board(board::BoardArgs {
+                action: board::BoardAction::Name {
+                    action: board::NameAction::Remove { ref name, yes: true }
+                }
+            }) if name == "test1"
+        ));
+        assert!(Cli::try_parse_from(["hylla", "board", "name", "remove"]).is_err());
     }
 
     /// `launch` takes a type with an optional `--name`, or `--saved` alone, and one of the two

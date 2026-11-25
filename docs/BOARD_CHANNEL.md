@@ -30,6 +30,7 @@ Two parts:
 - The name holds only lowercase ASCII letters, digits, `-`, `_` and `.`.
 - One live session holds a name. A second serve on a connected name is refused. A pinned serve takes no hold.
 - Without a pin, an older name means the session's current name. The serve says so when it starts.
+- `hylla board name remove <name> --yes`, or the orch tool `hylla_board_name_remove`, takes a name off the board. It is refused while a living session or an agent Hylla started holds the name. It is also refused for a name not on the board, an older name, a name older names still stand for, and the person's name. After it, the name is offered to no picker, and a message to it is refused as an unknown name. Two sends still take it: one on a card the session wrote on, and one while the name is a declared default recipient. Those are kept for the next agent that takes the name. What the session wrote keeps its text.
 
 The name is a flag, not a setting, because every serve on a data folder
 shares `settings.db`.

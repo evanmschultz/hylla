@@ -289,3 +289,45 @@ async fn names_held_a_removed_or_unknown_name_is_refused_as_before() {
         })
     );
 }
+
+/// It fails when a name taken off the board through the core's removal is still offered to
+/// the pickers, or a send to it is not refused as unknown by the path that refuses any unknown
+/// name.
+#[tokio::test]
+async fn names_held_a_name_taken_off_is_offered_no_more_and_refused_by_address() {
+    let (db, _) = settings_with_type().await;
+    db.seed_default_board_sessions().await.expect("window");
+    db.board_identity_bind("test1", "u-test1")
+        .await
+        .expect("bound");
+    let sessions = tempfile::tempdir().expect("sessions folder");
+    let before = hylla_work::names_offered(&db, None).await.expect("offered");
+    assert!(
+        before.removable.contains(&"test1".to_owned()),
+        "a session just bound is in the window"
+    );
+    let removed = hylla_settings::remove_board_name(&db, sessions.path(), "test1")
+        .await
+        .expect("taken off");
+    assert_eq!(removed.name, "test1");
+    let after = hylla_work::names_offered(&db, Some(sessions.path()))
+        .await
+        .expect("offered");
+    assert!(
+        !after.offered.contains(&"test1".to_owned()),
+        "{:?}",
+        after.offered
+    );
+    assert!(
+        !after.removable.contains(&"test1".to_owned()),
+        "{:?}",
+        after.removable
+    );
+    let board = db.board_names().await.expect("names");
+    assert_eq!(
+        hylla_work::address(&board, &[], DEVELOPER, &names(&["test1"])),
+        Err(AddressError::Unknown {
+            names: names(&["test1"])
+        })
+    );
+}
