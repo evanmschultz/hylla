@@ -207,7 +207,8 @@ fn reach_into_hold(parsed: &str, held: &HeldTarget) -> Reach {
 /// declaration stays within it. No declaration, or a blank one, stands on the
 /// compiled default, which the host chose, so it is owed nothing.
 fn hold_notice(declared: Option<&str>, parsed: Option<&str>, held: &HeldTarget) -> Option<String> {
-    let (Some(declared), Some(parsed)) = (declared, parsed) else {
+    // The declaration itself is never repeated: a field directive can carry private text.
+    let (Some(_), Some(parsed)) = (declared, parsed) else {
         return None;
     };
     let HeldTarget {
@@ -218,10 +219,10 @@ fn hold_notice(declared: Option<&str>, parsed: Option<&str>, held: &HeldTarget) 
     match reach_into_hold(parsed, held) {
         Reach::Within => None,
         Reach::Beyond => Some(format!(
-            "RUST_LOG={declared:?} admits {target} records more verbose than {at_most}; {target} is held at {at_most}: {because}"
+            "RUST_LOG admits {target} records more verbose than {at_most}; {target} is held at {at_most}: {because}"
         )),
         Reach::Unjudged => Some(format!(
-            "RUST_LOG={declared:?} carries a directive whose reach into {target} cannot be judged; {target} is held at {at_most} whatever it admits: {because}"
+            "RUST_LOG carries a directive whose reach into {target} cannot be judged; {target} is held at {at_most} whatever it admits: {because}"
         )),
     }
 }
@@ -1475,8 +1476,8 @@ mod logging_tests {
                 );
             }
             assert!(
-                notice.contains(&format!("{declared:?}")),
-                "{declared:?}: the notice does not quote the declaration it judged: {notice}"
+                notice.starts_with("RUST_LOG admits rmcp records"),
+                "{declared:?}: the notice does not say what it judged: {notice}"
             );
         }
         for declared in [
@@ -1513,6 +1514,31 @@ mod logging_tests {
             assert!(
                 notice.contains("cannot be judged") && notice.contains("rmcp is held at INFO"),
                 "{declared:?}: {notice}"
+            );
+        }
+    }
+
+    /// The notice names the target, its level and the reason, and never repeats the
+    /// declaration: a field directive's value, or a target's name, can be private text.
+    #[test]
+    fn a_hold_notice_never_repeats_the_declaration() {
+        const SENTINEL: &str = "hold-sentinel-7c1e";
+        for declared in [
+            format!("rmcp[serve_inner{{request=\"{SENTINEL}\"}}]=debug"),
+            format!("[{{secret=\"{SENTINEL}\"}}]=trace"),
+            format!("debug,{SENTINEL}=trace"),
+            format!("rmcp::{SENTINEL}=trace"),
+        ] {
+            let notice = rmcp_notice(Some(&declared)).unwrap_or_else(|| {
+                panic!("{declared:?} may admit rmcp above INFO, and the hold went untold")
+            });
+            assert!(
+                notice.contains("rmcp is held at INFO"),
+                "{declared:?}: {notice}"
+            );
+            assert!(
+                !notice.contains(SENTINEL),
+                "the notice repeats the declaration: {notice}"
             );
         }
     }
