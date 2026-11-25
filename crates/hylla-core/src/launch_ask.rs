@@ -1,0 +1,657 @@
+//! The core's answer to a launch ask: it opens a tab in this daemon and launches an agent of a
+//! stored type in it, through [`crate::launch_in_tab()`].
+//!
+//! The daemon serves only its own user, and any program of that user can already open a tab and
+//! type into it. So the answer checks no name and takes no name as a permission. The board server
+//! decides who may ask.
+//!
+//! The handler's own checks run before anything is made, except the board sessions folder the
+//! admission read makes. Then a terminal id is recorded, and the launch's own refusals come after
+//! that, so each of them uses up one id. The answer's words come from fixed text or from errors
+//! that hold no prompt. No log line and no panic holds a word of the ask.
+
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use hylla_config::login_shell::{CAPTURE_TIMEOUT, login_search_path};
+use hylla_config::{
+    Account, AccountError, DATA_DIR_VAR, DataDirs, ResolvedPath, TERMINAL_IDENTITY_VAR,
+    installed_hylla,
+};
+use hylla_runtime::{GateProgram, board_admission};
+use hylla_sessions::ids::{self, IdFile};
+use hylla_sessions::serve::LaunchHandler;
+use hylla_sessions::terminals;
+use hylla_sessions::{AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, NOT_HOSTED_CODE};
+use hylla_settings::{OpenLockBudget, SettingsDb, TerminalSessionBounds};
+
+use crate::entry::{Runner, Runtimes};
+use crate::launch_in_tab::{Launch, LaunchRequest, Refusal, StartRefused, Terminal, launch_in_tab};
+use crate::settings_starts::{
+    OneStart, PreviewParts, RecordJob, SettingsStarts, TellUnheard, Unheard,
+};
+
+/// How long each record call of the launch waits for its job.
+const WAIT: Duration = Duration::from_secs(5);
+
+/// How long the open of the tab and the typing of its line may take.
+const OPEN_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long the read of the settings database may take.
+const SETTINGS_WAIT: Duration = Duration::from_secs(5);
+
+/// The longest the allocation of a terminal id waits for the id file's lock.
+const ID_LOCK: Duration = Duration::from_secs(2);
+
+/// How much output the daemon keeps for the next client of the tab. The app keeps as much.
+const RING_BYTES: usize = 1 << 20;
+
+/// The new tab's width in columns, until a client attaches and sets its own.
+const COLS: u16 = 80;
+
+/// The new tab's height in rows, until a client attaches and sets its own.
+const ROWS: u16 = 24;
+
+/// The terminal type the tab's shell is told.
+const TERM: &str = "xterm-256color";
+
+/// The space a tab opens in when the ask names none.
+const DEFAULT_SPACE: &str = "default";
+
+/// The counter the terminal id starts from. The id file keeps every id handed out, so the next
+/// id is above them all whatever this is.
+const FIRST_ID: u32 = 1;
+
+/// How many times the open of the settings database is tried while another process holds it.
+const OPEN_ATTEMPTS: NonZeroU32 = match NonZeroU32::new(3) {
+    Some(attempts) => attempts,
+    None => NonZeroU32::MIN,
+};
+
+/// The longest a launch can take, with every bound of its steps added up: the settings read,
+/// the login shell, the id file's lock, the open and the four record calls.
+const LONGEST: Duration = SETTINGS_WAIT
+    .saturating_add(CAPTURE_TIMEOUT)
+    .saturating_add(ID_LOCK)
+    .saturating_add(OPEN_WITHIN)
+    .saturating_add(WAIT)
+    .saturating_add(WAIT)
+    .saturating_add(WAIT)
+    .saturating_add(WAIT);
+
+// A client waits up to its bound for the answer, so the launch must end first.
+const _: () = assert!(LONGEST.as_millis() < AGENT_LAUNCH_BOUND.as_millis());
+
+/// The words of the refusal while no core host runs.
+const NOT_HOSTED_WORDS: &str =
+    "the core is not running in this terminal service; nothing was started";
+
+/// The words of the refusal of a name another agent holds.
+const NAME_TAKEN_WORDS: &str = "another agent holds this name; this may be your own earlier launch";
+
+/// The words of the refusal of a type name no stored type has. They do not repeat the name.
+const NO_SUCH_TYPE_WORDS: &str = "no agent type has the name this launch asked for";
+
+/// The words of a settings database that could not be read.
+const SETTINGS_UNREADABLE_WORDS: &str = "settings.db could not be read; nothing was started";
+
+/// Reads the account this process runs as: the account database in the daemon, a made-up account
+/// in a test.
+#[doc(hidden)]
+pub type AccountFn = Arc<dyn Fn() -> Result<Account, AccountError> + Send + Sync>;
+
+/// What answers this daemon's launch asks.
+pub(crate) struct Asks {
+    runtimes: Runtimes,
+    /// The socket the daemon serves. Its folder is the data root.
+    socket: PathBuf,
+    sink: fn(&str),
+    fork_lock: &'static Mutex<()>,
+    account: AccountFn,
+}
+
+/// What the settings database gave for one launch.
+struct Read {
+    settings: SettingsDb,
+    bounds: TerminalSessionBounds,
+    /// The id of the type the ask named.
+    type_id: String,
+}
+
+impl Asks {
+    /// The answers of a daemon that serves `socket`, writes its log to `sink` and forks under
+    /// `fork_lock`, with its host's runtime found through `runtimes`.
+    pub(crate) fn new(
+        runtimes: Runtimes,
+        socket: PathBuf,
+        sink: fn(&str),
+        fork_lock: &'static Mutex<()>,
+        account: AccountFn,
+    ) -> Self {
+        Self {
+            runtimes,
+            socket,
+            sink,
+            fork_lock,
+            account,
+        }
+    }
+
+    /// These answers as the daemon's launch handler.
+    pub(crate) fn into_handler(self) -> LaunchHandler {
+        Box::new(move |ask: AgentLaunchAsk| self.answer(ask))
+    }
+
+    /// Launches what `ask` asks for, or says why not. Call it from a thread of no async runtime:
+    /// it waits for jobs it hands to the host's runtime.
+    pub(crate) fn answer(&self, ask: AgentLaunchAsk) -> AgentLaunchAnswer {
+        match self.launch(ask) {
+            Ok(answer) | Err(answer) => answer,
+        }
+    }
+
+    fn launch(&self, ask: AgentLaunchAsk) -> Result<AgentLaunchAnswer, AgentLaunchAnswer> {
+        let AgentLaunchAsk {
+            agent_type,
+            name,
+            prompt,
+            folder,
+            space,
+        } = ask;
+        let run = self
+            .runtimes
+            .runner()
+            .ok_or_else(|| refused(NOT_HOSTED_CODE, NOT_HOSTED_WORDS))?;
+        let account =
+            (self.account)().map_err(|error| refused("account-unreadable", error.to_string()))?;
+        let link = installed_hylla(&account.home)
+            .map_err(|error| refused("hylla-not-installed", error.to_string()))?;
+        let program = GateProgram::new(link.clone())
+            .map_err(|error| refused("hylla-not-installed", error.to_string()))?;
+        let dirs = DataDirs::of_terminal_sessions_socket(&self.socket)
+            .map_err(|error| refused("data-root-refused", error.to_string()))?;
+        let root = dirs.root.path.clone();
+        let shell = account.shell.to_string();
+        let mut env = vec![
+            ("HOME".to_owned(), account.home.to_string()),
+            ("USER".to_owned(), account.user.clone()),
+            ("LOGNAME".to_owned(), account.user.clone()),
+            ("SHELL".to_owned(), shell.clone()),
+            ("TERM".to_owned(), TERM.to_owned()),
+            (DATA_DIR_VAR.to_owned(), root.to_string()),
+        ];
+        let search_path = login_search_path(&shell, &env, self.fork_lock)
+            .ok_or_else(|| refused("path-unread", "the login shell gave no PATH"))?;
+        // The open below makes a missing file, so a missing one is refused first.
+        if !matches!(dirs.settings_db.path.as_std_path().try_exists(), Ok(true)) {
+            return Err(refused(
+                "settings-missing",
+                "settings.db is not there; open the app once",
+            ));
+        }
+        let read = read_settings(&run, dirs.settings_db.clone(), agent_type)?;
+        let admission = board_admission(&dirs).map_err(|_| {
+            refused(
+                "settings-unreadable",
+                "the board sessions folder could not be made; nothing was started",
+            )
+        })?;
+        let space = space.unwrap_or_else(|| DEFAULT_SPACE.to_owned());
+        let id_file = IdFile::at(root.as_std_path());
+        let id = ids::allocate(&AtomicU32::new(FIRST_ID), &id_file)
+            .map_err(|error| refused("no-terminal-id", error))?;
+        let identity = id_file
+            .identity(id)
+            .map_err(|error| refused("no-terminal-id", error))?;
+        env.push((TERMINAL_IDENTITY_VAR.to_owned(), identity));
+        let one = OneStart {
+            settings: read.settings,
+            admission,
+            hylla_made_start_folder: false,
+            working_folder: None,
+            host: None,
+            preview: PreviewParts {
+                dirs,
+                home: Some(account.home.into_std_path_buf()),
+                program,
+                search_path: Some(search_path),
+            },
+            run: Box::new(move |job: RecordJob| run(job)),
+            wait: WAIT,
+            unheard: unheard_to(self.sink),
+        };
+        let request = LaunchRequest {
+            socket: self.socket.clone(),
+            session: terminals::session_name(id),
+            space,
+            agent_type: read.type_id,
+            name: Some(name),
+            start_folder: PathBuf::from(folder),
+            prompt_folder: root.into_std_path_buf(),
+            hylla: link.into_std_path_buf(),
+            prompt,
+            extra_words: Vec::new(),
+            within: OPEN_WITHIN,
+            terminal: Terminal {
+                argv: vec![shell, "-l".to_owned()],
+                env,
+                cols: COLS,
+                rows: ROWS,
+                ring_bytes: RING_BYTES,
+                name_max_chars: read.bounds.name_max_chars.get(),
+            },
+        };
+        let starts = SettingsStarts::new(one, &request);
+        Ok(answer_of(launch_in_tab(request, &starts)))
+    }
+}
+
+/// Opens the settings database at `settings_db` and reads the terminals' bounds and the type
+/// named `type_name`, in one job on the host's runtime, waited for up to [`SETTINGS_WAIT`]. A
+/// job that answers late finishes its open and its reads, and nobody hears them. A job that is
+/// dropped unrun, as a stopped runtime drops it, is refused as not hosted.
+fn read_settings(
+    run: &Runner,
+    settings_db: ResolvedPath,
+    type_name: String,
+) -> Result<Read, AgentLaunchAnswer> {
+    let (sent, heard) = mpsc::sync_channel(1);
+    run(Box::pin(async move {
+        let read = read_rows(settings_db, type_name).await;
+        // WHY: the caller stopped waiting, so nobody needs the answer.
+        let _ = sent.try_send(read);
+    }));
+    match heard.recv_timeout(SETTINGS_WAIT) {
+        Ok(read) => read,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            Err(refused("settings-unreadable", SETTINGS_UNREADABLE_WORDS))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(refused(NOT_HOSTED_CODE, NOT_HOSTED_WORDS))
+        }
+    }
+}
+
+async fn read_rows(
+    settings_db: ResolvedPath,
+    type_name: String,
+) -> Result<Read, AgentLaunchAnswer> {
+    let unreadable = |_| refused("settings-unreadable", SETTINGS_UNREADABLE_WORDS);
+    let settings = SettingsDb::open_with_lock_budget(&settings_db.path, open_budget())
+        .await
+        .map_err(unreadable)?;
+    let bounds = settings
+        .terminal_sessions()
+        .await
+        .map_err(unreadable)?
+        .ok_or_else(|| {
+            refused(
+                "no-terminal-bounds",
+                "settings.db holds no bounds for terminals; nothing was started",
+            )
+        })?;
+    let row = settings
+        .agent_type_get_by_name(&type_name)
+        .await
+        .map_err(unreadable)?
+        .ok_or_else(|| refused("no-such-type", NO_SUCH_TYPE_WORDS))?;
+    Ok(Read {
+        settings,
+        bounds,
+        type_id: row.id,
+    })
+}
+
+/// The open's budget against another process that holds the file: well inside
+/// [`SETTINGS_WAIT`].
+fn open_budget() -> OpenLockBudget {
+    OpenLockBudget::new(
+        OPEN_ATTEMPTS,
+        Duration::from_millis(100),
+        Duration::from_millis(500),
+    )
+    .with_busy_timeout(Duration::from_millis(500))
+}
+
+/// Tells `sink` of a record call whose job ended after its launch stopped waiting, by the
+/// record's short id alone.
+fn unheard_to(sink: fn(&str)) -> TellUnheard {
+    Arc::new(move |unheard: &Unheard| sink(&unheard_line(unheard)))
+}
+
+/// The log line of `unheard`. It names no agent: a name came with the ask.
+fn unheard_line(unheard: &Unheard) -> String {
+    match unheard {
+        Unheard::Saved {
+            short_id, removed, ..
+        } => format!(
+            "hylla-core: launch: the record {short_id} was saved after its launch stopped \
+             waiting; removed: {removed}"
+        ),
+        Unheard::Removal { short_id, removed } => format!(
+            "hylla-core: launch: the removal of the record {short_id} ended after its launch \
+             stopped waiting; removed: {removed}"
+        ),
+    }
+}
+
+/// The answer for how the launch ended. Its words are the launch's own, which hold no prompt.
+fn answer_of(launch: Launch) -> AgentLaunchAnswer {
+    let words = launch.to_string();
+    match launch {
+        Launch::Typed(receipt) => AgentLaunchAnswer::Typed {
+            terminal: terminals::id_of(&receipt.session),
+            short_id: receipt.short_id,
+            name: receipt.name,
+            session: receipt.session,
+            words,
+        },
+        Launch::Unknown(receipt, _) => AgentLaunchAnswer::Unknown {
+            short_id: receipt.short_id,
+            name: receipt.name,
+            session: receipt.session,
+            words,
+        },
+        Launch::Refused(why) => refused(refusal_code(&why), words),
+        Launch::NameTaken => refused("name-taken", NAME_TAKEN_WORDS),
+        Launch::Undone(undone) => AgentLaunchAnswer::Undone {
+            code: "launch-undone".to_owned(),
+            words,
+            short_id: undone.receipt.short_id,
+            record_removed: undone.record_removed,
+            prompt_file_removed: undone.prompt_file_removed,
+        },
+    }
+}
+
+fn refused(code: &str, words: impl Into<String>) -> AgentLaunchAnswer {
+    AgentLaunchAnswer::Refused {
+        code: code.to_owned(),
+        words: words.into(),
+    }
+}
+
+/// The code of the launch's refusal `why`: its kind's name in kebab case. A refusal of the
+/// start's check is `start-` and the check's kind, and a word that cannot go on the line is
+/// named by its place.
+pub(crate) fn refusal_code(why: &Refusal) -> &'static str {
+    match why {
+        Refusal::ProgramNotAbsolute => "program-not-absolute",
+        Refusal::ProgramNotHylla => "program-not-hylla",
+        Refusal::ProgramNotPlain => "program-not-plain",
+        Refusal::StartFolderNotAbsolute => "start-folder-not-absolute",
+        Refusal::StartFolderNotText => "start-folder-not-text",
+        Refusal::PromptFolderNotAbsolute => "prompt-folder-not-absolute",
+        Refusal::PromptFolderNotMade(_) => "prompt-folder-not-made",
+        Refusal::PromptFolderIsLink => "prompt-folder-is-link",
+        Refusal::PromptFolderNotFolder => "prompt-folder-not-folder",
+        Refusal::PromptFolderNotOwned => "prompt-folder-not-owned",
+        Refusal::PromptFolderNotPrivate => "prompt-folder-not-private",
+        Refusal::PromptFolderLocked => "prompt-folder-locked",
+        Refusal::PromptFolderParentOpen => "prompt-folder-parent-open",
+        Refusal::PromptFolderChanged => "prompt-folder-changed",
+        Refusal::NoTime => "no-time",
+        Refusal::NoShell => "no-shell",
+        Refusal::NoOutputKept => "no-output-kept",
+        Refusal::SpaceNotOneLine => "space-not-one-line",
+        Refusal::PromptTooLarge => "prompt-too-large",
+        Refusal::Start(start) => start_code(*start),
+        Refusal::Name(_) => "name-not-a-word",
+        Refusal::PromptFilePath(_) => "prompt-file-path-not-a-word",
+        Refusal::ExtraWord { .. } => "extra-word-not-a-word",
+        Refusal::PromptFileExists => "prompt-file-exists",
+        Refusal::PromptFileNotWritten(_) => "prompt-file-not-written",
+        Refusal::GivenNameInvalid => "given-name-invalid",
+        Refusal::GivenNameHyphen => "given-name-hyphen",
+        Refusal::SaveRefused => "save-refused",
+    }
+}
+
+fn start_code(why: StartRefused) -> &'static str {
+    match why {
+        StartRefused::NoSuchType => "start-no-such-type",
+        StartRefused::NoStartLine => "start-no-start-line",
+        StartRefused::NoPromptPlace => "start-no-prompt-place",
+        StartRefused::LineNotFilled => "start-line-not-filled",
+        StartRefused::NoProgram => "start-no-program",
+        StartRefused::TypeChanged => "start-type-changed",
+        StartRefused::OtherType => "start-other-type",
+        StartRefused::StartFolderNotText => "start-start-folder-not-text",
+        StartRefused::NotRead => "start-not-read",
+        StartRefused::NoAnswer => "start-no-answer",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::io;
+    use std::path::Path;
+
+    use hylla_runtime::core_host::{CoreHost, CoreRegistry, HostConfig, HostLimits, StartGate};
+    use hylla_sessions::serve::Start;
+
+    use super::*;
+    use crate::entry::{Backoff, HostState, KeptHost, SpawnFn, kept_host_with};
+    use crate::launch_in_tab::WordFault;
+
+    /// The failure bound of every wait. A passing test never waits this long.
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// The codes this module gives besides the launch's own refusals.
+    const OWN_CODES: [&str; 11] = [
+        NOT_HOSTED_CODE,
+        "account-unreadable",
+        "hylla-not-installed",
+        "data-root-refused",
+        "path-unread",
+        "settings-missing",
+        "settings-unreadable",
+        "no-terminal-bounds",
+        "no-such-type",
+        "no-terminal-id",
+        "name-taken",
+    ];
+
+    /// Every refusal kind once, with the code it must have. The words of a refused word do not
+    /// change its code, so each such kind is here with one.
+    fn every_refusal() -> Vec<(Refusal, &'static str)> {
+        let kind = io::ErrorKind::Other;
+        let fault = WordFault::Empty;
+        let mut every = vec![
+            (Refusal::ProgramNotAbsolute, "program-not-absolute"),
+            (Refusal::ProgramNotHylla, "program-not-hylla"),
+            (Refusal::ProgramNotPlain, "program-not-plain"),
+            (Refusal::StartFolderNotAbsolute, "start-folder-not-absolute"),
+            (Refusal::StartFolderNotText, "start-folder-not-text"),
+            (
+                Refusal::PromptFolderNotAbsolute,
+                "prompt-folder-not-absolute",
+            ),
+            (Refusal::PromptFolderNotMade(kind), "prompt-folder-not-made"),
+            (Refusal::PromptFolderIsLink, "prompt-folder-is-link"),
+            (Refusal::PromptFolderNotFolder, "prompt-folder-not-folder"),
+            (Refusal::PromptFolderNotOwned, "prompt-folder-not-owned"),
+            (Refusal::PromptFolderNotPrivate, "prompt-folder-not-private"),
+            (Refusal::PromptFolderLocked, "prompt-folder-locked"),
+            (Refusal::PromptFolderParentOpen, "prompt-folder-parent-open"),
+            (Refusal::PromptFolderChanged, "prompt-folder-changed"),
+            (Refusal::NoTime, "no-time"),
+            (Refusal::NoShell, "no-shell"),
+            (Refusal::NoOutputKept, "no-output-kept"),
+            (Refusal::SpaceNotOneLine, "space-not-one-line"),
+            (Refusal::PromptTooLarge, "prompt-too-large"),
+            (Refusal::Name(fault), "name-not-a-word"),
+            (
+                Refusal::PromptFilePath(fault),
+                "prompt-file-path-not-a-word",
+            ),
+            (Refusal::ExtraWord { at: 1, fault }, "extra-word-not-a-word"),
+            (Refusal::PromptFileExists, "prompt-file-exists"),
+            (
+                Refusal::PromptFileNotWritten(kind),
+                "prompt-file-not-written",
+            ),
+            (Refusal::GivenNameInvalid, "given-name-invalid"),
+            (Refusal::GivenNameHyphen, "given-name-hyphen"),
+            (Refusal::SaveRefused, "save-refused"),
+        ];
+        every.extend(
+            [
+                (StartRefused::NoSuchType, "start-no-such-type"),
+                (StartRefused::NoStartLine, "start-no-start-line"),
+                (StartRefused::NoPromptPlace, "start-no-prompt-place"),
+                (StartRefused::LineNotFilled, "start-line-not-filled"),
+                (StartRefused::NoProgram, "start-no-program"),
+                (StartRefused::TypeChanged, "start-type-changed"),
+                (StartRefused::OtherType, "start-other-type"),
+                (
+                    StartRefused::StartFolderNotText,
+                    "start-start-folder-not-text",
+                ),
+                (StartRefused::NotRead, "start-not-read"),
+                (StartRefused::NoAnswer, "start-no-answer"),
+            ]
+            .map(|(why, code)| (Refusal::Start(why), code)),
+        );
+        every
+    }
+
+    fn no_line(_: &str) {}
+
+    fn no_account() -> AccountFn {
+        Arc::new(|| -> Result<Account, AccountError> { Err(AccountError::Unsupported) })
+    }
+
+    /// A host's handle from `spawn`, with one quick try, once its tries have ended.
+    fn kept(socket: &Path, spawn: SpawnFn) -> KeptHost {
+        let host = kept_host_with(
+            Start::Serve,
+            socket.to_owned(),
+            hylla_sessions::fork_lock(),
+            no_line,
+            HostLimits {
+                longest_sleep: Duration::from_secs(60),
+                piece_limit: Duration::from_secs(120),
+                shutdown_limit: Duration::from_secs(2),
+            },
+            Backoff {
+                first: Duration::from_millis(1),
+                factor: 1,
+                cap: Duration::from_millis(1),
+                tries: 1,
+            },
+            BOUND,
+            spawn,
+        );
+        assert!(
+            !matches!(host.settled_within(BOUND), HostState::Trying),
+            "the tries did not end within {BOUND:?}"
+        );
+        host
+    }
+
+    fn asks(host: &KeptHost, socket: &Path) -> Asks {
+        Asks::new(
+            host.runtimes(),
+            socket.to_owned(),
+            no_line,
+            hylla_sessions::fork_lock(),
+            no_account(),
+        )
+    }
+
+    fn ask() -> AgentLaunchAsk {
+        AgentLaunchAsk {
+            agent_type: "builder".to_owned(),
+            name: "b-ada".to_owned(),
+            prompt: "the first words".to_owned(),
+            folder: "/abs/lane".to_owned(),
+            space: None,
+        }
+    }
+
+    fn code_of(answer: &AgentLaunchAnswer) -> &str {
+        match answer {
+            AgentLaunchAnswer::Refused { code, .. } | AgentLaunchAnswer::Undone { code, .. } => {
+                code
+            }
+            AgentLaunchAnswer::Typed { .. } => "typed",
+            AgentLaunchAnswer::Unknown { .. } => "unknown",
+        }
+    }
+
+    /// It fails when a refusal kind does not get its own code, as when two arms are swapped, when
+    /// two kinds share a code, when a code is not plain lowercase words joined by hyphens, or when
+    /// a launch's code is one this module gives for its own steps.
+    #[test]
+    fn every_refusal_code_is_its_own_and_plain() {
+        let every = every_refusal();
+        for (why, code) in &every {
+            assert_eq!(refusal_code(why), *code, "a refusal kind has another code");
+        }
+        let codes: BTreeSet<&str> = every.iter().map(|(_, code)| *code).collect();
+        assert_eq!(
+            codes.len(),
+            every.len(),
+            "two kinds share a code: {codes:?}"
+        );
+        for code in &codes {
+            assert!(
+                !code.is_empty()
+                    && !code.starts_with('-')
+                    && !code.ends_with('-')
+                    && !code.contains("--")
+                    && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+                "{code} is not plain"
+            );
+            assert!(!OWN_CODES.contains(code), "{code} is also a step's code");
+        }
+    }
+
+    /// It fails when a daemon whose host never started answers anything but `core-not-hosted`,
+    /// or makes a file in the data root first, such as the id file.
+    #[test]
+    fn no_host_refuses_before_anything_is_made() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("sessions.sock");
+        let host = kept(
+            &socket,
+            Box::new(
+                |_: CoreRegistry, _: HostConfig, _: StartGate| -> io::Result<CoreHost> {
+                    Err(io::Error::new(io::ErrorKind::InvalidInput, "refused"))
+                },
+            ),
+        );
+        let answer = asks(&host, &socket).answer(ask());
+        assert_eq!(code_of(&answer), NOT_HOSTED_CODE, "{answer:?}");
+        let made: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read the root")
+            .collect();
+        assert!(made.is_empty(), "the refusal made {made:?}");
+    }
+
+    /// It fails when the answer finds the host's runtime once, when it is made, and not at each
+    /// ask: after the daemon dropped what its hook gave it, the ask must be refused as not hosted.
+    #[test]
+    fn a_dropped_host_is_not_hosted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("sessions.sock");
+        let host = kept(&socket, Box::new(CoreHost::spawn_gated));
+        assert!(
+            matches!(host.settled_within(BOUND), HostState::Hosting(_)),
+            "the host did not start"
+        );
+        let asks = asks(&host, &socket);
+        assert!(
+            asks.runtimes.runner().is_some(),
+            "a running host gave no runner"
+        );
+        drop(host);
+        let answer = asks.answer(ask());
+        assert_eq!(code_of(&answer), NOT_HOSTED_CODE, "{answer:?}");
+    }
+}
