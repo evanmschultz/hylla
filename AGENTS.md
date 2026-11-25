@@ -1,8 +1,9 @@
 # Hylla: rules for agents
 
 Hylla is a local-first knowledge-graph app: a Rust workspace, a Tauri and React desktop app, and
-an iPhone and iPad app. Its kanban board is served over MCP. This file holds what must be in view at every start. Orch and
-orch2 are the two orchs; "Talking" says who owns what.
+an iPhone and iPad app. Its kanban board is served over MCP. This file holds what must be in view
+at every start. An orch is a session of the orch agent type; the board says which orch manages
+you ("Talking").
 
 ## Versions
 
@@ -131,13 +132,13 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   links it to the cards it touches.
 - A question is asked and answered before its work can start. Until then keep moving on the rest,
   in the order of his priorities.
-- The queue row reminds its owner to bring him the question, the wayfinding or the grilling in
+- The queue row reminds its assignee to bring him the question, the wayfinding or the grilling in
   time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
 - A row without an assignee and a rank is never handed out. Orch2
   keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
   sees its next piece at once; orch still cuts its branch.
-- Before the work of a queued piece starts, its owner runs a research and debate pass. The pass
+- Before the work of a queued piece starts, its assignee runs a research and debate pass. The pass
   checks that the ticket is still right and good, and asks him where needed. (Developer,
   2026-11-23, on card bc-performance-keep-1-2026-11-23: "before each of their work gets done
   research and debate are done to make sure the work ticket is actually good and ask me as needed.
@@ -174,20 +175,17 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
   connection is back, put what you did meanwhile on the progress card. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
   "if any agent loses its connection to the board channel it should try to notify me through chat.")
-- Two orchs split the load. Orch owns git, the gate, landing and the build disks. Orch does
-  the installs by default; any orch may install, as the orch rule "perform only the authorized
-  release duties" says. (Developer, 2026-11-24, on card
-  agent-lifespans-what-is-still-needed-by-21-00-pst-and-seven-questions-2026-11-24: "Orch{n} agents
-  can always install without my word.") Every session, each orch too, talks to the developer
-  directly, on its own Q card. An agent goes to orch for the big picture and for clarification.
-  Orch2 files each answer of his, runs the research teams, owns every queue row and the daily
-  audit, and uses read-only git. (Developer, 2026-11-24, on card
+- Your orch is the owner of your queue row. An orch takes a row over by writing its name as
+  owner; the board tells the one who had it and you. The duties only one orch holds at a time (the
+  gate and landing, filing his answers and the queue, the daily audit) are standing
+  rows on the board, each owned by one orch; no file names which orch. "Orch" is only the default
+  name of the orch agent type. Where this file still says orch or orch2 for any duty, read: the
+  orch that owns that duty's row. (Developer, 2026-11-24, on card
+  q-orch-many-orchs-the-queue-rows-owner-is-the-managing-orch-four-questions-2026-11-24: "Owner
+  and assignee is a good split. owner is the manager thing I was saying."; and on card
   q-orch2-nine-hand-off-cards-of-sessions-that-are-gone-sit-in-running-may-orch-read-and-archive-them-2026-11-24:
   "agents talk to me fucking directly. Go to orch for big picture and clarification as needed but
-  talk to me directly. ALL agents.") The two orchs draw the rest of the split themselves. (Developer,
-  2026-11-24, on card
-  split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24: "you guys decide where the
-  split is".)
+  talk to me directly. ALL agents.")
 - A decision of yours about what a name, an id or a record means goes to the developer first, as a
   question on your own Q card. "No user sees it" is not a reason to decide alone. (Developer, 2026-11-24, "Yes" on card
   q-orch-i-ruled-the-name-lock-without-asking-you-do-you-agree-with-what-i-change-2026-11-24.)
@@ -204,11 +202,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
 - Every session asks the developer directly, on its own Q card, when the thing needs him. Other
-  work goes to the agents it touches, on the piece's card. Ask orch for the big picture and for
-  architecture. Ask orch also for load, heavy slots, the gate, landing and untangling two
-  sessions; ask orch2 for queue order. The orch answers on the piece's card. When the answer needs
-  the developer, you post the Q card and the orch adds its view on it. It opens no second Q card for that question. No session relays another's question. A
-  helper is not a session: its parent asks its question, on the parent's own Q card. (Developer,
+  work goes to the agents it touches, on the piece's card. Ask your orch for the big picture and
+  for architecture; ask the orch that owns the gate row for load, heavy slots, the gate, landing
+  and untangling two sessions; ask the orch that owns the queue row for queue order. The orch
+  answers on the piece's card. When the answer needs the developer, you post the Q card and the
+  orch adds its view on it. It opens no second Q card for that question. No session relays
+  another's question. A helper is not a session: its parent asks its question, on the parent's own Q card. (Developer,
   2026-11-21, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
 - Before you ask him, search the board. Where the question
   says where things stand, name the cards the search found, or write "searched for <words>, found
@@ -261,7 +260,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 ## Git and worktrees
 
 - Orch makes every worktree with worktrunk. Who may change git state: the shared rule "non-orch
-  agents use read-only git". Installs: see "Talking".
+  agents use read-only git". Installs: any orch, as the orch rule "perform only the
+  authorized release duties" says.
 - Worktrunk (`wt`) makes, lists and removes worktrees and copies their ignored files. Only orch
   runs a `wt` command that changes anything; any agent may run `wt list` and `wt ... --help`.
   Plain git does the rest. Worktrunk has no fetch, push or pull-request command: orch fetches with
