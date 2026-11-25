@@ -1550,11 +1550,11 @@ async fn get_board_settled(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
     })
 }
 
-/// The queue accepts only a complete declaration that its own reader accepts.
+/// The queue accepts only a complete declaration that its own reader accepts and
+/// that [`BoardQueue::check_set`] takes, the same rule the agent's door runs.
 async fn set_board_queue(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
     let queue: BoardQueue = serde_json::from_str(value).map_err(|e| invalid(BOARD_QUEUE_KEY, e))?;
-    queue.check()?;
-    queue.check_names(&db.board_names().await?)?;
+    queue.check_set(&db.board_names().await?)?;
     db.setting_set(BOARD_QUEUE_KEY, &serde_json::to_value(&queue)?)
         .await?;
     let stored = db
@@ -1842,6 +1842,48 @@ mod tests {
             .await
             .expect("corrupt");
         assert!(db.board_queue().await.is_err());
+    }
+
+    /// The person's door refuses each `holds_by` the agent's door refuses, with the same
+    /// words, and writes nothing; a bare string is one name at both doors.
+    /// Red: in `set_board_queue`, change `queue.check_set(&db.board_names().await?)?;` to
+    /// `queue.check()?;`.
+    #[tokio::test]
+    async fn board_queue_set_refuses_each_holds_by_the_agents_door_refuses() {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.seed_default_board_queue().await.expect("seed");
+        let before = db.board_queue().await.expect("read");
+        let shipped = json!(shipped_board_queue().expect("seed"));
+        let key = format!("sk-ant-{}", "a".repeat(24));
+        for (holds_by, words) in [
+            (json!([]), "holds_by is empty"),
+            (
+                json!(["orch", "{type}"]),
+                "holds_by entry 2 is not a name pattern",
+            ),
+            (json!("orch{n}"), "is one name, and a name holds no slot"),
+            (json!(["orch{n}", "orch{n}"]), "twice"),
+            (json!(["orch", "queue"]), "matches writes_as \"queue\""),
+            (
+                json!(["orch", key.clone()]),
+                "holds_by entry 2 looks like a key",
+            ),
+        ] {
+            let mut value = shipped.clone();
+            value["holds_by"] = holds_by.clone();
+            let refused = set_board_queue(&db, &value.to_string())
+                .await
+                .expect_err(words);
+            assert!(refused.to_string().contains(words), "{words}: {refused}");
+            assert!(!refused.to_string().contains(&key), "{refused}");
+            assert_eq!(db.board_queue().await.expect("read"), before, "{holds_by}");
+        }
+        let mut one = shipped;
+        one["holds_by"] = json!("orch");
+        let stored = set_board_queue(&db, &one.to_string())
+            .await
+            .expect("one name");
+        assert_eq!(stored["holds_by"], json!("orch"));
     }
 
     /// The person's own route refuses a holder and writer that aliases make one

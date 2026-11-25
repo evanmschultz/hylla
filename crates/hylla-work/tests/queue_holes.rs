@@ -256,7 +256,7 @@ async fn a_row_the_queues_name_holds_is_a_hole() {
         .await
         .unwrap();
     f.queue.writes_as = "worker".to_owned();
-    f.queue.holds_by = "lead".to_owned();
+    f.queue.holds_by = hylla_settings::HoldsBy::one("lead");
 
     let developer = Author::new("human").unwrap();
     let now = time::OffsetDateTime::now_utc();
@@ -1849,10 +1849,17 @@ async fn a_handle_gets_one_answer_whatever_it_names() {
             &f.limits,
         )
         .await;
-    assert!(
-        matches!(&refused, Err(hylla_work::WorkError::BadAssignment { .. })),
-        "only the queue's holder: {refused:?}"
-    );
+    match &refused {
+        Err(hylla_work::WorkError::BadAssignment { reason }) => assert_eq!(
+            reason,
+            &format!(
+                "you write as worker; only a session whose board name matches holds_by ({}) \
+                 closes or repairs a row this way.",
+                f.queue.holds_by.describe()
+            )
+        ),
+        other => panic!("only the queue's holder: {other:?}"),
+    }
     let not_finishing = f.queue.states[0].name.clone();
     for handle in [hidden.version, uuid::Uuid::new_v4()] {
         let refused = f

@@ -388,7 +388,7 @@ async fn ended_holder_with_no_one_holding_the_queue_the_developer_hears_and_it_i
     orphaned(mark_on(&work, &on, None).await, "end-2");
 
     let mut own = queue();
-    own.holds_by = GONE.to_owned();
+    own.holds_by = hylla_settings::HoldsBy::one(GONE);
     mark_with(
         &work,
         &settings,
@@ -1238,7 +1238,7 @@ async fn ended_holder_a_queue_held_by_the_developer_is_not_orphaned() {
     let on = card_in(&work, "on", "ready").await;
     assign(&work, &on, None, "orch", GONE).await;
     let mut his = queue();
-    his.holds_by = DEVELOPER.to_owned();
+    his.holds_by = hylla_settings::HoldsBy::one(DEVELOPER);
 
     let marks = mark_with(
         &work,

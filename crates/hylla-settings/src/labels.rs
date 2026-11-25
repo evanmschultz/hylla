@@ -277,7 +277,7 @@ pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
             FieldLabel {
                 id: "boardQueueHoldsBy",
                 field: "value.holds_by",
-                name: "Name that sets and lifts holds",
+                name: "Name patterns that set and lift holds",
                 value: ValueWords::Plain,
             },
         ],
@@ -1070,7 +1070,7 @@ mod tests {
             ),
             ("value.triggers", "Events that hand out work"),
             ("value.writes_as", "Name used to hand over work"),
-            ("value.holds_by", "Name that sets and lifts holds"),
+            ("value.holds_by", "Name patterns that set and lift holds"),
         ] {
             assert_eq!(
                 change("settings · board.queue", field, Some("old"), Some("new")),

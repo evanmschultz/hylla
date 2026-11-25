@@ -123,10 +123,19 @@ One `kind` per item:
 open to a better mechanism, and it will change if MCP or Claude Code channels
 come to report it for us.
 
-`holder-not-bound` is the refusal of a write as the queue's holder, the `holds_by`
-of `board.queue`, from a serve not holding that name's lock:
-`hylla_assignment_set` written as the holder, `hylla_assignment_report` from a
-serve whose name means the holder, and every `hylla_settings_board_queue_set`.
+The queue's holders are the names that `holds_by` of `board.queue` matches.
+`holds_by` is one name, or a list of name patterns. In a pattern, `{n}` stands for a
+whole number from 1, written with no leading zero. The shipped `["orch", "orch{n}"]`
+matches `orch`, `orch1` and `orch12`. It does not match `orch0`, `orch02` or
+`orchestra`. A line that tells a session to ask the holder names the first entry
+that is one name, here `orch`.
+
+`holder-not-bound` is the refusal of a write as a holder from a serve that does not
+speak as that name and hold its lock:
+`hylla_assignment_set` written as a holder, `hylla_assignment_report` from a
+serve whose name means a holder, and every `hylla_settings_board_queue_set`.
+A serve started under an older name of a holder is told to start one under the
+current name.
 The person's yes needs no channel.
 
 A holder and a writer that aliases make one name refuse every queue tool as

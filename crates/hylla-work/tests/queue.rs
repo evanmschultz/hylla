@@ -1643,7 +1643,7 @@ async fn the_board_declares_who_holds_and_who_hears_an_escalation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let mut lead = quiet();
-    lead.queue.holds_by = "lead".to_owned();
+    lead.queue.holds_by = hylla_settings::HoldsBy::one("lead");
     let write = |by: &str, on: &WorkNode, state: String| AssignmentSet {
         author: Author::new(by).expect("author"),
         ..set_of(&on.id, Some("b-an1"), Some(1), state, Vec::new())
@@ -1739,7 +1739,7 @@ async fn the_board_declares_who_holds_and_who_hears_an_escalation() {
 
     // A declared alias means its session, at both places the name is read.
     let mut renamed = quiet();
-    renamed.queue.holds_by = "lead-before".to_owned();
+    renamed.queue.holds_by = hylla_settings::HoldsBy::one("lead-before");
     renamed.names = names_of(&[("lead-before", "lead")]);
     let holes = work
         .queue_holes(
@@ -1803,7 +1803,7 @@ async fn assert_only_holder_changes(
             matches!(
                 &refused,
                 Err(AssignmentError::Work(WorkError::BadAssignment { reason }))
-                    if reason.contains(&format!("only {holder}"))
+                    if reason.contains("matches holds_by (") && reason.contains(&format!("`{holder}`"))
             ),
             "{by} writing {state}: {refused:?}"
         );
@@ -1826,7 +1826,7 @@ async fn a_hold_stays_held_when_the_board_declares_another_holder() {
     assert_eq!(hold.record.held_by.as_deref(), Some("orch"));
 
     let mut redeclared = quiet();
-    redeclared.queue.holds_by = "lead".to_owned();
+    redeclared.queue.holds_by = hylla_settings::HoldsBy::one("lead");
     for by in ["r1", "orch", "b-an1"] {
         assert_only_holder_changes(&work, &on, &hold, by, "lead", redeclared.rules()).await;
     }
@@ -1904,7 +1904,7 @@ async fn a_hold_under_an_old_name_follows_its_holder_renamed() {
     let work = open(&dir).await;
     let on = card(&work, "renamed-hold").await;
     let mut before = quiet();
-    before.queue.holds_by = "lead-before".to_owned();
+    before.queue.holds_by = hylla_settings::HoldsBy::one("lead-before");
     let row = work
         .assignment_set(
             written_by("lead-before", &on, "b-an1", waiting()),
@@ -1928,7 +1928,7 @@ async fn a_hold_under_an_old_name_follows_its_holder_renamed() {
     assert_eq!(hold.record.held_by.as_deref(), Some("lead-before"));
 
     let mut after = quiet();
-    after.queue.holds_by = "lead".to_owned();
+    after.queue.holds_by = hylla_settings::HoldsBy::one("lead");
     after.names = names_of(&[("lead-before", "lead")]);
     assert_only_holder_changes(&work, &on, &hold, "orch", "lead", after.rules()).await;
 
@@ -1953,7 +1953,7 @@ async fn a_hold_on_the_holders_own_duty_stays_the_holders() {
     let work = open(&dir).await;
     let on = card(&work, "holder-staffs-itself").await;
     let mut own = quiet();
-    own.queue.holds_by = "b-an1".to_owned();
+    own.queue.holds_by = hylla_settings::HoldsBy::one("b-an1");
     let row = work
         .assignment_set(
             written_by("b-an1", &on, "b-an1", waiting()),
@@ -2029,7 +2029,7 @@ async fn a_hold_on_the_holders_own_duty_outlives_a_rename() {
     let work = open(&dir).await;
     let on = card(&work, "holder-staffs-itself-renamed").await;
     let mut before = quiet();
-    before.queue.holds_by = "lead-before".to_owned();
+    before.queue.holds_by = hylla_settings::HoldsBy::one("lead-before");
     let mut staffed = known();
     staffed.push("lead-before".to_owned());
     let row = work
@@ -2056,7 +2056,7 @@ async fn a_hold_on_the_holders_own_duty_outlives_a_rename() {
     assert_eq!(hold.record.assignee.as_deref(), Some("lead-before"));
 
     let mut after = quiet();
-    after.queue.holds_by = "lead".to_owned();
+    after.queue.holds_by = hylla_settings::HoldsBy::one("lead");
     after.names = names_of(&[("lead-before", "lead")]);
     assert_only_holder_changes(&work, &on, &hold, "r1", "lead", after.rules()).await;
 }

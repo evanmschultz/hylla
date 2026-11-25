@@ -865,6 +865,49 @@ async fn a_close_by_handle_is_the_queue_holders_alone_and_names_nothing() {
     assert!(holes.hidden_rows.is_empty(), "{holes:?}");
 }
 
+/// Under the shipped `holds_by`, a serve bound as `orch2` and holding its lock is a holder:
+/// it is told of a hidden row and closes it. Without the lock it is told the pattern words.
+/// Red: in `BoardChannel::serve_is_holder`, change `queue.holds(names, me)` to
+/// `queue.holds_by.texts().contains(&me)`.
+#[tokio::test]
+async fn a_serve_bound_as_orch2_holds_the_queue_under_the_shipped_holds_by() {
+    let board = Board::new().await;
+    let vault = board.card("SECRET-key", "vault").await;
+    let row = board
+        .assign(&vault, Some("SECRET-duty"), "b-x", Vec::new(), None)
+        .await;
+    board
+        .work()
+        .await
+        .delete_card(&vault)
+        .await
+        .expect("deleted");
+    let handle = row.version.to_string();
+    let close = || set_params(json!({"close_handle": handle, "author": "orch2", "state": "done"}));
+
+    let refused = board
+        .serve_as("orch2", None)
+        .await
+        .run_assignment_set(close())
+        .await
+        .expect_err("no lock");
+    let words = said(refused);
+    assert!(
+        words.contains(
+            "only a serve started with --board-channel under a name holds_by matches (`orch`, \
+             `orch{n}` (orch, orch1, orch2, …)), holding that name's lock, may do this"
+        ),
+        "{words}"
+    );
+
+    let holder = board.serve_as("orch2", Some("orch2")).await;
+    let holes = holder.run_board_holes().await.expect("holes");
+    assert_eq!(holes.hidden_rows.len(), 1, "{holes:?}");
+    assert!(!holes.hidden_rows_withheld, "{holes:?}");
+    let closed = holder.run_assignment_set(close()).await.expect("the close");
+    assert_eq!(closed.state, "done");
+}
+
 /// The whole of what a refusal says, so two can be compared.
 fn said(refused: CardToolError) -> String {
     let refused = rmcp::ErrorData::from(refused);
