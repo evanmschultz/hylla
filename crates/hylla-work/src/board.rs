@@ -453,6 +453,18 @@ struct Landing<'c> {
     columns: &'c BoardColumns,
 }
 
+/// What released the node a push follows, which says whether a card it frees moves.
+#[derive(Clone, Copy)]
+enum Freed<'c> {
+    /// The event released the node itself, as an answer does.
+    Itself,
+    /// The event released nothing new, as an archive or a restore does.
+    InPlace,
+    /// The card moved from `from` to `to`: it released the card only when `to` releases
+    /// work and `from` does not.
+    Moved { from: &'c str, to: &'c str },
+}
+
 /// What [`Board::delete_card`] did.
 #[derive(Debug)]
 pub struct BoardDeletion {
@@ -846,7 +858,7 @@ impl<'a> Board<'a> {
             author: by.clone(),
             body,
             change: BoardChange::Moved {
-                from,
+                from: from.clone(),
                 to: column.to_owned(),
                 position: at,
                 revealed,
@@ -878,7 +890,14 @@ impl<'a> Board<'a> {
             .land_move(card, by, speaks_for, landing, after_read)
             .await?;
         let queue_push_failed = self
-            .release(&card.id, by)
+            .release_after(
+                &card.id,
+                by,
+                Freed::Moved {
+                    from: &from,
+                    to: column,
+                },
+            )
             .await
             .err()
             .map(|e| e.to_string());
@@ -991,8 +1010,25 @@ impl<'a> Board<'a> {
         blocker: &NodeId,
         by: &Author,
     ) -> Result<Vec<Assignment>, BoardControlError> {
+        self.release_after(blocker, by, Freed::Itself).await
+    }
+
+    /// As [`Self::release`], after an event that `freed` says: a card it freed moves only
+    /// when the event itself released `blocker`.
+    async fn release_after(
+        &self,
+        blocker: &NodeId,
+        by: &Author,
+        freed: Freed<'_>,
+    ) -> Result<Vec<Assignment>, BoardControlError> {
         let Some(queue) = self.settings.board_queue().await? else {
             return Ok(Vec::new());
+        };
+        let releases = |column: &str| queue.released_columns.iter().any(|c| c == column);
+        let moves = match freed {
+            Freed::Itself => true,
+            Freed::InPlace => false,
+            Freed::Moved { from, to } => releases(to) && !releases(from),
         };
         let names = self.settings.board_names().await?;
         queue.check_names(&names)?;
@@ -1001,7 +1037,7 @@ impl<'a> Board<'a> {
         let sight = Sight::of(Reader::Agent, &columns);
         Ok(self
             .work
-            .queue_released(
+            .queue_released_moving(
                 blocker,
                 by.as_str(),
                 QueueRules {
@@ -1011,6 +1047,7 @@ impl<'a> Board<'a> {
                     columns: &columns,
                     settled: &settled,
                 },
+                moves,
             )
             .await?)
     }
@@ -1196,7 +1233,7 @@ impl<'a> Board<'a> {
             .write(card, card_change, Vec::new(), line, &columns)
             .await?;
         let queue_push_failed = self
-            .release(&card.id, by)
+            .release_after(&card.id, by, Freed::InPlace)
             .await
             .err()
             .map(|e| e.to_string());

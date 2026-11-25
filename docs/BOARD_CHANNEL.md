@@ -202,6 +202,31 @@ row. The read shows the change at once.
 - A row told before its column went private keeps its offer, so it gets no second line.
   `hylla_board_next` shows it, and only a read tells the session.
 
+## Freed cards
+
+When a release leaves a row waiting on nothing open, the same write moves that row's
+card into the `moves_into` column of `board.queue`. The shipped row says `running`.
+The field is optional: absent, the queue moves no card, and a release only hands the
+freed row over. A row stored without it stays without it.
+
+- It goes under the declared `released` trigger, and is written as `writes_as`.
+- The row waits to start, has an assignee a line can reach, and has a rank. Its card
+  is on the board, not archived, in the agent's sight, and not in a releasing or a
+  settled column (`board.settled`). A card already in `moves_into` stays where it is.
+- The card arrives on top of the column. Its thread gets one line, "Moved from <from>
+  to <to>: nothing it waits on is open.", sent to no one.
+- Every agent with work on the moved card is handed what it does next, in the same
+  write, by the rule every event uses. An agent busy on other work, or with better
+  ranked free work, gets no line naming the card.
+- A `moves_into` the board does not declare, or one whose cards are the person's alone,
+  refuses the write out loud.
+- A move that finishes its mover's own duties moves no other card in its own write. The
+  queue's write after it moves what those finishes freed.
+- Only the event that released the node moves a card: a finish, an answer, a delete, a
+  repair, or a move into a releasing column from one that is not. An archive, a restore, or a move
+  between columns that release nothing moves no card, so a card a person moved since
+  stays where he put it. The release of a card never moves that card itself.
+
 ## Owed work
 
 A channel serve hands its own session the work it is owed: as its channel starts,

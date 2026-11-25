@@ -1999,7 +1999,7 @@ async fn closing_a_hidden_row_releases_what_waits_on_it() {
         .sources_into(&waiting.id, WorkEdgeKind::On)
         .iter()
         .map(|id| head.node(id).unwrap())
-        .filter(|line| line.author.as_str() == declared.writes_as)
+        .filter(|line| line.author.as_str() == declared.writes_as && line.change.is_none())
         .collect();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0].to, vec!["waiter".to_owned()]);

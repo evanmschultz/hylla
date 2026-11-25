@@ -117,7 +117,15 @@ fn orch() -> Author {
 }
 
 /// Every column a test puts a card in.
-const COLUMNS: [&str; 5] = ["ready", "running", "backlog", "done", "secret"];
+const COLUMNS: [&str; 7] = [
+    "ready",
+    "running",
+    "backlog",
+    "done",
+    "secret",
+    "waiting_on_human",
+    "deferred",
+];
 
 fn columns() -> DeclaredColumns {
     DeclaredColumns::new(COLUMNS).expect("columns")
@@ -293,7 +301,11 @@ async fn lines(work: &WorkGraph, on: &WorkNode) -> Vec<WorkNode> {
     head.sources_into(&on.id, WorkEdgeKind::On)
         .iter()
         .map(|id| head.node(id).expect("node"))
-        .filter(|node| node.kind == WorkNodeKind::Comment && node.author.as_str() == writer)
+        .filter(|node| {
+            node.kind == WorkNodeKind::Comment
+                && node.author.as_str() == writer
+                && node.change.is_none()
+        })
         .collect()
 }
 
@@ -6996,6 +7008,10 @@ async fn seeded(dir: &tempfile::TempDir) -> (WorkGraph, SettingsDb) {
         .expect("settings.db");
     hylla_work::board_columns(&settings).await.expect("columns");
     settings.seed_default_board_queue().await.expect("seeded");
+    settings
+        .seed_default_board_settled()
+        .await
+        .expect("settled seeded");
     (work, settings)
 }
 
@@ -7478,4 +7494,603 @@ async fn a_card_moved_back_out_of_done_holds_what_waits_on_its_duty_again() {
         ),
         "R2 waits on R1 again"
     );
+}
+
+/// The lines on `on`'s thread that record a move the queue made.
+async fn moves_of(work: &WorkGraph, on: &WorkNode) -> Vec<WorkNode> {
+    let writer = given().queue.writes_as;
+    let head = work.head().await.expect("head");
+    head.sources_into(&on.id, WorkEdgeKind::On)
+        .iter()
+        .map(|id| head.node(id).expect("node"))
+        .filter(|node| {
+            node.author.as_str() == writer
+                && matches!(node.change, Some(hylla_work::BoardChange::Moved { .. }))
+        })
+        .collect()
+}
+
+/// When `id`'s current version landed.
+async fn landed(work: &WorkGraph, id: &NodeId) -> hylla_model::Snapshot {
+    work.head()
+        .await
+        .expect("head")
+        .version(id)
+        .expect("version")
+        .window
+        .version_start
+}
+
+/// Moves `a` to Done and releases it under `rules`, as a board move does.
+async fn done_and_released(work: &WorkGraph, a: &WorkNode, rules: QueueRules<'_>) {
+    let done = work
+        .move_card(a, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&done.id, "orch", rules)
+        .await
+        .expect("released");
+}
+
+/// `b` stands as it did: no new version, and no move recorded on it.
+async fn stays(work: &WorkGraph, b: &WorkNode) {
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.uuid, b.uuid, "no new version: {now:?}");
+    assert!(moves_of(work, b).await.is_empty(), "no move");
+}
+
+/// The move the queue records for a card it moved from `from` to Running.
+fn moved_from(from: &str) -> Option<hylla_work::BoardChange> {
+    Some(hylla_work::BoardChange::Moved {
+        from: from.to_owned(),
+        to: "running".to_owned(),
+        position: None,
+        revealed: false,
+        concealed: false,
+    })
+}
+
+/// A card in Ready whose row waits on a card moves to Running in the write after that
+/// blocker's move to Done: written as the queue, with one move line sent to no one, beside
+/// the one line that hands its row over.
+/// Red: in `QueueWrite::release`, delete the loop that calls `self.enter(card)?`.
+#[tokio::test]
+async fn a_card_freed_by_its_blocker_reaching_done_moves_to_running_in_that_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    assign(&work, &b, Some("b-an1"), Some(1), vec![a.id.clone()]).await;
+
+    let moved = Board::new(&work, &settings)
+        .place_outcome(&a, &orch(), "done", None)
+        .await
+        .expect("moved");
+    assert_eq!(moved.queue_push_failed, None);
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    assert_eq!(now.author.as_str(), "queue");
+    let recorded = moves_of(&work, &b).await;
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].change, moved_from("ready"));
+    assert_eq!(
+        recorded[0].body,
+        "Moved from Ready to Running: nothing it waits on is open."
+    );
+    assert!(
+        recorded[0].to.is_empty(),
+        "sent to no one: {:?}",
+        recorded[0]
+    );
+    let said = lines(&work, &b).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    let at = landed(&work, &b.id).await;
+    assert_eq!(landed(&work, &recorded[0].id).await, at, "one write");
+    assert_eq!(landed(&work, &said[0].id).await, at, "one write");
+}
+
+/// A card with another blocker still open stays where it is, and no one is told of it.
+/// Red: in `frees_its_card`, change `Ok(open_blockers(view, record)?.is_none())` to
+/// `Ok(true)`.
+#[tokio::test]
+async fn a_card_with_another_blocker_open_stays_where_it_is() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let c = card(&work, "c").await;
+    let b = card(&work, "b").await;
+    assign(
+        &work,
+        &b,
+        Some("b-an1"),
+        Some(1),
+        vec![a.id.clone(), c.id.clone()],
+    )
+    .await;
+
+    done_and_released(&work, &a, given().rules()).await;
+    stays(&work, &b).await;
+    assert!(lines(&work, &b).await.is_empty());
+}
+
+/// A freed card in Backlog moves too, and its row is handed over in the same write, which
+/// reads the card where the write leaves it.
+/// Red: in `place_wait`, change `view.column_of(&record.card)?` to
+/// `head.column_of(&record.card)?`.
+#[tokio::test]
+async fn a_freed_card_in_backlog_moves_and_is_handed_over_in_the_same_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card_in(&work, "b", "backlog").await;
+    assign(&work, &b, Some("b-an1"), Some(1), vec![a.id.clone()]).await;
+
+    done_and_released(&work, &a, given().rules()).await;
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    let recorded = moves_of(&work, &b).await;
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].change, moved_from("backlog"));
+    let said = lines(&work, &b).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    assert_eq!(
+        landed(&work, &said[0].id).await,
+        landed(&work, &b.id).await,
+        "one write"
+    );
+}
+
+/// A freed card in a column that waits on the person moves too: every blocked card is
+/// covered, wherever it waits.
+/// Red: in `frees_its_card`, also return `false` for a card whose column the board
+/// declares `needs_human`.
+#[tokio::test]
+async fn a_freed_card_waiting_on_the_person_moves_too() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card_in(&work, "b", "waiting_on_human").await;
+    assign(&work, &b, Some("b-an1"), Some(1), vec![a.id.clone()]).await;
+
+    let moved = Board::new(&work, &settings)
+        .place_outcome(&a, &orch(), "done", None)
+        .await
+        .expect("moved");
+    assert_eq!(moved.queue_push_failed, None);
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    assert_eq!(
+        moves_of(&work, &b).await[0].change,
+        moved_from("waiting_on_human")
+    );
+}
+
+/// The assignee's own move of its card to Done finishes its row in that write, and the
+/// queue's write after it moves the card that row held: the move's own write moves no
+/// other card.
+/// Red: in `WorkGraph::finish_on_move`, delete `write.may_move = false;`.
+#[tokio::test]
+async fn the_assignees_move_frees_a_card_that_the_next_write_moves() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let Chain { a, b, r1, .. } = chain(&work).await;
+    let me = named("b-an1");
+
+    let moved = Board::new(&work, &settings)
+        .place_outcome_speaking(&a, &me, Some(&me), "done", None)
+        .await
+        .expect("moved");
+    assert_eq!(moved.finished, vec![r1.id.clone()]);
+    assert_eq!(moved.queue_push_failed, None);
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    assert_eq!(now.author.as_str(), "queue");
+    assert_eq!(moves_of(&work, &b).await.len(), 1);
+    assert!(
+        landed(&work, &b.id).await > landed(&work, &r1.id).await,
+        "a write after the finish"
+    );
+}
+
+/// A reported finish moves the card it frees in the report's own write.
+/// Red: in `QueueWrite::follow_report`, set `self.may_move = false;` before it releases
+/// `id`.
+#[tokio::test]
+async fn a_reported_finish_moves_the_card_it_frees_in_the_reports_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    let duty = assign(&work, &a, Some("r1"), Some(1), Vec::new()).await;
+    assign(&work, &b, Some("b-an1"), Some(1), vec![duty.id.clone()]).await;
+
+    let done = finish(&work, "r1", &duty).await;
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    assert_eq!(landed(&work, &b.id).await, landed(&work, &done.id).await);
+    assert_eq!(lines(&work, &b).await.len(), 1);
+}
+
+/// A freed card already in Running is not written again: its row is handed over by its
+/// one line, and no move is recorded.
+/// Red: in `QueueWrite::enter`, delete the `if from == into` return.
+#[tokio::test]
+async fn a_freed_card_already_in_running_is_handed_over_and_not_moved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card_in(&work, "b", "running").await;
+    assign(&work, &b, Some("b-an1"), Some(1), vec![a.id.clone()]).await;
+
+    done_and_released(&work, &a, given().rules()).await;
+    stays(&work, &b).await;
+    assert_eq!(lines(&work, &b).await.len(), 1);
+}
+
+/// With no `moves_into` declared, the last release hands the freed row over and moves no
+/// card: B stays in Ready, unchanged, with no move line, and b-an1 gets one line.
+/// Red: in `QueueWrite::target`, return `Some("running")` when `moves_into` is `None`.
+#[tokio::test]
+async fn with_no_moves_into_the_release_hands_the_row_over_and_moves_no_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    let row = assign(&work, &b, Some("b-an1"), Some(1), vec![a.id.clone()]).await;
+    let mut absent = given();
+    absent.queue.moves_into = None;
+
+    done_and_released(&work, &a, absent.rules()).await;
+    stays(&work, &b).await;
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("ready"));
+    assert_eq!(lines(&work, &b).await.len(), 1);
+    assert_eq!(told_on(&work, &b, "b-an1").await.len(), 1);
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Next(next) if next.id == row.id),
+        "{next:?}"
+    );
+}
+
+/// A card waiting on `a` in `column`, its row b-an1's, ranked and waiting.
+async fn waiting_in(work: &WorkGraph, a: &WorkNode, column: &str) -> WorkNode {
+    let b = card_in(work, "b", column).await;
+    assign(work, &b, Some("b-an1"), Some(1), vec![a.id.clone()]).await;
+    b
+}
+
+/// A freed card in Done stays there, on a board that settles no column, so only the
+/// column's release keeps it.
+/// Red: in `frees_its_card`, delete the `released_columns.contains(&column)` condition.
+#[tokio::test]
+async fn a_freed_card_in_done_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = waiting_in(&work, &a, "done").await;
+    let unsettled = Given {
+        settled: BoardSettled {
+            settled_columns: Vec::new(),
+        },
+        ..given()
+    };
+    done_and_released(&work, &a, unsettled.rules()).await;
+    stays(&work, &b).await;
+}
+
+/// A freed card in Deferred stays there: only the person rules on deferred work.
+/// Red: in `frees_its_card`, delete the `settled_columns.contains(&column)` condition.
+#[tokio::test]
+async fn a_freed_card_in_deferred_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = waiting_in(&work, &a, "deferred").await;
+    done_and_released(&work, &a, given().rules()).await;
+    stays(&work, &b).await;
+}
+
+/// A freed card in a column whose cards are the person's alone stays there.
+/// Red: in `frees_its_card`, delete the `view.sees_card(&record.card)? != Some(true)`
+/// condition.
+#[tokio::test]
+async fn a_freed_card_in_a_private_column_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = waiting_in(&work, &a, "secret").await;
+    done_and_released(&work, &a, hiding("secret").rules()).await;
+    stays(&work, &b).await;
+}
+
+/// A card whose freed row is on hold stays where it is.
+/// Red: in `frees_its_card`, delete the condition that the row's state means waiting.
+#[tokio::test]
+async fn a_card_whose_freed_row_is_held_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    work.assignment_set(
+        set_of(&b.id, Some("b-an1"), Some(1), held(), vec![a.id.clone()]),
+        None,
+        quiet().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("held");
+    done_and_released(&work, &a, given().rules()).await;
+    stays(&work, &b).await;
+}
+
+/// A card whose freed row has no assignee stays where it is.
+/// Red: in `frees_its_card`, delete the condition on the row's assignee.
+#[tokio::test]
+async fn a_card_whose_freed_row_has_no_assignee_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    assign(&work, &b, None, Some(1), vec![a.id.clone()]).await;
+    done_and_released(&work, &a, given().rules()).await;
+    stays(&work, &b).await;
+}
+
+/// A card whose freed row has no place in the queue stays where it is.
+/// Red: in `frees_its_card`, delete the `record.rank.is_none()` condition.
+#[tokio::test]
+async fn a_card_whose_freed_row_has_no_rank_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    assign(&work, &b, Some("b-an1"), None, vec![a.id.clone()]).await;
+    done_and_released(&work, &a, given().rules()).await;
+    stays(&work, &b).await;
+}
+
+/// An archived card whose row a release frees stays in the archive.
+/// Red: in `frees_its_card`, delete the `.archived` condition.
+#[tokio::test]
+async fn an_archived_card_whose_row_is_freed_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = waiting_in(&work, &a, "ready").await;
+    let b = work.archive_card(&b, orch()).await.expect("archived");
+    done_and_released(&work, &a, given().rules()).await;
+    stays(&work, &b).await;
+}
+
+/// A queue that does not declare the `released` event moves no card on a release.
+/// Red: in `QueueWrite::release`, drop `rules.queue.triggers.contains(&cause.trigger)`
+/// from `moving`.
+#[tokio::test]
+async fn a_release_under_an_undeclared_released_event_moves_no_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = waiting_in(&work, &a, "ready").await;
+    let mut less = given();
+    less.queue
+        .triggers
+        .retain(|trigger| *trigger != QueueTrigger::Released);
+    done_and_released(&work, &a, less.rules()).await;
+    stays(&work, &b).await;
+}
+
+/// Every agent with work on a moved card is handed what it does next: the row the release
+/// freed, and a row there that waited on nothing but the card's column.
+/// Red: in `QueueWrite::release`, delete the loop that adds the assignee of each row on a
+/// card this write moved.
+#[tokio::test]
+async fn every_agent_with_work_on_a_moved_card_is_handed_its_next_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = card_in(&work, "b", "backlog").await;
+    for (duty, who, blocked_by) in [
+        ("build", "b-an1", vec![a.id.clone()]),
+        ("check", "b-an2", Vec::new()),
+    ] {
+        work.assignment_set(
+            AssignmentSet {
+                duty: Some(duty.to_owned()),
+                ..set_of(&b.id, Some(who), Some(1), waiting(), blocked_by)
+            },
+            None,
+            quiet().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    }
+
+    done_and_released(&work, &a, given().rules()).await;
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    for who in ["b-an1", "b-an2"] {
+        let told = told_on(&work, &b, who).await;
+        assert_eq!(told.len(), 1, "{who}: {told:?}");
+    }
+}
+
+/// A release said twice moves a freed card once, and the second writes nothing.
+/// Red: in `QueueWrite::enter`, delete the `if from == into` return.
+#[tokio::test]
+async fn a_release_said_twice_moves_a_freed_card_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a").await;
+    let b = waiting_in(&work, &a, "ready").await;
+    let done = work
+        .move_card(&a, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&done.id, "orch", given().rules())
+        .await
+        .expect("released");
+    let mark = work.high_water().await.expect("mark");
+    work.queue_released(&done.id, "orch", given().rules())
+        .await
+        .expect("released again");
+    assert_eq!(work.high_water().await.expect("mark"), mark, "no write");
+    assert_eq!(moves_of(&work, &b).await.len(), 1);
+}
+
+/// A card a person moves away after the queue moved it stays where he put it: archiving
+/// its blocker, or moving the card between columns that release nothing, frees nothing new.
+/// Red: in `Board::release_after`, change the `Freed::InPlace` arm to `true`.
+#[tokio::test]
+async fn a_freed_card_moved_away_stays_when_its_blocker_is_archived() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let board = Board::new(&work, &settings);
+    let a = card(&work, "a").await;
+    let b = waiting_in(&work, &a, "ready").await;
+    let done = board
+        .place_outcome(&a, &orch(), "done", None)
+        .await
+        .expect("moved");
+    let moved = work.node(&b.id).await.expect("the card");
+    assert_eq!(moved.column.as_deref(), Some("running"), "control");
+
+    let back = board
+        .place_outcome(&moved, &orch(), "backlog", None)
+        .await
+        .expect("moved back");
+    assert_eq!(back.queue_push_failed, None);
+    let archived = board
+        .archive_outcome(&done.card, &orch(), true)
+        .await
+        .expect("archived");
+    assert_eq!(archived.queue_push_failed, None);
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("backlog"));
+    assert_eq!(moves_of(&work, &b).await.len(), 1, "the first move only");
+}
+
+/// A card whose own finished duty frees another row on it stays where it was put when it
+/// is released again.
+/// Red: in `QueueWrite::release`, delete `&& record.card != *node`.
+#[tokio::test]
+async fn a_card_released_again_stays_where_it_was_put() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let b = card(&work, "b").await;
+    let build = assign(&work, &b, Some("r1"), Some(1), Vec::new()).await;
+    work.assignment_set(
+        AssignmentSet {
+            duty: Some("check".to_owned()),
+            ..set_of(
+                &b.id,
+                Some("b-an1"),
+                Some(1),
+                waiting(),
+                vec![build.id.clone()],
+            )
+        },
+        None,
+        quiet().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("assigned");
+    finish(&work, "r1", &build).await;
+    let moved = work.node(&b.id).await.expect("the card");
+    assert_eq!(moved.column.as_deref(), Some("running"), "control");
+
+    let back = work
+        .move_card(&moved, orch(), "ready", &columns())
+        .await
+        .expect("moved back");
+    work.queue_released(&back.id, "orch", given().rules())
+        .await
+        .expect("released");
+    let now = work.node(&back.id).await.expect("the card");
+    assert_eq!(now.uuid, back.uuid, "no new version: {now:?}");
+    assert_eq!(moves_of(&work, &b).await.len(), 1, "the first move only");
+}
+
+/// A freed card whose assignee is busy on other work still moves, and that assignee gets
+/// no line naming it.
+/// Red: in `QueueWrite::release`, push a card to `entering` only when `self.owed` of the
+/// row's assignee answers that row.
+#[tokio::test]
+async fn a_freed_card_whose_assignee_is_busy_moves_and_sends_no_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    started_on(&work, "busy", "b-an1").await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    assign(&work, &b, Some("b-an1"), Some(2), vec![a.id.clone()]).await;
+
+    done_and_released(&work, &a, given().rules()).await;
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    assert_eq!(moves_of(&work, &b).await.len(), 1);
+    assert!(lines(&work, &b).await.is_empty());
+}
+
+/// A freed card moves while its assignee has better-ranked free work, and the one line
+/// that assignee gets names that work, not the card.
+/// Red: as for `a_freed_card_whose_assignee_is_busy_moves_and_sends_no_line`.
+#[tokio::test]
+async fn a_freed_card_moves_and_its_assignee_is_told_of_its_better_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let better = card(&work, "better").await;
+    let top = assign(&work, &better, Some("b-an1"), Some(1), Vec::new()).await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    assign(&work, &b, Some("b-an1"), Some(2), vec![a.id.clone()]).await;
+
+    done_and_released(&work, &a, given().rules()).await;
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    assert!(lines(&work, &b).await.is_empty());
+    let said = lines(&work, &better).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].body.contains(top.id.as_str()), "{}", said[0].body);
+}
+
+/// A declared column the board does not declare, or one whose cards are the person's alone,
+/// refuses the release out loud, and the freed card stays where it is, untold.
+/// Red: in `QueueWrite::enter`, change each `return refuse(...)` to `return Ok(())`.
+#[tokio::test]
+async fn a_column_no_card_may_enter_refuses_the_release_out_loud() {
+    for (into, why) in [
+        ("nowhere", "not a column the board declares"),
+        ("drafts", "the person's alone"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (work, settings) = seeded(&dir).await;
+        let mut queue = shipped_board_queue().expect("the seed");
+        queue.eligible_columns.push(into.to_owned());
+        queue.moves_into = Some(into.to_owned());
+        settings
+            .setting_set(
+                hylla_settings::BOARD_QUEUE_KEY,
+                &serde_json::to_value(&queue).expect("json"),
+            )
+            .await
+            .expect("declared");
+        let a = card(&work, "a").await;
+        let b = waiting_in(&work, &a, "ready").await;
+
+        let moved = Board::new(&work, &settings)
+            .place_outcome(&a, &orch(), "done", None)
+            .await
+            .expect("moved");
+        let failed = moved.queue_push_failed.expect(into);
+        assert!(failed.contains(why), "{into}: {failed}");
+        stays(&work, &b).await;
+        assert!(lines(&work, &b).await.is_empty(), "{into}");
+    }
 }
