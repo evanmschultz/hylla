@@ -828,12 +828,9 @@ fn kill_log(picks: &[usize]) -> String {
     picks.iter().map(|&at| format!("{}\n", lines[at])).collect()
 }
 
-/// The second launch's job, killed by Gatekeeper, reads as killed by the
-/// system, by its own pid, with its spawn and end lines; Gatekeeper's word and
-/// the exec security-policy reason (namespace 9, code 8) each prove it alone,
-/// and so does Gatekeeper's word at the end of its line. Catches: either kill clause
-/// dropped, the label built in another shape, or lines of the first launch or
-/// of the decoys read as this job's.
+/// The log does not always keep launchd's spawn line. Catches: the pid read
+/// only from that line, so a kill whose spawn line the log dropped is never
+/// seen.
 #[test]
 fn a_kill_is_read_from_the_termination_line_alone() {
     let job = background::job_label(TAKE_TURNS, 16369875, 16369879);
@@ -856,8 +853,12 @@ fn a_kill_is_read_from_the_termination_line_alone() {
     );
 }
 
-/// Catches: the pid read only from launchd's spawn line, so a kill whose spawn
-/// line the log dropped is never seen.
+/// The second launch's job, killed by Gatekeeper, reads as killed by the
+/// system, by its own pid, with its spawn and end lines. The termination's
+/// reason under the label (namespace 9, code 8) is the proof; Gatekeeper's own
+/// word names a pid alone and proves nothing by itself. Catches: the kill
+/// clause dropped, the label built in another shape, lines of the first launch
+/// or of the decoys read as this job's, or syspolicyd's line read as proof.
 #[test]
 fn a_gatekeeper_kill_of_the_tried_job_reads_as_killed_by_the_system() {
     let lines: Vec<&str> = GATEKEEPER_KILL_LOG.lines().collect();
@@ -874,16 +875,24 @@ fn a_gatekeeper_kill_of_the_tried_job_reads_as_killed_by_the_system() {
         background::system_end(Ok(GATEKEEPER_KILL_LOG), &job),
         background::SystemEnd::Killed(97986)
     );
-    for (alone, picks) in [
-        ("Gatekeeper's word", [2, 3, 6]),
-        ("namespace 9 code 8", [2, 3, 7]),
-    ] {
-        assert_eq!(
-            background::system_end(Ok(kill_log(&picks).as_str()), &job),
-            background::SystemEnd::Killed(97986),
-            "{alone} alone did not prove the kill"
-        );
-    }
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[2, 3, 7]).as_str()), &job),
+        background::SystemEnd::Killed(97986),
+        "the termination's reason alone did not prove the kill"
+    );
+    // syspolicyd's line names a pid alone and comes for apps that ended
+    // another way too: with no termination under the label it proves nothing.
+    assert_eq!(
+        background::system_end(Ok(kill_log(&[2, 3, 6]).as_str()), &job),
+        background::SystemEnd::NotKnown
+    );
+    // The first app ended by the test's TERM and syspolicyd named it later:
+    // its own termination line wins, on the whole log.
+    let first = background::job_label(TAKE_TURNS, 16369771, 16369775);
+    assert_eq!(
+        background::system_end(Ok(GATEKEEPER_KILL_LOG), &first),
+        background::SystemEnd::NotKilled
+    );
     let report = background::system_log_report(Ok(GATEKEEPER_KILL_LOG), &job, TAKE_TURNS);
     let (own, others) = report
         .split_once("\nunder other jobs of the id:\n")
@@ -897,8 +906,57 @@ fn a_gatekeeper_kill_of_the_tried_job_reads_as_killed_by_the_system() {
     );
     assert_eq!(
         background::system_end(Ok(bare.as_str()), &job),
-        background::SystemEnd::Killed(97986),
-        "Gatekeeper's word at the end of its line did not prove the kill"
+        background::SystemEnd::NotKnown,
+        "Gatekeeper's word alone, at the end of its line, was read as proof"
+    );
+    assert!(
+        background::job_record(&bare, &job)
+            .lines
+            .iter()
+            .any(|line| line.ends_with("Gatekeeper rejection: 97986")),
+        "the report leaves out Gatekeeper's word at the end of its line"
+    );
+}
+
+/// A try after a kill runs the same files under the same label, and the read
+/// still holds the killed try. The earlier try's kill is never read as the
+/// later try's: a second try that ended another way is not killed, and one
+/// with no end yet is not known. Catches: the earlier tries' pids not left
+/// out, so a real failure of the second try is launched again as a kill.
+#[test]
+fn an_earlier_trys_kill_is_never_read_as_the_next_trys() {
+    let job = background::job_label(TAKE_TURNS, 16369875, 16369879);
+    let killed_first = kill_log(&[7]);
+    let second_end = |reason: &str| {
+        format!(
+            "{killed_first}2026-11-25 05:24:48.500 Df runningboardd[655:7b13ec3] \
+             [com.apple.runningboard:ttl] [app<{job}D36BCAD4-F124-41BA-96A6-0277C598B517(501)>:98001] \
+             termination reported by launchd {reason}\n"
+        )
+    };
+    let crashed = second_end("(2, 11, 11)");
+    // The control: read as one try, the first pid's kill is what is found.
+    assert_eq!(
+        background::system_end(Ok(crashed.as_str()), &job),
+        background::SystemEnd::Killed(97986)
+    );
+    assert_eq!(
+        background::system_end_after(Ok(crashed.as_str()), &job, &[97986]),
+        background::SystemEnd::NotKilled
+    );
+    assert_eq!(
+        background::job_record_after(&crashed, &job, &[97986]).spawned,
+        [98001]
+    );
+    // The second try's end has not reached the log yet.
+    assert_eq!(
+        background::system_end_after(Ok(killed_first.as_str()), &job, &[97986]),
+        background::SystemEnd::NotKnown
+    );
+    // A second kill is the second try's own.
+    assert_eq!(
+        background::system_end_after(Ok(second_end("(9, 8, 9)").as_str()), &job, &[97986]),
+        background::SystemEnd::Killed(98001)
     );
 }
 

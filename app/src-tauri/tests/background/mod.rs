@@ -383,9 +383,8 @@ pub fn job_label(id: &str, wrapper: u64, exe: u64) -> String {
 pub struct JobRecord<'a> {
     /// Each pid launchd spawned under the label, first spawned first.
     pub spawned: Vec<u32>,
-    /// The first of them the system killed before it ran: Gatekeeper said it
-    /// terminated it, or its termination came with the exec security-policy
-    /// reason.
+    /// The first of them the system killed before it ran: its termination
+    /// under the label came with the exec security-policy reason.
     pub killed: Option<u32>,
     /// Whether the log already holds an end of a spawned pid under the label:
     /// such a kill, a termination of any kind, or launchd saying it exited.
@@ -401,18 +400,27 @@ pub struct JobRecord<'a> {
 /// `xpcproxy spawned with pid <pid>`), or runningboardd reporting its
 /// termination (`[app<label...>:<pid>] termination reported by launchd`),
 /// since the log does not always keep launchd's spawn line. A pid another job
-/// names never counts. It is then killed by the system when
-/// syspolicyd says `Terminating process due to Gatekeeper rejection: <pid>`,
-/// or its termination under the label is reported in namespace 9
-/// (`OS_REASON_EXEC`) with code 8, the reason launchd itself words as
-/// "Gatekeeper policy ... blocked execution" (`termination reported by
-/// launchd (9, 8, `). Any other termination, a TERM's `(2, 15, 15)` or
-/// another exec failure among them, is no such kill.
+/// names never counts. It is then killed by the system when its termination
+/// under the label is reported in namespace 9 (`OS_REASON_EXEC`) with code 8,
+/// the reason launchd itself words as "Gatekeeper policy ... blocked
+/// execution" (`termination reported by launchd (9, 8, `). Any other
+/// termination, a TERM's `(2, 15, 15)` or another exec failure among them, is
+/// no such kill. syspolicyd's `Terminating process due to Gatekeeper
+/// rejection: <pid>` is kept for the report only: it names a pid alone and
+/// also comes for an app that had already ended another way.
 pub fn job_record<'a>(text: &'a str, job: &str) -> JobRecord<'a> {
+    job_record_after(text, job, &[])
+}
+
+/// [`job_record`] of a try that follows others from the same wrapper: a try
+/// after a kill runs the same files, so launchd gives it the same label, and
+/// the read still holds the earlier tries. The pids those tries were
+/// (`earlier`) are left out, so each try is judged by its own process alone.
+pub fn job_record_after<'a>(text: &'a str, job: &str, earlier: &[u32]) -> JobRecord<'a> {
     let mut spawned: Vec<u32> = Vec::new();
     for line in text.lines().filter(|line| line.contains(job)) {
         let named = spawned_pid(line).or_else(|| terminated_pid(line));
-        if let Some(pid) = named.filter(|pid| !spawned.contains(pid)) {
+        if let Some(pid) = named.filter(|pid| !spawned.contains(pid) && !earlier.contains(pid)) {
             spawned.push(pid);
         }
     }
@@ -426,9 +434,11 @@ pub fn job_record<'a>(text: &'a str, job: &str) -> JobRecord<'a> {
             && line.contains(&format!(":{pid}]"))
             && line.contains("termination reported by launchd")
     };
+    // Only the termination under the label says why the app ended. A
+    // syspolicyd line names a pid alone, and it also comes for an app that had
+    // already ended another way, so it proves nothing by itself.
     let killed_by_system = |line: &str, pid: u32| {
-        gatekeeper_kill(line, pid)
-            || (terminated(line, pid) && line.contains("termination reported by launchd (9, 8, "))
+        terminated(line, pid) && line.contains("termination reported by launchd (9, 8, ")
     };
     let exited = |line: &str, pid: u32| {
         line.contains(job)
@@ -518,10 +528,16 @@ pub enum SystemEnd {
 /// [`SystemEnd`] of a read of the system log (`Err` with why it failed) for the
 /// job label `job` ([`job_record`]).
 pub fn system_end(read: Result<&str, &str>, job: &str) -> SystemEnd {
+    system_end_after(read, job, &[])
+}
+
+/// [`system_end`] of a try that follows the tries whose pids are `earlier`
+/// ([`job_record_after`]).
+pub fn system_end_after(read: Result<&str, &str>, job: &str, earlier: &[u32]) -> SystemEnd {
     let Ok(text) = read else {
         return SystemEnd::NotKnown;
     };
-    let record = job_record(text, job);
+    let record = job_record_after(text, job, earlier);
     match record.killed {
         Some(pid) => SystemEnd::Killed(pid),
         None if record.ended => SystemEnd::NotKilled,
@@ -591,7 +607,12 @@ const SYSTEM_LOG_WITHIN: Duration = Duration::from_secs(15);
 /// # Errors
 /// `log show` could not run, failed, or ran past the bound.
 #[cfg(target_os = "macos")]
-fn system_log_since(opened: Instant, job: &str, until_ended: bool) -> Result<String, String> {
+fn system_log_since(
+    opened: Instant,
+    job: &str,
+    earlier: &[u32],
+    until_ended: bool,
+) -> Result<String, String> {
     let deadline = Instant::now() + SYSTEM_LOG_WITHIN;
     loop {
         let within = deadline.saturating_duration_since(Instant::now());
@@ -604,7 +625,7 @@ fn system_log_since(opened: Instant, job: &str, until_ended: bool) -> Result<Str
             ));
         }
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let settled = system_end(Ok(&text), job) != SystemEnd::NotKnown;
+        let settled = system_end_after(Ok(&text), job, earlier) != SystemEnd::NotKnown;
         let pause = Duration::from_millis(500);
         if !until_ended || settled || Instant::now() + pause >= deadline {
             return Ok(text);
@@ -2233,12 +2254,15 @@ fn open_once(app: &mut Reaped, plan: &Plan<'_>, kills: &[SystemKill]) -> Opened 
                 // Only a silent app after an `open` that ended well can be
                 // launched again, so only then is its end waited for.
                 let until_ended = status.success() && !wrote;
+                // A try after a kill has the earlier tries' label: their pids
+                // are never read as this try's.
+                let earlier: Vec<u32> = kills.iter().map(|kill| kill.pid).collect();
                 // The read costs a second or more, so no other gone app pays
                 // for it.
                 let read = if until_ended {
                     files
                         .clone()
-                        .and_then(|_| system_log_since(opened, &job, true))
+                        .and_then(|_| system_log_since(opened, &job, &earlier, true))
                 } else {
                     Err(NOT_LOOKED_UP.to_owned())
                 };
@@ -2259,7 +2283,7 @@ fn open_once(app: &mut Reaped, plan: &Plan<'_>, kills: &[SystemKill]) -> Opened 
                     app.output(),
                     found.trim()
                 );
-                let killed = match system_end(read, &job) {
+                let killed = match system_end_after(read, &job, &earlier) {
                     SystemEnd::Killed(pid) => Some(pid),
                     SystemEnd::NotKilled | SystemEnd::NotKnown => None,
                 };
@@ -2277,6 +2301,12 @@ fn open_once(app: &mut Reaped, plan: &Plan<'_>, kills: &[SystemKill]) -> Opened 
                     }
                     AfterGone::LaunchAgain => {
                         let pid = killed.expect("only a proven kill launches again");
+                        assert!(
+                            from_wrapper.is_empty(),
+                            "GATEKEEPER-KILL: {id}: the system killed pid {pid}, but {from_wrapper:?} \
+                             still run from the wrapper; refusing to launch again beside them. \
+                             The system log said:\n{system}"
+                        );
                         return Opened::KilledBySystem(SystemKill { pid, said: system });
                     }
                     AfterGone::Fail => {
