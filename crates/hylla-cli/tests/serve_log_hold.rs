@@ -4,14 +4,43 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 mod settings_rows;
 
-/// Turns a serve that never answers into a failure carrying its output, not a hung run.
-const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
+/// The whole exchange's deadline, from the spawn to the serve's exit: a serve that never
+/// answers, or never ends, is a failure carrying its output, not a hung run.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// The serve under test: ended when the test ends however it ends, so a failed assertion leaves
+/// no process behind.
+struct Serve(std::process::Child);
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        // Already ended, or ending: either way nothing is left to report from a drop.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Waits for the serve to end within what is left of `deadline`; `None` when it does not.
+fn ended_by(
+    child: &mut std::process::Child,
+    deadline: Instant,
+) -> Option<std::process::ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait().expect("ask whether the serve ended") {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 
 /// A tool no serve offers: rmcp writes the request before it routes it, so the call reaches the
 /// record under test, and it starts nothing on the machine.
@@ -33,15 +62,19 @@ fn a_tool_calls_arguments_reach_no_log_under_a_declared_debug() {
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
 
-    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
-        .env("HYLLA_DATA_DIR", &data_dir)
-        .env("RUST_LOG", "debug")
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn hylla serve");
+    let deadline = Instant::now() + DEADLINE;
+    let mut serve = Serve(
+        settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
+            .env("HYLLA_DATA_DIR", &data_dir)
+            .env("RUST_LOG", "debug")
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn hylla serve"),
+    );
+    let child = &mut serve.0;
 
     // Both streams drain on their own threads: DEBUG fills a pipe faster than one reader
     // waiting on the other stream empties it.
@@ -83,7 +116,7 @@ fn a_tool_calls_arguments_reach_no_log_under_a_declared_debug() {
     // where its DEBUG record of the request is written.
     let mut seen = Vec::new();
     let answered = loop {
-        match lines_rx.recv_timeout(ANSWER_DEADLINE) {
+        match lines_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(line) => {
                 let is_answer = serde_json::from_str::<Value>(&line)
                     .is_ok_and(|value| value.get("id") == Some(&json!(2)));
@@ -95,18 +128,25 @@ fn a_tool_calls_arguments_reach_no_log_under_a_declared_debug() {
             Err(_) => break false,
         }
     };
+    // With its input closed the serve ends by itself; one that does not is ended here, so the
+    // readers below reach the end of their streams either way.
     drop(stdin);
-    if !answered {
+    let status = ended_by(child, deadline);
+    if status.is_none() {
         // Already failing; a kill error would replace the output with a less useful message.
         let _ = child.kill();
+        let _ = child.wait();
     }
-    let status = child.wait().expect("wait for hylla serve");
     stdout_reader.join().expect("stdout reader");
     let stderr = stderr_reader.join().expect("stderr reader");
     assert!(
         answered,
-        "the serve never answered the tool call within {ANSWER_DEADLINE:?} ({status}):\nstdout:\n{}\nstderr:\n{stderr}",
+        "the serve never answered the tool call within {DEADLINE:?}:\nstdout:\n{}\nstderr:\n{stderr}",
         seen.join("\n")
+    );
+    assert!(
+        status.is_some(),
+        "the serve did not end within {DEADLINE:?} of its start once its input closed:\n{stderr}"
     );
 
     assert!(
