@@ -317,6 +317,69 @@ pub fn completion_identity(root: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"head": head, "tree": tree, "base": base}))
 }
 
+/// Only changes to contributor rules or inert documentation may advance the base mid-round.
+fn receipt_docs_path(path: &str) -> bool {
+    matches!(path, "AGENTS.md" | "constitutions/hylla.json")
+        || (path.starts_with(".claude/skills/") && path.ends_with("/SKILL.md"))
+        || (path.ends_with(".md")
+            && (path.starts_with("docs/") || !path.contains('/'))
+            && !crate::gate_map::READS
+                .iter()
+                .any(|(_, input)| *input == path)
+            && crate::gate_map::rule_for(path).is_some_and(crate::gate_map::is_prose))
+}
+
+/// Inspect each landing on main, not just the net diff: a later revert cannot hide a code move.
+fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<bool> {
+    if !std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", old, new])
+        .current_dir(root)
+        .status()?
+        .success()
+    {
+        return Ok(false);
+    }
+    let mut tip = new.to_owned();
+    let mut changed = false;
+    while tip != old {
+        let Some(parent) = ci_job::git(root, &["rev-parse", "--verify", &format!("{tip}^1")])?
+        else {
+            return Ok(false);
+        };
+        let diff = std::process::Command::new("git")
+            .args([
+                "diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                &parent,
+                &tip,
+                "--",
+            ])
+            .current_dir(root)
+            .output()?;
+        if !diff.status.success() {
+            return Ok(false);
+        }
+        if diff.stdout.is_empty() {
+            tip = parent;
+            continue;
+        }
+        let names = diff
+            .stdout
+            .strip_suffix(&[0])
+            .context("incomplete base diff")?;
+        for name in names.split(|byte| *byte == 0) {
+            if !receipt_docs_path(std::str::from_utf8(name)?) {
+                return Ok(false);
+            }
+            changed = true;
+        }
+        tip = parent;
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 pub fn record_changed(
     root: &Path,
@@ -339,13 +402,25 @@ pub(crate) fn record_changed_reusing(
     passed_by: &[serde_json::Value],
     reruns: &[serde_json::Value],
 ) -> Result<PathBuf> {
-    if completion_identity(root)? != *before {
+    let after = completion_identity(root)?;
+    let old_base = before["base"]
+        .as_str()
+        .context("receipt has no starting base")?;
+    let new_base = after["base"]
+        .as_str()
+        .context("receipt has no observed base")?;
+    if after["head"] != before["head"]
+        || after["tree"] != before["tree"]
+        || (old_base != new_base && !docs_base_advance(root, old_base, new_base)?)
+    {
         bail!("changed-job receipt: HEAD, tree or origin/main moved during the run");
     }
-    if let Some(producer) = scope.get("recipe_producer")
-        && (producer["identity"] != *before || *producer != recipe_producer(root)?)
-    {
-        bail!("changed-job receipt: recipe identity or actual toolchain moved during the run");
+    if let Some(producer) = scope.get("recipe_producer") {
+        let mut expected = producer.clone();
+        expected["identity"] = after.clone();
+        if producer["identity"] != *before || expected != recipe_producer(root)? {
+            bail!("changed-job receipt: recipe identity or actual toolchain moved during the run");
+        }
     }
     let head = before["head"].as_str().context("receipt has no HEAD")?;
     let parent = dir(root)?;
@@ -360,6 +435,11 @@ pub(crate) fn record_changed_reusing(
     });
     std::fs::write(&tmp, serde_json::to_string_pretty(&doc)? + "\n")?;
     std::fs::rename(&tmp, &path)?;
+    if old_base != new_base {
+        println!(
+            "receipt pinned to tested base {old_base}; origin/main advanced to {new_base} by docs or rules only"
+        );
+    }
     Ok(path)
 }
 
@@ -865,6 +945,62 @@ mod tests {
         let now = completion_identity(root).unwrap();
         git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         assert!(record_changed(root, &now, &scope, &["test"]).is_err());
+    }
+
+    #[test]
+    fn base_advance_accepts_rules_but_refuses_reverted_code_and_rewinds() {
+        let d = repo();
+        let root = d.path();
+        let start = git(root, &["rev-parse", "HEAD"]);
+        std::fs::create_dir(root.join("constitutions")).unwrap();
+        std::fs::write(root.join("constitutions/hylla.json"), "{}\n").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "rules\n").unwrap();
+        git(root, &["add", "AGENTS.md", "constitutions/hylla.json"]);
+        git(root, &["commit", "-qm", "rules"]);
+        let rules = git(root, &["rev-parse", "HEAD"]);
+        assert!(docs_base_advance(root, &start, &rules).unwrap());
+        assert!(!docs_base_advance(root, &rules, &start).unwrap());
+        std::fs::write(root.join("tool.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "more rules\n").unwrap();
+        git(root, &["add", "AGENTS.md", "tool.rs"]);
+        git(root, &["commit", "-qm", "mixed"]);
+        let mixed = git(root, &["rev-parse", "HEAD"]);
+        assert!(!docs_base_advance(root, &start, &mixed).unwrap());
+        git(root, &["revert", "--no-edit", &mixed]);
+        let reverted = git(root, &["rev-parse", "HEAD"]);
+        assert!(!docs_base_advance(root, &start, &reverted).unwrap());
+    }
+
+    #[test]
+    fn docs_only_base_advance_keeps_receipt_pinned_to_tested_inputs() {
+        let d = repo();
+        let root = d.path();
+        let base = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["update-ref", "refs/remotes/origin/main", &base]);
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/guide.md"), "# Guide\n").unwrap();
+        git(root, &["add", "docs/guide.md"]);
+        git(root, &["commit", "-qm", "docs"]);
+        let docs = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["checkout", "-qb", "batch", &base]);
+        std::fs::write(root.join("a.txt"), "batch\n").unwrap();
+        git(root, &["commit", "-qam", "batch"]);
+
+        let before = completion_identity(root).unwrap();
+        let scope = serde_json::json!({
+            "merge_base": base, "backend_base": base, "recipe_producer": recipe_producer(root).unwrap(),
+        });
+        git(
+            root,
+            &["update-ref", "refs/remotes/origin/main", &docs, &base],
+        );
+        let path = record_changed(root, &before, &scope, &["test"]).unwrap();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(receipt["head"], before["head"]);
+        assert_eq!(receipt["tree"], before["tree"]);
+        assert_eq!(receipt["base"], base);
+        assert_eq!(receipt["scope"], scope);
     }
 
     /// The receipt names each test a job passed only by its reruns; a run with none writes an
