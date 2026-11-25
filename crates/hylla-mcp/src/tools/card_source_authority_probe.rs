@@ -3512,12 +3512,13 @@ const LINE_ROUTES: [&str; 6] = [
 ];
 
 /// The other board tools. None of their output types holds a thread line.
-const NO_LINE_ROUTES: [&str; 27] = [
+const NO_LINE_ROUTES: [&str; 28] = [
     "hylla_board_batch",
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_embed_failed",
     "hylla_board_embed_retry",
+    "hylla_board_name_remove",
     "hylla_board_purge_archived",
     "hylla_card_ack",
     "hylla_card_ack_batch",
@@ -5880,6 +5881,16 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
             .await;
         replies.push(("hylla_board_batch", said(batched)));
     }
+    // A name names no card, so the walk reaches the route with one that is on no board.
+    replies.push((
+        "hylla_board_name_remove",
+        said(
+            orch.run_board_name_remove(crate::tools::board_name::BoardNameRemoveParams {
+                name: "nobody".to_owned(),
+            })
+            .await,
+        ),
+    ));
 
     let reached: BTreeSet<&str> = replies.iter().map(|(route, _)| *route).collect();
     let listed: BTreeSet<&str> = LINE_ROUTES.into_iter().chain(NO_LINE_ROUTES).collect();

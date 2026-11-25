@@ -317,6 +317,21 @@ impl Store {
         }
     }
 
+    /// A folder under the data root that holds a stand-in of the shipped start line's program,
+    /// made on first use, so the check finds the program.
+    fn program_folder(&self) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = PathBuf::from(self.dirs.root.path.as_str()).join("bin");
+        let program = folder.join("claude");
+        if !program.exists() {
+            std::fs::create_dir_all(&folder).expect("make the program folder");
+            std::fs::write(&program, "#!/bin/sh\n").expect("write the stand-in program");
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("make the stand-in program runnable");
+        }
+        folder
+    }
+
     /// What a launch's records take, with jobs going to `run`: a fresh admission read, no host,
     /// a start folder Hylla did not make, and no working folder.
     fn one(&self, run: RunRecordJob) -> OneStart {
@@ -336,7 +351,7 @@ impl Store {
                 dirs: self.dirs.clone(),
                 home: Some(PathBuf::from(self.dirs.root.path.as_str()).join("home")),
                 program: GateProgram::new("/fixture/hylla").expect("an absolute program"),
-                search_path: None,
+                search_path: Some(self.program_folder().into_os_string()),
             },
             run,
             wait: CALL,
@@ -832,17 +847,20 @@ fn a_start_for_another_type_or_an_unstored_type_is_refused_and_saves_nothing() {
     );
     assert_eq!(
         starts.check_start("another-type", PROMPT, &[]),
-        Err(StartRefused)
+        Err(StartRefused::OtherType)
     );
 
     let unstored = place.request("no-such-type", Some(NAME));
     let starts = store.starts(&exec, &unstored);
     assert_eq!(
         starts.check_start("no-such-type", PROMPT, &[]),
-        Err(StartRefused)
+        Err(StartRefused::NoSuchType)
     );
     let launch = launched(unstored, starts);
-    assert_eq!(launch, Launch::Refused(Refusal::StartRefused));
+    assert_eq!(
+        launch,
+        Launch::Refused(Refusal::Start(StartRefused::NoSuchType))
+    );
     place.nothing_made();
     assert!(store.held(&exec).is_empty());
     assert!(store.given(&exec).is_empty());
@@ -868,9 +886,15 @@ fn a_prompt_the_start_line_has_no_place_for_is_refused_before_anything_is_saved_
     let quiet = store.quiet_type(&exec);
     let request = place.request(&quiet, Some(NAME));
     let starts = store.starts(&exec, &request);
-    assert_eq!(starts.check_start(&quiet, PROMPT, &[]), Err(StartRefused));
+    assert_eq!(
+        starts.check_start(&quiet, PROMPT, &[]),
+        Err(StartRefused::NoPromptPlace)
+    );
     let launch = launched(request, starts);
-    assert_eq!(launch, Launch::Refused(Refusal::StartRefused));
+    assert_eq!(
+        launch,
+        Launch::Refused(Refusal::Start(StartRefused::NoPromptPlace))
+    );
     place.nothing_made();
     assert!(store.held(&exec).is_empty());
     assert!(store.given(&exec).is_empty());
@@ -934,7 +958,7 @@ fn a_type_whose_name_went_to_another_type_during_the_check_is_refused() {
 
     assert_eq!(
         checking.join().expect("the checking thread"),
-        Err(StartRefused)
+        Err(StartRefused::TypeChanged)
     );
     assert!(store.held(&exec).is_empty());
     assert!(store.given(&exec).is_empty());
@@ -1020,7 +1044,7 @@ fn a_runner_that_panics_or_drops_the_job_is_a_refusal_and_saves_nothing() {
         let starts = SettingsStarts::new(store.one(run), &request);
         assert_eq!(
             starts.check_start(&store.type_id, PROMPT, &[]),
-            Err(StartRefused),
+            Err(StartRefused::NoAnswer),
             "{how}"
         );
         assert_eq!(
