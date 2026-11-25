@@ -957,7 +957,26 @@ async fn the_board_aliases_are_read_set_and_reset() {
 fn an_unknown_key_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let stderr = refused(dir.path(), "notfy", "{}");
-    assert!(stderr.contains("not a settings row"), "{stderr}");
+    assert!(stderr.contains("`notfy` is not a settings row"), "{stderr}");
+}
+
+/// A key that names no row and holds key-like text is refused by `get` and by `set` without
+/// the text being shown: the fixed label `<key>` stands for it.
+///
+/// Red: in `classify` in `crates/hylla-cli/src/cmd/settings.rs`, in the last `bail!`, change
+/// `settings_key_shown(key),` to `key,`.
+#[test]
+fn an_unknown_key_that_holds_key_like_text_is_refused_and_never_shown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+    for args in [
+        vec!["get", typed.as_str()],
+        vec!["set", typed.as_str(), "{}"],
+    ] {
+        let said = failed_output(dir.path(), &args);
+        assert!(!said.contains(&typed), "{said}");
+        assert!(said.contains("`<key>` is not a settings row"), "{said}");
+    }
 }
 
 /// The language-server session bounds are read, set field by field and reset
@@ -1207,7 +1226,7 @@ fn key_like_component_key() -> (String, String) {
 /// part: a fixed label stands for the key. A refused set of a real component names its key.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm's start
-/// component branch, change `let shown = start_row_key_shown(&key);` to `let shown = &key;`.
+/// component branch, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_set_of_a_start_component_never_shows_key_like_text_in_its_key() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1237,7 +1256,7 @@ async fn a_refused_set_of_a_start_component_never_shows_key_like_text_in_its_key
 /// part. A failed get of a well-named component that does not exist names its key.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Get` arm, change
-/// `format!("read \`{}\`", start_row_key_shown(&key))` to `format!("read \`{key}\`")`.
+/// `format!("read \`{}\`", settings_key_shown(&key))` to `format!("read \`{key}\`")`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_get_of_a_start_component_never_shows_key_like_text_in_its_key() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1264,7 +1283,7 @@ async fn a_failed_get_of_a_start_component_never_shows_key_like_text_in_its_key(
 /// typed in the key's name part.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, where the
-/// file is read, change `let shown = start_row_key_shown(&key);` to `let shown = &key;`.
+/// file is read, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
 #[test]
 fn a_set_from_an_unreadable_file_never_shows_key_like_text_in_a_start_component_key() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1332,7 +1351,7 @@ fn key_like_profile_key() -> (String, String) {
 /// a fixed label stands for the key. A refused set of a real profile names its key.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm's start
-/// profile branch, change `let shown = start_row_key_shown(&key);` to `let shown = &key;`.
+/// profile branch, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_set_of_a_start_profile_never_shows_key_like_text_in_its_key() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1365,7 +1384,7 @@ async fn a_refused_set_of_a_start_profile_never_shows_key_like_text_in_its_key()
 /// A failed get of a well-named profile that does not exist names its key.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Get` arm's start
-/// profile branch, change `format!("read \`{}\`", start_row_key_shown(&key))` to
+/// profile branch, change `format!("read \`{}\`", settings_key_shown(&key))` to
 /// `format!("read \`{key}\`")`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_get_of_a_start_profile_never_shows_key_like_text_in_its_key() {

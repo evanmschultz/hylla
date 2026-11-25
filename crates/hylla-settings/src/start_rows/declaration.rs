@@ -71,11 +71,15 @@ impl Row {
     }
 }
 
-/// The settings key `key` as a message may show it. The name part of a start component's or
-/// start profile's key is typed text: when it is no row name, a fixed label stands for the
-/// whole key, so key-like text typed there is never shown. Every other key is shown as given.
+/// What a message shows for a key that holds key-like text and names no start row.
+const KEY_NOT_SHOWN: &str = "<key>";
+
+/// The settings key `key` as a message may show it. A key is typed text, so key-like text in
+/// it is never shown. The key of a start component or a start profile whose name part is no
+/// row name is shown as a fixed label of its kind. Any other key that holds key-like text is
+/// shown as `<key>`. Every other key is shown as given.
 #[must_use]
-pub fn start_row_key_shown(key: &str) -> &str {
+pub fn settings_key_shown(key: &str) -> &str {
     for row in [Row::Component, Row::Profile] {
         if let Some(name) = key.strip_prefix(row.prefix()) {
             return if row_name(row, name).is_ok() {
@@ -85,7 +89,11 @@ pub fn start_row_key_shown(key: &str) -> &str {
             };
         }
     }
-    key
+    if key_like(key).is_some() {
+        KEY_NOT_SHOWN
+    } else {
+        key
+    }
 }
 
 /// What a set of a start row's declaration did.
@@ -398,23 +406,35 @@ mod tests {
     /// A start component's key is shown as given only when its name part is a component name;
     /// any other name part gives the fixed label. A key of another row is shown as given.
     ///
-    /// Red: in `start_row_key_shown`, change `if row_name(row, name).is_ok() {` to `if true {`.
+    /// Red: in `settings_key_shown`, change `if row_name(row, name).is_ok() {` to `if true {`.
     #[test]
     fn a_key_whose_name_part_is_no_component_name_is_shown_as_a_fixed_label() {
         let secret = format!("sk-ant-{}", "FAKEfake0".repeat(3));
         for name in [secret.as_str(), ""] {
             let key = format!("{START_COMPONENT_KEY_PREFIX}{name}");
             assert_eq!(
-                start_row_key_shown(&key),
+                settings_key_shown(&key),
                 "start_components/<name>",
                 "{name:?}"
             );
         }
         assert_eq!(
-            start_row_key_shown("start_components/claude-program"),
+            settings_key_shown("start_components/claude-program"),
             "start_components/claude-program"
         );
-        assert_eq!(start_row_key_shown("board.aliases"), "board.aliases");
+        assert_eq!(settings_key_shown("board.aliases"), "board.aliases");
+    }
+
+    /// A key of no start row that holds key-like text, alone or after a row prefix, is shown
+    /// as the fixed label `<key>`.
+    ///
+    /// Red: in `settings_key_shown`, change `if key_like(key).is_some() {` to `if false {`.
+    #[test]
+    fn a_key_of_no_start_row_that_holds_key_like_text_is_shown_as_a_fixed_label() {
+        let secret = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+        assert_eq!(settings_key_shown(&secret), "<key>");
+        assert_eq!(settings_key_shown(&format!("providers.{secret}")), "<key>");
+        assert_eq!(settings_key_shown("notfy"), "notfy");
     }
 
     /// A refused declaration whose parser words would quote key-like text shows only where the
@@ -449,13 +469,13 @@ mod tests {
         for name in [secret.as_str(), ""] {
             let key = format!("{START_PROFILE_KEY_PREFIX}{name}");
             assert_eq!(
-                start_row_key_shown(&key),
+                settings_key_shown(&key),
                 "start_profiles/<name>",
                 "{name:?}"
             );
         }
         assert_eq!(
-            start_row_key_shown("start_profiles/claude-code"),
+            settings_key_shown("start_profiles/claude-code"),
             "start_profiles/claude-code"
         );
     }

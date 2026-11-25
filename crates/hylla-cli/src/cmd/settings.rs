@@ -24,10 +24,10 @@ use hylla_settings::{
     LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
     PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, START_COMPONENT_KEY_PREFIX,
     START_PROFILE_KEY_PREFIX, SettingsDb, ShippedDifference, VIEW_AND_TYPE, model_setting_key,
-    provider_setting_key, shipped_attachment_limits, shipped_board_aliases,
+    provider_setting_key, settings_key_shown, shipped_attachment_limits, shipped_board_aliases,
     shipped_board_fresh_or_kept, shipped_board_queue, shipped_board_recipients,
     shipped_board_sessions, shipped_board_settled, shipped_lsp_session_bounds,
-    shipped_lsp_session_pool, start_row_key_shown,
+    shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -476,13 +476,14 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     }
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
-        "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
+        "`{}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
          {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
          {BOARD_FRESH_OR_KEPT_KEY}, {BOARD_SETTLED_KEY}, {BOARD_QUEUE_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
          lagom.policy.<name>, deny_set.<name>, start_components/<name> or \
          start_profiles/<name>",
+        settings_key_shown(key),
         components.join(", ")
     )
 }
@@ -645,12 +646,12 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             let value = match (value, file) {
                 (Some(value), None) => value,
                 (None, Some(file)) => std::fs::read_to_string(&file).with_context(|| {
-                    let shown = start_row_key_shown(&key);
+                    let shown = settings_key_shown(&key);
                     format!("read {file} for `{shown}`; nothing was written")
                 })?,
                 _ => bail!(
                     "give `{}` a JSON value or --file, one of them; nothing was written",
-                    start_row_key_shown(&key)
+                    settings_key_shown(&key)
                 ),
             };
             let expected = analogy_expected(&key, expected, "written")?;
@@ -732,7 +733,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .start_component_set_declaration(name, &value)
                     .await
                     .with_context(|| {
-                        let shown = start_row_key_shown(&key);
+                        let shown = settings_key_shown(&key);
                         format!("refused `{shown}`; nothing was written")
                     })?;
                 let (stored, made) = (set.stored, set.made);
@@ -744,7 +745,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .start_profile_set_declaration(name, &value)
                     .await
                     .with_context(|| {
-                        let shown = start_row_key_shown(&key);
+                        let shown = settings_key_shown(&key);
                         format!("refused `{shown}`; nothing was written")
                     })?;
                 let (stored, made) = (set.stored, set.made);
@@ -773,12 +774,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
-            let patch: Json = serde_json::from_str(&value)
-                .with_context(|| format!("`{key}`: the value is not JSON"))?;
+            let patch: Json = serde_json::from_str(&value).with_context(|| {
+                format!("`{}`: the value is not JSON", settings_key_shown(&key))
+            })?;
             let db = common::open_settings_db(env).await?;
-            let stored = set(&db, &key, &patch)
-                .await
-                .with_context(|| format!("refused `{key}`; nothing was written"))?;
+            let stored = set(&db, &key, &patch).await.with_context(|| {
+                let shown = settings_key_shown(&key);
+                format!("refused `{shown}`; nothing was written")
+            })?;
             Ok(SettingsReport::Set { key, stored })
         }
         SettingsAction::Get { key } => {
@@ -817,7 +820,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 let row = db
                     .start_component_declaration(name)
                     .await
-                    .with_context(|| format!("read `{}`", start_row_key_shown(&key)))?;
+                    .with_context(|| format!("read `{}`", settings_key_shown(&key)))?;
                 let source = Some(format!("settings:{key}"));
                 return Ok(SettingsReport::GetWhole { key, row, source });
             }
@@ -826,7 +829,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 let row = db
                     .start_profile_declaration(name)
                     .await
-                    .with_context(|| format!("read `{}`", start_row_key_shown(&key)))?;
+                    .with_context(|| format!("read `{}`", settings_key_shown(&key)))?;
                 let source = Some(format!("settings:{key}"));
                 return Ok(SettingsReport::GetWhole { key, row, source });
             }

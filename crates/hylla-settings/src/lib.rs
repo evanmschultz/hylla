@@ -261,7 +261,7 @@ pub use start_rows::{
     AgentTypeStartLine, AgentTypeStartLineError, LineSource, LineWord, ProfileFault,
     ProfileFaultKind, START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartComponent,
     StartEntry, StartPart, StartProfile, StartRowSet, StartRowsError, StartRowsHeldBack,
-    StartRowsSeed, StartWord, start_row_key_shown,
+    StartRowsSeed, StartWord, settings_key_shown,
 };
 pub use terminal_sessions::{
     TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,

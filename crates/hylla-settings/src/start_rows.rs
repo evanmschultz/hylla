@@ -42,7 +42,7 @@ mod declaration;
 mod shipped;
 
 pub use declaration::{
-    START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartRowSet, start_row_key_shown,
+    START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartRowSet, settings_key_shown,
 };
 pub(crate) use shipped::{
     START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET, shipped_start_profile_names,
