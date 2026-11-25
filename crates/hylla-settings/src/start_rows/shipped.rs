@@ -1782,8 +1782,8 @@ mod tests {
 
     /// Every shipped type whose profile is `claude-code` fills its line with its own model when
     /// the caller gives none: `--model`, then the type's model, from the `claude-model` place.
-    /// The shipped models are pinned: builder `claude-fable-5-2`, researcher
-    /// `claude-opus-5-5`. A model the caller gives wins over the type's own. The control is the
+    /// The shipped models are pinned: builder and researcher `claude-opus-5-5`. A model the
+    /// caller gives wins over the type's own. The control is the
     /// orch, which names no start profile and no model.
     ///
     /// Red: in `SettingsDb::agent_type_start_line`, change
@@ -1825,12 +1825,12 @@ mod tests {
         assert_eq!(
             filled,
             [
-                ("builder", "claude-fable-5-2"),
+                ("builder", "claude-opus-5-5"),
                 ("researcher", "claude-opus-5-5"),
             ]
         );
         let given = Values {
-            model: Some("claude-opus-5-5"),
+            model: Some("claude-fable-5-2"),
             ..fable9_values()
         };
         let line = db
@@ -1844,7 +1844,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no --model in {words:?}"));
         assert_eq!(
             words.get(at + 1),
-            Some(&("claude-model", "claude-opus-5-5")),
+            Some(&("claude-model", "claude-fable-5-2")),
             "the caller's model wins"
         );
         let orch = types

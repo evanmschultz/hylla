@@ -776,7 +776,7 @@ mod tests {
         assert_eq!(
             models,
             [
-                ("builder".to_owned(), "claude-fable-5-2".to_owned()),
+                ("builder".to_owned(), "claude-opus-5-5".to_owned()),
                 ("researcher".to_owned(), "claude-opus-5-5".to_owned()),
                 ("orch".to_owned(), String::new()),
             ]

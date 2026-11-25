@@ -13,7 +13,7 @@
       "working_folder_rule": "",
       "when_cut_off": "bring_back",
       "fresh_or_kept": "follow_board",
-      "model": "claude-fable-5-2"
+      "model": "claude-opus-5-5"
     },
     "previously_shipped": [
       {

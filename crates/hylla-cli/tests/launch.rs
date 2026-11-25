@@ -943,7 +943,7 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
         "claude-name: \"--name\"",
         "claude-name: \"{name}\"",
         "claude-model: \"--model\"",
-        "claude-model: \"claude-fable-5-2\"",
+        "claude-model: \"claude-opus-5-5\"",
         "claude-permission-mode: \"--permission-mode\"",
         "claude-permission-mode: \"auto\"",
         "claude-agent-type: \"--append-system-prompt\"",

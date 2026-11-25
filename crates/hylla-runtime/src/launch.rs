@@ -5005,7 +5005,7 @@ mod tests {
                 "claude-name: \"--name\"",
                 "claude-name: \"{name}\"",
                 "claude-model: \"--model\"",
-                "claude-model: \"claude-fable-5-2\"",
+                "claude-model: \"claude-opus-5-5\"",
                 "claude-permission-mode: \"--permission-mode\"",
                 "claude-permission-mode: \"auto\"",
                 "claude-agent-type: \"--append-system-prompt\"",
