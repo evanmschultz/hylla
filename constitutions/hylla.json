@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "e94c9191214d940f0bc5cca4b7b2c3ecc7c6178468ca579b31962aaaf9a62a50",
+  "digest": "1ed7ef9f2657fa93060802ee8255f3caf2ed67679e628e515652090dc3ed21c3",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -236,7 +236,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.\n\nBefore every gate round, run the format check and the lock-file check of all three cargo workspaces (the repository root, `app/src-tauri` and `mobile/src-tauri`), so a round never fails late on formatting or a stale lock file. This line goes when the gate does it itself.",
+          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs. One exception to exit 0: a round whose every job passed, and whose only failure is the gate tool's \"main moved\" line after a docs or rules change landed during the round, counts as passed, neither red nor stale; orch names it in the landing note.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.\n\nBefore every gate round, run the format check and the lock-file check of all three cargo workspaces (the repository root, `app/src-tauri` and `mobile/src-tauri`), so a round never fails late on formatting or a stale lock file. This line goes when the gate does it itself.",
           "source": "card constitution-orch-land-draft"
         },
         {
