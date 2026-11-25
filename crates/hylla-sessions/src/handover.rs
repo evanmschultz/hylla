@@ -709,8 +709,13 @@ fn spawn_new(
     if let Some(point) = hylla_config::sessions_env::sessions_test_faults() {
         cmd.env(FAULT_ENV, point);
     }
+    #[cfg(debug_assertions)]
+    let lifetime = crate::fixture::adopted();
     // SAFETY: runs in the forked child before exec and calls only dup2 and
-    // fcntl, both async-signal-safe.
+    // fcntl, both async-signal-safe. In a debug build that holds a test's
+    // lifetime channel, it also clears close-on-exec on that channel's
+    // descriptor with fcntl, and whether it holds that channel was read
+    // before the fork. That call is the forked child's, as it requires.
     unsafe {
         cmd.pre_exec(move || {
             if theirs_fd == CHANNEL_FD {
@@ -722,6 +727,10 @@ fn spawn_new(
                 }
             } else if libc::dup2(theirs_fd, CHANNEL_FD) == -1 {
                 return Err(io::Error::last_os_error());
+            }
+            #[cfg(debug_assertions)]
+            if lifetime {
+                crate::fixture::place_in_child()?;
             }
             Ok(())
         });

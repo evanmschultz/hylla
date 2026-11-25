@@ -26,14 +26,17 @@ pub struct Template<'a> {
     pub components: &'a [Component<'a>],
 }
 
-/// A filled line: the words [`Template::words`] gives, and where a caller's
-/// extra words may go.
+/// A filled line: the words [`Template::words`] gives, how many of them are
+/// wrappers, and where a caller's extra words may go.
 ///
 /// It has no `Debug` form: a filled word may hold the first prompt, and a
 /// `Debug` form ends up in logs.
 pub struct Filled {
     /// Each word with the index of the place it came from.
     pub words: Vec<(usize, String)>,
+    /// How many words at the start of `words` are wrapper words, which stand
+    /// before the program word: see [`Template::wrappers`].
+    pub wrappers: usize,
     /// The index in `words` of the first word of what guards the first prompt:
     /// the literal `--` before it; else the listed one-value flag whose value
     /// it follows; else the prompt word itself. Words put there leave the
@@ -90,8 +93,8 @@ pub enum Location {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The first word is not `claude` or `codex` as literal text: see
-    /// [`Template::validate`].
+    /// The first place does not hold `claude` or `codex` as literal text,
+    /// alone or after wrapper words: see [`Template::validate`].
     Program,
     Nul,
     /// The before text is not plain `NAME=value` words: see
@@ -211,8 +214,12 @@ pub fn check_words(words: &[Argument<'_>]) -> Result<(), ArgumentError> {
     Ok(())
 }
 
-/// The programs a start profile may run, spelled as their first word: the two Hylla knows.
+/// The programs a start profile may run, spelled as their program word: the two Hylla knows.
 pub const PROGRAMS: &[&str] = &["claude", "codex"];
+
+/// The signs a wrapper word may hold after its first byte, besides ASCII letters, digits
+/// and `_`.
+const WRAPPER_SIGNS: &[u8] = b"._+-";
 
 /// The `(program, flag)` pairs whose flag takes exactly one value, so a first prompt typed
 /// right after that value is the program's prompt and no more of the flag. Each pair states
@@ -278,6 +285,19 @@ fn program_of(word: Argument<'_>) -> Option<&'static str> {
         .find(|program| leading_literal_bytes(word).eq(program.bytes()))
 }
 
+/// Whether `word` may stand before the program word as a wrapper: a plain program name.
+/// It is literal text, its bytes are `[A-Za-z0-9_][A-Za-z0-9_.+-]*`, and it is not itself
+/// one of [`PROGRAMS`]. A wrapper is a program that runs the words after it; Hylla starts
+/// the first one and hands it the rest.
+fn wrapper_word(word: Argument<'_>) -> bool {
+    if !word.iter().all(|part| matches!(part, Part::Text(_))) || program_of(word).is_some() {
+        return false;
+    }
+    let mut bytes = leading_literal_bytes(word);
+    let plain = |b: u8| word_byte(b) || WRAPPER_SIGNS.contains(&b);
+    bytes.next().is_some_and(word_byte) && bytes.all(plain)
+}
+
 /// Whether `word` is a literal flag that [`ONE_VALUE_FLAGS`] lists for `program`.
 fn one_value_flag(program: &str, word: Argument<'_>) -> bool {
     word.iter().all(|part| matches!(part, Part::Text(_)))
@@ -335,15 +355,37 @@ fn needs_separator(word: Argument<'_>) -> bool {
 }
 
 impl Template<'_> {
-    /// The program the first place names: its first word, when that place is
-    /// required and the word is one of [`PROGRAMS`] as literal text.
-    fn program(&self) -> Option<&'static str> {
+    /// How many wrapper words stand before the program word, and the program:
+    /// the first word of the required first place that is not a [`wrapper_word`],
+    /// when it is one of [`PROGRAMS`] as literal text.
+    fn program_at(&self) -> Option<(usize, &'static str)> {
+        let words = self.components.first().filter(|c| !c.optional)?.words;
+        let wrappers = self.leading_wrappers();
+        let program = words.get(wrappers).copied().and_then(program_of)?;
+        Some((wrappers, program))
+    }
+
+    /// How many words at the start of the required first place are [`wrapper_word`]s,
+    /// whether or not a program word follows them; 0 when there is no required first place.
+    pub(crate) fn leading_wrappers(&self) -> usize {
         self.components
             .first()
             .filter(|c| !c.optional)
-            .and_then(|c| c.words.first())
-            .copied()
-            .and_then(program_of)
+            .map_or(0, |c| {
+                c.words.iter().take_while(|word| wrapper_word(word)).count()
+            })
+    }
+
+    /// The program the first place names, alone or after wrapper words.
+    fn program(&self) -> Option<&'static str> {
+        self.program_at().map(|(_, program)| program)
+    }
+
+    /// How many wrapper words stand before the program word in the first place,
+    /// in order; 0 when the line names no program.
+    #[must_use]
+    pub fn wrappers(&self) -> usize {
+        self.program_at().map_or(0, |(wrappers, _)| wrappers)
     }
 
     /// Whether word `w` of place `c` is the last word of the whole line.
@@ -401,8 +443,11 @@ impl Template<'_> {
     /// The before text is empty or `NAME=value` words joined by single
     /// spaces: `NAME` is ASCII letters, digits and `_`, not led by a digit;
     /// `value` is ASCII letters, digits and `_ . / : , + @ -`, and may start
-    /// with `$HOME` alone or before a `/`. The first place is required and
-    /// its first word is exactly one of [`PROGRAMS`], as literal text.
+    /// with `$HOME` alone or before a `/`. The first place is required. It
+    /// starts with zero or more wrapper words, each a plain program name that
+    /// is not one of [`PROGRAMS`] (`[A-Za-z0-9_][A-Za-z0-9_.+-]*`, as literal
+    /// text), then the program word, exactly one of [`PROGRAMS`], as literal
+    /// text.
     ///
     /// A word that holds the first prompt needs a literal `--` before it, or
     /// is a `--flag=` word, or is the last word of the line, as a person types
@@ -510,7 +555,7 @@ impl Template<'_> {
     pub fn fill(&self, values: &Values<'_>) -> Result<Filled, ArgumentError> {
         self.validate()?;
         values.validate()?;
-        let Some(program) = self.program() else {
+        let Some((wrappers, program)) = self.program_at() else {
             return Err(Location::Argument(0, 0).error(Failure::Program));
         };
         let mut total = self.fixed_size()?;
@@ -570,6 +615,7 @@ impl Template<'_> {
         }
         Ok(Filled {
             words: out,
+            wrappers,
             extra_at,
         })
     }
