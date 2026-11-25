@@ -182,6 +182,17 @@ When a write stops work its session is running, the queue tells that session:
 - A session that moves or archives its own row's card gets none for that row: it
   made the stop. The move's author is what says so, and any other route still sends
   a line.
+- A session whose serve has a board channel, moving a card where it has unfinished
+  duties to a releasing column such as Done, finishes those duties instead, in the
+  move's own write. They are not stopped, so no stop line goes for them, and the
+  work that waited on them is handed over at once. The move refuses, and nothing
+  lands, when one of those duties was never started, is on hold, or still waits on
+  a blocker, or when the move's author is not the serve's own name. A serve whose
+  name the queue holds finishes only when it is the holder's own serve. No serve
+  finishes when the board's queue cannot be read or its names do not agree.
+- A duty whose card is in a releasing column does not block the work that waits
+  on it, whoever moved the card there. A move by anyone else still stops that duty.
+  The card moved back out blocks that work again.
 
 A column turning public or private is a settings write. It sends nothing and writes no
 row. The read shows the change at once.
