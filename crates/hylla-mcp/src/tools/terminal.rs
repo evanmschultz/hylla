@@ -593,9 +593,8 @@ impl HyllaServer {
         name = "hylla_agent_launch",
         description = "Launches an agent of the named type in a new tab of the desktop, under a \
                        free board name, in an absolute folder, and tells it the prompt first. \
-                       Only a session whose minted limit keeps this tool may call it, or a serve \
-                       started by hand that holds the board queue's holds_by name by its live \
-                       lock. launch-unknown means it may have started: hylla_terminal_list shows \
+                       Only a serve that holds the board queue's holds_by name by its live lock \
+                       may call it. launch-unknown means it may have started: hylla_terminal_list shows \
                        a terminal named for it if it did. Never launch again under a new name."
     )]
     async fn hylla_agent_launch_tool(
