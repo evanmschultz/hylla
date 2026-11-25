@@ -6,6 +6,7 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod address;
+mod agents_running;
 mod archive_purge;
 mod assignment;
 mod attachment;
@@ -41,7 +42,12 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use address::{
-    AddressError, NOT_HELD_NOTE, NOT_READ_NOTE, Unheld, address, board_locks, names_held, not_held,
+    AddressError, Addressed, NOT_ALIVE_REASON, NOT_HELD_NOTE, NOT_READ_NOTE, SKIPPED_NOTE,
+    SendTerms, address_message, board_locks, names_held, reply_to_asker, send_locks,
+};
+pub use agents_running::{
+    AGENTS_UNREAD_NOTE, AgentHolding, AgentRunning, AgentsDetail, AgentsRunning,
+    AgentsRunningError, NOBODY_RUNNING, PINNED_NOT_LISTED, RowHeld, agents_running,
 };
 pub use archive_purge::{
     ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
