@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "6740f29d39fa94d66919facd0d5d0c555ef9221be39a7ce66187705bf1ea7b54",
+  "digest": "e94c9191214d940f0bc5cca4b7b2c3ecc7c6178468ca579b31962aaaf9a62a50",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -265,9 +265,9 @@
         },
         {
           "id": "orch-two-orchs-split-the-load",
-          "title": "Orch: two orchs split the load",
-          "body": "A session named orch2 loads these orch rules. Where a rule here gives orch the filing of an answer of his, a queue row or the daily audit, that is orch2's, except a view orch adds to a Q card on a question asked of it.\n\nEach orch reads the other's newest board entries once an hour and writes what it sees missing on the progress card, addressed to the other.",
-          "source": "card f64edf49-d0d3-4f01-a8c0-faea038a7afc; card split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24"
+          "title": "Orch: the board says which orch holds a duty",
+          "body": "Every session of the orch type loads these rules. A duty only one orch holds at a time (the gate and landing, filing the developer's answers and the queue, the daily audit) belongs to the orch that owns its standing row on the board; where a rule here says orch for such a duty, that orch is meant. Each orch asks the developer its own questions itself, on its own Q card.\n\nEach orch reads the other orchs' newest board entries once an hour and writes what it sees missing on the progress card, addressed to them.",
+          "source": "card f64edf49-d0d3-4f01-a8c0-faea038a7afc; card split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24; card q-orch-many-orchs-the-queue-rows-owner-is-the-managing-orch-four-questions-2026-11-24"
         },
         {
           "id": "orch-end-a-finished-agent-only-after-the-check",
