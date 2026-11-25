@@ -3551,9 +3551,13 @@ const NO_LINE_ROUTES: [&str; 28] = [
 /// deleted rows carry only a close handle, kind and observation time.
 /// `BoardQueueOutput` carries assignment fields and a card's key/version, not
 /// its title, body or thread. Its note is the assignment's, not a comment.
-/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises all
-/// four handlers on real files; the thread-line walk is not their output oracle.
-const QUEUE_NO_LINE_ROUTES: [&str; 4] = [
+/// `BoardAgentsOutput` carries names, agent records and, for the row each agent is on, a
+/// card's key and title and the row's duty, state and rank, only for a row the sight sees;
+/// never a thread line. The work crate's tests of that read prove its sight on real files.
+/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises the
+/// other four handlers on real files; the thread-line walk is not their output oracle.
+const QUEUE_NO_LINE_ROUTES: [&str; 5] = [
+    "hylla_board_agents",
     "hylla_board_available",
     "hylla_board_holes",
     "hylla_board_next",

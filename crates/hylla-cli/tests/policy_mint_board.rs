@@ -32,8 +32,9 @@ const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 19] = [
+const BUILDER: [&str; 20] = [
     "hylla_assignment_report",
+    "hylla_board_agents",
     "hylla_board_available",
     "hylla_board_columns",
     "hylla_board_entry_get",

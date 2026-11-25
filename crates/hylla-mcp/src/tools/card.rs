@@ -950,6 +950,7 @@ const READING_ATTACHMENT_LIMITS: &str = "reading the attachment size limit";
 const READING_OPEN_PROJECT: &str = "reading the project the desktop has open";
 const FINDING_MENTION: &str = "finding the id a mention names";
 const USING_DECLARATIONS: &str = "using the board's declarations";
+const READING_WHO_RUNS: &str = "reading the board's names, agent records, agent types and queue";
 
 /// What a reply, a log line and a warning say of a failure whose detail stays in
 /// the log. True of every such failure: not all of them come from reading a row.
@@ -1100,6 +1101,20 @@ impl CardToolError {
             tool,
             code,
             source: Box::new(source),
+        }
+    }
+
+    /// A failure of the core's read of who runs, as the card tools report a settings or a
+    /// work-graph failure.
+    pub(crate) fn agents_running(
+        tool: &'static str,
+        source: hylla_work::AgentsRunningError,
+    ) -> Self {
+        match source {
+            hylla_work::AgentsRunningError::Settings(e) => {
+                Self::settings(tool, READING_WHO_RUNS, e)
+            }
+            hylla_work::AgentsRunningError::Work(e) => Self::work(tool, e),
         }
     }
 
@@ -4813,7 +4828,7 @@ async fn card_view(
 }
 
 impl HyllaServer {
-    fn work_for(&self, tool: &'static str) -> Result<&WorkGraph, CardToolError> {
+    pub(crate) fn work_for(&self, tool: &'static str) -> Result<&WorkGraph, CardToolError> {
         self.work_graph()
             .ok_or(CardToolError::WorkNotConfigured { tool })
     }
@@ -4890,7 +4905,7 @@ impl HyllaServer {
     /// over the columns whose cards are the person's alone,
     /// read now. A serve with no `settings.db` declares no columns, so it
     /// knows of none.
-    async fn sight(&self, tool: &'static str) -> Result<Sight, CardToolError> {
+    pub(crate) async fn sight(&self, tool: &'static str) -> Result<Sight, CardToolError> {
         let Ok(db) = self.settings_db() else {
             return Ok(Sight::new(Reader::Agent, BTreeSet::new()));
         };
@@ -5951,7 +5966,7 @@ impl HyllaServer {
 
     /// Refuses on a card-pinned serve. The dispatcher already closes the
     /// orch-only family; this holds when a handler is reached another way.
-    fn refuse_pinned(&self, tool: &'static str) -> Result<(), CardToolError> {
+    pub(crate) fn refuse_pinned(&self, tool: &'static str) -> Result<(), CardToolError> {
         match self.card_pin() {
             Some(pin) => Err(CardToolError::OrchOnly {
                 tool,

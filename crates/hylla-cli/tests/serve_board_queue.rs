@@ -27,6 +27,7 @@ const AVAILABLE: &str = "hylla_board_available";
 const REPORT: &str = "hylla_assignment_report";
 const HOLES: &str = "hylla_board_holes";
 const QUEUE: &str = "hylla_board_queue";
+const AGENTS: &str = "hylla_board_agents";
 const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const SENT_AGAIN: &str = "(sent again: not yet acknowledged)";
 const POLL_MS: u64 = 100;
@@ -2264,6 +2265,57 @@ fn a_held_lock_then_a_free_one_says_gone() {
     again.close();
 }
 
+/// It fails when a serve holding its name is not listed with the row it is on, or when it is
+/// still listed once it has ended. A plain serve reads the list, as the orchestrator's does.
+#[cfg(target_os = "macos")]
+#[test]
+fn who_runs_lists_a_live_serve_with_its_row_and_not_after_it_ends() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    bind(dir, &["b-x"]);
+    create(dir, "work", "ready");
+    ok(dir, SET, assigned_to("work", "b-x", 1));
+    let read = ok_as(dir, "b-x", NEXT, json!({}));
+    ok_as(dir, "b-x", REPORT, report(&read["assignment"], "started"));
+
+    let session = Session::as_agent(dir, "b-x");
+    let listed = ok_plain(dir, AGENTS, json!({}));
+    let running = listed["running"].as_array().expect("running");
+    assert_eq!(running.len(), 1, "only b-x runs now: {listed}");
+    assert_eq!(running[0]["name"], "b-x", "{listed}");
+    assert_eq!(running[0]["work"]["card_key"], "work", "{listed}");
+    assert_eq!(running[0]["work"]["card_title"], "work", "{listed}");
+    assert_eq!(running[0]["work"]["state"], "started", "{listed}");
+    assert_eq!(running[0]["work"]["rank"], 1, "{listed}");
+    assert_eq!(listed["queue_declared"], true, "{listed}");
+    assert_eq!(listed["unread"], Value::Null, "{listed}");
+    assert_eq!(listed["pinned"], hylla_work::PINNED_NOT_LISTED, "{listed}");
+
+    session.close();
+    let after = ok_plain(dir, AGENTS, json!({}));
+    assert_eq!(after["running"], json!([]), "b-x has ended: {after}");
+    assert_eq!(after["pinned"], hylla_work::PINNED_NOT_LISTED, "{after}");
+}
+
+/// It fails when a serve pinned to a card reads who runs: the list names other cards.
+#[test]
+fn who_runs_is_refused_to_a_pinned_serve() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    create(dir, "work", "ready");
+    let mut pinned = Session::pinned(dir, "work", "b-x");
+    let refused = pinned.call(AGENTS, json!({}));
+    assert_eq!(
+        refusal_code(&refused),
+        "settings-admin-forbidden",
+        "{refused}"
+    );
+    let message = refused["error"]["message"].as_str().expect("message");
+    assert!(message.contains(AGENTS), "{message}");
+    assert!(message.contains("`work`"), "names its pin: {message}");
+    pinned.close();
+}
+
 /// Reading a holder never claims it. A claim would refuse a serve starting at
 /// that moment, so the lock's file stays byte for byte and a new serve starts.
 #[cfg(target_os = "macos")]
@@ -2294,6 +2346,45 @@ fn reading_holes_never_claims_a_name() {
         ),
         (after.ino(), after.len(), after.mtime(), after.mtime_nsec())
     );
+    Session::as_agent(dir, "b-x").close();
+}
+
+/// Reading who runs never claims a name. A claim would refuse a serve starting at
+/// that moment, so the lock's file stays byte for byte, no lock file is made for a
+/// name never run, and a new serve starts.
+#[cfg(target_os = "macos")]
+#[test]
+fn reading_who_runs_never_claims_a_name() {
+    use std::os::unix::fs::MetadataExt;
+    let env = env();
+    let dir = env.data_dir.as_path();
+    bind(dir, &["b-x"]);
+    on_settings(dir, async |db| {
+        db.board_identity_bind("b-never", "u-b-never")
+            .await
+            .expect("bound, never run");
+    });
+    let lock = lock_of(dir, "b-x");
+    let bytes = std::fs::read(&lock).expect("the lock a session left");
+    let before = std::fs::metadata(&lock).expect("metadata");
+
+    for _ in 0..3 {
+        let listed = ok_plain(dir, AGENTS, json!({}));
+        assert_eq!(listed["running"], json!([]), "nobody runs: {listed}");
+    }
+
+    let after = std::fs::metadata(&lock).expect("metadata");
+    assert_eq!(std::fs::read(&lock).expect("bytes"), bytes);
+    assert_eq!(
+        (
+            before.ino(),
+            before.len(),
+            before.mtime(),
+            before.mtime_nsec()
+        ),
+        (after.ino(), after.len(), after.mtime(), after.mtime_nsec())
+    );
+    assert!(!lock_of(dir, "b-never").exists(), "no lock file was made");
     Session::as_agent(dir, "b-x").close();
 }
 

@@ -35,6 +35,19 @@ Two parts:
 The name is a flag, not a setting, because every serve on a data folder
 shares `settings.db`.
 
+## Who is running now
+
+`hylla board agents` (add `--json` for every field), or the orch tool `hylla_board_agents`, lists the agents running now, sorted by name.
+
+- An agent is listed while a running program holds its name's lock, under any name it goes by.
+- Each entry gives the name, the agent record that holds it when one does (short id, type, state, terminal), and the queue row it is on now (card key and title, duty, state, rank).
+- A row on a card the reader may not see is not named. The command reads as the person, the tool as an agent.
+- Not listed: an agent that ran and runs no more, a name that never ran here, and an agent record alone, whatever its state. No one is shown as gone.
+- An agent pinned to a card takes no lock, so it is not listed. Every answer says so in one line. It is reached on its card.
+- When a lock cannot be read, the answer says the list may miss some.
+- A pinned serve is refused the tool.
+- The list reads. It writes nothing and takes no lock. It is read only when asked, never by the board's own poll.
+
 ## Who an item goes to
 
 - Every card, comment and answer the person writes names its recipients.
@@ -277,8 +290,9 @@ The queue's holder can still end such a row, and learns nothing of it:
 A row can fail to decode: a required field gone, or one written by another build. A delete
 and another session's push and look go on past it, and name it. A push says so in
 `queue_push_failed`, and the serve's log says so on a look. `hylla_assignment_report`,
-`hylla_assignment_set`, `hylla_board_next`, `hylla_board_available`, `hylla_board_queue` and
-`hylla_board_holes` refuse while it stands, and their refusal keeps the id for the log.
+`hylla_assignment_set`, `hylla_board_next`, `hylla_board_available`, `hylla_board_queue`,
+`hylla_board_holes`, `hylla_board_agents` and `hylla board agents` refuse while it stands,
+and their refusal keeps the id for the log.
 
 The queue's holder repairs it:
 

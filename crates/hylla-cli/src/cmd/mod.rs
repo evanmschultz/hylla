@@ -95,7 +95,7 @@ pub enum Commands {
     /// Keyword search over the corpus; omit a pin for open windows only.
     Search(search::SearchArgs),
     /// The board: columns, card kinds, labels, colours, card moves, pins,
-    /// archive, restore, edits and looks, and its names.
+    /// archive, restore, edits and looks, its names, and who runs now.
     Board(board::BoardArgs),
     /// The desktop's terminals: list them, or close one by its number.
     Terminal(terminal::TerminalArgs),
@@ -675,6 +675,18 @@ mod tests {
             }) if name == "test1"
         ));
         assert!(Cli::try_parse_from(["hylla", "board", "name", "remove"]).is_err());
+    }
+
+    /// It fails when `board agents` does not parse, or takes an argument.
+    #[test]
+    fn parses_board_agents() {
+        assert!(matches!(
+            Cli::parse_from(["hylla", "board", "agents"]).command,
+            Commands::Board(board::BoardArgs {
+                action: board::BoardAction::Agents
+            })
+        ));
+        assert!(Cli::try_parse_from(["hylla", "board", "agents", "b-x"]).is_err());
     }
 
     /// `launch` takes a type with an optional `--name`, or `--saved` alone, and one of the two

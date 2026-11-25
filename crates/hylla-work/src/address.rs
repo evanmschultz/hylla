@@ -212,7 +212,7 @@ impl Addressed {
 
 /// What `lock`, given all of `name`'s names, reads of it; the person is
 /// always held.
-fn read_lock<L>(names: &BoardNames, name: &str, lock: &L) -> NameLock
+pub(crate) fn read_lock<L>(names: &BoardNames, name: &str, lock: &L) -> NameLock
 where
     L: Fn(&[String]) -> NameLock,
 {
