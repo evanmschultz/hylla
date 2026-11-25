@@ -737,11 +737,15 @@ mod tests {
     /// A profile that only a person's own store holds works: a wrapped program component of
     /// his, then a profile with his before text and the shipped claude-code places with that
     /// component first. It is stored, and an agent type that names it fills a line that runs
-    /// the wrapper, then the program, with one wrapper word. Test data only: no shipped row
+    /// the wrapper, then the program, with one wrapper word, and `--model` with the type's own
+    /// model once. With a first prompt the line still passes, the prompt stands last, and the
+    /// caller's extra words go before `--append-system-prompt`. Test data only: no shipped row
     /// names this wrapper.
     ///
     /// Red: in `SettingsDb::start_profile_set_declaration`, change
     /// `if matches!(stored, Err(StartRowsError::ProfileNotFound { .. })) {` to `if false {`.
+    /// Also red: in `Template::program_at`, change `let wrappers = self.leading_wrappers();` to
+    /// `let wrappers = 0;`.
     #[tokio::test]
     async fn a_profile_of_a_persons_own_store_is_stored_and_fills_with_its_wrapper() {
         let db = seeded_with_types().await;
@@ -779,6 +783,7 @@ mod tests {
         let mut own = builder.declaration;
         own.name = "ocx-builder".to_owned();
         own.profile = "ocx-claude".to_owned();
+        own.model = "gpt-6-astra".to_owned();
         db.agent_type_upsert(None, &own.stated())
             .await
             .expect("a type that names the profile");
@@ -793,5 +798,25 @@ mod tests {
             "{texts:?}"
         );
         assert_eq!(line.wrappers, 1);
+        let count = |word: &str| texts.iter().filter(|text| **text == word).count();
+        let models = (count("--model"), count("gpt-6-astra"));
+        assert_eq!(models, (1, 1), "{texts:?}");
+        let at = texts.iter().position(|text| *text == "--model");
+        let model = at.and_then(|at| texts.get(at + 1));
+        assert_eq!(model, Some(&"gpt-6-astra"), "{texts:?}");
+
+        let prompt = "Read your newest hand-off card.";
+        let prompted = Values {
+            prompt: Some(prompt),
+            ..values()
+        };
+        let line = db
+            .agent_type_start_line(AgentTypeKey::Name("ocx-builder"), &prompted)
+            .await
+            .expect("the line fills with a first prompt");
+        let last = line.words.last().map(|word| word.text.as_str());
+        assert_eq!(last, Some(prompt));
+        let guard = line.extra_at.expect("a place for extra words");
+        assert_eq!(line.words[guard].text, "--append-system-prompt");
     }
 }

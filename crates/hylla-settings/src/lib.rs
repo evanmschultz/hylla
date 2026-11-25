@@ -113,9 +113,9 @@ pub use agent_hosts::{
     AgentHost, AgentHostError, AgentHostMark, AgentHostSlot, AgentLostPass, HostLockIdentity,
 };
 pub use agent_name::{
-    NameError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET, SHORT_ID_LEN, SHORT_ID_MAX_DRAWS,
-    ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
-    shown_name,
+    NameError, NamePattern, NamePatternError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET,
+    SHORT_ID_LEN, SHORT_ID_MAX_DRAWS, ShortId, ShortIdError, StoredNameError, readable_name,
+    readable_name_from_stored, short_id, shown_name,
 };
 pub use agent_records::{AgentRecord, AgentState, NewAgentRecord};
 pub use agent_types::{
@@ -159,7 +159,8 @@ pub use board_names::{
     BoardIdentity, BoardNames, HeldBindError, shipped_board_aliases,
 };
 pub use board_queue::{
-    BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,
+    BOARD_QUEUE_KEY, BoardQueue, HoldsBy, QueueState, QueueStateMeans, QueueTrigger,
+    shipped_board_queue,
 };
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{
@@ -1039,7 +1040,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 74);
+        assert_eq!(v, 75);
 
         for table in [
             "settings",

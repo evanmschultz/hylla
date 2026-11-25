@@ -569,11 +569,10 @@ pub(crate) enum CardToolError {
         "`{tool}` refused: this serve was started without --board-channel, so it receives no board items to acknowledge"
     )]
     BoardChannelOff { tool: &'static str },
-    /// A write as the queue's holder from a serve that does not hold that name.
-    #[error(
-        "`{tool}` refused: only a serve started with --board-channel {holder}, holding that name's lock, writes as {holder}"
-    )]
-    HolderNotBound { tool: &'static str, holder: String },
+    /// A write as the queue's holder from a serve that is not one the holders
+    /// write through, with words saying which serve may.
+    #[error("`{tool}` refused: {reason}")]
+    HolderNotBound { tool: &'static str, reason: String },
     /// The item named is not on the card named.
     #[error(
         "`{tool}` refused: `{item_id}` is not a card, comment, question or answer on card `{card_id}`"
@@ -2523,7 +2522,8 @@ pub struct BoardHoleDto {
     pub source_at: Option<String>,
     /// When this read observed it.
     pub observed_at: String,
-    /// The assignment's owner, else the queue's `holds_by`.
+    /// The assignment's owner, else the one name the queue's `holds_by` escalates
+    /// to: its first entry that names one name, by its current name.
     pub escalate_to: String,
 }
 
@@ -2571,7 +2571,8 @@ pub struct BoardHoleUnknownDto {
     pub observation: String,
     /// When this read tried.
     pub observed_at: String,
-    /// The assignment's owner, else the queue's `holds_by`.
+    /// The assignment's owner, else the one name the queue's `holds_by` escalates
+    /// to: its first entry that names one name, by its current name.
     pub escalate_to: String,
 }
 
@@ -7037,17 +7038,10 @@ impl HyllaServer {
         // The holder lifts holds, and a name in the arguments proves nothing, so
         // writing as it takes the live lock on it. A plain serve keeps its other
         // writes, and the work rule refuses those over a hold.
-        let holder = declared.names.current(&declared.queue.holds_by);
-        if declared.names.current(author.as_str()) == holder
-            && !self
-                .board_channel
-                .as_ref()
-                .is_some_and(|channel| channel.holds_name(holder))
+        if declared.queue.holds(&declared.names, author.as_str())
+            && !self.serve_is_holder(&declared)
         {
-            return Err(CardToolError::HolderNotBound {
-                tool: TOOL,
-                holder: holder.to_owned(),
-            });
+            return Err(self.holder_not_bound(TOOL, &declared));
         }
         // A serve bound to a channel speaks for that session and no other.
         if let Some(channel) = &self.board_channel
@@ -7251,19 +7245,36 @@ impl HyllaServer {
         author: &Author,
         declared: &QueueDeclared,
     ) -> Result<(), CardToolError> {
-        let holder = declared.names.current(&declared.queue.holds_by);
-        if declared.names.current(author.as_str()) != holder
-            || !self
-                .board_channel
-                .as_ref()
-                .is_some_and(|channel| channel.holds_name(holder))
-        {
-            return Err(CardToolError::HolderNotBound {
-                tool,
-                holder: holder.to_owned(),
-            });
+        let current = declared.names.current(author.as_str());
+        let speaks_as_author = self
+            .board_channel
+            .as_ref()
+            .is_some_and(|channel| channel.author().as_str() == current);
+        if !speaks_as_author || !self.serve_is_holder(declared) {
+            return Err(self.holder_not_bound(tool, declared));
         }
         Ok(())
+    }
+
+    /// Whether this serve is one the queue's holders write through
+    /// ([`crate::board_channel::BoardChannel::serve_is_holder`]); a serve with no
+    /// channel never is.
+    fn serve_is_holder(&self, declared: &QueueDeclared) -> bool {
+        self.board_channel
+            .as_ref()
+            .is_some_and(|channel| channel.serve_is_holder(&declared.names, &declared.queue))
+    }
+
+    /// The refusal of a write as the queue's holder through this serve.
+    fn holder_not_bound(&self, tool: &'static str, declared: &QueueDeclared) -> CardToolError {
+        CardToolError::HolderNotBound {
+            tool,
+            reason: crate::board_channel::holder_not_bound_reason(
+                self.board_channel.as_ref(),
+                &declared.names,
+                &declared.queue,
+            ),
+        }
     }
 
     /// The id of the card this write closes a duty on, when the card is no
@@ -7439,11 +7450,7 @@ impl HyllaServer {
             )
             .await
             .map_err(|source| CardToolError::queue_read(TOOL, source))?;
-        let holder = declared.names.current(&declared.queue.holds_by);
-        let holder_reads = self
-            .board_channel
-            .as_ref()
-            .is_some_and(|channel| channel.holds_name(holder));
+        let holder_reads = self.serve_is_holder(&declared);
         Ok(BoardHolesOutput {
             snapshot: write_number(holes.snapshot),
             rows: holes.rows.into_iter().map(Into::into).collect(),
@@ -7545,17 +7552,8 @@ impl HyllaServer {
         // A serve keeps the name it started under, and an alias landing since can
         // make that name mean the holder. Reporting as the holder takes its lock
         // here too, or the report would clear a hold the set route refuses.
-        let holder = declared.names.current(&declared.queue.holds_by);
-        if declared.names.current(&who) == holder
-            && !self
-                .board_channel
-                .as_ref()
-                .is_some_and(|channel| channel.holds_name(holder))
-        {
-            return Err(CardToolError::HolderNotBound {
-                tool: TOOL,
-                holder: holder.to_owned(),
-            });
+        if declared.queue.holds(&declared.names, &who) && !self.serve_is_holder(&declared) {
+            return Err(self.holder_not_bound(TOOL, &declared));
         }
         let invalid = |reason: String| {
             CardToolError::refused_or_work(TOOL, WorkError::BadAssignment { reason })
@@ -10727,7 +10725,7 @@ impl HyllaServer {
     /// Writes who owes and does one duty on a card, and its queue place.
     #[tool(
         name = "hylla_assignment_set",
-        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only a name the queue's holds_by matches lifts it, by a later write, and any other writer is refused. A write as a name holds_by matches needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
     )]
     async fn hylla_assignment_set_tool(
         &self,
@@ -14395,6 +14393,7 @@ mod tests {
             working_folder_rule: "a lent checkout".to_owned(),
             when_cut_off: hylla_settings::WhenCutOff::Offer,
             fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+            model: String::new(),
         };
         let kind = settings
             .agent_type_upsert(None, &declared.stated())

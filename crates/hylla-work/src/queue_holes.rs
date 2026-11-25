@@ -250,7 +250,7 @@ fn row(
             .map(|name| rules.names.current(name).to_owned()),
         escalate_to: owner
             .clone()
-            .unwrap_or_else(|| rules.names.current(&rules.queue.holds_by).to_owned()),
+            .unwrap_or_else(|| rules.queue.escalation_name(rules.names)),
         owner,
         source_at: if source == HoleSource::Assignment {
             record.map(|r| r.at.clone())

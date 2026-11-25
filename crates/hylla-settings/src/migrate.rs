@@ -120,7 +120,8 @@
 //! [`AGENT_RECORD_HOST_STEP`] `agent_records.host` and `agent_records.host_lock`, the
 //! host process that saved a record and the file it holds locked, then
 //! [`EVENT_STEP_INDEX_STEP`] the `(run_id, step_key, id)` index on `workflow_events`, which
-//! answers the events of one step of one run. Each future change
+//! answers the events of one step of one run, then [`AGENT_TYPE_MODEL_STEP`]
+//! `agent_types.model`, the model a type's start line names. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -138,7 +139,17 @@ use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = EVENT_STEP_INDEX_STEP;
+pub const SCHEMA_VERSION: i64 = AGENT_TYPE_MODEL_STEP;
+
+/// Each agent type holds the model its agents run on, which fills the `{model}` slot of its
+/// start line.
+pub(crate) const AGENT_TYPE_MODEL_STEP: i64 = EVENT_STEP_INDEX_STEP + 1;
+
+/// The [`AGENT_TYPE_MODEL_STEP`] column. A type stored before it reads with no model, the
+/// value a create that leaves the field out stores. `ALTER TABLE ADD COLUMN` is not
+/// idempotent, so its step checks for the column first. FROZEN once shipped.
+const DDL_AGENT_TYPE_MODEL: &str =
+    "ALTER TABLE agent_types ADD COLUMN model TEXT NOT NULL DEFAULT ''";
 
 /// Each agent record names the host process that saved it, and the file that host holds
 /// locked for its whole life, so a later start can prove that host gone.
@@ -3468,6 +3479,11 @@ fn apply_step_on(
                 tx.execute_batch(DDL_EVENT_STEP_INDEX).seal()?;
             }
         }
+        from if from == AGENT_TYPE_MODEL_STEP - 1 => {
+            if table_exists(tx, "agent_types")? && !column_exists(tx, "agent_types", "model")? {
+                tx.execute_batch(DDL_AGENT_TYPE_MODEL).seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -4479,6 +4495,56 @@ mod tests {
         let first = rows.next().expect("the stored event stays");
         assert_eq!(first.get::<String>(0).expect("id"), "e1");
         assert!(rows.next().is_none(), "one event only");
+    }
+
+    /// A type the previous build stored has no `model`; opening the file adds the column, the
+    /// type reads with no model, and a replay of the step changes nothing.
+    ///
+    /// Red: in `apply_step_on`, change `tx.execute_batch(DDL_AGENT_TYPE_MODEL).seal()?;` to
+    /// `let _ = DDL_AGENT_TYPE_MODEL;`.
+    #[tokio::test]
+    async fn model_step_reads_an_existing_type_with_no_model() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..AGENT_TYPE_MODEL_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            EVENT_STEP_INDEX_STEP
+        );
+        assert!(
+            !column_exists(&conn, "agent_types", "model")
+                .await
+                .expect("table_info"),
+            "the previous build's file must lack the column, or this test proves nothing"
+        );
+        conn.execute(
+            "INSERT INTO agent_types (name, constitutions, lagom_limit, profile, prompt_parts,
+                 skills, naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
+                 fresh_or_kept, created_at, updated_at)
+             VALUES ('kept-type', '[]', 'builder', 'p', '[]', '[]', 'n', 's', 'w', 'offer',
+                 'kept', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("agent type row");
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        run_step(&conn, AGENT_TYPE_MODEL_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let settings = crate::SettingsDb::over(conn);
+        let row = settings
+            .agent_type_get_by_name("kept-type")
+            .await
+            .expect("read")
+            .expect("the stored type stays");
+        assert_eq!(row.declaration.model, "");
+        assert_eq!(
+            row.declaration.fresh_or_kept,
+            crate::AgentTypeFreshOrKept::Kept
+        );
     }
 
     /// A replay of the agent-record step changes nothing: a stored record and
@@ -8248,10 +8314,11 @@ mod tests {
                 START_ROWS_STEP,
                 AGENT_RECORD_HOST_STEP,
                 EVENT_STEP_INDEX_STEP,
+                AGENT_TYPE_MODEL_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -8495,7 +8562,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, EVENT_STEP_INDEX_STEP);
+        assert_eq!(SCHEMA_VERSION, AGENT_TYPE_MODEL_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

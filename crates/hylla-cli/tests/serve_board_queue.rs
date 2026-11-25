@@ -3493,7 +3493,7 @@ fn the_holder_is_the_session_its_stored_name_means() {
     let dir = env.data_dir.as_path();
     bind(dir, &["b-x"]);
     let mut stored = hylla_settings::shipped_board_queue().expect("the seed");
-    stored.holds_by = ORCH.to_owned();
+    stored.holds_by = hylla_settings::HoldsBy::one(ORCH);
     on_settings(dir, async |db| {
         db.setting_set(
             hylla_settings::BOARD_QUEUE_KEY,
