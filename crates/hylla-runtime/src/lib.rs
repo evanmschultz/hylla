@@ -50,7 +50,7 @@ pub use launch::{
     AGENT_NAME_VAR, AGENT_TYPE_VAR, BOARD_SERVER, ChildEnd, ChildSpec, LaunchAsk, LaunchCalls,
     LaunchError, LaunchFault, LaunchPreview, LaunchStep, LaunchType, LaunchWho, Launched,
     PreviewProgram, PromptFileError, PromptFileFault, PromptFrom, RecordState, Starting,
-    StopSignal, child_spec, launch_agent, launch_preview, launch_types,
+    StopSignal, TerminalSignals, child_spec, launch_agent, launch_preview, launch_types,
 };
 pub mod one_line;
 
