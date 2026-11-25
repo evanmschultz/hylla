@@ -6168,8 +6168,16 @@ impl WorkGraph {
         line: ChangeLine,
         columns: &DeclaredColumns,
     ) -> Result<WorkNode, WorkError> {
-        self.change_card_read_at(expected, change, orders, line, columns, None)
-            .await
+        self.change_card_read_at(
+            expected,
+            change,
+            orders,
+            line,
+            columns,
+            None,
+            (Vec::new(), Vec::new()),
+        )
+        .await
     }
 
     /// [`change_card`](Self::change_card) with the links the card's text
@@ -6196,6 +6204,7 @@ impl WorkGraph {
             line,
             columns,
             None,
+            (Vec::new(), Vec::new()),
         )
         .await
     }
@@ -6226,12 +6235,16 @@ impl WorkGraph {
             line,
             columns,
             None,
+            (Vec::new(), Vec::new()),
         )
         .await
     }
 
     /// [`change_card`](Self::change_card), a move landing with the node of
-    /// the column it moves into as `guard` read it, or as read now.
+    /// the column it moves into as `guard` read it, or as read now, and with
+    /// `queue_parts`, the queue's own rows and riders, in the same write. Its rows land
+    /// after the card's, and its riders after the change line, which anchors the write.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn change_card_read_at(
         &self,
         expected: &WorkNode,
@@ -6240,9 +6253,19 @@ impl WorkGraph {
         line: ChangeLine,
         columns: &DeclaredColumns,
         guard: Option<ColumnGuard>,
+        queue_parts: queue::WriteParts,
     ) -> Result<WorkNode, WorkError> {
-        self.change_card_landing(expected, change, None, orders, line, columns, guard)
-            .await
+        self.change_card_landing(
+            expected,
+            change,
+            None,
+            orders,
+            line,
+            columns,
+            guard,
+            queue_parts,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6255,6 +6278,7 @@ impl WorkGraph {
         line: ChangeLine,
         columns: &DeclaredColumns,
         guard: Option<ColumnGuard>,
+        queue_parts: queue::WriteParts,
     ) -> Result<WorkNode, WorkError> {
         expect_kind(expected, WorkNodeKind::Card)?;
         if expected.column.is_none() {
@@ -6316,6 +6340,8 @@ impl WorkGraph {
             && change.is_empty()
             && orders.is_empty()
             && resolved.riders.is_empty()
+            && queue_parts.0.is_empty()
+            && queue_parts.1.is_empty()
         {
             let now = self.current(expected).await?;
             if now.links == resolved.links {
@@ -6362,9 +6388,12 @@ impl WorkGraph {
             next.uuid = Uuid::new_v4();
             revisions.push((read, next));
         }
+        let (rows, queue_riders) = queue_parts;
+        revisions.extend(rows);
         // The thread line first: a write that creates nodes is anchored on
         // its first rider.
         riders.insert(0, self.change_rider(&expected.id, line)?);
+        riders.extend(queue_riders);
         let moves = moves.filter(|m| !m.is_empty());
         self.land_into(
             revisions,
