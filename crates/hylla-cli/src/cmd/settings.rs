@@ -57,10 +57,10 @@ pub enum SettingsAction {
     /// `board.settled`, `board.queue`,
     /// `phone_link`, `concepts.analogy_policy`, `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
-    /// it whole. `start_components/<name>` replaces a start component's words
-    /// whole, after every start profile that names it is checked with them.
-    /// `start_profiles/<name>` creates a start profile or replaces it whole,
-    /// after its line is checked.
+    /// it whole. `start_components/<name>` makes a start component or replaces
+    /// its words whole, after every start profile that names it is checked
+    /// with them. `start_profiles/<name>` makes a start profile or replaces it
+    /// whole, after its line is checked. Each says "made" or "replaced".
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
         /// `board.aliases`, `board.sessions`, `board.fresh_or_kept`, `board.settled`,
@@ -158,6 +158,17 @@ pub enum SettingsReport {
         key: String,
         /// The stored row.
         stored: Json,
+    },
+    /// `set` of a start component or a start profile: the row as stored, and whether the
+    /// set made it.
+    #[serde(rename = "set")]
+    SetStartRow {
+        /// Row key.
+        key: String,
+        /// The stored row.
+        stored: Json,
+        /// Whether the set made the row; `false` when it replaced one of that name.
+        made: bool,
     },
     /// `get`.
     Get(RowEntry),
@@ -264,6 +275,10 @@ impl SettingsReport {
         };
         match self {
             Self::Set { key, stored } => format!("saved {key}: {stored}"),
+            Self::SetStartRow { key, stored, made } => {
+                let did = if *made { "made" } else { "replaced" };
+                format!("{did} {key}: {stored}")
+            }
             Self::SetPhoneLink { key, changed, .. } if changed.is_empty() => {
                 format!("saved {key}: nothing changed")
             }
@@ -713,25 +728,27 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             }
             if let Some(name) = key.strip_prefix(START_COMPONENT_KEY_PREFIX) {
                 let db = common::open_settings_db(env).await?;
-                let stored = db
+                let set = db
                     .start_component_set_declaration(name, &value)
                     .await
                     .with_context(|| {
                         let shown = start_row_key_shown(&key);
                         format!("refused `{shown}`; nothing was written")
                     })?;
-                return Ok(SettingsReport::Set { key, stored });
+                let (stored, made) = (set.stored, set.made);
+                return Ok(SettingsReport::SetStartRow { key, stored, made });
             }
             if let Some(name) = key.strip_prefix(START_PROFILE_KEY_PREFIX) {
                 let db = common::open_settings_db(env).await?;
-                let stored = db
+                let set = db
                     .start_profile_set_declaration(name, &value)
                     .await
                     .with_context(|| {
                         let shown = start_row_key_shown(&key);
                         format!("refused `{shown}`; nothing was written")
                     })?;
-                return Ok(SettingsReport::Set { key, stored });
+                let (stored, made) = (set.stored, set.made);
+                return Ok(SettingsReport::SetStartRow { key, stored, made });
             }
             if let Some(expected) = expected {
                 let row: Json = serde_json::from_str(&value)

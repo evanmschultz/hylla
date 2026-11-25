@@ -88,6 +88,15 @@ pub fn start_row_key_shown(key: &str) -> &str {
     key
 }
 
+/// What a set of a start row's declaration did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartRowSet {
+    /// The declaration as stored.
+    pub stored: Json,
+    /// Whether the set made the row; `false` when it replaced one of that name.
+    pub made: bool,
+}
+
 /// The one shape a component declaration takes. `deny_unknown_fields`, so a misspelled key is
 /// refused rather than dropped.
 #[derive(Deserialize)]
@@ -147,27 +156,43 @@ impl SettingsDb {
         Ok(declared(&component.words))
     }
 
-    /// Replaces the words of the start component `name` with the words `declaration` holds,
-    /// JSON in the shape [`Self::start_component_declaration`] gives, and returns the
-    /// declaration as stored. The write is [`Self::start_component_update`]'s: every profile
-    /// that names the component is checked with the new words first, and a refusal writes
-    /// nothing. In the program component a profile starts with, wrapper words stand before
-    /// the program word, in the order they run.
+    /// Stores the start component `name` with the words `declaration` holds, JSON in the
+    /// shape [`Self::start_component_declaration`] gives, and says what it stored and whether
+    /// it made the component. With a component of that name the write is
+    /// [`Self::start_component_update`]'s: every profile that names the component is checked
+    /// with the new words first. With none it is [`Self::start_component_create`]'s. A refusal
+    /// writes nothing. In the program component a profile starts with, wrapper words stand
+    /// before the program word, in the order they run.
     ///
     /// # Errors
     /// [`StartRowsError::KeyLikeName`] or [`StartRowsError::Declaration`] for a name that is no
     /// component name; [`StartRowsError::Declaration`] when `declaration` is not that JSON;
     /// every refusal of [`Self::start_component_update`], among them
-    /// [`StartRowsError::BreaksProfile`] naming the first profile the words would break.
+    /// [`StartRowsError::BreaksProfile`] naming the first profile the words would break, and of
+    /// [`Self::start_component_create`].
     pub async fn start_component_set_declaration(
         &self,
         name: &str,
         declaration: &str,
-    ) -> Result<Json, StartRowsError> {
+    ) -> Result<StartRowSet, StartRowsError> {
         let name = row_name(Row::Component, name)?;
         let Declaration { words } = parse(Row::Component, declaration)?;
-        let stored = self.start_component_update(&name, &words).await?;
-        Ok(declared(&stored.words))
+        // A rival can create or delete the component between two calls, so each miss tries
+        // the other call once.
+        let mut made = false;
+        let mut stored = self.start_component_update(&name, &words).await;
+        if matches!(stored, Err(StartRowsError::ComponentNotFound { .. })) {
+            made = true;
+            stored = self.start_component_create(&name, &words).await;
+        }
+        if matches!(stored, Err(StartRowsError::ComponentExists { .. })) {
+            made = false;
+            stored = self.start_component_update(&name, &words).await;
+        }
+        Ok(StartRowSet {
+            stored: declared(&stored?.words),
+            made,
+        })
     }
 
     /// The stored declaration of the start profile `name`: the JSON
@@ -183,7 +208,8 @@ impl SettingsDb {
     }
 
     /// Stores the start profile `name` as `declaration` holds it, JSON in the shape
-    /// [`Self::start_profile_declaration`] gives, and returns the declaration as stored. With
+    /// [`Self::start_profile_declaration`] gives, and says what it stored and whether it made
+    /// the profile. With
     /// no profile of that name the write is [`Self::start_profile_create`]'s, else
     /// [`Self::start_profile_update`]'s, so every check a written profile gets runs: each
     /// component it names exists, the whole line validates, and the before text is plain
@@ -200,7 +226,7 @@ impl SettingsDb {
         &self,
         name: &str,
         declaration: &str,
-    ) -> Result<Json, StartRowsError> {
+    ) -> Result<StartRowSet, StartRowsError> {
         let name = row_name(Row::Profile, name)?;
         let typed: ProfileDeclaration = parse(Row::Profile, declaration)?;
         let before = typed.before_text;
@@ -216,14 +242,20 @@ impl SettingsDb {
             .collect::<Result<Vec<_>, StartRowsError>>()?;
         // A rival can create or delete the profile between two calls, so each miss tries the
         // other call once.
+        let mut made = false;
         let mut stored = self.start_profile_update(&name, &before, &places).await;
         if matches!(stored, Err(StartRowsError::ProfileNotFound { .. })) {
+            made = true;
             stored = self.start_profile_create(&name, &before, &places).await;
         }
         if matches!(stored, Err(StartRowsError::ProfileExists { .. })) {
+            made = false;
             stored = self.start_profile_update(&name, &before, &places).await;
         }
-        Ok(declared_profile(&stored?))
+        Ok(StartRowSet {
+            stored: declared_profile(&stored?),
+            made,
+        })
     }
 }
 
@@ -233,7 +265,7 @@ mod tests {
 
     use super::*;
     use crate::launcher_arguments::Values;
-    use crate::{AgentTypeKey, LineSource, ProfileFault, StartPart};
+    use crate::{AgentTypeKey, LineSource, ProfileFault};
 
     /// A store with the shipped start rows.
     async fn seeded() -> SettingsDb {
@@ -292,7 +324,13 @@ mod tests {
             .start_component_set_declaration("claude-program", &wrapped.to_string())
             .await
             .expect("the wrapped program component");
-        assert_eq!(stored, wrapped);
+        assert_eq!(
+            stored,
+            StartRowSet {
+                stored: wrapped.clone(),
+                made: false
+            }
+        );
         let read = db
             .start_component_declaration("claude-program")
             .await
@@ -437,7 +475,13 @@ mod tests {
             .start_profile_set_declaration("claude-other", &declaration.to_string())
             .await
             .expect("the new profile");
-        assert_eq!(stored, declaration);
+        assert_eq!(
+            stored,
+            StartRowSet {
+                stored: declaration.clone(),
+                made: true
+            }
+        );
         let read = db
             .start_profile_declaration("claude-other")
             .await
@@ -460,7 +504,13 @@ mod tests {
             .start_profile_set_declaration("claude-code", &declaration.to_string())
             .await
             .expect("the changed profile");
-        assert_eq!(stored, declaration);
+        assert_eq!(
+            stored,
+            StartRowSet {
+                stored: declaration.clone(),
+                made: false
+            }
+        );
         let read = db
             .start_profile_declaration("claude-code")
             .await
@@ -622,6 +672,48 @@ mod tests {
         );
     }
 
+    /// A set of a component no component has the name of makes it, through the create's
+    /// checks, and says so; a refused one makes nothing.
+    ///
+    /// Red: in `SettingsDb::start_component_set_declaration`, change
+    /// `if matches!(stored, Err(StartRowsError::ComponentNotFound { .. })) {` to `if false {`.
+    #[tokio::test]
+    async fn a_set_makes_a_component_no_component_has_the_name_of() {
+        let db = seeded().await;
+        let words = json!({ "words": [[{ "text": "wrap" }], [{ "text": "claude" }]] });
+        let set = db
+            .start_component_set_declaration("my-program", &words.to_string())
+            .await
+            .expect("a new component");
+        assert_eq!(
+            set,
+            StartRowSet {
+                stored: words.clone(),
+                made: true
+            }
+        );
+        let read = db
+            .start_component_declaration("my-program")
+            .await
+            .expect("the declaration");
+        assert_eq!(read, words);
+
+        let no_slot = json!({ "words": [[{ "slot": "no-such-slot" }]] }).to_string();
+        let refused = db
+            .start_component_set_declaration("other-program", &no_slot)
+            .await
+            .expect_err("a slot no launcher fills");
+        assert!(
+            matches!(&refused, StartRowsError::UnknownSlot { .. }),
+            "{refused:?}"
+        );
+        let after = db.start_component_declaration("other-program").await;
+        assert!(
+            matches!(&after, Err(StartRowsError::ComponentNotFound { .. })),
+            "{after:?}"
+        );
+    }
+
     /// A profile that only a person's own store holds works: a wrapped program component of
     /// his, then a profile with his before text and the shipped claude-code places with that
     /// component first. It is stored, and an agent type that names it fills a line that runs
@@ -634,13 +726,18 @@ mod tests {
     async fn a_profile_of_a_persons_own_store_is_stored_and_fills_with_its_wrapper() {
         let db = seeded_with_types().await;
         let program = ProfileName::parse("ocx-claude-program").expect("name");
-        db.start_component_create(&program, &[vec![StartPart::Text("claude".to_owned())]])
-            .await
-            .expect("a program component");
         let words = json!({ "words": [[{ "text": "ocx" }], [{ "text": "claude" }]] });
-        db.start_component_set_declaration(program.as_str(), &words.to_string())
+        let made = db
+            .start_component_set_declaration(program.as_str(), &words.to_string())
             .await
             .expect("the wrapped program words");
+        assert_eq!(
+            made,
+            StartRowSet {
+                stored: words.clone(),
+                made: true
+            }
+        );
         let before = "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
                       ANTHROPIC_DEFAULT_OPUS_MODEL=gpt-6-astra \
                       ANTHROPIC_DEFAULT_SONNET_MODEL=gpt-6.1-sol \
@@ -652,7 +749,7 @@ mod tests {
             .start_profile_set_declaration("ocx-claude", &declaration.to_string())
             .await
             .expect("the profile of his own store");
-        assert_eq!(stored, declaration);
+        assert_eq!(stored.stored, declaration);
 
         let builder = db
             .agent_type_get_by_name("builder")

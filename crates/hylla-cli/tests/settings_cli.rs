@@ -1186,6 +1186,17 @@ fn failed_output(data_dir: &Path, args: &[&str]) -> String {
     )
 }
 
+/// What a `set` that succeeds says to a person.
+fn said_by_set(data_dir: &Path, key: &str, value: &str) -> String {
+    let out = try_settings_set(data_dir, key, value);
+    assert!(
+        out.status.success(),
+        "{key}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 /// A start component's key whose name part holds key-like text, made up for this test.
 fn key_like_component_key() -> (String, String) {
     let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
@@ -1266,7 +1277,8 @@ fn a_set_from_an_unreadable_file_never_shows_key_like_text_in_a_start_component_
 }
 
 /// A start component is read and set by its key: `set` stores the words through the store's
-/// own checks and `get` prints them back whole, in the shape `set` takes. A set that would
+/// own checks and `get` prints them back whole, in the shape `set` takes. A set says whether
+/// it made the component or replaced it. A set that would
 /// break a start profile that names the component is refused, names that profile, and writes
 /// nothing.
 ///
@@ -1288,8 +1300,20 @@ async fn a_start_component_is_set_and_read_back_by_its_key() {
     let value = wrapped.to_string();
     let set = json_out(data, &["set", key, value.as_str()]);
     assert_eq!(set["stored"], wrapped, "{set}");
+    assert_eq!(set["made"], json!(false), "{set}");
     let got = json_out(data, &["get", key]);
     assert_eq!(got["row"], wrapped, "{got}");
+
+    let own = "start_components/my-program";
+    let set = json_out(data, &["set", own, value.as_str()]);
+    assert_eq!(set["made"], json!(true), "{set}");
+    let got = json_out(data, &["get", own]);
+    assert_eq!(got["row"], wrapped, "{got}");
+    let said = said_by_set(data, own, value.as_str());
+    assert!(
+        said.starts_with("replaced start_components/my-program: "),
+        "{said}"
+    );
 
     let breaks = json!({ "words": [[{ "text": "-oops" }]] }).to_string();
     let stderr = refused(data, key, &breaks);
@@ -1365,8 +1389,8 @@ async fn a_failed_get_of_a_start_profile_never_shows_key_like_text_in_its_key() 
     );
 }
 
-/// A start profile is set and read by its key: `set` creates it through the store's own
-/// checks, `get` prints it back whole, in the shape `set` takes. A set the store refuses
+/// A start profile is set and read by its key: `set` makes it through the store's own
+/// checks and says so, `get` prints it back whole, in the shape `set` takes. A set the store refuses
 /// exits non-zero and writes nothing.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, change
@@ -1387,8 +1411,14 @@ async fn a_start_profile_is_set_and_read_back_by_its_key() {
     declaration["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-other");
     let key = "start_profiles/claude-other";
     let value = declaration.to_string();
+    let said = said_by_set(data, key, value.as_str());
+    assert!(
+        said.starts_with("made start_profiles/claude-other: "),
+        "{said}"
+    );
     let set = json_out(data, &["set", key, value.as_str()]);
     assert_eq!(set["stored"], declaration, "{set}");
+    assert_eq!(set["made"], json!(false), "{set}");
     let got = json_out(data, &["get", key]);
     assert_eq!(got["row"], declaration, "{got}");
 
