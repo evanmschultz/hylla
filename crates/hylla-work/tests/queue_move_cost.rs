@@ -879,3 +879,120 @@ async fn a_move_speaking_for_a_session_with_no_work_there_reads_no_more() {
         );
     }
 }
+
+/// How many cards with work stand under the ticket a move measures.
+const UNDER: usize = 40;
+
+/// A ticket's move into Running, with many cards with work under it, reads the edges
+/// under it and the queue's rows, never the board: it costs what a queue read may cost
+/// beside a plain move, and every card under it moves.
+/// Red: in `WorkGraph::enter_on_move`, build the view with `self.head().await?` in place
+/// of `self.queue_view(&named).await?`.
+#[tokio::test]
+async fn a_ticket_s_move_into_running_reads_no_more_than_a_queue_read() {
+    let Fixture {
+        work,
+        settings,
+        limits,
+        free: [first, ..],
+        _dir,
+        ..
+    } = board_of_real_size().await;
+    settings.seed_default_board_queue().await.expect("seeded");
+    let queue = shipped_board_queue().expect("the seed");
+    let mut quiet = queue.clone();
+    quiet.triggers.clear();
+    let columns = board_columns(&settings).await.expect("columns");
+    let declared = columns.declared().expect("declared");
+    let sight = Sight::of(Reader::Agent, &columns);
+    let names = BoardNames::new(
+        BoardAliases {
+            aliases: BTreeMap::new(),
+        },
+        Vec::new(),
+    );
+    let settled = board_settled(&settings).await.expect("settled");
+    let by = Author::new("orch").expect("author");
+    let board = Board::new(&work, &settings);
+    let new_card = |key: &str| NewCard {
+        key: key.to_owned(),
+        author: by.clone(),
+        title: key.to_owned(),
+        column: "backlog".to_owned(),
+        body: "body".to_owned(),
+        to: Vec::new(),
+    };
+    let ticket = work
+        .create_card(new_card("ticket"), &declared)
+        .await
+        .expect("card");
+    for index in 0..UNDER {
+        let under = work
+            .create_card_referencing(
+                new_card(&format!("under-{index:03}")),
+                &declared,
+                &limits,
+                Vec::new(),
+                &[],
+                Some(&ticket.id),
+            )
+            .await
+            .expect("card");
+        let who = format!("b-under-{index:03}");
+        work.assignment_set(
+            AssignmentSet {
+                card: under.id.clone(),
+                duty: None,
+                owner: Some("orch".to_owned()),
+                assignee: Some(who.clone()),
+                rank: Some(1),
+                state: queue.states[0].name.clone(),
+                blocked_by: Vec::new(),
+                scope: "the scope".to_owned(),
+                author: by.clone(),
+            },
+            None,
+            QueueRules {
+                queue: &quiet,
+                sight: &sight,
+                names: &names,
+                columns: &columns,
+                settled: &settled,
+            },
+            &[who],
+            &limits,
+        )
+        .await
+        .expect("set with no offer");
+    }
+
+    let start = before(&work);
+    board
+        .place_outcome(&first, &by, "running", None)
+        .await
+        .expect("moved");
+    let plain = since(start, &work);
+    let most = most_with_rows_standing(&work).await;
+    let start = before(&work);
+    let moved = board
+        .place_outcome(&ticket, &by, "running", None)
+        .await
+        .expect("moved");
+    let cost = since(start, &work);
+    eprintln!("move of a card with nothing under it {plain:?}");
+    eprintln!("move of a ticket with {UNDER} cards under it {cost:?}");
+    assert_eq!(moved.queue_push_failed, None);
+    assert_eq!(
+        moved.entered.len(),
+        UNDER,
+        "control: every card under it moved"
+    );
+    assert!(
+        cost.payload_rows <= plain.payload_rows + most + ROWS_ONE_MOVE_LEAVES,
+        "{cost:?} against {plain:?}"
+    );
+    assert!(
+        cost.payload_rows < (CARDS + COMMENTS) as u64,
+        "it stays off the board: {cost:?}"
+    );
+}

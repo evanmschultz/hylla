@@ -1449,3 +1449,50 @@ async fn a_serves_move_to_done_finishes_its_own_started_duty() {
     );
     assert!(!finished_now(&row.id).await, "the duty stopped, unfinished");
 }
+
+/// The move tool lists by id the cards under a card that its move into Running moved
+/// there, and a move that moves none says nothing of them.
+/// Red: in `apply_move`, set `entered: None`.
+#[tokio::test]
+async fn a_move_into_running_lists_the_cards_it_moved_under_it() {
+    let board = Board::new().await;
+    let work = board.work().await;
+    let ticket = board.card("ticket", "backlog").await;
+    let under = work
+        .create_card_referencing(
+            NewCard {
+                key: "under".to_owned(),
+                author: Author::new("b-maker").expect("author"),
+                title: "under".to_owned(),
+                column: "backlog".to_owned(),
+                body: "body".to_owned(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(COLUMNS).expect("columns"),
+            &limits(),
+            Vec::new(),
+            &[],
+            Some(&ticket.id),
+        )
+        .await
+        .expect("card");
+    board.assign(&under, None, "b-an1", Vec::new(), None).await;
+    board.card("alone", "backlog").await;
+    let moved = |key: &str| CardMoveParams {
+        card_key: key.to_owned(),
+        author: "orch".to_owned(),
+        column: "running".to_owned(),
+        position: None,
+        ask: None,
+    };
+    let serve = board.serve().await;
+
+    let out = serve.run_card_move(moved("ticket")).await.expect("moved");
+    assert_eq!(out.entered, Some(vec![under.id.to_string()]));
+    let text = serde_json::to_string(&out).expect("json");
+    assert!(text.contains("\"entered\""), "{text}");
+    let out = serve.run_card_move(moved("alone")).await.expect("moved");
+    assert_eq!(out.entered, None, "control: nothing under it");
+    let text = serde_json::to_string(&out).expect("json");
+    assert!(!text.contains("\"entered\""), "{text}");
+}

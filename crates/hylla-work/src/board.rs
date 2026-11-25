@@ -442,15 +442,37 @@ pub struct MoveOutcome {
     /// The duties this move finished in its own write, in id order: its mover's
     /// own work on the card, moved into a releasing column by that work's assignee.
     pub finished: Vec<NodeId>,
+    /// The cards under this card that its move into the queue's declared column moved
+    /// there in its own write, in the order they moved: every free card under it, at any
+    /// depth.
+    pub entered: Vec<NodeId>,
 }
 
 /// What a move writes on its card: the change, the column orders it touches, its
-/// thread line, and the columns it goes by.
+/// thread line, the columns it goes by, and the pin the move read at.
 struct Landing<'c> {
     change: CardChange,
     orders: Vec<OrderWrite>,
     line: ChangeLine,
     columns: &'c BoardColumns,
+    at: hylla_model::Snapshot,
+}
+
+/// What a move's own write landed: the card as moved, the duties it finished, and the
+/// cards under it that it moved.
+struct Landed {
+    card: WorkNode,
+    finished: Vec<NodeId>,
+    entered: Vec<NodeId>,
+}
+
+/// The queue's part a move lands in its own write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Joined {
+    /// The mover's own duties on the card, which a move into a releasing column finishes.
+    Finish,
+    /// The free cards under the card, which a move into the queue's declared column starts.
+    Enter,
 }
 
 /// What released the node a push follows, which says whether a card it frees moves.
@@ -678,6 +700,15 @@ impl<'a> Board<'a> {
     /// else while that session has unfinished work on the card. Every other move,
     /// one with no `speaks_for` among them, stops what it stops as before.
     ///
+    /// A move by anyone of a card that is not archived into the queue's declared column
+    /// (`moves_into` of `board.queue`) moves every free card under it there too, at any
+    /// depth, in the move's own write, and hands their agents what they do next; the
+    /// outcome lists them in [`MoveOutcome::entered`]. A card with work on it is free
+    /// when one of its rows waits on nothing open, as a release that frees it would move
+    /// it; a card with no work on it only groups others and stays, and the cards under it
+    /// are judged the same way. A queue with no declared column, or one that hands out
+    /// nothing on a release, moves none.
+    ///
     /// # Errors
     /// As [`Self::place`]; [`WorkError::BadAssignment`] when a duty cannot finish or
     /// `by` is not `speaks_for` while that session has unfinished work on the card;
@@ -698,8 +729,8 @@ impl<'a> Board<'a> {
     }
 
     /// [`Self::place_outcome_speaking`], with `after_read` run once, after the first
-    /// read of the duties a move finishes and before it lands: where a rival can
-    /// land unseen by that read.
+    /// read of the duties a move finishes, or of the cards it moves under it, and before
+    /// it lands: where a rival can land unseen by that read.
     async fn place_outcome_after_read<F, Fut>(
         &self,
         card: &WorkNode,
@@ -719,6 +750,7 @@ impl<'a> Board<'a> {
             changed,
             queue_push_failed: None,
             finished: Vec::new(),
+            entered: Vec::new(),
         };
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
@@ -732,6 +764,7 @@ impl<'a> Board<'a> {
         // new list is anchored on what it was made from. This move costs what the
         // columns it touches hold: only a place in one needs that column's cards.
         let at = self.work.high_water().await?;
+        let pin = at;
         let target = vec![column.to_owned()];
         let touched = if from == column {
             target.clone()
@@ -885,8 +918,13 @@ impl<'a> Board<'a> {
             orders,
             line,
             columns: &columns,
+            at: pin,
         };
-        let (card, finished) = self
+        let Landed {
+            card,
+            finished,
+            entered,
+        } = self
             .land_move(card, by, speaks_for, landing, after_read)
             .await?;
         let queue_push_failed = self
@@ -904,16 +942,22 @@ impl<'a> Board<'a> {
         Ok(MoveOutcome {
             queue_push_failed,
             finished,
+            entered,
             ..outcome(card, true)
         })
     }
 
     /// Lands a move of `card` as `landing` says. A move that speaks for a session
     /// with unfinished duties on the card, into a releasing column, finishes them in
-    /// the same write ([`WorkGraph::finish_on_move`]), built again when a rival
-    /// changed one of those rows first; a rival on the card refuses it. Answers the
-    /// card as moved and the duties it finished. A queue whose names do not check
-    /// finishes nothing here, and the release after the move says why.
+    /// the same write ([`WorkGraph::finish_on_move`]). A move of a card that is not
+    /// archived into the queue's declared column moves every free card under it there in
+    /// the same write ([`WorkGraph::enter_on_move`]). Either part is built again when a
+    /// rival changed one of its rows first; a rival on the card, or on a card under it that
+    /// it moves, refuses it. Answers the card as moved, the duties it finished and the cards
+    /// under it that it moved. A queue whose names do not check adds nothing here, and the
+    /// release after the move says why. A move that speaks for no session moves the card
+    /// alone when the queue cannot be read, and so does a move that would only start the
+    /// cards under it when its names, the settled columns or those cards cannot be read.
     async fn land_move<F, Fut>(
         &self,
         card: &WorkNode,
@@ -921,7 +965,7 @@ impl<'a> Board<'a> {
         speaks_for: Option<&Author>,
         landing: Landing<'_>,
         after_read: F,
-    ) -> Result<(WorkNode, Vec<NodeId>), BoardControlError>
+    ) -> Result<Landed, BoardControlError>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
@@ -931,27 +975,67 @@ impl<'a> Board<'a> {
             orders,
             line,
             columns,
+            at,
         } = landing;
+        let plain = |card| Landed {
+            card,
+            finished: Vec::new(),
+            entered: Vec::new(),
+        };
         let into = change.column.clone().unwrap_or_default();
-        let queue = match speaks_for {
-            Some(_) => self
-                .settings
-                .board_queue()
-                .await?
-                .filter(|queue| queue.released_columns.contains(&into)),
-            None => None,
+        // A move that speaks for no one stands without the queue: the release after it
+        // says why the queue could not be read.
+        let queue = match self.settings.board_queue().await {
+            Ok(queue) => queue,
+            Err(error) if speaks_for.is_some() => return Err(error.into()),
+            Err(_) => None,
         };
-        let (Some(speaks_for), Some(queue)) = (speaks_for, queue) else {
+        let joined = queue.as_ref().and_then(|queue| {
+            if speaks_for.is_some() && queue.released_columns.contains(&into) {
+                Some(Joined::Finish)
+            } else if !card.archived && queue.moves_into.as_deref() == Some(into.as_str()) {
+                Some(Joined::Enter)
+            } else {
+                None
+            }
+        });
+        let (Some(joined), Some(queue)) = (joined, queue) else {
             let card = self.write(card, change, orders, line, columns).await?;
-            return Ok((card, Vec::new()));
+            return Ok(plain(card));
         };
-        let names = self.settings.board_names().await?;
-        if queue.check_names(&names).is_err() {
-            let card = self.write(card, change, orders, line, columns).await?;
-            return Ok((card, Vec::new()));
-        }
+        // A move that finishes duties fails on what it cannot read. A move that only starts
+        // the cards under its card stands without them, and a card with none reads no more.
+        let read = async {
+            let under = match joined {
+                Joined::Enter => {
+                    let under = self
+                        .work
+                        .cards_under_at(std::slice::from_ref(&card.id), at)
+                        .await?;
+                    if under.is_empty() {
+                        return Ok(None);
+                    }
+                    under
+                }
+                Joined::Finish => Vec::new(),
+            };
+            let names = self.settings.board_names().await?;
+            if queue.check_names(&names).is_err() {
+                return Ok(None);
+            }
+            let settled = board_settled(self.settings).await?;
+            let declared = columns.declared()?;
+            Ok::<_, BoardControlError>(Some((under, names, settled, declared)))
+        };
+        let (under, names, settled, declared) = match read.await {
+            Ok(Some(read)) => read,
+            Err(error) if joined == Joined::Finish => return Err(error),
+            Ok(None) | Err(_) => {
+                let card = self.write(card, change, orders, line, columns).await?;
+                return Ok(plain(card));
+            }
+        };
         let sight = Sight::of(Reader::Agent, columns);
-        let settled = board_settled(self.settings).await?;
         let rules = QueueRules {
             queue: &queue,
             sight: &sight,
@@ -959,17 +1043,25 @@ impl<'a> Board<'a> {
             columns,
             settled: &settled,
         };
-        let declared = columns.declared()?;
         let retry = crate::WriteRetry::new(self.work.lock);
         let mut after_read = Some(after_read);
         loop {
-            let Some(finish) = self
-                .work
-                .finish_on_move(&card.id, by.as_str(), speaks_for.as_str(), rules)
-                .await?
-            else {
+            let built = match (joined, speaks_for) {
+                (Joined::Finish, Some(speaks_for)) => self
+                    .work
+                    .finish_on_move(&card.id, by.as_str(), speaks_for.as_str(), rules)
+                    .await?
+                    .map(|finish| (finish.parts, finish.finished, Vec::new())),
+                (Joined::Enter, _) => self
+                    .work
+                    .enter_on_move(&card.id, &under, by.as_str(), at, rules)
+                    .await?
+                    .map(|entry| (entry.parts, Vec::new(), entry.entered)),
+                (Joined::Finish, None) => None,
+            };
+            let Some((parts, finished, entered)) = built else {
                 let card = self.write(card, change, orders, line, columns).await?;
-                return Ok((card, Vec::new()));
+                return Ok(plain(card));
             };
             if let Some(after_read) = after_read.take() {
                 after_read().await;
@@ -983,11 +1075,17 @@ impl<'a> Board<'a> {
                     line.clone(),
                     &declared,
                     None,
-                    finish.parts,
+                    parts,
                 )
                 .await;
             match landed {
-                Ok(moved) => return Ok((moved, finish.finished)),
+                Ok(moved) => {
+                    return Ok(Landed {
+                        card: moved,
+                        finished,
+                        entered,
+                    });
+                }
                 // A rival on a duty leaves the card's own read standing.
                 Err(WorkError::Drift { id, .. })
                     if WorkNodeKind::of_id(&id) == Some(WorkNodeKind::Assignment)
@@ -1206,6 +1304,7 @@ impl<'a> Board<'a> {
                 changed: false,
                 queue_push_failed: None,
                 finished: Vec::new(),
+                entered: Vec::new(),
             });
         }
         let columns = board_columns(self.settings).await?;
@@ -1243,6 +1342,7 @@ impl<'a> Board<'a> {
             changed: true,
             queue_push_failed,
             finished: Vec::new(),
+            entered: Vec::new(),
         })
     }
 

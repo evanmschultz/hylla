@@ -13,8 +13,8 @@ use hylla_test_support::lock::HeldWriteLock;
 use hylla_work::queue_holes::HoleEvidence;
 use hylla_work::{
     Assignment, AssignmentError, AssignmentSet, Author, Board, BoardColumns, DeclaredColumns,
-    NewCard, NewQuestion, NextWork, QueueEventSource, QueueRules, QueueWait, Reader, Sight,
-    WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    MoveOutcome, NewCard, NewQuestion, NextWork, QueueEventSource, QueueRules, QueueWait, Reader,
+    Sight, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -8093,4 +8093,416 @@ async fn a_column_no_card_may_enter_refuses_the_release_out_loud() {
         stays(&work, &b).await;
         assert!(lines(&work, &b).await.is_empty(), "{into}");
     }
+}
+
+/// A card in `column` under `parent`.
+async fn card_under(work: &WorkGraph, key: &str, column: &str, parent: &WorkNode) -> WorkNode {
+    work.create_card_referencing(
+        NewCard {
+            key: key.to_owned(),
+            author: orch(),
+            title: format!("Title of {key}"),
+            column: column.to_owned(),
+            body: "body".to_owned(),
+            to: Vec::new(),
+        },
+        &columns(),
+        &limits(),
+        Vec::new(),
+        &[],
+        Some(&parent.id),
+    )
+    .await
+    .expect("card")
+}
+
+/// A ticket T in Backlog with no row; A under it in Backlog, with a free row of b-an1's;
+/// and B under it in Backlog, b-an2's row waiting on A.
+struct Ticket {
+    t: WorkNode,
+    a: WorkNode,
+    b: WorkNode,
+}
+
+async fn ticket(work: &WorkGraph) -> Ticket {
+    let t = card_in(work, "t", "backlog").await;
+    let a = card_under(work, "a", "backlog", &t).await;
+    let b = card_under(work, "b", "backlog", &t).await;
+    assign(work, &a, Some("b-an1"), Some(1), Vec::new()).await;
+    assign(work, &b, Some("b-an2"), Some(1), vec![a.id.clone()]).await;
+    Ticket { t, a, b }
+}
+
+/// Moves `card` into Running as orch, through the board.
+async fn into_running(work: &WorkGraph, settings: &SettingsDb, card: &WorkNode) -> MoveOutcome {
+    Board::new(work, settings)
+        .place_outcome(card, &orch(), "running", None)
+        .await
+        .expect("moved")
+}
+
+/// Moving a ticket into Running moves its free card in the same write, written as the
+/// queue, and leaves the card that waits on it: only A is in Running, and the move lists it.
+/// Red: in `Board::land_move`, make the `Joined::Enter` arm build `None`. Also red: in
+/// `frees_its_card`, change `Ok(open_blockers(view, record)?.is_none())` to `Ok(true)`,
+/// and B moves too.
+#[tokio::test]
+async fn a_ticket_moved_to_running_takes_its_free_card_in_the_same_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let Ticket { t, a, b } = ticket(&work).await;
+
+    let moved = into_running(&work, &settings, &t).await;
+    assert_eq!(moved.queue_push_failed, None);
+    assert_eq!(moved.entered, vec![a.id.clone()]);
+    assert_eq!(moved.card.column.as_deref(), Some("running"));
+    let now = work.node(&a.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    assert_eq!(now.author.as_str(), "queue");
+    let recorded = moves_of(&work, &a).await;
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].change, moved_from("backlog"));
+    assert!(recorded[0].to.is_empty(), "sent to no one");
+    assert_eq!(
+        landed(&work, &a.id).await,
+        landed(&work, &t.id).await,
+        "one write"
+    );
+    stays(&work, &b).await;
+}
+
+/// The whole domino: once the ticket is in Running, A's assignee moves A to Done, which
+/// finishes its row, and the queue's write after it moves B, which waited on A, and hands
+/// b-an2 its line.
+/// Red: in `QueueWrite::release`, delete the loop that calls `self.enter(card)?`.
+#[tokio::test]
+async fn a_ticket_s_card_moved_to_done_moves_the_card_that_waited_on_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let Ticket { t, a, b } = ticket(&work).await;
+    into_running(&work, &settings, &t).await;
+    start(&work, "b-an1", &now(&work, &a).await).await;
+    stays(&work, &b).await;
+
+    let me = named("b-an1");
+    let a_now = work.node(&a.id).await.expect("the card");
+    let moved = Board::new(&work, &settings)
+        .place_outcome_speaking(&a_now, &me, Some(&me), "done", None)
+        .await
+        .expect("moved");
+    assert_eq!(moved.queue_push_failed, None);
+    assert_eq!(moved.finished.len(), 1, "{moved:?}");
+    let now = work.node(&b.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    assert_eq!(moves_of(&work, &b).await.len(), 1);
+    assert_eq!(told_on(&work, &b, "b-an2").await.len(), 1);
+}
+
+/// A card under the ticket with no row stays where it is, and so does the card with no row
+/// under it.
+/// Red: in `QueueWrite::descend`, change `if frees {` to `if frees || !has_work {`.
+#[tokio::test]
+async fn a_card_under_a_ticket_with_no_row_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let Ticket { t, a, .. } = ticket(&work).await;
+    let bare = card_under(&work, "bare", "backlog", &t).await;
+    let leaf = card_under(&work, "leaf", "backlog", &bare).await;
+
+    let moved = into_running(&work, &settings, &t).await;
+    assert_eq!(moved.entered, vec![a.id.clone()]);
+    stays(&work, &bare).await;
+    stays(&work, &leaf).await;
+}
+
+/// A card with no row in the middle only groups: it is looked through and stays, and the
+/// free card under it moves.
+/// Red: in `QueueWrite::descend`, delete the loop that calls `self.descend(card)?` for
+/// each card in `grouping`.
+#[tokio::test]
+async fn a_grouping_card_in_the_middle_is_looked_through_and_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let t = card_in(&work, "t", "backlog").await;
+    let middle = card_under(&work, "middle", "backlog", &t).await;
+    let deeper = card_under(&work, "deeper", "backlog", &middle).await;
+    let g = card_under(&work, "g", "backlog", &deeper).await;
+    assign(&work, &g, Some("b-an1"), Some(1), Vec::new()).await;
+
+    let moved = into_running(&work, &settings, &t).await;
+    assert_eq!(moved.entered, vec![g.id.clone()]);
+    let now = work.node(&g.id).await.expect("the card");
+    assert_eq!(now.column.as_deref(), Some("running"));
+    stays(&work, &middle).await;
+    stays(&work, &deeper).await;
+}
+
+/// A nested ticket moves at every depth: C under T and G under C, each with a free row,
+/// both move, C first.
+/// Red: in `QueueWrite::enter`, delete `self.descend(card)?;`.
+#[tokio::test]
+async fn a_nested_ticket_moves_its_free_cards_at_every_depth() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let t = card_in(&work, "t", "backlog").await;
+    let c = card_under(&work, "c", "backlog", &t).await;
+    let g = card_under(&work, "g", "backlog", &c).await;
+    assign(&work, &c, Some("b-an1"), Some(1), Vec::new()).await;
+    assign(&work, &g, Some("b-an2"), Some(1), Vec::new()).await;
+
+    let moved = into_running(&work, &settings, &t).await;
+    assert_eq!(moved.entered, vec![c.id.clone(), g.id.clone()]);
+    for card in [&c, &g] {
+        let now = work.node(&card.id).await.expect("the card");
+        assert_eq!(now.column.as_deref(), Some("running"), "{}", card.id);
+    }
+}
+
+/// A parent the queue moves itself, once what it waits on is done, takes its free card in
+/// the same queue write.
+/// Red: in `QueueWrite::enter`, delete `self.descend(card)?;`.
+#[tokio::test]
+async fn a_parent_the_queue_moves_takes_its_free_card_in_that_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let x = card(&work, "x").await;
+    let p = card_in(&work, "p", "backlog").await;
+    assign(&work, &p, Some("b-an1"), Some(1), vec![x.id.clone()]).await;
+    let a = card_under(&work, "a", "backlog", &p).await;
+    assign(&work, &a, Some("b-an2"), Some(1), Vec::new()).await;
+
+    let moved = Board::new(&work, &settings)
+        .place_outcome(&x, &orch(), "done", None)
+        .await
+        .expect("moved");
+    assert_eq!(moved.queue_push_failed, None);
+    assert!(
+        moved.entered.is_empty(),
+        "the move into Done moves none itself"
+    );
+    for card in [&p, &a] {
+        let now = work.node(&card.id).await.expect("the card");
+        assert_eq!(now.column.as_deref(), Some("running"), "{}", card.id);
+    }
+    assert_eq!(
+        landed(&work, &p.id).await,
+        landed(&work, &a.id).await,
+        "one queue write"
+    );
+    assert_eq!(told_on(&work, &a, "b-an2").await.len(), 1);
+}
+
+/// A parent the queue moves itself looks through a card under it with no work on it: the
+/// free card under that one moves in the same queue write, and the card between stays.
+/// Red: in `WorkGraph::queue_view_of`, call `self.narrow_head(` in place of
+/// `self.narrow_head_up(`.
+#[tokio::test]
+async fn a_parent_the_queue_moves_looks_through_a_grouping_card_under_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let x = card(&work, "x").await;
+    let p = card_in(&work, "p", "backlog").await;
+    assign(&work, &p, Some("b-an1"), Some(1), vec![x.id.clone()]).await;
+    let middle = card_under(&work, "middle", "backlog", &p).await;
+    let a = card_under(&work, "a", "backlog", &middle).await;
+    assign(&work, &a, Some("b-an2"), Some(1), Vec::new()).await;
+
+    let moved = Board::new(&work, &settings)
+        .place_outcome(&x, &orch(), "done", None)
+        .await
+        .expect("moved");
+    assert_eq!(moved.queue_push_failed, None);
+    for card in [&p, &a] {
+        let now = work.node(&card.id).await.expect("the card");
+        assert_eq!(now.column.as_deref(), Some("running"), "{}", card.id);
+    }
+    assert_eq!(
+        landed(&work, &p.id).await,
+        landed(&work, &a.id).await,
+        "one queue write"
+    );
+    stays(&work, &middle).await;
+}
+
+/// A parent freed by a finish set through the assignment write takes its free card in that
+/// write.
+/// Red: in `QueueWrite::enter`, delete `self.descend(card)?;`.
+#[tokio::test]
+async fn a_parent_freed_by_an_assignment_write_takes_its_free_card_in_that_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let x = card(&work, "x").await;
+    let r = assign(&work, &x, Some("r1"), Some(1), Vec::new()).await;
+    let p = card_in(&work, "p", "backlog").await;
+    assign(&work, &p, Some("b-an1"), Some(1), vec![r.id.clone()]).await;
+    let a = card_under(&work, "a", "backlog", &p).await;
+    assign(&work, &a, Some("b-an2"), Some(1), Vec::new()).await;
+
+    let done = rewrite(&work, &r, Some("r1"), finished(), Vec::new())
+        .await
+        .expect("finished");
+    for card in [&p, &a] {
+        let now = work.node(&card.id).await.expect("the card");
+        assert_eq!(now.column.as_deref(), Some("running"), "{}", card.id);
+    }
+    assert_eq!(
+        landed(&work, &a.id).await,
+        landed(&work, &done.id).await,
+        "the assignment's own write"
+    );
+}
+
+/// The ticket's move hands A's assignee one line, under the released event, made by the
+/// mover.
+/// Red: in `WorkGraph::enter_on_move`, delete `write.hand_over_moved(&mut cause)?;`.
+#[tokio::test]
+async fn a_ticket_s_move_hands_its_moved_card_s_assignee_one_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let Ticket { t, a, .. } = ticket(&work).await;
+
+    into_running(&work, &settings, &t).await;
+    let told = told_on(&work, &a, "b-an1").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].body.starts_with("Next work for b-an1"),
+        "{}",
+        told[0].body
+    );
+    assert_eq!(
+        landed(&work, &told[0].id).await,
+        landed(&work, &t.id).await,
+        "one write"
+    );
+    let event = event_of(&work, &told[0]).await;
+    assert_eq!(event.trigger, QueueTrigger::Released);
+    assert_eq!(event.by, "orch");
+    assert_eq!(
+        event.source, None,
+        "the ticket's new version is made by that write"
+    );
+}
+
+/// A held card under the ticket stays, and a free card already in Running is not written
+/// again.
+/// Red: in `frees_its_card`, delete the condition that the row's state means waiting; or in
+/// `QueueWrite::enter`, delete the `if from == into` return.
+#[tokio::test]
+async fn a_held_card_and_one_already_in_running_stay_under_a_ticket() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let t = card_in(&work, "t", "backlog").await;
+    let stopped = card_under(&work, "stopped", "backlog", &t).await;
+    work.assignment_set(
+        set_of(&stopped.id, Some("b-an1"), Some(1), held(), Vec::new()),
+        None,
+        quiet().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("held");
+    let there = card_under(&work, "there", "running", &t).await;
+    assign(&work, &there, Some("b-an2"), Some(1), Vec::new()).await;
+
+    let moved = into_running(&work, &settings, &t).await;
+    assert!(moved.entered.is_empty(), "{:?}", moved.entered);
+    stays(&work, &stopped).await;
+    stays(&work, &there).await;
+}
+
+/// Only a move into the queue's declared column takes cards along: a move into Ready, a
+/// restore of a ticket that stands in Running, and a move of an archived ticket into
+/// Running each move none.
+/// Red: in `Board::land_move`, test `queue.eligible_columns.contains(&into)` in place of
+/// `moves_into`; or delete `!card.archived &&` there. The restore case is a guard: its red
+/// adds a call, `enter_on_move` from `Board::archive_outcome`.
+#[tokio::test]
+async fn a_move_elsewhere_a_restore_and_an_archived_ticket_take_no_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let board = Board::new(&work, &settings);
+    let under = async |key: &str, column: &str| {
+        let t = card_in(&work, &format!("t-{key}"), column).await;
+        let a = card_under(&work, &format!("a-{key}"), "backlog", &t).await;
+        assign(&work, &a, Some("b-an1"), Some(1), Vec::new()).await;
+        (t, a)
+    };
+
+    let (t, a) = under("ready", "backlog").await;
+    let moved = board
+        .place_outcome(&t, &orch(), "ready", None)
+        .await
+        .expect("moved");
+    assert!(moved.entered.is_empty());
+    stays(&work, &a).await;
+
+    let (t, a) = under("restored", "running").await;
+    let archived = board.archive(&t, &orch(), true).await.expect("archived");
+    let restored = board
+        .archive_outcome(&archived, &orch(), false)
+        .await
+        .expect("restored");
+    assert!(restored.entered.is_empty());
+    stays(&work, &a).await;
+
+    let (t, a) = under("archived", "backlog").await;
+    let archived = board.archive(&t, &orch(), true).await.expect("archived");
+    let moved = into_running(&work, &settings, &archived).await;
+    assert!(moved.entered.is_empty());
+    stays(&work, &a).await;
+}
+
+/// With no `moves_into` declared, a ticket's move into Running moves no card under it.
+/// A guard: no one-line change turns it red. Red, in three places: in `Board::land_move`,
+/// take the `Joined::Enter` arm whenever `into` is `"running"`, and read `Some("running")`
+/// for an absent `moves_into` in `WorkGraph::enter_on_move` and `QueueWrite::target`.
+#[tokio::test]
+async fn with_no_moves_into_a_ticket_s_move_takes_no_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let mut queue = shipped_board_queue().expect("the seed");
+    queue.moves_into = None;
+    settings
+        .setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&queue).expect("json"),
+        )
+        .await
+        .expect("declared");
+    let Ticket { t, a, .. } = ticket(&work).await;
+
+    let moved = into_running(&work, &settings, &t).await;
+    assert_eq!(moved.queue_push_failed, None);
+    assert!(moved.entered.is_empty());
+    stays(&work, &a).await;
+    assert!(lines(&work, &a).await.is_empty());
+}
+
+/// A queue whose triggers leave out `released` moves no card under a ticket that enters
+/// Running, as its own release then moves no freed card.
+/// Red: in `WorkGraph::enter_on_move`, delete
+/// `|| !rules.queue.triggers.contains(&QueueTrigger::Released)`.
+#[tokio::test]
+async fn a_queue_that_hands_out_nothing_on_a_release_moves_no_card_under_a_ticket() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (work, settings) = seeded(&dir).await;
+    let mut queue = shipped_board_queue().expect("the seed");
+    queue
+        .triggers
+        .retain(|trigger| *trigger != QueueTrigger::Released);
+    settings
+        .setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&queue).expect("json"),
+        )
+        .await
+        .expect("declared");
+    let Ticket { t, a, .. } = ticket(&work).await;
+
+    let moved = into_running(&work, &settings, &t).await;
+    assert_eq!(moved.queue_push_failed, None);
+    assert!(moved.entered.is_empty());
+    stays(&work, &a).await;
+    assert!(lines(&work, &a).await.is_empty());
 }
