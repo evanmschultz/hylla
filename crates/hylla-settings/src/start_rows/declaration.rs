@@ -1,69 +1,137 @@
-//! A start component's declaration as JSON: the shape `hylla settings get` prints and
-//! `hylla settings set` takes for the key `start_components/<name>`. It is
-//! `{"words": [[part, ...], ...]}`, each part exactly one of `{"text": ...}` or
-//! `{"slot": ...}`, the same shape the store and the seed file write.
+//! A start row's declaration as JSON: the shape `hylla settings get` prints and
+//! `hylla settings set` takes for the keys `start_components/<name>` and
+//! `start_profiles/<name>`. A component is `{"words": [[part, ...], ...]}`, each part exactly
+//! one of `{"text": ...}` or `{"slot": ...}`. A profile is
+//! `{"before_text": ..., "components": [{"component": ..., "optional": ...}, ...]}`. Both are
+//! the shapes the store and the seed files write.
 
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::{StartRowsError, StartWord};
+use super::{
+    ProfileDeclaration, StartEntry, StartProfile, StartRowsError, StartWord, stored_entries,
+};
 use crate::key_shape::key_like;
 use crate::{ProfileName, SettingsDb};
 
 /// The start of the settings key that names one start component: `start_components/<name>`.
 pub const START_COMPONENT_KEY_PREFIX: &str = "start_components/";
 
-/// What a message shows for a start component's key whose name part is no component name.
-const UNNAMED_COMPONENT_KEY: &str = "start_components/<name>";
+/// The start of the settings key that names one start profile: `start_profiles/<name>`.
+pub const START_PROFILE_KEY_PREFIX: &str = "start_profiles/";
 
-/// The settings key `key` as a message may show it. The name part of a start component's
-/// key is typed text: when it is no component name, a fixed label stands for the whole key,
-/// so key-like text typed there is never shown. Every other key is shown as given.
-#[must_use]
-pub fn start_row_key_shown(key: &str) -> &str {
-    match key.strip_prefix(START_COMPONENT_KEY_PREFIX) {
-        Some(name) if component_name(name).is_err() => UNNAMED_COMPONENT_KEY,
-        _ => key,
+/// What a component declaration holds, said when one is refused.
+const COMPONENT_SHAPE: &str = "a start component is {\"words\": [[{\"text\": ...} or {\"slot\": \
+                               ...}, ...], ...]} with no other field";
+
+/// What a profile declaration holds, said when one is refused.
+const PROFILE_SHAPE: &str = "a start profile is {\"before_text\": ..., \"components\": \
+                             [{\"component\": ..., \"optional\": true or false}, ...]} with no \
+                             other field";
+
+/// The kind of start row a key or a declaration is for.
+#[derive(Clone, Copy)]
+enum Row {
+    Component,
+    Profile,
+}
+
+impl Row {
+    /// The start of the settings key that names a row of this kind.
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Component => START_COMPONENT_KEY_PREFIX,
+            Self::Profile => START_PROFILE_KEY_PREFIX,
+        }
+    }
+
+    /// What a message shows for a key of this kind whose name part is no row name.
+    fn unnamed_key(self) -> &'static str {
+        match self {
+            Self::Component => "start_components/<name>",
+            Self::Profile => "start_profiles/<name>",
+        }
+    }
+
+    /// What a declaration of this kind holds, said when one is refused.
+    fn shape(self) -> &'static str {
+        match self {
+            Self::Component => COMPONENT_SHAPE,
+            Self::Profile => PROFILE_SHAPE,
+        }
+    }
+
+    /// The refusal of a declaration of this kind, or of its name, for `reason`.
+    fn refused(self, reason: String) -> StartRowsError {
+        let row = match self {
+            Self::Component => "component",
+            Self::Profile => "profile",
+        };
+        StartRowsError::Declaration { row, reason }
     }
 }
 
-/// The one shape a declaration takes. `deny_unknown_fields`, so a misspelled key is refused
-/// rather than dropped.
+/// The settings key `key` as a message may show it. The name part of a start component's or
+/// start profile's key is typed text: when it is no row name, a fixed label stands for the
+/// whole key, so key-like text typed there is never shown. Every other key is shown as given.
+#[must_use]
+pub fn start_row_key_shown(key: &str) -> &str {
+    for row in [Row::Component, Row::Profile] {
+        if let Some(name) = key.strip_prefix(row.prefix()) {
+            return if row_name(row, name).is_ok() {
+                key
+            } else {
+                row.unnamed_key()
+            };
+        }
+    }
+    key
+}
+
+/// The one shape a component declaration takes. `deny_unknown_fields`, so a misspelled key is
+/// refused rather than dropped.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Declaration {
     words: Vec<StartWord>,
 }
 
-/// What a declaration holds, said when one is refused.
-const SHAPE: &str = "a start component is {\"words\": [[{\"text\": ...} or {\"slot\": ...}, ...], \
-                     ...]} with no other field";
-
-/// The component `raw` names. A key-like name is refused and not shown.
-fn component_name(raw: &str) -> Result<ProfileName, StartRowsError> {
+/// The row name `raw` gives, for a row of kind `row`. A key-like name is refused and not
+/// shown.
+fn row_name(row: Row, raw: &str) -> Result<ProfileName, StartRowsError> {
     if let Some(rule) = key_like(raw) {
         return Err(StartRowsError::KeyLikeName { rule });
     }
-    ProfileName::parse(raw).map_err(|e| StartRowsError::Declaration {
-        reason: e.to_string(),
-    })
+    ProfileName::parse(raw).map_err(|e| row.refused(e.to_string()))
 }
 
-/// Why a text is no declaration: the parser's words `e` when they hold no key-like text,
-/// else only where the parser stopped.
-fn parse_refusal(e: &serde_json::Error) -> StartRowsError {
+/// The declaration `text` holds, for a row of kind `row`.
+fn parse<T: serde::de::DeserializeOwned>(row: Row, text: &str) -> Result<T, StartRowsError> {
+    serde_json::from_str(text).map_err(|e| not_parsed(row, &e))
+}
+
+/// Why `e` stopped a declaration of kind `row`: the parser's words when they hold no key-like
+/// text, else only where the parser stopped.
+fn not_parsed(row: Row, e: &serde_json::Error) -> StartRowsError {
     let said = e.to_string();
+    let shape = row.shape();
     let reason = if key_like(&said).is_some() {
-        format!("line {}, column {}: {SHAPE}", e.line(), e.column())
+        format!("line {}, column {}: {shape}", e.line(), e.column())
     } else {
-        format!("{said}: {SHAPE}")
+        format!("{said}: {shape}")
     };
-    StartRowsError::Declaration { reason }
+    row.refused(reason)
 }
 
 /// The declaration of `words`, in the shape it is read in.
 fn declared(words: &[StartWord]) -> Json {
     serde_json::json!({ "words": words })
+}
+
+/// The declaration of `profile`, in the shape it is read in.
+fn declared_profile(profile: &StartProfile) -> Json {
+    let components = stored_entries(&profile.components);
+    serde_json::json!({ "before_text": profile.before, "components": components })
 }
 
 impl SettingsDb {
@@ -74,7 +142,8 @@ impl SettingsDb {
     /// [`StartRowsError::KeyLikeName`] or [`StartRowsError::Declaration`] for a name that is no
     /// component name; [`StartRowsError::ComponentNotFound`]; reconstruction or driver failures.
     pub async fn start_component_declaration(&self, name: &str) -> Result<Json, StartRowsError> {
-        let component = self.start_component_get(&component_name(name)?).await?;
+        let name = row_name(Row::Component, name)?;
+        let component = self.start_component_get(&name).await?;
         Ok(declared(&component.words))
     }
 
@@ -95,11 +164,66 @@ impl SettingsDb {
         name: &str,
         declaration: &str,
     ) -> Result<Json, StartRowsError> {
-        let name = component_name(name)?;
-        let Declaration { words } =
-            serde_json::from_str(declaration).map_err(|e| parse_refusal(&e))?;
+        let name = row_name(Row::Component, name)?;
+        let Declaration { words } = parse(Row::Component, declaration)?;
         let stored = self.start_component_update(&name, &words).await?;
         Ok(declared(&stored.words))
+    }
+
+    /// The stored declaration of the start profile `name`: the JSON
+    /// [`Self::start_profile_set_declaration`] takes.
+    ///
+    /// # Errors
+    /// [`StartRowsError::KeyLikeName`] or [`StartRowsError::Declaration`] for a name that is no
+    /// profile name; [`StartRowsError::ProfileNotFound`]; reconstruction or driver failures.
+    pub async fn start_profile_declaration(&self, name: &str) -> Result<Json, StartRowsError> {
+        let name = row_name(Row::Profile, name)?;
+        let profile = self.start_profile_get(&name).await?;
+        Ok(declared_profile(&profile))
+    }
+
+    /// Stores the start profile `name` as `declaration` holds it, JSON in the shape
+    /// [`Self::start_profile_declaration`] gives, and returns the declaration as stored. With
+    /// no profile of that name the write is [`Self::start_profile_create`]'s, else
+    /// [`Self::start_profile_update`]'s, so every check a written profile gets runs: each
+    /// component it names exists, the whole line validates, and the before text is plain
+    /// `NAME=value` words. A profile an agent type names may change; a change that leaves its
+    /// line invalid is refused. A refusal writes nothing.
+    ///
+    /// # Errors
+    /// [`StartRowsError::KeyLikeName`] or [`StartRowsError::Declaration`] for a name, the
+    /// profile's or a component's, that is no row name; [`StartRowsError::Declaration`] when
+    /// `declaration` is not that JSON; every refusal of [`Self::start_profile_create`] and
+    /// [`Self::start_profile_update`], among them [`StartRowsError::UnknownComponents`] and
+    /// [`StartRowsError::Profile`] naming the fault.
+    pub async fn start_profile_set_declaration(
+        &self,
+        name: &str,
+        declaration: &str,
+    ) -> Result<Json, StartRowsError> {
+        let name = row_name(Row::Profile, name)?;
+        let typed: ProfileDeclaration = parse(Row::Profile, declaration)?;
+        let before = typed.before_text;
+        let places = typed
+            .components
+            .into_iter()
+            .map(|e| {
+                Ok(StartEntry {
+                    component: row_name(Row::Profile, &e.component)?,
+                    optional: e.optional,
+                })
+            })
+            .collect::<Result<Vec<_>, StartRowsError>>()?;
+        // A rival can create or delete the profile between two calls, so each miss tries the
+        // other call once.
+        let mut stored = self.start_profile_update(&name, &before, &places).await;
+        if matches!(stored, Err(StartRowsError::ProfileNotFound { .. })) {
+            stored = self.start_profile_create(&name, &before, &places).await;
+        }
+        if matches!(stored, Err(StartRowsError::ProfileExists { .. })) {
+            stored = self.start_profile_update(&name, &before, &places).await;
+        }
+        Ok(declared_profile(&stored?))
     }
 }
 
@@ -108,13 +232,50 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ProfileFault;
+    use crate::launcher_arguments::Values;
+    use crate::{AgentTypeKey, LineSource, ProfileFault, StartPart};
 
     /// A store with the shipped start rows.
     async fn seeded() -> SettingsDb {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_start_rows().await.expect("seed");
         db
+    }
+
+    /// A store with the shipped start rows and agent types.
+    async fn seeded_with_types() -> SettingsDb {
+        let db = seeded().await;
+        db.seed_default_agent_types().await.expect("seed the types");
+        db
+    }
+
+    /// The values a start line is filled with in the tests below.
+    fn values() -> Values<'static> {
+        Values {
+            name: Some("b1"),
+            settings_file: Some("/s/settings.json"),
+            board_config: Some("/s/board.json"),
+            ..Values::default()
+        }
+    }
+
+    /// The words of the line the shipped builder fills.
+    async fn builder_texts(db: &SettingsDb) -> Vec<String> {
+        let line = db
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &values())
+            .await
+            .expect("the builder fills");
+        line.words.into_iter().map(|w| w.text).collect()
+    }
+
+    /// The shipped `claude-code` profile's declaration with `before` as its before text.
+    async fn claude_code_with_before(db: &SettingsDb, before: &str) -> Json {
+        let mut declaration = db
+            .start_profile_declaration("claude-code")
+            .await
+            .expect("the shipped profile");
+        declaration["before_text"] = json!(before);
+        declaration
     }
 
     /// A declaration set by its name is stored through the update's checks and read back
@@ -165,6 +326,12 @@ mod tests {
                 matches!(&refused, StartRowsError::Declaration { .. }),
                 "{bad}: {refused:?}"
             );
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("start component declaration refused: "),
+                "{refused}"
+            );
         }
         let breaks = json!({ "words": [[{ "text": "-oops" }]] }).to_string();
         let refused = db
@@ -193,7 +360,7 @@ mod tests {
     /// A start component's key is shown as given only when its name part is a component name;
     /// any other name part gives the fixed label. A key of another row is shown as given.
     ///
-    /// Red: in `start_row_key_shown`, change `component_name(name).is_err()` to `false`.
+    /// Red: in `start_row_key_shown`, change `if row_name(row, name).is_ok() {` to `if true {`.
     #[test]
     fn a_key_whose_name_part_is_no_component_name_is_shown_as_a_fixed_label() {
         let secret = format!("sk-ant-{}", "FAKEfake0".repeat(3));
@@ -215,7 +382,7 @@ mod tests {
     /// A refused declaration whose parser words would quote key-like text shows only where the
     /// parser stopped, never that text.
     ///
-    /// Red: in `parse_refusal`, change `if key_like(&said).is_some()` to `if false`.
+    /// Red: in `not_parsed`, change `if key_like(&said).is_some()` to `if false`.
     #[tokio::test]
     async fn a_refusal_never_shows_key_like_text_from_the_declaration() {
         let db = seeded().await;
@@ -231,5 +398,283 @@ mod tests {
         );
         assert!(!refused.to_string().contains(&key), "{refused}");
         assert!(!format!("{refused:?}").contains(&key), "{refused:?}");
+    }
+
+    /// A key of a start profile is shown as given only when its name part is a profile name;
+    /// any other name part gives the fixed label.
+    ///
+    /// Red: in `Row::unnamed_key`, change `Self::Profile => "start_profiles/<name>",` to
+    /// `Self::Profile => "start_components/<name>",`.
+    #[test]
+    fn a_profile_key_whose_name_part_is_no_profile_name_is_shown_as_a_fixed_label() {
+        let secret = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+        for name in [secret.as_str(), ""] {
+            let key = format!("{START_PROFILE_KEY_PREFIX}{name}");
+            assert_eq!(
+                start_row_key_shown(&key),
+                "start_profiles/<name>",
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            start_row_key_shown("start_profiles/claude-code"),
+            "start_profiles/claude-code"
+        );
+    }
+
+    /// A set of a profile name no profile has creates the profile, and it is read back whole,
+    /// in the shape it was given.
+    ///
+    /// Red: in `SettingsDb::start_profile_set_declaration`, change
+    /// `stored = self.start_profile_create(&name, &before, &places).await;` to
+    /// `stored = self.start_profile_get(&name).await;`.
+    #[tokio::test]
+    async fn a_set_creates_a_new_profile_that_is_read_back_whole() {
+        let db = seeded().await;
+        let before = "CLAUDE_CONFIG_DIR=$HOME/.claude-other";
+        let declaration = claude_code_with_before(&db, before).await;
+        let stored = db
+            .start_profile_set_declaration("claude-other", &declaration.to_string())
+            .await
+            .expect("the new profile");
+        assert_eq!(stored, declaration);
+        let read = db
+            .start_profile_declaration("claude-other")
+            .await
+            .expect("the declaration");
+        assert_eq!(read, declaration);
+    }
+
+    /// A set of a stored profile's name changes it; it is read back whole, and an agent type
+    /// that names it then gives the new start line.
+    ///
+    /// Red: in `SettingsDb::start_profile_set_declaration`, change
+    /// `let mut stored = self.start_profile_update(&name, &before, &places).await;` to
+    /// `let mut stored = self.start_profile_get(&name).await;`.
+    #[tokio::test]
+    async fn a_set_changes_a_stored_profile_and_the_agent_type_that_names_it() {
+        let db = seeded_with_types().await;
+        let before = "CLAUDE_CONFIG_DIR=$HOME/.claude-other";
+        let declaration = claude_code_with_before(&db, before).await;
+        let stored = db
+            .start_profile_set_declaration("claude-code", &declaration.to_string())
+            .await
+            .expect("the changed profile");
+        assert_eq!(stored, declaration);
+        let read = db
+            .start_profile_declaration("claude-code")
+            .await
+            .expect("the declaration");
+        assert_eq!(read, declaration);
+        let line = db
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &values())
+            .await
+            .expect("the builder fills");
+        assert_eq!(line.agent_type.declaration.profile, "claude-code");
+        let first = line.words.first().expect("a line");
+        assert_eq!(first.source, LineSource::Before);
+        assert_eq!(first.text, before);
+    }
+
+    /// A declaration with an unknown field, here or in a place, or of another shape, is
+    /// refused, says what is wrong, and writes nothing.
+    ///
+    /// Red: in `ProfileDeclaration`, drop `#[serde(deny_unknown_fields)]`.
+    #[tokio::test]
+    async fn a_profile_declaration_of_another_shape_is_refused() {
+        let db = seeded().await;
+        let shipped = claude_code_with_before(&db, "").await;
+        let mut extra = shipped.clone();
+        extra["wrapper"] = json!("ful");
+        let mut extra_in_place = shipped;
+        extra_in_place["components"][0]["wrapper"] = json!("ful");
+        let before = db
+            .start_profile_declaration("claude-code")
+            .await
+            .expect("the shipped declaration");
+        for bad in [
+            extra.to_string(),
+            extra_in_place.to_string(),
+            json!({ "words": [[{ "text": "claude" }]] }).to_string(),
+            json!([]).to_string(),
+            "not json".to_owned(),
+        ] {
+            for name in ["claude-code", "fresh-profile"] {
+                let refused = db
+                    .start_profile_set_declaration(name, &bad)
+                    .await
+                    .expect_err(&bad);
+                assert!(
+                    matches!(&refused, StartRowsError::Declaration { .. }),
+                    "{bad}: {refused:?}"
+                );
+                assert!(
+                    refused.to_string().contains("a start profile is"),
+                    "{refused}"
+                );
+                assert!(
+                    refused
+                        .to_string()
+                        .starts_with("start profile declaration refused: "),
+                    "{refused}"
+                );
+            }
+        }
+        let refused = db
+            .start_profile_set_declaration("claude-code", &extra.to_string())
+            .await
+            .expect_err("an unknown field");
+        assert!(refused.to_string().contains("unknown field"), "{refused}");
+        let after = db
+            .start_profile_declaration("claude-code")
+            .await
+            .expect("the declaration");
+        assert_eq!(after, before, "a refusal wrote nothing");
+        let fresh = db.start_profile_declaration("fresh-profile").await;
+        assert!(
+            matches!(&fresh, Err(StartRowsError::ProfileNotFound { .. })),
+            "{fresh:?}"
+        );
+    }
+
+    /// A profile that names a component that does not exist, whose first place holds no
+    /// program word, or whose before text is not `NAME=value` words is refused, says what is
+    /// wrong, and writes nothing, whether the set would create or change it. The shipped
+    /// builder names `claude-code`, and its line stays as it was.
+    ///
+    /// Red: in `SettingsDb::start_profile_set_declaration`, change
+    /// `let mut stored = self.start_profile_update(&name, &before, &places).await;` to
+    /// `let mut stored = self.start_profile_get(&name).await;`.
+    #[tokio::test]
+    async fn a_profile_that_cannot_start_is_refused_naming_the_fault() {
+        let db = seeded_with_types().await;
+        let shipped_line = builder_texts(&db).await;
+        let shipped = claude_code_with_before(&db, "").await;
+        let mut unknown = shipped.clone();
+        unknown["components"][1]["component"] = json!("no-such-component");
+        let mut optional_first = shipped;
+        optional_first["components"][0]["optional"] = json!(true);
+        let shell = claude_code_with_before(&db, "export A=1").await;
+        let before = db
+            .start_profile_declaration("claude-code")
+            .await
+            .expect("the shipped declaration");
+        for name in ["claude-code", "fresh-profile"] {
+            let refused = db
+                .start_profile_set_declaration(name, &unknown.to_string())
+                .await
+                .expect_err("a missing component");
+            assert!(
+                matches!(
+                    &refused,
+                    StartRowsError::UnknownComponents { missing, .. }
+                        if missing.len() == 1 && missing[0].as_str() == "no-such-component"
+                ),
+                "{refused:?}"
+            );
+            assert!(
+                refused.to_string().contains("\"no-such-component\""),
+                "{refused}"
+            );
+
+            let refused = db
+                .start_profile_set_declaration(name, &optional_first.to_string())
+                .await
+                .expect_err("no program word");
+            assert!(
+                matches!(
+                    &refused,
+                    StartRowsError::Profile {
+                        fault: ProfileFault::Program { .. },
+                        ..
+                    }
+                ),
+                "{refused:?}"
+            );
+            assert!(refused.to_string().contains("program word"), "{refused}");
+
+            let refused = db
+                .start_profile_set_declaration(name, &shell.to_string())
+                .await
+                .expect_err("shell text before the command");
+            assert!(
+                matches!(
+                    &refused,
+                    StartRowsError::Profile {
+                        fault: ProfileFault::BeforeText,
+                        ..
+                    }
+                ),
+                "{refused:?}"
+            );
+            assert!(refused.to_string().contains("NAME=value"), "{refused}");
+        }
+        let after = db
+            .start_profile_declaration("claude-code")
+            .await
+            .expect("the declaration");
+        assert_eq!(after, before, "a refusal wrote nothing");
+        assert_eq!(builder_texts(&db).await, shipped_line);
+        let fresh = db.start_profile_declaration("fresh-profile").await;
+        assert!(
+            matches!(&fresh, Err(StartRowsError::ProfileNotFound { .. })),
+            "{fresh:?}"
+        );
+    }
+
+    /// A profile that only a person's own store holds works: a wrapped program component of
+    /// his, then a profile with his before text and the shipped claude-code places with that
+    /// component first. It is stored, and an agent type that names it fills a line that runs
+    /// the wrapper, then the program, with one wrapper word. Test data only: no shipped row
+    /// names this wrapper.
+    ///
+    /// Red: in `SettingsDb::start_profile_set_declaration`, change
+    /// `if matches!(stored, Err(StartRowsError::ProfileNotFound { .. })) {` to `if false {`.
+    #[tokio::test]
+    async fn a_profile_of_a_persons_own_store_is_stored_and_fills_with_its_wrapper() {
+        let db = seeded_with_types().await;
+        let program = ProfileName::parse("ocx-claude-program").expect("name");
+        db.start_component_create(&program, &[vec![StartPart::Text("claude".to_owned())]])
+            .await
+            .expect("a program component");
+        let words = json!({ "words": [[{ "text": "ocx" }], [{ "text": "claude" }]] });
+        db.start_component_set_declaration(program.as_str(), &words.to_string())
+            .await
+            .expect("the wrapped program words");
+        let before = "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
+                      ANTHROPIC_DEFAULT_OPUS_MODEL=gpt-6-astra \
+                      ANTHROPIC_DEFAULT_SONNET_MODEL=gpt-6.1-sol \
+                      ANTHROPIC_DEFAULT_HAIKU_MODEL=gpt-6-luna \
+                      CLAUDE_CODE_MAX_CONTEXT_TOKENS=872000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000";
+        let mut declaration = claude_code_with_before(&db, before).await;
+        declaration["components"][0]["component"] = json!(program.as_str());
+        let stored = db
+            .start_profile_set_declaration("ocx-claude", &declaration.to_string())
+            .await
+            .expect("the profile of his own store");
+        assert_eq!(stored, declaration);
+
+        let builder = db
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("read the builder")
+            .expect("the shipped builder");
+        let mut own = builder.declaration;
+        own.name = "ocx-builder".to_owned();
+        own.profile = "ocx-claude".to_owned();
+        db.agent_type_upsert(None, &own.stated())
+            .await
+            .expect("a type that names the profile");
+        let line = db
+            .agent_type_start_line(AgentTypeKey::Name("ocx-builder"), &values())
+            .await
+            .expect("the line fills");
+        let texts: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(
+            texts.get(..3),
+            Some(&[before, "ocx", "claude"][..]),
+            "{texts:?}"
+        );
+        assert_eq!(line.wrappers, 1);
     }
 }
