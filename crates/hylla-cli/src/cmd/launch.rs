@@ -288,9 +288,11 @@ pub(crate) mod unix {
 
     /// [`start`] for a caller that watched the terminal's signals itself until now:
     /// `heard_before` gives the one it heard since it stopped, asked once the launch listens.
+    /// The caller asks a watch it made before its own waiting watch and before any start, so a
+    /// signal that watch took is still there.
     pub(crate) async fn start_after(
         ask: LaunchAsk,
-        heard_before: fn() -> Option<StopSignal>,
+        heard_before: impl FnOnce() -> Option<StopSignal> + Send,
     ) -> LaunchReport {
         let calls = LaunchCalls {
             starting: Box::new(print_starting),

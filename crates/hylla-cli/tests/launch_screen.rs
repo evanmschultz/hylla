@@ -682,7 +682,7 @@ async fn a_window_closed_on_the_first_screen_ends_hylla() {
 ///
 /// Red: in `full_screen` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `let watch = leave_on_signal(signals);` to `let watch = tokio::spawn(async move { drop(signals) });`,
-/// so nothing hears the hangup after the start.
+/// so nothing acts on the hangup after the start.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_window_closed_on_the_screen_that_opened_again_ends_hylla() {
     let root = Root::new().await;
