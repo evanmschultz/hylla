@@ -2142,3 +2142,34 @@ fn opening_attaching_or_dismissing_while_a_handover_counts_is_refused() {
     // Rolled back, the daemon opens again.
     Client::open(&socket, &shell("fresh"), TIMEOUT).expect("an open after the rollback");
 }
+
+/// It fails when a daemon that took over answers a launch ask with anything but the refusal of
+/// a daemon that hosts no core, or makes a session for it.
+#[test]
+fn a_daemon_that_took_over_refuses_a_launch_ask_and_makes_nothing() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, None);
+    let ask = hylla_sessions::AgentLaunchAsk {
+        agent_type: "builder".into(),
+        name: "ada".into(),
+        prompt: "a prompt".into(),
+        folder: "/".into(),
+        space: None,
+    };
+    let refused_unhosted = |when: &str| {
+        let before = list(&socket, TIMEOUT).expect("list before").len();
+        match hylla_sessions::agent_launch(&socket, &ask, TIMEOUT) {
+            Ok(hylla_sessions::AgentLaunchAnswer::Refused { code, .. }) => {
+                assert_eq!(code, hylla_sessions::NOT_HOSTED_CODE, "{when}");
+            }
+            other => panic!("{when}: expected the refusal of a daemon with no core, got {other:?}"),
+        }
+        let after = list(&socket, TIMEOUT).expect("list after").len();
+        assert_eq!(after, before, "{when}: a session was made");
+    };
+    refused_unhosted("the daemon that bound the socket");
+    let _new = Adopted::new(hand_over(&socket, 10_000).expect("the handover"));
+    old.handed_over();
+    refused_unhosted("the daemon that took over");
+}
