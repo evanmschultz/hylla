@@ -323,8 +323,6 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - A helper writes to the board only when its brief says so.
 - Images go under the folders named for them, never beside code.
 - We do not build telemetry into Hylla.
-- Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
-  asks for access, the answer is deny.
 - Library source (a crate's or a package's) is read from a public download of the version the lock
   file names, unpacked in your scratch folder and removed when the work is done; never from
   `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
