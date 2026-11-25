@@ -322,7 +322,6 @@ fn receipt_docs_path(path: &str) -> bool {
     matches!(path, "AGENTS.md" | "constitutions/hylla.json")
         || (path.starts_with(".claude/skills/") && path.ends_with("/SKILL.md"))
         || (path.ends_with(".md")
-            && (path.starts_with("docs/") || !path.contains('/'))
             && !crate::gate_map::READS
                 .iter()
                 .any(|(_, input)| *input == path)
@@ -969,6 +968,25 @@ mod tests {
         git(root, &["revert", "--no-edit", &mixed]);
         let reverted = git(root, &["rev-parse", "HEAD"]);
         assert!(!docs_base_advance(root, &start, &reverted).unwrap());
+    }
+
+    #[test]
+    fn mapped_answer_key_advances_the_base_but_test_input_markdown_does_not() {
+        let d = repo();
+        let root = d.path();
+        let base = git(root, &["rev-parse", "HEAD"]);
+        let key = "fixtures/keys/hylla-fixture-rust.md";
+        std::fs::create_dir_all(root.join("fixtures/keys")).unwrap();
+        std::fs::write(root.join(key), "answer key\n").unwrap();
+        git(root, &["add", key]);
+        git(root, &["commit", "-qm", "answer key"]);
+        let prose = git(root, &["rev-parse", "HEAD"]);
+        assert!(docs_base_advance(root, &base, &prose).unwrap());
+        std::fs::write(root.join("README.md"), "test input\n").unwrap();
+        git(root, &["add", "README.md"]);
+        git(root, &["commit", "-qm", "readme"]);
+        let readme = git(root, &["rev-parse", "HEAD"]);
+        assert!(!docs_base_advance(root, &prose, &readme).unwrap());
     }
 
     #[test]
