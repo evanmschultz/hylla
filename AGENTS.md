@@ -133,8 +133,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   links it to the cards it touches.
 - A question is asked and answered before its work can start. Until then keep moving on the rest,
   in the order of his priorities.
-- The queue row reminds its owner, or orch2, to bring him the question, the wayfinding or the
-  grilling in time, with what we learned.
+- The queue row reminds its owner to bring him the question, the wayfinding or the grilling in
+  time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
 - Orch2 gives the card of an answer of his its queue row in the same turn orch2 reads the answer. The
   row names who does it (its assignee) and its rank: a row without both is never handed out. Orch2
@@ -184,13 +184,13 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   the installs by default; any orch may install after a green merge, at any hour, and never asks
   the developer for a go-ahead: this is permanent. (Developer, 2026-11-24, on card
   agent-lifespans-what-is-still-needed-by-21-00-pst-and-seven-questions-2026-11-24: "Orch{n} agents
-  can always install without my word.") Orch2
-  files the developer's answers, runs the research teams and writes every queue row, and uses
-  read-only git. Where this file gives orch a developer's answer to file, a queue row or the
-  daily audit, that is orch2's. Each orch asks him its own questions itself, on its own Q card;
-  orch2 never asks for orch. (Developer, 2026-11-24, on card
+  can always install without my word.") Every session, each orch too, talks to the developer
+  directly, on its own Q card. An agent goes to orch for the big picture and for clarification.
+  Orch2 files each answer of his, runs the research teams, owns every queue row and the daily
+  audit, and uses read-only git. (Developer, 2026-11-24, on card
   q-orch2-nine-hand-off-cards-of-sessions-that-are-gone-sit-in-running-may-orch-read-and-archive-them-2026-11-24:
-  "All agents talk to me directly if I am needed.") Ask each orch for its part. (Developer,
+  "agents talk to me fucking directly. Go to orch for big picture and clarification as needed but
+  talk to me directly. ALL agents.") The two orchs draw the rest of the split themselves. (Developer,
   2026-11-24, on card
   split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24: "you guys decide where the
   split is".)

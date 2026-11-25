@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "344cdca1993f6bb46872fa1fce835741c6085037361306e38fc8f42662c8e30a",
+  "digest": "e12c3b2871b2e73371acf3103378a0bf10bbc389db9d3688225548fd25082c33",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -266,7 +266,7 @@
         {
           "id": "orch-two-orchs-split-the-load",
           "title": "Orch: two orchs split the load",
-          "body": "A session named orch2 loads these orch rules. Where a rule here gives orch a developer's answer to file, a queue row or the daily audit, that is orch2's, except a view orch adds to a Q card on a question asked of it. Each orch asks the developer its own questions itself, on its own Q card.\n\nEach orch reads the other's newest board entries once an hour and writes what it sees missing on the progress card, addressed to the other.",
+          "body": "A session named orch2 loads these orch rules. Where a rule here gives orch the filing of an answer of his, a queue row or the daily audit, that is orch2's, except a view orch adds to a Q card on a question asked of it. Each orch asks the developer its own questions itself, on its own Q card.\n\nEach orch reads the other's newest board entries once an hour and writes what it sees missing on the progress card, addressed to the other.",
           "source": "card f64edf49-d0d3-4f01-a8c0-faea038a7afc; card split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24"
         },
         {
