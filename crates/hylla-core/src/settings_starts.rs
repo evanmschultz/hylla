@@ -389,6 +389,7 @@ fn preview_fits(
 fn preview_refusal(fault: &LaunchFault) -> StartRefused {
     match fault {
         LaunchFault::NoPlaceForPrompt { .. } => StartRefused::NoPromptPlace,
+        LaunchFault::RepeatedFlag(_) => StartRefused::RepeatedFlag,
         LaunchFault::Line(line) => line_refusal(line),
         _ => StartRefused::LineNotFilled,
     }
@@ -401,6 +402,7 @@ fn line_refusal(line: &AgentTypeStartLineError) -> StartRefused {
         AgentTypeStartLineError::UnknownId { .. } => StartRefused::NoSuchType,
         AgentTypeStartLineError::UnknownName { .. } => StartRefused::TypeChanged,
         AgentTypeStartLineError::NoStartProfile { .. } => StartRefused::NoStartLine,
+        AgentTypeStartLineError::NoModel { .. } => StartRefused::LineNotFilled,
         AgentTypeStartLineError::Line(rows) => match rows.as_ref() {
             StartRowsError::ProfileNotFound { .. } => StartRefused::NoStartLine,
             StartRowsError::Storage(_) => StartRefused::NotRead,
@@ -882,7 +884,13 @@ mod tests {
 
     /// It fails when a check refusal is told as another cause than its own: a type id no type
     /// has, a type with no start profile, a line with no place for the prompt, a line its values
-    /// cannot fill, another type than the request's, or a runner that drops the job.
+    /// cannot fill, a Claude type with no model, an extra word that gives `--model` again,
+    /// another type than the request's, or a runner that drops the job.
+    ///
+    /// Red: in `preview_refusal`, drop
+    /// `LaunchFault::RepeatedFlag(_) => StartRefused::RepeatedFlag,`. Also red: in `line_refusal`, change
+    /// `AgentTypeStartLineError::NoModel { .. } => StartRefused::LineNotFilled,` to
+    /// `AgentTypeStartLineError::NoModel { .. } => StartRefused::NoStartLine,`.
     #[test]
     fn each_refusal_of_the_check_names_its_own_cause() {
         let place = Place::new();
@@ -906,9 +914,34 @@ mod tests {
             check(&store.type_id, &too_long),
             Err(StartRefused::LineNotFilled)
         );
+        let settings = store.settings.clone();
+        let no_model = exec.block(async move {
+            let mut declared = settings
+                .agent_type_get_by_name(TYPE_NAME)
+                .await
+                .expect("read the shipped type")
+                .expect("the shipped type")
+                .declaration;
+            declared.name = "no-model".to_owned();
+            declared.model.clear();
+            settings
+                .agent_type_upsert(None, &declared.stated())
+                .await
+                .expect("store the type with no model")
+                .id
+        });
+        assert_eq!(check(&no_model, PROMPT), Err(StartRefused::LineNotFilled));
 
         let request = place.request(&store.type_id);
         let starts = store.starts(exec.runner(), bin, &request);
+        for extra in [vec!["--model", "x"], vec!["--model=x"]] {
+            let extra: Vec<String> = extra.into_iter().map(str::to_owned).collect();
+            assert_eq!(
+                starts.check_start(&store.type_id, PROMPT, &extra),
+                Err(StartRefused::RepeatedFlag),
+                "{extra:?}"
+            );
+        }
         assert_eq!(
             starts.check_start("another-type", PROMPT, &[]),
             Err(StartRefused::OtherType)

@@ -464,6 +464,7 @@ async fn with_type(db: &SettingsDb) -> String {
         working_folder_rule: "a lent checkout".to_owned(),
         when_cut_off: WhenCutOff::Offer,
         fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
     };
     db.agent_type_upsert(None, &declared.stated())
         .await

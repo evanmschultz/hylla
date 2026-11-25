@@ -1629,12 +1629,14 @@ mod tests {
         assert_eq!(snapshot(&db).await, first);
     }
 
-    /// The values a seeded start line is filled with in the tests below.
+    /// The values a seeded start line is filled with in the tests below. The claude-code
+    /// profile needs a model, so one is given.
     fn claude_values<'a>(agent_type: &'a str, type_id: &'a str) -> Values<'a> {
         Values {
             name: Some("b1"),
             agent_type: Some(agent_type),
             type_id: Some(type_id),
+            model: Some("claude-opus-5-5"),
             settings_file: Some("/s/settings.json"),
             board_config: Some("/s/board.json"),
             ..Values::default()
@@ -1776,6 +1778,124 @@ mod tests {
             ),
             "{gone:?}"
         );
+    }
+
+    /// Every shipped type whose profile is `claude-code` fills its line with its own model when
+    /// the caller gives none: `--model`, then the type's model, from the `claude-model` place.
+    /// The shipped models are pinned: builder `claude-fable-5-2`, researcher
+    /// `claude-opus-5-5`. A model the caller gives wins over the type's own. The control is the
+    /// orch, which names no start profile and no model.
+    ///
+    /// Red: in `SettingsDb::agent_type_start_line`, change
+    /// `model: values.model.or((!own.is_empty()).then_some(own)),` to `model: values.model,`.
+    /// Also red: set `"model"` of the builder to `""` in `seed/agent_types.json`. Also red:
+    /// change that line to `model: (!own.is_empty()).then_some(own).or(values.model),`.
+    #[tokio::test]
+    async fn every_shipped_claude_type_previews_with_its_model() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed rows");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let no_model = Values {
+            model: None,
+            ..fable9_values()
+        };
+        let types = db.agent_type_list(None).await.expect("the types").items;
+        let mut filled = Vec::new();
+        for row in &types {
+            if row.declaration.profile != "claude-code" {
+                continue;
+            }
+            let name = row.declaration.name.as_str();
+            let line = db
+                .agent_type_start_line(AgentTypeKey::Id(&row.id), &no_model)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let words = traced(&line.words);
+            let at = words
+                .iter()
+                .position(|word| *word == ("claude-model", "--model"))
+                .unwrap_or_else(|| panic!("{name}: no --model in {words:?}"));
+            assert_eq!(
+                words.get(at + 1),
+                Some(&("claude-model", row.declaration.model.as_str())),
+                "{name}"
+            );
+            filled.push((name, row.declaration.model.as_str()));
+        }
+        assert_eq!(
+            filled,
+            [
+                ("builder", "claude-fable-5-2"),
+                ("researcher", "claude-opus-5-5"),
+            ]
+        );
+        let given = Values {
+            model: Some("claude-opus-5-5"),
+            ..fable9_values()
+        };
+        let line = db
+            .agent_type_start_line(AgentTypeKey::Name("builder"), &given)
+            .await
+            .expect("the builder fills with the caller's model");
+        let words = traced(&line.words);
+        let at = words
+            .iter()
+            .position(|word| *word == ("claude-model", "--model"))
+            .unwrap_or_else(|| panic!("no --model in {words:?}"));
+        assert_eq!(
+            words.get(at + 1),
+            Some(&("claude-model", "claude-opus-5-5")),
+            "the caller's model wins"
+        );
+        let orch = types
+            .iter()
+            .find(|row| row.declaration.name == "orch")
+            .expect("the shipped orch");
+        assert_eq!(orch.declaration.profile, "");
+        assert_eq!(orch.declaration.model, "");
+    }
+
+    /// A type whose profile is `claude-code` and that has no model, filled with no model given,
+    /// is refused in plain words that name the type and the tool that sets its model. The
+    /// control is the same type with a model given by the caller, which fills.
+    ///
+    /// Red: in `seed/start_profiles.json`, set the `claude-model` place of `claude-code` back
+    /// to `"optional": true`.
+    #[tokio::test]
+    async fn a_claude_type_with_no_model_is_refused_in_plain_words() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed rows");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let mut bare = db
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("read")
+            .expect("the shipped builder")
+            .declaration;
+        bare.name = "bare-builder".to_owned();
+        bare.model = String::new();
+        db.agent_type_upsert(None, &bare.stated())
+            .await
+            .expect("a type with no model");
+        let no_model = Values {
+            model: None,
+            ..fable9_values()
+        };
+        let err = db
+            .agent_type_start_line(AgentTypeKey::Name("bare-builder"), &no_model)
+            .await
+            .expect_err("a claude-code type with no model has no line");
+        assert!(
+            matches!(&err, AgentTypeStartLineError::NoModel { name } if name == "bare-builder"),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "agent type \"bare-builder\" has no model; set it with hylla_admin_agent_type_upsert"
+        );
+        db.agent_type_start_line(AgentTypeKey::Name("bare-builder"), &fable9_values())
+            .await
+            .expect("control: a model the caller gives fills");
     }
 
     /// The start line says where a caller's extra words go: at the first word of what guards
@@ -1986,6 +2106,59 @@ mod tests {
             );
             assert_eq!(record(&db, CS, gone).await, None, "{gone}");
         }
+    }
+
+    /// A store seeded by the release whose claude-code profile marked its model place optional
+    /// moves that unedited profile to this release's body, where the model is required. The
+    /// control is the codex profile, whose model place stays optional.
+    ///
+    /// Red: in `seed/start_profiles.json`, set the `claude-model` place of `claude-code` back
+    /// to `"optional": true`.
+    #[tokio::test]
+    async fn an_unedited_claude_code_profile_moves_to_the_required_model() {
+        let mut profiles: Vec<Json> = serde_json::from_str(SEED_START_PROFILES).expect("profiles");
+        let claude = profiles
+            .iter_mut()
+            .find(|row| row["name"] == "claude-code")
+            .expect("the claude-code profile");
+        let place = claude["declaration"]["components"]
+            .as_array_mut()
+            .expect("its places")
+            .iter_mut()
+            .find(|place| place["component"] == "claude-model")
+            .expect("the model place");
+        place["optional"] = json!(true);
+        let earlier = Json::Array(profiles).to_string();
+        let db = memory().await;
+        db.seed_start_rows(SEED_START_COMPONENTS, &earlier)
+            .await
+            .expect("the release with an optional model");
+        let model_place = |row: &StartProfile| {
+            row.components
+                .iter()
+                .find(|entry| entry.component.as_str() == "claude-model")
+                .map(|entry| entry.optional)
+        };
+        let before = profile(&db, "claude-code").await.expect("earlier");
+        assert_eq!(model_place(&before), Some(true));
+
+        let seeded = db.seed_default_start_rows().await.expect("this release");
+        assert_eq!(seeded.held_back, None);
+        assert_eq!(
+            seeded.report.updated,
+            [shipped_row_id(PS, "claude-code")],
+            "{seeded:?}"
+        );
+        assert!(seeded.report.edited_kept.is_empty(), "{seeded:?}");
+        let moved = profile(&db, "claude-code").await.expect("moved");
+        assert_eq!(model_place(&moved), Some(false));
+        let codex = profile(&db, "codex").await.expect("the codex profile");
+        let codex_model = codex
+            .components
+            .iter()
+            .find(|entry| entry.component.as_str() == "codex-model")
+            .map(|entry| entry.optional);
+        assert_eq!(codex_model, Some(true));
     }
 
     /// A claude-code profile the user edited under the release before is kept at the next
@@ -2233,8 +2406,8 @@ mod tests {
         );
     }
 
-    /// With no prompt and no model, the claude-code line tells the agent its type's name in one
-    /// word right after its flag, and two types change only that word. Fails when the type
+    /// With no prompt, the claude-code line tells the agent its type's name in one word right
+    /// after its flag, and two types change only that word. Fails when the type
     /// sentence moves, splits, or carries the type's id.
     #[tokio::test]
     async fn the_claude_code_line_carries_the_type_name_in_one_word() {

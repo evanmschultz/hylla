@@ -12,7 +12,7 @@ use serde_json::Value as Json;
 
 use super::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, COLUMNS, TABLE, WhenCutOff,
-    check_name, check_naming_rule, declared_params, holder_of, row_to_agent_type,
+    check_model, check_name, check_naming_rule, declared_params, holder_of, row_to_agent_type,
 };
 use crate::db::{Query, Transaction, Value};
 use crate::lagom_assets::lagom_asset_declared_on;
@@ -44,7 +44,8 @@ struct SeedAgentType {
     previously_shipped: Vec<SeedDeclaration>,
 }
 
-/// Every declared field of one agent type, exactly as the conffile hash covers them.
+/// Every declared field of one agent type, exactly as the conffile hash covers them. A body
+/// with no `model` names none, as a body an earlier release shipped does.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SeedDeclaration {
@@ -59,6 +60,8 @@ struct SeedDeclaration {
     working_folder_rule: String,
     when_cut_off: String,
     fresh_or_kept: String,
+    #[serde(default)]
+    model: String,
 }
 
 impl SeedDeclaration {
@@ -84,6 +87,7 @@ impl SeedDeclaration {
             working_folder_rule: self.working_folder_rule,
             when_cut_off,
             fresh_or_kept,
+            model: self.model,
         })
     }
 }
@@ -102,9 +106,9 @@ fn shipped_agent_types() -> Result<Vec<ShippedAgentType>, SettingsError> {
     parse_shipped(SEED_AGENT_TYPES)
 }
 
-/// Parses a shipped agent-type file. A shipped name or naming rule the write would refuse
-/// refuses the seed, so no shipped row can hold what a user could not write, and so does a
-/// profile that is not empty and names no start profile this release ships.
+/// Parses a shipped agent-type file. A shipped name, naming rule or model the write would
+/// refuse refuses the seed, so no shipped row can hold what a user could not write, and so does
+/// a profile that is not empty and names no start profile this release ships.
 fn parse_shipped(text: &str) -> Result<Vec<ShippedAgentType>, SettingsError> {
     let seeds: Vec<SeedAgentType> = serde_json::from_str(text)?;
     let start_profiles = shipped_start_profile_names()?;
@@ -123,6 +127,7 @@ fn parse_shipped(text: &str) -> Result<Vec<ShippedAgentType>, SettingsError> {
             let declaration = declaration.into_declaration(&id)?;
             check_name(&declaration.name)?;
             check_naming_rule(&declaration.naming_rule)?;
+            check_model(&declaration.model)?;
             check_shipped_profile(&id, &declaration.profile, &start_profiles)?;
             Ok(ShippedAgentType {
                 hash: canonical_hash(&declared_json(&declaration))?,
@@ -150,8 +155,10 @@ fn check_shipped_profile(
 }
 
 /// The declared fields the conffile hash covers: everything but the id and the timestamps.
+/// An empty `model` is left out, so a body that names no model hashes the same with or
+/// without the key, and an unedited row that names none still moves to a newer shipped body.
 fn declared_json(d: &AgentTypeDeclaration) -> Json {
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "name": d.name,
         "constitutions": d.constitutions,
         "lagom_limit": d.lagom_limit,
@@ -163,17 +170,21 @@ fn declared_json(d: &AgentTypeDeclaration) -> Json {
         "working_folder_rule": d.working_folder_rule,
         "when_cut_off": d.when_cut_off.as_str(),
         "fresh_or_kept": d.fresh_or_kept.as_str(),
-    })
+    });
+    if !d.model.is_empty() {
+        body["model"] = Json::from(d.model.as_str());
+    }
+    body
 }
 
-/// Binds [`declared_params`] as `?1..?11`, the time as `?12` and the fixed id as `?13`. A row
+/// Binds [`declared_params`] as `?1..?12`, the time as `?13` and the fixed id as `?14`. A row
 /// under the id keeps its `created_at`; a name another row holds fails the write, so callers
 /// check the name first.
 const SHIPPED_WRITE_SQL: &str = "INSERT INTO agent_types (
         name, constitutions, lagom_limit, profile, prompt_parts, skills,
         naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
-        fresh_or_kept, created_at, updated_at, uuid
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)
+        fresh_or_kept, model, created_at, updated_at, uuid
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)
      ON CONFLICT(uuid) DO UPDATE SET
         name = excluded.name, constitutions = excluded.constitutions,
         lagom_limit = excluded.lagom_limit, profile = excluded.profile,
@@ -181,7 +192,7 @@ const SHIPPED_WRITE_SQL: &str = "INSERT INTO agent_types (
         naming_rule = excluded.naming_rule, start_folder_rule = excluded.start_folder_rule,
         working_folder_rule = excluded.working_folder_rule,
         when_cut_off = excluded.when_cut_off, fresh_or_kept = excluded.fresh_or_kept,
-        updated_at = excluded.updated_at";
+        model = excluded.model, updated_at = excluded.updated_at";
 
 /// Writes the shipped body under its fixed id.
 fn write_shipped(tx: &Transaction, t: &ShippedAgentType, now: &str) -> Result<(), SettingsError> {
@@ -652,6 +663,10 @@ mod tests {
         let mut file: Json = serde_json::from_str(SEED_AGENT_TYPES).expect("the shipped file");
         for index in [0_usize, 1] {
             file[index]["declaration"]["profile"] = Json::from("");
+            file[index]["declaration"]
+                .as_object_mut()
+                .expect("a body")
+                .remove("model");
             file[index]["previously_shipped"] = Json::Array(Vec::new());
         }
         let earlier = parse_shipped(&file.to_string()).expect("earlier file");
@@ -700,6 +715,71 @@ mod tests {
         assert_eq!(
             declaration(&db, ORCH).await,
             Some(shipped(ORCH).declaration)
+        );
+    }
+
+    /// A store seeded by the release whose types named no model, holding the rows and records
+    /// that release wrote, moves the unedited builder and researcher to the bodies with a model
+    /// at the next seed: the report names them updated, not kept. Each record holds the hash
+    /// that release wrote, of a body with no `model` key at all. The control is the orch,
+    /// which names no model in either release: the seed leaves it alone.
+    ///
+    /// Red: in `declared_json`, change `if !d.model.is_empty() {` to `if true {`.
+    #[tokio::test]
+    async fn an_unedited_type_from_today_moves_to_the_body_with_a_model() {
+        let mut file: Json = serde_json::from_str(SEED_AGENT_TYPES).expect("the shipped file");
+        let mut written = Vec::new();
+        for index in [0_usize, 1, 2] {
+            let id = file[index]["id"].as_str().expect("an id").to_owned();
+            let body = file[index]["declaration"].as_object_mut().expect("a body");
+            body.remove("model");
+            written.push((id, Json::Object(body.clone())));
+        }
+        let earlier = parse_shipped(&file.to_string()).expect("the earlier file");
+        let db = with_start_rows().await;
+        db.seed_agent_types(earlier).await.expect("earlier seed");
+        for (id, body) in &written {
+            db.conn()
+                .execute(
+                    "UPDATE shipped_seed_rows SET seeded_hash = ?1
+                     WHERE seed_set = ?2 AND seed_key = ?3",
+                    [
+                        Value::Text(canonical_hash(body).expect("a hash")),
+                        Value::Text(AGENT_TYPE_SEED_SET.to_owned()),
+                        Value::Text(id.clone()),
+                    ],
+                )
+                .await
+                .expect("the record as the earlier release wrote it");
+        }
+        let builder = declaration(&db, BUILDER).await.expect("the builder");
+        assert_eq!(builder.model, "", "the earlier release named no model");
+
+        let report = db.seed_default_agent_types().await.expect("this release");
+        assert_eq!(report.updated, keys(&[BUILDER, RESEARCHER]), "{report:?}");
+        assert!(report.edited_kept.is_empty(), "{report:?}");
+        assert!(report.inserted.is_empty(), "{report:?}");
+        for id in [BUILDER, RESEARCHER, ORCH] {
+            assert_eq!(
+                declaration(&db, id).await,
+                Some(shipped(id).declaration),
+                "{id}"
+            );
+        }
+        let models: Vec<(String, String)> = [BUILDER, RESEARCHER, ORCH]
+            .iter()
+            .map(|id| {
+                let d = shipped(id).declaration;
+                (d.name, d.model)
+            })
+            .collect();
+        assert_eq!(
+            models,
+            [
+                ("builder".to_owned(), "claude-fable-5-2".to_owned()),
+                ("researcher".to_owned(), "claude-opus-5-5".to_owned()),
+                ("orch".to_owned(), String::new()),
+            ]
         );
     }
 
@@ -762,6 +842,7 @@ mod tests {
 
         let mut old_body = shipped(BUILDER).declaration;
         old_body.profile = String::new();
+        old_body.model = String::new();
         db.agent_type_upsert(Some(BUILDER), &old_body.stated())
             .await
             .expect("set to the body an earlier release shipped");

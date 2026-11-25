@@ -700,7 +700,13 @@ pub const REGISTRY: &[ToolSpec] = &[
                   when_cut_off is bring_back or offer; left out on create means \
                   bring_back, and an update must give it. \
                   fresh_or_kept is fresh, kept or follow_board; left out on create \
-                  means follow_board, and an update must give it.",
+                  means follow_board, and an update must give it. \
+                  model is the model an agent of the type runs on, such as \
+                  claude-fable-5-2, and fills --model on its start line; empty names \
+                  none, a claude-code type needs one to start, and a model that starts \
+                  with a sign, holds anything but ASCII letters, digits and ._:/@[]-, or is \
+                  over 128 bytes is refused. Left out on create means \
+                  empty, and an update must give it.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

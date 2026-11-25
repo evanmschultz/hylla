@@ -47,7 +47,7 @@ use std::time::{Duration, SystemTime};
 
 use hylla_config::DataDirs;
 use hylla_harness::GateProgram;
-use hylla_settings::launcher_arguments::{VALUE_LIMIT, Values};
+use hylla_settings::launcher_arguments::{RepeatedFlag, VALUE_LIMIT, Values, check_extra_words};
 use hylla_settings::{
     AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey, AgentTypeStartLine,
     AgentTypeStartLineError, LineSource, LineWord, SettingsDb, SettingsError, ShortId,
@@ -596,6 +596,9 @@ pub enum LaunchFault {
     /// The start line names no program.
     #[error("the start line names no program")]
     LineHasNoProgram,
+    /// An extra word gives again a flag the agent type already fills on the line.
+    #[error(transparent)]
+    RepeatedFlag(#[from] RepeatedFlag),
     /// A before word is not `NAME=value`. Its text is not shown: it may hold a secret.
     #[error("a word before the program is not NAME=value")]
     BeforeWord,
@@ -812,10 +815,13 @@ impl ChildSpec {
 /// `extra` words go at the line's `extra_at`, or at the end when it is `None`, so the prompt
 /// keeps its place. [`AGENT_NAME_VAR`] and [`AGENT_TYPE_VAR`] are set last, from the agent's
 /// name and the line's type; a before word that sets either is left out, so each is set once.
+/// An extra word that gives a flag the line already holds and that the type fills, such as
+/// `--model`, is refused, so the type's model is the one the program reads.
 ///
 /// # Errors
 /// [`LaunchFault::LineHasNoProgram`] when the line has no program word after its before text
 /// and its wrappers;
+/// [`LaunchFault::RepeatedFlag`] when an extra word gives such a flag again;
 /// [`LaunchFault::BeforeWord`] when a before word is not `NAME=value`;
 /// [`LaunchFault::NoHome`] when a before word uses `$HOME` and `home` is `None` or empty.
 pub fn child_spec(
@@ -839,6 +845,7 @@ pub fn child_spec(
     // The program word's index in the line, from which `extra_at` is read into `args`.
     let at = start + wrappers.len();
     let mut args: Vec<String> = after.iter().map(|word| word.text.clone()).collect();
+    check_extra_words(&program.text, &args, extra)?;
     let place = line
         .extra_at
         .map_or(args.len(), |extra_at| extra_at.saturating_sub(at + 1))
@@ -1232,16 +1239,27 @@ fn preview_of(
 /// What a preview of the filled `line` shows for its program: the file the launch `ask`
 /// would start, with the words it hands that file when it is a wrapper, or the core's words
 /// for why none would start.
-fn preview_program(line: &AgentTypeStartLine, ask: &LaunchAsk) -> PreviewProgram {
+///
+/// # Errors
+/// [`LaunchFault::RepeatedFlag`] when an extra word of the `ask` gives again a flag the line
+/// already fills: the launch refuses it as the caller's own fault, so the preview does too.
+fn preview_program(
+    line: &AgentTypeStartLine,
+    ask: &LaunchAsk,
+) -> Result<PreviewProgram, LaunchFault> {
     let extra = &ask.extra;
-    match line_program(line, extra, ask.home.as_deref(), ask.search_path.as_deref()) {
+    let found = line_program(line, extra, ask.home.as_deref(), ask.search_path.as_deref());
+    Ok(match found {
         Ok((spec, wrapper)) if !spec.wrappers.is_empty() => PreviewProgram::Wrapped {
             wrapper,
             hands_on: spec.handed_on(),
         },
         Ok((_spec, path)) => PreviewProgram::Found(path),
+        Err((_step, LaunchFault::RepeatedFlag(repeated))) => {
+            return Err(LaunchFault::RepeatedFlag(repeated));
+        }
         Err((_step, fault)) => PreviewProgram::NoProgram(fault.to_string()),
-    }
+    })
 }
 
 /// The child the filled `line` makes, with the caller's `extra` words and `home` folder, and
@@ -1452,7 +1470,8 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// a place for a prompt. A preview with no prompt is not refused for a profile with no place
 /// for one: it says so in [`LaunchPreview::has_prompt_place`]. The program is looked for on the
 /// ask's search path as a launch looks for it; a program not found, or a line that gives no
-/// child, is no refusal: the preview says so in [`LaunchPreview::program`]. A refusal leaves
+/// child, is no refusal: the preview says so in [`LaunchPreview::program`]. An extra word
+/// that gives again a flag the line fills is a refusal, as at the launch. A refusal leaves
 /// everything as found.
 ///
 /// # Errors
@@ -1462,7 +1481,8 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// [`AgentStartError::GivenNameInvalid`] or [`AgentStartError::GivenNameHyphen`]), a start
 /// folder that is
 /// not absolute UTF-8, a line the type does not give or the values do not fill (the program
-/// rule, a missing value, the prompt's position, the size), or [`LaunchFault::NoPlaceForPrompt`].
+/// rule, a missing value, the prompt's position, the size), [`LaunchFault::NoPlaceForPrompt`],
+/// or [`LaunchFault::RepeatedFlag`] for an extra word that gives again a flag the line fills.
 pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchError> {
     let prompt = ask.prompt.as_ref();
     match &ask.who {
@@ -1478,7 +1498,7 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
             let line = type_line(&ask.settings, prompt, name, folder, given)
                 .await
                 .map_err(none)?;
-            let program = preview_program(&line, ask);
+            let program = preview_program(&line, ask).map_err(none)?;
             Ok(preview_of(line, true, given, prompt, program))
         }
         LaunchWho::Saved { name } => {
@@ -1486,7 +1506,8 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
             let line = saved_line(&ask.settings, prompt, &record)
                 .await
                 .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
-            let program = preview_program(&line, ask);
+            let program = preview_program(&line, ask)
+                .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
             Ok(preview_of(line, false, None, prompt, program))
         }
     }
@@ -1577,6 +1598,7 @@ struct Begun {
 /// [`LaunchFault::PromptFile`]; [`LaunchFault::HostClaim`]; [`LaunchFault::SessionsFolder`];
 /// [`LaunchFault::Draw`]; [`LaunchFault::Mint`]; [`LaunchFault::Line`] at the fill;
 /// [`LaunchFault::NotText`]; [`LaunchFault::BeforeWord`]; [`LaunchFault::NoHome`];
+/// [`LaunchFault::RepeatedFlag`];
 /// [`LaunchFault::Signals`]; [`LaunchFault::Signalled`];
 /// [`LaunchFault::Spawn`]; [`LaunchFault::Bind`]; [`LaunchFault::Wait`];
 /// [`LaunchFault::OwnerLost`] when the owner task ended before it answered. How the program
@@ -2563,7 +2585,8 @@ mod tests {
                 .id
         }
 
-        /// Stores a copy of the shipped builder type as `name`, with `profile` and `rule`.
+        /// Stores a copy of the shipped builder type as `name`, with `profile` and `rule`. A copy
+        /// whose profile is not `claude-code` keeps no model: the builder's model is a Claude one.
         async fn add_type(&self, name: &str, profile: &str, rule: &str) {
             let builder = self.type_id("builder").await;
             let mut declared = self
@@ -2576,6 +2599,9 @@ mod tests {
             declared.name = name.to_owned();
             declared.profile = profile.to_owned();
             declared.naming_rule = rule.to_owned();
+            if profile != "claude-code" {
+                declared.model = String::new();
+            }
             self.settings
                 .agent_type_upsert(None, &declared.stated())
                 .await
@@ -4978,16 +5004,169 @@ mod tests {
                 "claude-channels: \"server:hylla_board\"",
                 "claude-name: \"--name\"",
                 "claude-name: \"{name}\"",
+                "claude-model: \"--model\"",
+                "claude-model: \"claude-fable-5-2\"",
                 "claude-permission-mode: \"--permission-mode\"",
                 "claude-permission-mode: \"auto\"",
                 "claude-agent-type: \"--append-system-prompt\"",
                 "claude-agent-type: \"Your Hylla agent type is builder.\"",
                 "claude-first-prompt: \"hello\"",
-                "extra words go before word 10, \"--append-system-prompt\"",
+                "extra words go before word 12, \"--append-system-prompt\"",
                 "made at the save: name, id, board_config",
                 program.as_str(),
             ]
         );
+    }
+
+    /// A type whose profile is `claude-code` and that has no model stops a new start at the line,
+    /// before anything is saved: no short id is given and nothing starts. The words name the
+    /// type and the tool that sets its model. The control is the shipped builder, whose model
+    /// fills the line.
+    ///
+    /// Red: in `seed/start_profiles.json`, set the `claude-model` place of `claude-code` back to
+    /// `"optional": true`.
+    #[tokio::test]
+    async fn a_claude_type_with_no_model_is_refused_before_any_save() {
+        let f = fixture().await;
+        let builder = f.type_id("builder").await;
+        let mut bare = f
+            .settings
+            .agent_type_get(&builder)
+            .await
+            .expect("the builder")
+            .expect("the builder is stored")
+            .declaration;
+        bare.name = "bare".to_owned();
+        bare.model = String::new();
+        f.settings
+            .agent_type_upsert(None, &bare.stated())
+            .await
+            .expect("a type with no model");
+        let who = LaunchWho::Type {
+            name: "bare".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let mut started = false;
+        let err = launch_agent(f.ask(who, None), noting(&mut started))
+            .await
+            .expect_err("a claude-code type with no model");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Line, &RecordState::NoneSaved)
+        );
+        let words = err.source.to_string();
+        assert!(
+            words.contains("\"bare\" has no model")
+                && words.contains("hylla_admin_agent_type_upsert"),
+            "{words}"
+        );
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        launch_preview(&f.ask(who, None))
+            .await
+            .expect("control: the shipped builder's model fills its line");
+    }
+
+    /// A type whose profile is `codex` and that has no model still starts: the codex model
+    /// place is optional, so the line leaves it out and the program runs.
+    ///
+    /// Red: in `SettingsDb::agent_type_start_line`, replace the `missing_model` guard by a
+    /// refusal whenever the model is `None` and the profile holds a `{model}` slot
+    /// (`Template::holds_slot("model")`). Also red: in `seed/start_profiles.json`, change the
+    /// `codex-model` place of `codex` to `"optional": false`.
+    #[tokio::test]
+    async fn a_codex_type_with_no_model_still_starts() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let coder = f.type_id("coder").await;
+        let stored = f
+            .settings
+            .agent_type_get(&coder)
+            .await
+            .expect("the coder")
+            .expect("the coder is stored");
+        assert_eq!(
+            stored.declaration.model, "",
+            "control: the copy has no model"
+        );
+        let written = f.temp.path().join("name");
+        naming_stand_in(&f.bin, "codex", &written);
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let launched = launch_agent(f.ask(who, None), quiet())
+            .await
+            .expect("a codex type with no model starts");
+        assert_eq!(launched.end, ChildEnd::Exited(0));
+    }
+
+    /// A second `--model` in the caller's extra words is refused, as its own word and as
+    /// `--model=`, with words that name the flag and say the type's model stands on the line.
+    /// The controls: other extra words pass, and on a claude line with no `--model` the same
+    /// words pass.
+    ///
+    /// Red: in `ONCE_FLAGS`, change `&[("claude", "--model")]` to `&[]`. Red for the control:
+    /// in `check_extra_words`, change `if held && extra` to `if extra`.
+    #[tokio::test]
+    async fn a_second_model_word_in_the_extras_is_refused() {
+        let f = fixture().await;
+        let line = builder_line(&f.settings, Some("hello")).await;
+        let home = Some(Path::new(HOME));
+        for extra in [vec!["--model", "x"], vec!["--model=x"]] {
+            let extra: Vec<String> = extra.into_iter().map(str::to_owned).collect();
+            let Err(err) = child_spec(&line, &extra, home, "builder7") else {
+                panic!("a second --model must be refused: {extra:?}");
+            };
+            assert!(
+                matches!(&err, LaunchFault::RepeatedFlag(repeated) if repeated.flag == "--model"),
+                "{err:?}"
+            );
+            let words = err.to_string();
+            assert!(
+                words.contains("--model") && words.contains("agent type's model"),
+                "{words}"
+            );
+        }
+        let other = vec!["--modelx".to_owned(), "--extra-one".to_owned()];
+        child_spec(&line, &other, home, "builder7").expect("control: other words pass");
+
+        let only_program = StartEntry {
+            component: ProfileName::parse("claude-program").expect("a name"),
+            optional: false,
+        };
+        f.settings
+            .start_profile_create(
+                &ProfileName::parse("no-prompt").expect("a name"),
+                "",
+                &[only_program],
+            )
+            .await
+            .expect("the profile");
+        f.add_type("quiet", "no-prompt", "{type}{n}").await;
+        let values = Values {
+            name: Some("quiet7"),
+            id: Some("abcdef"),
+            start_folder: Some("/work/start"),
+            ..Values::default()
+        };
+        let bare = f
+            .settings
+            .agent_type_start_line(AgentTypeKey::Name("quiet"), &values)
+            .await
+            .expect("the quiet type's line");
+        let extra = vec!["--model=x".to_owned()];
+        child_spec(&bare, &extra, home, "quiet7")
+            .expect("control: a claude line that holds no --model takes one");
     }
 
     /// A type with no start profile is listed with the core's words for why it cannot be
@@ -5550,7 +5729,7 @@ mod tests {
             .expect("the place for extra words");
         assert_eq!(
             guard,
-            "extra words go before word 11, \"--append-system-prompt\""
+            "extra words go before word 13, \"--append-system-prompt\""
         );
     }
 
