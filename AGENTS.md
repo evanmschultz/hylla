@@ -22,16 +22,14 @@ you ("Talking").
 
 ## Where things live
 
-- The order of work is the board: the newest order card, the Running column, and Discussions.
-  No file holds it.
+- The order of work is the queue: its ranked rows. No file holds it.
 - Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
   install` writes the shared rules into this file between its marker lines, and the role files
   and the skills, from it. Edit the JSON, then run the install. Never edit a written file.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
   off. At every start, read the titles of the Memory column's cards and open the ones your work
   touches. (The launcher will put those titles into the first prompt; this line goes then.)
-  Write a memory card rarely. A lasting rule found in memory moves to `constitutions/hylla.json`
-  or AGENTS.md only with the developer's yes. A lasting fact moves to its card at once.
+  Write a memory card rarely.
 - At every start, read the glossary on the board: card `glossary-2026-11-16` and the cards it
   links. Use its words. If it has no word for a thing you must name, ask the developer on your own
   Q card. (The launcher will put the glossary's titles and summaries into the first prompt; this
@@ -321,10 +319,11 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 ## What no hook checks: these rules hold by your own hand
 
 - A helper writes to the board only when its brief says so.
-- Images go under the folders named for them, never beside code.
+- An image made for a test or for development is scratch: keep it in your session scratchpad, or
+  in the evidence folder of its card when a run fails, and remove it when the work is done. An
+  image a card needs is attached to the card with the board's attach tool and linked. Never leave
+  an image beside code.
 - We do not build telemetry into Hylla.
-- Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
-  asks for access, the answer is deny.
 - Library source (a crate's or a package's) is read from a public download of the version the lock
   file names, unpacked in your scratch folder and removed when the work is done; never from
   `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
@@ -426,7 +425,7 @@ PLANNING.md remains the developer/planner prototype until they approve its move.
 
 ## shared: keep lasting knowledge on the board, not in agent memory
 
-Board constitutions, skills and work cards take priority over agent memory. Put each lasting rule or procedure in `constitutions/hylla.json`, and each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
+Board constitutions, skills and work cards take priority over agent memory. A rule enters `constitutions/hylla.json` or AGENTS.md only with the developer's yes. Put each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
 
 Use memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.
 
@@ -468,7 +467,7 @@ Dependency state belongs in manifests/locks, not a prose pin ledger.
 
 The KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report as you go on to the next step. Its stated stops remain: a hard blocker, a fork, an approval, completion. Making or approving the card of one does not end it.
 
-Current sequence/staffing live on board order cards.
+Current sequence and staffing live in the board queue.
 
 MVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, "turn back on and fix once the feature is built; card <key>"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.
 
