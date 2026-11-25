@@ -118,7 +118,8 @@ pub struct PreviewParts {
     pub home: Option<PathBuf>,
     /// The host's own Hylla program.
     pub program: GateProgram,
-    /// The search path the program word is found through, in the form of `PATH`.
+    /// The search path the first word of the start line is found through, in the form of
+    /// `PATH`: the program word, or the first wrapper when the line has one.
     pub search_path: Option<OsString>,
 }
 

@@ -3101,4 +3101,111 @@ mod tests {
             "{refusal:?}"
         );
     }
+
+    /// No start line this release ships, or the release before shipped, has a wrapper: each
+    /// shipped profile's first place is required and starts with its program word.
+    ///
+    /// Red: in `seed/start_components.json`, put a `[{"text": "ful"}]` word before the
+    /// `claude` word of `claude-program`.
+    #[test]
+    fn no_shipped_start_line_has_a_wrapper() {
+        for (components, profiles) in [
+            (SEED_START_COMPONENTS, SEED_START_PROFILES),
+            (BEFORE_COMPONENTS, BEFORE_PROFILES),
+        ] {
+            let shipped = parse_shipped(components, profiles).expect("it parses");
+            for p in &shipped.profiles {
+                let first = p.entries.first().expect("a first place");
+                assert!(!first.optional, "{}", p.name.as_str());
+                let program = shipped
+                    .components
+                    .iter()
+                    .find(|c| c.name == first.component)
+                    .expect("a shipped component");
+                let word: Option<String> = program.words.first().map(|word| {
+                    word.iter()
+                        .map(|part| match part {
+                            StartPart::Text(text) => text.as_str(),
+                            StartPart::Slot(_) => "{slot}",
+                        })
+                        .collect()
+                });
+                assert!(
+                    word.as_deref()
+                        .is_some_and(|first| crate::launcher_arguments::PROGRAMS.contains(&first)),
+                    "{}: {word:?}",
+                    p.name.as_str()
+                );
+            }
+        }
+    }
+
+    /// A program component may hold a wrapper word before its program word: the update is
+    /// checked against the profiles that name it and stored, and the agent type's start line
+    /// then holds the wrapper first, counts it, and puts the place for extra words one word
+    /// later.
+    ///
+    /// Red: in `Template::leading_wrappers`, change `.take_while(|word| wrapper_word(word))` to
+    /// `.take_while(|_| false)`.
+    #[tokio::test]
+    async fn a_wrapped_program_component_is_stored_and_its_profiles_still_start() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let builder = AgentTypeKey::Name("builder");
+        let unwrapped = db
+            .agent_type_start_line(builder, &fable9_values())
+            .await
+            .expect("the builder fills");
+        assert_eq!(unwrapped.wrappers, 0);
+        assert!(unwrapped.extra_at.is_some(), "a place for extra words");
+        let wrapped_words = vec![vec![text("ful")], vec![text("claude")]];
+        db.start_component_update(&name("claude-program"), &wrapped_words)
+            .await
+            .expect("the wrapped component is stored");
+        let wrapped = db
+            .agent_type_start_line(builder, &fable9_values())
+            .await
+            .expect("the wrapped builder fills");
+        assert_eq!(wrapped.wrappers, 1);
+        assert_eq!(
+            traced(&wrapped.words)[..3],
+            [
+                ("before", CLAUDE_BEFORE),
+                ("claude-program", "ful"),
+                ("claude-program", "claude"),
+            ]
+        );
+        assert_eq!(wrapped.extra_at, unwrapped.extra_at.map(|at| at + 1));
+    }
+
+    /// A shipped profile update lands over a program component the user wrapped: the kept
+    /// component is checked with the new profile and passes, and the line starts with the
+    /// wrapper.
+    ///
+    /// Red: in `Template::leading_wrappers`, change `.take_while(|word| wrapper_word(word))` to
+    /// `.take_while(|_| false)`.
+    #[tokio::test]
+    async fn a_shipped_profile_update_lands_over_a_wrapped_component() {
+        let db = memory().await;
+        seed(&db, &Release::a()).await.expect("seed A");
+        let wrapped = vec![vec![text("ful")], vec![text("claude")]];
+        db.start_component_update(&name("fx-program"), &wrapped)
+            .await
+            .expect("the user's wrapper");
+        let report = seed(&db, &Release::b()).await.expect("seed B");
+        assert_eq!(report.edited_kept, ids(CS, &["fx-program"]));
+        assert_eq!(
+            report.updated,
+            [ids(CS, &["fx-name"]), ids(PS, &["fx-line"])].concat()
+        );
+        assert_eq!(words(&db, "fx-program").await, wrapped);
+        let values = Values {
+            name: Some("b1"),
+            agent_type: Some("builder"),
+            ..Values::default()
+        };
+        let line = start_line(&db, "fx-line", &values).await;
+        assert_eq!(line[..3], [B_BEFORE, "ful", "claude"]);
+    }
 }

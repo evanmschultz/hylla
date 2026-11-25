@@ -885,3 +885,130 @@ fn extra_words_go_at_the_first_word_of_the_prompt_guard() {
     };
     assert_eq!(both.fill(&values).unwrap().extra_at, Some(1));
 }
+
+/// A first place may hold wrapper words before its program word: one, a literal word in
+/// fragments, two in order, or names that hold each sign a wrapper may hold and start with
+/// `_` or a digit. The fill gives every word in order and says how many are wrappers.
+///
+/// Red: in `Template::leading_wrappers`, change `.take_while(|word| wrapper_word(word))` to
+/// `.take_while(|_| false)`. Also red: change `WRAPPER_SIGNS` to `b""`, or in
+/// `wrapper_word` change `is_some_and(word_byte)` to
+/// `is_some_and(|b| b.is_ascii_alphabetic())`.
+#[test]
+fn a_first_place_may_hold_wrapper_words_before_its_program() {
+    let one: [Argument<'_>; 3] = [&[Text("ful")], &[Text("claude")], &[Text("--x")]];
+    let fragments: [Argument<'_>; 2] = [&[Text("f"), Text("ul")], &[Text("codex")]];
+    let two: [Argument<'_>; 4] = [
+        &[Text("ful")],
+        &[Text("ocx")],
+        &[Text("claude")],
+        &[Text("--x")],
+    ];
+    let signs: [Argument<'_>; 6] = [
+        &[Text("a.b")],
+        &[Text("x-y")],
+        &[Text("g++")],
+        &[Text("_w")],
+        &[Text("1w")],
+        &[Text("codex")],
+    ];
+    let cases: [(&[Argument<'_>], usize, &[&str]); 4] = [
+        (&one, 1, &["ful", "claude", "--x"]),
+        (&fragments, 1, &["ful", "codex"]),
+        (&two, 2, &["ful", "ocx", "claude", "--x"]),
+        (&signs, 5, &["a.b", "x-y", "g++", "_w", "1w", "codex"]),
+    ];
+    for (words, wrappers, line) in cases {
+        let template = Template {
+            before: "A=1",
+            components: &[required(words)],
+        };
+        assert_eq!(template.validate(), Ok(()), "{line:?}");
+        assert_eq!(template.wrappers(), wrappers, "{line:?}");
+        let filled = template.fill(&Values::default()).unwrap();
+        assert_eq!(filled.wrappers, wrappers, "{line:?}");
+        assert_eq!(typed(&template, &Values::default()).unwrap(), line);
+    }
+}
+
+/// A word before the program word is a wrapper only when it is a plain program name, as
+/// literal text: a word with a slot, a path, a flag, a word led by a dot and an empty word are
+/// refused with the program failure. So is a first place of plain names with no program word
+/// after them, alone or before a word that is not one.
+///
+/// Red: in `wrapper_word`, change `bytes.next().is_some_and(word_byte) && bytes.all(plain)` to
+/// `bytes.next().is_some()`. Also red: there, drop
+/// `!word.iter().all(|part| matches!(part, Part::Text(_))) ||`.
+#[test]
+fn a_word_before_the_program_must_be_a_plain_program_name() {
+    let claude: Argument<'_> = &[Text("claude")];
+    let slotted: Argument<'_> = &[Text("ful"), Slot("model")];
+    let cases: [[Argument<'_>; 2]; 9] = [
+        [slotted, claude],
+        [&[Text("f/ul")], claude],
+        [&[Text("-x")], claude],
+        [&[Text(".x")], claude],
+        [&[Text("")], claude],
+        [&[Text("ful x")], claude],
+        [&[Text("ful")], &[Text("ocx")]],
+        [&[Text("ful")], &[Text("Claude")]],
+        [&[Text("ful")], &[Text("/usr/bin/claude")]],
+    ];
+    for words in &cases {
+        let template = Template {
+            before: "A=1",
+            components: &[required(words)],
+        };
+        assert_eq!(
+            template.validate(),
+            Err(ArgumentError {
+                location: Location::Argument(0, 0),
+                failure: Failure::Program,
+            })
+        );
+        assert_eq!(template.wrappers(), 0);
+    }
+}
+
+/// Behind a wrapper the program keeps its prompt guard: a last prompt right after the value of
+/// `--append-system-prompt` is accepted, as for `claude` alone, and the place for extra words
+/// moves by the wrapper count.
+///
+/// Red: in `Template::program_at`, change
+/// `let program = words.get(wrappers).copied().and_then(program_of)?;` to
+/// `let program = words.get(wrappers).copied().and_then(program_of).map(|_| "ful")?;`.
+#[test]
+fn a_wrapped_line_keeps_its_programs_prompt_guard() {
+    let values = Values {
+        prompt: Some("go"),
+        ..Values::default()
+    };
+    let plain: [Argument<'_>; 4] = [
+        &[Text("claude")],
+        &[Text("--append-system-prompt")],
+        &[Text("v")],
+        &[Slot("prompt")],
+    ];
+    let wrapped: [Argument<'_>; 5] = [
+        &[Text("ful")],
+        &[Text("claude")],
+        &[Text("--append-system-prompt")],
+        &[Text("v")],
+        &[Slot("prompt")],
+    ];
+    let alone = Template {
+        before: "",
+        components: &[required(&plain)],
+    };
+    let behind = Template {
+        before: "",
+        components: &[required(&wrapped)],
+    };
+    assert_eq!(behind.validate(), Ok(()));
+    assert_eq!(alone.fill(&values).unwrap().extra_at, Some(1));
+    assert_eq!(behind.fill(&values).unwrap().extra_at, Some(2));
+    assert_eq!(
+        typed(&behind, &values).unwrap(),
+        ["ful", "claude", "--append-system-prompt", "v", "go"]
+    );
+}
