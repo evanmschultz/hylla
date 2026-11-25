@@ -17,7 +17,7 @@ file under `.claude/skills`.
 
 **writing-for-agents: follow our prose rules.**
 Short sentences, one idea each, common words, active voice. Write present reasons, not history.
-Keep each rule's `Source:` line. On the board, every card or file named is a titled link.
+Keep each rule's `source` field; write no `Source:` line in its body. On the board, every card or file named is a titled link.
 
 **writing-for-agents: word each pointer to fire.**
 A pointer names material outside the agent's context and the case that should reach it: a skill's
