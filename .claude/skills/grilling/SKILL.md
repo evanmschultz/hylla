@@ -24,12 +24,6 @@ the group to the session that started you, as AGENTS.md "Talking" says.
 Ask each question with the question tool on its group's sub-card, never as text in a card's body.
 The board then ties his answer to the exact text he saw.
 
-**grilling: never change what was asked.**
-A question's text does not change after it is asked. A card's text does not change after it is
-posted. When a question was wrong or unclear, close it and ask a new one that links the one it
-replaces. To close a question, answer it yourself: "Closed by <your name>. This is not the
-developer's answer. Replaced by <the new question, as a link>." The history stays whole.
-
 **grilling: his meaning first.**
 When the choices of a question rest on an agent's reading of an idea of his, quote his newest
 words on it and ask only "is this your meaning" first. Choice questions follow his yes. When his
@@ -75,7 +69,7 @@ at that moment.
 **grilling: stop only when no group is left.**
 You are done when every branch is visited and nothing is silently assumed. Then ask one last
 question on the parent card: his answers as links and quotes, and "Reply yes if this is our shared
-understanding." Act on nothing until he answers yes. Do not move a card out of Discussions while
-he may still be writing on it.
+understanding." Act on nothing until he answers yes. Move the parent card out of
+Discussions in the turn he answers yes.
 
 Adapted from "grilling" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.
