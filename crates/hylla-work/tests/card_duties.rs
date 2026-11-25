@@ -5,17 +5,35 @@
 //! own duties, whatever else the board holds.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{
     ArtifactRef, ChangeSet, Node, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
-use hylla_settings::{BoardAliases, BoardNames, BoardQueue, QueueStateMeans, shipped_board_queue};
-use hylla_work::{
-    Assignment, AssignmentSet, Author, CardDuties, CardDuty, DeclaredColumns, NewCard, NewQuestion,
-    QueueRules, Reader, Sight, WorkGraph, WorkLimits, WorkNode,
+use hylla_settings::{
+    BoardAliases, BoardNames, BoardQueue, BoardSettled, QueueStateMeans, shipped_board_queue,
+    shipped_board_settled,
 };
+use hylla_work::{
+    Assignment, AssignmentSet, Author, BoardColumns, CardDuties, CardDuty, DeclaredColumns,
+    NewCard, NewQuestion, QueueRules, Reader, Sight, WorkGraph, WorkLimits, WorkNode,
+};
+
+/// The columns every queue call goes by, with the one a freed card moves into.
+static BOARD_COLUMNS: LazyLock<BoardColumns> = LazyLock::new(board_columns);
+
+/// The shipped settled columns.
+static SETTLED: LazyLock<BoardSettled> = LazyLock::new(settled);
+
+fn board_columns() -> BoardColumns {
+    BoardColumns::new(["ready", "running", "vault"], &BTreeSet::new())
+}
+
+fn settled() -> BoardSettled {
+    shipped_board_settled().expect("the seed")
+}
 
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
@@ -103,6 +121,8 @@ async fn assign(
             queue: &declared,
             sight: &sight,
             names: &names,
+            columns: &BOARD_COLUMNS,
+            settled: &SETTLED,
         },
         &[assignee.to_owned()],
         &limits(),
@@ -178,6 +198,8 @@ async fn card_duties_a_card_read_returns_its_duties() {
             queue: &declared,
             sight: &sight,
             names: &names,
+            columns: &BOARD_COLUMNS,
+            settled: &SETTLED,
         },
         &limits(),
     )

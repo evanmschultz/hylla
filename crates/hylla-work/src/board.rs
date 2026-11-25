@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::NodeId;
 use hylla_settings::{
-    BoardColumnDecl, BoardNames, BoardTags, SettingsDb, SettingsError, shown_column,
+    BoardColumnDecl, BoardNames, BoardSettled, BoardTags, SettingsDb, SettingsError, shown_column,
 };
 
 use crate::assignment::Assignment;
@@ -210,6 +210,28 @@ pub struct BoardColumns {
 }
 
 impl BoardColumns {
+    /// Columns named in display order, each one in `private` the person's alone, with no
+    /// label, colour or row id: for a caller that holds no `settings.db`, such as a test.
+    #[must_use]
+    pub fn new<'a>(names: impl IntoIterator<Item = &'a str>, private: &BTreeSet<String>) -> Self {
+        Self {
+            list: names
+                .into_iter()
+                .enumerate()
+                .map(|(at, name)| BoardColumnDecl {
+                    name: name.to_owned(),
+                    label: None,
+                    position: i64::try_from(at).unwrap_or(i64::MAX),
+                    needs_human: false,
+                    hidden: false,
+                    private: private.contains(name),
+                    colour: None,
+                    uuid: String::new(),
+                })
+                .collect(),
+        }
+    }
+
     /// Every column, in display order.
     #[must_use]
     pub fn list(&self) -> &[BoardColumnDecl] {
@@ -280,6 +302,16 @@ pub async fn board_columns(settings: &SettingsDb) -> Result<BoardColumns, Settin
     Ok(BoardColumns {
         list: settings.vocab_column_list(None).await?.items,
     })
+}
+
+/// The declared settled columns. A board that declares none settles no column.
+///
+/// # Errors
+/// A stored row that does not read, or storage failure.
+pub async fn board_settled(settings: &SettingsDb) -> Result<BoardSettled, SettingsError> {
+    Ok(settings.board_settled().await?.unwrap_or(BoardSettled {
+        settled_columns: Vec::new(),
+    }))
 }
 
 /// "Your order" of every column, with the archived cards, read at one write.
@@ -900,10 +932,13 @@ impl<'a> Board<'a> {
             return Ok((card, Vec::new()));
         }
         let sight = Sight::of(Reader::Agent, columns);
+        let settled = board_settled(self.settings).await?;
         let rules = QueueRules {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns,
+            settled: &settled,
         };
         let declared = columns.declared()?;
         let retry = crate::WriteRetry::new(self.work.lock);
@@ -962,6 +997,7 @@ impl<'a> Board<'a> {
         let names = self.settings.board_names().await?;
         queue.check_names(&names)?;
         let columns = board_columns(self.settings).await?;
+        let settled = board_settled(self.settings).await?;
         let sight = Sight::of(Reader::Agent, &columns);
         Ok(self
             .work
@@ -972,6 +1008,8 @@ impl<'a> Board<'a> {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &columns,
+                    settled: &settled,
                 },
             )
             .await?)
@@ -1045,11 +1083,14 @@ impl<'a> Board<'a> {
         let names = self.settings.board_names().await?;
         queue.check_names(&names)?;
         let columns = board_columns(self.settings).await?;
+        let settled = board_settled(self.settings).await?;
         let sight = Sight::of(Reader::Agent, &columns);
         let rules = QueueRules {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns: &columns,
+            settled: &settled,
         };
         Ok(self
             .work
@@ -2575,10 +2616,14 @@ mod tests {
         let queue = hylla_settings::shipped_board_queue().expect("the seed");
         let names = settings.board_names().await.expect("names");
         let sight = Sight::new(Reader::Agent, BTreeSet::new());
+        let columns = board_columns(&settings).await.expect("columns");
+        let settled = board_settled(&settings).await.expect("settled");
         let rules = QueueRules {
             queue: &queue,
             sight: &sight,
             names: &names,
+            columns: &columns,
+            settled: &settled,
         };
         let state = |means| {
             queue

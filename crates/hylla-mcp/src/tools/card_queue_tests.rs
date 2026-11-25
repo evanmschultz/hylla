@@ -4,13 +4,16 @@
 use super::big_board;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use big_board::{CARDS, COMMENTS, SettledBoard, settled_board};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_settings::{BoardAliases, BoardNames, QueueStateMeans, SettingsDb, shipped_board_queue};
-use hylla_work::{DeclaredColumns, NewCard, QueueRules, ReceiptStage, WorkLimits};
+use hylla_settings::{
+    BoardAliases, BoardNames, BoardSettled, QueueStateMeans, SettingsDb, shipped_board_queue,
+    shipped_board_settled,
+};
+use hylla_work::{BoardColumns, DeclaredColumns, NewCard, QueueRules, ReceiptStage, WorkLimits};
 use serde_json::json;
 
 use super::*;
@@ -19,6 +22,23 @@ use crate::ScopeBinding;
 const SET: &str = "hylla_assignment_set";
 /// Every column these tests put a card in.
 const COLUMNS: [&str; 4] = ["backlog", "ready", "done", "vault"];
+
+/// The columns every queue call goes by, with the one a freed card moves into.
+static QUEUE_COLUMNS: LazyLock<BoardColumns> = LazyLock::new(queue_columns);
+
+/// The shipped settled columns.
+static QUEUE_SETTLED: LazyLock<BoardSettled> = LazyLock::new(queue_settled);
+
+fn queue_columns() -> BoardColumns {
+    BoardColumns::new(
+        ["backlog", "ready", "running", "done", "vault"],
+        &BTreeSet::new(),
+    )
+}
+
+fn queue_settled() -> BoardSettled {
+    shipped_board_settled().expect("the seed")
+}
 
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
@@ -174,6 +194,8 @@ impl Board {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &QUEUE_COLUMNS,
+                    settled: &QUEUE_SETTLED,
                 },
                 &[who.to_owned()],
                 &limits(),
@@ -241,6 +263,8 @@ async fn queue_tools_hide_private_assignments_beside_visible_controls() {
                 queue: &declaration,
                 sight: &sight,
                 names: &names,
+                columns: &QUEUE_COLUMNS,
+                settled: &QUEUE_SETTLED,
             },
             &["b-x".to_owned()],
             &limits(),
@@ -932,6 +956,8 @@ async fn a_handle_goes_stale_when_a_settle_rewrites_its_row() {
             queue: &queue,
             sight: &public,
             names: &names,
+            columns: &QUEUE_COLUMNS,
+            settled: &QUEUE_SETTLED,
         },
     )
     .await
@@ -1336,6 +1362,8 @@ async fn a_serves_move_to_done_finishes_its_own_started_duty() {
         queue: &queue,
         sight: &sight,
         names: &names,
+        columns: &QUEUE_COLUMNS,
+        settled: &QUEUE_SETTLED,
     };
     let started = queue
         .states

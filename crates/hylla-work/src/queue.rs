@@ -29,11 +29,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::NodeId;
-use hylla_settings::{BoardNames, BoardQueue, QueueState, QueueStateMeans, QueueTrigger};
+use hylla_settings::{
+    BoardNames, BoardQueue, BoardSettled, QueueState, QueueStateMeans, QueueTrigger,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::assignment::{Assignment, AssignmentRecord, assignment_of};
+use crate::board::BoardColumns;
 use crate::head::WorkHead;
 use crate::sight::{Place, Reader, Sight, Subject};
 use crate::{
@@ -50,6 +53,10 @@ pub struct QueueRules<'a> {
     pub sight: &'a Sight,
     /// Who each name means now, so a stored or given alias means its session.
     pub names: &'a BoardNames,
+    /// The declared columns.
+    pub columns: &'a BoardColumns,
+    /// The columns whose cards are settled.
+    pub settled: &'a BoardSettled,
 }
 
 impl QueueRules<'_> {
@@ -2158,7 +2165,7 @@ fn cannot_finish(view: &View<'_>, who: &str, row: &Assignment, refused: WorkErro
 mod look_tests {
     use camino::Utf8PathBuf;
     use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-    use hylla_settings::{BoardAliases, shipped_board_queue};
+    use hylla_settings::{BoardAliases, shipped_board_queue, shipped_board_settled};
 
     use super::*;
     use crate::assignment::AssignmentSet;
@@ -2174,6 +2181,8 @@ mod look_tests {
         quiet: BoardQueue,
         sight: Sight,
         names: BoardNames,
+        columns: BoardColumns,
+        settled: BoardSettled,
         limits: WorkLimits,
     }
 
@@ -2208,6 +2217,11 @@ mod look_tests {
                     },
                     Vec::new(),
                 ),
+                columns: BoardColumns::new(
+                    ["ready", "running", "backlog", "done", "vault"],
+                    &BTreeSet::new(),
+                ),
+                settled: shipped_board_settled().expect("the seed"),
                 limits: WorkLimits::resolve(&cascade).expect("limits"),
             }
         }
@@ -2217,6 +2231,8 @@ mod look_tests {
                 queue: &self.queue,
                 sight: &self.sight,
                 names: &self.names,
+                columns: &self.columns,
+                settled: &self.settled,
             }
         }
 

@@ -3011,6 +3011,8 @@ fn both_reads_carry_a_board_of_realistic_size_over_stdio() {
         let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
         let names = hylla_settings::BoardNames::default();
         let columns = DeclaredColumns::new(["ready"]).expect("columns");
+        let board = hylla_work::BoardColumns::new(["ready", "running"], &Default::default());
+        let settled = hylla_settings::shipped_board_settled().expect("the seed");
         let orch = Author::new("orch").expect("author");
         for index in 0..DUTIES {
             let card = work
@@ -3044,6 +3046,8 @@ fn both_reads_carry_a_board_of_realistic_size_over_stdio() {
                     queue: &queue,
                     sight: &sight,
                     names: &names,
+                    columns: &board,
+                    settled: &settled,
                 },
                 &["b-x".to_owned()],
                 &limits,

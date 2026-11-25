@@ -6,15 +6,15 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::NodeId;
 use hylla_settings::{
-    BoardAliases, BoardNames, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, SettingsDb,
-    shipped_board_queue,
+    BoardAliases, BoardNames, BoardQueue, BoardSettled, QueueState, QueueStateMeans, QueueTrigger,
+    SettingsDb, shipped_board_queue, shipped_board_settled,
 };
 use hylla_test_support::lock::HeldWriteLock;
 use hylla_work::queue_holes::HoleEvidence;
 use hylla_work::{
-    Assignment, AssignmentError, AssignmentSet, Author, Board, DeclaredColumns, NewCard,
-    NewQuestion, NextWork, QueueEventSource, QueueRules, QueueWait, Reader, Sight, WorkEdgeKind,
-    WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    Assignment, AssignmentError, AssignmentSet, Author, Board, BoardColumns, DeclaredColumns,
+    NewCard, NewQuestion, NextWork, QueueEventSource, QueueRules, QueueWait, Reader, Sight,
+    WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -40,6 +40,8 @@ struct Given {
     queue: BoardQueue,
     sight: Sight,
     names: BoardNames,
+    columns: BoardColumns,
+    settled: BoardSettled,
 }
 
 impl Given {
@@ -48,6 +50,8 @@ impl Given {
             queue: &self.queue,
             sight: &self.sight,
             names: &self.names,
+            columns: &self.columns,
+            settled: &self.settled,
         }
     }
 }
@@ -70,7 +74,14 @@ fn given() -> Given {
         queue: shipped_board_queue().expect("the seed"),
         sight: Sight::new(Reader::Agent, BTreeSet::new()),
         names: names_of(&[("old-name", "b-an1")]),
+        columns: board_columns(&BTreeSet::new()),
+        settled: shipped_board_settled().expect("the seed"),
     }
+}
+
+/// The columns [`columns`] declares, each one in `private` the person's alone.
+fn board_columns(private: &BTreeSet<String>) -> BoardColumns {
+    BoardColumns::new(COLUMNS, private)
 }
 
 /// The shipped queue, declaring no event: a write lands the row alone, which
@@ -83,8 +94,10 @@ fn quiet() -> Given {
 
 /// The shipped queue, read by an agent for whom `column` is private.
 fn hiding(column: &str) -> Given {
+    let private = BTreeSet::from([column.to_owned()]);
     Given {
-        sight: Sight::new(Reader::Agent, BTreeSet::from([column.to_owned()])),
+        columns: board_columns(&private),
+        sight: Sight::new(Reader::Agent, private),
         ..given()
     }
 }
@@ -103,8 +116,11 @@ fn orch() -> Author {
     Author::new("orch").expect("author")
 }
 
+/// Every column a test puts a card in.
+const COLUMNS: [&str; 5] = ["ready", "running", "backlog", "done", "secret"];
+
 fn columns() -> DeclaredColumns {
-    DeclaredColumns::new(["ready", "running", "backlog", "done", "secret"]).expect("columns")
+    DeclaredColumns::new(COLUMNS).expect("columns")
 }
 
 async fn card_in(work: &WorkGraph, key: &str, column: &str) -> WorkNode {

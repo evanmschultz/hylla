@@ -1043,6 +1043,7 @@ async fn hand_over_owed(
     let names = settings.board_names().await?;
     queue.check_names(&names)?;
     let columns = hylla_work::board_columns(settings).await?;
+    let settled = hylla_work::board_settled(settings).await?;
     let sight = hylla_work::Sight::of(hylla_work::Reader::Agent, &columns);
     let handed = work
         .queue_owed_check(
@@ -1051,6 +1052,8 @@ async fn hand_over_owed(
                 queue: &queue,
                 sight: &sight,
                 names: &names,
+                columns: &columns,
+                settled: &settled,
             },
         )
         .await?;
@@ -1624,6 +1627,8 @@ mod tests {
             .clone();
         let names = settings.board_names().await.expect("names");
         let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, BTreeSet::new());
+        let columns = hylla_work::board_columns(settings).await.expect("columns");
+        let settled = hylla_work::board_settled(settings).await.expect("settled");
         work.assignment_set(
             hylla_work::AssignmentSet {
                 card: on.id.clone(),
@@ -1641,6 +1646,8 @@ mod tests {
                 queue: &quiet,
                 sight: &sight,
                 names: &names,
+                columns: &columns,
+                settled: &settled,
             },
             &[LOOKER.to_owned()],
             &WorkLimits::resolve(&cascade()).expect("limits"),

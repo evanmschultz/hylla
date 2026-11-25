@@ -3,16 +3,34 @@
 //! is handed over.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::NodeId;
-use hylla_settings::{BoardNames, BoardQueue, QueueStateMeans, shipped_board_queue};
+use hylla_settings::{
+    BoardNames, BoardQueue, BoardSettled, QueueStateMeans, shipped_board_queue,
+    shipped_board_settled,
+};
 use hylla_work::{
-    Assignment, AssignmentError, AssignmentSet, Author, DeclaredColumns, NewCard, QueueRules,
-    Reader, Sight, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode,
+    Assignment, AssignmentError, AssignmentSet, Author, BoardColumns, DeclaredColumns, NewCard,
+    QueueRules, Reader, Sight, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode,
     WorkNodeKind, board_order,
 };
+
+/// The columns every call goes by: those the cards are made in, and where a card moves.
+static BOARD_COLUMNS: LazyLock<BoardColumns> = LazyLock::new(board_columns);
+
+/// The shipped settled columns.
+static SETTLED: LazyLock<BoardSettled> = LazyLock::new(settled);
+
+fn board_columns() -> BoardColumns {
+    BoardColumns::new(["ready", "running", "backlog", "done"], &BTreeSet::new())
+}
+
+fn settled() -> BoardSettled {
+    shipped_board_settled().expect("the seed")
+}
 use uuid::Uuid;
 
 fn cascade() -> Cascade {
@@ -58,6 +76,8 @@ fn rules<'a>(queue: &'a BoardQueue, sight: &'a Sight, names: &'a BoardNames) -> 
         queue,
         sight,
         names,
+        columns: &BOARD_COLUMNS,
+        settled: &SETTLED,
     }
 }
 

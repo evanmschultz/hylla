@@ -1,12 +1,31 @@
 //! Queue defects against the real work store, with explicit external observations.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_settings::{BoardAliases, BoardNames, shipped_board_queue};
+use hylla_settings::{
+    BoardAliases, BoardNames, BoardSettled, shipped_board_queue, shipped_board_settled,
+};
 use hylla_work::queue_holes::{HoleEvidence, HoleSource, HoleState, QueueHolesError};
-use hylla_work::{Author, DeclaredColumns, NewCard, QueueRules, Reader, Sight, WorkGraph};
+use hylla_work::{
+    Author, BoardColumns, DeclaredColumns, NewCard, QueueRules, Reader, Sight, WorkGraph,
+};
+
+/// The columns every queue call goes by, with the one a freed card moves into.
+static BOARD_COLUMNS: LazyLock<BoardColumns> = LazyLock::new(board_columns);
+
+/// The shipped settled columns.
+static SETTLED: LazyLock<BoardSettled> = LazyLock::new(settled);
+
+fn board_columns() -> BoardColumns {
+    BoardColumns::new(["ready", "running", "outside", "done"], &BTreeSet::new())
+}
+
+fn settled() -> BoardSettled {
+    shipped_board_settled().expect("the seed")
+}
 
 #[tokio::test]
 async fn structural_unassigned_uses_current_privacy_and_refuses_absent_queue() {
@@ -52,6 +71,8 @@ async fn structural_unassigned_uses_current_privacy_and_refuses_absent_queue() {
         queue: &queue,
         sight: &visible,
         names: &names,
+        columns: &BOARD_COLUMNS,
+        settled: &SETTLED,
     };
     let read = work
         .queue_holes(
@@ -139,6 +160,8 @@ impl Fixture {
             queue: &self.queue,
             sight: &self.sight,
             names: &self.names,
+            columns: &BOARD_COLUMNS,
+            settled: &SETTLED,
         }
     }
     async fn assigned(
@@ -1935,6 +1958,8 @@ async fn closing_a_hidden_row_releases_what_waits_on_it() {
         queue: &declared,
         sight: &sight,
         names: &f.names,
+        columns: &BOARD_COLUMNS,
+        settled: &SETTLED,
     };
     let next = f.work.queue_next("waiter", rules).await.unwrap();
     let NextWork::Waiting(waits) = &next else {

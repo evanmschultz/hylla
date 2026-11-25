@@ -22,6 +22,7 @@ use hylla_settings::{BoardAliases, BoardNames, QueueStateMeans, SettingsDb, ship
 use hylla_work::{
     AssignmentSet, Author, Board, HoleEvidence, NewCard, NewQuestion, NewWorkNode, QueueRules,
     Reader, Sight, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, board_columns,
+    board_settled,
 };
 
 const CARDS: usize = 1_500;
@@ -224,6 +225,8 @@ async fn board_of_real_size() -> Fixture {
         },
         Vec::new(),
     );
+    let columns = board_columns(&settings).await.expect("columns");
+    let settled = board_settled(&settings).await.expect("settled");
     let assignment = work
         .assignment_set(
             AssignmentSet {
@@ -242,6 +245,8 @@ async fn board_of_real_size() -> Fixture {
                 queue: &quiet,
                 sight: &Sight::new(Reader::Agent, BTreeSet::new()),
                 names: &names,
+                columns: &columns,
+                settled: &settled,
             },
             &["b-one".to_owned()],
             &limits,
@@ -551,10 +556,13 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
         },
         Vec::new(),
     );
+    let settled = board_settled(&settings).await.expect("settled");
     let rules = QueueRules {
         queue: &queue,
         sight: &sight,
         names: &names,
+        columns: &columns,
+        settled: &settled,
     };
     let by = Author::new("orch").expect("author");
     let assignment_rows = ASSIGNMENTS as u64 + 1;

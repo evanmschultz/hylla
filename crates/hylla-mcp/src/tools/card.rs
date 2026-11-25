@@ -899,6 +899,7 @@ const READING_NAMES: &str = "reading the board's session names and aliases";
 const READING_RECIPIENTS: &str = "reading the board's default recipients";
 const READING_COLUMNS: &str = "reading the board's columns";
 const READING_QUEUE: &str = "reading the board's queue";
+const READING_SETTLED: &str = "reading the board's settled columns";
 const READING_CARD_KINDS: &str = "reading the board's card kinds";
 const READING_ENTRY_LABELS: &str = "reading the board's entry labels";
 const READING_COLOURS: &str = "reading the board's colours";
@@ -1091,6 +1092,8 @@ struct QueueDeclared {
     queue: hylla_settings::BoardQueue,
     sight: Sight,
     names: hylla_settings::BoardNames,
+    columns: hylla_work::BoardColumns,
+    settled: hylla_settings::BoardSettled,
 }
 
 impl QueueDeclared {
@@ -1099,6 +1102,8 @@ impl QueueDeclared {
             queue: &self.queue,
             sight: &self.sight,
             names: &self.names,
+            columns: &self.columns,
+            settled: &self.settled,
         }
     }
 
@@ -7371,10 +7376,18 @@ impl HyllaServer {
         queue
             .check_names(&names)
             .map_err(|source| CardToolError::settings(tool, READING_QUEUE, source))?;
+        let columns = hylla_work::board_columns(db)
+            .await
+            .map_err(|source| CardToolError::settings(tool, READING_COLUMNS, source))?;
+        let settled = hylla_work::board_settled(db)
+            .await
+            .map_err(|source| CardToolError::settings(tool, READING_SETTLED, source))?;
         Ok(QueueDeclared {
             queue,
-            sight: self.sight(tool).await?,
+            sight: Sight::of(Reader::Agent, &columns),
             names,
+            columns,
+            settled,
         })
     }
 
