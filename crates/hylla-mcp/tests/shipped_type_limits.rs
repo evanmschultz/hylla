@@ -33,9 +33,10 @@ const QUEUE_READS: [&str; 3] = [
     "hylla_board_queue",
 ];
 
-/// The board writes each shipped type's limit keeps: a comment, a new card and a question to the
-/// developer.
-const EVERY_TYPE_WRITES: [&str; 3] = [
+/// The board writes each shipped type's limit keeps: a comment, a new card, a question to the
+/// developer, and the report of its own queue row.
+const EVERY_TYPE_WRITES: [&str; 4] = [
+    "hylla_assignment_report",
     "hylla_card_comment",
     "hylla_card_create",
     "hylla_question_ask",
@@ -102,8 +103,9 @@ fn limit_of(name: &str) -> String {
         .unwrap_or_else(|| panic!("the shipped type {name}"))
 }
 
-/// Each shipped type's limit keeps no corpus tool, every board read, a comment, a new card and a
-/// question to the developer. The orch's limit also keeps the answer and the queue reads, and the
+/// Each shipped type's limit keeps no corpus tool, every board read, a comment, a new card, a
+/// question to the developer and the report of its own queue row. Only the orch's limit keeps
+/// the queue reads; it also keeps the answer, and the
 /// verifier's, which is `board-agent`, keeps the card move. The researcher and orch roles read the
 /// corpus too; those reads come with the corpus connection, which is not built. Control: the
 /// shipped `gdd-editor` ceiling keeps a corpus tool by the same test.
@@ -132,12 +134,15 @@ fn every_shipped_type_limit_keeps_the_board_and_no_corpus_tool() {
         for tool in BOARD_READS.iter().chain(&EVERY_TYPE_WRITES) {
             assert!(kept.contains(*tool), "{name}'s limit {limit} keeps {tool}");
         }
+        for tool in QUEUE_READS {
+            assert_eq!(
+                kept.contains(tool),
+                name == "orch",
+                "only the orch's limit keeps {tool}: {name}'s limit {limit}"
+            );
+        }
     }
-    let orch = kept(&limit_of("orch"));
-    assert!(orch.contains("hylla_question_answer"));
-    for tool in QUEUE_READS {
-        assert!(orch.contains(tool), "the orch's limit keeps {tool}");
-    }
+    assert!(kept(&limit_of("orch")).contains("hylla_question_answer"));
     assert_eq!(limit_of("verifier"), "board-agent");
     assert!(kept(&limit_of("verifier")).contains("hylla_card_move"));
 }

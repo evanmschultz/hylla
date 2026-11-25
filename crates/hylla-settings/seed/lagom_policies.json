@@ -355,6 +355,7 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_assignment_report": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
         "hylla_board_entry_get": { "presence": "keep" },
         "hylla_board_get": { "presence": "keep" },
