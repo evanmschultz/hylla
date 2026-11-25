@@ -355,12 +355,18 @@ impl Runtimes {
     /// held only while the runtime's handle is taken.
     pub(crate) fn runner(&self) -> Option<Runner> {
         let shared = self.0.upgrade()?;
-        let calls = shared
-            .lock()
-            .host
-            .as_ref()
-            .filter(|host| host.died().is_none())
-            .map(CoreHost::handle)?;
+        let calls = {
+            let state = shared.lock();
+            // A host kept after the daemon dropped its handle runs no piece, so it runs no job.
+            if state.dropped {
+                return None;
+            }
+            state
+                .host
+                .as_ref()
+                .filter(|host| host.died().is_none())
+                .map(CoreHost::handle)?
+        };
         Some(Arc::new(move |job: RecordJob| {
             // Each job sends its own answer, so its join handle is not needed.
             drop(calls.spawn(job));

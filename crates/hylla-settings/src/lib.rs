@@ -505,6 +505,34 @@ impl SettingsDb {
         })
     }
 
+    /// [`SettingsDb::open_with_lock_budget`] for a caller that must never make the file: a
+    /// `settings.db` that is not at `path` is refused, on the first attempt and on every retry,
+    /// and nothing is left at `path`. A file that is there is migrated as any open migrates it.
+    ///
+    /// # Errors
+    /// As [`SettingsDb::open_with_lock_budget`]; a missing file is the driver's refusal of the
+    /// open.
+    pub async fn open_existing_with_lock_budget(
+        path: impl AsRef<Utf8Path>,
+        budget: OpenLockBudget,
+    ) -> Result<Self, SettingsError> {
+        let path = path.as_ref().as_std_path();
+        let mut conn = retry::open_with_lock_budget(&budget, |pause| async move {
+            let conn = Connection::open_existing(path).await.seal()?;
+            conn.busy_timeout(pause).await.seal()?;
+            migrate::migrate_file(&conn).await?;
+            Ok(conn)
+        })
+        .await?;
+        conn.attach_existing_reader(path).await.seal()?;
+        conn.busy_timeout(budget.busy_timeout()).await.seal()?;
+        Ok(Self {
+            conn: Box::new(conn),
+            lock_budget: Some(budget),
+            enrichment_claim_retry_counters: RetryCounters::default(),
+        })
+    }
+
     /// [`SettingsDb::open_with_lock_budget`] that leaves the file in the
     /// rollback journal, for tests only.
     ///
@@ -696,6 +724,37 @@ mod tests {
             })
             .await
             .expect("journal mode")
+    }
+
+    /// It fails when the open for a file that must be there makes a missing one, or refuses one
+    /// that is there.
+    #[tokio::test]
+    async fn the_open_of_an_existing_file_never_makes_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let budget = || {
+            OpenLockBudget::new(
+                std::num::NonZeroU32::new(3).expect("nonzero"),
+                std::time::Duration::from_millis(5),
+                std::time::Duration::from_millis(10),
+            )
+        };
+        assert!(
+            SettingsDb::open_existing_with_lock_budget(&path, budget())
+                .await
+                .is_err(),
+            "a missing file was opened"
+        );
+        assert!(!path.as_std_path().exists(), "the open made the file");
+        let made: Vec<_> = std::fs::read_dir(dir.path()).expect("entries").collect();
+        assert!(made.is_empty(), "the open left {made:?}");
+
+        drop(SettingsDb::open(&path).await.expect("make the file"));
+        let again = SettingsDb::open_existing_with_lock_budget(&path, budget())
+            .await
+            .expect("a file that is there opens");
+        assert_eq!(journal_mode(&again).await, "wal");
     }
 
     /// Both file doors leave `settings.db` in WAL, and the mode is the file's:
