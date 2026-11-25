@@ -1476,8 +1476,8 @@ mod tests {
     /// the line a person types, in order, each with its component, and `line`
     /// joins them by single spaces; `Debug` of the values and of the answer
     /// shows neither the first prompt nor the board path. The same call with no
-    /// model shows the same line: the shipped builder's own model fills the
-    /// `claude-model` place.
+    /// model shows the same line with the shipped builder's own model,
+    /// `claude-opus-5-5`, in the `claude-model` place.
     #[tokio::test]
     async fn the_builder_type_shows_the_fable9_line_word_by_word() {
         let (_db, server) = shipped_server().await;
@@ -1505,7 +1505,15 @@ mod tests {
             .run_admin_agent_type_start_line(by_name("builder", no_model))
             .await
             .expect("the type's own model fills the place");
-        assert_eq!(traced(&shown), FABLE9_LINE);
+        let own: Vec<_> = FABLE9_LINE
+            .iter()
+            .map(|&(source, text)| match (source, text) {
+                ("claude-model", "claude-fable-5-2") => (source, "claude-opus-5-5"),
+                word => word,
+            })
+            .collect();
+        assert_ne!(own, FABLE9_LINE, "the example line names another model");
+        assert_eq!(traced(&shown), own);
     }
 
     /// A type whose start profile needs a model, with no model of its own and
