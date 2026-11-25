@@ -211,8 +211,8 @@ impl HyllaServer {
     /// - A terminal goes to no one. No shipped limit keeps `hylla_terminal_list`, and a serve
     ///   with no limit in front, which has it, looks the same as one behind a limit.
     /// - A row's assignment id, state and rank go only to a serve that is a holder of the
-    ///   queue ([`BoardChannel::serve_is_holder`]): it holds, by its live lock, a name the board
-    ///   queue's `holds_by` matches, the proof `hylla_assignment_set` and the launch tool
+    ///   queue ([`crate::board_channel::BoardChannel::serve_is_holder`]): it holds, by its live
+    ///   lock, a name the board queue's `holds_by` matches, the proof `hylla_assignment_set` and the launch tool
     ///   take. The shipped orchestrator limit keeps `hylla_board_queue`; the other shipped
     ///   limits that keep this tool do not. Wrong one way: a session behind a limit without
     ///   `hylla_board_queue`, bound under a holder's name, reads them.
