@@ -825,3 +825,49 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
     assert!(place.is_some(), "control: it is gone");
     assert!(cost.payload_rows <= most, "{cost:?}");
 }
+
+/// A move that speaks for a session with no work on the card reads no more than a move
+/// that speaks for no one: the finish looks at the card's own duties, and only after the
+/// column says it releases.
+/// Red: in `finish_on_move`, read `queue_view` before the card's own duties.
+#[tokio::test]
+async fn a_move_speaking_for_a_session_with_no_work_there_reads_no_more() {
+    let Fixture {
+        work,
+        settings,
+        free: [first, second, third],
+        _dir,
+        ..
+    } = board_of_real_size().await;
+    settings.seed_default_board_queue().await.expect("seeded");
+    let by = Author::new("writer").expect("author");
+    let board = Board::new(&work, &settings);
+
+    let start = before(&work);
+    board
+        .place_outcome_speaking(&first, &by, None, "done", None)
+        .await
+        .expect("moved");
+    let plain = since(start, &work);
+    let start = before(&work);
+    board
+        .place_outcome_speaking(&second, &by, Some(&by), "done", None)
+        .await
+        .expect("moved");
+    let speaking = since(start, &work);
+    let start = before(&work);
+    board
+        .place_outcome_speaking(&third, &by, Some(&by), "backlog", None)
+        .await
+        .expect("moved");
+    let elsewhere = since(start, &work);
+    eprintln!("move speaking for no one {plain:?}");
+    eprintln!("move speaking for a session with no work there {speaking:?}");
+    eprintln!("move speaking for a session, into a column that releases nothing {elsewhere:?}");
+    for cost in [&speaking, &elsewhere] {
+        assert!(
+            cost.payload_rows <= plain.payload_rows + ROWS_ONE_MOVE_LEAVES,
+            "{cost:?} against {plain:?}"
+        );
+    }
+}
