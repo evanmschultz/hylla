@@ -7,13 +7,22 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
-use hylla_log::{LogBridge, LogSink, init_logging_to};
+use hylla_log::{HeldTarget, LogBridge, LogSink, init_logging_held};
 /// The run refuses a `{hylla}` route not starting with this, so what a host claims and what a
 /// route may ask of it are one constant.
 pub use hylla_runtime::serve_binding::SERVE_SUBCOMMAND;
 
 use crate::cmd::{Cli, Commands, run};
 use crate::failure::Failure;
+
+/// rmcp writes every request it receives and every response it sends whole at DEBUG, and every
+/// event at TRACE: a tool call's arguments, a launch's prompt among them. No declaration lifts it
+/// above INFO in this host.
+const RMCP_HELD: HeldTarget = HeldTarget {
+    target: "rmcp",
+    at_most: tracing::Level::INFO,
+    because: "rmcp's request and response records carry tool arguments whole",
+};
 
 /// The name a shell runs. A host linked onto PATH under it answers as this CLI.
 pub const COMMAND_NAME: &str = "hylla";
@@ -83,7 +92,8 @@ async fn hylla_main(args: Vec<OsString>) -> ExitCode {
     // dependencies must stay off the stdout `rmcp`'s stdio transport owns.
     // `Capture` because nothing else in this process claims the `log` logger,
     // and a dependency's `log` record dropped on the floor is a silent cap.
-    if let Err(refusal) = init_logging_to(LogBridge::Capture, LogSink::Stderr) {
+    // rmcp is held at INFO (see `RMCP_HELD`), and the seam says so when RUST_LOG asks for more.
+    if let Err(refusal) = init_logging_held(LogBridge::Capture, LogSink::Stderr, &[RMCP_HELD]) {
         // Printed, not logged: the seam refused, so there is no subscriber to
         // carry it — and stderr is the only stream this host may use.
         eprintln!("{refusal}");

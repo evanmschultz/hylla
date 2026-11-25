@@ -16,6 +16,15 @@
 //! (`the_stderr_sink_writes_no_record_to_stdout`,
 //! `the_stdout_sink_writes_no_record_to_stderr`).
 //!
+//! A host may HOLD a named target at a level whatever the declaration says
+//! ([`HeldTarget`], [`init_logging_held`]), for a dependency whose verbose
+//! records carry what no log may hold. The hold is a filter composed with the
+//! declared one, so no directive lifts it, a more specific one included
+//! (`a_more_specific_directive_does_not_lift_a_hold`). It is never silent:
+//! when the declaration would have admitted the held target above its level,
+//! one WARN record names the target, the level and the reason
+//! (`a_held_target_is_cut_above_its_level_while_others_keep_the_declared_one`).
+//!
 //! Placement, measured not gate-enforced:
 //! `cargo tree -e normal -i tracing-subscriber --workspace` reports `hylla-log`
 //! as the sole workspace parent on the normal edge, and
@@ -59,7 +68,8 @@ pub enum LogSink {
 }
 
 /// A log seam refusal. Never a fallback — the operator's declaration is either
-/// honoured or the process fails.
+/// honoured or the process fails. The one narrowing is a target the host holds
+/// ([`HeldTarget`]), and a WARN record tells it.
 #[derive(Debug, thiserror::Error)]
 pub enum LogInitError {
     /// `RUST_LOG` is present but unreadable.
@@ -89,6 +99,147 @@ pub enum LogInitError {
 struct ResolvedFilter {
     filter: tracing_subscriber::EnvFilter,
     declared_blank: bool,
+    /// The declaration as the parser saw it, trimmed per segment; `None` when
+    /// the compiled default stands.
+    parsed: Option<String>,
+}
+
+/// A target the host holds at a level, whatever `RUST_LOG` declares.
+///
+/// It names the target and every target under it (`target::…`), never a
+/// sibling that only shares its first letters (`rmcpx` is not under `rmcp`).
+/// Only events are held: a held target's spans stay as declared.
+#[derive(Debug, Clone, Copy)]
+pub struct HeldTarget {
+    /// A module path, as a record's target names it.
+    pub target: &'static str,
+    /// The most verbose level of the target's events that reaches the sink.
+    pub at_most: tracing::Level,
+    /// Why the host holds it, written in the WARN record that tells the hold.
+    pub because: &'static str,
+}
+
+impl HeldTarget {
+    /// Whether `target` is this target or one under it.
+    fn covers(&self, target: &str) -> bool {
+        target
+            .strip_prefix(self.target)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    }
+
+    /// Whether the hold drops a record of this metadata.
+    fn holds(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && *metadata.level() > self.at_most && self.covers(metadata.target())
+    }
+}
+
+/// How far a declaration reaches into a held target.
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    /// It admits nothing of the target above the held level.
+    Within,
+    /// It admits some of the target above the held level.
+    Beyond,
+    /// It carries a directive whose reach the seam cannot judge.
+    Unjudged,
+}
+
+/// The level one step more verbose than `level`; none above TRACE.
+fn more_verbose(level: tracing::Level) -> Option<tracing::Level> {
+    use tracing::Level;
+    [
+        Level::ERROR,
+        Level::WARN,
+        Level::INFO,
+        Level::DEBUG,
+        Level::TRACE,
+    ]
+    .into_iter()
+    .find(|candidate| *candidate > level)
+}
+
+/// How far `parsed`, a declaration the env filter accepted, reaches into `held`.
+///
+/// `Targets` parses the same static directives the env filter does, but it
+/// reads a span segment as part of the target's name (tracing-subscriber
+/// 0.3.23 `filter/directive.rs:341` splits only at `[{`) and never matches a
+/// field directive by target (`:187`), so a declaration carrying either is
+/// not judged.
+///
+/// A directive reaches the held subtree in one of two ways. It names the held
+/// target, a prefix of it, or no target at all: then `would_enable` on the held
+/// target picks the one that governs it there. Or it names a target inside
+/// the subtree: then it governs that target itself, since no longer directive
+/// can match a shorter name. A directive that is a prefix of `target::` but
+/// longer than `target` (`rmcp:`) governs `target::`.
+fn reach_into_hold(parsed: &str, held: &HeldTarget) -> Reach {
+    let Some(above) = more_verbose(held.at_most) else {
+        return Reach::Within;
+    };
+    if parsed.contains(['[', '{']) {
+        return Reach::Unjudged;
+    }
+    let Ok(targets) = parsed.parse::<tracing_subscriber::filter::Targets>() else {
+        return Reach::Unjudged;
+    };
+    let nested = format!("{}::", held.target);
+    let mut probes: Vec<&str> = vec![held.target];
+    probes.extend(targets.iter().filter_map(|(directive, _)| {
+        if held.covers(directive) {
+            Some(directive)
+        } else if directive.len() > held.target.len() && nested.starts_with(directive) {
+            Some(nested.as_str())
+        } else {
+            None
+        }
+    }));
+    if probes
+        .iter()
+        .any(|probe| targets.would_enable(probe, &above))
+    {
+        Reach::Beyond
+    } else {
+        Reach::Within
+    }
+}
+
+/// The words of the WARN record a hold is owed, or `None` when the
+/// declaration stays within it. No declaration, or a blank one, stands on the
+/// compiled default, which the host chose, so it is owed nothing.
+fn hold_notice(declared: Option<&str>, parsed: Option<&str>, held: &HeldTarget) -> Option<String> {
+    // The declaration itself is never repeated: a field directive can carry private text.
+    let (Some(_), Some(parsed)) = (declared, parsed) else {
+        return None;
+    };
+    let HeldTarget {
+        target,
+        at_most,
+        because,
+    } = held;
+    match reach_into_hold(parsed, held) {
+        Reach::Within => None,
+        Reach::Beyond => Some(format!(
+            "RUST_LOG admits {target} records more verbose than {at_most}; {target} is held at {at_most}: {because}"
+        )),
+        Reach::Unjudged => Some(format!(
+            "RUST_LOG carries a directive whose reach into {target} cannot be judged; {target} is held at {at_most} whatever it admits: {because}"
+        )),
+    }
+}
+
+/// Writes a hold's notice as one WARN record.
+///
+/// The declaration may admit no record of this crate (`rmcp::service=trace`
+/// names only that target), and a hold the operator is never told of is a
+/// silent cap, so then the same words go to the host's sink unformatted.
+fn tell_hold(notice: &str, on_stderr: bool) {
+    if tracing::event_enabled!(tracing::Level::WARN) {
+        tracing::warn!("{notice}");
+    } else if on_stderr {
+        eprintln!("WARN {}: {notice}", module_path!());
+    } else {
+        println!("WARN {}: {notice}", module_path!());
+    }
 }
 
 /// A declaration carrying no directive at all.
@@ -139,6 +290,7 @@ fn default_log_filter_from(declared: Option<&str>) -> Result<ResolvedFilter, Log
     let blank = |declared_blank| ResolvedFilter {
         filter: tracing_subscriber::EnvFilter::new(DEFAULT_LOG_DIRECTIVE),
         declared_blank,
+        parsed: None,
     };
     match declared {
         None => Ok(blank(false)),
@@ -154,6 +306,7 @@ fn default_log_filter_from(declared: Option<&str>) -> Result<ResolvedFilter, Log
                 .map(|filter| ResolvedFilter {
                     filter,
                     declared_blank: false,
+                    parsed: Some(trimmed),
                 })
                 .map_err(|e| LogInitError::Directive {
                     declared: v.to_string(),
@@ -168,9 +321,24 @@ fn init_logging_with(
     bridge: LogBridge,
     sink: LogSink,
 ) -> Result<(), LogInitError> {
+    init_logging_held_with(declared, bridge, sink, &[])
+}
+
+fn init_logging_held_with(
+    declared: Option<&str>,
+    bridge: LogBridge,
+    sink: LogSink,
+    held: &[HeldTarget],
+) -> Result<(), LogInitError> {
+    use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
     let resolved = default_log_filter_from(declared)?;
+    let notices: Vec<String> = held
+        .iter()
+        .filter_map(|target| hold_notice(declared, resolved.parsed.as_deref(), target))
+        .collect();
+    let on_stderr = matches!(sink, LogSink::Stderr);
     // Boxed so both arms are ONE subscriber type: the writer decides where every
     // record lands, and a per-arm subscriber type would need the install and the
     // refusal texts duplicated per sink, which is where the two would drift.
@@ -178,10 +346,20 @@ fn init_logging_with(
         LogSink::Stdout => tracing_subscriber::fmt::writer::BoxMakeWriter::new(std::io::stdout),
         LogSink::Stderr => tracing_subscriber::fmt::writer::BoxMakeWriter::new(std::io::stderr),
     };
+    // A global filter, not a per-layer one: the hold binds every sink this
+    // subscriber carries, and a callsite it refuses is never interested, so a
+    // held record's fields are never formatted. Bridged `log` records meet it
+    // too: tracing-log 0.2.0 asks `enabled` with the record's own target
+    // (`lib.rs:168-169`) before it dispatches on its static `log` callsite.
+    let held_here = held.to_vec();
+    let hold = tracing_subscriber::filter::filter_fn(move |metadata| {
+        !held_here.iter().any(|target| target.holds(metadata))
+    });
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(resolved.filter)
         .with_writer(writer)
-        .finish();
+        .finish()
+        .with(hold);
     match bridge {
         // `try_init` claims the dispatcher slot FIRST and bridges `log` after
         // (tracing-subscriber 0.3.23 `util.rs:62` then `:69-74`), so WHICH slot
@@ -204,6 +382,9 @@ fn init_logging_with(
         // The blank arm always installs the compiled info default, which admits
         // WARN, so the installed filter cannot swallow this.
         tracing::warn!("RUST_LOG is set but blank; using the compiled default");
+    }
+    for notice in &notices {
+        tell_hold(notice, on_stderr);
     }
     Ok(())
 }
@@ -244,6 +425,29 @@ pub fn init_logging_to(bridge: LogBridge, sink: LogSink) -> Result<(), LogInitEr
         hylla_config::resolve_log_directive()?.as_deref(),
         bridge,
         sink,
+    )
+}
+
+/// [`init_logging_to`], with targets the host holds at a level whatever
+/// `RUST_LOG` declares.
+///
+/// The hold is a filter composed with the declared one: a record passes only
+/// when both admit it, so no directive lifts a hold, a more specific one
+/// (`rmcp::service=trace`) included. After the install, each hold the
+/// declaration would have admitted more of is told in one WARN record naming
+/// the target, its level and `because`; a declaration this seam cannot judge
+/// (a span or field directive) is told too. With no declaration, or a blank
+/// one, nothing is told: the compiled default is the host's own choice.
+pub fn init_logging_held(
+    bridge: LogBridge,
+    sink: LogSink,
+    held: &[HeldTarget],
+) -> Result<(), LogInitError> {
+    init_logging_held_with(
+        hylla_config::resolve_log_directive()?.as_deref(),
+        bridge,
+        sink,
+        held,
     )
 }
 
@@ -1229,5 +1433,325 @@ mod logging_tests {
                 );
             },
         );
+    }
+
+    /// The reason every hold under test carries, so its notice is countable.
+    const HOLD_REASON: &str = "hold-probe-reason";
+
+    /// The CLI host's hold, with this module's reason.
+    const RMCP_HELD: HeldTarget = HeldTarget {
+        target: "rmcp",
+        at_most: tracing::Level::INFO,
+        because: HOLD_REASON,
+    };
+
+    /// The notice a declaration earns under [`RMCP_HELD`], judged as the
+    /// install judges it: on the declaration the parser saw.
+    fn rmcp_notice(declared: Option<&str>) -> Option<String> {
+        let resolved = default_log_filter_from(declared)
+            .unwrap_or_else(|e| panic!("{declared:?} is a valid declaration: {e}"));
+        hold_notice(declared, resolved.parsed.as_deref(), &RMCP_HELD)
+    }
+
+    #[test]
+    fn a_hold_is_told_only_when_the_declaration_would_have_lifted_it() {
+        for declared in [
+            "debug",
+            "trace",
+            "rmcp",
+            "rmcp=debug",
+            "rmcp::service=trace",
+            " rmcp::service=trace , info",
+            "info,rmcp::transport::io=debug",
+            "warn,rm=debug",
+            "rmcp:=debug",
+        ] {
+            let notice = rmcp_notice(Some(declared)).unwrap_or_else(|| {
+                panic!("{declared:?} admits rmcp above INFO, and the hold went untold")
+            });
+            for part in ["rmcp is held at INFO", HOLD_REASON] {
+                assert!(
+                    notice.contains(part),
+                    "{declared:?}: the notice never says {part:?}: {notice}"
+                );
+            }
+            assert!(
+                notice.starts_with("RUST_LOG admits rmcp records"),
+                "{declared:?}: the notice does not say what it judged: {notice}"
+            );
+        }
+        for declared in [
+            None,
+            Some("info"),
+            Some("warn"),
+            Some("off"),
+            Some("hylla_mcp=debug"),
+            Some("rmcpx=debug"),
+            Some("debug,rmcp=info"),
+            Some(""),
+            Some(" , "),
+        ] {
+            assert_eq!(
+                rmcp_notice(declared),
+                None,
+                "{declared:?} admits nothing of rmcp above INFO, so a notice would cry wolf"
+            );
+        }
+    }
+
+    /// A span or field directive reaches targets by span or field, which the
+    /// seam cannot judge by target, so the hold is told whatever it admits.
+    #[test]
+    fn a_declaration_the_seam_cannot_judge_is_told_the_hold_anyway() {
+        for declared in [
+            "rmcp[serve_inner]=debug",
+            "[serve_inner]=trace",
+            "rmcp[{request}]=debug",
+        ] {
+            let notice = rmcp_notice(Some(declared)).unwrap_or_else(|| {
+                panic!("{declared:?} may admit rmcp above INFO, and the hold went untold")
+            });
+            assert!(
+                notice.contains("cannot be judged") && notice.contains("rmcp is held at INFO"),
+                "{declared:?}: {notice}"
+            );
+        }
+    }
+
+    /// The notice names the target, its level and the reason, and never repeats the
+    /// declaration: a field directive's value, or a target's name, can be private text.
+    #[test]
+    fn a_hold_notice_never_repeats_the_declaration() {
+        const SENTINEL: &str = "hold-sentinel-7c1e";
+        for declared in [
+            format!("rmcp[serve_inner{{request=\"{SENTINEL}\"}}]=debug"),
+            format!("[{{secret=\"{SENTINEL}\"}}]=trace"),
+            format!("debug,{SENTINEL}=trace"),
+            format!("rmcp::{SENTINEL}=trace"),
+        ] {
+            let notice = rmcp_notice(Some(&declared)).unwrap_or_else(|| {
+                panic!("{declared:?} may admit rmcp above INFO, and the hold went untold")
+            });
+            assert!(
+                notice.contains("rmcp is held at INFO"),
+                "{declared:?}: {notice}"
+            );
+            assert!(
+                !notice.contains(SENTINEL),
+                "the notice repeats the declaration: {notice}"
+            );
+        }
+    }
+
+    /// A hold at TRACE holds nothing, so nothing is owed.
+    #[test]
+    fn a_hold_at_trace_is_never_told() {
+        let held = HeldTarget {
+            at_most: tracing::Level::TRACE,
+            ..RMCP_HELD
+        };
+        let resolved = default_log_filter_from(Some("trace")).expect("a level is a declaration");
+        assert_eq!(
+            hold_notice(Some("trace"), resolved.parsed.as_deref(), &held),
+            None
+        );
+    }
+
+    /// The hold's subtree ends at a whole path segment: a target whose next
+    /// characters are not `::` is a sibling, never under the held one.
+    #[test]
+    fn a_hold_covers_its_target_and_the_paths_under_it_only() {
+        for target in ["rmcp", "rmcp::service", "rmcp::transport::io"] {
+            assert!(RMCP_HELD.covers(target), "{target} is under rmcp");
+        }
+        for target in ["rmcpx", "rmcp:x", "rmcp_", "rm", "hylla_mcp::rmcp"] {
+            assert!(!RMCP_HELD.covers(target), "{target} is not under rmcp");
+        }
+    }
+
+    /// Lines of `stream` carrying the hold's reason: one per notice.
+    fn notices_in(stream: &str) -> usize {
+        stream
+            .lines()
+            .filter(|line| line.contains(HOLD_REASON))
+            .count()
+    }
+
+    /// The CLI host's pairing under a global DEBUG: rmcp's debug and trace
+    /// events, `tracing` and bridged `log` alike, reach no sink, its INFO
+    /// does, and every other target keeps the declared DEBUG, `rmcpx` too.
+    #[test]
+    fn a_held_target_is_cut_above_its_level_while_others_keep_the_declared_one() {
+        const HELD_DEBUG: &str = "hold-rmcp-debug";
+        const HELD_TRACE: &str = "hold-rmcp-trace";
+        const HELD_BRIDGED_DEBUG: &str = "hold-rmcp-log-debug";
+        const HELD_INFO: &str = "hold-rmcp-info";
+        const SIBLING_DEBUG: &str = "hold-rmcpx-debug";
+        const OWN_DEBUG: &str = "hold-own-debug";
+        const BRIDGED_SIBLING_DEBUG: &str = "hold-rmcpx-log-debug";
+
+        in_its_own_process_checking(
+            |run| {
+                init_logging_held_with(
+                    Some("debug"),
+                    LogBridge::Capture,
+                    LogSink::Stderr,
+                    &[RMCP_HELD],
+                )
+                .expect("the body runs in its own process, so both global slots are free here");
+
+                let token = &run.minted.target;
+                tracing::debug!(target: "rmcp::service", "{HELD_DEBUG} {token}");
+                tracing::trace!(target: "rmcp::service", "{HELD_TRACE} {token}");
+                log::debug!(target: "rmcp::service", "{HELD_BRIDGED_DEBUG} {token}");
+                tracing::info!(target: "rmcp::service", "{HELD_INFO} {token}");
+                tracing::debug!(target: "rmcpx", "{SIBLING_DEBUG} {token}");
+                tracing::debug!("{OWN_DEBUG} {token}");
+                log::debug!(target: "rmcpx", "{BRIDGED_SIBLING_DEBUG} {token}");
+
+                run.finished();
+            },
+            |minted, out, err| {
+                for token in [HELD_DEBUG, HELD_TRACE, HELD_BRIDGED_DEBUG] {
+                    let needle = format!("{token} {}", minted.target);
+                    assert!(
+                        !err.contains(&needle) && !out.contains(&needle),
+                        "{needle} reached a sink past the hold:\nstdout:\n{out}\nstderr:\n{err}"
+                    );
+                }
+                for token in [HELD_INFO, SIBLING_DEBUG, OWN_DEBUG, BRIDGED_SIBLING_DEBUG] {
+                    let needle = format!("{token} {}", minted.target);
+                    assert!(
+                        err.contains(&needle),
+                        "{needle} is absent from stderr, so the absences above hold whatever the hold did:\nstdout:\n{out}\nstderr:\n{err}"
+                    );
+                }
+                assert_eq!(
+                    notices_in(err),
+                    1,
+                    "the declared DEBUG would have admitted rmcp, so the hold is told exactly once:\nstderr:\n{err}"
+                );
+                assert_eq!(notices_in(out), 0, "the notice reached stdout:\n{out}");
+            },
+        );
+    }
+
+    /// A directive more specific than the held target wins over the held
+    /// target's own in the env filter, so a hold appended there would lose.
+    /// This one also names no target of this crate, so the notice takes the
+    /// unformatted path.
+    #[test]
+    fn a_more_specific_directive_does_not_lift_a_hold() {
+        const HELD_DEBUG: &str = "specific-rmcp-debug";
+        const HELD_TRACE: &str = "specific-rmcp-trace";
+        const HELD_INFO: &str = "specific-rmcp-info";
+
+        in_its_own_process_checking(
+            |run| {
+                init_logging_held_with(
+                    Some("rmcp::service=trace"),
+                    LogBridge::Leave,
+                    LogSink::Stderr,
+                    &[RMCP_HELD],
+                )
+                .expect("the body runs in its own process, so the global slot is free here");
+
+                let token = &run.minted.target;
+                tracing::debug!(target: "rmcp::service", "{HELD_DEBUG} {token}");
+                tracing::trace!(target: "rmcp::service", "{HELD_TRACE} {token}");
+                tracing::info!(target: "rmcp::service", "{HELD_INFO} {token}");
+
+                run.finished();
+            },
+            |minted, out, err| {
+                for token in [HELD_DEBUG, HELD_TRACE] {
+                    let needle = format!("{token} {}", minted.target);
+                    assert!(
+                        !err.contains(&needle) && !out.contains(&needle),
+                        "{needle} reached a sink: the more specific directive lifted the hold:\nstderr:\n{err}"
+                    );
+                }
+                let needle = format!("{HELD_INFO} {}", minted.target);
+                assert!(
+                    err.contains(&needle),
+                    "{needle} is absent from stderr, so the declaration never reached the install:\nstderr:\n{err}"
+                );
+                assert_eq!(
+                    notices_in(err),
+                    1,
+                    "the declaration would have admitted rmcp::service at TRACE, so the hold is told exactly once:\nstderr:\n{err}"
+                );
+                assert_eq!(notices_in(out), 0, "the notice reached stdout:\n{out}");
+            },
+        );
+    }
+
+    /// A declaration within the hold, and none at all, earn no notice, while
+    /// the held target's INFO still reaches the sink.
+    #[test]
+    fn a_hold_within_the_declaration_is_not_told() {
+        const HELD_INFO: &str = "within-rmcp-info";
+        in_its_own_process_checking(
+            |run| {
+                init_logging_held_with(
+                    Some("info"),
+                    LogBridge::Leave,
+                    LogSink::Stderr,
+                    &[RMCP_HELD],
+                )
+                .expect("the body runs in its own process, so the global slot is free here");
+                tracing::info!(target: "rmcp::service", "{HELD_INFO} {}", run.minted.target);
+                run.finished();
+            },
+            |minted, out, err| {
+                assert!(
+                    err.contains(&format!("{HELD_INFO} {}", minted.target)),
+                    "rmcp's INFO is absent, so the missing notice says nothing:\nstderr:\n{err}"
+                );
+                assert_eq!(notices_in(err) + notices_in(out), 0, "{err}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_hold_under_no_declaration_is_not_told() {
+        in_its_own_process_checking(
+            |run| {
+                init_logging_held_with(None, LogBridge::Leave, LogSink::Stderr, &[RMCP_HELD])
+                    .expect("the body runs in its own process, so the global slot is free here");
+                tracing::warn!("{}", run.minted.target);
+                run.finished();
+            },
+            |minted, out, err| {
+                assert!(
+                    err.contains(&minted.target),
+                    "the compiled default's WARN is absent, so the missing notice says nothing:\nstderr:\n{err}"
+                );
+                assert_eq!(notices_in(err) + notices_in(out), 0, "{err}");
+            },
+        );
+    }
+
+    /// A hold never turns a mistyped declaration into a working one.
+    #[test]
+    fn a_hold_leaves_an_invalid_declaration_refused() {
+        in_its_own_process(|run| {
+            let err = init_logging_held_with(
+                Some("rmcp=offf"),
+                LogBridge::Capture,
+                LogSink::Stderr,
+                &[RMCP_HELD],
+            )
+            .expect_err("a mistyped level is not a filter, held or not");
+            assert!(
+                matches!(err, LogInitError::Directive { .. }),
+                "an invalid declaration must be typed as such: {err}"
+            );
+            assert!(
+                tracing::subscriber::set_global_default(tracing_subscriber::registry()).is_ok(),
+                "the refusal installed a subscriber anyway: {err}"
+            );
+            run.finished();
+        });
     }
 }
