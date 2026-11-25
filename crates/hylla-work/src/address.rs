@@ -7,9 +7,10 @@
 //! other recipients, a name a recipients change adds, a settings decision) is
 //! checked by [`crate::address_message`]. It is refused for a name only on
 //! what the lock read saw: under at least one of the name's names a board-name
-//! lock file was there, and no lock was held. That says a serve once took the
-//! name and none held it when read; it does not say which agent that was. A held
-//! lock under any name is running. A person ([`crate::DEVELOPER`] under any of
+//! lock file was observed, and none of the checked names was observed held.
+//! That is all it says: not which agent made the file, nor that an agent ended
+//! (a removal that is refused can make the file too). A held lock under any
+//! name is running. A person ([`crate::DEVELOPER`] under any of
 //! its names) always is. A name with no lock file under any of its names, in a
 //! sessions folder that opened and is verified, proves nothing either way and
 //! is sent to with no note. An agent record alone, starting, living or lost,

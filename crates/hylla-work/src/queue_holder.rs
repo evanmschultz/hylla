@@ -133,8 +133,8 @@ pub fn admission_read(dir: &Path, names: &[String]) -> Admission {
 pub enum NameLock {
     /// A live process holds the lock of one spelling.
     Held,
-    /// At least one spelling had a lock file and none was held: a serve once took the name,
-    /// and none held it when read. It does not say which agent that serve was.
+    /// A lock file was observed and none of the checked spellings was observed held. It
+    /// says nothing of who made the file.
     Free,
     /// No spelling has a lock file, in a folder verified to be the one opened: nothing
     /// proves a serve ever took the name here.
