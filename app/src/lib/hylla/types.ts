@@ -1637,10 +1637,10 @@ export interface KanbanBoard {
   recipients_default?: string[];
   /**
    * Everyone the person may pick on any card, each by its current name:
-   * each session an agent holds now, then the person, then the declared
-   * defaults. The core decides who is on it; a session whose agent has ended
-   * is left off until a new agent takes its name. Absent from a desktop that
-   * sends none.
+   * each session an agent holds now or whose lock cannot be read, then the
+   * person, then the declared defaults. The core decides who is on it; a
+   * session whose agent has ended is left off until a new agent takes its
+   * name. Absent from a desktop that sends none.
    */
   participants?: string[];
   /**

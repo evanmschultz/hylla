@@ -92,9 +92,8 @@ describe("the marked copy in the sheet", () => {
 });
 
 describe("a marked copy whose names could not be checked", () => {
-  // The core's one note for a comment from the desktop, as
-  // `hylla_work::NOT_READ_NOTE` says it. The desktop always names who a
-  // comment goes to, so the core skips no default of it.
+  // The core's note, as `hylla_work::NOT_READ_NOTE` says it. A marked copy
+  // goes to the names its sheet shows, so the core skips no default of it.
   it("hands what the core told to the card with the comment", async () => {
     const notHeld = {
       names: [],

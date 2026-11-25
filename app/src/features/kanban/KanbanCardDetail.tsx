@@ -266,6 +266,7 @@ import { ReplyBoxLabel } from "./ReplyBoxLabel";
 import {
   type Aliases,
   commentStartRecipients,
+  commentStartsFromDefaults,
   currentName,
   keptOnCard,
   lastRecipientsChange,
@@ -1989,6 +1990,7 @@ function CommentForm({
   boxRef,
   dock,
   to,
+  unpicked = false,
   setTo,
   claimTo,
   choices,
@@ -2024,6 +2026,11 @@ function CommentForm({
    * from the thread.
    */
   to: readonly string[];
+  /**
+   * No one picked who it goes to: `to` shows the declared defaults, and the
+   * send leaves it out so the core names whom it reaches.
+   */
+  unpicked?: boolean;
   setTo: (to: string[], how?: FieldSet) => void;
   /** The person typed in the box: a To the page set is theirs now. */
   claimTo: () => void;
@@ -2194,7 +2201,7 @@ function CommentForm({
           cardId,
           key,
           text,
-          sentTo,
+          unpicked ? undefined : sentTo,
           paths,
           [],
           sentLinks,
@@ -3556,7 +3563,8 @@ export function KanbanCardDetail({
   recipientsDefault?: readonly string[];
   /**
    * Who the board offers on any card, as the core decides: each session an
-   * agent holds now, the person and each default not proven ended.
+   * agent holds now or whose lock cannot be read, the person and each default
+   * not proven ended.
    */
   participants?: readonly string[];
   /** Older names and the current name each means. */
@@ -3762,6 +3770,15 @@ export function KanbanCardDetail({
     commentStartRecipients(card, names, person) ?? NO_NAMES;
   const commentRecipients: readonly string[] =
     kept === null ? startTo : (keptOnCard(kept, names, card) ?? kept.names);
+  // No one changed the box from the declared defaults, on a card in a column
+  // others see: the comment leaves `to` out, and the core sends to the
+  // defaults and says which it left out because they are not running now.
+  const cardColumn = card?.column;
+  const commentUnpicked =
+    kept === null &&
+    card !== null &&
+    commentStartsFromDefaults(card, names, person) &&
+    columns.some((c) => c.name === cardColumn && c.private !== true);
   // The box takes room from the thread: the entry answered stays in sight.
   const respond = useRespondOn(
     person,
@@ -5110,6 +5127,7 @@ export function KanbanCardDetail({
                   boxRef={dockBox}
                   dock={dock()}
                   to={commentRecipients}
+                  unpicked={commentUnpicked}
                   setTo={(names, how) => setCommentTo(card, names, how)}
                   claimTo={() => claimTo(card.id)}
                   choices={choices}

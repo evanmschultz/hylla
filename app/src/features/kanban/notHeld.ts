@@ -1,9 +1,10 @@
 /**
  * What the core told the sender of a stored write about its names: a reply's
- * asker not running now who gets it when a session takes the name, or that
- * who runs could not be checked. The screen always names whom a write goes
- * to, so the core never leaves a default out of one of its writes. The note is the core's own text: the screen only puts the names in
- * front of it, so the words stay one rule in one place.
+ * asker not running now who gets it when a session takes the name, the
+ * defaults it left out of a write no one picked for because they are not
+ * running now, or that who runs could not be checked. The note is the core's
+ * own text: the screen only puts the names in front of it, so the words stay
+ * one rule in one place.
  */
 
 import type { NotHeld } from "@/lib/hylla";

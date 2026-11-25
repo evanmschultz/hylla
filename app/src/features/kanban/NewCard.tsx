@@ -62,6 +62,14 @@ const NO_ALIASES: Aliases = {};
 /** The heading level a card's Details sit under once it is made. */
 const TITLE_LEVEL = 2;
 
+/** Whether `name` is a declared column others see, not the person's alone. */
+function publicColumn(
+  declared: readonly KanbanColumn[],
+  name: string,
+): boolean {
+  return declared.some((c) => c.name === name && c.private !== true);
+}
+
 /** The declared columns in declared order. */
 function ordered(columns: readonly KanbanColumn[]): KanbanColumn[] {
   return [...columns].sort((a, b) => a.position - b.position);
@@ -95,7 +103,8 @@ export function NewCardPanel({
   recipientsDefault?: readonly string[];
   /**
    * Who the board offers, as the core decides: each session an agent holds
-   * now, the person and each default not proven ended.
+   * now or whose lock cannot be read, the person and each default not proven
+   * ended.
    */
   participants?: readonly string[];
   /** Older names and the current name each means. */
@@ -120,10 +129,13 @@ export function NewCardPanel({
   // each by the name it goes by now. Unknown while the drafts are shut: the
   // defaults show, and none is kept.
   const [kept, keepTo, toSent] = useKeptTo(NEW_CARD_TO);
-  const to =
-    kept === null || kept === undefined
-      ? defaultRecipients(names, person)
-      : [...new Set(kept.names.map((n) => currentName(n, names)))];
+  // Whether the person changed the To row: added, removed or put back a
+  // name, or emptied it. Until then the row shows the defaults the board
+  // offers, and the core, not the screen, says whom the card reaches.
+  const picked = kept !== null && kept !== undefined;
+  const to = picked
+    ? [...new Set(kept.names.map((n) => currentName(n, names)))]
+    : defaultRecipients(names, person);
   const setTo = (names: string[]): void => keepTo({ names, seen: null });
   const keys = useSendKeys();
   const [sending, setSending] = useState(false);
@@ -157,6 +169,11 @@ export function NewCardPanel({
     const sentTitle = title.trim();
     const attachments = files.map((f) => f.path);
     const sentLinks = linksInText(details, links);
+    // No one picked, into a column others see: the card leaves `to` out, so
+    // the core sends to the declared defaults and says which it left out
+    // because they are not running now. A card into a column that is the
+    // person's alone goes with the names shown, as a draft always has.
+    const sentTo = picked || !publicColumn(declared, into) ? { to } : {};
     // Only an answer from the core can say it; a send found saved has none.
     let told: NotHeld | undefined;
     try {
@@ -175,7 +192,7 @@ export function NewCardPanel({
             title: sentTitle,
             body: details,
             column: into,
-            to,
+            ...sentTo,
             attachments,
             links: sentLinks,
           });

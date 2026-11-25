@@ -659,11 +659,20 @@ test.describe("who the person's writes go to (live devserver)", () => {
       (r) => r.method() === "POST" && r.url().endsWith("/card_create"),
     );
     await newForm.getByRole("button", { name: "Create card" }).click();
-    expect(((await created).postDataJSON() as { to: unknown }).to).toEqual(
-      defaults,
-    );
+    // No one picked: the card leaves `to` out, and the core sends to the
+    // declared defaults itself.
+    expect((await created).postDataJSON()).not.toHaveProperty("to");
+    // A default the row hid may have run and ended: the core then names it
+    // after the screen's words. With none hidden, the screen's words alone.
+    const now = (name: string) => read.aliases?.[name] ?? name;
+    const hidden = (read.recipients_default ?? [])
+      .map(now)
+      .filter((name) => name !== read.person && !defaults.includes(name));
+    const made = `Created “${title}”.`;
     await expect(page.getByTestId("kanban-notice")).toHaveText(
-      `Created “${title}”.`,
+      hidden.length === 0
+        ? made
+        : new RegExp(`^${made.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
     );
 
     // A reply goes to whoever asked, and no default beside them. The asker

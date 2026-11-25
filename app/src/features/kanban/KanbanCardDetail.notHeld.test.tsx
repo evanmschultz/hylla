@@ -45,8 +45,8 @@ afterEach(() => {
 
 // The core's notes, as `hylla_work::NOT_HELD_NOTE` and
 // `hylla_work::NOT_READ_NOTE` say them. A reply's asker not running is kept
-// with NOT_HELD. A comment from the desktop always names its recipients, so
-// the core skips no default of it: it is told only NOT_READ.
+// with NOT_HELD. A comment whose recipients the person picked is told only
+// NOT_READ: the core skips no default of a pick.
 const NOT_HELD =
   "nobody holds this name now; it is kept for the next agent that takes it";
 const NOT_READ =

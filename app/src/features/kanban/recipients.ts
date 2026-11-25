@@ -267,15 +267,35 @@ export function commentStartRecipients(
   names: BoardNames,
   person: string | null,
 ): string[] | null {
-  if (card === null || card === undefined || !isBoardCard(card))
+  if (
+    card === null ||
+    card === undefined ||
+    commentStartsFromDefaults(card, names, person)
+  )
     return defaultRecipients(names, person, card);
+  return cardRecipients(card, person, names.aliases);
+}
+
+/**
+ * Whether a comment on `card` starts from the declared defaults, as
+ * `commentStartRecipients` says: on a run's step card, with no card, or on
+ * a board card that names no one but the reader whose author the board no
+ * longer offers. Only then is a comment no one picked for the same as one
+ * that names no one, which the core sends to the defaults.
+ */
+export function commentStartsFromDefaults(
+  card: AnyCard | null | undefined,
+  names: BoardNames,
+  person: string | null,
+): boolean {
+  if (card === null || card === undefined || !isBoardCard(card)) return true;
   const involved = cardRecipients(card, person, names.aliases);
   const own = onceEach(card.to ?? [], person, names.aliases);
-  const authorNotOffered =
+  return (
     own.length === 0 &&
     involved.length > 0 &&
-    !involved.every((n) => isOffered(names, n));
-  return authorNotOffered ? defaultRecipients(names, person, card) : involved;
+    !involved.every((n) => isOffered(names, n))
+  );
 }
 
 /**

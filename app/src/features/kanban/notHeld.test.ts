@@ -3,8 +3,9 @@ import { notHeldWords, withNotHeld } from "./notHeld";
 
 // The core's notes a desktop write can get, as `hylla_work::NOT_HELD_NOTE`
 // and `hylla_work::NOT_READ_NOTE` say them. A reply's asker not running is
-// kept with NOT_HELD. A new card or a comment from the desktop always names
-// its recipients, so it is told only NOT_READ.
+// kept with NOT_HELD. A new card or a comment whose recipients the person
+// picked is told only NOT_READ; one no one picked for can also be told
+// `hylla_work::SKIPPED_NOTE`, which `KanbanPage.test.tsx` shows.
 const NOT_HELD =
   "nobody holds this name now; it is kept for the next agent that takes it";
 const NOT_READ =
