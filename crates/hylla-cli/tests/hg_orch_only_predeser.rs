@@ -366,11 +366,12 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// synthesized board queue declares no state, and settings refuse it as the caller's declaration.
 /// A queue write takes a key and a scope, or else a close handle or a row to repair, a choice the
 /// schema leaves to the handler, so a witness of only the required fields names none of them.
-/// A retry of failed board text takes one card or all, the same kind of choice.
+/// A retry of failed board text takes one card or all, the same kind of choice. A synthesized
+/// name is no session on the board, so taking it off is refused naming it.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 20] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 21] = [
     ("assignment-invalid", "hylla_error"),
     ("not-approved", "approved_by"),
     ("invalid-declaration", "hylla_error"),
@@ -387,6 +388,7 @@ const WITNESS_DECLARATION_REFUSED: [(&str, &str); 20] = [
     ("invalid-phone-link", "refused"),
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
+    ("name-not-on-board", "name"),
     ("no-such-terminal", "id"),
     ("retry-target-invalid", "field"),
     ("unknown-harness-profile", "profile_name"),
@@ -619,6 +621,7 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
             | "hylla_card_unarchive"
             | "hylla_card_delete"
             | "hylla_board_purge_archived"
+            | "hylla_board_name_remove"
             | "hylla_card_pin"
             | "hylla_card_edit"
             | "hylla_card_patch"

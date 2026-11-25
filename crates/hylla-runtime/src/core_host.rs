@@ -731,6 +731,8 @@ pub struct CoreHost {
     shutdown_limit: Duration,
     fork_lock: ForkLock,
     death: Arc<OnceLock<LoopDied>>,
+    /// The runtime the calls run on, given out by [`Self::handle`].
+    calls: Handle,
 }
 
 impl CoreHost {
@@ -790,7 +792,8 @@ impl CoreHost {
         let fork_lock = config.fork_lock.clone();
         let death = Arc::new(OnceLock::new());
         let death_seen = Arc::clone(&death);
-        let host = HostLoop::new(registry, config, gate, runtime.handle().clone());
+        let calls = runtime.handle().clone();
+        let host = HostLoop::new(registry, config, gate, calls.clone());
         let thread = std::thread::Builder::new()
             .name("core-host".to_owned())
             .spawn(move || {
@@ -815,6 +818,7 @@ impl CoreHost {
             shutdown_limit,
             fork_lock,
             death,
+            calls,
         })
     }
 
@@ -824,6 +828,27 @@ impl CoreHost {
     #[must_use]
     pub fn died(&self) -> Option<LoopDied> {
         self.death.get().cloned()
+    }
+
+    /// A handle to the runtime the host's calls run on, so a caller on another thread can spawn
+    /// work there, such as the record jobs of a launch.
+    ///
+    /// A task spawned through it shares the host's two workers with the calls, so a task that
+    /// blocks its thread holds one of them. The host neither reports nor limits such a task.
+    ///
+    /// The runtime runs while the host lives. The host's thread shuts it down once the loop has
+    /// ended, by the stop or by a panic. After [`Self::shutdown`] has returned
+    /// [`ShutdownOutcome::Finished`] or [`ShutdownOutcome::Died`], a spawn through the handle
+    /// returns at once, the task never runs, and its join handle gives a cancelled
+    /// [`JoinError`]. Right after a drop, after [`ShutdownOutcome::TimedOut`], or while
+    /// [`Self::died`] already says the loop died, the runtime may still run, so a task spawned
+    /// then may run or be dropped. A task still running at the shutdown is dropped at its next
+    /// await, as a call is.
+    ///
+    /// A task on this runtime must not call `block_on` on the handle: that panics.
+    #[must_use]
+    pub fn handle(&self) -> Handle {
+        self.calls.clone()
     }
 
     /// The process's fork lock, the one the host was given.

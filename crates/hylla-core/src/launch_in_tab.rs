@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hylla_sessions::Open;
+use hylla_settings::launcher_arguments::VALUE_LIMIT;
 
 use crate::launch_line::{LaunchLineError, launch_line};
 use crate::open_and_type::{Outcome, Reason, open_and_type};
@@ -98,15 +99,56 @@ pub trait AgentStarts {
     fn remove_unstarted(&self, short_id: &str) -> Result<(), RemovalFailed>;
 }
 
-/// The check of a start refused it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StartRefused;
+/// Why the check of a start refused it. Nothing was saved or written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StartRefused {
+    /// No agent type has the launch's type id.
+    #[error("no agent type has the launch's type id")]
+    NoSuchType,
+    /// The agent type names no start profile, or its profile is not stored, so it has no start
+    /// line.
+    #[error("the agent type has no start profile, so it has no start line")]
+    NoStartLine,
+    /// The agent type's start line has no place for a prompt, and the launch gives one.
+    #[error("the agent type's start line has no place for a prompt")]
+    NoPromptPlace,
+    /// The agent type's start line cannot be filled with the launch's values.
+    #[error("the agent type's start line cannot be filled with the launch's values")]
+    LineNotFilled,
+    /// The start line gives no program that would start: its program is not on the search
+    /// path, the line names none, a word before the program is not `NAME=value`, or a word
+    /// before it uses the home folder and none was given.
+    #[error(
+        "the start line gives no program that would start: its program is not on the search \
+         path, the line names none, a word before it is wrong, or no home folder was given"
+    )]
+    NoProgram,
+    /// The agent type's name moved to another type, or went away, while the start was checked.
+    #[error("the agent type changed while the start was checked")]
+    TypeChanged,
+    /// The check was asked about another agent type than the one its records are for.
+    #[error("the check was asked about another agent type than the launch's")]
+    OtherType,
+    /// The start folder is not UTF-8 text.
+    #[error("the start folder is not UTF-8 text")]
+    StartFolderNotText,
+    /// The agent type or its start line could not be read.
+    #[error("the agent type could not be read")]
+    NotRead,
+    /// The check gave no answer within its bound.
+    #[error("the check of the start gave no answer in time")]
+    NoAnswer,
+}
 
 /// Why the save of a record refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveRefused {
     /// Another agent holds the name. Nothing was saved.
     NameTaken,
+    /// The declared name is not a board name. Nothing was saved.
+    GivenNameInvalid,
+    /// The declared name starts with a hyphen. Nothing was saved.
+    GivenNameHyphen,
     /// The save refused for another reason. Nothing was saved.
     Other,
 }
@@ -271,9 +313,16 @@ pub enum Refusal {
     /// The space is empty or holds a control character, which the daemon refuses.
     #[error("the space is empty or holds a control character")]
     SpaceNotOneLine,
+    /// The prompt holds more bytes than the launched command reads from its prompt file.
+    #[error(
+        "the prompt holds more than {} bytes, the most the launched command reads from its \
+         prompt file",
+        VALUE_LIMIT
+    )]
+    PromptTooLarge,
     /// The check of the start refused it.
-    #[error("the check of the start refused it")]
-    StartRefused,
+    #[error("the check of the start refused it: {0}")]
+    Start(StartRefused),
     /// The agent's name cannot go on the line.
     #[error("the agent's name {0}")]
     Name(WordFault),
@@ -295,7 +344,14 @@ pub enum Refusal {
     /// The prompt file could not be made or written.
     #[error("the prompt file could not be written ({0})")]
     PromptFileNotWritten(io::ErrorKind),
-    /// The save refused for a reason other than a taken name.
+    /// The save found that the declared name is not a board name.
+    #[error("the agent's name is not a board name: only a-z, 0-9, '-', '_' and '.'")]
+    GivenNameInvalid,
+    /// The save found that the declared name starts with a hyphen, which a program would read
+    /// as an option.
+    #[error("the agent's name starts with '-', which a program would read as an option")]
+    GivenNameHyphen,
+    /// The save refused for a reason other than the name.
     #[error("the save of the agent's record refused")]
     SaveRefused,
 }
@@ -405,7 +461,8 @@ impl fmt::Display for Launch {
 /// 1. Refuses a program path that is not absolute or whose file name is not `hylla`, a start
 ///    folder or a prompt folder that is not absolute, and what the daemon would refuse only
 ///    after the open is sent: a zero bound, no shell, no output kept, an empty space or one with
-///    a control character.
+///    a control character. Refuses a prompt longer than the launched command reads from its
+///    prompt file, too, since that command would refuse it only inside the tab.
 /// 2. Asks `starts` to check the start. A refusal stops here.
 /// 3. Builds the line with the declared name, or a stand-in when none is declared, to prove it
 ///    can be built, and that the daemon takes a declared name as the tab's name. A refusal stops
@@ -414,7 +471,8 @@ impl fmt::Display for Launch {
 ///    prompt folder in it when it is missing, checks that, and writes the prompt file in it,
 ///    new, readable and writable by the user only.
 /// 5. Saves the record. A refusal removes the prompt file and stops; a taken name is
-///    [`Launch::NameTaken`].
+///    [`Launch::NameTaken`], and a declared name the save finds is no board name, or starts
+///    with a hyphen, is refused by its own kind.
 /// 6. Builds the line with the saved name, and checks it as the tab's name.
 /// 7. Opens the tab, named for the agent, in the request's space, and types the line once.
 ///
@@ -471,12 +529,12 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
     if space.is_empty() || space.chars().any(char::is_control) {
         return Launch::Refused(Refusal::SpaceNotOneLine);
     }
+    if prompt.len() > VALUE_LIMIT {
+        return Launch::Refused(Refusal::PromptTooLarge);
+    }
 
-    if starts
-        .check_start(&agent_type, &prompt, &extra_words)
-        .is_err()
-    {
-        return Launch::Refused(Refusal::StartRefused);
+    if let Err(why) = starts.check_start(&agent_type, &prompt, &extra_words) {
+        return Launch::Refused(Refusal::Start(why));
     }
 
     let folder = prompt_folder.join(PROMPT_FOLDER);
@@ -501,6 +559,8 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
             file.remove();
             return match refused {
                 SaveRefused::NameTaken => Launch::NameTaken,
+                SaveRefused::GivenNameInvalid => Launch::Refused(Refusal::GivenNameInvalid),
+                SaveRefused::GivenNameHyphen => Launch::Refused(Refusal::GivenNameHyphen),
                 SaveRefused::Other => Launch::Refused(Refusal::SaveRefused),
             };
         }

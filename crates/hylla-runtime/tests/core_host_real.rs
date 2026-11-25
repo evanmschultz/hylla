@@ -1847,3 +1847,102 @@ fn a_stop_while_the_gate_is_asked_ends_the_host_before_its_start_round() {
     assert!(read(&ticks).is_empty(), "a tick ran: {:?}", read(&ticks));
     assert_eq!(clock.asks(), 0, "the host's loop ran past its gate");
 }
+
+/// It fails when a job spawned through the host's handle from a plain thread does not run on the
+/// host's runtime.
+#[test]
+fn a_job_spawned_through_the_handle_from_a_plain_thread_runs() {
+    let clock = FakeClock::new(at(T0));
+    let (host, _reports) = spawn(CoreRegistry::new(), &clock);
+    let handle = host.handle();
+    let (ran_tx, ran_rx) = mpsc::channel();
+
+    let spawner = thread::spawn(move || {
+        drop(handle.spawn(async move {
+            // The test has already failed when nobody hears this.
+            let _ = ran_tx.send(thread::current().name().map(str::to_owned));
+        }));
+    });
+    spawner.join().expect("the spawning thread ends");
+
+    let worker = ran_rx
+        .recv_timeout(BOUND)
+        .expect("the job ran within the bound");
+    assert_eq!(worker.as_deref(), Some("core-host-worker"));
+    stop(host);
+}
+
+/// It fails when a spawn through the handle of a host that has shut down hangs its caller, or
+/// when the job still runs.
+#[test]
+fn a_spawn_after_shutdown_returns_at_once_and_the_job_never_runs() {
+    let clock = FakeClock::new(at(T0));
+    let (host, _reports) = spawn(CoreRegistry::new(), &clock);
+    let handle = host.handle();
+    stop(host);
+
+    assert_a_spawn_is_cancelled(handle);
+}
+
+/// It fails when a spawn through the handle of a host whose loop died hangs its caller once
+/// `shutdown` has said so, or when the job still runs.
+#[test]
+fn a_spawn_after_the_loop_died_returns_at_once_and_the_job_never_runs() {
+    let clock = FakeClock::new(at(T0));
+    let report: ReportFn = Box::new(|report| {
+        if matches!(report, HostReport::Woke { .. }) {
+            panic!("the report broke");
+        }
+    });
+    let mut registry = CoreRegistry::new();
+    record_tick(&mut registry, "idle", &seen(), None);
+    let host =
+        CoreHost::spawn(registry, config(&clock, limits(), report)).expect("the host starts");
+    let handle = host.handle();
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+    clock.set(at(T0 + LONGEST));
+    let deadline = Instant::now() + BOUND;
+    while host.died().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "waited {BOUND:?} for the handle to say its loop died"
+        );
+        thread::yield_now();
+    }
+    assert_eq!(host.shutdown(), ShutdownOutcome::Died);
+
+    assert_a_spawn_is_cancelled(handle);
+}
+
+/// Spawns a job through `handle` of a host that has ended, from a plain thread, and checks that
+/// the spawn and its join return within the bound, the join is cancelled, and the job never ran.
+fn assert_a_spawn_is_cancelled(handle: tokio::runtime::Handle) {
+    let (ran_tx, ran_rx) = mpsc::channel::<()>();
+    let (joined_tx, joined_rx) = mpsc::channel();
+
+    let spawner = thread::spawn(move || {
+        let job = handle.spawn(async move {
+            // The test has already failed when nobody hears this.
+            let _ = ran_tx.send(());
+        });
+        let waiter = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("the test's own runtime starts");
+        let joined = waiter.block_on(job).map_err(|error| error.is_cancelled());
+        // The test has already failed when nobody hears this.
+        let _ = joined_tx.send(joined);
+    });
+
+    let joined = joined_rx
+        .recv_timeout(BOUND)
+        .expect("the spawn and its join returned within the bound");
+    assert_eq!(joined, Err(true), "the job was not cancelled");
+    assert!(
+        matches!(
+            ran_rx.recv_timeout(BOUND),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ),
+        "the job ran after the shutdown"
+    );
+    spawner.join().expect("the spawning thread ends");
+}

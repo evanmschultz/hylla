@@ -21,10 +21,10 @@ use std::time::{Duration, SystemTime};
 
 use hylla_config::DataDirs;
 use hylla_runtime::{
-    AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, GateProgram, LaunchAsk, LaunchWho,
-    PromptFrom, draw_agent, launch_preview,
+    AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, GateProgram, LaunchAsk, LaunchError,
+    LaunchFault, LaunchPreview, LaunchWho, PreviewProgram, PromptFrom, draw_agent, launch_preview,
 };
-use hylla_settings::{AgentHost, SettingsDb, ShortId};
+use hylla_settings::{AgentHost, AgentTypeStartLineError, SettingsDb, ShortId, StartRowsError};
 
 use crate::launch_in_tab::{
     AgentStarts, LaunchRequest, RemovalFailed, SaveRefused, Saved, StartRefused,
@@ -118,7 +118,8 @@ pub struct PreviewParts {
     pub home: Option<PathBuf>,
     /// The host's own Hylla program.
     pub program: GateProgram,
-    /// The search path the program word is found through, in the form of `PATH`.
+    /// The search path the program word is found through, in the form of `PATH`. When this is
+    /// `None`, no program is found, so the check refuses every start.
     pub search_path: Option<OsString>,
 }
 
@@ -143,8 +144,8 @@ pub struct OneStart {
     pub run: RunRecordJob,
     /// How long each call waits for its job's answer. Past it the call refuses. A launch runs
     /// up to four jobs, two for the check, the save and a removal, so beside its request's own
-    /// bound it can wait up to four times this. A zero wait refuses every call, while each job still runs:
-    /// a save then saves, takes its record back and uses up a short id.
+    /// bound it can wait up to four times this. A zero wait refuses every call, while each job
+    /// still runs: a save then saves, takes its record back and uses up a short id.
     pub wait: Duration,
     /// Where a call whose job ended after its caller stopped waiting is told.
     pub unheard: TellUnheard,
@@ -159,8 +160,10 @@ pub struct OneStart {
 ///
 /// The check is the runtime's preview of the launch: it refuses an agent type other than the
 /// request's, a type the database does not have, a start line the type does not give or the
-/// values do not fill, a prompt the line has no place for, and a preview that filled another
-/// type's line because the name changed hands while it was checked. It saves nothing.
+/// values do not fill, a prompt the line has no place for, a line whose program is not on the
+/// preview's search path, and a preview that filled another type's line because the name
+/// changed hands while it was checked. Each refusal says which of these it is. It saves
+/// nothing.
 pub struct SettingsStarts {
     settings: SettingsDb,
     /// Taken by the one save.
@@ -231,9 +234,12 @@ impl AgentStarts for SettingsStarts {
         prompt: &str,
         extra_words: &[String],
     ) -> Result<(), StartRefused> {
-        let (Some(folder), true) = (self.start_folder.clone(), agent_type == self.type_id) else {
-            return Err(StartRefused);
+        let Some(folder) = self.start_folder.clone() else {
+            return Err(StartRefused::StartFolderNotText);
         };
+        if agent_type != self.type_id {
+            return Err(StartRefused::OtherType);
+        }
         // The preview takes the type by its name, and the save draws by its id. So the name is
         // read by the id first, and the preview must say it filled the line of that same id: a
         // type renamed in between, its old name given to another type, is refused, never
@@ -241,12 +247,13 @@ impl AgentStarts for SettingsStarts {
         // gave, so a name given back afterwards changes nothing.
         let (settings, type_id) = (self.settings.clone(), self.type_id.clone());
         let named = self.ask(async move {
-            let row = settings.agent_type_get(&type_id).await.ok().flatten()?;
-            Some(row.declaration.name)
+            match settings.agent_type_get(&type_id).await {
+                Ok(Some(row)) => Ok(row.declaration.name),
+                Ok(None) => Err(StartRefused::NoSuchType),
+                Err(_) => Err(StartRefused::NotRead),
+            }
         });
-        let Some(Some(name)) = named else {
-            return Err(StartRefused);
-        };
+        let name = named.ok_or(StartRefused::NoAnswer)??;
         let (settings, type_id) = (self.settings.clone(), self.type_id.clone());
         let PreviewParts {
             dirs,
@@ -270,15 +277,9 @@ impl AgentStarts for SettingsStarts {
                 program,
                 search_path,
             };
-            launch_preview(&ask)
-                .await
-                .is_ok_and(|preview| preview.type_id == type_id)
+            preview_fits(launch_preview(&ask).await, &type_id)
         });
-        if fits == Some(true) {
-            Ok(())
-        } else {
-            Err(StartRefused)
-        }
+        fits.ok_or(StartRefused::NoAnswer)?
     }
 
     fn save_starting(&self, name: Option<&str>, session: &str) -> Result<Saved, SaveRefused> {
@@ -353,12 +354,54 @@ impl AgentStarts for SettingsStarts {
 }
 
 /// The launch's refusal for the draw's: a given name another agent or a board session holds is
-/// a taken name, and every other refusal is another reason.
+/// a taken name, a given name that is no board name or starts with a hyphen keeps its own kind,
+/// and every other refusal is another reason.
 fn refused(refusal: &AgentStartError) -> SaveRefused {
-    if matches!(refusal, AgentStartError::NameTaken { .. }) {
-        SaveRefused::NameTaken
-    } else {
-        SaveRefused::Other
+    match refusal {
+        AgentStartError::NameTaken { .. } => SaveRefused::NameTaken,
+        AgentStartError::GivenNameInvalid { .. } => SaveRefused::GivenNameInvalid,
+        AgentStartError::GivenNameHyphen { .. } => SaveRefused::GivenNameHyphen,
+        _ => SaveRefused::Other,
+    }
+}
+
+/// The check's answer for `preview`, read for the type `type_id`: the line must be of that
+/// type, and its program must be found, so the typed command starts what the check read.
+fn preview_fits(
+    preview: Result<LaunchPreview, LaunchError>,
+    type_id: &str,
+) -> Result<(), StartRefused> {
+    let preview = preview.map_err(|stopped| preview_refusal(&stopped.source))?;
+    if preview.type_id != type_id {
+        return Err(StartRefused::TypeChanged);
+    }
+    match preview.program {
+        PreviewProgram::Found(_) => Ok(()),
+        PreviewProgram::NoProgram(_) => Err(StartRefused::NoProgram),
+    }
+}
+
+/// The check's refusal for the preview's `fault`.
+fn preview_refusal(fault: &LaunchFault) -> StartRefused {
+    match fault {
+        LaunchFault::NoPlaceForPrompt { .. } => StartRefused::NoPromptPlace,
+        LaunchFault::Line(line) => line_refusal(line),
+        _ => StartRefused::LineNotFilled,
+    }
+}
+
+/// The check's refusal for the store's refusal of a start line. The type was read by its id
+/// just before, so a name no type holds now means the type changed.
+fn line_refusal(line: &AgentTypeStartLineError) -> StartRefused {
+    match line {
+        AgentTypeStartLineError::UnknownId { .. } => StartRefused::NoSuchType,
+        AgentTypeStartLineError::UnknownName { .. } => StartRefused::TypeChanged,
+        AgentTypeStartLineError::NoStartProfile { .. } => StartRefused::NoStartLine,
+        AgentTypeStartLineError::Line(rows) => match rows.as_ref() {
+            StartRowsError::ProfileNotFound { .. } => StartRefused::NoStartLine,
+            StartRowsError::Storage(_) => StartRefused::NotRead,
+            _ => StartRefused::LineNotFilled,
+        },
     }
 }
 
@@ -441,7 +484,41 @@ impl<T> Wait<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::answer_ends;
+    use std::convert::Infallible;
+    use std::fs;
+    use std::future::Future;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, PoisonError, mpsc};
+    use std::time::{Duration, SystemTime};
+
+    use hylla_config::{DataDirs, PathProvenance, ResolvedPath};
+    use hylla_runtime::core_host::{
+        CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, LEAST_ROUND_GAP,
+        SystemClock,
+    };
+    use hylla_runtime::{GateProgram, board_admission};
+    use hylla_settings::launcher_arguments::VALUE_LIMIT;
+    use hylla_settings::{ProfileName, SettingsDb, StartEntry};
+
+    use super::{
+        OneStart, PreviewParts, RecordJob, RunRecordJob, SettingsStarts, TellUnheard, Unheard,
+        answer_ends,
+    };
+    use crate::launch_in_tab::{AgentStarts, LaunchRequest, SaveRefused, StartRefused, Terminal};
+
+    /// The failure bound of every wait. A passing test never waits this long.
+    const BOUND: Duration = Duration::from_secs(10);
+    /// The bound each record call waits for its job.
+    const CALL: Duration = Duration::from_secs(5);
+    /// The shipped agent type every check starts from.
+    const TYPE_NAME: &str = "builder";
+    /// The program word of the shipped type's start line.
+    const PROGRAM_WORD: &str = "claude";
+    /// The prompt every check passes.
+    const PROMPT: &str = "a prompt\n";
+    /// The terminal session every save names.
+    const SESSION: &str = "agent-tab-1";
 
     /// It fails when an answer sent after its caller stopped waiting, while the caller's end
     /// still stands, is taken by the channel instead of going back to its job.
@@ -459,5 +536,359 @@ mod tests {
         let (reply, wait) = answer_ends::<u8>();
         assert_eq!(reply.send(7), Ok(()));
         assert_eq!(wait.give_up(), Some(7));
+    }
+
+    /// The core's real host, with one tick piece that runs every job queued for it, in order.
+    struct Exec {
+        host: Option<CoreHost>,
+        queue: mpsc::Sender<RecordJob>,
+    }
+
+    impl Exec {
+        fn new() -> Self {
+            let (queue, queued) = mpsc::channel::<RecordJob>();
+            let queued = Arc::new(Mutex::new(queued));
+            let mut registry = CoreRegistry::new();
+            registry.on_tick("record-jobs", move |now: SystemTime| {
+                let ready: Vec<RecordJob> = queued
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .try_iter()
+                    .collect();
+                async move {
+                    for job in ready {
+                        job.await;
+                    }
+                    Ok::<_, Infallible>(now.checked_add(Duration::from_millis(1)))
+                }
+            });
+            let host = CoreHost::spawn(
+                registry,
+                HostConfig {
+                    limits: HostLimits {
+                        longest_sleep: LEAST_ROUND_GAP,
+                        piece_limit: BOUND,
+                        shutdown_limit: BOUND,
+                    },
+                    clock: Arc::new(SystemClock),
+                    report: Box::new(|_: HostReport| {}),
+                    fork_lock: ForkLock::new(),
+                },
+            )
+            .expect("start the core's host");
+            Self {
+                host: Some(host),
+                queue,
+            }
+        }
+
+        /// A runner that queues each job for the host and returns at once.
+        fn runner(&self) -> RunRecordJob {
+            let queue = self.queue.clone();
+            Box::new(move |job: RecordJob| {
+                // A host that has stopped drops the job, and the call refuses.
+                let _ = queue.send(job);
+            })
+        }
+
+        /// Runs `work` on the host and waits for its answer.
+        fn block<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> T {
+            let (answer, heard) = mpsc::channel();
+            self.queue
+                .send(Box::pin(async move {
+                    let _ = answer.send(work.await);
+                }))
+                .expect("the host takes jobs");
+            heard
+                .recv_timeout(BOUND)
+                .unwrap_or_else(|e| panic!("waited {BOUND:?} for the host to run a job: {e}"))
+        }
+    }
+
+    impl Drop for Exec {
+        fn drop(&mut self) {
+            if let Some(host) = self.host.take() {
+                // A host that does not stop in time is left to end by itself.
+                let _ = host.shutdown();
+            }
+        }
+    }
+
+    /// The temporary folder of one check: the data root, a start folder, a search folder that
+    /// holds a stand-in of the start line's program, and one that holds nothing.
+    struct Place {
+        /// Removed when the check leaves.
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        start: PathBuf,
+        with_program: PathBuf,
+        without_program: PathBuf,
+    }
+
+    impl Place {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = fs::canonicalize(dir.path()).expect("the folder's real path");
+            let start = root.join("start");
+            let with_program = root.join("bin");
+            let without_program = root.join("empty-bin");
+            for made in [&start, &with_program, &without_program] {
+                fs::create_dir(made).expect("make a folder");
+            }
+            let program = with_program.join(PROGRAM_WORD);
+            fs::write(&program, "#!/bin/sh\n").expect("write the stand-in program");
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+                .expect("make the stand-in program runnable");
+            Self {
+                _dir: dir,
+                root,
+                start,
+                with_program,
+                without_program,
+            }
+        }
+
+        /// A launch of type `agent_type`. Only its type and start folder are read here.
+        fn request(&self, agent_type: &str) -> LaunchRequest {
+            LaunchRequest {
+                socket: self.root.join("s.sock"),
+                session: SESSION.into(),
+                space: "space-7".into(),
+                agent_type: agent_type.into(),
+                name: None,
+                start_folder: self.start.clone(),
+                prompt_folder: self.root.clone(),
+                hylla: self.root.join("hylla"),
+                prompt: PROMPT.into(),
+                extra_words: Vec::new(),
+                within: CALL,
+                terminal: Terminal {
+                    argv: vec!["/bin/sh".into()],
+                    env: Vec::new(),
+                    cols: 80,
+                    rows: 24,
+                    ring_bytes: 1024,
+                    name_max_chars: 64,
+                },
+            }
+        }
+    }
+
+    /// A real settings database under the check's data root, with the shipped rows.
+    struct Store {
+        dirs: DataDirs,
+        settings: SettingsDb,
+        /// The id of the shipped type [`TYPE_NAME`].
+        type_id: String,
+    }
+
+    impl Store {
+        fn new(exec: &Exec, root: &Path) -> Self {
+            let root = root.to_str().expect("a utf-8 folder").to_owned();
+            let under = |name: &str| ResolvedPath {
+                path: format!("{root}/{name}").into(),
+                provenance: PathProvenance::UnderRoot,
+            };
+            let dirs = DataDirs {
+                root: ResolvedPath {
+                    path: root.clone().into(),
+                    provenance: PathProvenance::UnderRoot,
+                },
+                corpus_db: under("hylla.db"),
+                settings_db: under("settings.db"),
+                blobs: under("blobs"),
+            };
+            let path = dirs.settings_db.path.to_string();
+            let settings = exec
+                .block(async move { SettingsDb::open(path.as_str()).await })
+                .expect("open the settings database");
+            let seeded = settings.clone();
+            let type_id = exec.block(async move {
+                seeded
+                    .seed_default_start_rows()
+                    .await
+                    .expect("seed the start rows");
+                seeded
+                    .seed_default_agent_types()
+                    .await
+                    .expect("seed the agent types");
+                seeded
+                    .agent_type_get_by_name(TYPE_NAME)
+                    .await
+                    .expect("read the shipped type")
+                    .expect("the shipped type")
+                    .id
+            });
+            Self {
+                dirs,
+                settings,
+                type_id,
+            }
+        }
+
+        /// Stores a copy of the shipped type as `name`, with the start profile `profile`, and
+        /// gives its id.
+        fn type_with_profile(&self, exec: &Exec, name: &str, profile: &str) -> String {
+            let settings = self.settings.clone();
+            let (name, profile) = (name.to_owned(), profile.to_owned());
+            exec.block(async move {
+                let mut declared = settings
+                    .agent_type_get_by_name(TYPE_NAME)
+                    .await
+                    .expect("read the shipped type")
+                    .expect("the shipped type")
+                    .declaration;
+                declared.name = name;
+                declared.profile = profile;
+                settings
+                    .agent_type_upsert(None, &declared.stated())
+                    .await
+                    .expect("store the type")
+                    .id
+            })
+        }
+
+        /// Stores a type whose start line is the program word alone, with no place for a
+        /// prompt, and gives its id.
+        fn quiet_type(&self, exec: &Exec) -> String {
+            let settings = self.settings.clone();
+            exec.block(async move {
+                let only_program = StartEntry {
+                    component: ProfileName::parse("claude-program").expect("a name"),
+                    optional: false,
+                };
+                settings
+                    .start_profile_create(
+                        &ProfileName::parse("no-prompt").expect("a name"),
+                        "",
+                        &[only_program],
+                    )
+                    .await
+                    .expect("the profile with no place for a prompt");
+            });
+            self.type_with_profile(exec, "quiet", "no-prompt")
+        }
+
+        /// The records of `request`, with jobs going to `run`, and the program word found
+        /// through `search`.
+        fn starts(
+            &self,
+            run: RunRecordJob,
+            search: &Path,
+            request: &LaunchRequest,
+        ) -> SettingsStarts {
+            let unheard: TellUnheard = Arc::new(|_: &Unheard| {});
+            let one = OneStart {
+                settings: self.settings.clone(),
+                admission: board_admission(&self.dirs).expect("the board sessions folder"),
+                hylla_made_start_folder: false,
+                working_folder: None,
+                host: None,
+                preview: PreviewParts {
+                    dirs: self.dirs.clone(),
+                    home: Some(PathBuf::from(self.dirs.root.path.as_str()).join("home")),
+                    program: GateProgram::new("/fixture/hylla").expect("an absolute program"),
+                    search_path: Some(search.as_os_str().to_owned()),
+                },
+                run,
+                wait: CALL,
+                unheard,
+            };
+            SettingsStarts::new(one, request)
+        }
+
+        /// How many short ids were ever given.
+        fn given(&self, exec: &Exec) -> usize {
+            let settings = self.settings.clone();
+            exec.block(async move { settings.agent_short_ids_given().await })
+                .expect("read the given short ids")
+                .len()
+        }
+    }
+
+    /// It fails when a start whose program the search path does not hold passes the check.
+    /// Control: the same start passes when the search path holds the program.
+    #[test]
+    fn a_start_whose_program_is_not_on_the_search_path_is_refused_as_no_program() {
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let request = place.request(&store.type_id);
+        let found = store.starts(exec.runner(), &place.with_program, &request);
+        assert_eq!(
+            found.check_start(&store.type_id, PROMPT, &[]),
+            Ok(()),
+            "control: the search path holds the program"
+        );
+        let missing = store.starts(exec.runner(), &place.without_program, &request);
+        assert_eq!(
+            missing.check_start(&store.type_id, PROMPT, &[]),
+            Err(StartRefused::NoProgram)
+        );
+        assert_eq!(store.given(&exec), 0);
+    }
+
+    /// It fails when a check refusal is told as another cause than its own: a type id no type
+    /// has, a type with no start profile, a line with no place for the prompt, a line its values
+    /// cannot fill, another type than the request's, or a runner that drops the job.
+    #[test]
+    fn each_refusal_of_the_check_names_its_own_cause() {
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let bin = &place.with_program;
+        let check = |type_id: &str, prompt: &str| {
+            let request = place.request(type_id);
+            store
+                .starts(exec.runner(), bin, &request)
+                .check_start(type_id, prompt, &[])
+        };
+
+        assert_eq!(check("no-such-type", PROMPT), Err(StartRefused::NoSuchType));
+        let no_profile = store.type_with_profile(&exec, "no-profile", "");
+        assert_eq!(check(&no_profile, PROMPT), Err(StartRefused::NoStartLine));
+        let quiet = store.quiet_type(&exec);
+        assert_eq!(check(&quiet, PROMPT), Err(StartRefused::NoPromptPlace));
+        let too_long = "a".repeat(VALUE_LIMIT + 1);
+        assert_eq!(
+            check(&store.type_id, &too_long),
+            Err(StartRefused::LineNotFilled)
+        );
+
+        let request = place.request(&store.type_id);
+        let starts = store.starts(exec.runner(), bin, &request);
+        assert_eq!(
+            starts.check_start("another-type", PROMPT, &[]),
+            Err(StartRefused::OtherType)
+        );
+        let drops = store.starts(Box::new(drop::<RecordJob>), bin, &request);
+        assert_eq!(
+            drops.check_start(&store.type_id, PROMPT, &[]),
+            Err(StartRefused::NoAnswer)
+        );
+        assert_eq!(store.given(&exec), 0);
+    }
+
+    /// It fails when a declared name the save finds is no board name, or one that starts with a
+    /// hyphen, is told as another reason, or when such a save gives a short id.
+    #[test]
+    fn a_declared_name_that_is_no_board_name_or_starts_with_a_hyphen_keeps_its_kind() {
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let request = place.request(&store.type_id);
+        let cases = [
+            ("Builder 1", SaveRefused::GivenNameInvalid),
+            ("-x", SaveRefused::GivenNameHyphen),
+        ];
+        for (name, kind) in cases {
+            let starts = store.starts(exec.runner(), &place.with_program, &request);
+            assert_eq!(
+                starts.save_starting(Some(name), SESSION),
+                Err(kind),
+                "{name:?}"
+            );
+        }
+        assert_eq!(store.given(&exec), 0);
     }
 }

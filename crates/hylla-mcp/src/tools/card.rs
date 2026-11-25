@@ -1128,12 +1128,13 @@ pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
 pub(crate) const HOLDER_NOT_BOUND: &str = "holder-not-bound";
 
 /// Board-state writes: no agent reaches one, its own card included.
-const BOARD_STATE_WRITES: [&str; 13] = [
+const BOARD_STATE_WRITES: [&str; 14] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
     "hylla_card_delete",
     "hylla_board_purge_archived",
+    "hylla_board_name_remove",
     "hylla_card_pin",
     "hylla_card_edit",
     "hylla_card_patch",
@@ -14704,6 +14705,218 @@ mod tests {
             .await
             .expect("stored");
         assert_eq!(card.to, named(&["planner", "builder-1", "reviewer"]));
+    }
+
+    /// Takes `name` off the board through the core's removal in `sessions`, and checks it is
+    /// bound no more and its lock file is left there, free.
+    #[cfg(target_os = "macos")]
+    async fn taken_off(
+        settings: &hylla_settings::SettingsDb,
+        sessions: &std::path::Path,
+        name: &str,
+    ) {
+        let removed = hylla_settings::remove_board_name(settings, sessions, name)
+            .await
+            .expect("taken off");
+        assert_eq!(removed.name, name);
+        let names = settings.board_names().await.expect("names");
+        assert!(names.identity(name).is_none(), "{name} is bound no more");
+        assert!(
+            sessions.join(format!("{name}.lock")).exists(),
+            "the removal leaves its lock file, so the lock reads free"
+        );
+    }
+
+    /// An orchestrator serve reading board-name locks in `sessions`, with `orchestrator`,
+    /// `test1` and `reviewer` bound, a living agent holding `reviewer`, and cards `a` and
+    /// `b` made by `orchestrator`.
+    #[cfg(target_os = "macos")]
+    async fn taken_off_server(
+        dir: &tempfile::TempDir,
+        sessions: &tempfile::TempDir,
+    ) -> HyllaServer {
+        let orch = board_server(dir)
+            .await
+            .with_board_sessions_dir(sessions.path().to_owned());
+        let settings = orch.settings_db().expect("settings");
+        for name in ["orchestrator", "test1", "reviewer"] {
+            settings
+                .board_identity_bind(name, &format!("u-{name}"))
+                .await
+                .expect("bound");
+        }
+        a_living_agent(settings, "reviewer").await;
+        for key in ["a", "b"] {
+            orch.run_card_create(CardCreateParams {
+                card_id: Some(key.into()),
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                title: key.into(),
+                body: "b".into(),
+                ..CardCreateParams::default()
+            })
+            .await
+            .expect("card");
+        }
+        orch
+    }
+
+    /// A comment by `orchestrator` on `card` addressed to `to`.
+    #[cfg(target_os = "macos")]
+    fn sent_on(card: &str, to: &[&str]) -> CardCommentParams {
+        CardCommentParams {
+            card_key: Some(card.into()),
+            author: Some("orchestrator".into()),
+            body: "over to you".into(),
+            to: named(to),
+            ..CardCommentParams::default()
+        }
+    }
+
+    /// It fails when a name taken off the board is no longer known on a card it wrote on, when
+    /// a send there is not told that nobody holds it, or when a send to it on a card it never
+    /// wrote on is not refused as unknown. The control is a bound name a living agent holds:
+    /// it is taken on both cards with no note. The lock read answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn names_held_a_name_taken_off_is_known_only_on_a_card_it_wrote_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions = tempfile::tempdir().expect("board sessions folder");
+        let orch = taken_off_server(&dir, &sessions).await;
+        orch.run_card_comment(CardCommentParams {
+            card_key: Some("a".into()),
+            author: Some("test1".into()),
+            body: "mine".into(),
+            ..CardCommentParams::default()
+        })
+        .await
+        .expect("test1 writes on a");
+        let settings = orch.settings_db().expect("settings");
+        taken_off(settings, sessions.path(), "test1").await;
+
+        let on_a = orch
+            .run_card_comment(sent_on("a", &["test1"]))
+            .await
+            .expect("a writer on the card is known");
+        assert_eq!(
+            serde_json::to_value(&on_a).expect("json")["not_held"],
+            serde_json::json!({"names": ["test1"], "note": hylla_work::NOT_HELD_NOTE}),
+            "{on_a:?}"
+        );
+        let err = orch
+            .run_card_comment(sent_on("b", &["test1"]))
+            .await
+            .expect_err("unknown on a card it never wrote on");
+        assert_eq!(err.code(), "recipient-invalid", "{err}");
+        assert!(err.to_string().contains("test1"), "{err}");
+        for card in ["a", "b"] {
+            let held = orch
+                .run_card_comment(sent_on(card, &["reviewer"]))
+                .await
+                .expect("control: a bound name is known");
+            assert!(
+                serde_json::to_value(&held)
+                    .expect("json")
+                    .get("not_held")
+                    .is_none(),
+                "{card}: {held:?}"
+            );
+        }
+    }
+
+    /// It fails when a name taken off the board but still declared a default recipient is
+    /// refused on a card it never wrote on, or when the send is not told that nobody holds it.
+    /// The control is a bound name a living agent holds: it is taken with no note. The lock
+    /// read answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn names_held_a_name_taken_off_stays_known_while_it_is_a_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions = tempfile::tempdir().expect("board sessions folder");
+        let orch = taken_off_server(&dir, &sessions).await;
+        let settings = orch.settings_db().expect("settings");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: named(&["test1"]),
+            })
+            .await
+            .expect("recipients");
+        taken_off(settings, sessions.path(), "test1").await;
+
+        let to_default = orch
+            .run_card_comment(sent_on("b", &["test1"]))
+            .await
+            .expect("a declared default is known");
+        assert_eq!(
+            serde_json::to_value(&to_default).expect("json")["not_held"],
+            serde_json::json!({"names": ["test1"], "note": hylla_work::NOT_HELD_NOTE}),
+            "{to_default:?}"
+        );
+        let held = orch
+            .run_card_comment(sent_on("b", &["reviewer"]))
+            .await
+            .expect("control: a bound name is known");
+        assert!(
+            serde_json::to_value(&held)
+                .expect("json")
+                .get("not_held")
+                .is_none(),
+            "{held:?}"
+        );
+    }
+
+    /// It fails when a name taken off the board, that wrote nothing on the card and is no
+    /// default, is not refused as unknown, or when the refused send writes anything. The
+    /// control is a bound name a living agent holds: it is taken with no note. The lock read
+    /// answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn names_held_a_name_taken_off_and_named_nowhere_else_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions = tempfile::tempdir().expect("board sessions folder");
+        let orch = taken_off_server(&dir, &sessions).await;
+        let settings = orch.settings_db().expect("settings");
+        taken_off(settings, sessions.path(), "test1").await;
+
+        let err = orch
+            .run_card_comment(sent_on("b", &["test1"]))
+            .await
+            .expect_err("unknown");
+        assert_eq!(err.code(), "recipient-invalid", "{err}");
+        assert!(err.to_string().contains("test1"), "{err}");
+        let err = orch
+            .run_card_create(CardCreateParams {
+                card_id: Some("c".into()),
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                title: "c".into(),
+                body: "b".into(),
+                to: named(&["test1"]),
+                ..CardCreateParams::default()
+            })
+            .await
+            .expect_err("unknown");
+        assert_eq!(err.code(), "recipient-invalid", "{err}");
+        let held = orch
+            .run_card_comment(sent_on("b", &["reviewer"]))
+            .await
+            .expect("control: a bound name is known");
+        assert!(
+            serde_json::to_value(&held)
+                .expect("json")
+                .get("not_held")
+                .is_none(),
+            "{held:?}"
+        );
+        let thread = orch
+            .run_card_get(CardGetParams {
+                card_id: "b".into(),
+                include_threads: Some(true),
+                ..Default::default()
+            })
+            .await
+            .expect("read");
+        assert_eq!(thread.comments.len(), 1, "only the control was written");
     }
 
     /// What a serve bound to `session` would hand its session now, as item ids.
