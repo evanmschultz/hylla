@@ -1091,6 +1091,7 @@ async fn a_name_an_agent_record_holds_is_minted() {
         working_folder_rule: "a lent checkout".to_owned(),
         when_cut_off: hylla_settings::WhenCutOff::Offer,
         fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
     };
     let created = settings
         .agent_type_upsert(None, &declared.stated())
@@ -1881,7 +1882,7 @@ async fn a_minted_limit_without_the_launch_tool_refuses_it_under_the_holders_nam
     let fixture = Fixture::new().await;
     let holder = hylla_settings::shipped_board_queue()
         .expect("the shipped queue")
-        .holds_by;
+        .escalation_name(&hylla_settings::BoardNames::default());
     settings_rows::settings_set(
         &fixture.data_dir(),
         "lagom.policy.no-launch",

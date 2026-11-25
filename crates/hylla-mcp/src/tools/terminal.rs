@@ -193,12 +193,13 @@ fn held_name_stopgap(holder: &str) -> String {
 /// Why a launch started nothing, or may have started an agent no answer named.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AgentLaunchToolError {
-    /// A serve with no minted limit that does not hold the queue holder's name.
+    /// A serve with no minted limit that is no holder of the queue: `holders` is what the
+    /// queue's `holds_by` matches.
     #[error(
-        "only a serve that holds the board name {holder} by its live lock may launch an agent: \
-         the board queue's holds_by names it. Nothing was started"
+        "only a serve that holds, by its live lock, a board name matching holds_by ({holders}) \
+         may launch an agent. Nothing was started"
     )]
-    NotTheHolder { holder: String },
+    NotTheHolder { holders: String },
     /// No queue is declared, so no name may launch.
     #[error(
         "no board queue is declared, so no board name may launch an agent from a serve started \
@@ -343,9 +344,10 @@ impl HyllaServer {
     }
 
     /// Whether this serve may ask for a launch. A minted limit already kept the tool out of every
-    /// session it does not grant. A serve started by hand may ask only while it holds, by its
-    /// live lock, the board name the queue's `holds_by` names: no argument names the asker. That
-    /// fallback goes once every session is started from an agent type.
+    /// session it does not grant. A serve started by hand may ask only while it is a holder of
+    /// the queue: it speaks as its current name, holds that name by its live lock, and the
+    /// queue's `holds_by` matches it. No argument names the asker. That fallback goes once
+    /// every session is started from an agent type.
     ///
     /// Answers the held name when that name, and no limit, allowed the launch.
     async fn may_launch(&self) -> Result<Option<String>, AgentLaunchToolError> {
@@ -365,17 +367,15 @@ impl HyllaServer {
             .board_names()
             .await
             .map_err(AgentLaunchToolError::Settings)?;
-        let holder = names.current(&queue.holds_by);
-        if self
+        match self
             .board_channel
             .as_ref()
-            .is_some_and(|channel| channel.holds_name(holder))
+            .filter(|channel| channel.serve_is_holder(&names, &queue))
         {
-            Ok(Some(holder.to_owned()))
-        } else {
-            Err(AgentLaunchToolError::NotTheHolder {
-                holder: holder.to_owned(),
-            })
+            Some(channel) => Ok(Some(channel.author().as_str().to_owned())),
+            None => Err(AgentLaunchToolError::NotTheHolder {
+                holders: queue.holds_by.describe(),
+            }),
         }
     }
 
@@ -648,7 +648,7 @@ impl HyllaServer {
         name = "hylla_agent_launch",
         description = "Launches an agent of the named type in a new tab of the desktop, under a \
                        free board name, in an absolute folder, and tells it the prompt first. \
-                       Only a serve that holds the board queue's holds_by name by its live lock \
+                       Only a serve that holds by its live lock a name the board queue's holds_by matches \
                        may call it. launch-unknown means it may have started: hylla_terminal_list shows \
                        a terminal named for it if it did. Never launch again under a new name."
     )]
@@ -910,7 +910,7 @@ mod tests {
                 .expect("settings");
             if let Some(holder) = holds_by {
                 let mut queue = hylla_settings::shipped_board_queue().expect("the shipped queue");
-                queue.holds_by = holder.to_owned();
+                queue.holds_by = hylla_settings::HoldsBy::one(holder);
                 settings
                     .setting_set(
                         hylla_settings::BOARD_QUEUE_KEY,
@@ -946,6 +946,54 @@ mod tests {
             let data = wire.data.clone().unwrap_or_default();
             let code = data["hylla_error"].as_str().unwrap_or_default().to_owned();
             (code, wire.message.to_string(), data)
+        }
+
+        /// It fails when, under the shipped `holds_by`, a serve started by hand and bound as
+        /// `orch2` cannot launch, or one bound as `fable2` can: every name the list matches
+        /// launches as `orch` does, and no other.
+        ///
+        /// Red: in `may_launch`, change `channel.serve_is_holder(&names, &queue)` to
+        /// `channel.holds_name("orch")`.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn every_name_the_shipped_holds_by_matches_launches_by_hand() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (_dir, socket) = launching(typed(Arc::clone(&calls)));
+            let locks = tempfile::tempdir().expect("locks");
+            let shipped = || async {
+                let settings = hylla_settings::SettingsDb::open_in_memory()
+                    .await
+                    .expect("settings");
+                let queue = hylla_settings::shipped_board_queue().expect("the shipped queue");
+                settings
+                    .setting_set(
+                        hylla_settings::BOARD_QUEUE_KEY,
+                        &serde_json::to_value(&queue).expect("JSON"),
+                    )
+                    .await
+                    .expect("the queue row");
+                server(Some(&socket)).await.with_settings(settings)
+            };
+
+            let other = speaking_as(shipped().await, &locks, "fable2", Some("fable2"));
+            let err = other
+                .run_agent_launch(asked("b-ada"))
+                .await
+                .expect_err("fable2 is no holder");
+            let (code, message, _) = wire(err);
+            assert_eq!(code, LAUNCH_NOT_ALLOWED, "{message}");
+            assert!(message.contains("`orch`, `orch{n}`"), "{message}");
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "the core was asked");
+
+            for holder in ["orch", "orch2"] {
+                let serve = speaking_as(shipped().await, &locks, holder, Some(holder));
+                let out = serve
+                    .run_agent_launch(asked("b-ada"))
+                    .await
+                    .unwrap_or_else(|e| panic!("{holder}: {}", wire(e).1));
+                assert_eq!(out.name, "b-ada", "{holder}");
+                let stopgap = out.stopgap.expect("a launch by the held name says so");
+                assert!(stopgap.contains(holder), "{holder}: {stopgap}");
+            }
         }
 
         /// It fails when a serve started by hand launches without holding the queue holder's

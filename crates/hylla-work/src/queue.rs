@@ -1067,7 +1067,8 @@ impl<'a> QueueWrite<'a> {
                 "{lead} {current}: {title}. Assignment {}, version {generation}. Call \
                  hylla_board_next to read it, then hylla_assignment_report when {report_when}. \
                  A session without those tools tells {}.",
-                chosen.id, self.rules.queue.holds_by
+                chosen.id,
+                self.rules.queue.escalation_name(self.rules.names)
             ),
             event.clone(),
         )?;
@@ -1143,7 +1144,9 @@ impl<'a> QueueWrite<'a> {
                     format!(
                         "Stop work on {title}: {}. Assignment {}. Call hylla_board_next for what \
                          you do next. A session without that tool tells {}.",
-                        halted.why, halted.row, self.rules.queue.holds_by
+                        halted.why,
+                        halted.row,
+                        self.rules.queue.escalation_name(self.rules.names)
                     ),
                     event,
                 )?;
