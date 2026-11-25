@@ -116,6 +116,11 @@ fn a_tool_calls_arguments_reach_no_log_under_a_declared_debug() {
     // where its DEBUG record of the request is written.
     let mut seen = Vec::new();
     let answered = loop {
+        // Asked first: a serve that keeps writing other lines must not outrun the deadline
+        // through lines already waiting in the channel.
+        if Instant::now() >= deadline {
+            break false;
+        }
         match lines_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(line) => {
                 let is_answer = serde_json::from_str::<Value>(&line)

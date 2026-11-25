@@ -5,6 +5,9 @@
 //! agents never hold one name, because messages go to that name. A short id is six lowercase
 //! characters without look-alikes, and is never given twice.
 //!
+//! A name pattern has the same form with only the slot `{n}`, and says which board names it
+//! matches: `orch{n}` matches `orch1` and `orch10`, as a naming rule would give them.
+//!
 //! Every input is an argument: this module reads no environment, no clock and no randomness
 //! source. The caller keeps the names of the living agents and every id ever given, also after
 //! an agent ended, and passes them in.
@@ -65,6 +68,26 @@ pub enum NamingRuleError {
         /// The byte offset of the character.
         at: usize,
     },
+}
+
+/// Why a name pattern was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum NamePatternError {
+    /// The text is not a naming rule.
+    #[error(transparent)]
+    Rule(#[from] NamingRuleError),
+    /// The pattern holds `{type}`, which no board name fills.
+    #[error("a name pattern takes only the slot `{{n}}`")]
+    TypeSlot,
+    /// The pattern holds `{n}` twice, so one name could be read two ways.
+    #[error("a name pattern takes `{{n}}` once")]
+    SecondNumber,
+    /// The pattern is `{n}` alone, so it would match every name that is a number.
+    #[error("a name pattern needs text besides `{{n}}`")]
+    NumberAlone,
+    /// The text holds a character no board name holds, so the pattern could match nothing.
+    #[error("a name pattern holds only lowercase letters, digits, '-', '_' and '.'")]
+    NotBoardName,
 }
 
 /// Why no readable name could be given.
@@ -215,6 +238,111 @@ impl NamingRule {
     }
 }
 
+/// A board name pattern: text with at most one `{n}`, parsed and checked.
+///
+/// A pattern with no slot matches only its own text. With `{n}`, it matches a name whose
+/// `{n}` part is a whole number from 1 written with no leading zero, as [`readable_name`]
+/// writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamePattern {
+    /// The text before `{n}`, or the whole text when there is no slot.
+    head: String,
+    /// The text after `{n}`; `None` when the pattern has no slot.
+    tail: Option<String>,
+}
+
+impl NamePattern {
+    /// Parses a pattern such as `orch{n}` or `orch`, by the naming-rule form.
+    ///
+    /// # Errors
+    /// [`NamePatternError::Rule`] when the text is not a naming rule;
+    /// [`NamePatternError::TypeSlot`] for `{type}`; [`NamePatternError::SecondNumber`] for a
+    /// second `{n}`; [`NamePatternError::NumberAlone`] for `{n}` with no other text;
+    /// [`NamePatternError::NotBoardName`] for text that is not board-name characters.
+    pub fn parse(raw: &str) -> Result<Self, NamePatternError> {
+        let rule = NamingRule::parse(raw)?;
+        let mut head = String::new();
+        let mut tail: Option<String> = None;
+        for part in rule.parts {
+            match part {
+                NamePart::Text(text) => {
+                    if !text.chars().all(hylla_config::is_board_name_char) {
+                        return Err(NamePatternError::NotBoardName);
+                    }
+                    tail.as_mut().unwrap_or(&mut head).push_str(&text);
+                }
+                NamePart::Number if tail.is_some() => {
+                    return Err(NamePatternError::SecondNumber);
+                }
+                NamePart::Number => tail = Some(String::new()),
+                NamePart::Type => return Err(NamePatternError::TypeSlot),
+            }
+        }
+        if head.is_empty() && tail.as_deref() == Some("") {
+            return Err(NamePatternError::NumberAlone);
+        }
+        Ok(Self { head, tail })
+    }
+
+    /// Whether `name` is one this pattern matches. Names compare exactly.
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        match &self.tail {
+            None => name == self.head,
+            Some(tail) => name
+                .strip_prefix(self.head.as_str())
+                .and_then(|rest| rest.strip_suffix(tail.as_str()))
+                .is_some_and(fills_number),
+        }
+    }
+
+    /// Whether the pattern holds `{n}`, so it can match many names.
+    #[must_use]
+    pub fn has_number(&self) -> bool {
+        self.tail.is_some()
+    }
+
+    /// The first two names the pattern matches, for words that show what it covers; its own
+    /// text alone when it has no slot. What `{n}` may be is decided by `fills_number` alone.
+    #[must_use]
+    pub fn examples(&self) -> Vec<String> {
+        let Some(tail) = &self.tail else {
+            return vec![self.head.clone()];
+        };
+        ["", "1", "2"]
+            .into_iter()
+            .filter(|n| fills_number(n))
+            .take(2)
+            .map(|n| format!("{}{n}{tail}", self.head))
+            .collect()
+    }
+
+    /// The name the pattern gives for `n`: its own text when it has no slot.
+    #[must_use]
+    pub fn name_for(&self, n: u64) -> String {
+        match &self.tail {
+            None => self.head.clone(),
+            Some(tail) => format!("{}{n}{tail}", self.head),
+        }
+    }
+}
+
+impl fmt::Display for NamePattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.head)?;
+        if let Some(tail) = &self.tail {
+            write!(f, "{{n}}{tail}")?;
+        }
+        Ok(())
+    }
+}
+
+/// What `{n}` stands for in a name a pattern matches: a whole number from 1, written with no
+/// leading zero, as [`readable_name`] writes it. This is the one place that says so.
+fn fills_number(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with('0') && text.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The readable name for a new agent of a type.
 ///
 /// `{type}` is filled with `type_name` as given. With `{n}`, the name uses the smallest whole
@@ -361,6 +489,98 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             (state >> 33) as u32
         }
+    }
+
+    fn pattern(raw: &str) -> NamePattern {
+        NamePattern::parse(raw).expect("pattern parses")
+    }
+
+    /// `{n}` in a pattern matches a whole number from 1 with no leading zero, and nothing
+    /// before or after it but the pattern's own text.
+    /// Red: in `fills_number`, change `!text.starts_with('0') &&` to nothing.
+    #[test]
+    fn name_pattern_n_matches_a_number_from_one_with_no_leading_zero() {
+        let orch = pattern("orch{n}");
+        let matched: Vec<&str> = [
+            "orch1",
+            "orch2",
+            "orch10",
+            "orch",
+            "orch0",
+            "orch02",
+            "orch2x",
+            "orchestra",
+        ]
+        .into_iter()
+        .filter(|name| orch.matches(name))
+        .collect();
+        assert_eq!(matched, ["orch1", "orch2", "orch10"]);
+        assert_eq!(orch.to_string(), "orch{n}");
+        assert_eq!(pattern("b-{n}.x").name_for(3), "b-3.x");
+        assert_eq!(orch.examples(), ["orch1", "orch2"]);
+        assert_eq!(pattern("orch").examples(), ["orch"]);
+    }
+
+    /// Each refusal of a pattern gives its own words, past what a naming rule accepts.
+    /// Red: in `NamePattern::parse`, change the `NamePart::Type` arm to
+    /// `NamePart::Type => {}`.
+    #[test]
+    fn name_pattern_each_refusal_gives_its_words() {
+        for (raw, refused, words) in [
+            (
+                "{type}-{n}",
+                NamePatternError::TypeSlot,
+                "a name pattern takes only the slot `{n}`",
+            ),
+            (
+                "orch{n}-{n}",
+                NamePatternError::SecondNumber,
+                "a name pattern takes `{n}` once",
+            ),
+            (
+                "{n}",
+                NamePatternError::NumberAlone,
+                "a name pattern needs text besides `{n}`",
+            ),
+            (
+                "ORCH2",
+                NamePatternError::NotBoardName,
+                "a name pattern holds only lowercase letters, digits, '-', '_' and '.'",
+            ),
+            (
+                "orch{count}",
+                NamePatternError::Rule(NamingRuleError::UnknownSlot {
+                    slot: "count".to_owned(),
+                }),
+                "unknown slot `{count}` in the naming rule; the slots are `{type}`, `{n}`",
+            ),
+        ] {
+            let error = NamePattern::parse(raw).expect_err(raw);
+            assert_eq!(
+                (error.to_string(), &error),
+                (words.to_owned(), &refused),
+                "{raw}"
+            );
+        }
+        assert!(
+            NamingRule::parse("{type}-{n}").is_ok(),
+            "the naming rule takes it"
+        );
+    }
+
+    /// A pattern with no slot matches only its own text.
+    /// Red: in `NamePattern::matches`, change `name == self.head` to
+    /// `name.starts_with(self.head.as_str())`.
+    #[test]
+    fn name_pattern_with_no_slot_matches_only_itself() {
+        let orch = pattern("orch");
+        let matched: Vec<&str> = ["orch", "orch1", "orchestra", "or", "xorch"]
+            .into_iter()
+            .filter(|name| orch.matches(name))
+            .collect();
+        assert_eq!(matched, ["orch"]);
+        assert!(!orch.has_number());
+        assert_eq!(orch.name_for(7), "orch");
     }
 
     #[test]

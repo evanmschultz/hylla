@@ -115,6 +115,14 @@ pub enum StartRefused {
     /// The agent type's start line cannot be filled with the launch's values.
     #[error("the agent type's start line cannot be filled with the launch's values")]
     LineNotFilled,
+    /// An extra word gives again a flag the agent type's start line already fills, such as
+    /// `--model`.
+    #[error(
+        "an extra word gives again a flag the agent type's start line already fills, such as \
+         --model from the type's model; change the type with hylla_admin_agent_type_upsert \
+         instead"
+    )]
+    RepeatedFlag,
     /// The start line gives no program that would start: its program is not on the search
     /// path, the line names none, a word before the program is not `NAME=value`, or a word
     /// before it uses the home folder and none was given.

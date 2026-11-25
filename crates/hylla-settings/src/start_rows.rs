@@ -666,6 +666,12 @@ pub enum AgentTypeStartLineError {
         /// The type's name.
         name: String,
     },
+    /// The type's start profile needs a model, and neither the caller nor the type gives one.
+    #[error("agent type {name:?} has no model; set it with hylla_admin_agent_type_upsert")]
+    NoModel {
+        /// The type's name.
+        name: String,
+    },
     /// The start profile is not stored, cannot make a start line, or the
     /// values do not fill it, in the store's own words; or storage failed.
     #[error(transparent)]
@@ -1218,6 +1224,21 @@ fn filled_line(
     })
 }
 
+/// Whether `reason` is a required `{model}` slot that the fill had no value for.
+fn missing_model(profile: &StartProfile, words: &Loaded, reason: &ArgumentError) -> bool {
+    let Location::Part(place, word, part) = reason.location else {
+        return false;
+    };
+    reason.failure == Failure::Missing
+        && profile
+            .components
+            .get(place)
+            .and_then(|entry| words.get(&entry.component))
+            .and_then(|stored| stored.get(word))
+            .and_then(|stored| stored.get(part))
+            .is_some_and(|stored| matches!(stored, StartPart::Slot(slot) if slot == "model"))
+}
+
 /// The profile `name` and the stored words of every component it names, read
 /// in the caller's transaction.
 fn profile_with_words(
@@ -1758,13 +1779,16 @@ impl SettingsDb {
     /// the profile's components are read in one read, so the line is the one
     /// the type named at that moment. The `type` and `type_id` slots take the
     /// name and id of the type read, whatever `values` holds for them, so the
-    /// line never names a type other than the one it was read for.
+    /// line never names a type other than the one it was read for. The `model` slot takes
+    /// the model `values` gives, else the type's own model when it is not empty.
     ///
     /// # Errors
     /// [`AgentTypeStartLineError::UnknownId`] or
     /// [`AgentTypeStartLineError::UnknownName`] when no type matches `key`;
     /// [`AgentTypeStartLineError::NoStartProfile`] for a type whose profile
-    /// is empty; [`AgentTypeStartLineError::Line`] carrying every refusal of
+    /// is empty; [`AgentTypeStartLineError::NoModel`] when the profile needs a model
+    /// and neither `values` nor the type gives one;
+    /// [`AgentTypeStartLineError::Line`] carrying every refusal of
     /// [`Self::start_line`], [`StartRowsError::ProfileNotFound`] for a profile
     /// that was deleted after the type named it, and storage failures.
     pub async fn agent_type_start_line(
@@ -1809,12 +1833,24 @@ impl SettingsDb {
                 Ok((row, profile, words))
             })
             .await?;
+        let declared = &agent_type.declaration;
+        let own = declared.model.as_str();
         let values = Values {
-            agent_type: Some(agent_type.declaration.name.as_str()),
+            agent_type: Some(declared.name.as_str()),
             type_id: Some(agent_type.id.as_str()),
+            model: values.model.or((!own.is_empty()).then_some(own)),
             ..*values
         };
-        let line = filled_line(&profile, &words, &values)?;
+        let line = match filled_line(&profile, &words, &values) {
+            Err(StartRowsError::Unfilled { reason, .. })
+                if missing_model(&profile, &words, &reason) =>
+            {
+                return Err(AgentTypeStartLineError::NoModel {
+                    name: declared.name.clone(),
+                });
+            }
+            filled => filled?,
+        };
         Ok(AgentTypeStartLine {
             agent_type,
             words: line.words,

@@ -52,6 +52,13 @@ pub(crate) enum AdminAgentTypeToolError {
         /// The field the update left out.
         field: &'static str,
     },
+    /// The model is not one word a start line can carry. The model is left
+    /// out: it is caller content.
+    #[error("agent type model is not usable: it {reason}")]
+    InvalidModel {
+        /// Which part of the rule the model broke.
+        reason: &'static str,
+    },
     /// No agent type has the name.
     #[error("no agent type is named {name:?}")]
     UnknownName {
@@ -61,6 +68,13 @@ pub(crate) enum AdminAgentTypeToolError {
     /// The type names no start profile, so no launcher starts it.
     #[error("agent type {name:?} names no start profile, so it has no start line")]
     NoStartProfile {
+        /// The type's name.
+        name: String,
+    },
+    /// The type's start profile needs a model, and neither the values nor the
+    /// type give one.
+    #[error("agent type {name:?} has no model; set it with hylla_admin_agent_type_upsert")]
+    NoModel {
         /// The type's name.
         name: String,
     },
@@ -109,6 +123,9 @@ impl From<hylla_settings::SettingsError> for AdminAgentTypeToolError {
             hylla_settings::SettingsError::AgentTypeFieldRequired { field } => {
                 Self::FieldRequired { field }
             }
+            hylla_settings::SettingsError::InvalidAgentTypeModel { reason } => {
+                Self::InvalidModel { reason }
+            }
             hylla_settings::SettingsError::InvalidNamingRule { field, reason } => {
                 Self::InvalidNamingRule { field, reason }
             }
@@ -125,6 +142,7 @@ impl From<AgentTypeStartLineError> for AdminAgentTypeToolError {
             AgentTypeStartLineError::UnknownId { id } => Self::UnknownId { id },
             AgentTypeStartLineError::UnknownName { name } => Self::UnknownName { name },
             AgentTypeStartLineError::NoStartProfile { name } => Self::NoStartProfile { name },
+            AgentTypeStartLineError::NoModel { name } => Self::NoModel { name },
             AgentTypeStartLineError::Line(inner) => Self::StartLine(*inner),
         }
     }
@@ -169,6 +187,14 @@ impl From<AdminAgentTypeToolError> for rmcp::ErrorData {
                     "field": field,
                 })),
             ),
+            AdminAgentTypeToolError::InvalidModel { reason } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "invalid-agent-type-model",
+                    "field": "model",
+                    "reason": reason,
+                })),
+            ),
             AdminAgentTypeToolError::UnknownName { name } => rmcp::ErrorData::invalid_params(
                 message,
                 Some(serde_json::json!({
@@ -180,6 +206,13 @@ impl From<AdminAgentTypeToolError> for rmcp::ErrorData {
                 message,
                 Some(serde_json::json!({
                     "hylla_error": "agent-type-has-no-start-profile",
+                    "name": name,
+                })),
+            ),
+            AdminAgentTypeToolError::NoModel { name } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "agent-type-has-no-model",
                     "name": name,
                 })),
             ),
@@ -236,11 +269,11 @@ fn start_line_error(message: String, err: StartRowsError) -> rmcp::ErrorData {
     rmcp::ErrorData::invalid_params(message, Some(data))
 }
 
-/// Caller-supplied agent type. Every field but `when_cut_off` and
-/// `fresh_or_kept` is required: the write replaces the declaration, so a
-/// default would silently clear what is stored. A create may leave either out
-/// and gets the settings default; an update that leaves one out is refused by
-/// the store.
+/// Caller-supplied agent type. Every field but `when_cut_off`,
+/// `fresh_or_kept` and `model` is required: the write replaces the
+/// declaration, so a default would silently clear what is stored. A create may
+/// leave any of the three out and gets the settings default; an update that
+/// leaves one out is refused by the store.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTypeDeclarationWire {
@@ -274,11 +307,19 @@ pub struct AgentTypeDeclarationWire {
     /// out on create means `follow_board`; an update must give it.
     #[serde(default)]
     pub fresh_or_kept: Option<String>,
+    /// The model an agent of this type runs on, such as `claude-fable-5-2`: it
+    /// fills the `{model}` slot of the type's start line. Empty names none. A
+    /// model that starts with a sign, holds anything but ASCII letters, digits
+    /// and `._:/@[]-`, or is over 128 bytes is refused. Left out on create
+    /// means empty; an update must give it.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 impl AgentTypeDeclarationWire {
-    /// Lowers the wire declaration onto the write. A left-out `when_cut_off`
-    /// or `fresh_or_kept` stays left out: the store decides what that means.
+    /// Lowers the wire declaration onto the write. A left-out `when_cut_off`,
+    /// `fresh_or_kept` or `model` stays left out: the store decides what that
+    /// means.
     fn lower(self) -> Result<AgentTypeWrite, AdminAgentTypeToolError> {
         let when_cut_off = self
             .when_cut_off
@@ -303,6 +344,7 @@ impl AgentTypeDeclarationWire {
             working_folder_rule: self.working_folder_rule,
             when_cut_off,
             fresh_or_kept,
+            model: self.model,
         })
     }
 }
@@ -336,6 +378,8 @@ pub struct AgentTypeOutput {
     /// What Hylla does with an agent of this type once its work is done:
     /// `fresh`, `kept` or `follow_board`.
     pub fresh_or_kept: String,
+    /// The model an agent of this type runs on, or empty for none.
+    pub model: String,
 }
 
 impl From<AgentTypeRow> for AgentTypeOutput {
@@ -354,6 +398,7 @@ impl From<AgentTypeRow> for AgentTypeOutput {
             working_folder_rule: d.working_folder_rule,
             when_cut_off: d.when_cut_off.as_str().to_owned(),
             fresh_or_kept: d.fresh_or_kept.as_str().to_owned(),
+            model: d.model,
         }
     }
 }
@@ -679,7 +724,13 @@ impl HyllaServer {
                        when_cut_off is bring_back or offer; left out on create means \
                        bring_back, and an update must give it. \
                        fresh_or_kept is fresh, kept or follow_board; left out on create \
-                       means follow_board, and an update must give it."
+                       means follow_board, and an update must give it. \
+                       model is the model an agent of the type runs on, such as \
+                       claude-fable-5-2, and fills --model on its start line; empty names \
+                       none, a claude-code type needs one to start, and a model that starts \
+                       with a sign, holds anything but ASCII letters, digits and ._:/@[]-, or is \
+                       over 128 bytes is refused. Left out on create means \
+                       empty, and an update must give it."
     )]
     async fn hylla_admin_agent_type_upsert_tool(
         &self,
@@ -789,12 +840,13 @@ mod tests {
         .expect("a complete declaration parses")
     }
 
-    /// [`wire`] with `when_cut_off` set to `token` and `fresh_or_kept` given,
-    /// so an update states every field.
+    /// [`wire`] with `when_cut_off` set to `token`, and `fresh_or_kept` and
+    /// `model` given, so an update states every field.
     fn wire_cut_off(name: &str, token: &str) -> AgentTypeDeclarationWire {
         let mut declared = wire(name, "builder");
         declared.when_cut_off = Some(token.to_owned());
         declared.fresh_or_kept = Some("follow_board".to_owned());
+        declared.model = Some(String::new());
         declared
     }
 
@@ -1122,6 +1174,130 @@ mod tests {
         assert!(gone.agent_type.is_none());
     }
 
+    /// A model sent on a create reads back on the write and on a get; a create
+    /// that leaves it out reads back empty; a model that starts with a dash is
+    /// refused with its own tag, naming the field and not the model, and writes
+    /// nothing.
+    ///
+    /// Red: in `AgentTypeDeclarationWire::lower`, change `model: self.model,` to
+    /// `model: None,`.
+    #[tokio::test]
+    async fn the_model_round_trips_on_the_upsert_and_the_get() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let server = orch_server(db.clone()).await;
+        let mut declared = wire("model-type", "builder");
+        declared.model = Some("claude-opus-5-5".to_owned());
+        let created = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: declared,
+            })
+            .await
+            .expect("create with a model")
+            .agent_type;
+        assert_eq!(created.model, "claude-opus-5-5");
+        let got = server
+            .run_admin_agent_type_get(AdminAgentTypeGetParams {
+                id: Some(created.id),
+                name: None,
+            })
+            .await
+            .expect("get")
+            .agent_type
+            .expect("found");
+        assert_eq!(got.model, "claude-opus-5-5");
+
+        let plain = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: wire("plain-type", "builder"),
+            })
+            .await
+            .expect("create without a model")
+            .agent_type;
+        assert_eq!(plain.model, "");
+
+        let mut dashed = wire("dashed-type", "builder");
+        dashed.model = Some("--model".to_owned());
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: dashed,
+            })
+            .await
+            .expect_err("a model that starts with a dash must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "invalid-agent-type-model", "{err:?}");
+        assert_eq!(data["field"], "model", "{err:?}");
+        assert!(!err.message.contains("--model"), "{err:?}");
+        assert_eq!(
+            db.agent_type_get_by_name("dashed-type").await.expect("get"),
+            None,
+            "a refused entry wrote a row"
+        );
+    }
+
+    /// An update that leaves out `model` reaches the wire as invalid params
+    /// with its own tag, naming the field, and the stored model stays. The same
+    /// update giving the model is the control.
+    ///
+    /// Red: in `AgentTypeWrite::declaration`, change
+    /// `model: given(w.model, update, "model")?,` to `model: w.model.unwrap_or_default(),`.
+    #[tokio::test]
+    async fn an_update_that_leaves_out_model_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let server = orch_server(db.clone()).await;
+        let mut declared = wire_cut_off("model-type", "bring_back");
+        declared.model = Some("claude-fable-5-2".to_owned());
+        let created = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: declared,
+            })
+            .await
+            .expect("create with a model")
+            .agent_type;
+
+        let mut update = wire_cut_off("model-renamed", "bring_back");
+        update.model = None;
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: Some(created.id.clone()),
+                agent_type: update,
+            })
+            .await
+            .expect_err("an update without model must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "agent-type-field-required", "{err:?}");
+        assert_eq!(data["field"], "model", "{err:?}");
+        let stored = db
+            .agent_type_get(&created.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(
+            stored.declaration.name, "model-type",
+            "a refused update wrote"
+        );
+        assert_eq!(stored.declaration.model, "claude-fable-5-2");
+
+        let mut update = wire_cut_off("model-renamed", "bring_back");
+        update.model = Some("claude-opus-5-5".to_owned());
+        let updated = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: Some(created.id),
+                agent_type: update,
+            })
+            .await
+            .expect("control: the same update giving the model")
+            .agent_type;
+        assert_eq!(updated.model, "claude-opus-5-5");
+    }
+
     /// An undeclared lagom limit reaches the wire as invalid params carrying
     /// its own tag and the name, and writes nothing. A taken name carries its
     /// own tag too.
@@ -1299,9 +1475,9 @@ mod tests {
     /// The shipped builder type with the fable9 example shows every word of
     /// the line a person types, in order, each with its component, and `line`
     /// joins them by single spaces; `Debug` of the values and of the answer
-    /// shows neither the first prompt nor the board path. Control: the same
-    /// call with no model shows no word of the optional `claude-model` place,
-    /// and every other word stays.
+    /// shows neither the first prompt nor the board path. The same call with no
+    /// model shows the same line with the shipped builder's own model,
+    /// `claude-opus-5-5`, in the `claude-model` place.
     #[tokio::test]
     async fn the_builder_type_shows_the_fable9_line_word_by_word() {
         let (_db, server) = shipped_server().await;
@@ -1328,13 +1504,59 @@ mod tests {
         let shown = server
             .run_admin_agent_type_start_line(by_name("builder", no_model))
             .await
-            .expect("an optional place may have no value");
-        let expected: Vec<(&str, &str)> = FABLE9_LINE
+            .expect("the type's own model fills the place");
+        let own: Vec<_> = FABLE9_LINE
             .iter()
-            .copied()
-            .filter(|(source, _)| *source != "claude-model")
+            .map(|&(source, text)| match (source, text) {
+                ("claude-model", "claude-fable-5-2") => (source, "claude-opus-5-5"),
+                word => word,
+            })
             .collect();
-        assert_eq!(traced(&shown), expected);
+        assert_ne!(own, FABLE9_LINE, "the example line names another model");
+        assert_eq!(traced(&shown), own);
+    }
+
+    /// A type whose start profile needs a model, with no model of its own and
+    /// none given, is refused in plain words that name it and the fix, with its
+    /// own tag. Control: the same call with a model given fills.
+    ///
+    /// Red: in `From<AgentTypeStartLineError> for AdminAgentTypeToolError`, change
+    /// `AgentTypeStartLineError::NoModel { name } => Self::NoModel { name },` to
+    /// `AgentTypeStartLineError::NoModel { name } => Self::NoStartProfile { name },`.
+    #[tokio::test]
+    async fn a_claude_type_with_no_model_is_refused_with_its_own_tag() {
+        let (db, server) = shipped_server().await;
+        let mut bare = db
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("get")
+            .expect("the builder type is shipped")
+            .declaration;
+        bare.name = "bare-builder".to_owned();
+        bare.model = String::new();
+        db.agent_type_upsert(None, &bare.stated())
+            .await
+            .expect("a type with no model");
+        let mut no_model = fable9_values();
+        no_model.model = None;
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_start_line(by_name("bare-builder", no_model))
+            .await
+            .expect_err("a claude-code type with no model has no line")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            err.message,
+            "agent type \"bare-builder\" has no model; set it with hylla_admin_agent_type_upsert"
+        );
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "agent-type-has-no-model", "{err:?}");
+        assert_eq!(data["name"], "bare-builder", "{err:?}");
+
+        server
+            .run_admin_agent_type_start_line(by_name("bare-builder", fable9_values()))
+            .await
+            .expect("control: a model given fills");
     }
 
     /// The shipped orch type names no start profile, and is refused in plain

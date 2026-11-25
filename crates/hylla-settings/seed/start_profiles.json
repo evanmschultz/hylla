@@ -22,7 +22,7 @@
         },
         {
           "component": "claude-model",
-          "optional": true
+          "optional": false
         },
         {
           "component": "claude-permission-mode",
