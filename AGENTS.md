@@ -213,10 +213,14 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   orch adds its view on it. It opens no second Q card for that question. No session relays
   another's question. A helper is not a session: its parent asks its question, on the parent's own Q card. (Developer,
   2026-11-21, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
-- Before you ask him, search the board. Where the question
+- Before you ask him, search the board. Search his answers, his comments and archived cards too,
+  and name each search in the question. If his words or a rule already give the answer, do not
+  ask: act on them and link them on the card. Where the question
   says where things stand, name the cards the search found, or write "searched for <words>, found
   none". Check each claim in the question against the code, a log or his own words, or mark it
-  unverified. The view of the orch you asked follows the same rule. (Developer, 2026-11-21.)
+  unverified. The view of the orch you asked follows the same rule. (Developer, 2026-11-21; and his
+  "Yes" on card
+  order-agents-search-the-board-for-his-answers-before-they-ask-him-what-is-settled-his-words-2026-11-25.)
 - A question's text never changes after it is asked. When a fact or a word must change, close it
   and ask it again, whole, on the same card. To close it, answer it yourself: "Closed by <your
   name>. This is not the developer's answer. Replaced by <the new question, as a link>." Never
