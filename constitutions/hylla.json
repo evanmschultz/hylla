@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "41f4aacc7c26318d121a239bb13d5b40f4df9340428d2260d547846d2b29d7ee",
+  "digest": "a25c3f9572494bfd679fdeadc1bead38c9919ce72c414cd4be0107697c2f4d43",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -268,6 +268,12 @@
           "title": "Orch: the board says which orch holds a duty",
           "body": "Every session of the orch type loads these rules. A duty only one orch holds at a time (the gate and landing, filing the developer's answers and the queue, the daily audit) belongs to the orch that owns its standing row on the board; where a rule here says orch for such a duty, that orch is meant. Each orch asks the developer its own questions itself, on its own Q card.\n\nEach orch reads the other orchs' newest board entries once an hour and writes what it sees missing on the progress card, addressed to them.",
           "source": "card f64edf49-d0d3-4f01-a8c0-faea038a7afc; card split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24; card q-orch-many-orchs-the-queue-rows-owner-is-the-managing-orch-four-questions-2026-11-24"
+        },
+        {
+          "id": "orch-a-red-verdict-comes-to-the-rows-owner",
+          "title": "Orch: a red verdict comes to the row's owner",
+          "body": "When a verifier's verdict is red (findings, no pass), you, the owner of the builder's row, read it. Add what the builder needs for the fix to the builder's card and move that card back to Running; or overrule the verifier and say why on that card. Bring the developer in only when the fix or the overrule needs him, on your own Q card.",
+          "source": "developer, 2026-11-25, his answer to Cascade 2 of 4 on card q-orch2-the-cascade-four-decisions-your-words-leave-open-2026-11-25"
         },
         {
           "id": "orch-end-a-finished-agent-only-after-the-check",
