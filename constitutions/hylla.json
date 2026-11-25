@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "a25c3f9572494bfd679fdeadc1bead38c9919ce72c414cd4be0107697c2f4d43",
+  "digest": "40ee8ee9803153330531e2bff2861a33647c59268d543175156c415ea9d56d31",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -272,8 +272,8 @@
         {
           "id": "orch-a-red-verdict-comes-to-the-rows-owner",
           "title": "Orch: a red verdict comes to the row's owner",
-          "body": "When a verifier's verdict is red (findings, no pass), you, the owner of the builder's row, read it. Add what the builder needs for the fix to the builder's card and move that card back to Running; or overrule the verifier and say why on that card. Bring the developer in only when the fix or the overrule needs him, on your own Q card.",
-          "source": "developer, 2026-11-25, his answer to Cascade 2 of 4 on card q-orch2-the-cascade-four-decisions-your-words-leave-open-2026-11-25"
+          "body": "When a verifier's verdict is red (findings, no pass), you, the owner of the builder's row, read it. Add what the builder needs for the fix to the builder's card and move that card back to Running; or overrule the verifier and say why on that card. You do not overrule alone a finding the verifier marks slow, unsafe or core-breaking: have it fixed, or bring it to the developer on your own Q card. Bring the developer in only when the fix or the overrule needs him, on your own Q card.",
+          "source": "developer, 2026-11-25, his answer to Cascade 2 of 4 on card q-orch2-the-cascade-four-decisions-your-words-leave-open-2026-11-25; and his answer to Overrule 1 of 1 on card q-orch2-may-an-owner-overrule-a-verifiers-finding-that-is-slow-unsafe-or-core-breaking-2026-11-25"
         },
         {
           "id": "orch-end-a-finished-agent-only-after-the-check",
