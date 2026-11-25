@@ -111,9 +111,9 @@ pub use agent_hosts::{
     AgentHost, AgentHostError, AgentHostMark, AgentHostSlot, AgentLostPass, HostLockIdentity,
 };
 pub use agent_name::{
-    NameError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET, SHORT_ID_LEN, SHORT_ID_MAX_DRAWS,
-    ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
-    shown_name,
+    NameError, NamePattern, NamePatternError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET,
+    SHORT_ID_LEN, SHORT_ID_MAX_DRAWS, ShortId, ShortIdError, StoredNameError, readable_name,
+    readable_name_from_stored, short_id, shown_name,
 };
 pub use agent_records::{AgentRecord, AgentState, NewAgentRecord};
 pub use agent_types::{
