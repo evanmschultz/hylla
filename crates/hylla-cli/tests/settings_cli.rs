@@ -957,7 +957,26 @@ async fn the_board_aliases_are_read_set_and_reset() {
 fn an_unknown_key_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let stderr = refused(dir.path(), "notfy", "{}");
-    assert!(stderr.contains("not a settings row"), "{stderr}");
+    assert!(stderr.contains("`notfy` is not a settings row"), "{stderr}");
+}
+
+/// A key that names no row and holds key-like text is refused by `get` and by `set` without
+/// the text being shown: the fixed label `<key>` stands for it.
+///
+/// Red: in `classify` in `crates/hylla-cli/src/cmd/settings.rs`, in the last `bail!`, change
+/// `settings_key_shown(key),` to `key,`.
+#[test]
+fn an_unknown_key_that_holds_key_like_text_is_refused_and_never_shown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+    for args in [
+        vec!["get", typed.as_str()],
+        vec!["set", typed.as_str(), "{}"],
+    ] {
+        let said = failed_output(dir.path(), &args);
+        assert!(!said.contains(&typed), "{said}");
+        assert!(said.contains("`<key>` is not a settings row"), "{said}");
+    }
 }
 
 /// The language-server session bounds are read, set field by field and reset
@@ -1186,6 +1205,17 @@ fn failed_output(data_dir: &Path, args: &[&str]) -> String {
     )
 }
 
+/// What a `set` that succeeds says to a person.
+fn said_by_set(data_dir: &Path, key: &str, value: &str) -> String {
+    let out = try_settings_set(data_dir, key, value);
+    assert!(
+        out.status.success(),
+        "{key}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 /// A start component's key whose name part holds key-like text, made up for this test.
 fn key_like_component_key() -> (String, String) {
     let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
@@ -1196,7 +1226,7 @@ fn key_like_component_key() -> (String, String) {
 /// part: a fixed label stands for the key. A refused set of a real component names its key.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm's start
-/// component branch, change `let shown = start_row_key_shown(&key);` to `let shown = &key;`.
+/// component branch, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_set_of_a_start_component_never_shows_key_like_text_in_its_key() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1226,7 +1256,7 @@ async fn a_refused_set_of_a_start_component_never_shows_key_like_text_in_its_key
 /// part. A failed get of a well-named component that does not exist names its key.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Get` arm, change
-/// `format!("read \`{}\`", start_row_key_shown(&key))` to `format!("read \`{key}\`")`.
+/// `format!("read \`{}\`", settings_key_shown(&key))` to `format!("read \`{key}\`")`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_get_of_a_start_component_never_shows_key_like_text_in_its_key() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1253,7 +1283,7 @@ async fn a_failed_get_of_a_start_component_never_shows_key_like_text_in_its_key(
 /// typed in the key's name part.
 ///
 /// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, where the
-/// file is read, change `let shown = start_row_key_shown(&key);` to `let shown = &key;`.
+/// file is read, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
 #[test]
 fn a_set_from_an_unreadable_file_never_shows_key_like_text_in_a_start_component_key() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1266,7 +1296,8 @@ fn a_set_from_an_unreadable_file_never_shows_key_like_text_in_a_start_component_
 }
 
 /// A start component is read and set by its key: `set` stores the words through the store's
-/// own checks and `get` prints them back whole, in the shape `set` takes. A set that would
+/// own checks and `get` prints them back whole, in the shape `set` takes. A set says whether
+/// it made the component or replaced it. A set that would
 /// break a start profile that names the component is refused, names that profile, and writes
 /// nothing.
 ///
@@ -1288,12 +1319,132 @@ async fn a_start_component_is_set_and_read_back_by_its_key() {
     let value = wrapped.to_string();
     let set = json_out(data, &["set", key, value.as_str()]);
     assert_eq!(set["stored"], wrapped, "{set}");
+    assert_eq!(set["made"], json!(false), "{set}");
     let got = json_out(data, &["get", key]);
     assert_eq!(got["row"], wrapped, "{got}");
+
+    let own = "start_components/my-program";
+    let set = json_out(data, &["set", own, value.as_str()]);
+    assert_eq!(set["made"], json!(true), "{set}");
+    let got = json_out(data, &["get", own]);
+    assert_eq!(got["row"], wrapped, "{got}");
+    let said = said_by_set(data, own, value.as_str());
+    assert!(
+        said.starts_with("replaced start_components/my-program: "),
+        "{said}"
+    );
 
     let breaks = json!({ "words": [[{ "text": "-oops" }]] }).to_string();
     let stderr = refused(data, key, &breaks);
     assert!(stderr.contains("\"claude-code\""), "{stderr}");
     let got = json_out(data, &["get", key]);
     assert_eq!(got["row"], wrapped, "a refusal wrote nothing: {got}");
+}
+
+/// A start profile's key whose name part holds key-like text, made up for this test.
+fn key_like_profile_key() -> (String, String) {
+    let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+    (format!("start_profiles/{typed}"), typed)
+}
+
+/// A refused `set` of a start profile never shows key-like text typed in the key's name part:
+/// a fixed label stands for the key. A refused set of a real profile names its key.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm's start
+/// profile branch, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_set_of_a_start_profile_never_shows_key_like_text_in_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let (key, typed) = key_like_profile_key();
+    let place = json!({ "component": "claude-program", "optional": false });
+    let declared = json!({ "before_text": "", "components": [&place] });
+    let value = declared.to_string();
+    let said = failed_output(data, &["set", key.as_str(), value.as_str()]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("refused `start_profiles/<name>`"), "{said}");
+
+    let real = "start_profiles/claude-code";
+    let declared = json!({ "before_text": "export A=1", "components": [&place] });
+    let shell = declared.to_string();
+    let said = failed_output(data, &["set", real, shell.as_str()]);
+    assert!(
+        said.contains("refused `start_profiles/claude-code`"),
+        "{said}"
+    );
+}
+
+/// A failed `get` of a start profile never shows key-like text typed in the key's name part.
+/// A failed get of a well-named profile that does not exist names its key.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Get` arm's start
+/// profile branch, change `format!("read \`{}\`", settings_key_shown(&key))` to
+/// `format!("read \`{key}\`")`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_get_of_a_start_profile_never_shows_key_like_text_in_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let (key, typed) = key_like_profile_key();
+    let said = failed_output(data, &["get", key.as_str()]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("read `start_profiles/<name>`"), "{said}");
+
+    let said = failed_output(data, &["get", "start_profiles/no-such-profile"]);
+    assert!(
+        said.contains("read `start_profiles/no-such-profile`"),
+        "{said}"
+    );
+}
+
+/// A start profile is set and read by its key: `set` makes it through the store's own
+/// checks and says so, `get` prints it back whole, in the shape `set` takes. A set the store refuses
+/// exits non-zero and writes nothing.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, change
+/// `if let Some(name) = key.strip_prefix(START_PROFILE_KEY_PREFIX) {` to
+/// `if let Some(name) = key.strip_prefix("no such prefix/") {`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_profile_is_set_and_read_back_by_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let shipped = json_out(data, &["get", "start_profiles/claude-code"]);
+    let mut declaration = shipped["row"].clone();
+    declaration["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-other");
+    let key = "start_profiles/claude-other";
+    let value = declaration.to_string();
+    let said = said_by_set(data, key, value.as_str());
+    assert!(
+        said.starts_with("made start_profiles/claude-other: "),
+        "{said}"
+    );
+    let set = json_out(data, &["set", key, value.as_str()]);
+    assert_eq!(set["stored"], declaration, "{set}");
+    assert_eq!(set["made"], json!(false), "{set}");
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], declaration, "{got}");
+
+    let mut missing = declaration.clone();
+    missing["components"][0]["component"] = json!("no-such-component");
+    let stderr = refused(data, key, &missing.to_string());
+    assert!(stderr.contains("\"no-such-component\""), "{stderr}");
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], declaration, "a refusal wrote nothing: {got}");
 }

@@ -1511,6 +1511,63 @@ async fn a_board_agent_reaches_only_its_own_assignments() {
     );
 }
 
+/// The row's assignee finishes its own card: a builder started from its type, behind its minted
+/// limit, moves the card it is assigned from Running to Done, and the move is written under its
+/// own name. Nothing narrows the move to that card or that column: the limit keeps the tool whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_builder_that_is_the_rows_assignee_moves_its_card_from_running_to_done() {
+    let fixture = Fixture::new().await;
+    let entry = entry_of(&fixture.mint_builder("kc-run", "builder-assigned"));
+    let mut builder = Gated::spawn(&entry);
+    builder.initialize();
+
+    let mut orch = Gated::spawn(&json!({
+        "command": env!("CARGO_BIN_EXE_hylla"),
+        "args": ["serve", "--board-channel", "orch"],
+        "env": {"HYLLA_DATA_DIR": fixture.data_dir().to_str().expect("utf8")},
+    }));
+    orch.initialize();
+    let created = orch.call(
+        "hylla_card_create",
+        json!({"card_id": "kc-work", "author": "orch", "column": "running",
+            "title": "the work", "body": "scope"}),
+    );
+    assert!(created.get("error").is_none(), "{created}");
+    let written = orch.call(
+        "hylla_assignment_set",
+        json!({"card_key": "kc-work", "author": "orch", "assignee": "builder-assigned",
+            "rank": 1, "state": "queued", "scope": "the whole scope"}),
+    );
+    assert!(written.get("error").is_none(), "{written}");
+    let row = &written["result"]["structuredContent"];
+    let started = builder.call(
+        "hylla_assignment_report",
+        json!({"assignment_id": row["assignment_id"], "version": row["version"],
+            "state": "started"}),
+    );
+    assert_eq!(
+        started["result"]["structuredContent"]["state"],
+        json!("started"),
+        "{started}"
+    );
+
+    let moved = builder.call(
+        "hylla_card_move",
+        json!({"card_key": "kc-work", "column": "done"}),
+    );
+    assert!(moved.get("error").is_none(), "{moved}");
+    assert_ne!(moved["result"]["isError"], json!(true), "{moved}");
+    let moved = &moved["result"]["structuredContent"];
+    assert_eq!(moved["column"], "done", "{moved}");
+    assert_eq!(moved["author"], "builder-assigned", "{moved}");
+
+    let read = orch.call("hylla_card_get", json!({"card_id": "kc-work"}));
+    assert_eq!(
+        read["result"]["structuredContent"]["column"], "done",
+        "{read}"
+    );
+}
+
 /// The holder's two routes through a minted orchestrator ceiling, bound to its name. A close of
 /// a handle naming nothing gets the row lookup's answer, past the seal and the holder check. A
 /// ceiling that drops the tool stops a real close and a real repair at the gate, with a row
@@ -1813,5 +1870,53 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
     assert_eq!(
         record["resolved"]["upstream"]["command"], canonical,
         "{record}"
+    );
+}
+
+/// It fails when lagom lets a minted session see or call `hylla_agent_launch` while its limit
+/// does not keep it, even under the board name the queue's holds_by names. It is a control on
+/// lagom alone: the refusal comes before the serve, so it does not reach the serve's own check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_minted_limit_without_the_launch_tool_refuses_it_under_the_holders_name() {
+    let fixture = Fixture::new().await;
+    let holder = hylla_settings::shipped_board_queue()
+        .expect("the shipped queue")
+        .holds_by;
+    settings_rows::settings_set(
+        &fixture.data_dir(),
+        "lagom.policy.no-launch",
+        r#"{"lagom_policy":1,"default_presence":"drop","tools":{"hylla_board_columns":{"presence":"keep"}}}"#,
+    );
+    let entry = entry_of(&fixture.mint(&[
+        "--ceiling",
+        "no-launch",
+        "--board-channel",
+        &holder,
+        "--card-scope",
+        "free",
+        "--serve",
+        "unbound",
+    ]));
+    let mut session = Gated::spawn(&entry);
+    session.initialize();
+    let listed = session.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(
+        names,
+        ["hylla_board_columns"],
+        "the control: the kept tool is seen"
+    );
+    let launched = session.call(
+        "hylla_agent_launch",
+        json!({"type": "builder", "name": "b-ada", "prompt": "p", "folder": "/abs/lane"}),
+    );
+    assert!(
+        is_lagom_refusal(&launched, "hylla_agent_launch"),
+        "{launched}"
     );
 }

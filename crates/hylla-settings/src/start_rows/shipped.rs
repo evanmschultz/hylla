@@ -20,10 +20,11 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use super::{
-    StartEntry, StartPart, StartRowsError, StartWord, StoredEntry, breaks_profile, check_component,
-    check_naming_profile, check_profile, component_present, decode_entries, insert_component,
-    insert_profile, naming_profile_fault, profile_present, profiles_naming, remove_component,
-    remove_profile, replace_component, replace_profile, screen_stored, stored_name, stored_words,
+    ProfileDeclaration, StartEntry, StartPart, StartRowsError, StartWord, breaks_profile,
+    check_component, check_naming_profile, check_profile, component_present, decode_entries,
+    insert_component, insert_profile, naming_profile_fault, profile_present, profiles_naming,
+    remove_component, remove_profile, replace_component, replace_profile, screen_stored,
+    stored_name, stored_words,
 };
 use crate::db::{Query, Transaction, TransactionBehavior, Value};
 use crate::key_shape::key_like;
@@ -72,14 +73,6 @@ struct ComponentDeclaration {
 struct SeedProfile {
     name: String,
     declaration: ProfileDeclaration,
-}
-
-/// The body of one profile, exactly as its hash covers it.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProfileDeclaration {
-    before_text: String,
-    components: Vec<StoredEntry>,
 }
 
 /// A shipped component, parsed and checked, with the hash of its body.
