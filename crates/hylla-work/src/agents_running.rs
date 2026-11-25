@@ -23,14 +23,23 @@
 //! entry then shows no row. A row that cannot be read fails the read, as it fails
 //! `hylla_board_next`.
 //!
-//! The read writes nothing and claims nothing. It costs one lock read per bound identity, one
-//! record list, one type list and one queue view, so it is read on request only (the command
-//! line, the board tools), never by the board's mark poll.
+//! What a reader gets beyond each agent's name, record and card is the caller's
+//! [`AgentsDetail`]: the list never gives a reader what its limit keeps from it by another tool.
+//! A field it leaves out is `None` in every entry, and [`AgentsRunning::detail`] says which, so
+//! a client tells a field left out from an empty one ([`AgentsDetail::withheld`]). The same
+//! narrowing holds for every entry, the reader's own too: a reader reads its own row whole
+//! through `hylla_board_next`.
+//!
+//! The read writes nothing and claims nothing. It costs one lock read per bound identity; for
+//! each held name, one read of the record holding it per spelling of the name, until one is
+//! found; one type list when a record was found; and one queue view. An ended agent's record
+//! is never read. It is read on request only (the command line, the board tools), never by the
+//! board's mark poll.
 
 use std::collections::BTreeMap;
 
 use hylla_model::NodeId;
-use hylla_settings::{AgentState, SettingsDb, SettingsError};
+use hylla_settings::{AgentRecord, AgentState, BoardNames, SettingsDb, SettingsError};
 
 use crate::address::read_lock;
 use crate::queue::QueueRules;
@@ -48,6 +57,42 @@ pub const AGENTS_UNREAD_NOTE: &str = "Hylla could not check who runs, so this li
 /// What a client says when nobody is listed.
 pub const NOBODY_RUNNING: &str = "Nobody is running now.";
 
+/// What a reader of the list may have beyond each agent's name, its record's short id, type and
+/// state, and its row's card and duty. Each field is yes only for a reader that may already read
+/// that fact through another tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentsDetail {
+    /// Each record's terminal session string, which `hylla_terminal_list` keeps for the
+    /// orchestrator.
+    pub terminal: bool,
+    /// Each row's assignment id, state and rank, which `hylla_board_queue` keeps for the
+    /// orchestrator.
+    pub rows: bool,
+}
+
+impl AgentsDetail {
+    /// Every field: the person's read.
+    pub const ALL: Self = Self {
+        terminal: true,
+        rows: true,
+    };
+
+    /// The fields this detail leaves out, by the names the command line's JSON and the board
+    /// tool give them, in that order: `agent.terminal`, then `work.assignment_id`,
+    /// `work.state` and `work.rank`. Empty for [`Self::ALL`].
+    #[must_use]
+    pub fn withheld(self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if !self.terminal {
+            out.push("agent.terminal");
+        }
+        if !self.rows {
+            out.extend(["work.assignment_id", "work.state", "work.rank"]);
+        }
+        out
+    }
+}
+
 /// Who is running now, read at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentsRunning {
@@ -57,6 +102,8 @@ pub struct AgentsRunning {
     pub unread: Option<HolderUnknown>,
     /// Whether the board declares a queue; when it does not, no entry has a row.
     pub queue_declared: bool,
+    /// What this read gave: each field it left out is `None` in every entry.
+    pub detail: AgentsDetail,
 }
 
 /// One agent running now.
@@ -79,24 +126,27 @@ pub struct AgentHolding {
     pub type_name: String,
     /// Where the record stands.
     pub state: AgentState,
-    /// The core's session string for its terminal, when it has one.
+    /// The core's session string for its terminal. `None` when it has none, or when the read
+    /// left it out ([`AgentsDetail::terminal`]).
     pub terminal: Option<String>,
 }
 
 /// The queue row an agent is on now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowHeld {
-    /// The assignment's id.
-    pub assignment: NodeId,
+    /// The assignment's id. `None` when the read left it out ([`AgentsDetail::rows`]).
+    pub assignment: Option<NodeId>,
     /// The key of the card the row is on.
     pub card_key: String,
     /// That card's title.
     pub card_title: String,
     /// Which duty, where the card holds several.
     pub duty: Option<String>,
-    /// Its state, a word the board's queue declares.
-    pub state: String,
-    /// Its place in the queue, lowest first.
+    /// Its state, a word the board's queue declares. `None` when the read left it out
+    /// ([`AgentsDetail::rows`]).
+    pub state: Option<String>,
+    /// Its place in the queue, lowest first. `None` when it has none, or when the read left it
+    /// out ([`AgentsDetail::rows`]).
     pub rank: Option<u32>,
 }
 
@@ -113,7 +163,8 @@ pub enum AgentsRunningError {
 }
 
 /// Who is running now on the board in `work` and `settings`, each with the record that holds
-/// its name and the queue row it is on, as `sight` may see it. The module doc states the rule.
+/// its name and the queue row it is on, as `sight` may see it, with only what `detail` gives.
+/// The module doc states the rule.
 ///
 /// `lock` is [`crate::send_locks`] in production, so the list and a send read a name the same
 /// way.
@@ -126,6 +177,7 @@ pub async fn agents_running<L>(
     work: &WorkGraph,
     settings: &SettingsDb,
     sight: &Sight,
+    detail: AgentsDetail,
     lock: L,
 ) -> Result<AgentsRunning, AgentsRunningError>
 where
@@ -152,14 +204,21 @@ where
     }
     held.sort();
 
-    let records = settings.agent_record_list(None).await?.items;
-    let types: BTreeMap<String, String> = settings
-        .agent_type_list(None)
-        .await?
-        .items
-        .into_iter()
-        .map(|row| (row.id, row.declaration.name))
-        .collect();
+    let mut holding = Vec::with_capacity(held.len());
+    for name in &held {
+        holding.push(holding_record(settings, &names, name).await?);
+    }
+    let types: BTreeMap<String, String> = if holding.iter().any(Option::is_some) {
+        settings
+            .agent_type_list(None)
+            .await?
+            .items
+            .into_iter()
+            .map(|row| (row.id, row.declaration.name))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
 
     let queue = settings.board_queue().await?;
     let rows = match &queue {
@@ -179,10 +238,10 @@ where
                         Ok(RowHeld {
                             card_key: head.key(card)?.to_owned(),
                             card_title: head.node_ref(card)?.title.clone().unwrap_or_default(),
-                            assignment: row.id,
+                            assignment: detail.rows.then_some(row.id),
                             duty: row.record.duty,
-                            state: row.record.state,
-                            rank: row.record.rank,
+                            state: detail.rows.then_some(row.record.state),
+                            rank: row.record.rank.filter(|_| detail.rows),
                         })
                     })
                     .transpose()
@@ -194,21 +253,18 @@ where
 
     let running = held
         .into_iter()
+        .zip(holding)
         .zip(rows)
-        .map(|(name, row)| {
-            // At most one record holds a name: a save is refused while another holds it.
-            let agent = records
-                .iter()
-                .find(|record| record.holds_name && names.current(&record.agent.name) == name)
-                .map(|record| AgentHolding {
-                    short_id: record.agent.short_id.as_str().to_owned(),
-                    type_name: types
-                        .get(&record.agent.type_id)
-                        .cloned()
-                        .unwrap_or_else(|| record.agent.type_id.clone()),
-                    state: record.state,
-                    terminal: record.agent.terminal.clone(),
-                });
+        .map(|((name, record), row)| {
+            let agent = record.map(|record| AgentHolding {
+                type_name: types
+                    .get(&record.agent.type_id)
+                    .cloned()
+                    .unwrap_or_else(|| record.agent.type_id.clone()),
+                short_id: record.agent.short_id.as_str().to_owned(),
+                state: record.state,
+                terminal: record.agent.terminal.filter(|_| detail.terminal),
+            });
             AgentRunning {
                 name,
                 agent,
@@ -220,5 +276,22 @@ where
         running,
         unread,
         queue_declared: queue.is_some(),
+        detail,
     })
+}
+
+/// The starting, living or lost record that holds `name` under any of its spellings, the
+/// current one first. At most one does: a save is refused while another record holds the name
+/// under any spelling.
+async fn holding_record(
+    settings: &SettingsDb,
+    names: &BoardNames,
+    name: &str,
+) -> Result<Option<AgentRecord>, SettingsError> {
+    for spelling in names.all_names_of(name) {
+        if let Some(record) = settings.agent_record_holding_name(&spelling).await? {
+            return Ok(Some(record));
+        }
+    }
+    Ok(None)
 }

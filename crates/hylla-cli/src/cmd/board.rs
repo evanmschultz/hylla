@@ -425,7 +425,8 @@ async fn name_change(
     }
 }
 
-/// Lists who runs now through the core's read, and words its answer.
+/// Lists who runs now through the core's read, and words its answer. The person reads every
+/// field.
 async fn agents_running(env: &common::HostEnv, s: &Stores) -> anyhow::Result<BoardReport> {
     let sessions = common::root_dirs(env)?.board_sessions();
     let sight = hylla_work::Sight::of(
@@ -436,6 +437,7 @@ async fn agents_running(env: &common::HostEnv, s: &Stores) -> anyhow::Result<Boa
         &s.work,
         &s.settings,
         &sight,
+        hylla_work::AgentsDetail::ALL,
         hylla_work::send_locks(Some(sessions.path.as_std_path())),
     )
     .await?;
@@ -455,14 +457,17 @@ async fn agents_running(env: &common::HostEnv, s: &Stores) -> anyhow::Result<Boa
             };
             match &running.work {
                 Some(row) => format!(
-                    "{who}: card {} {:?}{}, {}{}",
+                    "{who}: card {} {:?}{}{}{}",
                     row.card_key,
                     row.card_title,
                     row.duty
                         .as_ref()
                         .map(|duty| format!(" duty {duty}"))
                         .unwrap_or_default(),
-                    row.state,
+                    row.state
+                        .as_ref()
+                        .map(|state| format!(", {state}"))
+                        .unwrap_or_default(),
                     row.rank
                         .map(|rank| format!(", rank {rank}"))
                         .unwrap_or_default()
@@ -491,7 +496,7 @@ async fn agents_running(env: &common::HostEnv, s: &Stores) -> anyhow::Result<Boa
                     "terminal": agent.terminal,
                 })),
                 "work": running.work.as_ref().map(|row| json!({
-                    "assignment_id": row.assignment.as_str(),
+                    "assignment_id": row.assignment.as_ref().map(hylla_model::NodeId::as_str),
                     "card_key": row.card_key,
                     "card_title": row.card_title,
                     "duty": row.duty,
@@ -509,6 +514,7 @@ async fn agents_running(env: &common::HostEnv, s: &Stores) -> anyhow::Result<Boa
             "unread": read.unread.map(|_| hylla_work::AGENTS_UNREAD_NOTE),
             "queue_declared": read.queue_declared,
             "pinned": hylla_work::PINNED_NOT_LISTED,
+            "withheld": read.detail.withheld(),
         }),
     ))
 }

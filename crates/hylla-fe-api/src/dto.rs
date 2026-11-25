@@ -967,8 +967,8 @@ pub struct KanbanBoard {
     #[serde(default)]
     pub recipients_default: Vec<String>,
     /// Everyone the person may pick on any card, each by the one name it
-    /// currently goes by: each session whose lock is held now, the person,
-    /// and each declared default not proven ended, as
+    /// currently goes by: each session whose lock is held now or cannot be
+    /// read, the person, and each declared default not proven ended, as
     /// [`hylla_work::NamesOffered::offered`]. A card's writer is pickable
     /// only when this list holds it.
     #[serde(default)]

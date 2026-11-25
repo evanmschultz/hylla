@@ -2266,7 +2266,11 @@ fn a_held_lock_then_a_free_one_says_gone() {
 }
 
 /// It fails when a serve holding its name is not listed with the row it is on, or when it is
-/// still listed once it has ended. A plain serve reads the list, as the orchestrator's does.
+/// still listed once it has ended; or when a row's assignment id, state and rank reach a serve
+/// that does not hold the queue's holder name, or miss the one that does. Neither is given a
+/// terminal.
+/// Red: in `agents_detail` in `crates/hylla-mcp/src/tools/board_name.rs`, the line
+/// `channel.holds_name(names.current(&queue.holds_by))` becomes `true`.
 #[cfg(target_os = "macos")]
 #[test]
 fn who_runs_lists_a_live_serve_with_its_row_and_not_after_it_ends() {
@@ -2276,20 +2280,47 @@ fn who_runs_lists_a_live_serve_with_its_row_and_not_after_it_ends() {
     create(dir, "work", "ready");
     ok(dir, SET, assigned_to("work", "b-x", 1));
     let read = ok_as(dir, "b-x", NEXT, json!({}));
+    let assignment = read["assignment"]["assignment_id"].clone();
+    assert!(assignment.is_string(), "{read}");
     ok_as(dir, "b-x", REPORT, report(&read["assignment"], "started"));
 
     let session = Session::as_agent(dir, "b-x");
-    let listed = ok_plain(dir, AGENTS, json!({}));
+    // The holder's own serve holds its name while it reads, so it is listed too.
+    let listed = ok_as(dir, HOLDER, AGENTS, json!({}));
     let running = listed["running"].as_array().expect("running");
-    assert_eq!(running.len(), 1, "only b-x runs now: {listed}");
-    assert_eq!(running[0]["name"], "b-x", "{listed}");
+    let names: Vec<&Value> = running.iter().map(|a| &a["name"]).collect();
+    assert_eq!(names, [&json!("b-x"), &json!(HOLDER)], "{listed}");
     assert_eq!(running[0]["work"]["card_key"], "work", "{listed}");
     assert_eq!(running[0]["work"]["card_title"], "work", "{listed}");
+    assert_eq!(running[0]["work"]["assignment_id"], assignment, "{listed}");
     assert_eq!(running[0]["work"]["state"], "started", "{listed}");
     assert_eq!(running[0]["work"]["rank"], 1, "{listed}");
+    assert_eq!(listed["withheld"], json!(["agent.terminal"]), "{listed}");
     assert_eq!(listed["queue_declared"], true, "{listed}");
     assert_eq!(listed["unread"], Value::Null, "{listed}");
     assert_eq!(listed["pinned"], hylla_work::PINNED_NOT_LISTED, "{listed}");
+
+    let plain = ok_plain(dir, AGENTS, json!({}));
+    let running = plain["running"].as_array().expect("running");
+    assert_eq!(running.len(), 1, "only b-x runs now: {plain}");
+    assert_eq!(running[0]["name"], "b-x", "{plain}");
+    assert_eq!(
+        running[0]["work"]["card_key"], "work",
+        "the card is named: {plain}"
+    );
+    for field in ["assignment_id", "state", "rank"] {
+        assert_eq!(running[0]["work"][field], Value::Null, "{field}: {plain}");
+    }
+    assert_eq!(
+        plain["withheld"],
+        json!([
+            "agent.terminal",
+            "work.assignment_id",
+            "work.state",
+            "work.rank"
+        ]),
+        "{plain}"
+    );
 
     session.close();
     let after = ok_plain(dir, AGENTS, json!({}));

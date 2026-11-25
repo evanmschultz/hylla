@@ -46,8 +46,8 @@ pub use address::{
     SendTerms, address_message, board_locks, names_held, reply_to_asker, send_locks,
 };
 pub use agents_running::{
-    AGENTS_UNREAD_NOTE, AgentHolding, AgentRunning, AgentsRunning, AgentsRunningError,
-    NOBODY_RUNNING, PINNED_NOT_LISTED, RowHeld, agents_running,
+    AGENTS_UNREAD_NOTE, AgentHolding, AgentRunning, AgentsDetail, AgentsRunning,
+    AgentsRunningError, NOBODY_RUNNING, PINNED_NOT_LISTED, RowHeld, agents_running,
 };
 pub use archive_purge::{
     ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,

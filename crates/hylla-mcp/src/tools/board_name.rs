@@ -1,8 +1,11 @@
 //! `hylla_board_name_remove`: the orchestrator takes one session's name off the board through
-//! the core's removal, which holds every check and the one write. `hylla_board_agents`: the
-//! orchestrator reads who runs now under the board's names, through the core's one read.
+//! the core's removal, which holds every check and the one write. `hylla_board_agents`: any
+//! unpinned session whose limit keeps it reads who runs now under the board's names, through the
+//! core's one read, with no terminal, and a row's standing only for the serve that holds the board
+//! queue's holder name.
 
-use hylla_settings::BoardNameRemoveError;
+use hylla_settings::{BoardNameRemoveError, SettingsDb, SettingsError};
+use hylla_work::AgentsDetail;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -149,6 +152,11 @@ pub struct BoardAgentsOutput {
     pub queue_declared: bool,
     /// Why an agent pinned to a card is never listed.
     pub pinned: String,
+    /// The fields this answer leaves out of every entry, because this serve's caller may not
+    /// read them here: `agent.terminal`, then `work.assignment_id`, `work.state` and
+    /// `work.rank`. A field named here is null in every entry; a null `work` still means no
+    /// row.
+    pub withheld: Vec<String>,
 }
 
 /// One agent running now.
@@ -171,30 +179,65 @@ pub struct AgentHoldingDto {
     pub type_name: String,
     /// Where the record stands: starting, living, ended or lost.
     pub state: String,
-    /// The core's session string for its terminal, when it has one.
+    /// The core's session string for its terminal; null when it has none, or when `withheld`
+    /// names `agent.terminal`.
     pub terminal: Option<String>,
 }
 
 /// The queue row an agent is on now.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RowHeldDto {
-    /// The assignment's id.
-    pub assignment_id: String,
+    /// The assignment's id; null when `withheld` names `work.assignment_id`.
+    pub assignment_id: Option<String>,
     /// The key of the card the row is on.
     pub card_key: String,
     /// That card's title.
     pub card_title: String,
     /// Which duty, where the card holds several.
     pub duty: Option<String>,
-    /// Its state, a word the board's queue declares.
-    pub state: String,
-    /// Its place in the queue, lowest first.
+    /// Its state, a word the board's queue declares; null when `withheld` names `work.state`.
+    pub state: Option<String>,
+    /// Its place in the queue, lowest first; null when it has none, or when `withheld` names
+    /// `work.rank`.
     pub rank: Option<u32>,
 }
 
 impl HyllaServer {
-    /// Who runs now, through the core's read, under this serve's sight. Writes nothing and
-    /// claims no name.
+    /// What this serve's caller may read of who runs, beyond names, records and cards.
+    ///
+    /// A serve cannot ask which tools its caller's limit keeps: the gate in front of it holds
+    /// the limit and passes nothing of it on. So this gives a field only where a fact the serve
+    /// reads itself stands in for that limit.
+    /// - A terminal goes to no one. No shipped limit keeps `hylla_terminal_list`, and a serve
+    ///   with no limit in front, which has it, looks the same as one behind a limit.
+    /// - A row's assignment id, state and rank go only to a serve that holds, by its live lock,
+    ///   the name the board queue's `holds_by` names: the proof `hylla_assignment_set` takes
+    ///   to write as the holder. The shipped orchestrator limit keeps `hylla_board_queue`; the
+    ///   builder, planner and board-agent limits do not. Wrong two ways: a session behind a
+    ///   limit without `hylla_board_queue`, bound under the holder's name, reads them; another
+    ///   orchestrator, whose limit keeps `hylla_board_queue`, does not.
+    async fn agents_detail(&self, settings: &SettingsDb) -> Result<AgentsDetail, SettingsError> {
+        let Some(channel) = self.board_channel.as_ref() else {
+            return Ok(AgentsDetail {
+                terminal: false,
+                rows: false,
+            });
+        };
+        let rows = match settings.board_queue().await? {
+            Some(queue) => {
+                let names = settings.board_names().await?;
+                channel.holds_name(names.current(&queue.holds_by))
+            }
+            None => false,
+        };
+        Ok(AgentsDetail {
+            terminal: false,
+            rows,
+        })
+    }
+
+    /// Who runs now, through the core's read, under this serve's sight, with only what
+    /// [`Self::agents_detail`] gives. Writes nothing and claims no name.
     pub(crate) async fn run_board_agents(&self) -> Result<BoardAgentsOutput, CardToolError> {
         const TOOL: &str = "hylla_board_agents";
         self.refuse_pinned(TOOL)?;
@@ -203,10 +246,15 @@ impl HyllaServer {
             .settings_db()
             .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
         let sight = self.sight(TOOL).await?;
+        let detail = self
+            .agents_detail(settings)
+            .await
+            .map_err(|source| CardToolError::agents_running(TOOL, source.into()))?;
         let read = hylla_work::agents_running(
             work,
             settings,
             &sight,
+            detail,
             hylla_work::send_locks(self.board_sessions_dir.as_deref()),
         )
         .await
@@ -224,7 +272,7 @@ impl HyllaServer {
                         terminal: agent.terminal,
                     }),
                     work: running.work.map(|row| RowHeldDto {
-                        assignment_id: row.assignment.as_str().to_owned(),
+                        assignment_id: row.assignment.map(|id| id.as_str().to_owned()),
                         card_key: row.card_key,
                         card_title: row.card_title,
                         duty: row.duty,
@@ -238,6 +286,12 @@ impl HyllaServer {
                 .map(|_| hylla_work::AGENTS_UNREAD_NOTE.to_owned()),
             queue_declared: read.queue_declared,
             pinned: hylla_work::PINNED_NOT_LISTED.to_owned(),
+            withheld: read
+                .detail
+                .withheld()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         })
     }
 }
@@ -247,7 +301,7 @@ impl HyllaServer {
     /// Who runs now.
     #[tool(
         name = "hylla_board_agents",
-        description = "Orch-only: lists the agents running now, sorted by name, and writes nothing. An agent is listed while a running program holds its board name's lock, under any name it goes by. A record alone, an agent that ran and runs no more, and a name that never ran here are not listed, and no one is shown as gone. An agent pinned to a card takes no lock, so it is never listed; it is reached on its card, as pinned says. Each entry gives the name, the agent record that holds it (short_id, type_name, state, terminal) when one does, and the queue row it is on now (card_key, card_title, duty, state, rank), as the queue's read of the next work answers it for that name. A row on a card you may not see is not named. When a lock cannot be read, unread says the list may be short. A serve pinned to a card is refused."
+        description = "Lists the agents running now, sorted by name, and writes nothing. An agent is listed while a running program holds its board name's lock, under any name it goes by. A record alone, an agent that ran and runs no more, and a name that never ran here are not listed, and no one is shown as gone. An agent pinned to a card takes no lock, so it is never listed; it is reached on its card, as pinned says. Each entry gives the name, the agent record that holds it (short_id, type_name, state, terminal) when one does, and the queue row it is on now (card_key, card_title, duty, assignment_id, state, rank), as the queue's read of the next work answers it for that name. A row on a card you may not see is not named. No caller gets terminal here. A row's assignment_id, state and rank go only to a serve that holds the board queue's holds_by name by its live lock, whatever its limit keeps. withheld names each field left out, which is then null in every entry; your own row is whole in the read of your next work. When a lock cannot be read, unread says the list may be short. A serve pinned to a card is refused."
     )]
     async fn hylla_board_agents_tool(
         &self,
@@ -413,7 +467,8 @@ mod tests {
 
     /// It fails when the tool does not reach the core's read through this serve's sessions
     /// folder: a held name is not listed, a name nobody runs under is, or the pinned line is
-    /// missing.
+    /// missing; or when a serve bound to no name is given a terminal or a row's standing.
+    /// Red: in `agents_detail`, the `else` branch's `rows: false` becomes `rows: true`.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn the_agents_list_reads_this_serves_locks() {
@@ -452,6 +507,98 @@ mod tests {
         assert_eq!(names, ["b-live"], "{listed:?}");
         assert_eq!(listed.unread, None);
         assert_eq!(listed.pinned, hylla_work::PINNED_NOT_LISTED);
+        assert_eq!(
+            listed.withheld,
+            [
+                "agent.terminal",
+                "work.assignment_id",
+                "work.state",
+                "work.rank"
+            ],
+            "a serve bound to no name holds no queue's holder name"
+        );
+    }
+
+    /// A serve bound under `name`, holding its live lock in `sessions`.
+    fn bound(sessions: &std::path::Path, name: &str) -> crate::board_channel::BoardChannel {
+        crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            hylla_work::Author::new(name).expect("author"),
+            None,
+        )
+        .holding(hylla_settings::claim_board_name(sessions, name).expect("claim"))
+    }
+
+    /// It fails when the holder's name is read as written and not as the name it means now, so
+    /// the holder, renamed, loses its rows' standing.
+    /// Red: in `agents_detail`, `names.current(&queue.holds_by)` becomes `&queue.holds_by`.
+    #[tokio::test]
+    async fn the_holder_under_its_current_name_reads_rows_standing() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let sessions = dir.path().join("board-sessions");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings.seed_default_board_queue().await.expect("queue");
+        let holds_by = settings
+            .board_queue()
+            .await
+            .expect("read")
+            .expect("declared")
+            .holds_by;
+        settings
+            .board_aliases_set(
+                &sessions,
+                &hylla_settings::BoardAliases {
+                    aliases: [(holds_by, "holder-now".to_owned())].into_iter().collect(),
+                },
+            )
+            .await
+            .expect("alias");
+        let detail = server()
+            .await
+            .with_settings(settings.clone())
+            .with_board_channel(bound(&sessions, "holder-now"))
+            .agents_detail(&settings)
+            .await
+            .expect("detail");
+        assert_eq!(
+            detail,
+            AgentsDetail {
+                terminal: false,
+                rows: true,
+            }
+        );
+    }
+
+    /// It fails when a bound serve on a board that declares no queue is given rows' standing,
+    /// so with no holder at all every session reads them. The control declares the queue and
+    /// the same serve, bound under its holder's name, reads them.
+    /// Red: in `agents_detail`, `None => false` becomes `None => true`.
+    #[tokio::test]
+    async fn with_no_queue_no_serve_reads_rows_standing() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let sessions = dir.path().join("board-sessions");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let holds_by = hylla_settings::shipped_board_queue()
+            .expect("the seed")
+            .holds_by;
+        let server = server()
+            .await
+            .with_settings(settings.clone())
+            .with_board_channel(bound(&sessions, &holds_by));
+        let none = server.agents_detail(&settings).await.expect("detail");
+        assert_eq!(
+            none,
+            AgentsDetail {
+                terminal: false,
+                rows: false,
+            }
+        );
+        settings.seed_default_board_queue().await.expect("queue");
+        let declared = server.agents_detail(&settings).await.expect("detail");
+        assert!(
+            declared.rows,
+            "control: the holder reads them once a queue is declared"
+        );
     }
 
     /// It fails when a refusal maps to another code, or a caller's refusal is reported as

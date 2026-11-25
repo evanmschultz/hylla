@@ -37,10 +37,16 @@ shares `settings.db`.
 
 ## Who is running now
 
-`hylla board agents` (add `--json` for every field), or the orch tool `hylla_board_agents`, lists the agents running now, sorted by name.
+`hylla board agents` (add `--json` for every field), or the tool `hylla_board_agents`, lists the agents running now, sorted by name. Every session whose limit keeps the tool reads who is alive: the shipped board-agent, builder, planner and orchestrator limits keep it.
 
 - An agent is listed while a running program holds its name's lock, under any name it goes by.
-- Each entry gives the name, the agent record that holds it when one does (short id, type, state, terminal), and the queue row it is on now (card key and title, duty, state, rank).
+- Each entry gives the name, the agent record that holds it when one does (short id, type, state, terminal), and the queue row it is on now (card key and title, duty, assignment id, state, rank).
+- A serve cannot read its caller's limit, so the tool goes by what the serve can read:
+  - The terminal goes to no caller of the tool. No shipped limit keeps `hylla_terminal_list`.
+  - A row's assignment id, state and rank go only to a serve that holds the board queue's `holds_by` name by its live lock, whatever its limit keeps. The shipped orchestrator limit keeps `hylla_board_queue`; the board-agent, builder and planner limits do not. A session behind any limit that is bound under that name gets them too. Another orchestrator, under another name, does not get them.
+  - The same holds for every entry, the caller's own too. An agent reads its own row whole in `hylla_board_next`.
+  - `withheld` names each field left out. It is then null in every entry, and a null `work` still means no row.
+- The command reads as the person and gives every field; its `withheld` is empty.
 - A row on a card the reader may not see is not named. The command reads as the person, the tool as an agent.
 - Not listed: an agent that ran and runs no more, a name that never ran here, and an agent record alone, whatever its state. No one is shown as gone.
 - An agent pinned to a card takes no lock, so it is not listed. Every answer says so in one line. It is reached on its card.
@@ -71,6 +77,13 @@ shares `settings.db`.
 - With no pick, a comment goes to the default recipients, less any the card took off.
 - With no pick, an answer goes to the asker first, then to that same list.
 - With no pick, a card or comment in a column that is the person's alone names no one.
+- The desktop and the phone send a new card as one with no pick while the person has not
+  changed its To row, unless its column is the person's alone. They send a comment the same
+  way where its To row started from the defaults (on a run's step card, or on a card that
+  names no one but the person whose author is not offered), was not changed, and the card
+  is in a declared column that is not the person's alone; a marked
+  copy's comment is always sent as picked. A row the person changed is sent as picked, also
+  when it is back to the defaults or empty.
 - Anywhere else, a write that would reach no one is refused.
 - A new message to a session is refused only when the session ran and is not
   running now: a lock file is there under one of its names, and no serve holds

@@ -39,8 +39,8 @@ fn stdout(output: &Output) -> String {
 }
 
 /// It fails when the command is not wired to the core's read: a held name is not listed, a
-/// name nobody runs under is, the pinned line is missing, or the list does not empty when the
-/// program holding the name ends.
+/// name nobody runs under is, the pinned line is missing, the person is not given every field,
+/// or the list does not empty when the program holding the name ends.
 #[tokio::test]
 async fn board_agents_lists_a_held_name_and_not_one_nobody_runs_under() {
     let data = tempfile::tempdir().expect("data");
@@ -74,6 +74,11 @@ async fn board_agents_lists_a_held_name_and_not_one_nobody_runs_under() {
     assert_eq!(result["unread"], Value::Null, "{report}");
     assert_eq!(result["pinned"], hylla_work::PINNED_NOT_LISTED, "{report}");
     assert!(result["queue_declared"].is_boolean(), "{report}");
+    assert_eq!(
+        result["withheld"],
+        serde_json::json!([]),
+        "the person reads every field"
+    );
 
     drop(living);
     let after = stdout(&agents(data.path(), &[]));

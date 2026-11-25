@@ -13,8 +13,8 @@ use hylla_settings::{
 };
 use hylla_work::queue_holder::{HolderUnknown, NameLock};
 use hylla_work::{
-    AgentsRunning, Assignment, AssignmentSet, Author, DEVELOPER, DeclaredColumns, NewCard,
-    QueueRules, Reader, Sight, WorkGraph, WorkLimits, WorkNode,
+    AgentsDetail, AgentsRunning, Assignment, AssignmentSet, Author, DEVELOPER, DeclaredColumns,
+    NewCard, QueueRules, Reader, Sight, WorkGraph, WorkLimits, WorkNode,
 };
 use time::OffsetDateTime;
 
@@ -264,7 +264,14 @@ impl Board {
     where
         L: Fn(&[String]) -> NameLock,
     {
-        hylla_work::agents_running(&self.work, &self.settings, sight, lock)
+        self.list_with(sight, AgentsDetail::ALL, lock).await
+    }
+
+    async fn list_with<L>(&self, sight: &Sight, detail: AgentsDetail, lock: L) -> AgentsRunning
+    where
+        L: Fn(&[String]) -> NameLock,
+    {
+        hylla_work::agents_running(&self.work, &self.settings, sight, detail, lock)
             .await
             .expect("read")
     }
@@ -354,6 +361,41 @@ async fn agents_running_a_record_alone_proves_nothing_and_a_lock_alone_does() {
     assert_eq!(read.running[0].agent, None, "no record holds b-bare");
 }
 
+/// It fails when an ended record, which no longer holds its name, is shown for that name while
+/// a program without a record holds its lock, or is shown in place of the record that holds
+/// the name now.
+#[tokio::test]
+async fn agents_running_never_shows_an_ended_record_for_a_held_name() {
+    let board = Board::new().await;
+    board.bind(&["b-again"]).await;
+    let ended = board.started("aaaaaa", "b-again").await;
+    board
+        .settings
+        .agent_record_mark_living(&ended)
+        .await
+        .expect("living");
+    board
+        .settings
+        .agent_record_mark_ended(&ended, at(1_800_000_100))
+        .await
+        .expect("ended");
+
+    let bare = board.list(&agents(), locks(&["b-again"], &[])).await;
+    assert_eq!(names(&bare), ["b-again"], "{bare:?}");
+    assert_eq!(
+        bare.running[0].agent, None,
+        "no record holds b-again: {bare:?}"
+    );
+
+    board.started("bbbbbb", "b-again").await;
+    let read = board.list(&agents(), locks(&["b-again"], &[])).await;
+    assert_eq!(
+        read.running[0].agent.as_ref().map(|a| a.short_id.as_str()),
+        Some("bbbbbb"),
+        "{read:?}"
+    );
+}
+
 /// It fails when a lost record whose lock is not held is listed, or one whose lock is held is
 /// not listed as lost.
 #[cfg(target_os = "macos")]
@@ -401,12 +443,102 @@ async fn agents_running_names_the_current_row_and_no_next_or_waiting_one() {
     assert_eq!(names(&read), ["b-next", "b-on"], "sorted by name");
     assert_eq!(read.running[0].work, None, "b-next has only a next row");
     let work = read.running[1].work.as_ref().expect("b-on is on a row");
-    assert_eq!(work.assignment, row.id);
+    assert_eq!(work.assignment.as_ref(), Some(&row.id));
     assert_eq!(work.card_key, "on");
     assert_eq!(work.card_title, "Title of on");
     assert_eq!(work.duty.as_deref(), Some("build"));
-    assert_eq!(work.state, state(QueueStateMeans::Active));
+    assert_eq!(work.state, Some(state(QueueStateMeans::Active)));
     assert_eq!(work.rank, Some(2));
+}
+
+/// A board with one agent `b-on` running, its record holding the name with a terminal, and
+/// started on a row of rank 2 on card `on` with duty `build`.
+async fn one_running_on_a_row() -> (Board, Assignment) {
+    let board = Board::queued().await;
+    board.bind(&["b-on"]).await;
+    board.started("aaaaaa", "b-on").await;
+    let ready = queue().eligible_columns[0].clone();
+    let on = board.card("on", &ready).await;
+    let row = board.assign(&on, Some("build"), "b-on", 2).await;
+    let row = board.start("b-on", &row).await;
+    (board, row)
+}
+
+/// Each of the four details gives exactly its fields and leaves the rest `None`, in every
+/// entry, and says what it left out; the name, the record's short id, type and state, and the
+/// row's card and duty are given under every detail.
+///
+/// It fails when the read ignores the detail: a terminal or a row's assignment id, state or rank
+/// reaches a reader whose detail leaves it out, or is missing for one whose detail gives it.
+/// Red: in `agents_running`, `terminal: record.agent.terminal.filter(|_| detail.terminal)`
+/// becomes `terminal: record.agent.terminal`; or `assignment: detail.rows.then_some(row.id)`
+/// becomes `assignment: Some(row.id)`.
+#[tokio::test]
+async fn agents_running_gives_each_detail_exactly_its_fields() {
+    let (board, row) = one_running_on_a_row().await;
+    for (terminal, rows) in [(true, true), (true, false), (false, true), (false, false)] {
+        let detail = AgentsDetail { terminal, rows };
+        let read = board
+            .list_with(&agents(), detail, locks(&["b-on"], &[]))
+            .await;
+        let what = format!("terminal {terminal}, rows {rows}: {read:?}");
+        assert_eq!(read.detail, detail, "{what}");
+        assert_eq!(names(&read), ["b-on"], "{what}");
+        let agent = read.running[0].agent.as_ref().expect("its record");
+        assert_eq!(
+            (
+                agent.short_id.as_str(),
+                agent.type_name.as_str(),
+                agent.state
+            ),
+            ("aaaaaa", "builder", AgentState::Starting),
+            "{what}"
+        );
+        assert_eq!(
+            agent.terminal.as_deref(),
+            terminal.then_some("term-aaaaaa"),
+            "{what}"
+        );
+        let work = read.running[0].work.as_ref().expect("its row");
+        assert_eq!(
+            (work.card_key.as_str(), work.card_title.as_str()),
+            ("on", "Title of on"),
+            "{what}"
+        );
+        assert_eq!(work.duty.as_deref(), Some("build"), "{what}");
+        assert_eq!(work.assignment.as_ref(), rows.then_some(&row.id), "{what}");
+        assert_eq!(
+            work.state,
+            rows.then(|| state(QueueStateMeans::Active)),
+            "{what}"
+        );
+        assert_eq!(work.rank, rows.then_some(2), "{what}");
+    }
+}
+
+/// What a detail says it leaves out, by the names every client gives the fields.
+///
+/// It fails when a field left out is not named, or one given is: a client could not then tell
+/// a field left out from an empty one.
+#[test]
+fn a_detail_names_the_fields_it_leaves_out() {
+    let named = |terminal, rows| AgentsDetail { terminal, rows }.withheld();
+    assert_eq!(named(true, true), Vec::<&str>::new());
+    assert_eq!(AgentsDetail::ALL.withheld(), Vec::<&str>::new());
+    assert_eq!(named(false, true), ["agent.terminal"]);
+    assert_eq!(
+        named(true, false),
+        ["work.assignment_id", "work.state", "work.rank"]
+    );
+    assert_eq!(
+        named(false, false),
+        [
+            "agent.terminal",
+            "work.assignment_id",
+            "work.state",
+            "work.rank"
+        ]
+    );
 }
 
 /// It fails when a row on a card the reader may not see is named to an agent's sight, or not

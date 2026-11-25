@@ -881,7 +881,7 @@ async fn history_control_card_never_private_shows_every_version() {
 }
 
 /// Born in Drafts as A, edited to B, sent. B is the card as sent, which an agent
-/// reads (DL-574 item 3). A was never sent: reading it is the leak.
+/// reads. A was never sent: reading it is the leak.
 #[tokio::test]
 async fn history_a_text_replaced_before_sending_is_not_shown() {
     let mut rig = Rig::new().await;
@@ -3204,7 +3204,8 @@ async fn private_era_title_or_text_edit_with_a_file_says_only_those_words_limit(
 
 /// Limit: the mark hides the names on an
 /// agent's read and does not remove them. They stay in the stored row, because
-/// DL-694 reads what a card took off from there. An agent's route is what hides
+/// what a card took off is read back from them, as
+/// `hylla_work::PRIVATE_RECIPIENTS_WORDS` says. An agent's route is what hides
 /// them, so a route reading the change past `change_wire` would show them.
 #[tokio::test]
 async fn private_era_limit_marked_line_keeps_its_names_in_storage() {
@@ -3552,8 +3553,9 @@ const NO_LINE_ROUTES: [&str; 28] = [
 /// `BoardQueueOutput` carries assignment fields and a card's key/version, not
 /// its title, body or thread. Its note is the assignment's, not a comment.
 /// `BoardAgentsOutput` carries names, agent records and, for the row each agent is on, a
-/// card's key and title and the row's duty, state and rank, only for a row the sight sees;
-/// never a thread line. The work crate's tests of that read prove its sight on real files.
+/// card's key and title, the row's duty, and its assignment id, state and rank where the serve
+/// gives them, only for a row the sight sees; never a thread line. The work crate's tests of
+/// that read prove its sight on real files.
 /// `queue_tools_hide_private_assignments_beside_visible_controls` exercises the
 /// other four handlers on real files; the thread-line walk is not their output oracle.
 const QUEUE_NO_LINE_ROUTES: [&str; 5] = [
