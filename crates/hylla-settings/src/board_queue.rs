@@ -677,6 +677,72 @@ mod tests {
         assert_eq!(keys(&raw.value), first);
     }
 
+    /// A declaration as a build before `moves_into` stored it, read and written back by this
+    /// program, still decodes under that build's shape, which refuses unknown fields, and to
+    /// the same values: with a list of holder patterns, and with one holder name.
+    /// Red: on `BoardQueue::moves_into`, delete `skip_serializing_if = "Option::is_none"`.
+    #[tokio::test]
+    async fn a_row_stored_before_moves_into_still_reads_by_that_builds_shape() {
+        /// The stored shape before `moves_into`: a frozen copy, unknown fields refused.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Before {
+            states: Vec<StateBefore>,
+            eligible_columns: Vec<String>,
+            released_columns: Vec<String>,
+            quiet_seconds: u32,
+            owed_check_seconds: u32,
+            triggers: Vec<String>,
+            writes_as: String,
+            holds_by: HoldsBefore,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct StateBefore {
+            name: String,
+            means: String,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(untagged)]
+        enum HoldsBefore {
+            Name(String),
+            Patterns(Vec<String>),
+        }
+        const STORED: [&str; 2] = [
+            r#"{"states":[{"name":"queued","means":"waiting"},{"name":"started","means":"active"},
+                {"name":"blocked","means":"held"},{"name":"done","means":"finished"}],
+                "eligible_columns":["ready","running"],"released_columns":["done"],
+                "quiet_seconds":3600,"owed_check_seconds":300,
+                "triggers":["assigned","available","finished","released","owed_check"],
+                "writes_as":"queue","holds_by":["orch","orch{n}"]}"#,
+            r#"{"states":[{"name":"queued","means":"waiting"},{"name":"started","means":"active"},
+                {"name":"blocked","means":"held"},{"name":"done","means":"finished"}],
+                "eligible_columns":["ready","running"],"released_columns":["done"],
+                "quiet_seconds":900,"owed_check_seconds":120,
+                "triggers":["assigned","finished","released"],
+                "writes_as":"queue","holds_by":"orch"}"#,
+        ];
+        for stored in STORED {
+            let row: serde_json::Value = serde_json::from_str(stored).expect("JSON");
+            let before: Before = serde_json::from_value(row.clone()).expect("the shape before");
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            db.setting_set(BOARD_QUEUE_KEY, &row).await.expect("store");
+            let read = db.board_queue().await.expect("reads").expect("declared");
+            assert_eq!(read.moves_into, None, "{stored}");
+            db.setting_set(BOARD_QUEUE_KEY, &serde_json::to_value(&read).expect("JSON"))
+                .await
+                .expect("write back");
+            let raw = db
+                .setting_get(BOARD_QUEUE_KEY)
+                .await
+                .expect("read")
+                .expect("stored");
+            let after: Before = serde_json::from_value(raw.value.clone())
+                .unwrap_or_else(|e| panic!("the shape before refuses {}: {e}", raw.value));
+            assert_eq!(after, before, "{}", raw.value);
+        }
+    }
+
     /// The seed gives a new store the move into `running`.
     /// Red: in `seed/board_queue.json`, delete the `moves_into` line.
     #[tokio::test]
