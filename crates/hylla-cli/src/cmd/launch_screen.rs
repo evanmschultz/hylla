@@ -1556,24 +1556,25 @@ mod tests {
         KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL)
     }
 
-    /// The words the core lists `orch` with: it names no start profile.
-    const ORCH_WORDS: &str = "agent type \"orch\" names no start profile, so it has no start line";
+    /// The words the core lists `no-line` with: it names no start profile.
+    const NO_LINE_WORDS: &str =
+        "agent type \"no-line\" names no start profile, so it has no start line";
 
-    /// A type the core lists: with `profile`, or with no profile and `ORCH_WORDS`.
+    /// A type the core lists: with `profile`, or with no profile and `NO_LINE_WORDS`.
     fn launch_type(name: &str, profile: Option<&str>) -> LaunchType {
         LaunchType {
             name: name.to_owned(),
             profile: profile.map(str::to_owned),
             naming_rule: "{type}{n}".to_owned(),
-            not_startable: profile.is_none().then(|| ORCH_WORDS.to_owned()),
+            not_startable: profile.is_none().then(|| NO_LINE_WORDS.to_owned()),
         }
     }
 
-    /// `builder` and `researcher` start with a profile; `orch` has none.
+    /// `builder` and `researcher` start with a profile; `no-line` has none.
     fn screen() -> Screen {
         Screen::new(vec![
             launch_type("builder", Some("claude-code")),
-            launch_type("orch", None),
+            launch_type("no-line", None),
             launch_type("researcher", Some("claude-code")),
         ])
     }
@@ -1704,16 +1705,16 @@ mod tests {
     /// delete the `if let Some(words) = &row.not_startable { .. }` that draws the core's words.
     #[test]
     fn a_type_the_core_refuses_cannot_be_picked() {
-        let words = "stopped at the start line: agent type orch names no start profile";
+        let words = "stopped at the start line: agent type no-line names no start profile";
         let mut screen = screen();
-        assert!(drawn(&screen, 80, 24).contains(ORCH_WORDS));
+        assert!(drawn(&screen, 80, 24).contains(NO_LINE_WORDS));
         assert_eq!(screen.on_key(letter('j')), Next::Stay);
         match screen.on_key(key(KeyCode::Enter)) {
             Next::Preview(request) => {
-                assert_eq!(request.type_name, "orch");
+                assert_eq!(request.type_name, "no-line");
                 assert_eq!(request.prompt, None);
             }
-            other => panic!("expected the core to be asked about orch, got {other:?}"),
+            other => panic!("expected the core to be asked about no-line, got {other:?}"),
         }
         screen.on_answer(Answer::Refused(words.to_owned()));
         assert_eq!(screen.step(), Step::Pick);
@@ -2206,14 +2207,14 @@ mod tests {
     /// Red: in `Screen::on_key`, add `self.note = None;` as its first line.
     #[test]
     fn esc_at_the_list_keeps_the_core_s_refusal() {
-        let words = "stopped at the start line: agent type orch names no start profile";
+        let words = "stopped at the start line: agent type no-line names no start profile";
         let mut screen = screen();
-        for typed in "orc".chars() {
+        for typed in "no-".chars() {
             assert_eq!(screen.on_key(letter(typed)), Next::Stay);
         }
         match screen.on_key(key(KeyCode::Enter)) {
-            Next::Preview(request) => assert_eq!(request.type_name, "orch"),
-            other => panic!("expected the core to be asked about orch, got {other:?}"),
+            Next::Preview(request) => assert_eq!(request.type_name, "no-line"),
+            other => panic!("expected the core to be asked about no-line, got {other:?}"),
         }
         screen.on_answer(Answer::Refused(words.to_owned()));
         assert_eq!(screen.note(), Some(words));

@@ -702,7 +702,7 @@ than falling back on a corpus with no embeddings, a historical pin, a `version_r
 `crates/hylla-mcp/src/tools/search.rs` states outright that an agent predicts the tool's behaviour
 from that string alone.
 
-**The concrete scenario the lens constructed.** A researcher spawn is minted with `version_pin` fixed
+**The concrete scenario the lens constructed.** A `gdd-editor` spawn is minted with `version_pin` fixed
 to a concrete `snapshot:<N>` (lagom pins the concrete wire spelling, never `@LATEST`). An ingest
 advances HEAD past `N` mid-session. Every subsequent `mode` call now returns
 `VectorModeUnsupported{"a historical pin"}`, while the projected description advertises vector search

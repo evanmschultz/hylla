@@ -32,7 +32,7 @@ const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 19] = [
+const BUILDER: [&str; 20] = [
     "hylla_assignment_report",
     "hylla_board_available",
     "hylla_board_columns",
@@ -52,6 +52,7 @@ const BUILDER: [&str; 19] = [
     "hylla_card_history",
     "hylla_card_move",
     "hylla_card_outline",
+    "hylla_question_ask",
 ];
 
 /// A data root with one corpus node, one card, the channel's cadence row and an embedding
@@ -1193,11 +1194,11 @@ async fn corpus_pins_are_refused_where_unused_and_demanded_where_kept() {
 
     let stderr = refused(&fixture.mint(&[
         "--ceiling",
-        "orchestrator",
+        "concept",
         "--serve",
         "unbound",
         "--session",
-        "ke-orch",
+        "ke-concept",
     ]));
     assert!(
         stderr.contains("binds no corpus") && stderr.contains("hylla_"),
@@ -1627,12 +1628,6 @@ async fn the_holders_close_and_repair_pass_the_orchestrator_seal_and_stop_where_
         let entry = entry_of(&fixture.mint(&[
             "--ceiling",
             ceiling,
-            "--artifact-id",
-            ARTIFACT,
-            "--branch",
-            BRANCH,
-            "--version-pin",
-            "@LATEST",
             "--serve",
             "unbound",
             "--board-channel",
@@ -1817,7 +1812,7 @@ async fn a_pin_that_sees_nothing_on_its_own_branch_and_snapshot_is_refused() {
     ] {
         let stderr = refused(&fixture.mint(&[
             "--ceiling",
-            "orchestrator",
+            "concept",
             "--artifact-id",
             ARTIFACT,
             "--branch",
@@ -1853,7 +1848,7 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
         &link,
         &[
             "--ceiling",
-            "orchestrator",
+            "concept",
             "--artifact-id",
             ARTIFACT,
             "--branch",
@@ -1863,7 +1858,7 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
             "--serve",
             "unbound",
             "--session",
-            "ki-orch",
+            "ki-concept",
         ],
     ));
     assert_eq!(entry["command"], canonical, "{entry}");

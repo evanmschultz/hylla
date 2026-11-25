@@ -5177,26 +5177,42 @@ mod tests {
     #[tokio::test]
     async fn a_type_with_no_start_profile_is_listed_with_the_cores_words() {
         let f = fixture().await;
+        let mut no_line = f
+            .settings
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("read")
+            .expect("the shipped builder")
+            .declaration;
+        no_line.name = "no-line".to_owned();
+        no_line.profile = String::new();
+        no_line.model = String::new();
+        f.settings
+            .agent_type_upsert(None, &no_line.stated())
+            .await
+            .expect("a type that names no start profile");
         let types = launch_types(&f.settings).await.expect("the types");
         let found = |name: &str| {
             types
                 .iter()
                 .find(|row| row.name == name)
-                .unwrap_or_else(|| panic!("the shipped type {name}"))
+                .unwrap_or_else(|| panic!("the type {name}"))
                 .clone()
         };
-        let orch = found("orch");
-        assert_eq!(orch.profile, None);
-        let words = orch.not_startable.expect("orch cannot be started");
+        let no_profile = found("no-line");
+        assert_eq!(no_profile.profile, None);
+        let words = no_profile
+            .not_startable
+            .expect("a type with no start profile cannot be started");
         assert!(words.contains("names no start profile"), "{words}");
         let who = LaunchWho::Type {
-            name: "orch".to_owned(),
+            name: "no-line".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
             agent_name: None,
         };
         let err = launch_preview(&f.ask(who, None))
             .await
-            .expect_err("orch has no start line");
+            .expect_err("no-line has no start line");
         assert!(err.to_string().contains(&words), "{err}");
 
         let builder = found("builder");
