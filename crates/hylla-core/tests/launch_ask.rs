@@ -1,0 +1,480 @@
+//! The core's answer to a launch ask, through a real session daemon served in this process with
+//! the core's hook.
+//!
+//! Each check has its own data root in a temporary folder: the daemon's socket, a seeded
+//! settings database, a made-up account whose home holds a stand-in `hylla`, and a stand-in
+//! login shell. Asked for its PATH, the stand-in shell gives a folder of the root that holds a
+//! stand-in of the shipped type's program. As a tab's shell it writes its environment to the root
+//! and runs `/bin/sh`. The stand-in `hylla` writes the words it was started with to the root.
+//! Each check dismisses the tabs its daemon holds, which ends their shells, before its folder is
+//! removed. Every wait is bounded and names what it waited for.
+
+#![cfg(unix)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::future::Future;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use hylla_config::{
+    Account, AccountError, HYLLA_COMMAND, HYLLA_LINK_DIR, TERMINAL_IDENTITY_VAR,
+    TERMINAL_SESSIONS_SOCKET,
+};
+use hylla_core::{AccountFn, PROMPT_FOLDER, core_hook_with_account};
+use hylla_runtime::core_host::{
+    CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, SystemClock,
+};
+use hylla_sessions::serve::{Start, serve_with};
+use hylla_sessions::{
+    AgentLaunchAnswer, AgentLaunchAsk, Config, Daemon, NOT_HOSTED_CODE, agent_launch, dismiss, list,
+};
+use hylla_settings::{AgentRecord, SettingsDb, ShortId};
+
+/// The failure bound of every wait. A passing test never waits this long.
+const BOUND: Duration = Duration::from_secs(10);
+/// The bound of each call to the daemon.
+const CALL: Duration = Duration::from_secs(5);
+/// How long the client waits to connect for a launch. The launch's own bound follows.
+const CONNECT: Duration = Duration::from_secs(5);
+/// How long a dismissed tab's processes have to end.
+const GRACE: Duration = Duration::from_millis(500);
+/// How long a poll waits between two looks.
+const LOOK_GAP: Duration = Duration::from_millis(10);
+/// The host's limits, in the daemon and in the check's own host.
+const LIMITS: HostLimits = HostLimits {
+    longest_sleep: Duration::from_secs(60),
+    piece_limit: Duration::from_secs(120),
+    shutdown_limit: Duration::from_secs(2),
+};
+/// The shipped agent type every launch asks for, by its shown name.
+const TYPE_NAME: &str = "builder";
+/// The name every launch asks for.
+const NAME: &str = "b-ada";
+/// The words every prompt holds, which must reach no line.
+const SECRET: &str = "SECRET-FIRST-WORDS";
+/// The file the stand-in shell writes its environment to, in the root.
+const ENV_FILE: &str = "tab-env";
+/// The file the stand-in `hylla` writes its words to, in the root.
+const ARGS_FILE: &str = "hylla-args";
+/// The variables a shell running a script sets and exports by itself.
+const SHELLS_OWN: [&str; 4] = ["PWD", "SHLVL", "_", "OLDPWD"];
+/// Every variable the launch gives the tab, and no other.
+const LAUNCH_KEYS: [&str; 7] = [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "HYLLA_DATA_DIR",
+    TERMINAL_IDENTITY_VAR,
+];
+
+/// Writes `body` to `path` as a program its owner may run.
+fn program(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().expect("a folder")).expect("make the program's folder");
+    fs::write(path, body).expect("write the program");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make it runnable");
+}
+
+/// The made-up account of a check, whose home and shell are in `root`.
+fn account(root: &Path) -> AccountFn {
+    let home = root.join("home").to_str().expect("a utf-8 root").to_owned();
+    let shell = shell_path(root).to_str().expect("a utf-8 root").to_owned();
+    Arc::new(move || -> Result<Account, AccountError> {
+        Ok(Account {
+            home: home.clone().into(),
+            user: "tester".to_owned(),
+            shell: shell.clone().into(),
+        })
+    })
+}
+
+fn shell_path(root: &Path) -> PathBuf {
+    root.join("bin").join("stand-in-shell")
+}
+
+/// One check's data root, its daemon and a host of the check's own for its settings calls.
+struct Rig {
+    dir: tempfile::TempDir,
+    socket: PathBuf,
+    host: Option<CoreHost>,
+    settings: Option<SettingsDb>,
+}
+
+impl Rig {
+    /// A root with the stand-ins, a seeded settings database when `seeded`, and a daemon
+    /// serving on its socket with the core's hook.
+    fn new(seeded: bool) -> Self {
+        // Short: a unix socket path is capped near 104 bytes on macOS.
+        let dir = tempfile::Builder::new()
+            .prefix("hc")
+            .tempdir()
+            .expect("tempdir");
+        let root = dir.path().to_owned();
+        let root_text = root.to_str().expect("a utf-8 root").to_owned();
+        program(&root.join("bin").join("claude"), "#!/bin/sh\n");
+        program(
+            &shell_path(&root),
+            &format!(
+                "#!/bin/sh\n\
+                 if [ \"$#\" = 1 ] && [ \"$1\" = -l ]; then\n\
+                 /usr/bin/env > \"$HYLLA_DATA_DIR/{ENV_FILE}.tmp\"\n\
+                 /bin/mv \"$HYLLA_DATA_DIR/{ENV_FILE}.tmp\" \"$HYLLA_DATA_DIR/{ENV_FILE}\"\n\
+                 exec /bin/sh\n\
+                 fi\n\
+                 PATH='{root_text}/bin:/usr/bin:/bin'\n\
+                 export PATH\n\
+                 exec /bin/sh -c \"$4\"\n"
+            ),
+        );
+        program(
+            &root.join("home").join(HYLLA_LINK_DIR).join(HYLLA_COMMAND),
+            &format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$@\" > \"$HYLLA_DATA_DIR/{ARGS_FILE}.tmp\"\n\
+                 /bin/mv \"$HYLLA_DATA_DIR/{ARGS_FILE}.tmp\" \"$HYLLA_DATA_DIR/{ARGS_FILE}\"\n"
+            ),
+        );
+        fs::create_dir(root.join("lane")).expect("make the start folder");
+        let host = CoreHost::spawn(
+            CoreRegistry::new(),
+            HostConfig {
+                limits: LIMITS,
+                clock: Arc::new(SystemClock),
+                report: Box::new(|_: HostReport| {}),
+                fork_lock: ForkLock::new(),
+            },
+        )
+        .expect("start the check's own host");
+        let mut rig = Self {
+            socket: root.join(TERMINAL_SESSIONS_SOCKET),
+            dir,
+            host: Some(host),
+            settings: None,
+        };
+        if seeded {
+            let path = format!("{root_text}/settings.db");
+            let settings = rig
+                .block(async move {
+                    let settings = SettingsDb::open(path.as_str()).await?;
+                    settings.seed_default_start_rows().await?;
+                    settings.seed_default_agent_types().await?;
+                    settings.seed_default_terminal_sessions().await?;
+                    Ok::<_, hylla_settings::SettingsError>(settings)
+                })
+                .expect("seed the settings database");
+            rig.settings = Some(settings);
+        }
+        rig.serve(account(&root));
+        rig
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Binds a daemon on the socket and serves it on a thread of its own, with the core's hook.
+    /// The bind comes first, so a client that connects before serving starts waits in the
+    /// socket's queue. It serves until this test process ends.
+    fn serve(&self, account: AccountFn) {
+        let daemon = Daemon::bind(Config {
+            socket: self.socket.clone(),
+            client_write_timeout: CALL,
+            open_timeout: CALL,
+            input_timeout: CALL,
+            relaunch: None,
+        })
+        .expect("bind a daemon");
+        let hook = core_hook_with_account(LIMITS, account);
+        let socket = self.socket.clone();
+        thread::spawn(move || {
+            // WHY: a daemon that stops serving fails the check that talks to it.
+            let _ = serve_with(daemon, &socket, Start::Serve, Some(hook));
+        });
+    }
+
+    /// Runs `work` on the check's own host and waits for its answer.
+    fn block<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> T {
+        let (sent, heard) = mpsc::channel();
+        let host = self.host.as_ref().expect("the check's host");
+        drop(host.handle().spawn(async move {
+            // WHY: the check stopped listening only once it has already failed.
+            let _ = sent.send(work.await);
+        }));
+        heard
+            .recv_timeout(BOUND)
+            .unwrap_or_else(|e| panic!("waited {BOUND:?} for a settings call: {e}"))
+    }
+
+    fn ask(&self, agent_type: &str, name: &str) -> AgentLaunchAsk {
+        AgentLaunchAsk {
+            agent_type: agent_type.to_owned(),
+            name: name.to_owned(),
+            prompt: format!("{SECRET} for the agent\n"),
+            folder: self.root().join("lane").to_str().expect("utf-8").to_owned(),
+            space: None,
+        }
+    }
+
+    /// The answer to `ask` once the daemon's host runs. A daemon whose host has not started
+    /// yet refuses before it makes anything, so its refusals are asked again.
+    fn ask_hosted(&self, ask: &AgentLaunchAsk) -> AgentLaunchAnswer {
+        let deadline = Instant::now() + BOUND;
+        loop {
+            let answer = agent_launch(&self.socket, ask, CONNECT).expect("an answer");
+            let not_hosted = matches!(
+                &answer,
+                AgentLaunchAnswer::Refused { code, .. } if code == NOT_HOSTED_CODE
+            );
+            if !not_hosted {
+                return answer;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the daemon's host did not run within {BOUND:?}"
+            );
+            thread::sleep(LOOK_GAP);
+        }
+    }
+
+    /// The text of `file` in the root, once it is there.
+    fn wait_for(&self, file: &str) -> String {
+        let path = self.root().join(file);
+        let deadline = Instant::now() + BOUND;
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "waited {BOUND:?} for {path:?}");
+            thread::sleep(LOOK_GAP);
+        }
+        fs::read_to_string(&path).expect("read the file")
+    }
+
+    /// The space the tab of `session` is listed in, once the daemon lists it.
+    fn space_of(&self, session: &str) -> Option<String> {
+        let deadline = Instant::now() + BOUND;
+        loop {
+            let listed = list(&self.socket, CALL).expect("a listing");
+            if let Some(tab) = listed.into_iter().find(|tab| tab.session == session) {
+                return tab.space;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waited {BOUND:?} for {session} to be listed"
+            );
+            thread::sleep(LOOK_GAP);
+        }
+    }
+
+    /// The id of the type named `name`.
+    fn type_id(&self, name: &str) -> String {
+        let settings = self.settings.clone().expect("a seeded database");
+        let name = name.to_owned();
+        self.block(async move { settings.agent_type_get_by_name(&name).await })
+            .expect("read the type")
+            .expect("the type is stored")
+            .id
+    }
+
+    /// The record with `short_id`, if there is one.
+    fn record(&self, short_id: &str) -> Option<AgentRecord> {
+        let settings = self.settings.clone().expect("a seeded database");
+        let short_id = ShortId::parse(short_id).expect("a short id");
+        self.block(async move { settings.agent_record_get(&short_id).await })
+            .expect("read the record")
+    }
+
+    /// The names of the files in the private prompt folder.
+    fn prompt_files(&self) -> BTreeSet<String> {
+        match fs::read_dir(self.root().join(PROMPT_FOLDER)) {
+            Ok(entries) => entries
+                .map(|entry| {
+                    entry
+                        .expect("a prompt folder entry")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(e) => panic!("read the prompt folder: {e}"),
+        }
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        // Ends every tab this check's daemon opened, so no shell outlives its folder.
+        if let Ok(listed) = list(&self.socket, CALL) {
+            for tab in listed {
+                let _ = dismiss(&self.socket, &tab.session, GRACE, CALL);
+            }
+        }
+        drop(self.settings.take());
+        if let Some(host) = self.host.take() {
+            // A host that does not stop in time is left to end by itself.
+            let _ = host.shutdown();
+        }
+    }
+}
+
+fn code_of(answer: &AgentLaunchAnswer) -> Option<&str> {
+    match answer {
+        AgentLaunchAnswer::Refused { code, .. } | AgentLaunchAnswer::Undone { code, .. } => {
+            Some(code)
+        }
+        AgentLaunchAnswer::Typed { .. } | AgentLaunchAnswer::Unknown { .. } => None,
+    }
+}
+
+/// It fails when the type's shown name is saved where its id belongs, when the prompt is typed
+/// into the tab's line, or when the prompt file can be read by others. The ask comes from a plain
+/// client of the socket with no board server in between, and is served: the daemon trusts its
+/// own user. A later check by name on the daemon's side must change this test.
+#[test]
+fn a_plain_client_launches_by_the_type_name_and_no_prompt_reaches_the_line() {
+    let rig = Rig::new(true);
+    let answer = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
+    let AgentLaunchAnswer::Typed {
+        short_id,
+        name,
+        session,
+        terminal,
+        ..
+    } = answer
+    else {
+        panic!("the launch was not typed: {answer:?}");
+    };
+    assert_eq!(name, NAME);
+    let id = terminal.expect("a desktop terminal's id");
+    assert_eq!(session, format!("desktop-{id}"));
+
+    let record = rig.record(&short_id).expect("the saved record");
+    assert_eq!(record.agent.type_id, rig.type_id(TYPE_NAME));
+    assert_ne!(record.agent.type_id, TYPE_NAME);
+    assert_eq!(record.agent.terminal.as_deref(), Some(session.as_str()));
+
+    let words = rig.wait_for(ARGS_FILE);
+    assert!(
+        !words.contains(SECRET),
+        "the prompt reached the line: {words}"
+    );
+    let saved = format!("--saved={NAME}");
+    assert!(words.lines().any(|word| word == saved), "{words}");
+    let prompt_file = words
+        .lines()
+        .find_map(|word| word.strip_prefix("--prompt-file="))
+        .unwrap_or_else(|| panic!("no prompt file on the line: {words}"));
+    let mode = fs::metadata(prompt_file)
+        .expect("the prompt file")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "{prompt_file}");
+    let held = fs::read_to_string(prompt_file).expect("read the prompt file");
+    assert!(held.starts_with(SECRET), "the file holds another prompt");
+}
+
+/// It fails when the tab gets a variable the launch did not name, such as one of this process's
+/// own, or misses one it did, or when its data root is not the socket's folder.
+#[test]
+fn the_tab_holds_only_the_launch_environment() {
+    let rig = Rig::new(true);
+    let answer = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
+    assert!(
+        matches!(answer, AgentLaunchAnswer::Typed { .. }),
+        "{answer:?}"
+    );
+    let env = rig.wait_for(ENV_FILE);
+    let pairs: BTreeMap<&str, &str> = env
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    let keys: BTreeSet<&str> = pairs
+        .keys()
+        .copied()
+        .filter(|key| !SHELLS_OWN.contains(key))
+        .collect();
+    assert_eq!(keys, LAUNCH_KEYS.into_iter().collect::<BTreeSet<_>>());
+    let root = rig.root().to_str().expect("utf-8");
+    assert_eq!(pairs.get("HYLLA_DATA_DIR").copied(), Some(root));
+    assert_eq!(pairs.get("TERM").copied(), Some("xterm-256color"));
+    assert_eq!(pairs.get("USER").copied(), Some("tester"));
+}
+
+/// It fails when a launch makes a settings database that is not there, or answers anything but
+/// `settings-missing`.
+#[test]
+fn a_missing_settings_database_is_refused_and_not_made() {
+    let rig = Rig::new(false);
+    let answer = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
+    assert_eq!(code_of(&answer), Some("settings-missing"), "{answer:?}");
+    assert!(
+        !rig.root().join("settings.db").exists(),
+        "the refusal made settings.db"
+    );
+}
+
+/// It fails when a name another agent holds opens a tab or leaves a prompt file before the save
+/// refuses it, or when the refusal is not `name-taken`.
+#[test]
+fn a_taken_name_opens_no_tab_and_leaves_no_prompt_file() {
+    let rig = Rig::new(true);
+    let first = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
+    let AgentLaunchAnswer::Typed { session, .. } = first else {
+        panic!("the first launch was not typed: {first:?}");
+    };
+    let files = rig.prompt_files();
+
+    let second = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
+    assert_eq!(code_of(&second), Some("name-taken"), "{second:?}");
+
+    let listed = list(&rig.socket, CALL).expect("a listing");
+    assert!(
+        listed.iter().all(|tab| tab.session == session),
+        "the refused launch opened a tab: {listed:?}"
+    );
+    assert_eq!(
+        rig.prompt_files(),
+        files,
+        "the refused launch left a prompt file"
+    );
+}
+
+/// It fails when a type name no stored type has is looked up after a terminal id is handed out,
+/// or when the refusal repeats the asked name.
+#[test]
+fn an_unknown_type_is_refused_before_a_terminal_id_is_used() {
+    let rig = Rig::new(true);
+    let answer = rig.ask_hosted(&rig.ask("nope", NAME));
+    assert_eq!(code_of(&answer), Some("no-such-type"), "{answer:?}");
+    let AgentLaunchAnswer::Refused { words, .. } = &answer else {
+        panic!("not a refusal: {answer:?}");
+    };
+    assert!(!words.contains("nope"), "{words}");
+    assert!(
+        !rig.root().join("terminal-ids").exists(),
+        "a terminal id was handed out"
+    );
+}
+
+/// It fails when the tab opens in another space than the one the ask names, or in another space
+/// than `default` when the ask names none.
+#[test]
+fn the_tab_opens_in_the_asked_space_or_in_default() {
+    let rig = Rig::new(true);
+    let plain = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
+    let AgentLaunchAnswer::Typed { session, .. } = plain else {
+        panic!("the launch with no space was not typed: {plain:?}");
+    };
+    assert_eq!(rig.space_of(&session).as_deref(), Some("default"));
+
+    let mut ask = rig.ask(TYPE_NAME, "b-bea");
+    ask.space = Some("work".to_owned());
+    let spaced = rig.ask_hosted(&ask);
+    let AgentLaunchAnswer::Typed { session, .. } = spaced else {
+        panic!("the launch in a space was not typed: {spaced:?}");
+    };
+    assert_eq!(rig.space_of(&session).as_deref(), Some("work"));
+}

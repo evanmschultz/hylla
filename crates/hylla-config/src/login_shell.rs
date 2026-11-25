@@ -22,9 +22,9 @@ const ENV_END: &[u8] = b"\0HYLLA-ENV-END\0";
 pub const PRINT_ENV: &str = "/usr/bin/env -0";
 
 /// How long a shell may take to answer. Startup files that wait on something must not hang
-/// whoever asked.
+/// whoever asked. A caller that bounds a longer wait adds it in.
 #[cfg(unix)]
-const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The places looked, as a refusal names them.
 #[cfg(unix)]
@@ -84,7 +84,16 @@ pub fn search_path() -> Option<std::ffi::OsString> {
 /// What `cmd` printed between the markers, or `None` without both.
 #[cfg(unix)]
 fn between_markers(cmd: &mut Command) -> Option<Vec<u8>> {
-    let out = capture_stdout(cmd, Some(ENV_END))?;
+    between_markers_with(cmd, None)
+}
+
+/// As [`between_markers`], holding `fork_lock` across the start when given.
+#[cfg(unix)]
+fn between_markers_with(
+    cmd: &mut Command,
+    fork_lock: Option<&std::sync::Mutex<()>>,
+) -> Option<Vec<u8>> {
+    let out = capture_with(cmd, Some(ENV_END), fork_lock)?;
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let start = find(&out, ENV_BEGIN)? + ENV_BEGIN.len();
     let len = find(&out[start..], ENV_END)?;
@@ -134,6 +143,29 @@ pub fn terminal_vars(shell: &str, names: &[&str]) -> Option<HashMap<String, Stri
     )
 }
 
+/// The `PATH` a new terminal holds, read from `shell` started as a terminal starts it, with
+/// `env` as its whole environment. Nothing this process holds reaches the shell, so the
+/// answer is the startup files' own. `fork_lock` is held only while the shell starts, so a
+/// process that forks under the same lock waits for that and not for the shell's answer.
+/// `None` when the shell printed nothing readable, no `PATH`, an empty one or one that is not
+/// UTF-8. It first waits for `fork_lock` with no bound, then may block on the shell for up to
+/// [`CAPTURE_TIMEOUT`].
+#[cfg(unix)]
+#[must_use]
+pub fn login_search_path(
+    shell: &str,
+    env: &[(String, String)],
+    fork_lock: &std::sync::Mutex<()>,
+) -> Option<std::ffi::OsString> {
+    let mut cmd = terminal_shell(shell, &print_only(&["PATH"])?);
+    cmd.env_clear().envs(env.iter().cloned());
+    let mut printed = env0_pairs(&between_markers_with(&mut cmd, Some(fork_lock))?);
+    printed
+        .remove("PATH")
+        .filter(|path| !path.is_empty())
+        .map(std::ffi::OsString::from)
+}
+
 /// Ends `child` and reaps it. Both calls may fail only because it already ended, which is the
 /// state wanted.
 #[cfg(unix)]
@@ -150,14 +182,29 @@ fn end(child: &mut std::process::Child) {
 /// its whole life.
 #[cfg(unix)]
 pub fn capture_stdout(cmd: &mut Command, until: Option<&'static [u8]>) -> Option<Vec<u8>> {
+    capture_with(cmd, until, None)
+}
+
+/// As [`capture_stdout`], holding `fork_lock` across the start alone when given. A poisoned
+/// lock is still the lock.
+#[cfg(unix)]
+fn capture_with(
+    cmd: &mut Command,
+    until: Option<&'static [u8]>,
+    fork_lock: Option<&std::sync::Mutex<()>>,
+) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::process::Stdio;
-    use std::sync::mpsc;
+    use std::sync::{PoisonError, mpsc};
 
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
+    let spawned = {
+        let _held = fork_lock.map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner));
+        cmd.spawn()
+    };
+    let mut child = spawned.ok()?;
     let Some(mut stdout) = child.stdout.take() else {
         end(&mut child);
         return None;
@@ -527,6 +574,142 @@ mod tests {
 
             assert_eq!(terminal_vars(&shell, &["APNS_KEY_ID"]), Some(want));
         }
+    }
+
+    /// A stand-in login shell that ignores the command it is given and runs `body` instead.
+    /// macOS has already started it once, so [`CAPTURE_TIMEOUT`] times the shell read, not the
+    /// OS's check of a new file. That start writes nothing.
+    fn path_shell(dir: &Path, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("path-shell");
+        std::fs::write(&path, format!("#!/bin/sh\n{SCRIPT_ADMIT_LINE}{body}\n"))
+            .expect("write the shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        admit(&path, &[ADMIT_ARG]);
+        path.to_str().expect("utf-8").to_owned()
+    }
+
+    /// The shell line that prints `PATH=<value>` between the markers.
+    fn print_path(value: &str) -> String {
+        format!(
+            "/usr/bin/printf '\\000%s\\000' HYLLA-ENV-BEGIN; \
+             /usr/bin/printf 'PATH=%s\\000' {value}; \
+             /usr/bin/printf '\\000%s\\000' HYLLA-ENV-END"
+        )
+    }
+
+    /// It fails when the `PATH` a login shell prints between the markers is not what comes back.
+    #[test]
+    fn the_login_shells_path_comes_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = path_shell(dir.path(), &print_path("/x"));
+        let lock = std::sync::Mutex::new(());
+
+        let got = login_search_path(&shell, &[], &lock);
+
+        assert_eq!(got, Some(std::ffi::OsString::from("/x")));
+    }
+
+    /// It fails when the shell is not asked for `PATH`, or its answer is not read back.
+    #[test]
+    fn the_path_a_login_shell_exports_comes_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = fake_shell(dir.path(), &["PATH=/from-startup", "OTHER=x"]);
+        let lock = std::sync::Mutex::new(());
+
+        let got = login_search_path(&shell, &[], &lock);
+
+        assert_eq!(got, Some(std::ffi::OsString::from("/from-startup")));
+    }
+
+    /// It fails when an empty `PATH`, or none at all, comes back as a value.
+    #[test]
+    fn an_empty_or_missing_path_is_none() {
+        let lock = std::sync::Mutex::new(());
+        for body in [
+            print_path("''"),
+            "/usr/bin/printf '\\000%s\\000' HYLLA-ENV-BEGIN HYLLA-ENV-END".to_owned(),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let shell = path_shell(dir.path(), &body);
+
+            assert_eq!(login_search_path(&shell, &[], &lock), None, "{body}");
+        }
+    }
+
+    /// It fails when the fork lock is held past the shell's start, while its answer is read.
+    #[test]
+    fn the_fork_lock_is_free_while_the_shell_answers() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let started = dir.path().join("started");
+        let release = dir.path().join("release");
+        let shell = path_shell(
+            dir.path(),
+            &format!(
+                ": > '{}'\nwhile [ ! -e '{}' ]; do /bin/sleep 0.02; done\n{}",
+                started.display(),
+                release.display(),
+                print_path("/x")
+            ),
+        );
+
+        let (sent, answer) = mpsc::channel();
+        let asker = std::thread::spawn(move || {
+            // WHY: the receiver is gone only once the test has already failed.
+            let _ = sent.send(login_search_path(&shell, &[], &LOCK));
+        });
+
+        let deadline = Instant::now() + CAPTURE_TIMEOUT;
+        while !started.exists() {
+            assert!(Instant::now() < deadline, "the shell never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lock_deadline = Instant::now() + Duration::from_millis(100);
+        let taken = loop {
+            if let Ok(guard) = LOCK.try_lock() {
+                break Some(guard);
+            }
+            if Instant::now() > lock_deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let free = taken.is_some();
+        drop(taken);
+        std::fs::write(&release, b"").expect("release the shell");
+
+        let got = answer
+            .recv_timeout(CAPTURE_TIMEOUT + Duration::from_secs(5))
+            .expect("the shell answered");
+        asker.join().expect("the asking thread");
+        assert!(free, "the fork lock was held while the shell answered");
+        assert_eq!(got, Some(std::ffi::OsString::from("/x")));
+    }
+
+    /// It fails when the shell inherits this process's environment, or lacks the one given.
+    #[test]
+    fn the_shell_sees_only_the_environment_given() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = path_shell(
+            dir.path(),
+            &format!(
+                "p=$(/usr/bin/printenv PATH)\nh=$(/usr/bin/printenv HOME)\n{}",
+                print_path("\"${p:-none}:${h:-none}\"")
+            ),
+        );
+        let _env = crate::lock_env();
+        let _path = crate::RestoreVar::set("PATH", "/should-not-leak");
+        let lock = std::sync::Mutex::new(());
+        let home = dir.path().display().to_string();
+        let env = [("HOME".to_owned(), home.clone())];
+
+        let got = login_search_path(&shell, &env, &lock);
+
+        assert_eq!(got, Some(std::ffi::OsString::from(format!("none:{home}"))));
     }
 
     /// Three variable names no other test declares, each unset for the test's life. The caller

@@ -14,9 +14,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::proto::{
-    self, AlreadyThere, AttachOnly, Attached, Dismiss, Exited, Handover, HandoverResult, Hello,
-    Identity, InputStalled, Listed, Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL,
-    ProtoError, Refused, Rename, ResetModes, Resize, Tag,
+    self, AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, AttachOnly,
+    Attached, Dismiss, Exited, Handover, HandoverResult, Hello, Identity, InputStalled, Listed,
+    Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename,
+    ResetModes, Resize, Tag,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -1118,6 +1119,64 @@ impl Watch {
             (Tag::Refused, body) => Err(refused(&body)),
             (got, _) => Err(unexpected(Tag::Opened, got)),
         }
+    }
+}
+
+/// Why [`agent_launch`] brought back no answer. What splits the first two is whether the ask
+/// reached the daemon whole: only then may an agent have started.
+#[derive(Debug, thiserror::Error)]
+pub enum AgentLaunchError {
+    /// The ask was not sent whole, or the daemon refused it unread. Nothing was started.
+    #[error("the launch ask did not reach the session daemon; nothing was started: {0}")]
+    NotSent(ClientError),
+    /// The ask was sent whole and no answer came. The agent may have started.
+    #[error("the launch ask was sent and no answer came; the agent may have started: {0}")]
+    MayHaveStarted(ClientError),
+    /// The daemon is too old to read a launch ask, and started nothing.
+    #[error("the session daemon is too old to launch an agent: {0}")]
+    TooOld(String),
+}
+
+/// Asks the daemon on `socket` to launch the agent `ask` describes. Once the ask is sent whole,
+/// each read of the answer waits at most [`AGENT_LAUNCH_BOUND`] with nothing arriving; the answer
+/// is one small frame, so no total is promised beyond that. `connect` bounds the connection and
+/// the sending. It never retries: an ask sent twice could start two agents. A daemon that closes
+/// without an answer, as it does when its handler panicked, reads as
+/// [`AgentLaunchError::MayHaveStarted`].
+pub fn agent_launch(
+    socket: &Path,
+    ask: &AgentLaunchAsk,
+    connect: Duration,
+) -> Result<AgentLaunchAnswer, AgentLaunchError> {
+    let mut conn = Conn::connect(socket, connect).map_err(AgentLaunchError::NotSent)?;
+    conn.write_json(Tag::AgentLaunch, ask)
+        .map_err(|e| unsent_launch(too_old(e, Tag::AgentLaunch)))?;
+    // From here on the daemon may have acted on the ask.
+    let sent = AgentLaunchError::MayHaveStarted;
+    conn.stream
+        .set_read_timeout(Some(AGENT_LAUNCH_BOUND))
+        .map_err(|e| sent(ClientError::Proto(e.into())))?;
+    conn.timeout = AGENT_LAUNCH_BOUND;
+    match conn.frame() {
+        Ok((Tag::AgentLaunched, body)) => {
+            proto::parse(Tag::AgentLaunched, &body).map_err(|e| sent(ClientError::Proto(e)))
+        }
+        // A daemon refuses only a connection it did not act on.
+        Ok((Tag::Refused, body)) => Err(unsent_launch(too_old(refused(&body), Tag::AgentLaunch))),
+        Ok((got, _)) => Err(sent(unexpected(Tag::AgentLaunched, got))),
+        // A daemon of another protocol reads nothing past the `Hello`.
+        Err(mismatch @ ClientError::ProtocolMismatch { .. }) => {
+            Err(AgentLaunchError::NotSent(mismatch))
+        }
+        Err(e) => Err(sent(e)),
+    }
+}
+
+/// An error from before the daemon acted on a launch ask: too old, or not sent.
+fn unsent_launch(e: ClientError) -> AgentLaunchError {
+    match e {
+        ClientError::NotSupported(why) => AgentLaunchError::TooOld(why),
+        other => AgentLaunchError::NotSent(other),
     }
 }
 

@@ -16,6 +16,11 @@
 //! the tab in the daemon and types the launch command. [`SettingsStarts`] gives that launch the
 //! agents' records in the settings database (`hylla-settings`), through the runtime's own draw.
 //!
+//! The hook also sets the daemon's launch handler. A launch ask that reaches the daemon's socket
+//! opens a tab and launches an agent of a stored type in it, through that same launch, while the
+//! core's host runs; it is refused while none runs. The daemon serves only its own user, so the
+//! handler takes no name as a permission.
+//!
 //! The installed app and its daemon program call these entries. Both are built so panics unwind,
 //! and refuse to compile otherwise: in a build with `panic = "abort"`, a panic in the core ends
 //! the daemon and every terminal with it.
@@ -29,6 +34,8 @@
 
 #[cfg(unix)]
 mod entry;
+#[cfg(unix)]
+mod launch_ask;
 #[cfg(unix)]
 mod launch_in_tab;
 #[cfg(unix)]
@@ -56,4 +63,10 @@ pub use settings_starts::{
 
 #[cfg(unix)]
 #[doc(hidden)]
-pub use entry::{Backoff, HostState, KeptHost, SpawnFn, core_hook_with, kept_host, kept_host_with};
+pub use entry::{
+    Backoff, HostState, KeptHost, SpawnFn, core_hook_with, core_hook_with_account, kept_host,
+    kept_host_with,
+};
+#[cfg(unix)]
+#[doc(hidden)]
+pub use launch_ask::AccountFn;
