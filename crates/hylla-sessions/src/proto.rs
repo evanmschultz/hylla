@@ -4,6 +4,7 @@
 //! re-encoded on the way through.
 
 use std::io::{self, Read, Write};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -202,6 +203,16 @@ pub enum Tag {
     /// and announced, never in neither, so a client keeps one entry per
     /// `session`.
     Opened = 37,
+    /// Client → daemon, the request after `Hello`: [`AgentLaunchAsk`]; the
+    /// daemon hands it to the launch handler its host set, answers
+    /// [`Tag::AgentLaunched`] and closes. A daemon with no handler answers a
+    /// refusal coded [`NOT_HOSTED_CODE`] and starts nothing. A daemon that
+    /// predates it cannot read the tag and refuses the connection, so it
+    /// starts nothing.
+    AgentLaunch = 47,
+    /// Daemon → client, the whole answer to [`Tag::AgentLaunch`]:
+    /// [`AgentLaunchAnswer`], then the connection closes.
+    AgentLaunched = 48,
 }
 
 impl Tag {
@@ -224,6 +235,8 @@ impl Tag {
             35 => Self::Watch,
             36 => Self::Watching,
             37 => Self::Opened,
+            47 => Self::AgentLaunch,
+            48 => Self::AgentLaunched,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -530,6 +543,65 @@ pub struct Refused {
     pub message: String,
 }
 
+/// Start an agent of a type in a new tab. No `Debug`: the prompt must never
+/// reach a log line or an error's words.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLaunchAsk {
+    /// The agent type's shown name, never its id.
+    pub agent_type: String,
+    /// The name the agent is known by.
+    pub name: String,
+    /// What the agent is told first.
+    pub prompt: String,
+    /// The absolute folder the agent starts in.
+    pub folder: String,
+    /// The space the tab opens in; `None` leaves the choice to the handler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// What became of an [`AgentLaunchAsk`]. It holds no prompt, so it may be
+/// logged. `words` is for a person, `code` for a program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AgentLaunchAnswer {
+    /// The launch line was typed into the new tab.
+    Typed {
+        short_id: String,
+        name: String,
+        session: String,
+        terminal: Option<u32>,
+        words: String,
+    },
+    /// The tab was opened, and whether the agent started is not known.
+    Unknown {
+        short_id: String,
+        name: String,
+        session: String,
+        words: String,
+    },
+    /// Nothing was started.
+    Refused { code: String, words: String },
+    /// The launch failed after its record was saved, and was taken back as
+    /// far as the two flags say.
+    Undone {
+        code: String,
+        words: String,
+        short_id: String,
+        record_removed: bool,
+        prompt_file_removed: bool,
+    },
+}
+
+/// How long a client waits, with nothing arriving, for the answer to a sent
+/// [`AgentLaunchAsk`]: the bound of each read, not of the whole answer. Every
+/// bound of the launch itself must add up to less.
+pub const AGENT_LAUNCH_BOUND: Duration = Duration::from_secs(60);
+
+/// The code of the refusal a daemon whose host set no launch handler answers.
+pub const NOT_HOSTED_CODE: &str = "core-not-hosted";
+
 /// The size the shell's terminal now has, in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resize {
@@ -756,6 +828,94 @@ mod tests {
             (35, 36, 37)
         );
         assert_eq!(Tag::from_byte(38), None);
+    }
+
+    /// It fails when a tag of the launch is not read back as itself, when one
+    /// takes a byte another tag already has, or when the first byte after
+    /// them is read as a tag.
+    #[test]
+    fn the_launch_tags_read_back_and_the_first_free_byte_is_not_a_tag() {
+        let tags = [Tag::AgentLaunch, Tag::AgentLaunched];
+        for tag in tags {
+            assert_eq!(Tag::from_byte(tag as u8), Some(tag));
+        }
+        assert_eq!(tags.map(|tag| tag as u8), [47, 48]);
+        assert_eq!(Tag::from_byte(49), None);
+    }
+
+    /// It fails when an ask loses or swaps a field on the way through the
+    /// wire, when no space is written as a key, when an ask without a space
+    /// does not read, or when an unknown key is read rather than refused.
+    #[test]
+    fn a_launch_ask_round_trips_and_refuses_an_unknown_key() {
+        let plain = br#"{"agent_type":"builder","name":"b-ada","prompt":"p","folder":"/abs/lane"}"#;
+        let ask: AgentLaunchAsk = parse(Tag::AgentLaunch, plain).unwrap();
+        assert_eq!(
+            (
+                ask.agent_type.as_str(),
+                ask.name.as_str(),
+                ask.prompt.as_str(),
+                ask.folder.as_str(),
+                ask.space.as_deref(),
+            ),
+            ("builder", "b-ada", "p", "/abs/lane", None)
+        );
+        assert_eq!(serde_json::to_vec(&ask).unwrap(), plain.to_vec());
+
+        let spaced = AgentLaunchAsk {
+            space: Some("work".into()),
+            ..ask
+        };
+        let sent = serde_json::to_vec(&spaced).unwrap();
+        let read: AgentLaunchAsk = parse(Tag::AgentLaunch, &sent).unwrap();
+        assert_eq!(read.space.as_deref(), Some("work"));
+
+        let unknown = br#"{"agent_type":"b","name":"n","prompt":"p","folder":"/f","Prompt":"x"}"#;
+        assert!(parse::<AgentLaunchAsk>(Tag::AgentLaunch, unknown).is_err());
+    }
+
+    /// It fails when an answer is not written with its outcome as a word, or
+    /// when an answer loses a field on the way through the wire.
+    #[test]
+    fn a_launch_answer_names_its_outcome_and_round_trips() {
+        let typed = AgentLaunchAnswer::Typed {
+            short_id: "k3f9".into(),
+            name: "b-ada".into(),
+            session: "desktop-57".into(),
+            terminal: Some(57),
+            words: "w".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&typed).unwrap(),
+            r#"{"outcome":"typed","short_id":"k3f9","name":"b-ada","session":"desktop-57","terminal":57,"words":"w"}"#
+        );
+        let answers = [
+            typed,
+            AgentLaunchAnswer::Unknown {
+                short_id: "k3f9".into(),
+                name: "b-ada".into(),
+                session: "desktop-57".into(),
+                words: "w".into(),
+            },
+            AgentLaunchAnswer::Refused {
+                code: NOT_HOSTED_CODE.into(),
+                words: "w".into(),
+            },
+            AgentLaunchAnswer::Undone {
+                code: "launch-undone".into(),
+                words: "w".into(),
+                short_id: "k3f9".into(),
+                record_removed: true,
+                prompt_file_removed: false,
+            },
+        ];
+        for answer in answers {
+            let sent = serde_json::to_vec(&answer).unwrap();
+            assert_eq!(
+                parse::<AgentLaunchAnswer>(Tag::AgentLaunched, &sent).unwrap(),
+                answer
+            );
+        }
     }
 
     #[test]

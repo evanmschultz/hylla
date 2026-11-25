@@ -11,6 +11,8 @@ pub mod client;
 pub mod daemon;
 #[cfg(unix)]
 mod exits;
+#[cfg(all(unix, debug_assertions))]
+mod fixture;
 #[cfg(unix)]
 pub mod handover;
 pub mod ids;
@@ -32,8 +34,8 @@ pub mod terminals;
 
 #[cfg(unix)]
 pub use client::{
-    Client, ClientError, Created, Event, Parts, Watch, dismiss, handover, identify, list,
-    list_closed, rename, reset_modes, set_owner, watch,
+    AgentLaunchError, Client, ClientError, Created, Event, Parts, Watch, agent_launch, dismiss,
+    handover, identify, list, list_closed, rename, reset_modes, set_owner, watch,
 };
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
@@ -41,8 +43,9 @@ pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 pub use process::ClosingSession;
 #[cfg(unix)]
 pub use proto::{
-    AlreadyThere, Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open,
-    Owner, PROTOCOL, Resize,
+    AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, Attached, Exited,
+    Handover, HandoverResult, Identity, InputStalled, Listed, NOT_HOSTED_CODE, Open, Owner,
+    PROTOCOL, Resize,
 };
 #[cfg(unix)]
 pub use pty::{fork_lock, wait_exited};

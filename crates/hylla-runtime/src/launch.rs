@@ -8,16 +8,17 @@
 //! The order, and what each stop leaves:
 //! 1. On a new start, a name the person gave is checked first. The start line is checked, with
 //!    that name or a stand-in in the name's place and stand-ins for the rest the save makes, and
-//!    the program word is found on the caller's search path. On a saved start the record is read
+//!    the line's first word is found on the caller's search path: the program word, or the
+//!    first wrapper when wrapper words stand before it. On a saved start the record is read
 //!    first.
 //! 2. A new start draws and saves its record: its short id, and the name given or one drawn by
 //!    the type's rule. So a name that is taken never costs the prompt file.
 //! 3. A prompt given as a private file is read whole and removed.
 //! 4. The board entry is minted from the record, when the line has a `{board_config}` slot.
 //! 5. The line is filled with the record's values, and the caller is told what starts.
-//! 6. The program starts with no shell, in the record's start folder, with the terminal's input
-//!    and output. From here one owner task holds it: the task binds the record living and waits
-//!    for the program's end, and the launch waits for the task's answer.
+//! 6. The program, or the first wrapper, starts with no shell, in the record's start folder, with
+//!    the terminal's input and output. From here one owner task holds it: the task binds the
+//!    record living and waits for the program's end, and the launch waits for the task's answer.
 //! 7. The owner task marks the record ended.
 //!
 //! Before a record of this launch exists, a stop leaves nothing but the host folder a new start
@@ -153,8 +154,9 @@ pub struct LaunchAsk {
     pub home: Option<PathBuf>,
     /// The host's own Hylla program, which the board entry launches.
     pub program: GateProgram,
-    /// The caller's own search path, in the form of `PATH`. The program word is found through
-    /// it, and through nothing else; `None` finds no program.
+    /// The caller's own search path, in the form of `PATH`. The line's first word, the program
+    /// word or the first wrapper, is found through it, and through nothing else; `None` finds
+    /// no program.
     pub search_path: Option<OsString>,
 }
 
@@ -171,6 +173,9 @@ pub struct LaunchPreview {
     /// Every word of the start line, each with the row it came from. A value the launch makes
     /// later is shown as its slot name in braces.
     pub words: Vec<LineWord>,
+    /// How many words after the before text are wrapper words, which stand before the program
+    /// word.
+    pub wrappers: usize,
     /// The index in `words` where the caller's extra words go; `None` puts them at the end.
     pub extra_at: Option<usize>,
     /// Whether the type's start profile has a place for a first prompt, given or not.
@@ -187,7 +192,8 @@ pub struct LaunchPreview {
     /// and shows `{prompt}` in its place.
     pub prompt_from_file: Option<PathBuf>,
     /// The file the launch would start, found on the caller's search path as the launch finds
-    /// it, or the core's words for why none would start.
+    /// it, and the words it hands that file when it is a wrapper; or the core's words for why
+    /// none would start.
     pub program: PreviewProgram,
     /// The name the person gave a new start; `None` when the save draws it by the naming rule,
     /// and on a saved start.
@@ -197,10 +203,19 @@ pub struct LaunchPreview {
 /// The file a launch would start, as its preview finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewProgram {
-    /// The absolute path of the file the launch would start.
+    /// The absolute path of the file the launch would start: the program itself.
     Found(PathBuf),
-    /// The core's words for why the launch would start no program: the program is not on the
-    /// search path, or the line gives no child.
+    /// The line is wrapped: the launch would start the first wrapper and hand it words to run
+    /// by its own means. Hylla does not look for those words.
+    Wrapped {
+        /// The absolute path of the first wrapper: the file the launch would start.
+        wrapper: PathBuf,
+        /// The words it is handed before the program's own arguments, in order: the later
+        /// wrapper words, then the program word, each as stored.
+        hands_on: Vec<String>,
+    },
+    /// The core's words for why the launch would start no program: the program or the first
+    /// wrapper is not on the search path, or the line gives no child.
     NoProgram(String),
 }
 
@@ -412,7 +427,7 @@ pub enum LaunchStep {
     Record,
     /// Checking the start line before the record is used.
     Line,
-    /// Finding the program word on the search path.
+    /// Finding the line's first word, the program word or the first wrapper, on the search path.
     Program,
     /// Reading and removing the prompt file.
     PromptFile,
@@ -596,6 +611,15 @@ pub enum LaunchFault {
         /// The program word.
         word: String,
     },
+    /// The first wrapper word was not found as an executable file on the search path.
+    #[error(
+        "no wrapper {word:?} was found on your login shell's PATH; a PATH in the before text is \
+         not searched. Install it, or put its folder on your login shell's PATH"
+    )]
+    WrapperNotFound {
+        /// The first wrapper word.
+        word: String,
+    },
     /// The prompt file was refused or could not be taken.
     #[error(transparent)]
     PromptFile(#[from] PromptFileError),
@@ -741,7 +765,10 @@ pub enum PromptFileFault {
 
 /// The program and its arguments and variables, as the child is started with them.
 pub struct ChildSpec {
-    /// The program word: the first word of the line after the before text.
+    /// The wrapper words that stand before the program word, in order. When there is one, the
+    /// first is the file the child starts, and it is handed [`Self::handed_on`] first.
+    pub wrappers: Vec<String>,
+    /// The program word: the first word of the line after the before text and the wrappers.
     pub program: String,
     /// Every word after the program word, with the caller's extra words in their place.
     pub args: Vec<String>,
@@ -756,6 +783,7 @@ impl std::fmt::Debug for ChildSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<&str> = self.envs.iter().map(|(name, _)| name.as_str()).collect();
         f.debug_struct("ChildSpec")
+            .field("wrappers", &self.wrappers)
             .field("program", &self.program)
             .field("args", &format_args!("<{} words>", self.args.len()))
             .field("envs", &names)
@@ -763,16 +791,31 @@ impl std::fmt::Debug for ChildSpec {
     }
 }
 
+impl ChildSpec {
+    /// The words the first wrapper is handed before [`Self::args`]: the later wrapper words and
+    /// the program word, as stored. Empty when the line has no wrapper: the program itself starts.
+    #[must_use]
+    pub fn handed_on(&self) -> Vec<String> {
+        if self.wrappers.is_empty() {
+            return Vec::new();
+        }
+        let later = self.wrappers.iter().skip(1).cloned();
+        later.chain(std::iter::once(self.program.clone())).collect()
+    }
+}
+
 /// The child that the filled `line` starts for the agent `agent_name`.
 ///
-/// The program word is the first word after the before text. Each before word is split on
+/// The first [`AgentTypeStartLine::wrappers`] words after the before text are the wrapper
+/// words, and the next word is the program word. Each before word is split on
 /// `' '` and then on its first `=`; a value's leading `$HOME` is `home`. The caller's
 /// `extra` words go at the line's `extra_at`, or at the end when it is `None`, so the prompt
 /// keeps its place. [`AGENT_NAME_VAR`] and [`AGENT_TYPE_VAR`] are set last, from the agent's
 /// name and the line's type; a before word that sets either is left out, so each is set once.
 ///
 /// # Errors
-/// [`LaunchFault::LineHasNoProgram`] when the line has no word after its before text;
+/// [`LaunchFault::LineHasNoProgram`] when the line has no program word after its before text
+/// and its wrappers;
 /// [`LaunchFault::BeforeWord`] when a before word is not `NAME=value`;
 /// [`LaunchFault::NoHome`] when a before word uses `$HOME` and `home` is `None` or empty.
 pub fn child_spec(
@@ -781,15 +824,20 @@ pub fn child_spec(
     home: Option<&Path>,
     agent_name: &str,
 ) -> Result<ChildSpec, LaunchFault> {
-    let at = line
+    let start = line
         .words
         .iter()
         .position(|word| matches!(word.source, LineSource::Component(_)))
         .ok_or(LaunchFault::LineHasNoProgram)?;
-    let (before, rest) = line.words.split_at(at);
+    let (before, rest) = line.words.split_at(start);
+    let (wrappers, rest) = rest
+        .split_at_checked(line.wrappers)
+        .ok_or(LaunchFault::LineHasNoProgram)?;
     let Some((program, after)) = rest.split_first() else {
         return Err(LaunchFault::LineHasNoProgram);
     };
+    // The program word's index in the line, from which `extra_at` is read into `args`.
+    let at = start + wrappers.len();
     let mut args: Vec<String> = after.iter().map(|word| word.text.clone()).collect();
     let place = line
         .extra_at
@@ -813,6 +861,7 @@ pub fn child_spec(
     let type_name = line.agent_type.declaration.name.as_str();
     envs.push((AGENT_TYPE_VAR.to_owned(), OsString::from(type_name)));
     Ok(ChildSpec {
+        wrappers: wrappers.iter().map(|word| word.text.clone()).collect(),
         program: program.text.clone(),
         args,
         envs,
@@ -858,9 +907,16 @@ fn executable_file(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// The file the child starts: `spec`'s program word found on the caller's `search_path`. A
-/// before word never changes it, whatever `PATH` it sets on the child.
+/// The file the child starts, found on the caller's `search_path`: `spec`'s first wrapper word
+/// when it has one, else its program word. A word behind a wrapper is not looked for: the
+/// wrapper runs it by its own means. A before word never changes the file, whatever `PATH` it
+/// sets on the child.
 fn program_path(spec: &ChildSpec, search_path: Option<&OsStr>) -> Result<PathBuf, LaunchFault> {
+    if let Some(wrapper) = spec.wrappers.first() {
+        return find_program(wrapper, search_path).ok_or_else(|| LaunchFault::WrapperNotFound {
+            word: wrapper.clone(),
+        });
+    }
     find_program(&spec.program, search_path).ok_or_else(|| LaunchFault::ProgramNotFound {
         word: spec.program.clone(),
     })
@@ -1161,6 +1217,7 @@ fn preview_of(
         type_name: declared.name,
         naming_rule: declared.naming_rule,
         words: line.words,
+        wrappers: line.wrappers,
         extra_at: line.extra_at,
         has_prompt_place: line.has_prompt_place,
         prompt_at,
@@ -1173,30 +1230,36 @@ fn preview_of(
 }
 
 /// What a preview of the filled `line` shows for its program: the file the launch `ask`
-/// would start, or the core's words for why none would start.
+/// would start, with the words it hands that file when it is a wrapper, or the core's words
+/// for why none would start.
 fn preview_program(line: &AgentTypeStartLine, ask: &LaunchAsk) -> PreviewProgram {
     let extra = &ask.extra;
     match line_program(line, extra, ask.home.as_deref(), ask.search_path.as_deref()) {
-        Ok(path) => PreviewProgram::Found(path),
+        Ok((spec, wrapper)) if !spec.wrappers.is_empty() => PreviewProgram::Wrapped {
+            wrapper,
+            hands_on: spec.handed_on(),
+        },
+        Ok((_spec, path)) => PreviewProgram::Found(path),
         Err((_step, fault)) => PreviewProgram::NoProgram(fault.to_string()),
     }
 }
 
-/// The file the filled `line` starts: the line made into a child, with the caller's `extra`
-/// words and `home` folder, and its program word found on `search_path`.
+/// The child the filled `line` makes, with the caller's `extra` words and `home` folder, and
+/// the file it starts, found on `search_path` as [`program_path`] finds it.
 ///
 /// # Errors
 /// At [`LaunchStep::Line`] every fault [`child_spec`] gives; at [`LaunchStep::Program`]
-/// [`LaunchFault::ProgramNotFound`].
+/// [`LaunchFault::ProgramNotFound`] or [`LaunchFault::WrapperNotFound`].
 fn line_program(
     line: &AgentTypeStartLine,
     extra: &[String],
     home: Option<&Path>,
     search_path: Option<&OsStr>,
-) -> Result<PathBuf, (LaunchStep, LaunchFault)> {
+) -> Result<(ChildSpec, PathBuf), (LaunchStep, LaunchFault)> {
     let spec =
         child_spec(line, extra, home, NAME_STAND_IN).map_err(|fault| (LaunchStep::Line, fault))?;
-    program_path(&spec, search_path).map_err(|fault| (LaunchStep::Program, fault))
+    let path = program_path(&spec, search_path).map_err(|fault| (LaunchStep::Program, fault))?;
+    Ok((spec, path))
 }
 
 /// The literal word that ends a program's flags, so every word after it is plain text.
@@ -1237,12 +1300,18 @@ impl LaunchPreview {
         })
     }
 
-    /// The line a person reads for the program: its absolute path, or the core's words for why
-    /// none was found.
+    /// The line a person reads for the program: its absolute path; for a wrapped line the first
+    /// wrapper's path and the words it is handed to run itself; or the core's words for why none
+    /// was found.
     #[must_use]
     pub fn program_line(&self) -> String {
         match &self.program {
             PreviewProgram::Found(path) => format!("program: {}", path.display()),
+            PreviewProgram::Wrapped { wrapper, hands_on } => format!(
+                "program: {}, a wrapper; it is handed \"{}\" to run itself",
+                wrapper.display(),
+                hands_on.join(" ")
+            ),
             PreviewProgram::NoProgram(words) => format!("program: {words}"),
         }
     }
@@ -1265,8 +1334,8 @@ impl LaunchPreview {
     }
 
     /// The lines a person reads, in order: the type and its naming rule or the name given,
-    /// every word with the row it came from, where the extra words go, what the save makes, the
-    /// prompt's file when one holds it, and the program.
+    /// every word with the row it came from, each wrapper word tagged so, where the extra words
+    /// go, what the save makes, the prompt's file when one holds it, and the program.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         let head = match &self.given_name {
@@ -1281,12 +1350,22 @@ impl LaunchPreview {
             ),
         };
         let mut lines = vec![head];
-        for word in &self.words {
+        let wrappers = self
+            .words
+            .iter()
+            .position(|word| matches!(word.source, LineSource::Component(_)))
+            .map_or(0..0, |first| first..first + self.wrappers);
+        for (at, word) in self.words.iter().enumerate() {
             let source = match &word.source {
                 LineSource::Before => "before",
                 LineSource::Component(name) => name.as_str(),
             };
-            lines.push(format!("{source}: {:?}", word.text));
+            let tag = if wrappers.contains(&at) {
+                " (wrapper)"
+            } else {
+                ""
+            };
+            lines.push(format!("{source}{tag}: {:?}", word.text));
         }
         let place = self
             .extra_at
@@ -1314,7 +1393,7 @@ impl LaunchPreview {
     #[must_use]
     pub fn exit_status(&self) -> u8 {
         match self.program {
-            PreviewProgram::Found(_) => 0,
+            PreviewProgram::Found(_) | PreviewProgram::Wrapped { .. } => 0,
             PreviewProgram::NoProgram(_) => 1,
         }
     }
@@ -1427,7 +1506,7 @@ struct Context<'a> {
 impl Context<'_> {
     /// Checks that the filled `line` gives a child, and that its program is on the search path.
     fn check_program(&self, line: &AgentTypeStartLine) -> Result<(), (LaunchStep, LaunchFault)> {
-        line_program(line, self.extra, self.home, self.search_path).map(|_path| ())
+        line_program(line, self.extra, self.home, self.search_path).map(|_child| ())
     }
 }
 
@@ -1494,6 +1573,7 @@ struct Begun {
 /// # Errors
 /// [`LaunchError`], with the step, what was left of the record and the run folder, and the
 /// fault: every refusal [`launch_preview`] gives; [`LaunchFault::ProgramNotFound`];
+/// [`LaunchFault::WrapperNotFound`];
 /// [`LaunchFault::PromptFile`]; [`LaunchFault::HostClaim`]; [`LaunchFault::SessionsFolder`];
 /// [`LaunchFault::Draw`]; [`LaunchFault::Mint`]; [`LaunchFault::Line`] at the fill;
 /// [`LaunchFault::NotText`]; [`LaunchFault::BeforeWord`]; [`LaunchFault::NoHome`];
@@ -1678,9 +1758,10 @@ fn draw_stop_record(err: &AgentStartError) -> RecordState {
 }
 
 /// Reads the starting record that holds `name`, then checks its line, finds the program and
-/// takes the prompt. A stop at the read, or for a missing home folder, leaves the record as
-/// found; every other stop removes it, a signal that `watch` sees after the read too. A signal
-/// it sees right before the prompt file is taken leaves the file unread.
+/// takes the prompt. A stop at the read, for a missing home folder, or for a first wrapper not
+/// on the search path, leaves the record as found; every other stop removes it, a signal that
+/// `watch` sees after the read too. A signal it sees right before the prompt file is taken
+/// leaves the file unread.
 async fn saved_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
@@ -1706,7 +1787,7 @@ async fn saved_start<W: SignalWatch>(
     };
     let line = match checked {
         Ok(line) => line,
-        Err((step, fault @ LaunchFault::NoHome)) => {
+        Err((step, fault @ (LaunchFault::NoHome | LaunchFault::WrapperNotFound { .. }))) => {
             return Err(stop(step, RecordState::LeftAsFound, fault));
         }
         Err((step, fault)) => {
@@ -2088,9 +2169,12 @@ fn wait_failed(short_id: &ShortId, cause: std::io::Error) -> LaunchError {
 }
 
 /// The command that starts the file `program` by its absolute path with `spec`'s arguments and
-/// variables, in `folder`, with the terminal's input and output. No shell reads it.
+/// variables, in `folder`, with the terminal's input and output. No shell reads it. When
+/// `program` is the first wrapper, its arguments start with [`ChildSpec::handed_on`], each
+/// word as stored.
 fn command_of(program: &Path, spec: &ChildSpec, folder: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
+    command.args(spec.handed_on());
     command.args(&spec.args);
     for (name, value) in &spec.envs {
         command.env(name, value);
@@ -2104,7 +2188,7 @@ fn command_of(program: &Path, spec: &ChildSpec, folder: &Path) -> tokio::process
 }
 
 /// The line filled with the record's values and the board entry at `board_config`, made into
-/// the child, and the program's absolute path.
+/// the child, and the absolute path of the file it starts: the program, or the first wrapper.
 async fn child_of(
     context: &Context<'_>,
     begun: &Begun,
@@ -2367,7 +2451,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use hylla_config::{Cascade, DATA_DIR_VAR, Layer, resolve_data_dirs};
-    use hylla_settings::{NewAgentRecord, ProfileName, StartEntry};
+    use hylla_settings::{NewAgentRecord, ProfileName, StartEntry, StartPart};
     use hylla_work::queue_holder::HolderUnknown;
 
     use super::*;
@@ -4748,8 +4832,8 @@ mod tests {
     /// A preview of a new start looks for the program on the ask's search path, as a launch
     /// does, and shows the absolute path of the file that would start.
     ///
-    /// Red: in `preview_program`, change `Ok(path) => PreviewProgram::Found(path),` to
-    /// `Ok(_path) => PreviewProgram::NoProgram(String::new()),`.
+    /// Red: in `preview_program`, change `Ok((_spec, path)) => PreviewProgram::Found(path),` to
+    /// `Ok((_spec, _path)) => PreviewProgram::NoProgram(String::new()),`.
     #[tokio::test]
     async fn a_preview_shows_the_absolute_path_of_the_program_it_found() {
         let f = fixture().await;
@@ -5236,5 +5320,264 @@ mod tests {
         );
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// The core's words for a first wrapper `ful` that is on no search path. In these tests
+    /// `ful` and `ocx` are example wrapper words: each test writes its own stand-in, or none.
+    const WRAPPER_MISSING: &str = "no wrapper \"ful\" was found on your login shell's PATH; a \
+                                   PATH in the before text is not searched. Install it, or put \
+                                   its folder on your login shell's PATH";
+
+    /// Stores `words`, each one literal word, as the words of the start component `component`.
+    async fn wrap(settings: &SettingsDb, component: &str, words: &[&str]) {
+        let words: Vec<Vec<StartPart>> = words
+            .iter()
+            .map(|word| vec![StartPart::Text((*word).to_owned())])
+            .collect();
+        settings
+            .start_component_update(&ProfileName::parse(component).expect("a name"), &words)
+            .await
+            .expect("the wrapped component is stored");
+    }
+
+    /// Puts a stand-in wrapper `word` in `folder` that writes each argument it was given, with
+    /// a NUL after each, into the file `written`, then exits 0.
+    fn recording_wrapper(folder: &Path, word: &str, written: &Path) {
+        let written = written.to_str().expect("utf8");
+        std::fs::create_dir_all(folder).expect("the wrapper's folder");
+        let program = folder.join(word);
+        let script = format!("#!/bin/sh\nprintf '%s\\0' \"$@\" > '{written}'\nexit 0\n");
+        std::fs::write(&program, script).expect("the stand-in wrapper");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in wrapper's mode");
+    }
+
+    /// The arguments a recording stand-in wrote into `written`, in order.
+    fn recorded(written: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(written).expect("the wrapper wrote its arguments");
+        let mut args: Vec<String> = text.split('\0').map(str::to_owned).collect();
+        assert_eq!(
+            args.pop().as_deref(),
+            Some(""),
+            "each argument ends with a NUL"
+        );
+        args
+    }
+
+    /// A new start of the `coder` type, a copy of the builder that runs the shipped codex
+    /// profile, with the prompt `hello` and one extra word.
+    fn coder_start(f: &Fixture) -> LaunchAsk {
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let mut ask = f.ask(who, Some(PromptFrom::Text("hello".to_owned())));
+        ask.extra = vec!["--extra-one".to_owned()];
+        ask
+    }
+
+    /// A wrapped line starts the wrapper by its absolute path, not the program, and hands it
+    /// the program word as stored, the bare word, then the program's arguments, with the extra
+    /// words before the prompt's guard: the place for extra words moves by the wrapper count.
+    ///
+    /// Red: in `command_of`, change `command.args(spec.handed_on());` to
+    /// `command.args(spec.wrappers.iter().skip(1));`. Also red: in `child_spec`, change
+    /// `let at = start + wrappers.len();` to `let at = start;`.
+    #[tokio::test]
+    async fn a_wrapped_line_starts_the_wrapper_and_hands_it_the_bare_program_word() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        wrap(&f.settings, "codex-program", &["ful", "codex"]).await;
+        let written = f.temp.path().join("args");
+        recording_wrapper(&f.bin, "ful", &written);
+        let launched = launch_agent(coder_start(&f), quiet())
+            .await
+            .expect("the launch");
+        assert_eq!(
+            launched.end,
+            ChildEnd::Exited(0),
+            "the wrapper ran, not the program"
+        );
+        let args = recorded(&written);
+        assert_eq!(args.first().map(String::as_str), Some("codex"), "{args:?}");
+        assert_eq!(
+            args[args.len() - 3..],
+            ["--extra-one", "--", "hello"],
+            "{args:?}"
+        );
+    }
+
+    /// Two wrappers stand in order: Hylla starts the first, found on the caller's search path,
+    /// and hands it the second wrapper word and the program word unchanged. Neither later word
+    /// is looked for: here neither is on any search path, and the start goes on.
+    ///
+    /// Red: in `ChildSpec::handed_on`, change `let later = self.wrappers.iter().skip(1).cloned();`
+    /// to `let later = self.wrappers.iter().skip(2).cloned();`. Also red: in `program_path`,
+    /// change `if let Some(wrapper) = spec.wrappers.first() {` to
+    /// `if let Some(wrapper) = spec.wrappers.last() {`.
+    #[tokio::test]
+    async fn two_wrappers_start_the_first_and_later_words_are_not_looked_for() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        wrap(&f.settings, "codex-program", &["ful", "ocx", "codex"]).await;
+        let only = f.temp.path().join("only-the-wrapper");
+        let written = f.temp.path().join("args");
+        recording_wrapper(&only, "ful", &written);
+        let mut ask = coder_start(&f);
+        ask.search_path = Some(only.into_os_string());
+        let launched = launch_agent(ask, quiet()).await.expect("the launch");
+        assert_eq!(launched.end, ChildEnd::Exited(0));
+        let args = recorded(&written);
+        assert_eq!(args[..2], ["ocx", "codex"], "{args:?}");
+        assert_eq!(
+            args[args.len() - 3..],
+            ["--extra-one", "--", "hello"],
+            "{args:?}"
+        );
+    }
+
+    /// A first wrapper not on the search path stops a new start before anything is saved, in
+    /// the exact words.
+    ///
+    /// Red: in `program_path`, change `if let Some(wrapper) = spec.wrappers.first() {` to
+    /// `if let Some(wrapper) = spec.wrappers.get(usize::MAX) {`, so the program is looked for
+    /// and started.
+    #[tokio::test]
+    async fn a_wrapper_missing_on_a_new_start_saves_nothing() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        wrap(&f.settings, "codex-program", &["ful", "codex"]).await;
+        let mut started = false;
+        let err = launch_agent(coder_start(&f), noting(&mut started))
+            .await
+            .expect_err("no wrapper");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Program, &RecordState::NoneSaved)
+        );
+        assert!(
+            matches!(&err.source, LaunchFault::WrapperNotFound { word } if word == "ful"),
+            "{err:?}"
+        );
+        assert_eq!(err.source.to_string(), WRAPPER_MISSING);
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A first wrapper not on the search path, on a saved start, makes no new record, starts
+    /// nothing, and leaves the saved record as it was.
+    ///
+    /// Red: in `saved_start`, change
+    /// `Err((step, fault @ (LaunchFault::NoHome | LaunchFault::WrapperNotFound { .. }))) => {` to
+    /// `Err((step, fault @ LaunchFault::NoHome)) => {`.
+    #[tokio::test]
+    async fn a_wrapper_missing_on_a_saved_start_starts_nothing_and_keeps_the_record() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        wrap(&f.settings, "codex-program", &["ful", "codex"]).await;
+        let short_id = f.save("coder", "coder9").await;
+        let saved = f.record(&short_id).await.expect("the saved record");
+        let who = LaunchWho::Saved {
+            name: "coder9".to_owned(),
+        };
+        let mut started = false;
+        let err = launch_agent(f.ask(who, None), noting(&mut started))
+            .await
+            .expect_err("no wrapper");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Program, &RecordState::LeftAsFound)
+        );
+        assert!(
+            matches!(&err.source, LaunchFault::WrapperNotFound { word } if word == "ful"),
+            "{err:?}"
+        );
+        assert!(!started, "nothing started");
+        assert_eq!(
+            f.record(&short_id).await,
+            Some(saved),
+            "the record is as it was"
+        );
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert_eq!(given.len(), 1, "no new record");
+    }
+
+    /// The preview of a wrapped line names the file Hylla starts, the first wrapper, and the
+    /// words it hands it, tags the wrapper's word line, and exits 0.
+    ///
+    /// Red: in `LaunchPreview::lines`, change `" (wrapper)"` to `""`. Also red: in
+    /// `preview_program`, change `Ok((spec, wrapper)) if !spec.wrappers.is_empty() =>` to
+    /// `Ok((spec, wrapper)) if false =>`.
+    #[tokio::test]
+    async fn a_preview_of_a_wrapped_line_names_the_wrapper_and_what_it_is_handed() {
+        let f = fixture().await;
+        wrap(&f.settings, "claude-program", &["ful", "claude"]).await;
+        stand_in(&f.bin, "ful");
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let prompt = Some(PromptFrom::Text("hello".to_owned()));
+        let call = launch_preview(&f.ask(who, prompt))
+            .await
+            .expect("a preview");
+        assert_eq!(
+            call.program,
+            PreviewProgram::Wrapped {
+                wrapper: f.bin.join("ful"),
+                hands_on: vec!["claude".to_owned()],
+            }
+        );
+        assert_eq!(call.exit_status(), 0);
+        let program = format!(
+            "program: {}, a wrapper; it is handed \"claude\" to run itself",
+            f.bin.join("ful").display()
+        );
+        assert_eq!(call.program_line(), program);
+        let lines = call.lines();
+        let at = lines
+            .iter()
+            .position(|line| line == "claude-program (wrapper): \"ful\"")
+            .expect("the wrapper's tagged line");
+        assert_eq!(lines[at + 1], "claude-program: \"claude\"", "{lines:?}");
+        assert_eq!(lines.last(), Some(&program));
+        let guard = lines
+            .iter()
+            .find(|line| line.starts_with("extra words go before word "))
+            .expect("the place for extra words");
+        assert_eq!(
+            guard,
+            "extra words go before word 11, \"--append-system-prompt\""
+        );
+    }
+
+    /// A preview whose first wrapper is not on the search path says so in the exact words, and
+    /// its exit status is 1.
+    ///
+    /// Red: in `program_path`, change
+    /// `return find_program(wrapper, search_path).ok_or_else(|| LaunchFault::WrapperNotFound {`
+    /// to
+    /// `return find_program(&spec.program, search_path).ok_or_else(|| LaunchFault::WrapperNotFound {`.
+    #[tokio::test]
+    async fn a_preview_with_no_wrapper_on_the_search_path_says_so_and_gives_1() {
+        let f = fixture().await;
+        wrap(&f.settings, "claude-program", &["ful", "claude"]).await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let call = launch_preview(&f.ask(who, None))
+            .await
+            .expect("a miss is no refusal");
+        assert_eq!(
+            call.program,
+            PreviewProgram::NoProgram(WRAPPER_MISSING.to_owned())
+        );
+        assert_eq!(call.program_line(), format!("program: {WRAPPER_MISSING}"));
+        assert_eq!(call.exit_status(), 1);
     }
 }

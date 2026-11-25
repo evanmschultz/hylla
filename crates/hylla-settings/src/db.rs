@@ -263,9 +263,37 @@ pub(crate) struct Connection {
     admission_root: Option<RootAdmission>,
 }
 
+/// The flags of an open that never makes the file: the driver's own flags for a plain open,
+/// less the one that creates.
+fn existing_flags() -> rusqlite::OpenFlags {
+    let mut flags = rusqlite::OpenFlags::default();
+    flags.remove(rusqlite::OpenFlags::SQLITE_OPEN_CREATE);
+    flags
+}
+
 impl Connection {
     pub(crate) fn publication_seam(&self) -> &hylla_sqlite::Conn {
         &self.seam
+    }
+
+    /// Opens the database file at `path` and never makes it: a file that is not there is the
+    /// driver's refusal, and nothing is left at `path`.
+    ///
+    /// # Errors
+    /// The driver's refusal of the open, a missing file among them.
+    pub(crate) async fn open_existing(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref().to_path_buf();
+        let seam = hylla_sqlite::Conn::open(move || {
+            rusqlite::Connection::open_with_flags(path, existing_flags())
+        })
+        .await?;
+        Ok(Self {
+            seam,
+            reader: None,
+            queries: Arc::new(AtomicU64::new(0)),
+            opening_permit: None,
+            admission_root: None,
+        })
     }
 
     /// Opens (creating if absent) the database file at `path`.
@@ -323,9 +351,31 @@ impl Connection {
         path: &Path,
         admitted: Option<(RootAdmission, Duration, Duration)>,
     ) -> Result<(), Error> {
+        self.attach_reader_as(path, admitted, true).await
+    }
+
+    /// [`Connection::attach_reader`] for a file that must already be there: the reader's open
+    /// never makes it.
+    ///
+    /// # Errors
+    /// As [`Connection::attach_reader`], a missing file among them.
+    pub(crate) async fn attach_existing_reader(&mut self, path: &Path) -> Result<(), Error> {
+        self.attach_reader_as(path, None, false).await
+    }
+
+    async fn attach_reader_as(
+        &mut self,
+        path: &Path,
+        admitted: Option<(RootAdmission, Duration, Duration)>,
+        create: bool,
+    ) -> Result<(), Error> {
         let path = path.to_path_buf();
         let open = move || {
-            let conn = rusqlite::Connection::open(path)?;
+            let conn = if create {
+                rusqlite::Connection::open(path)?
+            } else {
+                rusqlite::Connection::open_with_flags(path, existing_flags())?
+            };
             // Refused by SQLite itself, so no read routed here can write.
             conn.pragma_update(None, "query_only", true)?;
             Ok(conn)
