@@ -1561,6 +1561,8 @@ async fn a_builder_that_is_the_rows_assignee_moves_its_card_from_running_to_done
     let moved = &moved["result"]["structuredContent"];
     assert_eq!(moved["column"], "done", "{moved}");
     assert_eq!(moved["author"], "builder-assigned", "{moved}");
+    // The move is the one finishing act: the builder's started row is finished in that write.
+    assert_eq!(moved["finished"], json!([row["assignment_id"]]), "{moved}");
 
     let read = orch.call("hylla_card_get", json!({"card_id": "kc-work"}));
     assert_eq!(
