@@ -38,8 +38,10 @@ use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned
 use crate::util::{self, Listing, list_drained};
 use crate::{AgentTypeRow, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
+mod declaration;
 mod shipped;
 
+pub use declaration::START_COMPONENT_KEY_PREFIX;
 pub(crate) use shipped::{
     START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET, shipped_start_profile_names,
 };
@@ -568,6 +570,13 @@ pub enum StartRowsError {
         profile: ProfileName,
         /// Where the fill stopped and why.
         reason: ArgumentError,
+    },
+    /// A component's declaration, or its name, as a caller typed it, is not one: not JSON of
+    /// the one shape a declaration takes, or no component name. No key-like text is shown.
+    #[error("start component declaration refused: {reason}")]
+    Declaration {
+        /// What is wrong.
+        reason: String,
     },
     /// Storage, reconstruction or contention failure.
     #[error(transparent)]

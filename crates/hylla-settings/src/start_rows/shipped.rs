@@ -913,7 +913,8 @@ fn held_back(refusal: StartRowsError) -> Result<StartRowsHeldBack, SettingsError
         | StartRowsError::ComponentIsYours { .. }
         | StartRowsError::ProfileIsYours { .. }
         | StartRowsError::ResetNeedsComponent { .. }
-        | StartRowsError::Unfilled { .. }) => {
+        | StartRowsError::Unfilled { .. }
+        | StartRowsError::Declaration { .. }) => {
             Err(SettingsError::StartRowRefused(Box::new(refusal)))
         }
     }

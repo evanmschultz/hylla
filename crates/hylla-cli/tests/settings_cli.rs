@@ -1170,3 +1170,36 @@ async fn the_session_pool_is_set_by_field_and_a_row_missing_one_is_repaired() {
         })
     );
 }
+
+/// A start component is read and set by its key: `set` stores the words through the store's
+/// own checks and `get` prints them back whole, in the shape `set` takes. A set that would
+/// break a start profile that names the component is refused, names that profile, and writes
+/// nothing.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, change
+/// `if let Some(name) = key.strip_prefix(START_COMPONENT_KEY_PREFIX) {` to
+/// `if let Some(name) = key.strip_prefix("no such prefix/") {`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_component_is_set_and_read_back_by_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let key = "start_components/claude-program";
+    let wrapped = json!({ "words": [[{ "text": "ful" }], [{ "text": "claude" }]] });
+    let value = wrapped.to_string();
+    let set = json_out(data, &["set", key, value.as_str()]);
+    assert_eq!(set["stored"], wrapped, "{set}");
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], wrapped, "{got}");
+
+    let breaks = json!({ "words": [[{ "text": "-oops" }]] }).to_string();
+    let stderr = refused(data, key, &breaks);
+    assert!(stderr.contains("\"claude-code\""), "{stderr}");
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], wrapped, "a refusal wrote nothing: {got}");
+}

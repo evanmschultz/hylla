@@ -258,8 +258,8 @@ pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
 pub use start_rows::{
     AgentTypeStartLine, AgentTypeStartLineError, LineSource, LineWord, ProfileFault,
-    ProfileFaultKind, StartComponent, StartEntry, StartPart, StartProfile, StartRowsError,
-    StartRowsHeldBack, StartRowsSeed, StartWord,
+    ProfileFaultKind, START_COMPONENT_KEY_PREFIX, StartComponent, StartEntry, StartPart,
+    StartProfile, StartRowsError, StartRowsHeldBack, StartRowsSeed, StartWord,
 };
 pub use terminal_sessions::{
     TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,

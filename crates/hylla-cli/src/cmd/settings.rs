@@ -22,10 +22,10 @@ use hylla_settings::{
     BOARD_SETTLED_KEY, BoardAliases, BoardFreshOrKept, BoardQueue, BoardRecipients, BoardSessions,
     BoardSettled, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
     LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
-    PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference,
-    VIEW_AND_TYPE, model_setting_key, provider_setting_key, shipped_attachment_limits,
-    shipped_board_aliases, shipped_board_fresh_or_kept, shipped_board_queue,
-    shipped_board_recipients, shipped_board_sessions, shipped_board_settled,
+    PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, START_COMPONENT_KEY_PREFIX, SettingsDb,
+    ShippedDifference, VIEW_AND_TYPE, model_setting_key, provider_setting_key,
+    shipped_attachment_limits, shipped_board_aliases, shipped_board_fresh_or_kept,
+    shipped_board_queue, shipped_board_recipients, shipped_board_sessions, shipped_board_settled,
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 use serde::Serialize;
@@ -56,14 +56,15 @@ pub enum SettingsAction {
     /// `board.settled`, `board.queue`,
     /// `phone_link`, `concepts.analogy_policy`, `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
-    /// it whole.
+    /// it whole. `start_components/<name>` replaces a start component's words
+    /// whole, after every start profile that names it is checked with them.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
         /// `board.aliases`, `board.sessions`, `board.fresh_or_kept`, `board.settled`,
         /// `board.queue`, `lsp.session_bounds`,
         /// `lsp.session_pool`, `phone_link`, `concepts.analogy_policy`,
-        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
-        /// `deny_set.<name>`.
+        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>`,
+        /// `deny_set.<name>` or `start_components/<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         #[arg(required_unless_present = "file")]
@@ -79,7 +80,8 @@ pub enum SettingsAction {
         expected: Option<String>,
     },
     /// Shows each field's resolved value and where it came from;
-    /// `concepts.analogy_policy` shows its whole row, as --expected takes it.
+    /// `concepts.analogy_policy` shows its whole row, as --expected takes it,
+    /// and `start_components/<name>` its stored words, as `set` takes them.
     Get {
         /// The row key.
         key: String,
@@ -154,8 +156,8 @@ pub enum SettingsReport {
     },
     /// `get`.
     Get(RowEntry),
-    /// `get` of a row written whole against the row its writer read: the row
-    /// exactly as `--expected` takes it, so it can be copied there.
+    /// `get` of a row written whole: the row exactly as `set` takes it, and as
+    /// `--expected` takes it for a row written against the row its writer read.
     #[serde(rename = "get")]
     GetWhole {
         /// Row key.
@@ -459,7 +461,7 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
          {BOARD_FRESH_OR_KEPT_KEY}, {BOARD_SETTLED_KEY}, {BOARD_QUEUE_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
-         lagom.policy.<name> or deny_set.<name>",
+         lagom.policy.<name>, deny_set.<name> or start_components/<name>",
         components.join(", ")
     )
 }
@@ -698,6 +700,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if let Some(name) = key.strip_prefix(START_COMPONENT_KEY_PREFIX) {
+                let db = common::open_settings_db(env).await?;
+                let stored = db
+                    .start_component_set_declaration(name, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if let Some(expected) = expected {
                 let row: Json = serde_json::from_str(&value)
                     .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
@@ -759,6 +769,15 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             }
             if key == CONCEPT_ANALOGY_POLICY_KEY {
                 return get_concept_analogy_policy_row(env).await;
+            }
+            if let Some(name) = key.strip_prefix(START_COMPONENT_KEY_PREFIX) {
+                let db = common::settings_for_read(env).await?;
+                let row = db
+                    .start_component_declaration(name)
+                    .await
+                    .with_context(|| format!("read `{key}`"))?;
+                let source = Some(format!("settings:{key}"));
+                return Ok(SettingsReport::GetWhole { key, row, source });
             }
             if let Some((kind, name)) = lagom_key(&key) {
                 let db = common::settings_for_read(env).await?;
