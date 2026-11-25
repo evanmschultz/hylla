@@ -32,7 +32,7 @@ const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 20] = [
+const BUILDER: [&str; 21] = [
     "hylla_assignment_report",
     "hylla_board_agents",
     "hylla_board_available",
@@ -1961,6 +1961,7 @@ async fn who_runs_through(fixture: &Fixture, mint_args: &[&str]) -> (Value, Valu
         working_folder_rule: "a lent checkout".to_owned(),
         when_cut_off: hylla_settings::WhenCutOff::Offer,
         fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
     };
     let stored = settings
         .agent_type_upsert(None, &declared.stated())
@@ -2079,7 +2080,7 @@ fn assert_names_and_cards_only(listed: &Value, own: &str) {
 /// nor `hylla_board_queue`.
 ///
 /// Red: in `agents_detail` in `crates/hylla-mcp/src/tools/board_name.rs`, the line
-/// `channel.holds_name(names.current(&queue.holds_by))` becomes `true`, or a `terminal: false`
+/// `channel.serve_is_holder(&names, &queue)` becomes `true`, or a `terminal: false`
 /// becomes `terminal: true`; or, in `agents_running` in `crates/hylla-work`, the line
 /// `rank: row.record.rank.filter(|_| detail.rows),` becomes `rank: row.record.rank,`.
 #[cfg(target_os = "macos")]
@@ -2115,6 +2116,31 @@ async fn a_planner_reads_who_runs_with_no_terminal_and_no_rows_standing() {
     assert_names_and_cards_only(&listed, "planner-kw");
 }
 
+/// A researcher behind its shipped limit reads who runs as a builder does. Red: as for
+/// [`a_builder_reads_who_runs_with_no_terminal_and_no_rows_standing`].
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_researcher_reads_who_runs_with_no_terminal_and_no_rows_standing() {
+    let fixture = Fixture::new().await;
+    let (listed, _) = who_runs_through(
+        &fixture,
+        &[
+            "--ceiling",
+            "researcher",
+            "--board-channel",
+            "researcher-kw",
+            "--card-scope",
+            "free",
+            "--serve",
+            "unbound",
+            "--session",
+            "kw-researcher",
+        ],
+    )
+    .await;
+    assert_names_and_cards_only(&listed, "researcher-kw");
+}
+
 /// A board agent behind its shipped limit reads who runs as a builder does. Red: as for
 /// [`a_builder_reads_who_runs_with_no_terminal_and_no_rows_standing`].
 #[cfg(target_os = "macos")]
@@ -2146,7 +2172,7 @@ async fn a_board_agent_reads_who_runs_with_no_terminal_and_no_rows_standing() {
 /// standing: the serve cannot read its limit, and the holder's name is what it goes by.
 ///
 /// Red: in `agents_detail` in `crates/hylla-mcp/src/tools/board_name.rs`, the line
-/// `channel.holds_name(names.current(&queue.holds_by))` becomes `false` (the holder reads no
+/// `channel.serve_is_holder(&names, &queue)` becomes `false` (the holder reads no
 /// standing) or `true` (the other name reads it).
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
@@ -2155,12 +2181,6 @@ async fn the_orchestrator_as_the_holder_reads_rows_standing_and_no_terminal() {
         [
             "--ceiling",
             "orchestrator",
-            "--artifact-id",
-            ARTIFACT,
-            "--branch",
-            BRANCH,
-            "--version-pin",
-            "@LATEST",
             "--serve",
             "unbound",
             "--board-channel",
@@ -2181,6 +2201,14 @@ async fn the_orchestrator_as_the_holder_reads_rows_standing_and_no_terminal() {
     assert_eq!(other["work"]["assignment_id"], assignment, "{listed}");
     assert_eq!(other["work"]["state"], "started", "{listed}");
     assert_eq!(other["work"]["rank"], 1, "{listed}");
+    assert_eq!(listed["withheld"], json!(["agent.terminal"]), "{listed}");
+
+    // A second orch, under a name the shipped holds_by matches, reads them too.
+    let fixture = Fixture::new().await;
+    let (listed, assignment) =
+        who_runs_through(&fixture, &orchestrator("orch2", "kw-orch-two")).await;
+    let other = entry_named(&listed, WHO_RUNS);
+    assert_eq!(other["work"]["assignment_id"], assignment, "{listed}");
     assert_eq!(listed["withheld"], json!(["agent.terminal"]), "{listed}");
 
     let fixture = Fixture::new().await;

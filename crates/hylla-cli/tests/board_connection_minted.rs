@@ -43,7 +43,7 @@ const SERVER: &str = "hylla_board";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 20] = [
+const BUILDER: [&str; 21] = [
     "hylla_assignment_report",
     "hylla_board_agents",
     "hylla_board_available",

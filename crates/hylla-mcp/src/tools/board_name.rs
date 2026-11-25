@@ -210,12 +210,12 @@ impl HyllaServer {
     /// reads itself stands in for that limit.
     /// - A terminal goes to no one. No shipped limit keeps `hylla_terminal_list`, and a serve
     ///   with no limit in front, which has it, looks the same as one behind a limit.
-    /// - A row's assignment id, state and rank go only to a serve that holds, by its live lock,
-    ///   the name the board queue's `holds_by` names: the proof `hylla_assignment_set` takes
-    ///   to write as the holder. The shipped orchestrator limit keeps `hylla_board_queue`; the
-    ///   builder, planner and board-agent limits do not. Wrong two ways: a session behind a
-    ///   limit without `hylla_board_queue`, bound under the holder's name, reads them; another
-    ///   orchestrator, whose limit keeps `hylla_board_queue`, does not.
+    /// - A row's assignment id, state and rank go only to a serve that is a holder of the
+    ///   queue ([`BoardChannel::serve_is_holder`]): it holds, by its live lock, a name the board
+    ///   queue's `holds_by` matches, the proof `hylla_assignment_set` and the launch tool
+    ///   take. The shipped orchestrator limit keeps `hylla_board_queue`; the other shipped
+    ///   limits that keep this tool do not. Wrong one way: a session behind a limit without
+    ///   `hylla_board_queue`, bound under a holder's name, reads them.
     async fn agents_detail(&self, settings: &SettingsDb) -> Result<AgentsDetail, SettingsError> {
         let Some(channel) = self.board_channel.as_ref() else {
             return Ok(AgentsDetail {
@@ -226,7 +226,7 @@ impl HyllaServer {
         let rows = match settings.board_queue().await? {
             Some(queue) => {
                 let names = settings.board_names().await?;
-                channel.holds_name(names.current(&queue.holds_by))
+                channel.serve_is_holder(&names, &queue)
             }
             None => false,
         };
@@ -301,7 +301,7 @@ impl HyllaServer {
     /// Who runs now.
     #[tool(
         name = "hylla_board_agents",
-        description = "Lists the agents running now, sorted by name, and writes nothing. An agent is listed while a running program holds its board name's lock, under any name it goes by. A record alone, an agent that ran and runs no more, and a name that never ran here are not listed, and no one is shown as gone. An agent pinned to a card takes no lock, so it is never listed; it is reached on its card, as pinned says. Each entry gives the name, the agent record that holds it (short_id, type_name, state, terminal) when one does, and the queue row it is on now (card_key, card_title, duty, assignment_id, state, rank), as the queue's read of the next work answers it for that name. A row on a card you may not see is not named. No caller gets terminal here. A row's assignment_id, state and rank go only to a serve that holds the board queue's holds_by name by its live lock, whatever its limit keeps. withheld names each field left out, which is then null in every entry; your own row is whole in the read of your next work. When a lock cannot be read, unread says the list may be short. A serve pinned to a card is refused."
+        description = "Lists the agents running now, sorted by name, and writes nothing. An agent is listed while a running program holds its board name's lock, under any name it goes by. A record alone, an agent that ran and runs no more, and a name that never ran here are not listed, and no one is shown as gone. An agent pinned to a card takes no lock, so it is never listed; it is reached on its card, as pinned says. Each entry gives the name, the agent record that holds it (short_id, type_name, state, terminal) when one does, and the queue row it is on now (card_key, card_title, duty, assignment_id, state, rank), as the queue's read of the next work answers it for that name. A row on a card you may not see is not named. No caller gets terminal here. A row's assignment_id, state and rank go only to a serve that holds by its live lock a name the board queue's holds_by matches, whatever its limit keeps. withheld names each field left out, which is then null in every entry; your own row is whole in the read of your next work. When a lock cannot be read, unread says the list may be short. A serve pinned to a card is refused."
     )]
     async fn hylla_board_agents_tool(
         &self,
@@ -531,19 +531,22 @@ mod tests {
 
     /// It fails when the holder's name is read as written and not as the name it means now, so
     /// the holder, renamed, loses its rows' standing.
-    /// Red: in `agents_detail`, `names.current(&queue.holds_by)` becomes `&queue.holds_by`.
+    /// Red: in `agents_detail`, the holder check becomes `channel.holds_name("lead-a")`.
     #[tokio::test]
     async fn the_holder_under_its_current_name_reads_rows_standing() {
         let dir = tempfile::tempdir().expect("fixture");
         let sessions = dir.path().join("board-sessions");
         let settings = SettingsDb::open_in_memory().await.expect("settings");
-        settings.seed_default_board_queue().await.expect("queue");
-        let holds_by = settings
-            .board_queue()
+        let mut queue = hylla_settings::shipped_board_queue().expect("the shipped queue");
+        queue.holds_by = hylla_settings::HoldsBy::one("lead-a");
+        settings
+            .setting_set(
+                hylla_settings::BOARD_QUEUE_KEY,
+                &serde_json::to_value(&queue).expect("JSON"),
+            )
             .await
-            .expect("read")
-            .expect("declared")
-            .holds_by;
+            .expect("the queue row");
+        let holds_by = "lead-a".to_owned();
         settings
             .board_aliases_set(
                 &sessions,
@@ -580,7 +583,7 @@ mod tests {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let holds_by = hylla_settings::shipped_board_queue()
             .expect("the seed")
-            .holds_by;
+            .escalation_name(&hylla_settings::BoardNames::default());
         let server = server()
             .await
             .with_settings(settings.clone())

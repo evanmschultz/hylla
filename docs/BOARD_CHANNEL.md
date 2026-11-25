@@ -37,13 +37,13 @@ shares `settings.db`.
 
 ## Who is running now
 
-`hylla board agents` (add `--json` for every field), or the tool `hylla_board_agents`, lists the agents running now, sorted by name. Every session whose limit keeps the tool reads who is alive: the shipped board-agent, builder, planner and orchestrator limits keep it.
+`hylla board agents` (add `--json` for every field), or the tool `hylla_board_agents`, lists the agents running now, sorted by name. Every session whose limit keeps the tool reads who is alive: the shipped board-agent, builder, planner, researcher and orchestrator limits keep it.
 
 - An agent is listed while a running program holds its name's lock, under any name it goes by.
 - Each entry gives the name, the agent record that holds it when one does (short id, type, state, terminal), and the queue row it is on now (card key and title, duty, assignment id, state, rank).
 - A serve cannot read its caller's limit, so the tool goes by what the serve can read:
   - The terminal goes to no caller of the tool. No shipped limit keeps `hylla_terminal_list`.
-  - A row's assignment id, state and rank go only to a serve that holds the board queue's `holds_by` name by its live lock, whatever its limit keeps. The shipped orchestrator limit keeps `hylla_board_queue`; the board-agent, builder and planner limits do not. A session behind any limit that is bound under that name gets them too. Another orchestrator, under another name, does not get them.
+  - A row's assignment id, state and rank go only to a serve that holds, by its live lock, a name the board queue's `holds_by` matches, whatever its limit keeps. The shipped orchestrator limit keeps `hylla_board_queue`; the board-agent, builder, planner and researcher limits do not. A session behind any limit that is bound under such a name gets them too.
   - The same holds for every entry, the caller's own too. An agent reads its own row whole in `hylla_board_next`.
   - `withheld` names each field left out. It is then null in every entry, and a null `work` still means no row.
 - The command reads as the person and gives every field; its `withheld` is empty.

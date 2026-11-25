@@ -2270,7 +2270,7 @@ fn a_held_lock_then_a_free_one_says_gone() {
 /// that does not hold the queue's holder name, or miss the one that does. Neither is given a
 /// terminal.
 /// Red: in `agents_detail` in `crates/hylla-mcp/src/tools/board_name.rs`, the line
-/// `channel.holds_name(names.current(&queue.holds_by))` becomes `true`.
+/// `channel.serve_is_holder(&names, &queue)` becomes `true`.
 #[cfg(target_os = "macos")]
 #[test]
 fn who_runs_lists_a_live_serve_with_its_row_and_not_after_it_ends() {
