@@ -366,6 +366,315 @@ pub fn exit_lines<'a>(text: &'a str, id: &str, pid: u32) -> Vec<&'a str> {
         .collect()
 }
 
+/// The label launchd runs an app from one wrapper under, up to its last part:
+/// `application.<id>.<the wrapper's file number>.<its executable's>.`. Read
+/// from the system log: a wrapper made new gave numbers four apart (its
+/// folder, then `Contents`, `MacOS`, `Info.plist`, the executable), and
+/// wrappers whose executables were links to one binary shared the second. A
+/// wrapper made again holds new files, so the label names one try's app
+/// alone, never an earlier launch of the same id at the same path.
+pub fn job_label(id: &str, wrapper: u64, exe: u64) -> String {
+    format!("application.{id}.{wrapper}.{exe}.")
+}
+
+/// What the system log says of the apps launchd spawned under one job label
+/// ([`job_record`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobRecord<'a> {
+    /// Each pid launchd spawned under the label, first spawned first.
+    pub spawned: Vec<u32>,
+    /// The first of them the system killed before it ran: Gatekeeper said it
+    /// terminated it, or its termination came with the exec security-policy
+    /// reason.
+    pub killed: Option<u32>,
+    /// Whether the log already holds an end of a spawned pid under the label:
+    /// such a kill, a termination of any kind, or launchd saying it exited.
+    /// Until one lands, a spawn alone proves nothing about how the app ended.
+    pub ended: bool,
+    /// Every line, in log order, on a spawned pid's spawn or end.
+    pub lines: Vec<&'a str>,
+}
+
+/// Of `log show` output (compact style), what was recorded under the job label
+/// `job` ([`job_label`]). A pid counts only once a line under that label names
+/// it: launchd saying it spawned it (`Successfully spawned hylla-app[<pid>]` or
+/// `xpcproxy spawned with pid <pid>`), or runningboardd reporting its
+/// termination (`[app<label...>:<pid>] termination reported by launchd`),
+/// since the log does not always keep launchd's spawn line. A pid another job
+/// names never counts. It is then killed by the system when
+/// syspolicyd says `Terminating process due to Gatekeeper rejection: <pid>`,
+/// or its termination under the label is reported in namespace 9
+/// (`OS_REASON_EXEC`) with code 8, the reason launchd itself words as
+/// "Gatekeeper policy ... blocked execution" (`termination reported by
+/// launchd (9, 8, `). Any other termination, a TERM's `(2, 15, 15)` or
+/// another exec failure among them, is no such kill.
+pub fn job_record<'a>(text: &'a str, job: &str) -> JobRecord<'a> {
+    let mut spawned: Vec<u32> = Vec::new();
+    for line in text.lines().filter(|line| line.contains(job)) {
+        let named = spawned_pid(line).or_else(|| terminated_pid(line));
+        if let Some(pid) = named.filter(|pid| !spawned.contains(pid)) {
+            spawned.push(pid);
+        }
+    }
+    let launchd_says = |line: &str, pid: u32| {
+        line.contains(job)
+            && line.contains(&format!("[{pid}]:]"))
+            && (line.contains("spawned") || line.contains("exited") || line.contains("exit reason"))
+    };
+    let terminated = |line: &str, pid: u32| {
+        line.contains(job)
+            && line.contains(&format!(":{pid}]"))
+            && line.contains("termination reported by launchd")
+    };
+    let killed_by_system = |line: &str, pid: u32| {
+        gatekeeper_kill(line, pid)
+            || (terminated(line, pid) && line.contains("termination reported by launchd (9, 8, "))
+    };
+    let exited = |line: &str, pid: u32| {
+        line.contains(job)
+            && line.contains(&format!("[{pid}]:]"))
+            && (line.contains("exited") || line.contains("exit reason"))
+    };
+    let lines = text
+        .lines()
+        .filter(|line| {
+            spawned.iter().any(|&pid| {
+                launchd_says(line, pid) || terminated(line, pid) || gatekeeper_kill(line, pid)
+            })
+        })
+        .collect();
+    let killed = spawned
+        .iter()
+        .copied()
+        .find(|&pid| text.lines().any(|line| killed_by_system(line, pid)));
+    let ends = |pid: u32| {
+        text.lines()
+            .any(|line| terminated(line, pid) || exited(line, pid))
+    };
+    let ended = killed.is_some() || spawned.iter().any(|&pid| ends(pid));
+    JobRecord {
+        spawned,
+        killed,
+        ended,
+        lines,
+    }
+}
+
+/// The pid whose termination runningboardd reports on `line`
+/// (`[app<label...(uid)>:<pid>] termination reported by launchd`).
+fn terminated_pid(line: &str) -> Option<u32> {
+    if !line.contains("termination reported by launchd") {
+        return None;
+    }
+    let at = line.find(")>:")? + ")>:".len();
+    let digits: String = line[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    line[at + digits.len()..]
+        .starts_with(']')
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// The pid launchd says it spawned on `line`, in either of its two forms.
+fn spawned_pid(line: &str) -> Option<u32> {
+    const FORMS: [&str; 2] = [
+        "Successfully spawned hylla-app[",
+        "xpcproxy spawned with pid ",
+    ];
+    FORMS.iter().find_map(|form| {
+        let at = line.find(form)? + form.len();
+        let digits: String = line[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    })
+}
+
+/// Whether `line` is syspolicyd terminating `pid` itself for a Gatekeeper
+/// rejection, never a pid that only starts with the same digits.
+fn gatekeeper_kill(line: &str, pid: u32) -> bool {
+    let said = format!("Terminating process due to Gatekeeper rejection: {pid}");
+    line.find(&said)
+        .is_some_and(|at| matches!(line[at + said.len()..].chars().next(), None | Some(',')))
+}
+
+/// How one try's app ended, as far as the system log says ([`system_end`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemEnd {
+    /// The system killed this pid before it ran a line of its own. The pid is
+    /// only named in a report: never signalled, captured or waited on.
+    Killed(u32),
+    /// launchd spawned the app, the log holds its end, and no line says the
+    /// system killed it.
+    NotKilled,
+    /// The read failed, the log names no spawn under the label, or it names
+    /// a spawn and no end yet.
+    NotKnown,
+}
+
+/// [`SystemEnd`] of a read of the system log (`Err` with why it failed) for the
+/// job label `job` ([`job_record`]).
+pub fn system_end(read: Result<&str, &str>, job: &str) -> SystemEnd {
+    let Ok(text) = read else {
+        return SystemEnd::NotKnown;
+    };
+    let record = job_record(text, job);
+    match record.killed {
+        Some(pid) => SystemEnd::Killed(pid),
+        None if record.ended => SystemEnd::NotKilled,
+        None => SystemEnd::NotKnown,
+    }
+}
+
+/// The system log's account of one try's job, for the "NO PID" report: the
+/// spawn and end lines found under its label `job`, then the lines the id's
+/// other jobs left, which are never read as this try's, or why the read
+/// failed.
+pub fn system_log_report(read: Result<&str, &str>, job: &str, id: &str) -> String {
+    let text = match read {
+        Ok(text) => text,
+        Err(why) => return format!("the system log read failed: {why}"),
+    };
+    let record = job_record(text, job);
+    let mut said = if record.lines.is_empty() {
+        format!("launchd spawned nothing under {job}")
+    } else {
+        record.lines.join("\n")
+    };
+    if !record.spawned.is_empty() && !record.ended {
+        said.push_str("\nno end of it reached the system log within the read");
+    }
+    let any_job = format!("application.{id}.");
+    let others: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            line.contains(&any_job)
+                && !line.contains(job)
+                && (line.contains("spawned")
+                    || line.contains("exited")
+                    || line.contains("termination reported by launchd"))
+        })
+        .collect();
+    if !others.is_empty() {
+        said.push_str("\nunder other jobs of the id:\n");
+        said.push_str(&others.join("\n"));
+    }
+    said
+}
+
+/// The `log show` predicate the system log is read through for a try's end:
+/// launchd's spawns and ends, runningboardd's terminations, and Gatekeeper's
+/// kills.
+#[cfg(target_os = "macos")]
+const END_PREDICATE: &str = "(process == \"launchd\" AND (eventMessage CONTAINS \"spawned\" \
+     OR eventMessage CONTAINS \"exited\" OR eventMessage CONTAINS \"exit reason\")) \
+     OR (process == \"runningboardd\" \
+     AND eventMessage CONTAINS \"termination reported by launchd\") \
+     OR (process == \"syspolicyd\" AND eventMessage CONTAINS \"Gatekeeper rejection\")";
+
+/// The most a gone app's launch spends on the system log, every read of it
+/// together: every gone app pays one read, and one whose kill would change
+/// what happens may wait up to this for its end to land.
+#[cfg(target_os = "macos")]
+const SYSTEM_LOG_WITHIN: Duration = Duration::from_secs(15);
+
+/// The system log as far back as `opened`, through [`END_PREDICATE`]. Read
+/// once, or, when `until_ended`, read again every 500 ms until it holds an
+/// end of the job `job`'s app ([`system_end`] is no longer `NotKnown`): the
+/// log can land after `open` has seen the app gone. Every read together is
+/// bounded by [`SYSTEM_LOG_WITHIN`]; the last text read is returned when the
+/// bound comes first.
+///
+/// # Errors
+/// `log show` could not run, failed, or ran past the bound.
+#[cfg(target_os = "macos")]
+fn system_log_since(opened: Instant, job: &str, until_ended: bool) -> Result<String, String> {
+    let deadline = Instant::now() + SYSTEM_LOG_WITHIN;
+    loop {
+        let within = deadline.saturating_duration_since(Instant::now());
+        let out = log_show_within(opened.elapsed(), END_PREDICATE, within)?;
+        if !out.status.success() {
+            return Err(format!(
+                "log show failed, {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let settled = system_end(Ok(&text), job) != SystemEnd::NotKnown;
+        let pause = Duration::from_millis(500);
+        if !until_ended || settled || Instant::now() + pause >= deadline {
+            return Ok(text);
+        }
+        std::thread::sleep(pause);
+    }
+}
+
+/// `log show` of the unified log as far back as `since` ago, through
+/// `predicate`, ended once it runs past `within`. The process it ends is its
+/// own child, still unwaited, so the pid cannot be another's.
+///
+/// # Errors
+/// It could not start, could not be waited on, or ran past `within`.
+#[cfg(target_os = "macos")]
+fn log_show_within(
+    since: Duration,
+    predicate: &str,
+    within: Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read as _;
+    // `log show --last` counts in whole minutes at the finest.
+    let last = format!("{}m", since.as_secs() / 60 + 2);
+    let mut child = Command::new("/usr/bin/log")
+        .args(["show", "--last", &last, "--style", "compact", "--predicate"])
+        .arg(predicate)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("log show could not run: {e}"))?;
+    // Read beside the wait, so a full pipe never holds it up.
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let out = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let err = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let deadline = Instant::now() + within;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => {
+                // A kill that fails means it ended just now; the readers end
+                // once its pipes close.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("log show gave nothing within {within:?}"));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("log show could not be waited on: {e}"));
+            }
+        }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
 fn launchd_exit(_id: &str, _pid: u32, _since: Duration) -> String {
     "<no launchd here>".to_owned()
@@ -1591,7 +1900,9 @@ pub fn wrap(bin: &Path, id: &str) -> PathBuf {
 
 /// [`launch`] under the bundle id `id`, which must be one [`launch`] mints.
 /// Its wrapper goes to the [`shared_dir`]; while another lane runs the same
-/// test there, this waits its turn ([`claim`]).
+/// test there, this waits its turn ([`claim`]). An app the system kills before
+/// it runs is launched again, at most [`RELAUNCHES`] times, each said as a
+/// `GATEKEEPER-KILL` line ([`wrap_in`] says why such a kill comes).
 #[cfg(target_os = "macos")]
 pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &str) -> Reaped {
     launch_looking(bin, env, log, id, FirstLook::AtOnce)
@@ -1635,6 +1946,15 @@ pub fn launch_held(
     launch_with(bin, env, log, &id, first_look, Some(held))
 }
 
+/// [`launch_as`]'s whole launch. An app the system kills before it runs a
+/// line of its own is not an app that ended: Gatekeeper's check of the file
+/// the wrapper replaced kills what runs from the wrapper's path ([`wrap_in`]).
+/// So when `open` ended well, the app's own log stayed empty, and the system
+/// log proves that kill for this try's own job ([`system_end`]), the launch is
+/// made again from the wrapper already there, at most [`RELAUNCHES`] times, each said as a
+/// `GATEKEEPER-KILL` line; a kill on the last try fails the launch. Any other
+/// end is the caller's to judge, as [`after_gone`] says. The pid the log names
+/// is only named in a report: never signalled, captured or waited on.
 #[cfg(target_os = "macos")]
 fn launch_with(
     bin: &Path,
@@ -1672,8 +1992,6 @@ fn launch_with(
     };
     let ended_here: Vec<u32> = ended_procs.iter().map(|ended| ended.pid).collect();
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
-    let wrapper = wrap_in(&canon, dir, &id);
-    let wrapper_keys = bounds(&wrapper);
     let own = own_home(bin, &id, env);
     let (out, made_log) = match log {
         Some(log) => (log.to_path_buf(), false),
@@ -1688,55 +2006,15 @@ fn launch_with(
             (made, true)
         }
     };
-    let mut open = Command::new("open");
-    // `-W`: `open` stays until the app it launched ends, so its end is the
-    // one sign of an app that ended before LaunchServices ever listed its pid.
-    open.args(["-g", "-n", "-W", "-a"]).arg(&wrapper);
-    open.arg("--stdout").arg(&out).arg("--stderr").arg(&out);
-    for (key, value) in env.iter().chain(&own.vars) {
-        open.arg("--env").arg(format!("{key}={value}"));
-    }
-    for key in FORWARDED {
-        if env.iter().any(|(k, _)| *k == key) {
-            continue;
-        }
-        if let Ok(value) = std::env::var(key) {
-            open.arg("--env").arg(format!("{key}={value}"));
-        }
-    }
-    // The app reads its first folder argument as the one it opens on.
-    open.arg("--args").arg(&own.workspace);
-    // Its own output goes to a file of its own, so what the app wrote can be
-    // told from what `open` wrote: an `open` that fails says why there.
+    // `open`'s own output goes to a file of its own, so what the app wrote can
+    // be told from what `open` wrote: an `open` that fails says why there.
     let open_out = PathBuf::from(format!("{}.open", out.display()));
-    let open_log =
-        std::fs::File::create(&open_out).unwrap_or_else(|e| panic!("{}: {e}", open_out.display()));
-    let open_err = open_log.try_clone().expect("share the open log");
-    let written = || std::fs::metadata(&out).map_or(0, |m| m.len());
-    let before = written();
-    let mut waiter = open
-        .stdin(Stdio::null())
-        .stdout(open_log)
-        .stderr(open_err)
-        .spawn()
-        .expect("run open");
-    let opened = Instant::now();
-    if first_look == FirstLook::OnceEnded {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while waiter.try_wait().expect("wait on open").is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "{} did not end within 60s",
-                bin.display()
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
     let mut app = Reaped {
         pid: None,
         found: None,
         child: None,
-        wrapper: Some((wrapper, id.clone())),
+        // Each try sets it once its wrapper is made.
+        wrapper: None,
         home: own.home,
         // The earlier launch's home, when it made one, is this one's to
         // remove: the relaunch runs in it.
@@ -1752,25 +2030,174 @@ fn launch_with(
         handed_daemons,
         quit_fixture,
     };
+    let plan = Plan {
+        bin,
+        canon: &canon,
+        dir,
+        id: &id,
+        env,
+        vars: &own.vars,
+        workspace: &own.workspace,
+        out: &out,
+        open_out: &open_out,
+        made_log,
+        ended_here: &ended_here,
+        ended_procs: &ended_procs,
+        first_look,
+    };
+    let mut kills: Vec<SystemKill> = Vec::new();
+    loop {
+        match open_once(&mut app, &plan, &kills) {
+            Opened::Ran => return app,
+            Opened::KilledBySystem(kill) => {
+                let so_far = GATEKEEPER_KILLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                eprintln!(
+                    "GATEKEEPER-KILL: {id}: the system killed pid {} before it ran a line of its \
+                     own; the system log said:\n{}\nlaunching again ({} of {RELAUNCHES}). \
+                     GATEKEEPER-KILL count in this test process: {so_far}",
+                    kill.pid,
+                    kill.said,
+                    kills.len() + 1
+                );
+                kills.push(kill);
+            }
+        }
+    }
+}
+
+/// How many launches of this test process the system killed before they ran
+/// ([`open_once`]); each `GATEKEEPER-KILL` line says the count so far, so a
+/// run's log shows how often it happens.
+#[cfg(target_os = "macos")]
+static GATEKEEPER_KILLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What the report says of the system log when a gone app is not looked up
+/// there: only a silent app after an `open` that ended well can have been
+/// killed before it ran.
+#[cfg(target_os = "macos")]
+const NOT_LOOKED_UP: &str = "not looked up: the app wrote to its log, or open failed";
+
+/// What every try of one launch ([`open_once`]) shares.
+#[cfg(target_os = "macos")]
+struct Plan<'a> {
+    bin: &'a Path,
+    /// `bin`, resolved: what the wrapper copies.
+    canon: &'a Path,
+    /// The [`shared_dir`] the wrapper goes to.
+    dir: &'a Path,
+    id: &'a str,
+    env: &'a [(&'a str, String)],
+    /// The variables of the launch's own home ([`own_home`]).
+    vars: &'a [(&'static str, String)],
+    workspace: &'a Path,
+    /// The app's log, and `open`'s own beside it.
+    out: &'a Path,
+    open_out: &'a Path,
+    made_log: bool,
+    /// The leftovers the launch ended before its first try ([`end_leftover`]).
+    ended_here: &'a [u32],
+    ended_procs: &'a [Proc],
+    first_look: FirstLook,
+}
+
+/// What one try of a launch came to.
+#[cfg(target_os = "macos")]
+enum Opened {
+    /// The app was found, or it ended as the caller's to judge.
+    Ran,
+    /// The system killed the try's app before it ran a line of its own.
+    KilledBySystem(SystemKill),
+}
+
+/// A try's app the system killed, as the system log names it.
+#[cfg(target_os = "macos")]
+struct SystemKill {
+    /// Only named in a report: never signalled, captured or waited on.
+    pid: u32,
+    /// What the system log said of the try's job ([`system_log_report`]).
+    said: String,
+}
+
+/// One try of [`launch_with`]: the wrapper made new, `open` run on it, and the
+/// look for the app until it is found or gone. Everything a try reads is its
+/// own: the app log's length when its `open` starts, `open`'s own log, its
+/// `open` child, its start time and its wrapper's files. `app` takes the app
+/// once found. The kills of the earlier tries (`kills`) say how many tries are
+/// left, and go into the failure when this one is killed too.
+#[cfg(target_os = "macos")]
+fn open_once(app: &mut Reaped, plan: &Plan<'_>, kills: &[SystemKill]) -> Opened {
+    let (bin, id, out, open_out) = (plan.bin, plan.id, plan.out, plan.open_out);
+    // A try after a kill runs the wrapper already there: putting another new
+    // file at the path could meet the same kill ([`wrap_in`]).
+    let wrapper = match (&app.wrapper, kills.is_empty()) {
+        (Some((kept, _)), false) => kept.clone(),
+        _ => wrap_in(plan.canon, plan.dir, id),
+    };
+    let wrapper_keys = bounds(&wrapper);
+    // Read before `open` runs: the label launchd gives this try's app names
+    // these files ([`job_label`]).
+    let files = wrapper_files(&wrapper);
+    app.wrapper = Some((wrapper.clone(), id.to_owned()));
+    let mut open = Command::new("open");
+    // `-W`: `open` stays until the app it launched ends, so its end is the
+    // one sign of an app that ended before LaunchServices ever listed its pid.
+    open.args(["-g", "-n", "-W", "-a"]).arg(&wrapper);
+    open.arg("--stdout").arg(out).arg("--stderr").arg(out);
+    for (key, value) in plan.env.iter().chain(plan.vars) {
+        open.arg("--env").arg(format!("{key}={value}"));
+    }
+    for key in FORWARDED {
+        if plan.env.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        if let Ok(value) = std::env::var(key) {
+            open.arg("--env").arg(format!("{key}={value}"));
+        }
+    }
+    // The app reads its first folder argument as the one it opens on.
+    open.arg("--args").arg(plan.workspace);
+    let open_log =
+        std::fs::File::create(open_out).unwrap_or_else(|e| panic!("{}: {e}", open_out.display()));
+    let open_err = open_log.try_clone().expect("share the open log");
+    let written = || std::fs::metadata(out).map_or(0, |m| m.len());
+    let before = written();
+    let mut waiter = open
+        .stdin(Stdio::null())
+        .stdout(open_log)
+        .stderr(open_err)
+        .spawn()
+        .expect("run open");
+    let opened = Instant::now();
+    if plan.first_look == FirstLook::OnceEnded {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while waiter.try_wait().expect("wait on open").is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "{} did not end within 60s",
+                bin.display()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     let deadline = Instant::now() + FIRST_START;
     loop {
         // Read before the pids: an `open` that has ended means the app has, so
         // no pid read after it can be a start this loop would miss.
         let ended = waiter.try_wait().expect("wait on open");
-        let found = lsappinfo_find(&id);
+        let found = lsappinfo_find(id);
         // Only a probe: nothing is signalled before its instance is captured.
         let alive = |pid| token_of(pid).is_some();
-        match look(pids_in(&found), &ended_here, ended.is_some(), &alive) {
+        match look(pids_in(&found), plan.ended_here, ended.is_some(), &alive) {
             Look::App(pid) => match Proc::capture(pid, &wrapper_keys.shared) {
                 Ok(Some(own)) => {
                     // Another test's app sits in the shared folder too: only
                     // this launch's own wrapper program is this launch's app.
-                    require_launch_executable(&id, pid, &own.exe, &wrapper_keys.exe);
+                    require_launch_executable(id, pid, &own.exe, &wrapper_keys.exe);
                     app.pid = Some(pid);
-                    app.parker = keep_parked(own.clone(), &id, &out, made_log);
+                    app.parker = keep_parked(own.clone(), id, out, plan.made_log);
                     app.found = Some(own);
                     app.waiter = Some(waiter);
-                    return app;
+                    return Opened::Ran;
                 }
                 // Gone between the look and the capture: looked for again.
                 Ok(None) => assert!(
@@ -1781,56 +2208,130 @@ fn launch_with(
                 Err(why) => panic!("{id} is listed as pid {pid}, no test app: {why}; refusing"),
             },
             Look::Gone => {
+                // `try_wait` read `open`'s end, so its child is reaped: nothing
+                // of this try is left to end before another.
                 let status = ended.expect("only an ended open reads as gone");
                 // Started and already gone, or never started: both are the
-                // caller's to judge from what it wrote; neither is worth a
-                // wait.
-                let said = std::fs::read_to_string(&open_out).unwrap_or_default();
+                // caller's to judge from what it wrote, unless the system log
+                // proves the system killed it before it ran. Only that proof
+                // is waited for, bounded ([`system_log_since`]).
+                let said = std::fs::read_to_string(open_out).unwrap_or_default();
+                let wrote = written() > before;
                 // The app's log and home go with the drop, so what tells an
                 // app that quit from an `open` that met another app is said
                 // here.
-                let leftovers_now: Vec<(&Proc, bool)> = ended_procs
+                let leftovers_now: Vec<(&Proc, bool)> = plan
+                    .ended_procs
                     .iter()
                     .map(|leftover| (leftover, leftover.alive()))
                     .collect();
                 let from_wrapper = pids_under(&wrapper_keys.macos);
+                let job = files
+                    .as_ref()
+                    .map(|&(bundle, exe)| job_label(id, bundle, exe))
+                    .unwrap_or_default();
+                // Only a silent app after an `open` that ended well can be
+                // launched again, so only then is its end waited for.
+                let until_ended = status.success() && !wrote;
+                // The read costs a second or more, so no other gone app pays
+                // for it.
+                let read = if until_ended {
+                    files
+                        .clone()
+                        .and_then(|_| system_log_since(opened, &job, true))
+                } else {
+                    Err(NOT_LOOKED_UP.to_owned())
+                };
+                let read = read.as_deref().map_err(String::as_str);
+                let system = if until_ended {
+                    system_log_report(read, &job, id)
+                } else {
+                    NOT_LOOKED_UP.to_owned()
+                };
                 eprintln!(
                     "NO PID: {id}, {:?} after open started. open ended {status}; open said:\n{}\n\
                      the app's output so far:\n{}\nlsappinfo find said:\n{}\nleftovers this \
                      launch ended, as (identity, still alive): {leftovers_now:?}\nprocesses \
-                     running from the wrapper: {from_wrapper:?}",
+                     running from the wrapper: {from_wrapper:?}\nthe system log said of this \
+                     try's app:\n{system}",
                     opened.elapsed(),
                     said.trim(),
                     app.output(),
                     found.trim()
                 );
-                assert!(
-                    open_ended_well(status.success(), written() > before),
-                    "open -g {}: {status}, and the app wrote nothing. open said:\n{said}\nthe \
-                     app's output:\n{}",
-                    bin.display(),
-                    app.output()
-                );
-                if !status.success() {
-                    eprintln!(
-                        "open -g {} ended {status} after its app ran and ended: {}",
-                        bin.display(),
-                        said.trim()
-                    );
+                let killed = match system_end(read, &job) {
+                    SystemEnd::Killed(pid) => Some(pid),
+                    SystemEnd::NotKilled | SystemEnd::NotKnown => None,
+                };
+                let left = tries_left(kills.len());
+                match after_gone(status.success(), wrote, killed.is_some(), left) {
+                    AfterGone::Return => {
+                        if !status.success() {
+                            eprintln!(
+                                "open -g {} ended {status} after its app ran and ended: {}",
+                                bin.display(),
+                                said.trim()
+                            );
+                        }
+                        return Opened::Ran;
+                    }
+                    AfterGone::LaunchAgain => {
+                        let pid = killed.expect("only a proven kill launches again");
+                        return Opened::KilledBySystem(SystemKill { pid, said: system });
+                    }
+                    AfterGone::Fail => {
+                        assert!(
+                            status.success(),
+                            "open -g {}: {status}, and the app wrote nothing. open said:\n{said}\n\
+                             the app's output:\n{}",
+                            bin.display(),
+                            app.output()
+                        );
+                        let pid = killed.expect("only a proven kill fails an open that ended well");
+                        let earlier: Vec<String> = kills
+                            .iter()
+                            .map(|kill| format!("pid {}:\n{}", kill.pid, kill.said))
+                            .collect();
+                        panic!(
+                            "GATEKEEPER-KILL: {id}: the system killed the app before it ran a \
+                             line of its own on all {} launches in a row, which is a real fault. \
+                             The last, pid {pid}:\n{system}\nthe earlier ones:\n{}",
+                            kills.len() + 1,
+                            earlier.join("\n")
+                        );
+                    }
                 }
-                return app;
             }
             Look::NotYet => assert!(
                 Instant::now() < deadline,
                 "{} did not start within {FIRST_START:?}; its stdout and stderr:\n{}\nopen said:\n{}",
                 bin.display(),
                 app.output(),
-                std::fs::read_to_string(&open_out).unwrap_or_default()
+                std::fs::read_to_string(open_out).unwrap_or_default()
             ),
             Look::Many(many) => panic!("one launch started {} apps as {id}: {many:?}", many.len()),
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// The file numbers of `wrapper`'s folder and of its app's executable, which
+/// launchd's job label for an app run from it carries ([`job_label`]).
+///
+/// # Errors
+/// Either file cannot be read.
+#[cfg(target_os = "macos")]
+pub fn wrapper_files(wrapper: &Path) -> Result<(u64, u64), String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let number = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .map(|meta| meta.ino())
+            .map_err(|e| format!("read the file number of {}: {e}", path.display()))
+    };
+    Ok((
+        number(wrapper)?,
+        number(&wrapper.join("Contents/MacOS/hylla-app"))?,
+    ))
 }
 
 /// Ends an app already running as `id` before a launch of it. The caller holds
@@ -2011,6 +2512,54 @@ pub fn open_ended_well(open_succeeded: bool, app_log_grew: bool) -> bool {
     open_succeeded || app_log_grew
 }
 
+/// How many times a launch is made again after the system killed its app
+/// before it ran ([`after_gone`]). A kill on every one of the tries is a real
+/// fault, never chance.
+pub const RELAUNCHES: u32 = 2;
+
+/// How many more tries a launch has once the system has killed its app on
+/// `kills` tries ([`RELAUNCHES`]).
+pub fn tries_left(kills: usize) -> u32 {
+    RELAUNCHES.saturating_sub(u32::try_from(kills).unwrap_or(u32::MAX))
+}
+
+/// What a launch does once `open` has ended and no app runs under its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterGone {
+    /// The app ran and ended, or nothing proves otherwise: the caller's to
+    /// judge.
+    Return,
+    /// The system killed the app before it ran: launched again.
+    LaunchAgain,
+    /// The launch failed: `open` failed with the app silent, or the system
+    /// killed the app on the last try.
+    Fail,
+}
+
+/// [`AfterGone`] from whether `open` succeeded, whether the app's own log grew,
+/// whether the system log proves the system killed the app before it ran
+/// ([`SystemEnd::Killed`]), and how many tries are left. Only an `open` that
+/// ended well with the app silent and a proven kill launches again: an app
+/// whose log grew ran, and its end is the caller's, whatever the log says.
+pub fn after_gone(
+    open_succeeded: bool,
+    app_log_grew: bool,
+    killed_by_system: bool,
+    tries_left: u32,
+) -> AfterGone {
+    if !open_ended_well(open_succeeded, app_log_grew) {
+        return AfterGone::Fail;
+    }
+    if app_log_grew || !killed_by_system {
+        return AfterGone::Return;
+    }
+    if tries_left > 0 {
+        AfterGone::LaunchAgain
+    } else {
+        AfterGone::Fail
+    }
+}
+
 /// What a launch does about the pids LaunchServices lists under its id
 /// before it starts, and those the process table shows running the launch's
 /// own wrapper (`from_wrapper`): `Ok` with every running one of both to end,
@@ -2141,6 +2690,15 @@ fn beside(bin: &Path) -> PathBuf {
 /// that load, lost the release of a held app's activation policy, so apps
 /// failed their own setup. A leftover is removed first, so nothing is ever
 /// written through a name that may reach `bin`.
+///
+/// Gatekeeper checks a new file by its path. When its check of the earlier
+/// file is still running as the next launch replaces that file, the check
+/// finds another file at the path, and the system kills what runs from it,
+/// the new app among it, before the app runs a line of its own. Relaunches
+/// stay at this one path all the same: the product hands a running terminal
+/// daemon over to a relaunched app only when the daemon runs from the app's
+/// own path, as an update in place does. So a launch ([`launch_as`]) launches
+/// again when the system log proves that kill ([`system_end`]).
 pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     let wrapper = dir.join(format!("{id}.app"));
     let plist_path = wrapper.join("Contents/Info.plist");
