@@ -1148,13 +1148,26 @@ pub fn agent_launch(
     ask: &AgentLaunchAsk,
     connect: Duration,
 ) -> Result<AgentLaunchAnswer, AgentLaunchError> {
+    agent_launch_after(socket, ask, connect, || {})
+}
+
+/// [`agent_launch`], running `after_sent` once the ask is sent whole and before the wait for its
+/// answer is set, so a test can let the daemon answer and close there.
+fn agent_launch_after(
+    socket: &Path,
+    ask: &AgentLaunchAsk,
+    connect: Duration,
+    after_sent: impl FnOnce(),
+) -> Result<AgentLaunchAnswer, AgentLaunchError> {
     let mut conn = Conn::connect(socket, connect).map_err(AgentLaunchError::NotSent)?;
     conn.write_json(Tag::AgentLaunch, ask)
         .map_err(|e| unsent_launch(too_old(e, Tag::AgentLaunch)))?;
     // From here on the daemon may have acted on the ask.
     let sent = AgentLaunchError::MayHaveStarted;
-    conn.stream
-        .set_read_timeout(Some(AGENT_LAUNCH_BOUND))
+    after_sent();
+    // A daemon may answer and close before this runs: its answer then waits to be read, and
+    // the refusal to set a wait on such a socket must not read as "no answer came".
+    unless_peer_closed(conn.stream.set_read_timeout(Some(AGENT_LAUNCH_BOUND)))
         .map_err(|e| sent(ClientError::Proto(e.into())))?;
     conn.timeout = AGENT_LAUNCH_BOUND;
     match conn.frame() {
@@ -1251,6 +1264,56 @@ mod tests {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return false,
                 Err(e) => panic!("{e}"),
             }
+        }
+    }
+
+    /// A daemon that answers a launch ask and closes before the asker sets its wait is still
+    /// heard: the answer is read. Fails when that close reads as "the agent may have started",
+    /// which is what a launch that was answered would then tell its caller.
+    #[test]
+    fn a_launch_answer_sent_before_the_asker_sets_its_wait_is_read() {
+        let wait = Duration::from_secs(10);
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (closed, was_closed) = std::sync::mpsc::channel();
+        let daemon = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(wait)).unwrap();
+            for expected in [Tag::Hello, Tag::AgentLaunch] {
+                match proto::read_frame(&mut stream).unwrap() {
+                    Some((tag, _)) if tag == expected => {}
+                    other => panic!(
+                        "expected {expected:?}, read {:?}",
+                        other.map(|(tag, _)| tag)
+                    ),
+                }
+            }
+            let answer = AgentLaunchAnswer::Refused {
+                code: "no-such-type".into(),
+                words: "no agent type is named builder".into(),
+            };
+            proto::write_json(&mut stream, Tag::AgentLaunched, &answer).unwrap();
+            drop(stream);
+            closed.send(()).unwrap();
+        });
+        let ask = AgentLaunchAsk {
+            agent_type: "builder".into(),
+            name: "b-ada".into(),
+            prompt: "the work".into(),
+            folder: "/work".into(),
+            space: None,
+        };
+        let answer = agent_launch_after(&socket, &ask, wait, || {
+            was_closed
+                .recv_timeout(wait)
+                .expect("the daemon answered and closed");
+        });
+        daemon.join().unwrap();
+        match answer {
+            Ok(AgentLaunchAnswer::Refused { code, .. }) => assert_eq!(code, "no-such-type"),
+            Ok(_) => panic!("another answer than the one sent"),
+            Err(e) => panic!("the answer that was sent was not read: {e}"),
         }
     }
 
