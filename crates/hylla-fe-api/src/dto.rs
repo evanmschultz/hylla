@@ -1521,8 +1521,10 @@ pub struct CardAnswerOutcome {
     /// earlier decision's push did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
-    /// Present when it reached a name nobody holds now, or when who holds
-    /// its names could not be checked. The write is stored either way.
+    /// Present when the asker is not running now and gets the answer when a
+    /// session takes the name, when a default recipient was left out because
+    /// it is not running now, or when who runs under its names could not be
+    /// checked. The answer is stored either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_held: Option<NotHeld>,
 }
@@ -2069,9 +2071,9 @@ pub struct CardChangeOutcome {
     /// its next event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
-    /// Present when an edit of who the card goes to added a name nobody holds
-    /// now, or when who holds its names could not be checked. The write is
-    /// stored either way.
+    /// Present when who runs under a name an edit of who the card goes to
+    /// added could not be checked. The write is stored then; an added name
+    /// not running refuses the edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_held: Option<NotHeld>,
 }
@@ -2378,18 +2380,20 @@ pub struct CardWriteOutcome {
     pub card_id: String,
     /// How many files were attached with it.
     pub attached: usize,
-    /// Present when it reached a name nobody holds now, or when who holds
-    /// its names could not be checked. The write is stored either way.
+    /// Present when a default recipient was left out because it is not
+    /// running now, or when who runs under its names could not be checked.
+    /// The write is stored either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_held: Option<NotHeld>,
 }
 
-/// The names a write reached that nobody holds now. The write is kept for
-/// each, as for any name.
+/// What the core told the sender of a stored write about its names: a reply's
+/// asker not running now, defaults left out because they are not running, or
+/// that who runs could not be checked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotHeld {
-    /// Each such name, as the write stores it. Empty when who holds the
-    /// names could not be checked.
+    /// Each such name. Empty when who runs could not be checked, or when the
+    /// note names each name itself.
     pub names: Vec<String>,
     /// What that means for the write.
     pub note: String,

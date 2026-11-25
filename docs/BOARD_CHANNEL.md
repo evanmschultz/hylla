@@ -30,7 +30,7 @@ Two parts:
 - The name holds only lowercase ASCII letters, digits, `-`, `_` and `.`.
 - One live session holds a name. A second serve on a connected name is refused. A pinned serve takes no hold.
 - Without a pin, an older name means the session's current name. The serve says so when it starts.
-- `hylla board name remove <name> --yes`, or the orch tool `hylla_board_name_remove`, takes a name off the board. It is refused while a living session or an agent Hylla started holds the name. It is also refused for a name not on the board, an older name, a name older names still stand for, and the person's name. After it, the name is offered to no picker, and a message to it is refused as an unknown name. Two sends still take it: one on a card the session wrote on, and one while the name is a declared default recipient. Those are kept for the next agent that takes the name. What the session wrote keeps its text.
+- `hylla board name remove <name> --yes`, or the orch tool `hylla_board_name_remove`, takes a name off the board. It is refused while a living session or an agent Hylla started holds the name. It is also refused for a name not on the board, an older name, a name older names still stand for, and the person's name. After it, the name is offered to no picker, and a new message to it is refused: as an unknown name, or, on a card the session wrote on or while the name is a declared default recipient, as a session not running now. When Hylla cannot read who runs, the message is stored and the writer is told. What the session wrote keeps its text.
 
 The name is a flag, not a setting, because every serve on a data folder
 shares `settings.db`.
@@ -45,6 +45,27 @@ shares `settings.db`.
 - With no pick, an answer goes to the asker first, then to that same list.
 - With no pick, a card or comment in a column that is the person's alone names no one.
 - Anywhere else, a write that would reach no one is refused.
+- A new message to a session is refused only when the session ran and is not
+  running now: a lock file is there under one of its names, and no serve holds
+  any of them. Every such name is named at once, and nothing is written. A held
+  lock is running. The person always is.
+- A name with no lock file under any of its names, in a sessions folder Hylla
+  could open and verify, is sent to with no note: a pinned serve takes no hold,
+  and a name may never have run. So a pinned session that has ended can still be
+  sent a message. An agent's record alone decides nothing either way.
+- With no pick, a default recipient that is not running is left out and the writer
+  is told "skipped, not running now". A default with no lock file is sent to. When
+  every default is not running, the write is refused. The stored defaults do not
+  change.
+- An answer to an asker who is not running is stored. It reaches the next session
+  that takes the name, and the writer is told. An asker with no lock file is sent
+  the answer with no note. Any other name the answer picks is checked as above.
+- A change of who a card goes to checks only the names it adds.
+- When the locks cannot be read (no sessions folder, one that cannot be verified,
+  a lock that cannot be read, a platform with no answer), nothing is refused: the
+  item is stored, and the writer is told it could not be checked. A message sent in the instant an agent
+  ends is stored for its name.
+- A queue row may still name a session that is not running.
 - See or set the default recipients:
 
   ```sh

@@ -1666,6 +1666,7 @@ fn a_question_answered_pushes_to_the_agent_it_held() {
     let dir = env.data_dir.as_path();
     bind(dir, &["b-asked"]);
     create(dir, "asked", "backlog");
+    let asked = running_as(dir, "b-asked");
     let question = ok(
         dir,
         "hylla_question_ask",
@@ -1673,6 +1674,7 @@ fn a_question_answered_pushes_to_the_agent_it_held() {
             "to": ["b-asked"]}),
     )["node_id"]
         .clone();
+    drop(asked);
     let mut session = an_agent_held_by(dir, &question);
 
     let answered = ok(
@@ -1933,6 +1935,12 @@ fn delete_leaving_duties(data_dir: &Path, key: &str) {
 
 fn lock_of(data_dir: &Path, name: &str) -> PathBuf {
     data_dir.join("board-sessions").join(format!("{name}.lock"))
+}
+
+/// Holds `name`'s board-name lock in `data_dir` until dropped, as a running serve does: a
+/// name that ran before is refused a new message while no one holds its lock.
+fn running_as(data_dir: &Path, name: &str) -> hylla_settings::BoardNameClaim {
+    hylla_settings::claim_board_name(&data_dir.join("board-sessions"), name).expect("held")
 }
 
 /// Declares each `(old, new)`, keeping the shipped alias a write as `ORCH` needs.
@@ -2501,12 +2509,14 @@ fn delivered_is_not_received_and_an_offer_survives_an_edit() {
     });
     bind(dir, &["b-was"]);
     create(dir, "work", "ready");
+    let was = running_as(dir, "b-was");
     let to_old_name = ok(
         dir,
         "hylla_card_comment",
         json!({"card_key": "work", "author": ORCH, "body": "to the old name", "to": ["b-was"]}),
     )["node_id"]
         .clone();
+    drop(was);
     set_aliases(dir, &[("b-was", "b-x")]);
     let mut session = Session::as_agent(dir, "b-x");
     let given = ok(dir, SET, assigned_to("work", "b-x", 1));

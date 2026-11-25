@@ -127,6 +127,41 @@ pub fn admission_read(dir: &Path, names: &[String]) -> Admission {
     }
 }
 
+/// What a send reads of one name's locks, every spelling at one moment: a new message is
+/// refused only on proof that the name ran and runs no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameLock {
+    /// A live process holds the lock of one spelling.
+    Held,
+    /// At least one spelling has a lock file and none is held: a serve took the name, and
+    /// none holds it now.
+    Free,
+    /// No spelling has a lock file, in a folder verified to be the one opened: nothing
+    /// proves a serve ever took the name here.
+    NoLockFile,
+    /// Not answered: the folder is absent or cannot be verified, a lock cannot be read, or
+    /// the platform gives no answer.
+    Unread(HolderUnknown),
+}
+
+/// Reads [`NameLock`] for `names`, every spelling of one name, in `dir`, the board sessions
+/// folder. Creates, takes and writes nothing.
+///
+/// It reads as [`admission_read`] does, through one opened folder checked again after the
+/// reads, so a folder swapped in meanwhile is never read; it also tells a free lock file from
+/// none. A spelling that is no board name is skipped.
+pub fn name_lock_read(dir: &Path, names: &[String]) -> NameLock {
+    #[cfg(target_os = "macos")]
+    {
+        name_lock_checked(dir, names, || {})
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (dir, names);
+        NameLock::Unread(HolderUnknown::UnsupportedPlatform)
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn observe_macos(dir: &Path, name: &str) -> Result<HolderObservation, HolderUnknown> {
     use lock_read::{Folder, Leaf};
@@ -146,20 +181,57 @@ fn admission_macos(dir: &Path, names: &[String]) -> Admission {
 /// folder is checked again, so a test can change the folder there.
 #[cfg(target_os = "macos")]
 fn admission_checked(dir: &Path, names: &[String], before_check: impl FnOnce()) -> Admission {
+    match spellings_checked(dir, names, before_check) {
+        Checked::Held(name) => Admission::Held { name: name.clone() },
+        Checked::Clear { .. } => Admission::Admitted,
+        Checked::Unread(name, why) => Admission::NotAdmitted {
+            name: name.cloned(),
+            why,
+        },
+    }
+}
+
+/// [`name_lock_read`] on macOS, running `before_check` as [`admission_checked`] does.
+#[cfg(target_os = "macos")]
+fn name_lock_checked(dir: &Path, names: &[String], before_check: impl FnOnce()) -> NameLock {
+    match spellings_checked(dir, names, before_check) {
+        Checked::Held(_) => NameLock::Held,
+        Checked::Clear { lock_file: true } => NameLock::Free,
+        Checked::Clear { lock_file: false } => NameLock::NoLockFile,
+        Checked::Unread(_, why) => NameLock::Unread(why),
+    }
+}
+
+/// What one read of every spelling's lock, through one verified folder, found.
+#[cfg(target_os = "macos")]
+enum Checked<'a> {
+    /// The spelling whose lock is held.
+    Held(&'a String),
+    /// No lock held, in a folder checked again after the reads; `lock_file` says whether any
+    /// spelling had a lock file.
+    Clear { lock_file: bool },
+    /// The spelling whose lock could not be read, `None` for the folder, and why.
+    Unread(Option<&'a String>, HolderUnknown),
+}
+
+#[cfg(target_os = "macos")]
+fn spellings_checked<'a>(
+    dir: &Path,
+    names: &'a [String],
+    before_check: impl FnOnce(),
+) -> Checked<'a> {
     use lock_read::{Folder, Leaf};
-    let refused = |name: Option<&String>, why| Admission::NotAdmitted {
-        name: name.cloned(),
-        why,
-    };
     let folder = match Folder::open(dir) {
         Ok(folder) => folder,
-        Err(why) => return refused(None, why),
+        Err(why) => return Checked::Unread(None, why),
     };
     let mut unreadable = None;
+    let mut lock_file = false;
     for name in names.iter().filter(|n| hylla_config::is_board_name(n)) {
         match folder.leaf(dir, name) {
-            Ok(Leaf::Held) => return Admission::Held { name: name.clone() },
-            Ok(Leaf::Free | Leaf::Absent) => {}
+            Ok(Leaf::Held) => return Checked::Held(name),
+            Ok(Leaf::Free) => lock_file = true,
+            Ok(Leaf::Absent) => {}
             Err(why) => {
                 if unreadable.is_none() {
                     unreadable = Some((name, why));
@@ -168,13 +240,13 @@ fn admission_checked(dir: &Path, names: &[String], before_check: impl FnOnce()) 
         }
     }
     if let Some((name, why)) = unreadable {
-        return refused(Some(name), why);
+        return Checked::Unread(Some(name), why);
     }
     before_check();
-    // An absent lock file says nothing of a folder that was swapped after it was opened.
+    // An absent or free lock file says nothing of a folder that was swapped after it was opened.
     match folder.check(dir) {
-        Ok(()) => Admission::Admitted,
-        Err(why) => refused(None, why),
+        Ok(()) => Checked::Clear { lock_file },
+        Err(why) => Checked::Unread(None, why),
     }
 }
 
@@ -366,6 +438,10 @@ mod tests {
                 name: None,
                 why: HolderUnknown::UnsupportedPlatform
             }
+        );
+        assert_eq!(
+            name_lock_read(root.path(), &["orch".to_owned()]),
+            NameLock::Unread(HolderUnknown::UnsupportedPlatform)
         );
         assert_eq!(std::fs::read_dir(root.path()).expect("entries").count(), 0);
     }
@@ -779,6 +855,63 @@ mod tests {
                 }
             );
             assert_eq!(admission_read(root.path(), &names), Admission::Admitted);
+        }
+
+        /// A send's read tells no lock file from a free one, and a held spelling from both;
+        /// it makes no file and takes no lock. Fails when a name that never had a lock file
+        /// reads free, so a pinned serve's name would be refused, or a free lock file reads as
+        /// none, so an ended agent's name would be accepted.
+        #[test]
+        fn a_send_tells_no_lock_file_from_a_free_lock_and_a_held_one() {
+            let dir = tempfile::tempdir().expect("owned root");
+            let names = spellings(&["b-new", "b-old"]);
+            assert_eq!(name_lock_read(dir.path(), &names), NameLock::NoLockFile);
+            assert!(entries(dir.path()).is_empty(), "the read made a file");
+            let old = hylla_settings::claim_board_name(dir.path(), "b-old").expect("old name");
+            assert_eq!(name_lock_read(dir.path(), &names), NameLock::Held);
+            drop(old);
+            assert_eq!(
+                name_lock_read(dir.path(), &names),
+                NameLock::Free,
+                "the old name ran and runs no more"
+            );
+            let new = hylla_settings::claim_board_name(dir.path(), "b-new").expect("new name");
+            assert_eq!(name_lock_read(dir.path(), &names), NameLock::Held);
+            drop(new);
+            assert_eq!(name_lock_read(dir.path(), &names), NameLock::Free);
+            assert_eq!(
+                name_lock_read(dir.path(), &spellings(&["UPPER", "c"])),
+                NameLock::NoLockFile,
+                "a spelling no serve can claim is skipped"
+            );
+        }
+
+        /// An absent folder, a symlink in its place, an unreadable lock, and a folder swapped
+        /// after the reads are unread, never no lock file. Fails when an absent folder or a
+        /// swapped one reads as a name that never ran.
+        #[test]
+        fn a_send_reads_an_absent_unverifiable_or_swapped_folder_as_unread() {
+            let root = tempfile::tempdir().expect("owned root");
+            let names = spellings(&["orch"]);
+            let dir = root.path().join("sessions");
+            assert_eq!(
+                name_lock_read(&dir, &names),
+                NameLock::Unread(HolderUnknown::Missing)
+            );
+            std::fs::create_dir(&dir).expect("folder");
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&dir, &link).expect("symlink");
+            assert!(matches!(name_lock_read(&link, &names), NameLock::Unread(_)));
+            let swapped = name_lock_checked(&dir, &names, || {
+                std::fs::rename(&dir, root.path().join("moved")).expect("move away");
+                std::fs::create_dir(&dir).expect("another in its place");
+            });
+            assert_eq!(swapped, NameLock::Unread(HolderUnknown::IdentityChanged));
+            std::fs::create_dir(dir.join("orch.lock")).expect("folder fixture");
+            assert_eq!(
+                name_lock_read(&dir, &names),
+                NameLock::Unread(HolderUnknown::NotRegular)
+            );
         }
 
         struct OwnedChild(Child);

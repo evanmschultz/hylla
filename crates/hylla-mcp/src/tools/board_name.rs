@@ -136,7 +136,7 @@ impl HyllaServer {
     /// Takes one session's name off the board.
     #[tool(
         name = "hylla_board_name_remove",
-        description = "Orch-only: takes one session's name off the board. It is then offered to no picker, and a message to it is refused as an unknown name, except on a card the session wrote on or while the name is a declared default recipient: there it is still kept for the next agent that takes the name. Refused while a living session or an agent Hylla started holds it, for a name not on the board, for an alias, for a name aliases stand for, and for the person's name. What the session wrote keeps its text."
+        description = "Orch-only: takes one session's name off the board. It is then offered to no picker, and a new message to it is refused: as an unknown name, or, on a card the session wrote on or while the name is a declared default recipient, as a session not running now, unless Hylla cannot read who runs: then it is stored and the writer is told. Refused while a living session or an agent Hylla started holds it, for a name not on the board, for an alias, for a name aliases stand for, and for the person's name. What the session wrote keeps its text."
     )]
     async fn hylla_board_name_remove_tool(
         &self,

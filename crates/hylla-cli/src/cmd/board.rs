@@ -101,9 +101,9 @@ pub enum BoardAction {
 /// One change to the board's names.
 #[derive(Debug, Subcommand)]
 pub enum NameAction {
-    /// Takes one name off the board, so a message to it is refused, except on a card it wrote
-    /// on or while it is a default recipient. Refused while a living session or an agent Hylla
-    /// started holds it.
+    /// Takes one name off the board, so a new message to it is refused, or stored with a note when
+    /// Hylla cannot read who runs. Refused while a living session or an agent Hylla started holds
+    /// it.
     Remove {
         /// The session's name.
         name: String,
@@ -409,9 +409,9 @@ async fn name_change(
                 hylla_settings::remove_board_name(settings, sessions.path.as_std_path(), &name)
                     .await?;
             let line = format!(
-                "took {name} off the board: a message to {name} is now refused, except on a card \
-                 {name} wrote on or while {name} is a default recipient. What {name} wrote keeps \
-                 its text."
+                "took {name} off the board: a new message to {name} is now refused, or stored \
+                 with a note when Hylla cannot read who runs. What {name} \
+                 wrote keeps its text."
             );
             Ok(BoardReport::new(
                 "name-remove",
