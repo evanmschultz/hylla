@@ -2347,9 +2347,11 @@ impl IntoResponse for SettingsHttpError {
                     // no route accepts yet: the caller's to fix.
                     | SettingsError::RouteNeedsProfile { .. }
                     | SettingsError::RouteMaxTurnsNotAccepted { .. }
-                    // An agent type name that is blank or padded, or an
-                    // update that left out a field: the caller's to fix.
+                    // An agent type name that is blank or padded, a model
+                    // that is no plain word, or an update that left out a
+                    // field: the caller's to fix. None shows the value.
                     | SettingsError::InvalidAgentTypeName { .. }
+                    | SettingsError::InvalidAgentTypeModel { .. }
                     | SettingsError::AgentTypeFieldRequired { .. }
                     // An agent type that names a start profile that does not
                     // exist: the caller's to fix. It names only the profile.

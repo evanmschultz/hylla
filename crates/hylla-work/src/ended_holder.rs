@@ -2,9 +2,9 @@
 //! did is marked, and each card holding one gets one addressed comment that
 //! names those duties. A card's marks and its comment land in one write.
 //!
-//! The queue's holder hears of it when someone holds that name now. Else the
-//! developer does, and the work is orphaned. A card agents may not see is told
-//! to the developer alone. A card that is gone or archived is marked and told
+//! Each session that may hold the queue hears of it when someone holds that
+//! name now. Else the developer does, and the work is orphaned. A card agents
+//! may not see is told to the developer alone. A card that is gone or archived is marked and told
 //! to no one, and the result says why. A duty or a card whose row cannot be
 //! read is left alone and counted, and the rest go on.
 
@@ -89,37 +89,54 @@ pub struct EndedMarks {
     pub unreadable: usize,
 }
 
-/// Who hears that `ended` ended: the queue's `holds_by`, by its current name,
-/// when it holds that name now, with the developer too when `also_developer`.
-/// Else the developer alone, and the work is orphaned: when there is no queue,
-/// when `holds_by` means `ended` itself, or when `holder_held` is false.
+/// The names that may hear that `ended` ended, by current name: each of
+/// [`BoardQueue::holder_names`] but `ended` itself. Who of them holds a name now
+/// is the caller's read, [`crate::names_held`], given to [`ended_receivers`].
+#[must_use]
+pub fn ended_candidates(
+    queue: Option<&BoardQueue>,
+    names: &BoardNames,
+    ended: &str,
+) -> Vec<String> {
+    let gone = names.current(ended);
+    queue
+        .map(|queue| queue.holder_names(names))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| name != gone)
+        .collect()
+}
+
+/// Who hears that `ended` ended: each of [`ended_candidates`] that is in `held`,
+/// the names held now, with the developer too when `also_developer`. The developer
+/// named by `holds_by` always counts, since the person holds no session and is
+/// always there to be told. Else the developer alone, and the work is orphaned:
+/// when there is no queue, when `holds_by` means only `ended` itself, or when no
+/// candidate is held.
 #[must_use]
 pub fn ended_receivers(
     queue: Option<&BoardQueue>,
     names: &BoardNames,
     ended: &str,
-    holder_held: bool,
+    held: &[String],
     also_developer: bool,
 ) -> EndedReceivers {
-    let gone = names.current(ended);
-    let holder = queue
-        .map(|queue| names.current(&queue.holds_by))
-        .filter(|holder| holder_held && *holder != gone);
-    match holder {
-        Some(holder) => {
-            let mut to = vec![holder.to_owned()];
-            if also_developer && holder != DEVELOPER {
-                to.push(DEVELOPER.to_owned());
-            }
-            EndedReceivers {
-                to,
-                orphaned: false,
-            }
-        }
-        None => EndedReceivers {
+    let mut to: Vec<String> = ended_candidates(queue, names, ended)
+        .into_iter()
+        .filter(|name| name == DEVELOPER || held.contains(name))
+        .collect();
+    if to.is_empty() {
+        return EndedReceivers {
             to: vec![DEVELOPER.to_owned()],
             orphaned: true,
-        },
+        };
+    }
+    if also_developer && !to.iter().any(|name| name == DEVELOPER) {
+        to.push(DEVELOPER.to_owned());
+    }
+    EndedReceivers {
+        to,
+        orphaned: false,
     }
 }
 
@@ -264,24 +281,14 @@ impl WorkGraph {
         }
         let names = settings.board_names().await.map_err(unread)?;
         let gone = names.current(ended.name).to_owned();
-        let holder_held = match ended.queue {
-            // The person holds no session, and is always there to be told.
-            Some(queue) if names.current(&queue.holds_by) == DEVELOPER => true,
-            Some(queue) if names.current(&queue.holds_by) != gone => {
-                !names_held(settings, std::slice::from_ref(&queue.holds_by), &lock)
-                    .await
-                    .map_err(unread)?
-                    .is_empty()
-            }
-            _ => false,
-        };
-        let receivers = ended_receivers(
-            ended.queue,
-            &names,
-            ended.name,
-            holder_held,
-            ended.also_developer,
-        );
+        // The person holds no session, so only the sessions are asked.
+        let who: Vec<String> = ended_candidates(ended.queue, &names, ended.name)
+            .into_iter()
+            .filter(|name| name != DEVELOPER)
+            .collect();
+        let held = names_held(settings, &who, &lock).await.map_err(unread)?;
+        let receivers =
+            ended_receivers(ended.queue, &names, ended.name, &held, ended.also_developer);
         let ctx = Ending {
             gone,
             ending: ended.ending,
@@ -502,7 +509,7 @@ impl Ending<'_> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use hylla_settings::{BoardAliases, shipped_board_queue};
+    use hylla_settings::{BoardAliases, BoardIdentity, HoldsBy, shipped_board_queue};
 
     use super::*;
 
@@ -520,7 +527,7 @@ mod tests {
 
     fn queue_held_by(name: &str) -> BoardQueue {
         let mut queue = shipped_board_queue().expect("the shipped queue");
-        queue.holds_by = name.to_owned();
+        queue.holds_by = HoldsBy::one(name);
         queue
     }
 
@@ -532,14 +539,14 @@ mod tests {
     fn ended_holder_the_held_queue_holder_is_told_by_its_current_name() {
         let queue = queue_held_by("orchestrator");
         assert_eq!(
-            ended_receivers(Some(&queue), &names(), "b-gone", true, false),
+            ended_receivers(Some(&queue), &names(), "b-gone", &list(&["orch"]), false),
             EndedReceivers {
                 to: list(&["orch"]),
                 orphaned: false,
             }
         );
         assert_eq!(
-            ended_receivers(Some(&queue), &names(), "b-gone", true, true),
+            ended_receivers(Some(&queue), &names(), "b-gone", &list(&["orch"]), true),
             EndedReceivers {
                 to: list(&["orch", DEVELOPER]),
                 orphaned: false,
@@ -556,18 +563,18 @@ mod tests {
         };
         let queue = queue_held_by("orch");
         assert_eq!(
-            ended_receivers(Some(&queue), &names(), "b-gone", false, true),
+            ended_receivers(Some(&queue), &names(), "b-gone", &[], true),
             orphaned,
             "nobody holds the queue's name"
         );
         assert_eq!(
-            ended_receivers(None, &names(), "b-gone", true, true),
+            ended_receivers(None, &names(), "b-gone", &list(&["orch"]), true),
             orphaned,
             "no queue"
         );
         let own = queue_held_by("b-old");
         assert_eq!(
-            ended_receivers(Some(&own), &names(), "b-gone", true, true),
+            ended_receivers(Some(&own), &names(), "b-gone", &list(&["b-gone"]), true),
             orphaned,
             "the queue's holder is the ended name, under an alias"
         );
@@ -577,9 +584,41 @@ mod tests {
     fn ended_holder_a_developer_holder_is_named_once() {
         let queue = queue_held_by(DEVELOPER);
         assert_eq!(
-            ended_receivers(Some(&queue), &names(), "b-gone", true, true),
+            ended_receivers(Some(&queue), &names(), "b-gone", &[], true),
             EndedReceivers {
                 to: list(&[DEVELOPER]),
+                orphaned: false,
+            }
+        );
+    }
+
+    /// Under the shipped `holds_by`, `orch` ending is heard by `orch2`, a bound session
+    /// the pattern matches.
+    /// Red: in `BoardQueue::holder_names`, change `literals.chain(bound)` to `literals`.
+    #[test]
+    fn ended_holder_another_session_the_pattern_matches_hears_the_holder_end() {
+        let queue = shipped_board_queue().expect("the shipped queue");
+        let seen = |name: &str| BoardIdentity {
+            name: name.to_owned(),
+            uuid: format!("uuid-{name}"),
+            bound_at: "2026-01-01T00:00:00Z".to_owned(),
+            last_seen: "2026-01-01T00:00:00Z".to_owned(),
+        };
+        let bound = BoardNames::new(BoardAliases::default(), vec![seen("orch"), seen("orch2")]);
+        assert_eq!(
+            ended_candidates(Some(&queue), &bound, "orch"),
+            list(&["orch2"])
+        );
+        assert_eq!(
+            ended_receivers(
+                Some(&queue),
+                &bound,
+                "orch",
+                &list(&["orch", "orch2"]),
+                false
+            ),
+            EndedReceivers {
+                to: list(&["orch2"]),
                 orphaned: false,
             }
         );

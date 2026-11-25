@@ -421,6 +421,7 @@ fn start_code(why: StartRefused) -> &'static str {
         StartRefused::NoPromptPlace => "start-no-prompt-place",
         StartRefused::LineNotFilled => "start-line-not-filled",
         StartRefused::NoProgram => "start-no-program",
+        StartRefused::RepeatedFlag => "start-repeated-flag",
         StartRefused::TypeChanged => "start-type-changed",
         StartRefused::OtherType => "start-other-type",
         StartRefused::StartFolderNotText => "start-start-folder-not-text",
@@ -510,6 +511,7 @@ mod tests {
                 (StartRefused::NoPromptPlace, "start-no-prompt-place"),
                 (StartRefused::LineNotFilled, "start-line-not-filled"),
                 (StartRefused::NoProgram, "start-no-program"),
+                (StartRefused::RepeatedFlag, "start-repeated-flag"),
                 (StartRefused::TypeChanged, "start-type-changed"),
                 (StartRefused::OtherType, "start-other-type"),
                 (

@@ -53,6 +53,7 @@ const BUILDER: [&str; 20] = [
     "hylla_card_history",
     "hylla_card_move",
     "hylla_card_outline",
+    "hylla_question_ask",
 ];
 
 /// A data root with one corpus node, one card, the channel's cadence row and an embedding
@@ -1092,6 +1093,7 @@ async fn a_name_an_agent_record_holds_is_minted() {
         working_folder_rule: "a lent checkout".to_owned(),
         when_cut_off: hylla_settings::WhenCutOff::Offer,
         fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
     };
     let created = settings
         .agent_type_upsert(None, &declared.stated())
@@ -1193,11 +1195,11 @@ async fn corpus_pins_are_refused_where_unused_and_demanded_where_kept() {
 
     let stderr = refused(&fixture.mint(&[
         "--ceiling",
-        "orchestrator",
+        "concept",
         "--serve",
         "unbound",
         "--session",
-        "ke-orch",
+        "ke-concept",
     ]));
     assert!(
         stderr.contains("binds no corpus") && stderr.contains("hylla_"),
@@ -1627,12 +1629,6 @@ async fn the_holders_close_and_repair_pass_the_orchestrator_seal_and_stop_where_
         let entry = entry_of(&fixture.mint(&[
             "--ceiling",
             ceiling,
-            "--artifact-id",
-            ARTIFACT,
-            "--branch",
-            BRANCH,
-            "--version-pin",
-            "@LATEST",
             "--serve",
             "unbound",
             "--board-channel",
@@ -1817,7 +1813,7 @@ async fn a_pin_that_sees_nothing_on_its_own_branch_and_snapshot_is_refused() {
     ] {
         let stderr = refused(&fixture.mint(&[
             "--ceiling",
-            "orchestrator",
+            "concept",
             "--artifact-id",
             ARTIFACT,
             "--branch",
@@ -1853,7 +1849,7 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
         &link,
         &[
             "--ceiling",
-            "orchestrator",
+            "concept",
             "--artifact-id",
             ARTIFACT,
             "--branch",
@@ -1863,7 +1859,7 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
             "--serve",
             "unbound",
             "--session",
-            "ki-orch",
+            "ki-concept",
         ],
     ));
     assert_eq!(entry["command"], canonical, "{entry}");
@@ -1882,7 +1878,7 @@ async fn a_minted_limit_without_the_launch_tool_refuses_it_under_the_holders_nam
     let fixture = Fixture::new().await;
     let holder = hylla_settings::shipped_board_queue()
         .expect("the shipped queue")
-        .holds_by;
+        .escalation_name(&hylla_settings::BoardNames::default());
     settings_rows::settings_set(
         &fixture.data_dir(),
         "lagom.policy.no-launch",

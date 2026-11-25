@@ -38,8 +38,12 @@ use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned
 use crate::util::{self, Listing, list_drained};
 use crate::{AgentTypeRow, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
+mod declaration;
 mod shipped;
 
+pub use declaration::{
+    START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartRowSet, settings_key_shown,
+};
 pub(crate) use shipped::{
     START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET, shipped_start_profile_names,
 };
@@ -197,14 +201,17 @@ pub enum ProfileFault {
     /// The text before the command is not empty and not `NAME=value` words
     /// joined by single spaces, as [`Template::validate`] spells them.
     BeforeText,
-    /// The first place does not start with the program word `claude` or
-    /// `codex` as literal text: it is missing, optional, has no words, holds a
-    /// slot, or names another program. `component` is the first place's
-    /// component, if there is one.
+    /// The first place does not hold the program word `claude` or `codex` as
+    /// literal text, alone or after wrapper words that are plain program names:
+    /// it is missing, optional, has no words, holds a slot or another word
+    /// before its program word, or names another program. `component` is the
+    /// first place's component, if there is one.
     Program {
         /// The component in the first place.
         component: Option<ProfileName>,
-        /// The literal first word of a required first place, when it has one.
+        /// The literal word of a required first place where its program word goes wrong: the
+        /// first word after its leading wrapper words, or the last of them when no word
+        /// follows; `None` when the place has no words.
         word: Option<String>,
     },
     /// A word holds the first prompt with no literal `--` before it, is no
@@ -305,7 +312,10 @@ impl ProfileFaultKind {
     pub fn rule(self) -> &'static str {
         match self {
             Self::BeforeText => "the text before the command is not plain NAME=value words",
-            Self::Program => "its program word is not \"claude\" or \"codex\"",
+            Self::Program => {
+                "its program word is not \"claude\" or \"codex\", alone or after wrapper words \
+                 that are plain program names"
+            }
             Self::PromptPosition => {
                 "its first prompt has no \"--\" before it and does not follow the value of a \
                  flag known to take one value"
@@ -318,6 +328,9 @@ impl ProfileFaultKind {
         }
     }
 }
+
+/// Where the program word may stand in the first component: the words before it.
+const PROGRAM_PLACE: &str = "alone or after wrapper words that are plain program names";
 
 /// The programs a start profile may run, quoted and joined by "or".
 fn allowed_programs() -> String {
@@ -340,7 +353,8 @@ impl std::fmt::Display for ProfileFault {
                 component: None, ..
             } => write!(
                 f,
-                "it names no component, so it has no program word; a start profile runs {}",
+                "it names no component, so it has no program word; a start profile runs {}, \
+                 {PROGRAM_PLACE}",
                 allowed_programs()
             ),
             Self::Program {
@@ -348,8 +362,8 @@ impl std::fmt::Display for ProfileFault {
                 word: Some(word),
             } => write!(
                 f,
-                "its first component {:?} starts with the program word {word:?}; a start \
-                 profile runs only {}, written exactly so",
+                "the program word of its first component {:?} is missing or wrong at \
+                 {word:?}; a start profile runs only {}, written exactly so, {PROGRAM_PLACE}",
                 c.as_str(),
                 allowed_programs()
             ),
@@ -358,8 +372,8 @@ impl std::fmt::Display for ProfileFault {
                 word: None,
             } => write!(
                 f,
-                "its first component {:?} must be required and start with the program word {}, \
-                 as plain text with no slot",
+                "its first component {:?} must be required and hold the program word {}, as \
+                 plain text with no slot, {PROGRAM_PLACE}",
                 c.as_str(),
                 allowed_programs()
             ),
@@ -559,6 +573,16 @@ pub enum StartRowsError {
         /// Where the fill stopped and why.
         reason: ArgumentError,
     },
+    /// A start component's or start profile's declaration, or a name in it or in its key, as
+    /// a caller typed it, is not one: not JSON of the one shape a declaration takes, or no row
+    /// name. No key-like text is shown.
+    #[error("start {row} declaration refused: {reason}")]
+    Declaration {
+        /// The kind of row: `component` or `profile`.
+        row: &'static str,
+        /// What is wrong.
+        reason: String,
+    },
     /// Storage, reconstruction or contention failure.
     #[error(transparent)]
     Storage(#[from] SettingsError),
@@ -602,6 +626,10 @@ pub struct AgentTypeStartLine {
     pub agent_type: AgentTypeRow,
     /// Every word of the line, as [`SettingsDb::start_line`] gives them.
     pub words: Vec<LineWord>,
+    /// How many words of the line after the before text are wrapper words. The
+    /// first of them is the file a launch starts; the rest of the line is what
+    /// it hands that file. 0 when the program word stands first.
+    pub wrappers: usize,
     /// The index in `words` where a caller's extra words may be put so the
     /// first prompt still stands where the prompt-position rule allows it:
     /// the first word of what guards the prompt. That is the literal `--`
@@ -635,6 +663,12 @@ pub enum AgentTypeStartLineError {
     /// The type names no start profile: no launcher starts it.
     #[error("agent type {name:?} names no start profile, so it has no start line")]
     NoStartProfile {
+        /// The type's name.
+        name: String,
+    },
+    /// The type's start profile needs a model, and neither the caller nor the type gives one.
+    #[error("agent type {name:?} has no model; set it with hylla_admin_agent_type_upsert")]
+    NoModel {
         /// The type's name.
         name: String,
     },
@@ -672,6 +706,16 @@ struct StoredEntry {
     optional: bool,
 }
 
+/// The one shape a profile's declaration takes: the seed file's, and what a person sets and
+/// reads back. `deny_unknown_fields` here and in each place, so a misspelled key is refused
+/// rather than dropped.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileDeclaration {
+    before_text: String,
+    components: Vec<StoredEntry>,
+}
+
 /// The words of each component a profile names, by name.
 type Loaded = BTreeMap<ProfileName, Vec<StartWord>>;
 
@@ -689,15 +733,19 @@ fn words_json(words: &[StartWord]) -> Result<String, SettingsError> {
     Ok(serde_json::to_string(words)?)
 }
 
-fn entries_json(entries: &[StartEntry]) -> Result<String, SettingsError> {
-    let stored: Vec<StoredEntry> = entries
+/// A profile's places in the shape the store writes them.
+fn stored_entries(entries: &[StartEntry]) -> Vec<StoredEntry> {
+    entries
         .iter()
         .map(|e| StoredEntry {
             component: e.component.as_str().to_owned(),
             optional: e.optional,
         })
-        .collect();
-    Ok(serde_json::to_string(&stored)?)
+        .collect()
+}
+
+fn entries_json(entries: &[StartEntry]) -> Result<String, SettingsError> {
+    Ok(serde_json::to_string(&stored_entries(entries))?)
 }
 
 /// A row that does not read, named by its stored name. A stored name is the
@@ -1021,16 +1069,18 @@ fn profile_fault(
     };
     match template.validate() {
         Ok(()) => Ok(None),
-        Err(e) => fault_of(e, &resolved).map(Some),
+        Err(e) => fault_of(e, &resolved, template.leading_wrappers()).map(Some),
     }
 }
 
-/// The literal text of the first word of a required first place, when it has one.
-fn program_text(resolved: &[Resolved<'_>]) -> Option<String> {
+/// The literal text of the word of a required first place where its program word goes wrong:
+/// the word after its `wrappers` leading wrapper words, or the last of them when no word follows.
+fn program_text(resolved: &[Resolved<'_>], wrappers: usize) -> Option<String> {
     let first = resolved.first().filter(|r| !r.optional)?;
     first
         .words
-        .first()?
+        .get(wrappers)
+        .or_else(|| wrappers.checked_sub(1).and_then(|w| first.words.get(w)))?
         .iter()
         .map(|part| match part {
             StartPart::Text(text) => Some(text.as_str()),
@@ -1039,7 +1089,11 @@ fn program_text(resolved: &[Resolved<'_>]) -> Option<String> {
         .collect()
 }
 
-fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault, SettingsError> {
+fn fault_of(
+    e: ArgumentError,
+    resolved: &[Resolved<'_>],
+    wrappers: usize,
+) -> Result<ProfileFault, SettingsError> {
     let component = |c: usize| resolved.get(c).map(|r| r.component.clone());
     let fault = match (e.failure, e.location) {
         (Failure::KeyLike(rule), Location::Before) => Some(ProfileFault::BeforeKeyLike { rule }),
@@ -1049,7 +1103,7 @@ fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault,
         (Failure::SetupText | Failure::Nul, Location::Before) => Some(ProfileFault::BeforeText),
         (Failure::Program, _) => Some(ProfileFault::Program {
             component: component(0),
-            word: program_text(resolved),
+            word: program_text(resolved, wrappers),
         }),
         (Failure::PromptPosition, Location::Argument(c, word)) => {
             component(c).map(|component| ProfileFault::PromptPosition { component, word })
@@ -1081,6 +1135,7 @@ fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault,
 /// A filled start line, with what [`AgentTypeStartLine`] tells of it.
 struct FilledLine {
     words: Vec<LineWord>,
+    wrappers: usize,
     extra_at: Option<usize>,
     has_prompt_place: bool,
     uses_board_config: bool,
@@ -1162,10 +1217,26 @@ fn filled_line(
     }
     Ok(FilledLine {
         words: line,
+        wrappers: filled.wrappers,
         extra_at,
         has_prompt_place: template.holds_slot("prompt"),
         uses_board_config: template.holds_slot("board_config"),
     })
+}
+
+/// Whether `reason` is a required `{model}` slot that the fill had no value for.
+fn missing_model(profile: &StartProfile, words: &Loaded, reason: &ArgumentError) -> bool {
+    let Location::Part(place, word, part) = reason.location else {
+        return false;
+    };
+    reason.failure == Failure::Missing
+        && profile
+            .components
+            .get(place)
+            .and_then(|entry| words.get(&entry.component))
+            .and_then(|stored| stored.get(word))
+            .and_then(|stored| stored.get(part))
+            .is_some_and(|stored| matches!(stored, StartPart::Slot(slot) if slot == "model"))
 }
 
 /// The profile `name` and the stored words of every component it names, read
@@ -1708,13 +1779,16 @@ impl SettingsDb {
     /// the profile's components are read in one read, so the line is the one
     /// the type named at that moment. The `type` and `type_id` slots take the
     /// name and id of the type read, whatever `values` holds for them, so the
-    /// line never names a type other than the one it was read for.
+    /// line never names a type other than the one it was read for. The `model` slot takes
+    /// the model `values` gives, else the type's own model when it is not empty.
     ///
     /// # Errors
     /// [`AgentTypeStartLineError::UnknownId`] or
     /// [`AgentTypeStartLineError::UnknownName`] when no type matches `key`;
     /// [`AgentTypeStartLineError::NoStartProfile`] for a type whose profile
-    /// is empty; [`AgentTypeStartLineError::Line`] carrying every refusal of
+    /// is empty; [`AgentTypeStartLineError::NoModel`] when the profile needs a model
+    /// and neither `values` nor the type gives one;
+    /// [`AgentTypeStartLineError::Line`] carrying every refusal of
     /// [`Self::start_line`], [`StartRowsError::ProfileNotFound`] for a profile
     /// that was deleted after the type named it, and storage failures.
     pub async fn agent_type_start_line(
@@ -1759,15 +1833,28 @@ impl SettingsDb {
                 Ok((row, profile, words))
             })
             .await?;
+        let declared = &agent_type.declaration;
+        let own = declared.model.as_str();
         let values = Values {
-            agent_type: Some(agent_type.declaration.name.as_str()),
+            agent_type: Some(declared.name.as_str()),
             type_id: Some(agent_type.id.as_str()),
+            model: values.model.or((!own.is_empty()).then_some(own)),
             ..*values
         };
-        let line = filled_line(&profile, &words, &values)?;
+        let line = match filled_line(&profile, &words, &values) {
+            Err(StartRowsError::Unfilled { reason, .. })
+                if missing_model(&profile, &words, &reason) =>
+            {
+                return Err(AgentTypeStartLineError::NoModel {
+                    name: declared.name.clone(),
+                });
+            }
+            filled => filled?,
+        };
         Ok(AgentTypeStartLine {
             agent_type,
             words: line.words,
+            wrappers: line.wrappers,
             extra_at: line.extra_at,
             has_prompt_place: line.has_prompt_place,
             uses_board_config: line.uses_board_config,
@@ -2075,7 +2162,8 @@ mod tests {
         no_profiles(&db).await;
     }
 
-    /// The first place must be required and start with the program word `claude` or `codex`.
+    /// The first place must be required and hold the program word `claude` or `codex`, alone
+    /// or after wrapper words.
     #[tokio::test]
     async fn profile_with_a_bad_program_word_is_refused() {
         let (_dir, _path, db) = store().await;
@@ -2165,6 +2253,44 @@ mod tests {
             db.start_profile_get(&name("q")).await,
             Err(StartRowsError::ProfileNotFound { .. })
         ));
+    }
+
+    /// A refused first place behind wrapper words names the word where its program word goes
+    /// wrong, not a wrapper: the word after the wrappers, or the last wrapper when none follows.
+    ///
+    /// Red: in `fault_of`, change `word: program_text(resolved, wrappers),` to
+    /// `word: program_text(resolved, 0),`.
+    #[tokio::test]
+    async fn a_refusal_behind_wrappers_names_the_word_that_is_no_program() {
+        let (_dir, _path, db) = store().await;
+        component(
+            &db,
+            "flagged",
+            &[vec![text("ful")], vec![text("-x")], vec![text("claude")]],
+        )
+        .await;
+        component(&db, "unended", &[vec![text("ful")], vec![text("ocx")]]).await;
+        for (component_name, word) in [("flagged", "-x"), ("unended", "ocx")] {
+            let refused = db
+                .start_profile_create(&name("q"), "", &[place(component_name, false)])
+                .await
+                .expect_err(component_name);
+            assert!(
+                matches!(
+                    &refused,
+                    StartRowsError::Profile {
+                        fault: ProfileFault::Program { word: Some(w), .. },
+                        ..
+                    } if w == word
+                ),
+                "{component_name}: {refused:?}"
+            );
+            assert!(
+                refused.to_string().contains(&format!("{word:?}")),
+                "{refused}"
+            );
+        }
+        no_profiles(&db).await;
     }
 
     /// The first prompt needs a literal `--` before it, a `--flag=` word, or

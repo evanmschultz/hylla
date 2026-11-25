@@ -204,6 +204,7 @@ mod tests {
             working_folder_rule: "lanes/wt-{name}".to_owned(),
             when_cut_off: Some(WhenCutOff::BringBack),
             fresh_or_kept,
+            model: Some(String::new()),
         }
     }
 

@@ -18,7 +18,7 @@ use hylla_config::{
     Cascade, DATA_DIR_VAR, DataDirs, Layer, TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs,
 };
 use hylla_runtime::{AGENT_NAME_VAR, AGENT_TYPE_VAR, DrawAgent, board_admission, draw_agent};
-use hylla_settings::{AgentRecord, AgentState, ProfileName, SettingsDb, StartEntry};
+use hylla_settings::{AgentRecord, AgentState, ProfileName, SettingsDb, StartEntry, StartPart};
 use serde_json::Value;
 
 mod settings_rows;
@@ -291,8 +291,8 @@ fn previewed_args(report: &Value, extra: &[&str], name: &str, short_id: &str) ->
 /// `let mut args: Vec<String> = after.iter().flat_map(|word| word.text.split(' ').map(str::to_owned).collect::<Vec<_>>()).collect();`,
 /// which splits the prompt into several arguments. Also red: in `preview` in
 /// `crates/hylla-cli/src/cmd/launch.rs`, change
-/// `PreviewProgram::Found(path) => (Some(path), None),` to
-/// `PreviewProgram::Found(_path) => (None, None),`.
+/// `PreviewProgram::Found(path) => (Some(path), Vec::new(), None),` to
+/// `PreviewProgram::Found(_path) => (None, Vec::new(), None),`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     let root = Root::new().await;
@@ -942,12 +942,14 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
         "claude-channels: \"server:hylla_board\"",
         "claude-name: \"--name\"",
         "claude-name: \"{name}\"",
+        "claude-model: \"--model\"",
+        "claude-model: \"claude-opus-5-5\"",
         "claude-permission-mode: \"--permission-mode\"",
         "claude-permission-mode: \"auto\"",
         "claude-agent-type: \"--append-system-prompt\"",
         "claude-agent-type: \"Your Hylla agent type is builder.\"",
         "claude-first-prompt: \"hello\"",
-        "extra words go before word 10, \"--append-system-prompt\"",
+        "extra words go before word 12, \"--append-system-prompt\"",
         "made at the save: name, id, board_config",
         program.as_str(),
     ];
@@ -1056,4 +1058,53 @@ async fn a_before_word_that_sets_path_does_not_change_which_program_runs() {
     let launched = root.run(&["launch", "path-before"]);
     assert_eq!(launched.status.code(), Some(0), "{}", stderr_of(&launched));
     assert_eq!(root.written("ran"), "caller");
+}
+
+/// The preview JSON of a wrapped line names the first wrapper as the file the launch starts,
+/// in `program`, and lists in `handed_on` the words it is handed to run itself; an unwrapped
+/// line hands on nothing. Nothing is saved.
+///
+/// Red: in `preview` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `PreviewProgram::Wrapped { wrapper, hands_on } => (Some(wrapper), hands_on, None),` to
+/// `PreviewProgram::Wrapped { wrapper, .. } => (Some(wrapper), Vec::new(), None),`.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_json_of_a_wrapped_line_names_the_wrapper_and_what_it_hands_on() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let preview = |root: &Root| -> Value {
+        let json = root.run(&["--json", "launch", "builder", "--preview"]);
+        assert_eq!(json.status.code(), Some(0), "{}", stderr_of(&json));
+        serde_json::from_slice(&json.stdout).expect("the preview is JSON")
+    };
+    let unwrapped = preview(&root);
+    let claude = root.bin().join("claude");
+    let claude = claude.to_str().expect("utf8");
+    assert_eq!(unwrapped["program"], claude, "{unwrapped}");
+    assert_eq!(unwrapped["handed_on"], serde_json::json!([]), "{unwrapped}");
+
+    let ful = root.bin().join("ful");
+    std::fs::write(&ful, "#!/bin/sh\nexit 0\n").expect("the stand-in wrapper");
+    std::fs::set_permissions(&ful, std::fs::Permissions::from_mode(0o755))
+        .expect("the stand-in wrapper's mode");
+    let wrapped_words = [
+        vec![StartPart::Text("ful".to_owned())],
+        vec![StartPart::Text("claude".to_owned())],
+    ];
+    let program = ProfileName::parse("claude-program").expect("a name");
+    let settings = root.settings().await;
+    settings
+        .start_component_update(&program, &wrapped_words)
+        .await
+        .expect("the wrapped component");
+    drop(settings);
+    let wrapped = preview(&root);
+    let ful = ful.to_str().expect("utf8");
+    assert_eq!(wrapped["program"], ful, "{wrapped}");
+    assert_eq!(
+        wrapped["handed_on"],
+        serde_json::json!(["claude"]),
+        "{wrapped}"
+    );
+    assert!(wrapped["no_program"].is_null(), "{wrapped}");
+    assert_eq!(root.records().await.0, 0, "no short id was given");
 }

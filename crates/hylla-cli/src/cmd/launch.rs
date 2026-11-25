@@ -51,8 +51,9 @@ pub struct LaunchArgs {
     /// removed.
     #[arg(long, value_name = "PATH", requires = "who")]
     pub prompt_file: Option<PathBuf>,
-    /// Prints every word of the start line with the row it came from, and the program it would
-    /// start. Saves and starts nothing. Exits 1 when no program is found.
+    /// Prints every word of the start line with the row it came from, and the file it would
+    /// start: the program, or the first wrapper and the words it is handed. Saves and starts
+    /// nothing. Exits 1 when that file is not found.
     #[arg(long, requires = "who")]
     pub preview: bool,
     /// Asks each step of the launch screen as a plain numbered line prompt: no cursor moves and
@@ -85,8 +86,13 @@ pub enum LaunchReport {
         name: Option<String>,
         /// The file the prompt is read from when the launch runs, when one was given.
         prompt_from_file: Option<PathBuf>,
-        /// The absolute path of the file the launch would start; `None` when none would start.
+        /// The absolute path of the file the launch would start: the program, or the first
+        /// wrapper when the line is wrapped; `None` when none would start.
         program: Option<PathBuf>,
+        /// The words the launch hands `program` before the program's own arguments when it is a
+        /// wrapper, in order: the later wrapper words, then the program word, as stored. Empty
+        /// when the line has no wrapper.
+        handed_on: Vec<String>,
         /// The core's words for why no program was found; `None` when one was.
         no_program: Option<String>,
         /// The lines a person reads, in the core's words.
@@ -282,9 +288,11 @@ pub(crate) mod unix {
 
     /// [`start`] for a caller that watched the terminal's signals itself until now:
     /// `heard_before` gives the one it heard since it stopped, asked once the launch listens.
+    /// The caller asks a watch it made before its own waiting watch and before any start, so a
+    /// signal that watch took is still there.
     pub(crate) async fn start_after(
         ask: LaunchAsk,
-        heard_before: fn() -> Option<StopSignal>,
+        heard_before: impl FnOnce() -> Option<StopSignal> + Send,
     ) -> LaunchReport {
         let calls = LaunchCalls {
             starting: Box::new(print_starting),
@@ -321,9 +329,10 @@ pub(crate) mod unix {
     pub(super) fn preview(previewed: LaunchPreview) -> LaunchReport {
         let lines = previewed.lines();
         let exit = previewed.exit_status();
-        let (program, no_program) = match previewed.program {
-            PreviewProgram::Found(path) => (Some(path), None),
-            PreviewProgram::NoProgram(words) => (None, Some(words)),
+        let (program, handed_on, no_program) = match previewed.program {
+            PreviewProgram::Found(path) => (Some(path), Vec::new(), None),
+            PreviewProgram::Wrapped { wrapper, hands_on } => (Some(wrapper), hands_on, None),
+            PreviewProgram::NoProgram(words) => (None, Vec::new(), Some(words)),
         };
         let words = previewed
             .words
@@ -345,6 +354,7 @@ pub(crate) mod unix {
             name: previewed.given_name,
             prompt_from_file: previewed.prompt_from_file,
             program,
+            handed_on,
             no_program,
             lines,
             exit,

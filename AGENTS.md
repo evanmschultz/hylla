@@ -81,6 +81,10 @@ Developer's order, 2026-11-14.
   card is done. (Developer,
   2026-11-23, answer A on card
   answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
+- The output of a check that passed may be shown on the card of its piece: a short part of it,
+  pasted into the comment or result entry that reports the check; no file is added to the card for
+  it. (Developer, 2026-11-25, answer A to Proofs 3 of 3 on card
+  q-orch2-the-verifiers-result-on-a-card-and-proofs-in-the-cascade-eight-decisions-2026-11-25.)
 - Code for an idea we dropped goes out when you meet it: a dead leftover as its own small piece;
   anything a person could still want, by the developer's ruling.
 
@@ -88,21 +92,21 @@ Developer's order, 2026-11-14.
 
 Developer's order, 2026-11-15 and 2026-11-19.
 
-- You manage; a workflow does the work. Run every meaningful piece as a Claude Code workflow:
+- You manage; a Claude Code workflow does the work. Run every meaningful piece as a Claude Code workflow:
   workers side by side, a stage that tries to refute, a synthesis. Do only a small mechanical step
   by hand. Orch runs the gate, landing and its own git itself.
 - Why: your context stays small, and the work gets its extra reviews before a verifier session
   sees it.
 - Scout the work-list first. Read the result and check it yourself after. In the ready call, say
-  which workflow ran and what its refuters found.
-- Workflow agents keep your limits: see "What no hook checks" and the shared rules "non-orch agents
+  which Claude Code workflow ran and what its refuters found.
+- The agents of a Claude Code workflow keep your limits: see "What no hook checks" and the shared rules "non-orch agents
   use read-only git" and "read-only work never waits for load".
-- Every agent a session starts, in a workflow or not, runs on its session's model family: a
+- Every agent a session starts, in a Claude Code workflow or not, runs on its session's model family: a
   Claude session's agents on Claude, an OpenAI session's on OpenAI, a Kimi session's on Kimi.
   (Developer, 2026-10-29, on card q-unblock-agents-2026-10-29: "yes, all agents should always
   inherit their own model families.")
-- A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
-- A workflow agent runs no test unless its brief names it.
+- An agent of a Claude Code workflow calls a tool from `node_modules/.bin`, never through `pnpm exec`.
+- An agent of a Claude Code workflow runs no test unless its brief names it.
   (Orch removes these two lines once every agent's commands run through Hylla.)
 
 ## Bad code found on the way: report it, do not fix it alone
@@ -163,6 +167,15 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   "Gate and tooling fixes are always highest priority.") The second-builder clause is his ruling
   too: his "B" on card
   q-orch2-the-rules-read-ten-decisions-that-change-what-agents-do-2026-11-24.
+- A fix he said yes to (to the gate, the tooling, the machine set-up, or a fault) ranks within its
+  assignee's first three rows, unless he ranks it lower in words. It does not wait more than three days
+  unstarted: on day three orch2 brings it to him with the reason. No two rows of one assignee share a
+  rank. "Done" names a commit in main, or it is not done. An ask he repeats folds into its open
+  row; no second row is made beside it. The daily audit also lists every such row older than three
+  days with no branch, every row whose fix is already in main, every branch with a green ready call
+  that is in no batch after a day, and every live setting that is only in an untracked file.
+  (Developer, 2026-11-25, "Yes" to Gate fixes 1 of 2 on card
+  order-find-why-the-agreed-gate-tooling-and-machine-fixes-are-still-not-in-the-repo-and-get-them-in-2026-11-24.)
 - Only he changes the order, in words. One exception: orch may run a small queued piece beside
   big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
   q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
@@ -209,10 +222,14 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   orch adds its view on it. It opens no second Q card for that question. No session relays
   another's question. A helper is not a session: its parent asks its question, on the parent's own Q card. (Developer,
   2026-11-21, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
-- Before you ask him, search the board. Where the question
+- Before you ask him, search the board. Search his answers, his comments and archived cards too,
+  and name each search in the question. If his words or a rule already give the answer, do not
+  ask: act on them and link them on the card. Where the question
   says where things stand, name the cards the search found, or write "searched for <words>, found
   none". Check each claim in the question against the code, a log or his own words, or mark it
-  unverified. The view of the orch you asked follows the same rule. (Developer, 2026-11-21.)
+  unverified. The view of the orch you asked follows the same rule. (Developer, 2026-11-21; and his
+  "Yes" on card
+  order-agents-search-the-board-for-his-answers-before-they-ask-him-what-is-settled-his-words-2026-11-25.)
 - A question's text never changes after it is asked. When a fact or a word must change, close it
   and ask it again, whole, on the same card. To close it, answer it yourself: "Closed by <your
   name>. This is not the developer's answer. Replaced by <the new question, as a link>." Never
@@ -311,7 +328,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
-  reports anything confusing, contradicting or said twice. When several files change, a workflow
+  reports anything confusing, contradicting or said twice. When several files change, a Claude Code workflow
   with a refuter does that. Orch fixes what the read finds with the smallest change, lands it as
   the bullets above say, and runs the install. Each session then reads each changed file again,
   whole, and confirms on the card orch names. (Developer, 2026-11-21.)

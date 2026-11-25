@@ -118,7 +118,8 @@ pub struct PreviewParts {
     pub home: Option<PathBuf>,
     /// The host's own Hylla program.
     pub program: GateProgram,
-    /// The search path the program word is found through, in the form of `PATH`. When this is
+    /// The search path the first word of the start line is found through, in the form of
+    /// `PATH`: the program word, or the first wrapper when the line has one. When this is
     /// `None`, no program is found, so the check refuses every start.
     pub search_path: Option<OsString>,
 }
@@ -366,7 +367,8 @@ fn refused(refusal: &AgentStartError) -> SaveRefused {
 }
 
 /// The check's answer for `preview`, read for the type `type_id`: the line must be of that
-/// type, and its program must be found, so the typed command starts what the check read.
+/// type, and the file it starts must be found (the program, or the first wrapper of a wrapped
+/// line), so the typed command starts what the check read.
 fn preview_fits(
     preview: Result<LaunchPreview, LaunchError>,
     type_id: &str,
@@ -376,7 +378,9 @@ fn preview_fits(
         return Err(StartRefused::TypeChanged);
     }
     match preview.program {
-        PreviewProgram::Found(_) => Ok(()),
+        // On a wrapped line the launch starts the first wrapper, so that is the file that
+        // must be found; the words it is handed are found by the wrapper's own means.
+        PreviewProgram::Found(_) | PreviewProgram::Wrapped { .. } => Ok(()),
         PreviewProgram::NoProgram(_) => Err(StartRefused::NoProgram),
     }
 }
@@ -385,6 +389,7 @@ fn preview_fits(
 fn preview_refusal(fault: &LaunchFault) -> StartRefused {
     match fault {
         LaunchFault::NoPlaceForPrompt { .. } => StartRefused::NoPromptPlace,
+        LaunchFault::RepeatedFlag(_) => StartRefused::RepeatedFlag,
         LaunchFault::Line(line) => line_refusal(line),
         _ => StartRefused::LineNotFilled,
     }
@@ -397,6 +402,7 @@ fn line_refusal(line: &AgentTypeStartLineError) -> StartRefused {
         AgentTypeStartLineError::UnknownId { .. } => StartRefused::NoSuchType,
         AgentTypeStartLineError::UnknownName { .. } => StartRefused::TypeChanged,
         AgentTypeStartLineError::NoStartProfile { .. } => StartRefused::NoStartLine,
+        AgentTypeStartLineError::NoModel { .. } => StartRefused::LineNotFilled,
         AgentTypeStartLineError::Line(rows) => match rows.as_ref() {
             StartRowsError::ProfileNotFound { .. } => StartRefused::NoStartLine,
             StartRowsError::Storage(_) => StartRefused::NotRead,
@@ -499,7 +505,7 @@ mod tests {
     };
     use hylla_runtime::{GateProgram, board_admission};
     use hylla_settings::launcher_arguments::VALUE_LIMIT;
-    use hylla_settings::{ProfileName, SettingsDb, StartEntry};
+    use hylla_settings::{ProfileName, SettingsDb, StartEntry, StartPart};
 
     use super::{
         OneStart, PreviewParts, RecordJob, RunRecordJob, SettingsStarts, TellUnheard, Unheard,
@@ -828,9 +834,63 @@ mod tests {
         assert_eq!(store.given(&exec), 0);
     }
 
+    /// It fails when a wrapped start line whose first wrapper the search path holds is
+    /// refused, or when one whose first wrapper it does not hold passes: on a wrapped line the
+    /// wrapper is the file the launch starts, and the program word is not looked for.
+    ///
+    /// Red: in `preview_fits`, change
+    /// `PreviewProgram::Found(_) | PreviewProgram::Wrapped { .. } => Ok(()),` to
+    /// `PreviewProgram::Found(_) => Ok(()),` and add
+    /// `PreviewProgram::Wrapped { .. } => Err(StartRefused::NoProgram),`.
+    #[test]
+    fn a_wrapped_start_passes_when_its_first_wrapper_is_found_and_is_refused_when_not() {
+        const WRAPPER_WORD: &str = "wrap";
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let settings = store.settings.clone();
+        exec.block(async move {
+            let word = |text: &str| vec![StartPart::Text(text.to_owned())];
+            settings
+                .start_component_update(
+                    &ProfileName::parse("claude-program").expect("a name"),
+                    &[word(WRAPPER_WORD), word(PROGRAM_WORD)],
+                )
+                .await
+                .expect("the wrapped program component");
+        });
+        let with_wrapper = place.root.join("wrapper-bin");
+        fs::create_dir(&with_wrapper).expect("make a folder");
+        let wrapper = with_wrapper.join(WRAPPER_WORD);
+        fs::write(&wrapper, "#!/bin/sh\n").expect("write the stand-in wrapper");
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
+            .expect("make the stand-in wrapper runnable");
+        let request = place.request(&store.type_id);
+
+        let found = store.starts(exec.runner(), &with_wrapper, &request);
+        assert_eq!(
+            found.check_start(&store.type_id, PROMPT, &[]),
+            Ok(()),
+            "the search path holds the wrapper and not the program"
+        );
+        let missing = store.starts(exec.runner(), &place.with_program, &request);
+        assert_eq!(
+            missing.check_start(&store.type_id, PROMPT, &[]),
+            Err(StartRefused::NoProgram),
+            "the search path holds the program and not the wrapper"
+        );
+        assert_eq!(store.given(&exec), 0);
+    }
+
     /// It fails when a check refusal is told as another cause than its own: a type id no type
     /// has, a type with no start profile, a line with no place for the prompt, a line its values
-    /// cannot fill, another type than the request's, or a runner that drops the job.
+    /// cannot fill, a Claude type with no model, an extra word that gives `--model` again,
+    /// another type than the request's, or a runner that drops the job.
+    ///
+    /// Red: in `preview_refusal`, drop
+    /// `LaunchFault::RepeatedFlag(_) => StartRefused::RepeatedFlag,`. Also red: in `line_refusal`, change
+    /// `AgentTypeStartLineError::NoModel { .. } => StartRefused::LineNotFilled,` to
+    /// `AgentTypeStartLineError::NoModel { .. } => StartRefused::NoStartLine,`.
     #[test]
     fn each_refusal_of_the_check_names_its_own_cause() {
         let place = Place::new();
@@ -854,9 +914,34 @@ mod tests {
             check(&store.type_id, &too_long),
             Err(StartRefused::LineNotFilled)
         );
+        let settings = store.settings.clone();
+        let no_model = exec.block(async move {
+            let mut declared = settings
+                .agent_type_get_by_name(TYPE_NAME)
+                .await
+                .expect("read the shipped type")
+                .expect("the shipped type")
+                .declaration;
+            declared.name = "no-model".to_owned();
+            declared.model.clear();
+            settings
+                .agent_type_upsert(None, &declared.stated())
+                .await
+                .expect("store the type with no model")
+                .id
+        });
+        assert_eq!(check(&no_model, PROMPT), Err(StartRefused::LineNotFilled));
 
         let request = place.request(&store.type_id);
         let starts = store.starts(exec.runner(), bin, &request);
+        for extra in [vec!["--model", "x"], vec!["--model=x"]] {
+            let extra: Vec<String> = extra.into_iter().map(str::to_owned).collect();
+            assert_eq!(
+                starts.check_start(&store.type_id, PROMPT, &extra),
+                Err(StartRefused::RepeatedFlag),
+                "{extra:?}"
+            );
+        }
         assert_eq!(
             starts.check_start("another-type", PROMPT, &[]),
             Err(StartRefused::OtherType)
