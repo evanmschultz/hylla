@@ -82,6 +82,20 @@ impl BoardChannel {
             && self.claim.as_ref().is_some_and(|c| c.name() == name)
     }
 
+    /// Whether this serve is one the queue's holders write through: it speaks as a
+    /// current board name, not an alias, holds that name by its live lock
+    /// ([`Self::holds_name`]), and `queue`'s `holds_by` matches it
+    /// ([`hylla_settings::BoardQueue::holds`]). A call with no author of its own asks
+    /// this alone; a call naming an author also checks that it is this serve's.
+    pub(crate) fn serve_is_holder(
+        &self,
+        names: &hylla_settings::BoardNames,
+        queue: &hylla_settings::BoardQueue,
+    ) -> bool {
+        let me = self.author.as_str();
+        names.current(me) == me && self.holds_name(me) && queue.holds(names, me)
+    }
+
     /// Who the channel speaks for: the recipient its items are addressed to,
     /// and the writer of every receipt it records.
     #[must_use]
@@ -134,6 +148,31 @@ impl BoardChannel {
             self.queue_hint(offers_queue)
         )
     }
+}
+
+/// Why a serve may not write as the queue's holder, in words that say how to start one
+/// that may. A serve speaking as an older name of a session `queue` is held by is told
+/// that name's current one; any other is told the names `holds_by` matches.
+pub(crate) fn holder_not_bound_reason(
+    channel: Option<&BoardChannel>,
+    names: &hylla_settings::BoardNames,
+    queue: &hylla_settings::BoardQueue,
+) -> String {
+    if let Some(channel) = channel {
+        let bound = channel.author().as_str();
+        let current = names.current(bound);
+        if current != bound && queue.holds(names, bound) {
+            return format!(
+                "this serve holds {bound}, an older name of {current}; start a serve with \
+                 --board-channel {current}"
+            );
+        }
+    }
+    format!(
+        "only a serve started with --board-channel under a name holds_by matches ({}), \
+         holding that name's lock, may do this",
+        queue.holds_by.describe()
+    )
 }
 
 /// The name a `--board-channel` session goes by, read before it serves.

@@ -403,7 +403,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_queue_set",
-        summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again.",
+        summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under a name the current holds_by matches may ask; the person still decides. holds_by is one name, or a list of name patterns such as orch{n}, where {n} stands for a whole number from 1 with no leading zero. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -700,7 +700,13 @@ pub const REGISTRY: &[ToolSpec] = &[
                   when_cut_off is bring_back or offer; left out on create means \
                   bring_back, and an update must give it. \
                   fresh_or_kept is fresh, kept or follow_board; left out on create \
-                  means follow_board, and an update must give it.",
+                  means follow_board, and an update must give it. \
+                  model is the model an agent of the type runs on, such as \
+                  claude-fable-5-2, and fills --model on its start line; empty names \
+                  none, a claude-code type needs one to start, and a model that starts \
+                  with a sign, holds anything but ASCII letters, digits and ._:/@[]-, or is \
+                  over 128 bytes is refused. Left out on create means \
+                  empty, and an update must give it.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -849,7 +855,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         wire_name: "hylla_agent_launch",
         summary: "Launches an agent of the named type in a new tab of the desktop, under a free \
                   board name, in an absolute folder, and tells it the prompt first. Only a \
-                  serve that holds the board queue's holds_by name by its live lock may call \
+                  serve that holds by its live lock a name the board queue's holds_by matches may call \
                   it. launch-unknown means it may have started: hylla_terminal_list shows a terminal \
                   named for it if it did. Never launch again under a new name.",
         category: ToolCategory::Settings,
@@ -1190,7 +1196,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_assignment_set",
-        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
+        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only a name the queue's holds_by matches lifts it, by a later write, and any other writer is refused. A write as a name holds_by matches needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -2312,9 +2318,9 @@ mod tests {
         let description = tool.description.as_deref().unwrap_or_default().to_owned();
         let summary = find("hylla_assignment_set").expect("listed").summary;
         for ruled in [
-            "an approval is such a hold, and only the queue's holds_by lifts it",
+            "an approval is such a hold, and only a name the queue's holds_by matches lifts it",
             "any other writer is refused",
-            "A write as holds_by needs a serve started with --board-channel",
+            "A write as a name holds_by matches needs a serve started with --board-channel",
             "A question blocker means only wait until answered",
             "approves nothing and lifts no hold",
         ] {
@@ -2324,7 +2330,9 @@ mod tests {
         // The orchestrator's ceiling replaces the description its session reads.
         let ceiling = include_str!("../../hylla-settings/seed/lagom_policies.json");
         assert!(
-            ceiling.contains("A write as holds_by needs a serve started with --board-channel"),
+            ceiling.contains(
+                "A write as a name holds_by matches needs a serve started with --board-channel"
+            ),
             "the shipped ceiling says who may write as the holder"
         );
     }

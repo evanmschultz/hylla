@@ -801,6 +801,16 @@ pub enum SettingsError {
         field: &'static str,
     },
 
+    /// An agent type's model is not one word a start line can carry as the
+    /// value of its flag: it does not start with an ASCII letter or digit, it
+    /// holds a character outside ASCII letters, digits and `._:/@[]-`, or it is
+    /// longer than 128 bytes. The model is not shown.
+    #[error("agent type model is not usable: it {reason}")]
+    InvalidAgentTypeModel {
+        /// Which part of the rule the model broke.
+        reason: &'static str,
+    },
+
     /// An agent type names a start profile that no `start_profiles` row
     /// holds, so no start line could be built for an agent of that type. An
     /// empty profile names none and is not refused.
@@ -1122,6 +1132,7 @@ impl SettingsError {
             | Self::InvalidAgentTypeName { .. }
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }
+            | Self::InvalidAgentTypeModel { .. }
             | Self::UnknownStartProfile { .. }
             | Self::InvalidFreshOrKept { .. }
             | Self::InvalidNamingRule { .. }

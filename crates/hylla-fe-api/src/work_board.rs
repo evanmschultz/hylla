@@ -2819,6 +2819,7 @@ pub(crate) mod agent_hold {
             working_folder_rule: "a lent checkout".to_owned(),
             when_cut_off: WhenCutOff::Offer,
             fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+            model: String::new(),
         };
         let created = settings
             .agent_type_upsert(None, &declared.stated())
