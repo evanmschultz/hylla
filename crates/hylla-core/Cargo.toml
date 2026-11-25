@@ -9,14 +9,17 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-# The daemon this crate's entries run: its command line, its hook and its fork lock.
+# The daemon this crate's entries run: its command line, its hook and its fork lock, and what a
+# launch uses of it: the launch ask on the wire, terminal ids and the client that opens the tab.
 hylla-sessions = { path = "../hylla-sessions" }
 # The core's host the hook starts.
 hylla-runtime = { path = "../hylla-runtime" }
 # The settings database a launch saves its agent's record in.
 hylla-settings = { path = "../hylla-settings" }
-# The data folders a launch's check is given. It also holds, behind `start-fault` only, the
-# reader of the start fault's variable: this crate reads no environment itself.
+# The data folders a launch's check is given, and what the launch handler reads with no
+# environment: the account, the installed `hylla` link, the login shell's search path and the
+# names of the tab's variables. It also holds, behind `start-fault` only, the reader of the start
+# fault's variable: this crate reads no environment itself.
 hylla-config = { path = "../hylla-config" }
 # The reasons an open-and-type call gives.
 thiserror = { workspace = true }
