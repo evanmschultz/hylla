@@ -297,6 +297,7 @@ async fn stored_type(settings: &SettingsDb, name: &str, limit: &str) -> String {
         working_folder_rule: "a lent checkout".to_owned(),
         when_cut_off: hylla_settings::WhenCutOff::Offer,
         fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
     };
     settings
         .agent_type_upsert(None, &declared.stated())

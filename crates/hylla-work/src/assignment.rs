@@ -296,10 +296,14 @@ fn check_holder_finishes(
             reason: format!("state {state:?} is not one that finishes a row"),
         });
     }
-    let holder = rules.names.current(&rules.queue.holds_by);
-    if rules.names.current(author.as_str()) != holder {
+    if !rules.queue.holds(rules.names, author.as_str()) {
         return Err(WorkError::BadAssignment {
-            reason: format!("only {holder} closes or repairs a row this way"),
+            reason: format!(
+                "you write as {}; only a session whose board name matches holds_by ({}) closes \
+                 or repairs a row this way.",
+                rules.names.current(author.as_str()),
+                rules.queue.holds_by.describe()
+            ),
         });
     }
     Ok(())
@@ -482,8 +486,8 @@ impl WorkGraph {
     /// [`AssignmentError::Stale`], with what is there now, when `base` is not
     /// the version there; [`WorkError::BadAssignment`] for a state the queue
     /// does not declare, a name it cannot reach, a record that cannot stand, or
-    /// a writer other than the queue's `holds_by` stopping a duty or writing
-    /// over any stop but the own stop of an assignee who is not `holds_by`,
+    /// a writer `holds_by` does not match stopping a duty or writing over any
+    /// stop but the own stop of an assignee `holds_by` does not match,
     /// whatever name set it: the holder's stop on a duty assigned to itself, and
     /// a stopped duty naming no one who stopped it, stay the holder's;
     /// [`WorkError::TooLong`] for scope over `limits`; a card that is not on
@@ -605,8 +609,7 @@ impl WorkGraph {
             _ => false,
         });
         let by = names.current(set.author.as_str()).to_owned();
-        let holder = names.current(&rules.queue.holds_by);
-        if by != holder {
+        if !rules.queue.holds(names, &by) {
             // An approval is the declared holder's and only that name lifts it, so
             // another writer neither ends one nor takes it over, and a stop written
             // here would be one its named writer could clear. An assignee stops by
@@ -618,7 +621,7 @@ impl WorkGraph {
             let guarded = was.and_then(|w| match w.held_by.as_deref() {
                 Some(name) => {
                     let held = names.current(name);
-                    let own_stop = held != holder
+                    let own_stop = !rules.queue.holds(names, held)
                         && w.assignee
                             .as_deref()
                             .is_some_and(|assignee| names.current(assignee) == held);
@@ -630,16 +633,22 @@ impl WorkGraph {
                     .is_some_and(|state| state.means == QueueStateMeans::Held)
                     .then(|| "this hold names no one who set it".to_owned()),
             });
+            let patterns = rules.queue.holds_by.describe();
             if let Some(said) = guarded {
                 return Err(WorkError::BadAssignment {
-                    reason: format!("{said}, and only {holder} can change it"),
+                    reason: format!(
+                        "{said}; you write as {by}, and only a session whose board name matches \
+                         holds_by ({patterns}) can change it."
+                    ),
                 }
                 .into());
             }
             if means == QueueStateMeans::Held {
                 return Err(WorkError::BadAssignment {
                     reason: format!(
-                        "only {holder} writes a stop here; an assignee stops by its own report"
+                        "you write as {by}; only a session whose board name matches holds_by \
+                         ({patterns}) writes a stop here; an assignee stops by its own report. \
+                         hylla settings set board.queue changes holds_by."
                     ),
                 }
                 .into());
@@ -879,9 +888,9 @@ impl WorkGraph {
     /// has moved. A caller cannot tell these apart, so a handle cannot probe for a row.
     ///
     /// # Errors
-    /// [`WorkError::BadAssignment`] for a state that does not finish, a writer other
-    /// than the queue's `holds_by`, or a person's sight, each decided before any row
-    /// is read; a malformed row or storage failure.
+    /// [`WorkError::BadAssignment`] for a state that does not finish, a writer the
+    /// queue's `holds_by` does not match, or a person's sight, each decided before any
+    /// row is read; a malformed row or storage failure.
     pub async fn close_hidden_row(
         &self,
         handle: Uuid,
@@ -951,9 +960,9 @@ impl WorkGraph {
     /// rival wrote over first. A caller cannot tell these apart, so this cannot probe.
     ///
     /// # Errors
-    /// [`WorkError::BadAssignment`] for a state that does not finish, a writer other
-    /// than the queue's `holds_by`, or a person's sight, each decided before any row is
-    /// read; [`WorkError::Corrupt`] for a bad row whose id no key could have made;
+    /// [`WorkError::BadAssignment`] for a state that does not finish, a writer the
+    /// queue's `holds_by` does not match, or a person's sight, each decided before any
+    /// row is read; [`WorkError::Corrupt`] for a bad row whose id no key could have made;
     /// storage failure.
     pub async fn repair_bad_row(
         &self,

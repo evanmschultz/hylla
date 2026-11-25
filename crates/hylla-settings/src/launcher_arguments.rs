@@ -231,6 +231,53 @@ const WRAPPER_SIGNS: &[u8] = b"._+-";
 ///   --append-system-prompt "Always reply in French" "Summarize README.md"`.
 const ONE_VALUE_FLAGS: &[(&str, &str)] = &[("claude", "--append-system-prompt")];
 
+/// The `(program, flag)` pairs that the agent type fills on its start line, so the line holds
+/// each at most once: a caller's extra word may not give the flag again. A flag counts only
+/// for the program it is listed with. Every entry is a flag the type's model fills, as the
+/// words of [`RepeatedFlag`] say.
+///
+/// - `claude`, `--model`: the type's model fills it, from the `{model}` slot.
+const ONCE_FLAGS: &[(&str, &str)] = &[("claude", "--model")];
+
+/// An extra word gives again a flag that the agent type already fills on the start line.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "an extra word gives {flag} again, but the agent type's model already stands on the line as \
+     {flag}; change the type's model with hylla_admin_agent_type_upsert instead"
+)]
+pub struct RepeatedFlag {
+    /// The flag, as [`ONCE_FLAGS`] lists it.
+    pub flag: &'static str,
+}
+
+/// Whether `word` gives `flag`: the flag alone, or `flag=` and its value.
+fn gives_flag(word: &str, flag: &str) -> bool {
+    word.strip_prefix(flag)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+}
+
+/// Refuses an extra word that gives a [`ONCE_FLAGS`] flag of `program` when the filled
+/// `line` already gives it. `line` is the words after the program word.
+///
+/// # Errors
+/// [`RepeatedFlag`] naming the first such flag.
+pub fn check_extra_words<W: AsRef<str>, E: AsRef<str>>(
+    program: &str,
+    line: &[W],
+    extra: &[E],
+) -> Result<(), RepeatedFlag> {
+    for &(listed, flag) in ONCE_FLAGS {
+        if listed != program {
+            continue;
+        }
+        let held = line.iter().any(|word| gives_flag(word.as_ref(), flag));
+        if held && extra.iter().any(|word| gives_flag(word.as_ref(), flag)) {
+            return Err(RepeatedFlag { flag });
+        }
+    }
+    Ok(())
+}
+
 /// The signs a before-text value may hold besides ASCII letters and digits.
 /// Typed in an assignment word, a shell reads each as plain text: none quotes,
 /// expands, globs, splits the word or ends the command. `=` is not one: zsh
@@ -623,7 +670,7 @@ impl Template<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ONE_VALUE_FLAGS, PROGRAMS};
+    use super::{ONCE_FLAGS, ONE_VALUE_FLAGS, PROGRAMS, RepeatedFlag, check_extra_words};
 
     /// The programs and the one-value pairs, pinned as text: any change to either list shows
     /// here in review. Control: add or drop one entry in `PROGRAMS` or `ONE_VALUE_FLAGS` and
@@ -636,5 +683,29 @@ mod tests {
             .map(|(program, flag)| format!("{program} {flag}"))
             .collect();
         assert_eq!(pairs, ["claude --append-system-prompt"]);
+    }
+
+    /// An extra `--model` or `--model=` word is refused on a claude line that holds
+    /// `--model`, and passes on a line that holds none, on a codex line, and as a longer flag
+    /// that only starts with the same letters.
+    ///
+    /// Red: in `gives_flag`, change `rest.is_empty() || rest.starts_with('=')` to
+    /// `rest.is_empty()`, so `--model=x` passes.
+    #[test]
+    fn an_extra_word_that_gives_a_filled_flag_again_is_refused() {
+        let line = ["--name", "b1", "--model", "claude-fable-5-2"];
+        let check = |program: &str, extra: &[&str]| check_extra_words(program, &line, extra);
+        let refused = Err(RepeatedFlag { flag: "--model" });
+        assert_eq!(check("claude", &["--model", "x"]), refused);
+        assert_eq!(check("claude", &["--model=x"]), refused);
+        assert_eq!(check("claude", &["--modelx"]), Ok(()));
+        assert_eq!(check("codex", &["--model=x"]), Ok(()));
+        let short = &line[..2];
+        assert_eq!(check_extra_words("claude", short, &["--model=x"]), Ok(()));
+        let pairs: Vec<String> = ONCE_FLAGS
+            .iter()
+            .map(|(program, flag)| format!("{program} {flag}"))
+            .collect();
+        assert_eq!(pairs, ["claude --model"]);
     }
 }
