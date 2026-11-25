@@ -11,6 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -21,12 +22,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::exits::Board;
 use crate::proto::{
-    self, AlreadyThere, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity,
-    InputStalled, Listed, Mismatch, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused,
-    Rename, ResetModes, Resize, Tag,
+    self, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, AttachOnly, Attached, Dismiss, Exited,
+    Handover, Hello, Identity, InputStalled, Listed, Mismatch, NOT_HOSTED_CODE, NoSession, Open,
+    Own, Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes, Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
+use crate::serve::LaunchSlot;
 
 /// One line to stderr, never `eprintln!`: that panics when stderr cannot be
 /// written, and stderr's reader (the app that launched the daemon) may have
@@ -159,6 +161,10 @@ pub const NO_CREATE_FAULT: &str = "no-create";
 /// The test fault under which a debug daemon cannot read a request to watch
 /// for new sessions, as a daemon from before that request could not.
 pub const NO_WATCH_FAULT: &str = "no-watch";
+
+/// The test fault under which a debug daemon cannot read a request to launch an agent, as a
+/// daemon from before that request could not.
+pub const NO_AGENT_LAUNCH_FAULT: &str = "no-agent-launch";
 
 /// The test fault under which a debug daemon that has just created a session
 /// for its opener waits for a handover to count the sessions before it
@@ -349,6 +355,9 @@ pub(crate) struct Core {
     /// The connections that asked to hear of each session as it becomes
     /// attachable.
     watchers: Mutex<Vec<Arc<Watcher>>>,
+    /// The handler a launch ask goes to, once this daemon's host sets it. Each daemon makes its
+    /// own, so no two daemons share one.
+    pub(crate) launches: LaunchSlot,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -378,6 +387,7 @@ impl Core {
             closed: Mutex::default(),
             kept: Mutex::default(),
             watchers: Mutex::default(),
+            launches: LaunchSlot::default(),
         }
     }
 
@@ -664,6 +674,11 @@ impl Daemon {
     /// [`crate::serve::KEPT_DROP_BOUND`].
     pub(crate) fn keep(&self, value: Box<dyn Any + Send>) {
         *lock(&self.core.kept) = Some(value);
+    }
+
+    /// This daemon's own slot for the launch handler, shared with its core.
+    pub(crate) fn launch_slot(&self) -> LaunchSlot {
+        self.core.launches.clone()
     }
 
     /// Stops the accept loop from another thread, so a test's
@@ -1095,6 +1110,10 @@ enum Request {
     ResetModes(String),
     Own(Own),
     Watch,
+    AgentLaunch(AgentLaunchAsk),
+    /// A launch ask whose body did not read. Kept apart from a parse error, so the parser's
+    /// words, which can quote the prompt, reach no log line and no answer.
+    UnreadableAsk,
 }
 
 impl Sink {
@@ -1263,6 +1282,17 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             Err(ProtoError::UnknownTag(Tag::Watch as u8))
         }
         Some((Tag::Watch, _)) => Ok(Some(Request::Watch)),
+        // A test fault: answered as a daemon from before the launch, so a client's tests meet
+        // that daemon for real.
+        Some((Tag::AgentLaunch, _)) if crate::handover::fault(NO_AGENT_LAUNCH_FAULT) => {
+            Err(ProtoError::UnknownTag(Tag::AgentLaunch as u8))
+        }
+        Some((Tag::AgentLaunch, body)) => {
+            let ask = proto::parse::<AgentLaunchAsk>(Tag::AgentLaunch, &body);
+            Ok(Some(
+                ask.map_or(Request::UnreadableAsk, Request::AgentLaunch),
+            ))
+        }
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
             got,
@@ -1288,6 +1318,17 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
     let found = match request {
         Request::List => {
             return proto::write_json(&mut stream, Tag::Listing, &listing(&core.sessions));
+        }
+        Request::UnreadableAsk => {
+            let refused = AgentLaunchAnswer::Refused {
+                code: ASK_UNREADABLE_CODE.to_owned(),
+                words: ASK_UNREADABLE_WORDS.to_owned(),
+            };
+            return proto::write_json(&mut stream, Tag::AgentLaunched, &refused);
+        }
+        Request::AgentLaunch(ask) => {
+            let answer = answer_launch(id, &core.launches, ask);
+            return proto::write_json(&mut stream, Tag::AgentLaunched, &answer);
         }
         Request::ListClosed => {
             let closed: Vec<String> = lock(&core.closed).iter().cloned().collect();
@@ -1681,6 +1722,39 @@ fn refuse_frame(id: u64, session: &Session, e: ProtoError) -> Result<(), ProtoEr
         end_mine(id, session, Tag::Refused, &Refused { message });
     }
     Err(e)
+}
+
+/// The code of the answer to a launch ask whose body did not read.
+const ASK_UNREADABLE_CODE: &str = "ask-unreadable";
+
+/// The words of that answer. Fixed, so nothing the asker sent comes back in them.
+const ASK_UNREADABLE_WORDS: &str =
+    "the session daemon cannot read this launch ask; nothing was started";
+
+/// The code of the answer to a launch whose handler panicked.
+const LAUNCH_PANICKED_CODE: &str = "launch-panicked";
+
+/// Answers a launch ask on the asking connection's own thread, with no lock of this daemon held,
+/// so a slow launch holds up no other client. With no handler set, nothing is made. A panic in
+/// the handler costs only this ask. This daemon's own line names no payload, but the process's
+/// panic hook prints the panic's message to the log, so a handler never panics with ask words.
+fn answer_launch(id: u64, launches: &LaunchSlot, ask: AgentLaunchAsk) -> AgentLaunchAnswer {
+    let Some(handler) = launches.get() else {
+        return AgentLaunchAnswer::Refused {
+            code: NOT_HOSTED_CODE.to_owned(),
+            words: "this terminal service hosts no core; nothing was started".to_owned(),
+        };
+    };
+    match panic::catch_unwind(AssertUnwindSafe(|| handler(ask))) {
+        Ok(answer) => answer,
+        Err(_) => {
+            log!("hylla-sessions: client {id}: the launch handler panicked");
+            AgentLaunchAnswer::Refused {
+                code: LAUNCH_PANICKED_CODE.to_owned(),
+                words: "the launch panicked; a record or a prompt file may be left".to_owned(),
+            }
+        }
+    }
 }
 
 /// Whether the peer is still there and sent something this daemon cannot

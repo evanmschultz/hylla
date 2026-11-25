@@ -8,12 +8,14 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+
+use crate::proto::{AgentLaunchAnswer, AgentLaunchAsk};
 
 /// The first argument that turns an app's executable into the daemon; what
 /// follows it is this crate's own command line.
@@ -62,6 +64,7 @@ pub enum Start {
 pub struct HookContext<'a> {
     socket: &'a Path,
     start: Start,
+    launches: LaunchSlot,
 }
 
 impl HookContext<'_> {
@@ -87,6 +90,37 @@ impl HookContext<'_> {
     /// function, so a thread the hook starts can keep it.
     pub fn log_sink(&self) -> fn(&str) {
         crate::daemon::log_line
+    }
+
+    /// This daemon's slot for the launch handler; see [`LaunchSlot`].
+    pub fn launch_slot(&self) -> LaunchSlot {
+        self.launches.clone()
+    }
+}
+
+/// What answers a [`crate::proto::Tag::AgentLaunch`]. It runs on the asking
+/// connection's own thread, with no lock of the daemon held, so it may block
+/// up to [`crate::proto::AGENT_LAUNCH_BOUND`] and a panic in it costs only
+/// that ask.
+pub type LaunchHandler = Box<dyn Fn(AgentLaunchAsk) -> AgentLaunchAnswer + Send + Sync>;
+
+/// One daemon's launch handler, set at most once. Each daemon has its own
+/// slot, so two daemons in one process never answer with each other's
+/// handler. A clone shares the slot. While no handler is set, every ask is
+/// refused before anything is made.
+#[derive(Clone, Default)]
+pub struct LaunchSlot(Arc<OnceLock<LaunchHandler>>);
+
+impl LaunchSlot {
+    /// Sets the handler. A slot already set keeps the handler it has, and
+    /// `handler` comes back as the error.
+    pub fn answer_with(&self, handler: LaunchHandler) -> Result<(), LaunchHandler> {
+        self.0.set(handler)
+    }
+
+    /// The handler, once one is set.
+    pub(crate) fn get(&self) -> Option<&LaunchHandler> {
+        self.0.get()
     }
 }
 
@@ -194,7 +228,13 @@ struct HookWait {
 /// Runs `hook` on a thread of its own, waits for it at most `wait.bound`,
 /// and returns what it gave to keep. A hook that returns later has its value
 /// dropped on its own thread.
-fn run_hook(hook: ServeHook, socket: &Path, start: Start, wait: HookWait) -> Option<Kept> {
+fn run_hook(
+    hook: ServeHook,
+    socket: &Path,
+    start: Start,
+    wait: HookWait,
+    launches: LaunchSlot,
+) -> Option<Kept> {
     let log = wait.log;
     // No room in the channel: once the wait has given up, the hook's send
     // fails and hands its value back, so nothing is left in a buffer here.
@@ -207,6 +247,7 @@ fn run_hook(hook: ServeHook, socket: &Path, start: Start, wait: HookWait) -> Opt
                 &HookContext {
                     socket: &socket,
                     start,
+                    launches,
                 },
                 log,
             );
@@ -326,7 +367,7 @@ fn serve_waiting(
     wait: HookWait,
 ) -> Result<(), crate::DaemonError> {
     if let Some(hook) = hook
-        && let Some(kept) = run_hook(hook, socket, start, wait)
+        && let Some(kept) = run_hook(hook, socket, start, wait, daemon.launch_slot())
     {
         daemon.keep(kept);
     }
