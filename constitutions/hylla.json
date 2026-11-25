@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "1ed7ef9f2657fa93060802ee8255f3caf2ed67679e628e515652090dc3ed21c3",
+  "digest": "739ffcfc015208b9568f1d92bf1ff95d70ac594aa0f5198003b9f52ea9d48d39",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -105,7 +105,7 @@
         {
           "id": "shared-keep-lasting-knowledge-on-the-board-not-in-agent-memory",
           "title": "shared: keep lasting knowledge on the board, not in agent memory",
-          "body": "Board constitutions, skills and work cards take priority over agent memory. Put each lasting rule or procedure in `constitutions/hylla.json`, and each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.\n\nUse memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.",
+          "body": "Board constitutions, skills and work cards take priority over agent memory. A rule enters `constitutions/hylla.json` or AGENTS.md only with the developer's yes. Put each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.\n\nUse memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.",
           "source": "card constitution-shared-board-over-memory"
         },
         {
@@ -153,7 +153,7 @@
         {
           "id": "shared-preserve-explicit-temporary-order-homes",
           "title": "shared: preserve explicit temporary-order homes",
-          "body": "The KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report as you go on to the next step. Its stated stops remain: a hard blocker, a fork, an approval, completion. Making or approving the card of one does not end it.\n\nCurrent sequence/staffing live on board order cards.\n\nMVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, \"turn back on and fix once the feature is built; card <key>\"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.",
+          "body": "The KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report as you go on to the next step. Its stated stops remain: a hard blocker, a fork, an approval, completion. Making or approving the card of one does not end it.\n\nCurrent sequence and staffing live in the board queue.\n\nMVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, \"turn back on and fix once the feature is built; card <key>\"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.",
           "source": "card constitution-shared-temporary-draft; order-mvp-edge-cases-never-block-2026-11-04"
         },
         {
@@ -685,7 +685,7 @@
       "name": "research-and-debate",
       "title": "research and debate",
       "trigger": "Before research/debate workflow design or investigation.",
-      "index": "Owner: planner. Type: skill. Trigger: before research/debate workflow design or investigation.\n\nRequired: shared constitution and role limits; plan/test where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive or permission to launch a costly team without the applicable authorization.\n\nSource: approved research-and-debate addition on 31106d4e.",
+      "index": "Owner: planner. Type: skill. Trigger: before research/debate workflow design or investigation.\n\nRequired: shared constitution and role limits; plan/test where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive.\n\nSource: approved research-and-debate addition on 31106d4e.",
       "requires": [
         "shared"
       ],
