@@ -2622,6 +2622,7 @@ dependencies = [
  "hylla-work",
  "hylla-workflow",
  "insta",
+ "libc",
  "pretty_assertions",
  "ratatui-core",
  "ratatui-crossterm",

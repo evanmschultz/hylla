@@ -1,20 +1,26 @@
 //! The launch screen's plain way, run as a person pipes it: the built `hylla` with no type and
 //! no name, its answers on standard input, a data root under a temporary root the test removes,
 //! and a stand-in `claude` the test writes as a small shell script. The child's search path is
-//! the stand-in's folder alone.
+//! the stand-in's folder alone. The last tests run the screen itself in a pseudo-terminal the
+//! test opens, and close that terminal as a person closes a window.
 //!
 //! The board entry's mint probes a real serve, so the data root holds a corpus node and an
 //! embedding route.
 
 #![cfg(unix)]
 
-use std::io::Write as _;
+use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
-use std::process::{Output, Stdio};
+use std::process::{Child, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
-use hylla_config::{DATA_DIR_VAR, TEST_NO_REAL_DATA_DIR_VAR};
+use hylla_config::{Cascade, DATA_DIR_VAR, Layer, TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs};
+use hylla_runtime::{DrawAgent, board_admission, draw_agent};
 use hylla_settings::{AgentState, ProfileName, SettingsDb, StartEntry};
 
 mod settings_rows;
@@ -417,4 +423,266 @@ async fn input_that_ends_before_the_name_stops_and_saves_nothing() {
     let builder = root.number_of("builder").await;
     let launched = root.launch(&format!("{builder}\n{PROMPT}\n.\n.\n"));
     assert_stopped(&root, &launched, "stopped: the input ended before the name").await;
+}
+
+/// The longest a screen test waits for the screen to show something, or for `hylla` to end.
+const SCREEN_CEILING: Duration = Duration::from_secs(60);
+
+impl Root {
+    /// Saves a starting record of the shipped `builder` type that holds `name`, through the core.
+    async fn draw(&self, name: &str) {
+        let settings = self.settings().await;
+        let builder = settings
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("the builder")
+            .expect("the builder is stored");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(std::iter::once((
+            DATA_DIR_VAR.to_owned(),
+            self.data_dir().to_str().expect("utf8").to_owned(),
+        ))));
+        let dirs = resolve_data_dirs(&cascade, None).expect("data dirs");
+        draw_agent(DrawAgent {
+            settings: settings.clone(),
+            admission: board_admission(&dirs).expect("the sessions folder"),
+            type_id: builder.id,
+            name: Some(name.to_owned()),
+            terminal: None,
+            start_folder: self.start().to_str().expect("utf8").to_owned(),
+            hylla_made_start_folder: false,
+            working_folder: None,
+            started_at: std::time::SystemTime::now(),
+            host: None,
+        })
+        .await
+        .expect("a saved start");
+    }
+}
+
+/// `hylla launch` with no type and no name in a pseudo-terminal the test holds, so the screen
+/// itself runs. Dropping it ends `hylla`, whatever state it is in.
+struct Window {
+    hylla: Child,
+    /// The test's end of the pseudo-terminal; `None` once the window is closed.
+    terminal: Option<File>,
+    /// Everything the screen wrote, control sequences and all.
+    wrote: Vec<u8>,
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.hylla.kill();
+        let _ = self.hylla.wait();
+    }
+}
+
+impl Window {
+    fn open(root: &Root) -> Self {
+        let (mut terminal, mut inner) = (-1, -1);
+        let mut size = libc::winsize {
+            ws_row: 24,
+            ws_col: 100,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: openpty fills the two descriptors; both are owned below.
+        let opened = unsafe {
+            libc::openpty(
+                &mut terminal,
+                &mut inner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        assert_eq!(opened, 0, "openpty");
+        // SAFETY: the two descriptors are open and owned by nothing else.
+        let (terminal, inner) =
+            unsafe { (File::from_raw_fd(terminal), OwnedFd::from_raw_fd(inner)) };
+        // SAFETY: fcntl on an owned descriptor. The test's end is not passed on to hylla, or
+        // closing it here would close no window.
+        unsafe {
+            libc::fcntl(terminal.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+            libc::fcntl(terminal.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        let mut command = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
+        command
+            .arg("launch")
+            .current_dir(root.start())
+            .env(DATA_DIR_VAR, root.data_dir())
+            .env(TEST_NO_REAL_DATA_DIR_VAR, "1")
+            .env("HOME", root.home())
+            .env("PATH", root.bin())
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::from(inner.try_clone().expect("the terminal")))
+            .stdout(Stdio::from(inner.try_clone().expect("the terminal")))
+            .stderr(Stdio::from(inner));
+        // SAFETY: setsid and ioctl are async-signal-safe; they make the test's terminal the
+        // terminal hylla is in, so closing it hangs hylla up.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0);
+                Ok(())
+            });
+        }
+        Self {
+            hylla: command.spawn().expect("start hylla"),
+            terminal: Some(terminal),
+            wrote: Vec::new(),
+        }
+    }
+
+    fn read_some(&mut self) {
+        let mut buffer = [0u8; 4096];
+        if let Some(terminal) = self.terminal.as_mut()
+            && let Ok(count) = terminal.read(&mut buffer)
+        {
+            self.wrote.extend_from_slice(&buffer[..count]);
+        }
+    }
+
+    /// What the window shows now, row by row. The screen draws only the cells that changed,
+    /// each at its place, so the words on it are read from the cells, not from what was written.
+    /// It follows what this screen writes: text, a place for the cursor, and an erased screen.
+    fn shows(&self) -> String {
+        let mut rows = vec![vec![' '; 100]; 24];
+        let (mut row, mut column) = (0_usize, 0_usize);
+        let wrote = String::from_utf8_lossy(&self.wrote);
+        let mut text = wrote.chars().peekable();
+        while let Some(sign) = text.next() {
+            match sign {
+                '\x1b' if text.peek() == Some(&'[') => {
+                    text.next();
+                    let mut sequence = String::new();
+                    for next in text.by_ref() {
+                        sequence.push(next);
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                    let last = sequence.pop().unwrap_or(' ');
+                    let mut numbers = sequence
+                        .split(';')
+                        .map(|number| number.parse().unwrap_or(1));
+                    match last {
+                        'H' | 'f' => {
+                            row = numbers.next().unwrap_or(1_usize).saturating_sub(1).min(23);
+                            column = numbers.next().unwrap_or(1).saturating_sub(1).min(99);
+                        }
+                        'J' => rows = vec![vec![' '; 100]; 24],
+                        'h' | 'l' if sequence == "?1049" => rows = vec![vec![' '; 100]; 24],
+                        _ => {}
+                    }
+                }
+                '\x1b' => {}
+                '\r' => column = 0,
+                '\n' => row = (row + 1).min(23),
+                sign if !sign.is_control() => {
+                    if column < 100 {
+                        rows[row][column] = sign;
+                    }
+                    column += 1;
+                }
+                _ => {}
+            }
+        }
+        rows.iter()
+            .map(|row| row.iter().collect::<String>().trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Waits until the window shows `words`.
+    fn until_shown(&mut self, words: &str) {
+        let end = Instant::now() + SCREEN_CEILING;
+        while !self.shows().contains(words) {
+            assert!(
+                Instant::now() < end,
+                "never showed {words:?}; shows:\n{}",
+                self.shows()
+            );
+            self.read_some();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.terminal
+            .as_mut()
+            .expect("the window is open")
+            .write_all(keys.as_bytes())
+            .expect("type the keys");
+    }
+
+    /// Closes the window: the terminal hangs up.
+    fn close(&mut self) {
+        self.terminal = None;
+    }
+
+    /// Waits for `hylla`'s end and gives its exit code.
+    fn exit_code(&mut self) -> Option<i32> {
+        let end = Instant::now() + SCREEN_CEILING;
+        loop {
+            self.read_some();
+            if let Some(status) = self.hylla.try_wait().expect("ask for hylla's end") {
+                return status.code();
+            }
+            assert!(
+                Instant::now() < end,
+                "hylla did not end; shows:\n{}",
+                self.shows()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// A window closed on the first screen ends `hylla` with the hangup's exit status, and nothing
+/// is saved or started.
+///
+/// Red: in `leave_on_signal` in `crates/hylla-cli/src/cmd/launch_screen.rs`, remove the line
+/// `std::process::exit(i32::from(signal.exit_status()));`, so the screen waits for a key that
+/// never comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_closed_on_the_first_screen_ends_hylla() {
+    let root = Root::new().await;
+    let mut window = Window::open(&root);
+    window.until_shown("pick an agent type");
+    window.close();
+    assert_eq!(window.exit_code(), Some(129), "{}", window.shows());
+    assert_eq!(root.given().await, 0, "no record was saved");
+    assert_eq!(root.args(), None, "nothing started");
+}
+
+/// A start the core stops for a taken name opens the screen again at the name, with the core's
+/// words; a window closed there ends `hylla` too, though the start before it took the hangup
+/// in for the whole process. Only the record that held the name is kept, and nothing started.
+///
+/// Red: in `full_screen` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
+/// `let watch = leave_on_signal(signals);` to `let watch = tokio::spawn(async move { drop(signals) });`,
+/// so nothing hears the hangup after the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_closed_on_the_screen_that_opened_again_ends_hylla() {
+    let root = Root::new().await;
+    let builder = root.number_of("builder").await;
+    root.draw("ana").await;
+    let mut window = Window::open(&root);
+    window.until_shown("pick an agent type");
+    window.keys(&"\x1b[B".repeat(builder - 1));
+    window.keys("\r");
+    window.until_shown("2 of 5");
+    window.keys("hello\t");
+    window.until_shown("3 of 5");
+    window.keys("\t");
+    window.until_shown("4 of 5");
+    window.keys("ana\r");
+    window.until_shown("5 of 5");
+    window.keys("\r");
+    window.until_shown("the name ana is held by another agent");
+    window.close();
+    assert_eq!(window.exit_code(), Some(129), "{}", window.shows());
+    assert_eq!(root.given().await, 1, "only the record that held the name");
+    assert_eq!(root.args(), None, "nothing started");
 }
