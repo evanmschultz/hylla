@@ -1197,12 +1197,12 @@ pub const REGISTRY: &[ToolSpec] = &[
     // Who runs now. `Sm`: a spawn bound to an authority tuple is refused it, as it is
     // `hylla_board_get` and `hylla_board_queue`. Which unpinned sessions reach it is their limit's
     // choice: the shipped board-agent, builder, planner, researcher and orchestrator limits keep
-    // it, so its summary does not say orch-only. It gives no terminal, and a row's standing only
-    // to a serve that holds by its live lock a name the queue's holds_by matches, whatever that
-    // serve's limit keeps.
+    // it, so its summary does not say orch-only. A serve cannot read its caller's limit, so it
+    // gives no caller the terminal or a row's assignment id, state and rank: the queue's holders
+    // read rows with hylla_board_queue.
     ToolSpec {
         wire_name: "hylla_board_agents",
-        summary: "Lists the agents running now, sorted by name, and writes nothing. An agent is listed while a running program holds its board name's lock, under any name it goes by. A record alone, an agent that ran and runs no more, and a name that never ran here are not listed, and no one is shown as gone. An agent pinned to a card takes no lock, so it is never listed; it is reached on its card, as pinned says. Each entry gives the name, the agent record that holds it (short_id, type_name, state, terminal) when one does, and the queue row it is on now (card_key, card_title, duty, assignment_id, state, rank), as the queue's read of the next work answers it for that name. A row on a card you may not see is not named. No caller gets terminal here. A row's assignment_id, state and rank go only to a serve that holds by its live lock a name the board queue's holds_by matches, whatever its limit keeps. withheld names each field left out, which is then null in every entry; your own row is whole in the read of your next work. When a lock cannot be read, unread says the list may be short. A serve pinned to a card is refused.",
+        summary: "Lists the agents running now, sorted by name, and writes nothing. An agent is listed while a running program holds its board name's lock, under any name it goes by. A record alone, an agent that ran and runs no more, and a name that never ran here are not listed, and no one is shown as gone. An agent pinned to a card takes no lock, so it is never listed; it is reached on its card, as pinned says. Each entry gives the name, the agent record that holds it (short_id, type_name, state) when one does, and the queue row it is on now (card_key, card_title, duty), as the queue's read of the next work answers it for that name. A row on a card you may not see is not named. No caller gets terminal, or a row's assignment_id, state or rank, here: withheld names those four, which are null in every entry. The queue's holders read rows with hylla_board_queue, and your own row is whole in the read of your next work. The person's command line gives every field. When a lock cannot be read, unread says the list may be short. A serve pinned to a card is refused.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,

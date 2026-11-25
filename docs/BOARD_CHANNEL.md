@@ -40,12 +40,12 @@ shares `settings.db`.
 `hylla board agents` (add `--json` for every field), or the tool `hylla_board_agents`, lists the agents running now, sorted by name. Every session whose limit keeps the tool reads who is alive: the shipped board-agent, builder, planner, researcher and orchestrator limits keep it.
 
 - An agent is listed while a running program holds its name's lock, under any name it goes by.
-- Each entry gives the name, the agent record that holds it when one does (short id, type, state, terminal), and the queue row it is on now (card key and title, duty, assignment id, state, rank).
-- A serve cannot read its caller's limit, so the tool goes by what the serve can read:
-  - The terminal goes to no caller of the tool. No shipped limit keeps `hylla_terminal_list`.
-  - A row's assignment id, state and rank go only to a serve that holds, by its live lock, a name the board queue's `holds_by` matches, whatever its limit keeps. The shipped orchestrator limit keeps `hylla_board_queue`; the board-agent, builder, planner and researcher limits do not. A session behind any limit that is bound under such a name gets them too.
+- The tool gives every caller the name, the agent record that holds it when one does (short id, type, state), and the queue row it is on now (card key and title, duty).
+- A serve cannot read its caller's limit: the gate in front of it holds the limit and passes nothing on. So the tool gives no caller a field that a limit keeps for one tool:
+  - Never the terminal. That is `hylla_terminal_list`'s.
+  - Never a row's assignment id, state or rank. Those are `hylla_board_queue`'s. The queue's holders read rows there.
   - The same holds for every entry, the caller's own too. An agent reads its own row whole in `hylla_board_next`.
-  - `withheld` names each field left out. It is then null in every entry, and a null `work` still means no row.
+  - `withheld` names those four fields. They are null in every entry, and a null `work` still means no row.
 - The command reads as the person and gives every field; its `withheld` is empty.
 - A row on a card the reader may not see is not named. The command reads as the person, the tool as an agent.
 - Not listed: an agent that ran and runs no more, a name that never ran here, and an agent record alone, whatever its state. No one is shown as gone.

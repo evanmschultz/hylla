@@ -2266,11 +2266,12 @@ fn a_held_lock_then_a_free_one_says_gone() {
 }
 
 /// It fails when a serve holding its name is not listed with the row it is on, or when it is
-/// still listed once it has ended; or when a row's assignment id, state and rank reach a serve
-/// that does not hold the queue's holder name, or miss the one that does. Neither is given a
-/// terminal.
-/// Red: in `agents_detail` in `crates/hylla-mcp/src/tools/board_name.rs`, the line
-/// `channel.serve_is_holder(&names, &queue)` becomes `true`.
+/// still listed once it has ended; or when a row's assignment id, state and rank reach any serve,
+/// the queue's holder's too. No serve is given a terminal. Each still gets the name and the row's
+/// card key and title.
+/// Red: put the holder check back: in `run_board_agents` in
+/// `crates/hylla-mcp/src/tools/board_name.rs`, pass `rows: true` to a serve for which
+/// `BoardChannel::serve_is_holder` holds.
 #[cfg(target_os = "macos")]
 #[test]
 fn who_runs_lists_a_live_serve_with_its_row_and_not_after_it_ends() {
@@ -2292,10 +2293,19 @@ fn who_runs_lists_a_live_serve_with_its_row_and_not_after_it_ends() {
     assert_eq!(names, [&json!("b-x"), &json!(HOLDER)], "{listed}");
     assert_eq!(running[0]["work"]["card_key"], "work", "{listed}");
     assert_eq!(running[0]["work"]["card_title"], "work", "{listed}");
-    assert_eq!(running[0]["work"]["assignment_id"], assignment, "{listed}");
-    assert_eq!(running[0]["work"]["state"], "started", "{listed}");
-    assert_eq!(running[0]["work"]["rank"], 1, "{listed}");
-    assert_eq!(listed["withheld"], json!(["agent.terminal"]), "{listed}");
+    for field in ["assignment_id", "state", "rank"] {
+        assert_eq!(running[0]["work"][field], Value::Null, "{field}: {listed}");
+    }
+    assert_eq!(
+        listed["withheld"],
+        json!([
+            "agent.terminal",
+            "work.assignment_id",
+            "work.state",
+            "work.rank"
+        ]),
+        "the holder reads rows with the queue's own tool: {listed}"
+    );
     assert_eq!(listed["queue_declared"], true, "{listed}");
     assert_eq!(listed["unread"], Value::Null, "{listed}");
     assert_eq!(listed["pinned"], hylla_work::PINNED_NOT_LISTED, "{listed}");

@@ -7054,6 +7054,72 @@ mod tests {
         );
     }
 
+    /// Through the route the desktop's HTTP transport sends to: a comment that
+    /// names no one goes to the declared defaults that run, and the sender is
+    /// told the default it left out because it ran and runs no more; the same
+    /// ended name picked by hand is refused. The lock read answers only on
+    /// macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn card_comment_route_skips_an_ended_default_no_one_picked_and_refuses_it_picked() {
+        let sessions = tempfile::tempdir().expect("lock folder");
+        let (hosted, settings, _work, _root, _open, _to) =
+            hosted_card_routes_in(Some(sessions.path().to_path_buf())).await;
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["valv".to_owned(), "lagom".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        drop(hylla_settings::claim_board_name(sessions.path(), "lagom").expect("lagom ran"));
+        let _valv = hylla_settings::claim_board_name(sessions.path(), "valv").expect("valv runs");
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-talk", "title": "Talk here", "column": "todo", "to": ["valv"],
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let card_id = made["card_id"].as_str().expect("id");
+
+        let (status, said) = post_json(
+            &hosted,
+            "/card_comment",
+            serde_json::json!({"card_id": card_id, "key": "c-unpicked", "text": "Anyone?"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(
+            said["not_held"],
+            serde_json::json!({"names": ["lagom"], "note": hylla_work::SKIPPED_NOTE}),
+            "{said}"
+        );
+
+        // The control: the same ended name, picked, is refused.
+        let (status, refused) = post_json(
+            &hosted,
+            "/card_comment",
+            serde_json::json!({
+                "card_id": card_id, "key": "c-picked", "text": "Lagom?", "to": ["lagom"],
+            }),
+        )
+        .await;
+        let not_alive = crate::card_write::RecipientError::NotAlive {
+            names: vec!["lagom".to_owned()],
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(
+            (&refused["error"], &refused["detail"]),
+            (
+                &serde_json::json!(crate::card_write::recipient_refusal(&not_alive).error),
+                &serde_json::json!(not_alive.to_string()),
+            ),
+            "{refused}"
+        );
+    }
+
     async fn post_json(
         app: &Router,
         path: &str,

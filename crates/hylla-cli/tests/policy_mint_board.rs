@@ -2057,9 +2057,9 @@ fn entry_named<'a>(listed: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{name} is listed: {listed}"))
 }
 
-/// What a session behind a limit with neither `hylla_terminal_list` nor `hylla_board_queue`
-/// reads of who runs: every name, the record's short id and type, and the row's card,
-/// and no terminal and no row's assignment id, state or rank, each named in `withheld`.
+/// What every session reads of who runs through the tool, whatever its limit and its name:
+/// every name, the record's short id and type, and the row's card, and no terminal and no row's
+/// assignment id, state or rank, each named in `withheld`.
 #[cfg(target_os = "macos")]
 fn assert_names_and_cards_only(listed: &Value, own: &str) {
     entry_named(listed, own);
@@ -2079,10 +2079,10 @@ fn assert_names_and_cards_only(listed: &Value, own: &str) {
 /// other agent's assignment id, state or rank: its limit keeps neither `hylla_terminal_list`
 /// nor `hylla_board_queue`.
 ///
-/// Red: in `agents_detail` in `crates/hylla-mcp/src/tools/board_name.rs`, the line
-/// `channel.serve_is_holder(&names, &queue)` becomes `true`, or a `terminal: false`
-/// becomes `terminal: true`; or, in `agents_running` in `crates/hylla-work`, the line
-/// `rank: row.record.rank.filter(|_| detail.rows),` becomes `rank: row.record.rank,`.
+/// Red: in `AGENTS_DETAIL` in `crates/hylla-mcp/src/tools/board_name.rs`, `rows: false`
+/// becomes `rows: true`, or `terminal: false` becomes `terminal: true`; or, in `agents_running`
+/// in `crates/hylla-work`, the line `rank: row.record.rank.filter(|_| detail.rows),` becomes
+/// `rank: row.record.rank,`.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_builder_reads_who_runs_with_no_terminal_and_no_rows_standing() {
@@ -2166,17 +2166,17 @@ async fn a_board_agent_reads_who_runs_with_no_terminal_and_no_rows_standing() {
     assert_names_and_cards_only(&listed, "board-kw");
 }
 
-/// The orchestrator behind its shipped limit, bound as the queue's holder, reads each row's
-/// assignment id, state and rank, which its limit gives through `hylla_board_queue`, and no
-/// terminal, which its limit keeps nowhere. The same limit under another name reads no row's
-/// standing: the serve cannot read its limit, and the holder's name is what it goes by.
+/// The orchestrator behind its shipped limit reads who runs by names and cards only, as `orch`,
+/// as `orch2` and under a name no pattern of the queue's `holds_by` matches: the serve cannot
+/// read its caller's limit, so it gives no caller a row's assignment id, state or rank, which the
+/// queue's holders read through `hylla_board_queue`, and no terminal.
 ///
-/// Red: in `agents_detail` in `crates/hylla-mcp/src/tools/board_name.rs`, the line
-/// `channel.serve_is_holder(&names, &queue)` becomes `false` (the holder reads no
-/// standing) or `true` (the other name reads it).
+/// Red: put the holder check back: in `run_board_agents` in
+/// `crates/hylla-mcp/src/tools/board_name.rs`, pass `rows: true` to a serve for which
+/// `BoardChannel::serve_is_holder` holds; `orch` and `orch2` then read the three fields.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_orchestrator_as_the_holder_reads_rows_standing_and_no_terminal() {
+async fn the_orchestrator_reads_who_runs_by_names_and_cards_only_under_any_name() {
     let orchestrator = |name: &'static str, session: &'static str| {
         [
             "--ceiling",
@@ -2191,27 +2191,28 @@ async fn the_orchestrator_as_the_holder_reads_rows_standing_and_no_terminal() {
             session,
         ]
     };
-    let fixture = Fixture::new().await;
-    let (listed, assignment) = who_runs_through(&fixture, &orchestrator("orch", "kw-orch")).await;
-    entry_named(&listed, "orch");
-    let other = entry_named(&listed, WHO_RUNS);
-    assert_eq!(other["agent"]["short_id"], "aaaaaa", "{listed}");
-    assert_eq!(other["agent"]["terminal"], Value::Null, "{listed}");
-    assert_eq!(other["work"]["card_key"], WHO_CARD, "{listed}");
-    assert_eq!(other["work"]["assignment_id"], assignment, "{listed}");
-    assert_eq!(other["work"]["state"], "started", "{listed}");
-    assert_eq!(other["work"]["rank"], 1, "{listed}");
-    assert_eq!(listed["withheld"], json!(["agent.terminal"]), "{listed}");
+    for (name, session) in [
+        ("orch", "kw-orch"),
+        ("orch2", "kw-orch-two"),
+        ("orch-kw", "kw-orch-other"),
+    ] {
+        let fixture = Fixture::new().await;
+        let (listed, _) = who_runs_through(&fixture, &orchestrator(name, session)).await;
+        assert_names_and_cards_only(&listed, name);
+    }
+}
 
-    // A second orch, under a name the shipped holds_by matches, reads them too.
+/// The control at the returned fields: a builder behind its shipped limit, whose limit keeps
+/// no `hylla_board_queue`, minted under `orch`, a name the queue's `holds_by` matches, reads
+/// who runs by names and cards only.
+///
+/// Red: put the holder check back: in `run_board_agents` in
+/// `crates/hylla-mcp/src/tools/board_name.rs`, pass `rows: true` to a serve for which
+/// `BoardChannel::serve_is_holder` holds; this session then reads the three fields.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_builder_under_the_holders_name_reads_who_runs_by_names_and_cards_only() {
     let fixture = Fixture::new().await;
-    let (listed, assignment) =
-        who_runs_through(&fixture, &orchestrator("orch2", "kw-orch-two")).await;
-    let other = entry_named(&listed, WHO_RUNS);
-    assert_eq!(other["work"]["assignment_id"], assignment, "{listed}");
-    assert_eq!(listed["withheld"], json!(["agent.terminal"]), "{listed}");
-
-    let fixture = Fixture::new().await;
-    let (listed, _) = who_runs_through(&fixture, &orchestrator("orch-kw", "kw-orch-other")).await;
-    assert_names_and_cards_only(&listed, "orch-kw");
+    let (listed, _) = who_runs_through(&fixture, &builder_args("kw-builder-orch", "orch")).await;
+    assert_names_and_cards_only(&listed, "orch");
 }

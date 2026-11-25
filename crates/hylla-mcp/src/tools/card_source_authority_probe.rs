@@ -3553,8 +3553,8 @@ const NO_LINE_ROUTES: [&str; 28] = [
 /// `BoardQueueOutput` carries assignment fields and a card's key/version, not
 /// its title, body or thread. Its note is the assignment's, not a comment.
 /// `BoardAgentsOutput` carries names, agent records and, for the row each agent is on, a
-/// card's key and title, the row's duty, and its assignment id, state and rank where the serve
-/// gives them, only for a row the sight sees; never a thread line. The work crate's tests of
+/// card's key and title and the row's duty, only for a row the sight sees; never the row's
+/// assignment id, state or rank, and never a thread line. The work crate's tests of
 /// that read prove its sight on real files.
 /// `queue_tools_hide_private_assignments_beside_visible_controls` exercises the
 /// other four handlers on real files; the thread-line walk is not their output oracle.
