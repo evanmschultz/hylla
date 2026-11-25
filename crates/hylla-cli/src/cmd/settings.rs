@@ -61,6 +61,10 @@ pub enum SettingsAction {
     /// its words whole, after every start profile that names it is checked
     /// with them. `start_profiles/<name>` makes a start profile or replaces it
     /// whole, after its line is checked. Each says "made" or "replaced".
+    /// In `board.queue`, `holds_by` is one board name or a list of name
+    /// patterns (`["orch", "orch{n}"]`); a build from before lists cannot
+    /// read a stored list, and a reset replaces the whole row, so to keep the
+    /// other fields change only `holds_by` in the row `get` prints.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
         /// `board.aliases`, `board.sessions`, `board.fresh_or_kept`, `board.settled`,

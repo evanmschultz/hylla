@@ -262,6 +262,10 @@ impl HoldsBy {
                 "holds_by {name:?} is one name, and a name holds no slot; to give a pattern \
                  write a list: [\"orch{{n}}\"]"
             )),
+            Form::Name(name) if !hylla_config::is_board_name(name) => Err(format!(
+                "holds_by {name:?} is no board name a serve can bind: a board name holds only \
+                 lowercase letters, digits, '-', '_' and '.'"
+            )),
             Form::Name(_) => Ok(()),
             Form::List(entries) => {
                 self.check_read()?;
@@ -849,9 +853,10 @@ mod tests {
         }
     }
 
-    /// Each value a set must refuse is refused with its words, and a list that matches no
-    /// session now is taken.
-    /// Red: in `HoldsBy::check_input`, delete the `holds_by lists {:?} twice` refusal.
+    /// Each value a set must refuse is refused with its words, among them one name no serve
+    /// can bind; a list that matches no session now is taken, and so is one board name.
+    /// Red: in `HoldsBy::check_input`, delete the `holds_by lists {:?} twice` refusal. Also
+    /// red: delete the `is no board name a serve can bind` refusal.
     #[test]
     fn a_set_refuses_each_holds_by_its_writer_cannot_have_meant() {
         let key = format!("sk-ant-{}", "a".repeat(24));
@@ -876,6 +881,10 @@ mod tests {
                 "holds_by \"orch{n}\" is one name, and a name holds no slot; to give a pattern \
                  write a list: [\"orch{n}\"]"
                     .to_owned(),
+            ),
+            (
+                HoldsBy::one("my orch"),
+                "holds_by \"my orch\" is no board name a serve can bind".to_owned(),
             ),
             (
                 HoldsBy::patterns(["orch{n}", "orch{n}"]),
@@ -903,9 +912,9 @@ mod tests {
         queue_held_by(HoldsBy::patterns(["nobody{n}"]))
             .check_set(&names)
             .expect("a list that matches no session now");
-        queue_held_by(HoldsBy::one("my orch"))
+        queue_held_by(HoldsBy::one("lead-2"))
             .check_set(&BoardNames::default())
-            .expect("one name as written");
+            .expect("one board name");
     }
 
     /// An escalation goes to the first entry that names one name, by its current name;

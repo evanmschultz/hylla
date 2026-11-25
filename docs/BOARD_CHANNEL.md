@@ -128,7 +128,18 @@ The queue's holders are the names that `holds_by` of `board.queue` matches.
 whole number from 1, written with no leading zero. The shipped `["orch", "orch{n}"]`
 matches `orch`, `orch1` and `orch12`. It does not match `orch0`, `orch02` or
 `orchestra`. A line that tells a session to ask the holder names the first entry
-that is one name, here `orch`.
+that is one name, here `orch`. With no such entry it names the session a pattern
+matches that was seen last; with none seen it gives the patterns in words, which is
+no session a message can go to. Keep one plain name in the list.
+
+An update keeps a stored `holds_by` as it is: a store that holds the one name
+`"orch"` lets only `orch` in until the row is set again. A list is stored as a
+list, and a build from before lists cannot read it: store a list only when every
+running Hylla program is the new build. To keep the other fields of the queue,
+read the row with `hylla settings get board.queue`, change only `holds_by` and set
+it; `hylla settings reset board.queue` replaces the whole row with the shipped one.
+One name given at a set must be a board name a serve can bind (lowercase letters,
+digits, `-`, `_`, `.`); a stored name from before is read as it was written.
 
 `holder-not-bound` is the refusal of a write as a holder from a serve that does not
 speak as that name and hold its lock:
