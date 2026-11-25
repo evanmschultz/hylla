@@ -1,7 +1,10 @@
-//! `hylla_terminal_{list,close}` — the orchestrator's view of the desktop's
-//! terminals, and ending one. Every terminal is the desktop's; the
-//! desktop's Settings and the phone list and close the same ones, by the same
-//! number, through the same daemon.
+//! `hylla_terminal_{list,close}` and `hylla_agent_launch` — the view of the desktop's
+//! terminals, ending one, and launching an agent in a new one. Every terminal is the desktop's;
+//! the desktop's Settings and the phone list and close the same ones, by the same number, through
+//! the same daemon.
+//!
+//! A launch is asked of the core that daemon hosts, which looks up the type, opens the tab and
+//! starts the agent. This serve only decides who may ask, and says what came back.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -130,6 +133,156 @@ pub struct TerminalCloseOutput {
     pub hung_up_pid: Option<u32>,
 }
 
+/// The wire name of the launch tool.
+pub const LAUNCH_TOOL: &str = "hylla_agent_launch";
+
+/// Launches an agent of a type in a new tab of the desktop. No `Debug`: the prompt must never
+/// reach a log line or an error's words.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLaunchParams {
+    /// The agent type's name, as the desktop's Settings shows it.
+    #[serde(rename = "type")]
+    pub agent_type: String,
+    /// The board name the new agent is known by. It must be free.
+    pub name: String,
+    /// What the agent is told first.
+    pub prompt: String,
+    /// The absolute folder the agent starts in.
+    pub folder: String,
+    /// The space the tab opens in. Left out, the core picks its default.
+    #[serde(default)]
+    pub space: Option<String>,
+}
+
+/// An agent whose launch line was typed into its new tab.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AgentLaunchOutput {
+    /// The agent's short id.
+    pub short_id: String,
+    /// The board name it is known by.
+    pub name: String,
+    /// The terminal session that holds its tab.
+    pub session: String,
+    /// The tab's number, as `hylla_terminal_list` gives it, when the session is a desktop one.
+    pub terminal: Option<u32>,
+    /// What happened, in plain words.
+    pub said: String,
+}
+
+/// Why a launch started nothing, or may have started an agent no answer named.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AgentLaunchToolError {
+    /// A serve with no minted limit that does not hold the queue holder's name.
+    #[error(
+        "only a serve that holds the board name {holder} by its live lock may launch an agent: \
+         the board queue's holds_by names it. Nothing was started"
+    )]
+    NotTheHolder { holder: String },
+    /// No queue is declared, so no name may launch.
+    #[error(
+        "no board queue is declared, so no board name may launch an agent from a serve started \
+         by hand. Nothing was started"
+    )]
+    NoHolder,
+    /// No `settings.db` is wired, so who may launch cannot be read.
+    #[error("this serve has no settings.db, so it cannot read who may launch. Nothing was started")]
+    NoSettings,
+    /// `settings.db` could not be read.
+    #[error("who may launch could not be read from settings.db: {0}. Nothing was started")]
+    Settings(hylla_settings::SettingsError),
+    #[error(transparent)]
+    Terminal(#[from] TerminalToolError),
+    /// The core started nothing, and says why under `code`.
+    #[error("{words}")]
+    Refused { code: String, words: String },
+    /// The launch failed after its record was saved, and was taken back as far as the two flags
+    /// say.
+    #[error("{words}")]
+    Undone {
+        code: String,
+        words: String,
+        short_id: String,
+        record_removed: bool,
+        prompt_file_removed: bool,
+    },
+    /// The ask reached the core and no answer says whether the agent started.
+    #[error(
+        "the launch of {name} may have started: hylla_terminal_list shows a terminal named {name} \
+         if it did. Do not launch again under a new name"
+    )]
+    Unknown {
+        name: String,
+        short_id: Option<String>,
+        session: Option<String>,
+    },
+    /// The terminal service is too old to read a launch ask.
+    #[error("the terminal service is too old to launch an agent; nothing was started: {0}")]
+    TooOld(String),
+    /// The ask never reached the terminal service whole.
+    #[error("{0}")]
+    NotSent(String),
+}
+
+/// What a launch refusal not of the core's own is coded.
+const LAUNCH_NOT_ALLOWED: &str = "launch-not-allowed";
+
+impl From<AgentLaunchToolError> for rmcp::ErrorData {
+    fn from(err: AgentLaunchToolError) -> Self {
+        let message = err.to_string();
+        let tagged = |code: &str| serde_json::json!({ "hylla_error": code });
+        match err {
+            AgentLaunchToolError::NotTheHolder { .. }
+            | AgentLaunchToolError::NoHolder
+            | AgentLaunchToolError::NoSettings => {
+                rmcp::ErrorData::invalid_params(message, Some(tagged(LAUNCH_NOT_ALLOWED)))
+            }
+            AgentLaunchToolError::Settings(_) => {
+                rmcp::ErrorData::internal_error(message, Some(tagged("launch-check-failed")))
+            }
+            AgentLaunchToolError::Terminal(terminal) => terminal.into(),
+            AgentLaunchToolError::Refused { code, .. } => {
+                rmcp::ErrorData::invalid_params(message, Some(tagged(&code)))
+            }
+            AgentLaunchToolError::Undone {
+                code,
+                short_id,
+                record_removed,
+                prompt_file_removed,
+                ..
+            } => rmcp::ErrorData::internal_error(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": code,
+                    "short_id": short_id,
+                    "record_removed": record_removed,
+                    "prompt_file_removed": prompt_file_removed,
+                })),
+            ),
+            AgentLaunchToolError::Unknown {
+                name,
+                short_id,
+                session,
+            } => rmcp::ErrorData::internal_error(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "launch-unknown",
+                    "name": name,
+                    "short_id": short_id,
+                    "session": session,
+                })),
+            ),
+            AgentLaunchToolError::TooOld(_) => rmcp::ErrorData::internal_error(
+                message,
+                Some(tagged("terminal-service-unsupported")),
+            ),
+            AgentLaunchToolError::NotSent(_) => {
+                rmcp::ErrorData::internal_error(message, Some(tagged("terminal-service-failed")))
+            }
+        }
+    }
+}
+
 impl HyllaServer {
     fn terminal_service(&self) -> Result<&TerminalService, TerminalToolError> {
         self.terminals
@@ -163,6 +316,58 @@ impl HyllaServer {
                 socket,
                 message: format!("the closing task failed: {e}"),
             })?
+    }
+
+    /// Whether this serve may ask for a launch. A minted limit already kept the tool out of every
+    /// session it does not grant. A serve started by hand may ask only while it holds, by its
+    /// live lock, the board name the queue's `holds_by` names: no argument names the asker. That
+    /// fallback goes once every session is started from an agent type.
+    async fn may_launch(&self) -> Result<(), AgentLaunchToolError> {
+        if self.minted_limit {
+            return Ok(());
+        }
+        let db = self
+            .settings
+            .as_ref()
+            .ok_or(AgentLaunchToolError::NoSettings)?;
+        let queue = db
+            .board_queue()
+            .await
+            .map_err(AgentLaunchToolError::Settings)?
+            .ok_or(AgentLaunchToolError::NoHolder)?;
+        let names = db
+            .board_names()
+            .await
+            .map_err(AgentLaunchToolError::Settings)?;
+        let holder = names.current(&queue.holds_by);
+        if self
+            .board_channel
+            .as_ref()
+            .is_some_and(|channel| channel.holds_name(holder))
+        {
+            Ok(())
+        } else {
+            Err(AgentLaunchToolError::NotTheHolder {
+                holder: holder.to_owned(),
+            })
+        }
+    }
+
+    async fn run_agent_launch(
+        &self,
+        params: AgentLaunchParams,
+    ) -> Result<AgentLaunchOutput, AgentLaunchToolError> {
+        self.may_launch().await?;
+        let service = self.terminal_service()?.clone();
+        let name = params.name.clone();
+        tokio::task::spawn_blocking(move || launch(&service, params))
+            .await
+            // The task may have ended after the ask was sent whole.
+            .unwrap_or(Err(AgentLaunchToolError::Unknown {
+                name,
+                short_id: None,
+                session: None,
+            }))
     }
 }
 
@@ -259,6 +464,76 @@ fn close(service: &TerminalService, id: u32) -> Result<TerminalCloseOutput, Term
     }
 }
 
+/// Asks the core for the launch, once: an ask sent twice could start two agents.
+#[cfg(unix)]
+fn launch(
+    service: &TerminalService,
+    params: AgentLaunchParams,
+) -> Result<AgentLaunchOutput, AgentLaunchToolError> {
+    use hylla_sessions::{AgentLaunchAnswer, AgentLaunchAsk, AgentLaunchError};
+    let AgentLaunchParams {
+        agent_type,
+        name,
+        prompt,
+        folder,
+        space,
+    } = params;
+    let ask = AgentLaunchAsk {
+        agent_type,
+        name: name.clone(),
+        prompt,
+        folder,
+        space,
+    };
+    match hylla_sessions::agent_launch(&service.socket, &ask, service.timeout) {
+        Ok(AgentLaunchAnswer::Typed {
+            short_id,
+            name,
+            session,
+            terminal,
+            words,
+        }) => Ok(AgentLaunchOutput {
+            short_id,
+            name,
+            session,
+            terminal,
+            said: words,
+        }),
+        Ok(AgentLaunchAnswer::Unknown {
+            short_id, session, ..
+        }) => Err(AgentLaunchToolError::Unknown {
+            name,
+            short_id: Some(short_id),
+            session: Some(session),
+        }),
+        Ok(AgentLaunchAnswer::Refused { code, words }) => {
+            Err(AgentLaunchToolError::Refused { code, words })
+        }
+        Ok(AgentLaunchAnswer::Undone {
+            code,
+            words,
+            short_id,
+            record_removed,
+            prompt_file_removed,
+        }) => Err(AgentLaunchToolError::Undone {
+            code,
+            words,
+            short_id,
+            record_removed,
+            prompt_file_removed,
+        }),
+        Err(AgentLaunchError::MayHaveStarted(_)) => Err(AgentLaunchToolError::Unknown {
+            name,
+            short_id: None,
+            session: None,
+        }),
+        Err(AgentLaunchError::TooOld(why)) => Err(AgentLaunchToolError::TooOld(why)),
+        Err(unsent @ AgentLaunchError::NotSent(_)) => {
+            Err(AgentLaunchToolError::NotSent(unsent.to_string()))
+        }
+    }
+}
+
 #[cfg(not(unix))]
 fn list(_service: &TerminalService) -> Result<TerminalListOutput, TerminalToolError> {
     Err(TerminalToolError::Unsupported)
@@ -267,6 +542,14 @@ fn list(_service: &TerminalService) -> Result<TerminalListOutput, TerminalToolEr
 #[cfg(not(unix))]
 fn close(_service: &TerminalService, _id: u32) -> Result<TerminalCloseOutput, TerminalToolError> {
     Err(TerminalToolError::Unsupported)
+}
+
+#[cfg(not(unix))]
+fn launch(
+    _service: &TerminalService,
+    _params: AgentLaunchParams,
+) -> Result<AgentLaunchOutput, AgentLaunchToolError> {
+    Err(TerminalToolError::Unsupported.into())
 }
 
 #[tool_router(router = terminal_tool_router, vis = "pub(crate)")]
@@ -300,6 +583,26 @@ impl HyllaServer {
         Parameters(params): Parameters<TerminalCloseParams>,
     ) -> Result<Json<TerminalCloseOutput>, rmcp::ErrorData> {
         self.run_terminal_close(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Launches an agent of a type in a new tab.
+    #[tool(
+        name = "hylla_agent_launch",
+        description = "Launches an agent of the named type in a new tab of the desktop, under a \
+                       free board name, in an absolute folder, and tells it the prompt first. \
+                       Only a session whose minted limit keeps this tool may call it, or a serve \
+                       started by hand that holds the board queue's holds_by name by its live \
+                       lock. launch-unknown means it may have started: hylla_terminal_list shows \
+                       a terminal named for it if it did. Never launch again under a new name."
+    )]
+    async fn hylla_agent_launch_tool(
+        &self,
+        Parameters(params): Parameters<AgentLaunchParams>,
+    ) -> Result<Json<AgentLaunchOutput>, rmcp::ErrorData> {
+        self.run_agent_launch(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -465,5 +768,636 @@ mod tests {
             .await
             .expect_err("nothing to close");
         assert!(matches!(err, TerminalToolError::NoSuchTerminal(4)), "{err}");
+    }
+
+    /// The launch tool against a real daemon whose handler stands for the core, a peer that
+    /// stands for an older or a lost one, and a session served over in-memory pipes.
+    mod launch {
+        use std::io::Read as _;
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use hylla_sessions::proto::{self, ProtoError, Refused, Tag};
+        use hylla_sessions::serve::{LaunchHandler, ServeHook, Start, serve_with};
+        use hylla_sessions::{AgentLaunchAnswer, AgentLaunchAsk};
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        use super::*;
+
+        /// The name the declared queue's holds_by names in these checks.
+        const HOLDER: &str = "lead-a";
+        /// Prompt text that must reach no audit row.
+        const SECRET: &str = "SECRET-first-words-7f3a";
+
+        fn asked(name: &str) -> AgentLaunchParams {
+            AgentLaunchParams {
+                agent_type: "builder".into(),
+                name: name.into(),
+                prompt: SECRET.into(),
+                folder: "/abs/lane".into(),
+                space: None,
+            }
+        }
+
+        /// A daemon on its own socket whose launch handler is `handler`, served from this test
+        /// process. Its thread ends with the test process; it starts no process of its own.
+        fn launching(handler: LaunchHandler) -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::Builder::new()
+                .prefix("hl")
+                .tempdir()
+                .expect("a socket dir");
+            let socket = dir.path().join("s.sock");
+            let daemon = hylla_sessions::Daemon::bind(hylla_sessions::Config {
+                socket: socket.clone(),
+                client_write_timeout: TIMEOUT,
+                open_timeout: TIMEOUT,
+                input_timeout: TIMEOUT,
+                relaunch: None,
+            })
+            .expect("the daemon binds");
+            let (set, was_set) = std::sync::mpsc::channel();
+            let hook = ServeHook::new(move |context| {
+                // WHY: the receiver is gone only once the check has already failed.
+                let _ = set.send(context.launch_slot().answer_with(handler).is_ok());
+                None
+            });
+            let at = socket.clone();
+            std::thread::spawn(move || {
+                // WHY: a daemon that stops serving fails the check that talks to it.
+                let _ = serve_with(daemon, &at, Start::Serve, Some(hook));
+            });
+            assert_eq!(
+                was_set.recv_timeout(TIMEOUT),
+                Ok(true),
+                "the hook set no handler"
+            );
+            (dir, socket)
+        }
+
+        /// A handler that counts its calls and answers typed, with the asked name.
+        fn typed(calls: Arc<AtomicUsize>) -> LaunchHandler {
+            Box::new(move |ask: AgentLaunchAsk| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                AgentLaunchAnswer::Typed {
+                    short_id: "k3f9".into(),
+                    name: ask.name,
+                    session: "desktop-57".into(),
+                    terminal: Some(57),
+                    words: format!("a {} was started", ask.agent_type),
+                }
+            })
+        }
+
+        /// A serve on `socket` with a settings.db whose queue, when `holds_by` is given, is
+        /// held by that name.
+        async fn launcher(socket: &std::path::Path, holds_by: Option<&str>) -> HyllaServer {
+            let settings = hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("settings");
+            if let Some(holder) = holds_by {
+                let mut queue = hylla_settings::shipped_board_queue().expect("the shipped queue");
+                queue.holds_by = holder.to_owned();
+                settings
+                    .setting_set(
+                        hylla_settings::BOARD_QUEUE_KEY,
+                        &serde_json::to_value(&queue).expect("JSON"),
+                    )
+                    .await
+                    .expect("the queue row");
+            }
+            server(Some(socket)).await.with_settings(settings)
+        }
+
+        /// `server` speaking as `name`, holding the live lock on `lock` when one is given.
+        fn speaking_as(
+            server: HyllaServer,
+            locks: &tempfile::TempDir,
+            name: &str,
+            lock: Option<&str>,
+        ) -> HyllaServer {
+            let channel = crate::board_channel::BoardChannel::new(
+                Duration::from_millis(1),
+                hylla_work::Author::new(name).expect("author"),
+                None,
+            );
+            server.with_board_channel(match lock {
+                Some(lock) => channel
+                    .holding(hylla_settings::claim_board_name(locks.path(), lock).expect("a lock")),
+                None => channel,
+            })
+        }
+
+        fn wire(err: AgentLaunchToolError) -> (String, String, serde_json::Value) {
+            let wire = rmcp::ErrorData::from(err);
+            let data = wire.data.clone().unwrap_or_default();
+            let code = data["hylla_error"].as_str().unwrap_or_default().to_owned();
+            (code, wire.message.to_string(), data)
+        }
+
+        /// It fails when a serve started by hand launches without holding the queue holder's
+        /// name by its live lock, or when one that holds it cannot: a name it only speaks as,
+        /// another name's lock, no channel and no declared queue each start nothing, and the
+        /// core is never asked.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn only_the_queue_holders_own_serve_launches_by_hand() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (_dir, socket) = launching(typed(Arc::clone(&calls)));
+            let locks = tempfile::tempdir().expect("locks");
+
+            let refused = [
+                ("no channel", launcher(&socket, Some(HOLDER)).await),
+                (
+                    "another name",
+                    speaking_as(
+                        launcher(&socket, Some(HOLDER)).await,
+                        &locks,
+                        "b-x",
+                        Some("b-x"),
+                    ),
+                ),
+                (
+                    "no lock",
+                    speaking_as(launcher(&socket, Some(HOLDER)).await, &locks, HOLDER, None),
+                ),
+                (
+                    "another's lock",
+                    speaking_as(
+                        launcher(&socket, Some(HOLDER)).await,
+                        &locks,
+                        HOLDER,
+                        Some("b-y"),
+                    ),
+                ),
+                ("no settings", server(Some(&socket)).await),
+            ];
+            for (what, server) in refused {
+                let err = server
+                    .run_agent_launch(asked("b-ada"))
+                    .await
+                    .expect_err(what);
+                let (code, message, _) = wire(err);
+                assert_eq!(code, LAUNCH_NOT_ALLOWED, "{what}: {message}");
+                assert!(!message.contains(SECRET), "{what}: {message}");
+            }
+            {
+                let unqueued =
+                    speaking_as(launcher(&socket, None).await, &locks, HOLDER, Some(HOLDER));
+                let err = unqueued
+                    .run_agent_launch(asked("b-ada"))
+                    .await
+                    .expect_err("no queue");
+                assert_eq!(wire(err).0, LAUNCH_NOT_ALLOWED);
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "the core was asked");
+
+            let holder = speaking_as(
+                launcher(&socket, Some(HOLDER)).await,
+                &locks,
+                HOLDER,
+                Some(HOLDER),
+            );
+            let out = holder
+                .run_agent_launch(asked("b-ada"))
+                .await
+                .unwrap_or_else(|e| panic!("the control: {}", wire(e).1));
+            assert_eq!(
+                (
+                    out.short_id.as_str(),
+                    out.name.as_str(),
+                    out.session.as_str()
+                ),
+                ("k3f9", "b-ada", "desktop-57")
+            );
+            assert_eq!(out.terminal, Some(57));
+            assert_eq!(out.said, "a builder was started");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        /// It fails when a serve behind a minted limit is held to the queue holder's name: the
+        /// limit already decided, so a custom name, or none, launches.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_minted_limit_alone_decides_whatever_the_name() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (_dir, socket) = launching(typed(Arc::clone(&calls)));
+            let locks = tempfile::tempdir().expect("locks");
+            let by_hand = speaking_as(
+                launcher(&socket, Some(HOLDER)).await,
+                &locks,
+                "my-lead",
+                Some("my-lead"),
+            );
+            let err = by_hand
+                .run_agent_launch(asked("b-ada"))
+                .await
+                .expect_err("the control: a serve started by hand under that name");
+            assert_eq!(wire(err).0, LAUNCH_NOT_ALLOWED);
+            drop(by_hand);
+            for (what, server) in [
+                (
+                    "a custom name",
+                    speaking_as(
+                        launcher(&socket, Some(HOLDER)).await,
+                        &locks,
+                        "my-lead",
+                        Some("my-lead"),
+                    )
+                    .with_minted_limit(),
+                ),
+                ("no name", server(Some(&socket)).await.with_minted_limit()),
+            ] {
+                let out = server
+                    .run_agent_launch(asked("b-ada"))
+                    .await
+                    .unwrap_or_else(|e| panic!("{what}: {}", wire(e).1));
+                assert_eq!(out.name, "b-ada", "{what}");
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
+
+        /// It fails when the core's refusal loses its code, an undone launch loses what was
+        /// taken back, or an open tab with no word of the agent reads as anything but unknown,
+        /// with the asked name and the tool that shows it.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_cores_answers_keep_their_codes() {
+            let (_dir, socket) =
+                launching(Box::new(|ask: AgentLaunchAsk| match ask.name.as_str() {
+                    "b-refused" => AgentLaunchAnswer::Refused {
+                        code: "no-such-type".into(),
+                        words: "no agent type is named builder".into(),
+                    },
+                    "b-undone" => AgentLaunchAnswer::Undone {
+                        code: "launch-undone".into(),
+                        words: "the tab did not open".into(),
+                        short_id: "u1".into(),
+                        record_removed: true,
+                        prompt_file_removed: false,
+                    },
+                    _ => AgentLaunchAnswer::Unknown {
+                        short_id: "q2".into(),
+                        name: ask.name.clone(),
+                        session: "desktop-9".into(),
+                        words: "the line was not seen".into(),
+                    },
+                }));
+            let minted = server(Some(&socket)).await.with_minted_limit();
+            let ask = |name: &str| minted.run_agent_launch(asked(name));
+
+            let (code, message, _) = wire(ask("b-refused").await.expect_err("refused"));
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("no-such-type", "no agent type is named builder")
+            );
+            let (code, _, data) = wire(ask("b-undone").await.expect_err("undone"));
+            assert_eq!(code, "launch-undone");
+            assert_eq!(
+                (
+                    &data["short_id"],
+                    &data["record_removed"],
+                    &data["prompt_file_removed"]
+                ),
+                (
+                    &serde_json::json!("u1"),
+                    &serde_json::json!(true),
+                    &serde_json::json!(false)
+                )
+            );
+            let (code, message, data) = wire(ask("b-quiet").await.expect_err("unknown"));
+            assert_eq!(code, "launch-unknown");
+            assert!(
+                message.contains("b-quiet") && message.contains("hylla_terminal_list"),
+                "{message}"
+            );
+            assert_eq!(data["short_id"], serde_json::json!("q2"));
+        }
+
+        /// Accepts one connection on `listener` within `TIMEOUT`, as a blocking stream.
+        fn accept_within(listener: &UnixListener) -> UnixStream {
+            listener
+                .set_nonblocking(true)
+                .expect("a non-blocking listener");
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).expect("a blocking stream");
+                        return stream;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "no client connected");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("accept: {e}"),
+                }
+            }
+        }
+
+        /// A peer on `socket` that stands for the terminal service: it reads the `Hello` and
+        /// the ask's whole frame, then does `then` and closes.
+        fn peer(
+            socket: &std::path::Path,
+            then: impl FnOnce(&mut UnixStream) + Send + 'static,
+        ) -> std::thread::JoinHandle<()> {
+            let listener = UnixListener::bind(socket).expect("bind the peer");
+            std::thread::spawn(move || {
+                let mut stream = accept_within(&listener);
+                stream
+                    .set_read_timeout(Some(TIMEOUT))
+                    .expect("a read timeout");
+                match proto::read_frame(&mut stream).expect("a frame") {
+                    Some((Tag::Hello, _)) => {}
+                    other => panic!("the client did not open with hello: {other:?}"),
+                }
+                let mut header = [0u8; 5];
+                stream.read_exact(&mut header).expect("the ask's header");
+                assert_eq!(header[0], Tag::AgentLaunch as u8, "not a launch ask");
+                let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+                let mut body = vec![0u8; usize::try_from(len).expect("a length that fits")];
+                stream.read_exact(&mut body).expect("the ask's body");
+                then(&mut stream);
+            })
+        }
+
+        /// It fails when a service too old to read the ask reads as anything but unsupported,
+        /// when an ask sent whole whose answer is lost reads as anything but unknown, with the
+        /// asked name, or when an ask that reached no service reads as anything but a failure
+        /// that says nothing was started.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_old_service_is_unsupported_and_a_lost_answer_is_unknown() {
+            let dir = tempfile::Builder::new()
+                .prefix("hp")
+                .tempdir()
+                .expect("a socket dir");
+
+            let old = dir.path().join("old.sock");
+            let peered = peer(&old, |stream| {
+                let message = format!(
+                    "the session daemon cannot read a frame on this connection: {}",
+                    ProtoError::UnknownTag(Tag::AgentLaunch as u8)
+                );
+                proto::write_json(stream, Tag::Refused, &Refused { message }).expect("the refusal");
+            });
+            let too_old = server(Some(&old)).await.with_minted_limit();
+            let (code, message, _) = wire(
+                too_old
+                    .run_agent_launch(asked("b-old"))
+                    .await
+                    .expect_err("too old"),
+            );
+            assert_eq!(code, "terminal-service-unsupported", "{message}");
+            peered.join().expect("the old peer");
+
+            let lost = dir.path().join("lost.sock");
+            let peered = peer(&lost, |_| {});
+            let gone = server(Some(&lost)).await.with_minted_limit();
+            let (code, message, data) = wire(
+                gone.run_agent_launch(asked("b-lost"))
+                    .await
+                    .expect_err("lost"),
+            );
+            assert_eq!(code, "launch-unknown", "{message}");
+            assert!(message.contains("b-lost"), "{message}");
+            assert_eq!(data["name"], serde_json::json!("b-lost"));
+            peered.join().expect("the lost peer");
+
+            let nobody = server(Some(&dir.path().join("none.sock")))
+                .await
+                .with_minted_limit();
+            let (code, message, _) = wire(
+                nobody
+                    .run_agent_launch(asked("b-none"))
+                    .await
+                    .expect_err("not sent"),
+            );
+            assert_eq!(code, "terminal-service-failed", "{message}");
+            assert!(message.contains("nothing was started"), "{message}");
+        }
+
+        /// One session served from this process over in-memory pipes, past its handshake.
+        struct Session {
+            writes: tokio::io::DuplexStream,
+            reads: tokio::io::BufReader<tokio::io::DuplexStream>,
+            running: rmcp::service::RunningService<rmcp::RoleServer, HyllaServer>,
+            next_id: u64,
+        }
+
+        impl Session {
+            const CLIENT: &str = "launch-audit-test";
+
+            /// Serves `server` and runs the handshake beside it, since the serve starts only
+            /// once the client has said it is there.
+            async fn start(server: HyllaServer) -> Self {
+                use rmcp::ServiceExt as _;
+                let (mut writes, server_reads) = tokio::io::duplex(64 * 1024);
+                let (server_writes, reads) = tokio::io::duplex(64 * 1024);
+                let mut reads = tokio::io::BufReader::new(reads);
+                let handshake = async {
+                    let hello = serde_json::json!({
+                        "jsonrpc": "2.0", "id": 0, "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": Self::CLIENT, "version": "0.1.0"},
+                        },
+                    });
+                    send_line(&mut writes, &hello).await;
+                    let init = read_line(&mut reads).await;
+                    assert_eq!(init["id"], serde_json::json!(0), "{init}");
+                    let ready = serde_json::json!({
+                        "jsonrpc": "2.0", "method": "notifications/initialized"
+                    });
+                    send_line(&mut writes, &ready).await;
+                };
+                let (running, ()) = tokio::time::timeout(TIMEOUT, async {
+                    tokio::join!(server.serve((server_reads, server_writes)), handshake)
+                })
+                .await
+                .expect("the handshake ended in time");
+                Self {
+                    writes,
+                    reads,
+                    running: running.expect("the serve starts"),
+                    next_id: 1,
+                }
+            }
+
+            /// The answer to `method`; any other line on the way is set aside.
+            async fn request(
+                &mut self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> serde_json::Value {
+                let id = self.next_id;
+                self.next_id += 1;
+                let asked = serde_json::json!({
+                    "jsonrpc": "2.0", "id": id, "method": method, "params": params
+                });
+                send_line(&mut self.writes, &asked).await;
+                loop {
+                    let line = read_line(&mut self.reads).await;
+                    if line["id"] == serde_json::json!(id) {
+                        return line;
+                    }
+                }
+            }
+
+            async fn call(
+                &mut self,
+                tool: &str,
+                arguments: serde_json::Value,
+            ) -> serde_json::Value {
+                self.request(
+                    "tools/call",
+                    serde_json::json!({"name": tool, "arguments": arguments}),
+                )
+                .await
+            }
+
+            /// Closes the client's end and waits for the serve to end.
+            async fn end(self) {
+                let Self {
+                    writes,
+                    reads,
+                    running,
+                    ..
+                } = self;
+                drop(writes);
+                drop(reads);
+                let quit = tokio::time::timeout(TIMEOUT, running.waiting())
+                    .await
+                    .expect("the serve ended in time")
+                    .expect("the serve's task");
+                assert!(
+                    matches!(quit, rmcp::service::QuitReason::Closed),
+                    "{quit:?}"
+                );
+            }
+        }
+
+        async fn send_line(writes: &mut tokio::io::DuplexStream, line: &serde_json::Value) {
+            writes
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .expect("write to the serve");
+            writes.flush().await.expect("flush to the serve");
+        }
+
+        /// The next line the serve wrote, within `TIMEOUT`.
+        async fn read_line(
+            reads: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
+        ) -> serde_json::Value {
+            let mut raw = String::new();
+            let read = tokio::time::timeout(TIMEOUT, reads.read_line(&mut raw))
+                .await
+                .expect("the serve answered in time")
+                .expect("read from the serve");
+            assert!(read > 0, "the serve closed its end");
+            serde_json::from_str(&raw).expect("a JSON-RPC line")
+        }
+
+        /// It fails when `audit.db` keeps a launch's prompt: sent as `prompt`, under a
+        /// misspelled key, inside a kept key, or inside a settings request. Each call is still
+        /// recorded, with the kept arguments as sent and the prompt as its length and hash.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn no_audit_row_holds_a_launch_prompt() {
+            let audit = hylla_audit::AuditDb::open_in_memory().await.expect("audit");
+            let settings = hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("settings");
+            let served = server(None)
+                .await
+                .with_settings(settings)
+                .with_audit(audit.clone());
+            let mut session = Session::start(served).await;
+            let launch = |extra: serde_json::Value| {
+                let mut arguments = serde_json::json!({
+                    "type": "builder", "name": "b-ada", "folder": "/abs/lane",
+                });
+                for (key, value) in extra.as_object().expect("an object") {
+                    arguments[key] = value.clone();
+                }
+                arguments
+            };
+            let sent = [
+                (LAUNCH_TOOL, launch(serde_json::json!({"prompt": SECRET}))),
+                (LAUNCH_TOOL, launch(serde_json::json!({"Prompt": SECRET}))),
+                (
+                    LAUNCH_TOOL,
+                    launch(serde_json::json!({"name": {"prompt": SECRET}, "prompt": "x"})),
+                ),
+                (
+                    crate::tools::settings_request::REQUEST_TOOL,
+                    serde_json::json!({"calls": [
+                        {"tool": LAUNCH_TOOL, "arguments": {"prompt": SECRET}},
+                    ]}),
+                ),
+            ];
+            for (tool, arguments) in &sent {
+                let answer = session.call(tool, arguments.clone()).await;
+                assert!(!answer.to_string().contains(SECRET), "{tool}: {answer}");
+            }
+            session.end().await;
+
+            let run = audit
+                .runs_by_agent(Session::CLIENT, None)
+                .await
+                .expect("runs")
+                .items
+                .into_iter()
+                .next()
+                .expect("the session's run");
+            let calls = audit
+                .tool_calls(&run.run_id, None)
+                .await
+                .expect("calls")
+                .items;
+            assert_eq!(calls.len(), sent.len(), "every call is recorded");
+            for call in &calls {
+                assert!(!call.args_json.contains(SECRET), "{}", call.args_json);
+            }
+            let first: serde_json::Value =
+                serde_json::from_str(&calls[0].args_json).expect("recorded JSON");
+            assert_eq!(first["name"], serde_json::json!("b-ada"), "{first}");
+            assert_eq!(first["folder"], serde_json::json!("/abs/lane"), "{first}");
+            assert_eq!(first["prompt"]["withheld"], serde_json::json!("prompt"));
+            assert_eq!(
+                first["prompt"]["bytes"],
+                serde_json::json!(serde_json::json!(SECRET).to_string().len())
+            );
+            assert!(first["prompt"]["sha1"].is_string(), "{first}");
+        }
+
+        /// It fails when a card-pinned serve can launch: it is refused before the core is
+        /// asked, as every orchestrator-only tool is.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_card_pinned_serve_never_launches() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (_dir, socket) = launching(typed(Arc::clone(&calls)));
+            let pin = crate::CardPin::from_optional_parts(
+                Some("kb-card".to_owned()),
+                Some("b-x".to_owned()),
+            )
+            .expect("a pin")
+            .expect("pinned");
+            let pinned = server(Some(&socket))
+                .await
+                .with_minted_limit()
+                .with_card_pin(pin);
+            let mut session = Session::start(pinned).await;
+            let answer = session
+                .call(
+                    LAUNCH_TOOL,
+                    serde_json::json!({
+                        "type": "builder", "name": "b-ada", "prompt": "p", "folder": "/abs",
+                    }),
+                )
+                .await;
+            assert_eq!(
+                answer["error"]["data"]["hylla_error"],
+                serde_json::json!("settings-admin-forbidden"),
+                "{answer}"
+            );
+            session.end().await;
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "the core was asked");
+        }
     }
 }

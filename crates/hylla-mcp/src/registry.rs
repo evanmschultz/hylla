@@ -843,6 +843,21 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // Launching an agent in a new tab. `Sm`: a bound or card-pinned serve never launches. The
+    // tool itself also decides who among the rest may ask, before the core is asked.
+    ToolSpec {
+        wire_name: "hylla_agent_launch",
+        summary: "Launches an agent of the named type in a new tab of the desktop, under a free \
+                  board name, in an absolute folder, and tells it the prompt first. Only a \
+                  session whose minted limit keeps this tool may call it, or a serve started by \
+                  hand that holds the board queue's holds_by name by its live lock. \
+                  launch-unknown means it may have started: hylla_terminal_list shows a terminal \
+                  named for it if it did. Never launch again under a new name.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // Kanban card surface over work.db. card_id and agent_id are pinned per
     // spawn and checked against the serve's own pin: the read is `O`, the three
     // writes `Wc`. The read, a comment and an outcome also answer the
@@ -1807,6 +1822,7 @@ mod tests {
             "hylla_admin_phone_link_network_check_set",
             "hylla_terminal_list",
             "hylla_terminal_close",
+            "hylla_agent_launch",
             "hylla_board_get",
             "hylla_board_search",
             "hylla_board_embed_failed",
@@ -2007,6 +2023,7 @@ mod tests {
             ("hylla_admin_phone_link_network_check_set", Sm),
             ("hylla_terminal_list", Sm),
             ("hylla_terminal_close", Sm),
+            ("hylla_agent_launch", Sm),
             ("hylla_card_get", O),
             ("hylla_board_entry_get", O),
             ("hylla_card_children", O),
