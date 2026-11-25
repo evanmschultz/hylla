@@ -1193,7 +1193,7 @@ mod tests {
         let shipped = to_agent_route(&db, &read, spawn_inputs())
             .await
             .expect("shipped lowers");
-        assert!(tool_names(&shipped.base_policy).contains("hylla_search"));
+        assert!(tool_names(&shipped.base_policy).contains("hylla_card_get"));
 
         db.lagom_policy_set(
             "researcher",

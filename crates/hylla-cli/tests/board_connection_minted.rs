@@ -43,7 +43,7 @@ const SERVER: &str = "hylla_board";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 19] = [
+const BUILDER: [&str; 20] = [
     "hylla_assignment_report",
     "hylla_board_available",
     "hylla_board_columns",
@@ -63,10 +63,10 @@ const BUILDER: [&str; 19] = [
     "hylla_card_history",
     "hylla_card_move",
     "hylla_card_outline",
+    "hylla_question_ask",
 ];
 
-/// Every tool the shipped `board-agent` ceiling keeps: the builder set and the two question
-/// tools.
+/// Every tool the shipped `board-agent` ceiling keeps: the builder set and the answer tool.
 const BOARD_AGENT: [&str; 21] = [
     "hylla_assignment_report",
     "hylla_board_available",
@@ -88,6 +88,27 @@ const BOARD_AGENT: [&str; 21] = [
     "hylla_card_move",
     "hylla_card_outline",
     "hylla_question_answer",
+    "hylla_question_ask",
+];
+
+/// The agent types Hylla ships, by name.
+const SHIPPED_TYPES: [&str; 5] = ["builder", "orch", "planner", "researcher", "verifier"];
+
+/// What every shipped type's limit keeps: every card and board read, a comment, a new card and a
+/// question to the developer. The queue reads are the orch's alone.
+const EVERY_TYPE_KEEPS: [&str; 13] = [
+    "hylla_board_columns",
+    "hylla_board_entry_get",
+    "hylla_board_get",
+    "hylla_board_next",
+    "hylla_board_pending",
+    "hylla_board_search",
+    "hylla_card_children",
+    "hylla_card_comment",
+    "hylla_card_create",
+    "hylla_card_get",
+    "hylla_card_history",
+    "hylla_card_outline",
     "hylla_question_ask",
 ];
 
@@ -534,9 +555,16 @@ async fn a_type_the_mint_cannot_serve_leaves_no_run_or_identity() {
         matches!(err, BoardConnectionError::UnknownAgentType { .. }),
         "{err:?}"
     );
-    let researcher = stored_type(&settings, "conn-researcher", "researcher").await;
+    settings
+        .lagom_policy_set(
+            "conn-corpus",
+            r#"{"lagom_policy":1,"default_presence":"drop","tools":{"hylla_search":{"presence":"keep"}}}"#,
+        )
+        .await
+        .expect("a ceiling keeping a corpus tool");
+    let corpus = stored_type(&settings, "conn-corpus", "conn-corpus").await;
     let err = fixture
-        .mint(&settings, &researcher, "researcher-un", "dddddd")
+        .mint(&settings, &corpus, "corpus-un", "dddddd")
         .await
         .expect_err("a corpus type");
     assert!(
@@ -546,7 +574,7 @@ async fn a_type_the_mint_cannot_serve_leaves_no_run_or_identity() {
         ),
         "{err:?}"
     );
-    for (short_id, name) in [("cccccc", "builder-un"), ("dddddd", "researcher-un")] {
+    for (short_id, name) in [("cccccc", "builder-un"), ("dddddd", "corpus-un")] {
         assert!(
             !fixture.run_folder(short_id).exists(),
             "{name}: no run folder is left"
@@ -838,4 +866,114 @@ async fn a_held_name_is_refused_already_connected() {
     );
     assert_eq!(record_state(&settings, &drawn.short_id).await, None);
     drop(held);
+}
+
+/// The settings of `fixture` with the shipped start rows and agent types seeded.
+async fn shipped_settings(fixture: &Fixture) -> SettingsDb {
+    let settings = fixture.settings().await;
+    settings
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    settings
+        .seed_default_agent_types()
+        .await
+        .expect("the shipped agent types");
+    settings
+}
+
+/// The id of the stored agent type `name`.
+async fn type_id_of(settings: &SettingsDb, name: &str) -> String {
+    settings
+        .agent_type_get_by_name(name)
+        .await
+        .expect("the type read")
+        .unwrap_or_else(|| panic!("the shipped type {name}"))
+        .id
+}
+
+/// Each type Hylla ships launches: a draw saves its start, and the mint makes its board
+/// connection over its shipped limit with no corpus refusal. The connection offers every board
+/// read, a comment, a new card and a question, and nothing its limit drops. No agent program
+/// starts: the session is this test's own.
+///
+/// Red: in `seed/lagom_policies.json`, add `"hylla_search": { "presence": "keep" }` to the tools
+/// of the `researcher` limit, so its mint is refused as a corpus type.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_shipped_type_launches_with_its_board_connection() {
+    let fixture = Fixture::new().await;
+    let settings = shipped_settings(&fixture).await;
+    let ceilings = hylla_settings::shipped_lagom_policies().expect("the shipped ceilings");
+    for name in SHIPPED_TYPES {
+        let type_id = type_id_of(&settings, name).await;
+        let limit = settings
+            .agent_type_get(&type_id)
+            .await
+            .expect("the type read")
+            .expect("the type")
+            .declaration
+            .lagom_limit;
+        let drawn = fixture.draw(&settings, &type_id, None).await;
+        let saved = fixture
+            .mint_saved(&settings, &drawn.short_id)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let offered = offered(&entry_of(&saved.connection));
+        let ceiling = ceilings
+            .iter()
+            .find(|c| c.name == limit)
+            .unwrap_or_else(|| panic!("{name}: the limit {limit} ships"));
+        let document = serde_json::to_value(&ceiling.policy).expect("a policy serializes");
+        let kept: Vec<&str> = document["tools"]
+            .as_object()
+            .expect("tools")
+            .iter()
+            .filter(|(_, tool)| tool["presence"] == "keep")
+            .map(|(tool, _)| tool.as_str())
+            .collect();
+        for tool in EVERY_TYPE_KEEPS {
+            assert!(
+                offered.iter().any(|o| o == tool),
+                "{name} is offered {tool}: {offered:?}"
+            );
+        }
+        for tool in &offered {
+            assert!(
+                kept.contains(&tool.as_str()),
+                "{name} is offered {tool}, which its limit {limit} drops"
+            );
+        }
+    }
+}
+
+/// The shipped orch type names its agents `{type}{n}`: the first orch drawn is `orch1`, and a
+/// second drawn while the first is starting is `orch2`. A builder draws as before. This is a
+/// draw and saves the starts; it makes no connection.
+///
+/// Red: in `seed/agent_types.json`, set the orch's `"naming_rule"` back to `"{type}"`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shipped_orch_draws_orch1_then_orch2() {
+    let fixture = Fixture::new().await;
+    let settings = shipped_settings(&fixture).await;
+    let orch = type_id_of(&settings, "orch").await;
+    let builder = type_id_of(&settings, "builder").await;
+    let first = fixture.draw(&settings, &orch, None).await;
+    let second = fixture.draw(&settings, &orch, None).await;
+    let built = fixture.draw(&settings, &builder, None).await;
+    assert_eq!(
+        [
+            first.name.as_str(),
+            second.name.as_str(),
+            built.name.as_str(),
+        ],
+        ["orch1", "orch2", "builder1"]
+    );
+    for drawn in [&first, &second, &built] {
+        assert_eq!(
+            record_state(&settings, &drawn.short_id).await,
+            Some(AgentState::Starting),
+            "{} is saved as starting",
+            drawn.name
+        );
+    }
 }
