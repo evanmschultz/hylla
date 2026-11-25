@@ -334,6 +334,14 @@ pub struct BoardQueue {
     /// Columns that release whatever names the card as its blocker, and whatever waits on a
     /// duty on that card.
     pub released_columns: Vec<String>,
+    /// The column a card enters once a release leaves one of its rows waiting on nothing
+    /// open, written as [`Self::writes_as`]: "cards that were blocked move into running the
+    /// moment the blocking card is moved to done". When given, one of
+    /// [`Self::eligible_columns`] and none of [`Self::released_columns`]. Absent, the queue
+    /// moves no card. An absent field is never written, so a row stored without it keeps the
+    /// keys a reader that does not know the field accepts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves_into: Option<String>,
     /// Whole seconds an addressed item may wait unread before its owner counts
     /// as quiet, and with no word from them before they show no signal.
     pub quiet_seconds: u32,
@@ -380,6 +388,20 @@ impl BoardQueue {
         }
         if self.eligible_columns.is_empty() {
             return refuse("eligible_columns is empty, so no work could be handed out".to_owned());
+        }
+        if let Some(into) = &self.moves_into {
+            if !self.eligible_columns.contains(into) {
+                return refuse(format!(
+                    "moves_into {into:?} is not one of eligible_columns, so a card moved there \
+                     would hand out no work"
+                ));
+            }
+            if self.released_columns.contains(into) {
+                return refuse(format!(
+                    "moves_into {into:?} is one of released_columns, so a card moved there \
+                     would release its own work"
+                ));
+            }
         }
         if self.quiet_seconds == 0 {
             return refuse("quiet_seconds is 0, so every owner would count as quiet".to_owned());
@@ -624,6 +646,95 @@ mod tests {
             refused.to_string().contains("owed_check_seconds"),
             "{refused}"
         );
+    }
+
+    /// A row stored without `moves_into`, as a build that does not know the field stored
+    /// it, reads as `None` and keeps exactly its keys through a read and a write by this
+    /// program, so a reader that refuses unknown fields still takes it.
+    /// Red: on `BoardQueue::moves_into`, delete `skip_serializing_if = "Option::is_none"`.
+    #[tokio::test]
+    async fn a_stored_row_without_moves_into_reads_and_stays_without_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut row = serde_json::to_value(shipped_board_queue().expect("seed")).expect("JSON");
+        row.as_object_mut().expect("object").remove("moves_into");
+        let keys = |value: &serde_json::Value| -> std::collections::BTreeSet<String> {
+            value.as_object().expect("object").keys().cloned().collect()
+        };
+        let first = keys(&row);
+        db.setting_set(BOARD_QUEUE_KEY, &row).await.expect("store");
+        let read = db.board_queue().await.expect("reads").expect("declared");
+        assert_eq!(read.moves_into, None);
+        let written = serde_json::to_value(&read).expect("JSON");
+        db.setting_set(BOARD_QUEUE_KEY, &written)
+            .await
+            .expect("write back");
+        let raw = db
+            .setting_get(BOARD_QUEUE_KEY)
+            .await
+            .expect("read")
+            .expect("stored");
+        assert!(raw.value.get("moves_into").is_none(), "{}", raw.value);
+        assert_eq!(keys(&raw.value), first);
+    }
+
+    /// The seed gives a new store the move into `running`.
+    /// Red: in `seed/board_queue.json`, delete the `moves_into` line.
+    #[tokio::test]
+    async fn the_seed_gives_a_new_store_the_move() {
+        assert_eq!(
+            shipped_board_queue().expect("seed").moves_into.as_deref(),
+            Some("running")
+        );
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_board_queue().await.expect("seed");
+        let read = db.board_queue().await.expect("reads").expect("declared");
+        assert_eq!(read.moves_into.as_deref(), Some("running"));
+    }
+
+    /// A row that gives `moves_into` reads it, and a declaration whose column is a
+    /// releasing column, or no column work is handed out from, is refused, naming the
+    /// field.
+    /// Red: in `BoardQueue::check`, delete the `is not one of eligible_columns` refusal.
+    #[test]
+    fn moves_into_is_an_eligible_column_that_releases_nothing() {
+        let good = shipped_board_queue().expect("the seed");
+        let row = serde_json::to_value(&good).expect("JSON");
+        assert_eq!(row["moves_into"], "running");
+        for column in ["done", "nowhere", "backlog"] {
+            let bad = BoardQueue {
+                moves_into: Some(column.to_owned()),
+                ..good.clone()
+            };
+            let refused = bad.check().expect_err(column);
+            assert!(
+                matches!(refused, SettingsError::InvalidBoardQueue { .. }),
+                "{column}: {refused:?}"
+            );
+            assert!(
+                refused.to_string().contains("moves_into"),
+                "{column}: {refused}"
+            );
+        }
+        let mut released = good.clone();
+        released.eligible_columns.push("done".to_owned());
+        released.moves_into = Some("done".to_owned());
+        let refused = released.check().expect_err("released");
+        assert!(
+            refused.to_string().contains("is one of released_columns"),
+            "{refused}"
+        );
+        BoardQueue {
+            moves_into: Some("ready".to_owned()),
+            ..good.clone()
+        }
+        .check()
+        .expect("another eligible column");
+        BoardQueue {
+            moves_into: None,
+            ..good
+        }
+        .check()
+        .expect("no column");
     }
 
     /// Aliases can make a holder and a writer that differ as text one name, in
