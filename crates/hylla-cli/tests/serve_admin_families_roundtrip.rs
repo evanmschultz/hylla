@@ -716,7 +716,7 @@ fn agent_type(name: &str, lagom_limit: &str) -> Value {
 }
 
 /// The agent types serve seeds at start, by name, sorted.
-const SHIPPED_AGENT_TYPES: [&str; 3] = ["builder", "orch", "researcher"];
+const SHIPPED_AGENT_TYPES: [&str; 5] = ["builder", "orch", "planner", "researcher", "verifier"];
 
 /// The names a list of agent types answers, sorted.
 fn listed_names(listed: &Value) -> Vec<&str> {

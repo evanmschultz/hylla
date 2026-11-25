@@ -30,21 +30,82 @@ Two parts:
 - The name holds only lowercase ASCII letters, digits, `-`, `_` and `.`.
 - One live session holds a name. A second serve on a connected name is refused. A pinned serve takes no hold.
 - Without a pin, an older name means the session's current name. The serve says so when it starts.
-- `hylla board name remove <name> --yes`, or the orch tool `hylla_board_name_remove`, takes a name off the board. It is refused while a living session or an agent Hylla started holds the name. It is also refused for a name not on the board, an older name, a name older names still stand for, and the person's name. After it, the name is offered to no picker, and a message to it is refused as an unknown name. Two sends still take it: one on a card the session wrote on, and one while the name is a declared default recipient. Those are kept for the next agent that takes the name. What the session wrote keeps its text.
+- `hylla board name remove <name> --yes`, or the orch tool `hylla_board_name_remove`, takes a name off the board. It is refused while a living session or an agent Hylla started holds the name. It is also refused for a name not on the board, an older name, a name older names still stand for, and the person's name. After it, the name is offered to no picker, and a new message to it is refused: as an unknown name, or, on a card the session wrote on or while the name is a declared default recipient, as a session not running now. When Hylla cannot read who runs, the message is stored and the writer is told. What the session wrote keeps its text.
 
 The name is a flag, not a setting, because every serve on a data folder
 shares `settings.db`.
+
+## Who is running now
+
+`hylla board agents` (add `--json` for every field), or the tool `hylla_board_agents`, lists the agents running now, sorted by name. Every session whose limit keeps the tool reads who is alive: the shipped board-agent, builder, planner, researcher and orchestrator limits keep it.
+
+- An agent is listed while a running program holds its name's lock, under any name it goes by.
+- The tool gives every caller the name, the agent record that holds it when one does (short id, type, state), and the queue row it is on now (card key and title, duty).
+- A serve cannot read its caller's limit: the gate in front of it holds the limit and passes nothing on. So the tool gives no caller a field that a limit keeps for one tool:
+  - Never the terminal. That is `hylla_terminal_list`'s.
+  - Never a row's assignment id, state or rank. Those are `hylla_board_queue`'s. The queue's holders read rows there.
+  - The same holds for every entry, the caller's own too. An agent reads its own row whole in `hylla_board_next`.
+  - `withheld` names those four fields. They are null in every entry, and a null `work` still means no row.
+- The command reads as the person and gives every field; its `withheld` is empty.
+- A row on a card the reader may not see is not named. The command reads as the person, the tool as an agent.
+- Not listed: an agent that ran and runs no more, a name that never ran here, and an agent record alone, whatever its state. No one is shown as gone.
+- An agent pinned to a card takes no lock, so it is not listed. Every answer says so in one line. It is reached on its card.
+- When a lock cannot be read, the answer says the list may miss some.
+- A pinned serve is refused the tool.
+- The list reads. It writes nothing and takes no lock. It is read only when asked, never by the board's own poll.
 
 ## Who an item goes to
 
 - Every card, comment and answer the person writes names its recipients.
 - The person picks them on the screen. Text in the body never addresses
   anything.
+- The board's list of names offered holds only a name a send accepts. A
+  session is in it while its lock is held under any of its names, or while its
+  lock cannot be read. A session that ran and is not running now is not in it,
+  nor one with no lock file, which never ran here. The person is always in it.
+  A default recipient is in it unless it ran and is not running now. The
+  desktop's and the phone's pickers offer only the names this list holds, and
+  a To row that starts from the defaults starts with only those it holds. A
+  card's own recipients, a Respond, a Respond all and a pick the person kept
+  start as they are; a send to a name among them that ran and is not running
+  now is refused. The desktop and the phone
+  read the list again on every poll of the board, so a name comes off when its
+  agent ends and comes back when a new agent takes it. A session last seen
+  before the `board.sessions` window that no agent record holds is not looked
+  at, so it is not offered.
 - With no pick, a new card goes to the default recipients.
 - With no pick, a comment goes to the default recipients, less any the card took off.
 - With no pick, an answer goes to the asker first, then to that same list.
 - With no pick, a card or comment in a column that is the person's alone names no one.
+- The desktop and the phone send a new card as one with no pick while the person has not
+  changed its To row, unless its column is the person's alone. They send a comment the same
+  way where its To row started from the defaults (on a run's step card, or on a card that
+  names no one but the person whose author is not offered), was not changed, and the card
+  is in a declared column that is not the person's alone; a marked
+  copy's comment is always sent as picked. A row the person changed is sent as picked, also
+  when it is back to the defaults or empty.
 - Anywhere else, a write that would reach no one is refused.
+- A new message to a session is refused only when the session ran and is not
+  running now: a lock file is there under one of its names, and no serve holds
+  any of them. Every such name is named at once, and nothing is written. A held
+  lock is running. The person always is.
+- A name with no lock file under any of its names, in a sessions folder Hylla
+  could open and verify, is sent to with no note: a pinned serve takes no hold,
+  and a name may never have run. So a pinned session that has ended can still be
+  sent a message. An agent's record alone decides nothing either way.
+- With no pick, a default recipient that is not running is left out and the writer
+  is told "skipped, not running now". A default with no lock file is sent to. When
+  every default is not running, the write is refused. The stored defaults do not
+  change.
+- An answer to an asker who is not running is stored. It reaches the next session
+  that takes the name, and the writer is told. An asker with no lock file is sent
+  the answer with no note. Any other name the answer picks is checked as above.
+- A change of who a card goes to checks only the names it adds.
+- When the locks cannot be read (no sessions folder, one that cannot be verified,
+  a lock that cannot be read, a platform with no answer), nothing is refused: the
+  item is stored, and the writer is told it could not be checked. A message sent in the instant an agent
+  ends is stored for its name.
+- A queue row may still name a session that is not running.
 - See or set the default recipients:
 
   ```sh
@@ -341,8 +402,9 @@ The queue's holder can still end such a row, and learns nothing of it:
 A row can fail to decode: a required field gone, or one written by another build. A delete
 and another session's push and look go on past it, and name it. A push says so in
 `queue_push_failed`, and the serve's log says so on a look. `hylla_assignment_report`,
-`hylla_assignment_set`, `hylla_board_next`, `hylla_board_available`, `hylla_board_queue` and
-`hylla_board_holes` refuse while it stands, and their refusal keeps the id for the log.
+`hylla_assignment_set`, `hylla_board_next`, `hylla_board_available`, `hylla_board_queue`,
+`hylla_board_holes`, `hylla_board_agents` and `hylla board agents` refuse while it stands,
+and their refusal keeps the id for the log.
 
 The queue's holder repairs it:
 

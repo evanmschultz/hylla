@@ -412,6 +412,59 @@ async fn a_corrupt_receipt_fails_no_write_naming_a_writer_on_its_card() {
     assert_eq!(written.assignee.as_deref(), Some("b-writer"));
 }
 
+/// A queue row may name an agent that is not running now: the message rule is for new
+/// messages only. A comment to the same name, with the same lock read (its lock file there
+/// and free: it ran and runs no more), is refused, the control that this serve reads the
+/// locks. The lock read answers only on macOS.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_row_may_name_an_agent_not_running_and_a_comment_may_not() {
+    let board = Board::new().await;
+    let card = board.card("not-running", "backlog").await;
+    let work = board.work().await;
+    work.create(
+        hylla_work::NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "said".to_owned(),
+            author: Author::new("b-writer").expect("author"),
+            body: "said".to_owned(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::On, card.id.clone())],
+    )
+    .await
+    .expect("comment");
+    let sessions = tempfile::tempdir().expect("a lock folder");
+    drop(hylla_settings::claim_board_name(sessions.path(), "b-writer").expect("b-writer ran"));
+    let serve = board
+        .serve()
+        .await
+        .with_board_sessions_dir(sessions.path().to_owned());
+    let refused = serve
+        .run_card_comment(CardCommentParams {
+            card_key: Some("not-running".to_owned()),
+            author: Some("b-author".to_owned()),
+            body: "for you".to_owned(),
+            to: vec!["b-writer".to_owned()],
+            ..CardCommentParams::default()
+        })
+        .await
+        .expect_err("b-writer is not running");
+    assert_eq!(refused.code(), "recipient-not-alive", "{refused}");
+    let written = serve
+        .run_assignment_set(set_params(json!({
+            "card_key": "not-running",
+            "author": "b-author",
+            "assignee": "b-writer",
+            "rank": 1,
+            "state": "queued",
+            "scope": "the scope",
+        })))
+        .await
+        .expect("a row given to an agent not running");
+    assert_eq!(written.assignee.as_deref(), Some("b-writer"));
+}
+
 /// A card with no row has no one left. Any other node a thread names and does not have
 /// is damage, and fails loud.
 #[tokio::test]

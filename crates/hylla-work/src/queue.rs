@@ -1641,6 +1641,38 @@ impl WorkGraph {
         self.without_rows_gone_from_sight(next, &head, rules).await
     }
 
+    /// The row each of `who` is on now, from one queue view, beside that view: the
+    /// [`NextWork::Current`] [`Self::queue_next`] answers for that name, else `None`. A
+    /// row that cannot be read fails the call, as it fails `queue_next`. The step
+    /// `queue_next` ends with changes only a waiting answer, so it is not taken here.
+    ///
+    /// # Errors
+    /// A malformed row or storage failure.
+    pub(crate) async fn current_rows(
+        &self,
+        who: &[String],
+        rules: QueueRules<'_>,
+    ) -> Result<(WorkHead, Vec<Option<Assignment>>), WorkError> {
+        let head = self.queue_view(&[]).await?;
+        let rows = assignments_in(&head)?;
+        let view = View {
+            head: &head,
+            rules,
+            rows: &rows,
+            entered: None,
+        };
+        let current = who
+            .iter()
+            .map(|name| -> Result<Option<Assignment>, WorkError> {
+                Ok(match next_among(&view, name, BadCard::Fails)? {
+                    NextWork::Current(row) => Some(row),
+                    NextWork::Next(_) | NextWork::Waiting(_) => None,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((head, current))
+    }
+
     /// `next` with no row on a card deleted from a column `rules`'s sight may not see.
     /// Such a row's id, duty and note would name what the reader may no longer read,
     /// and the queue's holder ends it by a handle, so its assignee needs none of them.

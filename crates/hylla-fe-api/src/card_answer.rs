@@ -17,10 +17,12 @@ use hylla_runtime::GateProgram;
 use hylla_runtime::run::{DeclaredRunError, DeclaredRunHost, resume_as_developer};
 use hylla_settings::{GateStatus, SettingsDb, SettingsDecision, SettingsError};
 use hylla_storage::StorageError;
-use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+use hylla_work::{
+    Author, NewWorkNode, SendTerms, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind,
+};
 
 use crate::attachment_save::{self, AttachmentSaveError};
-use crate::card_write::{RecipientError, addressed, unpicked_recipients};
+use crate::card_write::{Reached, RecipientError, addressed, unpicked_recipients};
 use crate::dto::{CardAnswerOutcome, CardAnswerRequest, CardDecision};
 use crate::parse_node_id;
 use crate::work_board::{KanbanBoardError, card_run_step};
@@ -176,8 +178,8 @@ pub struct CardAnswerRunner {
     meaning_index: MeaningIndex,
     /// Why a catch-up's push failed, until a decision's outcome carries it.
     decision_push_failed: DecisionPushFailed,
-    /// Where each live session holds its board name, read to tell the person
-    /// which names an answer reached that nobody holds now.
+    /// Where each live session holds its board name, read to check each name
+    /// an answer goes to ([`hylla_work::address_message`]).
     board_sessions: std::path::PathBuf,
 }
 
@@ -694,6 +696,7 @@ impl CardAnswerRunner {
         if question.settings_approval.is_none() {
             return Err(CardAnswerError::NotASettingsRequest);
         }
+        let unpicked = to.is_none();
         let to = match to {
             Some(to) => to,
             None => {
@@ -707,20 +710,22 @@ impl CardAnswerRunner {
                 .await?
             }
         };
-        let to = addressed::<CardAnswerError>(
+        // A decision answers its asker, who is told when a session takes the
+        // name; any other name it goes to is a new message.
+        let Reached { to, not_held } = addressed::<CardAnswerError>(
             &self.work,
             &self.settings,
+            Some(self.board_sessions.as_path()),
             &self.developer,
             Some(card_id),
             &to,
+            SendTerms {
+                asker: Some(question.author.as_str()),
+                unpicked,
+                ..SendTerms::default()
+            },
         )
         .await?;
-        let not_held = crate::card_write::nobody_holds(
-            &self.settings,
-            Some(self.board_sessions.as_path()),
-            &to,
-        )
-        .await;
         if decision == CardDecision::Approve {
             self.ready_for_approval(&question).await?;
         }
@@ -913,6 +918,7 @@ impl CardAnswerRunner {
         if question.settings_approval.is_some() {
             return Err(CardAnswerError::NeedsDecision);
         }
+        let unpicked = to.is_none();
         let picked = match to {
             Some(to) => to,
             None => {
@@ -926,20 +932,22 @@ impl CardAnswerRunner {
                 .await?
             }
         };
-        let to = addressed::<CardAnswerError>(
+        // An answer goes back to its asker, who is told when a session takes
+        // the name; any other name it goes to is a new message.
+        let Reached { to, not_held } = addressed::<CardAnswerError>(
             &self.work,
             &self.settings,
+            Some(self.board_sessions.as_path()),
             &self.developer,
             Some(card_id),
             &picked,
+            SendTerms {
+                asker: Some(question.author.as_str()),
+                unpicked,
+                ..SendTerms::default()
+            },
         )
         .await?;
-        let not_held = crate::card_write::nobody_holds(
-            &self.settings,
-            Some(self.board_sessions.as_path()),
-            &to,
-        )
-        .await;
         let files = attachment_save::probe(&self.work, &self.settings, attachments).await?;
         if card.column.is_none() && !links.is_empty() {
             return Err(CardAnswerError::LinksOnRunCard);
