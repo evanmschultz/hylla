@@ -137,7 +137,8 @@ pub struct TerminalCloseOutput {
 pub const LAUNCH_TOOL: &str = "hylla_agent_launch";
 
 /// Launches an agent of a type in a new tab of the desktop. No `Debug`: the prompt must never
-/// reach a log line or an error's words.
+/// reach a log line or an error's words. rmcp's own records hold the arguments whole, so the CLI
+/// host holds rmcp at INFO whatever RUST_LOG declares (`RMCP_HELD` in `hylla-cli`'s host).
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentLaunchParams {
