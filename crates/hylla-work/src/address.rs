@@ -6,8 +6,9 @@
 //! A new message (a card, a comment, a question, an answer's or a follow-up's
 //! other recipients, a name a recipients change adds, a settings decision) is
 //! checked by [`crate::address_message`]. It is refused for a name only on
-//! proof that the name's agent ran and runs no more: under at least one of the
-//! name's names a board-name lock file is there, and no lock is held. A held
+//! what the lock read saw: under at least one of the name's names a board-name
+//! lock file was there, and no lock was held. That says a serve once took the
+//! name and none held it when read; it does not say which agent that was. A held
 //! lock under any name is running. A person ([`crate::DEVELOPER`] under any of
 //! its names) always is. A name with no lock file under any of its names, in a
 //! sessions folder that opened and is verified, proves nothing either way and
@@ -16,12 +17,14 @@
 //! unknown; a known name proven not running is refused as not running. Either
 //! way nothing is written and the caller keeps the writer's text.
 //!
-//! Three limits are stated, not refused:
+//! Four limits are stated, not refused:
 //! - A lock that cannot be read (no sessions folder, given or on disk, a
 //!   folder that cannot be verified, a platform with no answer, a failed read)
 //!   refuses nothing: the message is stored and the sender is told
 //!   [`crate::NOT_READ_NOTE`].
-//! - An agent whose serve is pinned to a card takes no lock, so a pinned agent that has ended can still be messaged; card "launch-19-limit-a-pinned-agent-that-has-ended-can-still-be-messaged-2026-11-25".
+//! - An agent whose serve is pinned to a card takes no lock, so a pinned agent that has ended can still be messaged, and one that runs under a name whose lock file an earlier serve left is refused; card "launch-19-limit-a-pinned-agent-that-has-ended-can-still-be-messaged-2026-11-25".
+//! - A lock file is never removed, so a name started again is refused until
+//!   its new serve holds the lock.
 //! - The lock read and the write take no common lock, so a message sent in
 //!   the instant an agent ends is stored for its name.
 //!
@@ -212,7 +215,9 @@ fn read_lock<L>(names: &BoardNames, name: &str, lock: &L) -> NameLock
 where
     L: Fn(&[String]) -> NameLock,
 {
-    if names.current(name) == DEVELOPER {
+    // The person under any name: an alias may rename the person, and a lock file left under
+    // either name says nothing of a person.
+    if names.current(name) == names.current(DEVELOPER) {
         return NameLock::Held;
     }
     lock(&names.all_names_of(name))
@@ -310,8 +315,8 @@ where
 
 /// The lock read a send checks its names by ([`crate::address_message`]), for
 /// the board-name locks in `dir`, the folder where each running session
-/// holds its name. It reads every name of one session at one moment through
-/// [`crate::queue_holder::name_lock_read`]: a held lock on any name is
+/// holds its name. It reads each name of one session in turn, through one
+/// opened folder, by [`crate::queue_holder::name_lock_read`]: a held lock on any name is
 /// [`NameLock::Held`]; a lock file under some name and none held, in a folder
 /// that opened and is still the one opened, is [`NameLock::Free`], since a
 /// serve never removes its file; no lock file under any name there is
@@ -492,6 +497,51 @@ mod tests {
         terms: SendTerms<'_>,
     ) -> Result<Addressed, AddressError> {
         address_message(&names(), &list(others), writer, &list(picked), terms, locks)
+    }
+
+    /// A person renamed by an alias is still the person: a lock file there and free under
+    /// either name refuses nothing and tells nothing.
+    #[test]
+    fn a_renamed_person_is_always_sent_to() {
+        let renamed = BoardNames::new(
+            BoardAliases {
+                aliases: [("developer".to_owned(), "evan".to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+            Vec::new(),
+        );
+        let every_lock_free = |_: &[String]| NameLock::Free;
+        for picked in ["developer", "evan"] {
+            let sent = address_message(
+                &renamed,
+                &list(&["developer"]),
+                "orch",
+                &list(&[picked]),
+                SendTerms::default(),
+                every_lock_free,
+            )
+            .unwrap_or_else(|e| panic!("{picked}: the person is refused: {e}"));
+            assert_eq!(sent.to, ["evan"], "{picked}");
+            assert_eq!(sent.told(), None, "{picked}");
+        }
+        let kept = reply_to_asker(&renamed, "developer", every_lock_free);
+        assert_eq!(kept.told(), None, "a reply to the person tells nothing");
+        // The control: under the same read, a name that is not the person is still refused.
+        assert_eq!(
+            address_message(
+                &renamed,
+                &list(&["developer", "valv"]),
+                "orch",
+                &list(&["evan", "valv"]),
+                SendTerms::default(),
+                every_lock_free,
+            )
+            .map(|sent| sent.to),
+            Err(AddressError::NotAlive {
+                names: list(&["valv"])
+            })
+        );
     }
 
     #[test]

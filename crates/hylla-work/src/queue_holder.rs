@@ -127,14 +127,14 @@ pub fn admission_read(dir: &Path, names: &[String]) -> Admission {
     }
 }
 
-/// What a send reads of one name's locks, every spelling at one moment: a new message is
-/// refused only on proof that the name ran and runs no more.
+/// What a send reads of one name's locks, each spelling in turn through one opened folder: a
+/// new message is refused only when a lock file was there and none was held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameLock {
     /// A live process holds the lock of one spelling.
     Held,
-    /// At least one spelling has a lock file and none is held: a serve took the name, and
-    /// none holds it now.
+    /// At least one spelling had a lock file and none was held: a serve once took the name,
+    /// and none held it when read. It does not say which agent that serve was.
     Free,
     /// No spelling has a lock file, in a folder verified to be the one opened: nothing
     /// proves a serve ever took the name here.
