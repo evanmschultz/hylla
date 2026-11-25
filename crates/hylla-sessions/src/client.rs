@@ -1137,9 +1137,12 @@ pub enum AgentLaunchError {
     TooOld(String),
 }
 
-/// Asks the daemon on `socket` to launch the agent `ask` describes, and waits at most
-/// [`AGENT_LAUNCH_BOUND`] for its answer once the ask is sent whole. `connect` bounds the
-/// connection and the sending. It never retries: an ask sent twice could start two agents.
+/// Asks the daemon on `socket` to launch the agent `ask` describes. Once the ask is sent whole,
+/// each read of the answer waits at most [`AGENT_LAUNCH_BOUND`] with nothing arriving; the answer
+/// is one small frame, so no total is promised beyond that. `connect` bounds the connection and
+/// the sending. It never retries: an ask sent twice could start two agents. A daemon that closes
+/// without an answer, as it does when its handler panicked, reads as
+/// [`AgentLaunchError::MayHaveStarted`].
 pub fn agent_launch(
     socket: &Path,
     ask: &AgentLaunchAsk,

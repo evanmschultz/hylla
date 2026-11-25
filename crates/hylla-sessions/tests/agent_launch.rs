@@ -75,7 +75,8 @@ fn refusing(code: &'static str) -> LaunchHandler {
 
 /// Binds a daemon on `socket` in this process and serves it on a thread of its own, with
 /// `handler` set by its start-up hook. The bind comes first, so a client that connects before
-/// serving starts waits in the socket's queue. It serves until this test process ends.
+/// serving starts waits in the socket's queue. A daemon served in a process has no way to be
+/// stopped, so its thread ends with this test's own process; it starts no process of its own.
 fn serving(socket: &Path, handler: LaunchHandler) {
     let daemon = Daemon::bind(Config {
         socket: socket.to_owned(),
@@ -129,15 +130,17 @@ impl Binary {
             command.env("HYLLA_SESSIONS_TEST_IMPORT_FAULT", fault);
         }
         let child = command.spawn().expect("spawn hylla-sessions");
+        // Owned from here, so a daemon that never listens is still ended by this check.
+        let binary = Self {
+            child,
+            socket: socket.to_owned(),
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
         while UnixStream::connect(socket).is_err() {
             assert!(Instant::now() < deadline, "never listened on {socket:?}");
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        binary
     }
 }
 
@@ -279,20 +282,34 @@ fn an_ask_that_does_not_read_gets_the_fixed_words() {
     }
 }
 
-/// It fails when a handler's panic is not caught: the ask then gets no answer, or the daemon
-/// stops answering others.
+/// It fails when a handler that acted and then panicked is answered as a refusal, which says
+/// nothing was started, or when the panic stops the daemon answering others. The handler marks
+/// that it was reached before it panics, as a launch that started its agent would have.
 #[test]
-fn a_panicking_handler_costs_only_its_ask() {
+fn a_handler_that_panics_after_acting_may_have_started_and_costs_only_its_ask() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let handler: LaunchHandler =
-        Box::new(|_: AgentLaunchAsk| -> AgentLaunchAnswer { panic!("the handler's own panic") });
+    let (acted, did_act) = mpsc::channel();
+    let acted = Mutex::new(acted);
+    let handler: LaunchHandler = Box::new(move |_: AgentLaunchAsk| -> AgentLaunchAnswer {
+        // WHY: the receiver is gone only once the check has already failed.
+        let _ = acted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(());
+        panic!("the handler's own panic")
+    });
     serving(&socket, handler);
     for _ in 0..2 {
-        match agent_launch(&socket, &ask("b-ada", "p", None), TIMEOUT).expect("an answer") {
-            AgentLaunchAnswer::Refused { code, .. } => assert_eq!(code, "launch-panicked"),
-            other => panic!("a panicking handler answered {other:?}"),
+        match agent_launch(&socket, &ask("b-ada", "p", None), TIMEOUT) {
+            Err(AgentLaunchError::MayHaveStarted(_)) => {}
+            other => panic!("a handler that acted and panicked was read as {other:?}"),
         }
+        assert_eq!(
+            did_act.recv_timeout(TIMEOUT),
+            Ok(()),
+            "the handler was reached"
+        );
         list(&socket, TIMEOUT).expect("a listing after the panic");
     }
 }

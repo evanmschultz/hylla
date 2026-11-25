@@ -1327,7 +1327,10 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             return proto::write_json(&mut stream, Tag::AgentLaunched, &refused);
         }
         Request::AgentLaunch(ask) => {
-            let answer = answer_launch(id, &core.launches, ask);
+            // No answer: the handler panicked, and closing tells the asker it may have started.
+            let Some(answer) = answer_launch(id, &core.launches, ask) else {
+                return Ok(());
+            };
             return proto::write_json(&mut stream, Tag::AgentLaunched, &answer);
         }
         Request::ListClosed => {
@@ -1731,28 +1734,27 @@ const ASK_UNREADABLE_CODE: &str = "ask-unreadable";
 const ASK_UNREADABLE_WORDS: &str =
     "the session daemon cannot read this launch ask; nothing was started";
 
-/// The code of the answer to a launch whose handler panicked.
-const LAUNCH_PANICKED_CODE: &str = "launch-panicked";
-
 /// Answers a launch ask on the asking connection's own thread, with no lock of this daemon held,
-/// so a slow launch holds up no other client. With no handler set, nothing is made. A panic in
-/// the handler costs only this ask. This daemon's own line names no payload, but the process's
-/// panic hook prints the panic's message to the log, so a handler never panics with ask words.
-fn answer_launch(id: u64, launches: &LaunchSlot, ask: AgentLaunchAsk) -> AgentLaunchAnswer {
+/// so a slow launch holds up no other client. With no handler set, nothing is made, and the
+/// answer says so. A handler that panics may already have started the agent, so that ask gets
+/// no answer at all: the connection closes, which the asker reads as "may have started", never
+/// as a refusal. The panic costs only this ask. This daemon's own line names no payload, but
+/// the process's panic hook prints the panic's message to the log, so a handler never panics
+/// with ask words.
+fn answer_launch(id: u64, launches: &LaunchSlot, ask: AgentLaunchAsk) -> Option<AgentLaunchAnswer> {
     let Some(handler) = launches.get() else {
-        return AgentLaunchAnswer::Refused {
+        return Some(AgentLaunchAnswer::Refused {
             code: NOT_HOSTED_CODE.to_owned(),
             words: "this terminal service hosts no core; nothing was started".to_owned(),
-        };
+        });
     };
     match panic::catch_unwind(AssertUnwindSafe(|| handler(ask))) {
-        Ok(answer) => answer,
+        Ok(answer) => Some(answer),
         Err(_) => {
-            log!("hylla-sessions: client {id}: the launch handler panicked");
-            AgentLaunchAnswer::Refused {
-                code: LAUNCH_PANICKED_CODE.to_owned(),
-                words: "the launch panicked; a record or a prompt file may be left".to_owned(),
-            }
+            log!(
+                "hylla-sessions: client {id}: the launch handler panicked; its ask gets no answer"
+            );
+            None
         }
     }
 }

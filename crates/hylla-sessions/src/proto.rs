@@ -594,7 +594,8 @@ pub enum AgentLaunchAnswer {
     },
 }
 
-/// How long a client waits for the answer to a sent [`AgentLaunchAsk`]. Every
+/// How long a client waits, with nothing arriving, for the answer to a sent
+/// [`AgentLaunchAsk`]: the bound of each read, not of the whole answer. Every
 /// bound of the launch itself must add up to less.
 pub const AGENT_LAUNCH_BOUND: Duration = Duration::from_secs(60);
 
