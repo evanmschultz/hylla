@@ -245,7 +245,8 @@ pub struct LaunchCalls<'a> {
     /// Called once the launch listens for the terminal's signals, before its first step: the
     /// signal the caller itself heard since it stopped watching for one, if any. The launch then
     /// stops as for a signal of its own, with nothing saved. So no signal is lost between a
-    /// caller's own watch and the launch's.
+    /// caller's own watch and the launch's. The watch this asks must have been made before the
+    /// caller's own waiting watch: a signal sent before a watch is made never reaches it.
     pub heard_before: Box<dyn FnOnce() -> Option<StopSignal> + Send + 'a>,
 }
 
@@ -2333,8 +2334,11 @@ impl Signals {
 
 /// The terminal's interrupt, quit and hangup signals, for a caller that shows a screen of its own
 /// before and between launches. A launch takes these three in for the whole process, so after a
-/// launch that came back none of them ends the process by its default action. The caller waits
-/// here beside its screen, and ends the process itself when one arrives.
+/// launch that came back none of them ends the process by its default action.
+///
+/// A caller may hold two watches. It waits on one beside its screen, with [`Self::next`], and
+/// ends the process itself when a signal arrives there. The other, made first, it only asks with
+/// [`Self::heard`]: a signal the waiting watch took while no screen was up is still there.
 pub struct TerminalSignals(Signals);
 
 impl TerminalSignals {
@@ -2350,6 +2354,13 @@ impl TerminalSignals {
     /// Waits for the next of the three signals.
     pub async fn next(&mut self) -> StopSignal {
         self.0.next_signal(LaunchStep::Signals).await
+    }
+
+    /// The signal that arrived since the last one this gave, asked without waiting. A caller
+    /// that hands this to a launch as `heard_before` makes this watch before any other watch of
+    /// its own and before any start, and reads it only here.
+    pub fn heard(&mut self) -> Option<StopSignal> {
+        self.0.arrived(LaunchStep::Signals)
     }
 }
 
