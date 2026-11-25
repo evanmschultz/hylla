@@ -870,6 +870,7 @@ fn install_after_preview(
         .arg(root)
         .current_dir(root)
         .env_remove(super::ROLE_VAR)
+        .env_remove(super::LEGACY_ROLE_VAR)
         .env_remove("CLAUDE_PROJECT_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
