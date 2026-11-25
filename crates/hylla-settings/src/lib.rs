@@ -259,7 +259,7 @@ pub use skip_list::SkipListReadError;
 pub use start_rows::{
     AgentTypeStartLine, AgentTypeStartLineError, LineSource, LineWord, ProfileFault,
     ProfileFaultKind, START_COMPONENT_KEY_PREFIX, StartComponent, StartEntry, StartPart,
-    StartProfile, StartRowsError, StartRowsHeldBack, StartRowsSeed, StartWord,
+    StartProfile, StartRowsError, StartRowsHeldBack, StartRowsSeed, StartWord, start_row_key_shown,
 };
 pub use terminal_sessions::{
     TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,

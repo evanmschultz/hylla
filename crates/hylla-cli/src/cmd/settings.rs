@@ -26,7 +26,7 @@ use hylla_settings::{
     ShippedDifference, VIEW_AND_TYPE, model_setting_key, provider_setting_key,
     shipped_attachment_limits, shipped_board_aliases, shipped_board_fresh_or_kept,
     shipped_board_queue, shipped_board_recipients, shipped_board_sessions, shipped_board_settled,
-    shipped_lsp_session_bounds, shipped_lsp_session_pool,
+    shipped_lsp_session_bounds, shipped_lsp_session_pool, start_row_key_shown,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -623,9 +623,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
         } => {
             let value = match (value, file) {
                 (Some(value), None) => value,
-                (None, Some(file)) => std::fs::read_to_string(&file)
-                    .with_context(|| format!("read {file} for `{key}`; nothing was written"))?,
-                _ => bail!("give `{key}` a JSON value or --file, one of them; nothing was written"),
+                (None, Some(file)) => std::fs::read_to_string(&file).with_context(|| {
+                    let shown = start_row_key_shown(&key);
+                    format!("read {file} for `{shown}`; nothing was written")
+                })?,
+                _ => bail!(
+                    "give `{}` a JSON value or --file, one of them; nothing was written",
+                    start_row_key_shown(&key)
+                ),
             };
             let expected = analogy_expected(&key, expected, "written")?;
             if let Some(row) = SessionRow::of(&key) {
@@ -705,7 +710,10 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 let stored = db
                     .start_component_set_declaration(name, &value)
                     .await
-                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                    .with_context(|| {
+                        let shown = start_row_key_shown(&key);
+                        format!("refused `{shown}`; nothing was written")
+                    })?;
                 return Ok(SettingsReport::Set { key, stored });
             }
             if let Some(expected) = expected {
@@ -775,7 +783,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 let row = db
                     .start_component_declaration(name)
                     .await
-                    .with_context(|| format!("read `{key}`"))?;
+                    .with_context(|| format!("read `{}`", start_row_key_shown(&key)))?;
                 let source = Some(format!("settings:{key}"));
                 return Ok(SettingsReport::GetWhole { key, row, source });
             }

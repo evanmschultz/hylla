@@ -13,6 +13,20 @@ use crate::{ProfileName, SettingsDb};
 /// The start of the settings key that names one start component: `start_components/<name>`.
 pub const START_COMPONENT_KEY_PREFIX: &str = "start_components/";
 
+/// What a message shows for a start component's key whose name part is no component name.
+const UNNAMED_COMPONENT_KEY: &str = "start_components/<name>";
+
+/// The settings key `key` as a message may show it. The name part of a start component's
+/// key is typed text: when it is no component name, a fixed label stands for the whole key,
+/// so key-like text typed there is never shown. Every other key is shown as given.
+#[must_use]
+pub fn start_row_key_shown(key: &str) -> &str {
+    match key.strip_prefix(START_COMPONENT_KEY_PREFIX) {
+        Some(name) if component_name(name).is_err() => UNNAMED_COMPONENT_KEY,
+        _ => key,
+    }
+}
+
 /// The one shape a declaration takes. `deny_unknown_fields`, so a misspelled key is refused
 /// rather than dropped.
 #[derive(Deserialize)]
@@ -174,6 +188,28 @@ mod tests {
             .await
             .expect("the declaration");
         assert_eq!(after, before, "a refusal wrote nothing");
+    }
+
+    /// A start component's key is shown as given only when its name part is a component name;
+    /// any other name part gives the fixed label. A key of another row is shown as given.
+    ///
+    /// Red: in `start_row_key_shown`, change `component_name(name).is_err()` to `false`.
+    #[test]
+    fn a_key_whose_name_part_is_no_component_name_is_shown_as_a_fixed_label() {
+        let secret = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+        for name in [secret.as_str(), ""] {
+            let key = format!("{START_COMPONENT_KEY_PREFIX}{name}");
+            assert_eq!(
+                start_row_key_shown(&key),
+                "start_components/<name>",
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            start_row_key_shown("start_components/claude-program"),
+            "start_components/claude-program"
+        );
+        assert_eq!(start_row_key_shown("board.aliases"), "board.aliases");
     }
 
     /// A refused declaration whose parser words would quote key-like text shows only where the

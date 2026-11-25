@@ -1171,6 +1171,100 @@ async fn the_session_pool_is_set_by_field_and_a_row_missing_one_is_repaired() {
     );
 }
 
+/// What `hylla settings` with `args` wrote to both streams, after it failed.
+fn failed_output(data_dir: &Path, args: &[&str]) -> String {
+    let out = hylla(data_dir)
+        .arg("settings")
+        .args(args)
+        .output()
+        .expect("run hylla settings");
+    assert!(!out.status.success(), "{args:?} must fail");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// A start component's key whose name part holds key-like text, made up for this test.
+fn key_like_component_key() -> (String, String) {
+    let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+    (format!("start_components/{typed}"), typed)
+}
+
+/// A refused `set` of a start component never shows key-like text typed in the key's name
+/// part: a fixed label stands for the key. A refused set of a real component names its key.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm's start
+/// component branch, change `let shown = start_row_key_shown(&key);` to `let shown = &key;`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_set_of_a_start_component_never_shows_key_like_text_in_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let (key, typed) = key_like_component_key();
+    let value = json!({ "words": [[{ "text": "claude" }]] }).to_string();
+    let said = failed_output(data, &["set", key.as_str(), value.as_str()]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("refused `start_components/<name>`"), "{said}");
+
+    let real = "start_components/claude-program";
+    let breaks = json!({ "words": [[{ "text": "-oops" }]] }).to_string();
+    let said = failed_output(data, &["set", real, breaks.as_str()]);
+    assert!(
+        said.contains("refused `start_components/claude-program`"),
+        "{said}"
+    );
+}
+
+/// A failed `get` of a start component never shows key-like text typed in the key's name
+/// part. A failed get of a well-named component that does not exist names its key.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Get` arm, change
+/// `format!("read \`{}\`", start_row_key_shown(&key))` to `format!("read \`{key}\`")`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_get_of_a_start_component_never_shows_key_like_text_in_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let (key, typed) = key_like_component_key();
+    let said = failed_output(data, &["get", key.as_str()]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("read `start_components/<name>`"), "{said}");
+
+    let said = failed_output(data, &["get", "start_components/no-such-component"]);
+    assert!(
+        said.contains("read `start_components/no-such-component`"),
+        "{said}"
+    );
+}
+
+/// A `set` of a start component from a file that cannot be read never shows key-like text
+/// typed in the key's name part.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, where the
+/// file is read, change `let shown = start_row_key_shown(&key);` to `let shown = &key;`.
+#[test]
+fn a_set_from_an_unreadable_file_never_shows_key_like_text_in_a_start_component_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (key, typed) = key_like_component_key();
+    let missing = dir.path().join("no-such-file.json");
+    let missing = missing.to_str().expect("utf8");
+    let said = failed_output(dir.path(), &["set", key.as_str(), "--file", missing]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("for `start_components/<name>`"), "{said}");
+}
+
 /// A start component is read and set by its key: `set` stores the words through the store's
 /// own checks and `get` prints them back whole, in the shape `set` takes. A set that would
 /// break a start profile that names the component is refused, names that profile, and writes
