@@ -86,7 +86,7 @@ function shown() {
     d
       .calls("hylla_card_create")
       .map(
-        (c) => c.request as { title: string; to: string[]; links?: unknown },
+        (c) => c.request as { title: string; to?: string[]; links?: unknown },
       );
 }
 
@@ -140,7 +140,8 @@ for (const [state, shut] of SHUT) {
       fireEvent.change(title(), { target: { value: "Other" } });
       await create();
       await waitFor(() => expect(created()).toHaveLength(1));
-      expect(created()[0].to).toEqual(DEFAULT_TO);
+      // The defaults it shows are no one picked: the core fills them in.
+      expect(created()[0]).not.toHaveProperty("to");
       await open();
       expect(readKept(TO)?.names).toEqual(KEPT_TO);
       await waitFor(() => expect(title().value).toBe("Plan"));

@@ -1559,28 +1559,40 @@ mod tests {
             .expect("control: a model given fills");
     }
 
-    /// The shipped orch type names no start profile, and is refused in plain
-    /// words that name it, with its own tag. Control: the builder type, asked
-    /// the same way, fills.
+    /// A type that names no start profile is refused in plain words that
+    /// name it, with its own tag. Control: the builder type, asked the same
+    /// way, fills.
     #[tokio::test]
     async fn a_type_with_no_start_profile_is_refused_in_plain_words() {
-        let (_db, server) = shipped_server().await;
+        let (db, server) = shipped_server().await;
+        let mut no_line = db
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("read")
+            .expect("the shipped builder")
+            .declaration;
+        no_line.name = "no-line".to_owned();
+        no_line.profile = String::new();
+        no_line.model = String::new();
+        db.agent_type_upsert(None, &no_line.stated())
+            .await
+            .expect("a type that names no start profile");
         let err: rmcp::ErrorData = server
-            .run_admin_agent_type_start_line(by_name("orch", fable9_values()))
+            .run_admin_agent_type_start_line(by_name("no-line", fable9_values()))
             .await
             .expect_err("a type with no start profile has no line")
             .into();
         assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
         assert_eq!(
             err.message,
-            "agent type \"orch\" names no start profile, so it has no start line"
+            "agent type \"no-line\" names no start profile, so it has no start line"
         );
         let data = err.data.as_ref().expect("data");
         assert_eq!(
             data["hylla_error"], "agent-type-has-no-start-profile",
             "{err:?}"
         );
-        assert_eq!(data["name"], "orch", "{err:?}");
+        assert_eq!(data["name"], "no-line", "{err:?}");
 
         server
             .run_admin_agent_type_start_line(by_name("builder", fable9_values()))

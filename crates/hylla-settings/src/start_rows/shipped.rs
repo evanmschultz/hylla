@@ -1701,13 +1701,12 @@ mod tests {
     }
 
     /// `agent_type_start_line` reads the type and fills its start profile in one call: the
-    /// shipped builder fills to the fable9 line by its name and by its id; the shipped orch
-    /// type, which names no start profile, is refused in plain words; a name and an id no
-    /// type has are refused; a type whose profile was deleted is refused in the store's own
-    /// words. Values that name another type still fill the builder's line, since the type
-    /// read fills the `type` slot. Control: the builder fills before its profile is deleted;
-    /// take the `type` slot from `values` instead of the type read and the line says
-    /// `verifier`.
+    /// shipped builder fills to the fable9 line by its name and by its id; a type that names no
+    /// start profile is refused in plain words; a name and an id no type has are refused; a type
+    /// whose profile was deleted is refused in the store's own words. Values that name another
+    /// type still fill the builder's line, since the type read fills the `type` slot. Control:
+    /// the builder fills before its profile is deleted; take the `type` slot from `values`
+    /// instead of the type read and the line says `verifier`.
     #[tokio::test]
     async fn an_agent_types_start_line_is_read_in_one_call() {
         let db = memory().await;
@@ -1737,17 +1736,27 @@ mod tests {
             .expect("the builder fills with values that name another type");
         assert_eq!(named_by_the_type, builder);
 
-        let orch = db
-            .agent_type_start_line(AgentTypeKey::Name("orch"), &values)
+        let mut no_line = builder.agent_type.declaration.clone();
+        no_line.name = "no-line".to_owned();
+        no_line.profile = String::new();
+        no_line.model = String::new();
+        db.agent_type_upsert(None, &no_line.stated())
             .await
-            .expect_err("orch names no start profile");
+            .expect("a type that names no start profile");
+        let refused = db
+            .agent_type_start_line(AgentTypeKey::Name("no-line"), &values)
+            .await
+            .expect_err("no-line names no start profile");
         assert_eq!(
-            orch.to_string(),
-            "agent type \"orch\" names no start profile, so it has no start line"
+            refused.to_string(),
+            "agent type \"no-line\" names no start profile, so it has no start line"
         );
         assert!(
-            matches!(&orch, AgentTypeStartLineError::NoStartProfile { name } if name == "orch"),
-            "{orch:?}"
+            matches!(
+                &refused,
+                AgentTypeStartLineError::NoStartProfile { name } if name == "no-line"
+            ),
+            "{refused:?}"
         );
         let unknown = db
             .agent_type_start_line(AgentTypeKey::Name("no-such-type"), &values)
@@ -1780,16 +1789,15 @@ mod tests {
         );
     }
 
-    /// Every shipped type whose profile is `claude-code` fills its line with its own model when
+    /// Every shipped type starts with `claude-code` and fills its line with its own model when
     /// the caller gives none: `--model`, then the type's model, from the `claude-model` place.
-    /// The shipped models are pinned: builder and researcher `claude-opus-5-5`. A model the
-    /// caller gives wins over the type's own. The control is the
-    /// orch, which names no start profile and no model.
+    /// The shipped models are pinned: orch `claude-fable-5-2`, and builder, planner, researcher
+    /// and verifier `claude-opus-5-5`. A model the caller gives wins over the type's own.
     ///
     /// Red: in `SettingsDb::agent_type_start_line`, change
     /// `model: values.model.or((!own.is_empty()).then_some(own)),` to `model: values.model,`.
-    /// Also red: set `"model"` of the builder to `""` in `seed/agent_types.json`. Also red:
-    /// change that line to `model: (!own.is_empty()).then_some(own).or(values.model),`.
+    /// Also red: set `"model"` of the orch to `"claude-opus-5-5"` in `seed/agent_types.json`.
+    /// Also red: change that line to `model: (!own.is_empty()).then_some(own).or(values.model),`.
     #[tokio::test]
     async fn every_shipped_claude_type_previews_with_its_model() {
         let db = memory().await;
@@ -1826,9 +1834,13 @@ mod tests {
             filled,
             [
                 ("builder", "claude-opus-5-5"),
+                ("orch", "claude-fable-5-2"),
+                ("planner", "claude-opus-5-5"),
                 ("researcher", "claude-opus-5-5"),
+                ("verifier", "claude-opus-5-5"),
             ]
         );
+        assert_eq!(filled.len(), types.len(), "every shipped type fills");
         let given = Values {
             model: Some("claude-fable-5-2"),
             ..fable9_values()
@@ -1847,12 +1859,6 @@ mod tests {
             Some(&("claude-model", "claude-fable-5-2")),
             "the caller's model wins"
         );
-        let orch = types
-            .iter()
-            .find(|row| row.declaration.name == "orch")
-            .expect("the shipped orch");
-        assert_eq!(orch.declaration.profile, "");
-        assert_eq!(orch.declaration.model, "");
     }
 
     /// A type whose profile is `claude-code` and that has no model, filled with no model given,

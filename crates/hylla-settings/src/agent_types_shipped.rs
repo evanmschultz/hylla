@@ -372,6 +372,10 @@ mod tests {
     const BUILDER: &str = "3f6c2a1e-8d4b-4e7a-9c15-2b7e0d9a4f61";
     const RESEARCHER: &str = "a8d47e02-5c1f-4b39-8e6a-71f3c09b2d5e";
     const ORCH: &str = "c2e95b7d-1a60-4f8c-b4d3-9e0a6f27c18b";
+    const PLANNER: &str = "5b1e9c47-2d8a-4f63-a0e5-8c7d3b6f2a19";
+    const VERIFIER: &str = "e7a3d580-6b2c-4e91-9f4d-1a8c5e0b7d36";
+    /// Every shipped id, in the order the shipped file lists them.
+    const ALL: [&str; 5] = [BUILDER, RESEARCHER, ORCH, PLANNER, VERIFIER];
 
     /// The reset id of shipped type `id`, as a review lists it.
     fn reset_id(id: &str) -> String {
@@ -487,35 +491,46 @@ mod tests {
             .collect()
     }
 
-    /// A fresh store holds exactly builder, orch and researcher, under their fixed ids, each
-    /// with its own lagom limit.
+    /// One shipped type as a list reads it: its id, name, naming rule, start profile, lagom limit
+    /// and model. Every shipped type counts from 1 and starts with `claude-code`.
+    fn counted<'a>(id: &'a str, name: &'a str, limit: &'a str, model: &'a str) -> [&'a str; 6] {
+        [id, name, "{type}{n}", "claude-code", limit, model]
+    }
+
+    /// A fresh store holds exactly the five shipped types under their fixed ids, each with its
+    /// naming rule, start profile, lagom limit and model.
+    ///
+    /// Red: in `seed/agent_types.json`, set the verifier's `"lagom_limit"` to `"planner"`.
     #[tokio::test]
-    async fn a_fresh_store_holds_exactly_the_three_shipped_types() {
+    async fn a_fresh_store_holds_exactly_the_five_shipped_types() {
         let db = with_start_rows().await;
         let report = db.seed_default_agent_types().await.expect("seed");
-        assert_eq!(
-            report.inserted,
-            keys(&[BUILDER, RESEARCHER, ORCH]),
-            "{report:?}"
-        );
+        assert_eq!(report.inserted, keys(&ALL), "{report:?}");
         let listed = db.agent_type_list(None).await.expect("list");
-        let found: Vec<(&str, &str, &str)> = listed
+        let found: Vec<[&str; 6]> = listed
             .items
             .iter()
             .map(|row| {
-                (
+                let d = &row.declaration;
+                [
                     row.id.as_str(),
-                    row.declaration.name.as_str(),
-                    row.declaration.lagom_limit.as_str(),
-                )
+                    d.name.as_str(),
+                    d.naming_rule.as_str(),
+                    d.profile.as_str(),
+                    d.lagom_limit.as_str(),
+                    d.model.as_str(),
+                ]
             })
             .collect();
+        let opus = "claude-opus-5-5";
         assert_eq!(
             found,
             [
-                (BUILDER, "builder", "builder"),
-                (ORCH, "orch", "orchestrator"),
-                (RESEARCHER, "researcher", "researcher"),
+                counted(BUILDER, "builder", "builder", opus),
+                counted(ORCH, "orch", "orchestrator", "claude-fable-5-2"),
+                counted(PLANNER, "planner", "planner", opus),
+                counted(RESEARCHER, "researcher", "researcher", opus),
+                counted(VERIFIER, "verifier", "board-agent", opus),
             ]
         );
         let again = db.seed_default_agent_types().await.expect("re-seed");
@@ -526,10 +541,12 @@ mod tests {
         );
     }
 
-    /// A builder and a researcher count from 1 with no dash; the orch has no number, so one
-    /// orch at a time holds the name.
+    /// Every shipped type counts its agents from 1 with no dash, the orch too, so any number of
+    /// each can run at once.
+    ///
+    /// Red: in `seed/agent_types.json`, set the orch's `"naming_rule"` back to `"{type}"`.
     #[tokio::test]
-    async fn the_shipped_naming_rules_count_builders_and_researchers_and_keep_one_orch() {
+    async fn every_shipped_naming_rule_counts_from_one() {
         let db = with_start_rows().await;
         db.seed_default_agent_types().await.expect("seed");
         let listed = db.agent_type_list(None).await.expect("list");
@@ -547,8 +564,10 @@ mod tests {
             rules,
             [
                 ("builder", "{type}{n}"),
-                ("orch", "{type}"),
+                ("orch", "{type}{n}"),
+                ("planner", "{type}{n}"),
                 ("researcher", "{type}{n}"),
+                ("verifier", "{type}{n}"),
             ]
         );
     }
@@ -567,19 +586,20 @@ mod tests {
         }
     }
 
-    /// The shipped file holds no verifier, no headless default, and empty constitutions,
-    /// first-prompt parts and skills; the two cut-off and done choices are the code's own
-    /// defaults. The start profiles are pinned by
-    /// `the_shipped_builder_and_researcher_start_with_claude_code`.
+    /// The shipped file holds no headless default, and empty constitutions, first-prompt parts
+    /// and skills; the two cut-off and done choices are the code's own defaults. The start
+    /// profiles are pinned by `every_shipped_type_starts_with_claude_code`.
     #[test]
-    fn the_shipped_file_holds_no_verifier_no_headless_default_and_no_parts_to_point_at() {
+    fn the_shipped_file_holds_no_headless_default_and_no_parts_to_point_at() {
         let lowered = SEED_AGENT_TYPES.to_lowercase();
-        assert!(!lowered.contains("verifier"), "no verifier entry ships");
         assert!(!lowered.contains("headless"), "no headless default ships");
         let types = shipped_agent_types().expect("the shipped seed parses");
         let mut names: Vec<&str> = types.iter().map(|t| t.declaration.name.as_str()).collect();
         names.sort_unstable();
-        assert_eq!(names, ["builder", "orch", "researcher"]);
+        assert_eq!(
+            names,
+            ["builder", "orch", "planner", "researcher", "verifier"]
+        );
         for t in &types {
             let d = &t.declaration;
             assert!(d.constitutions.is_empty(), "{}", d.name);
@@ -595,11 +615,12 @@ mod tests {
         }
     }
 
-    /// The builder and the researcher start with the shipped `claude-code` start profile, and
-    /// the orch names none: no launcher starts it. Each profile named is one the same release
-    /// ships. The control is the orch, whose empty profile the shipped file keeps.
+    /// Every shipped type starts with the shipped `claude-code` start profile, which the same
+    /// release ships.
+    ///
+    /// Red: in `seed/agent_types.json`, set the planner's `"profile"` to `""`.
     #[test]
-    fn the_shipped_builder_and_researcher_start_with_claude_code() {
+    fn every_shipped_type_starts_with_claude_code() {
         let types = shipped_agent_types().expect("the shipped seed parses");
         let mut profiles: Vec<(&str, &str)> = types
             .iter()
@@ -611,8 +632,10 @@ mod tests {
             profiles,
             [
                 ("builder", "claude-code"),
-                ("orch", ""),
+                ("orch", "claude-code"),
+                ("planner", "claude-code"),
                 ("researcher", "claude-code"),
+                ("verifier", "claude-code"),
             ]
         );
         let shipped = shipped_start_profile_names().expect("start profiles");
@@ -637,7 +660,7 @@ mod tests {
                 db.seed_default_start_rows().await.expect("seed rows");
                 db.seed_default_agent_types().await.expect("seed types");
             }
-            for id in [BUILDER, RESEARCHER, ORCH] {
+            for id in ALL {
                 assert_eq!(
                     declaration(&db, id).await,
                     Some(shipped(id).declaration),
@@ -718,18 +741,18 @@ mod tests {
         );
     }
 
-    /// A store seeded by the release whose types named no model, holding the rows and records
-    /// that release wrote, moves the unedited builder and researcher to the bodies with a model
-    /// at the next seed: the report names them updated, not kept. Each record holds the hash
-    /// that release wrote, of a body with no `model` key at all. The control is the orch,
-    /// which names no model in either release: the seed leaves it alone.
+    /// A store seeded by a release whose types named no model, holding the rows and records that
+    /// release wrote, moves the unedited builder, researcher, orch and planner to the bodies with
+    /// a model at the next seed: the report names them updated, not kept. Each record holds the
+    /// hash that release wrote, of a body with no `model` key at all. The control is the
+    /// verifier, whose body keeps its model in both files: the seed leaves it alone.
     ///
     /// Red: in `declared_json`, change `if !d.model.is_empty() {` to `if true {`.
     #[tokio::test]
     async fn an_unedited_type_from_today_moves_to_the_body_with_a_model() {
         let mut file: Json = serde_json::from_str(SEED_AGENT_TYPES).expect("the shipped file");
         let mut written = Vec::new();
-        for index in [0_usize, 1, 2] {
+        for index in [0_usize, 1, 2, 3] {
             let id = file[index]["id"].as_str().expect("an id").to_owned();
             let body = file[index]["declaration"].as_object_mut().expect("a body");
             body.remove("model");
@@ -756,31 +779,135 @@ mod tests {
         assert_eq!(builder.model, "", "the earlier release named no model");
 
         let report = db.seed_default_agent_types().await.expect("this release");
-        assert_eq!(report.updated, keys(&[BUILDER, RESEARCHER]), "{report:?}");
+        assert_eq!(
+            report.updated,
+            keys(&[BUILDER, RESEARCHER, ORCH, PLANNER]),
+            "{report:?}"
+        );
         assert!(report.edited_kept.is_empty(), "{report:?}");
         assert!(report.inserted.is_empty(), "{report:?}");
-        for id in [BUILDER, RESEARCHER, ORCH] {
+        for id in ALL {
             assert_eq!(
                 declaration(&db, id).await,
                 Some(shipped(id).declaration),
                 "{id}"
             );
         }
-        let models: Vec<(String, String)> = [BUILDER, RESEARCHER, ORCH]
+        let models: Vec<(String, String)> = ALL
             .iter()
             .map(|id| {
                 let d = shipped(id).declaration;
                 (d.name, d.model)
             })
             .collect();
+        let opus = || "claude-opus-5-5".to_owned();
         assert_eq!(
             models,
             [
-                ("builder".to_owned(), "claude-opus-5-5".to_owned()),
-                ("researcher".to_owned(), "claude-opus-5-5".to_owned()),
-                ("orch".to_owned(), String::new()),
+                ("builder".to_owned(), opus()),
+                ("researcher".to_owned(), opus()),
+                ("orch".to_owned(), "claude-fable-5-2".to_owned()),
+                ("planner".to_owned(), opus()),
+                ("verifier".to_owned(), opus()),
             ]
         );
+    }
+
+    /// The shipped file as the release before this one wrote it: its orch named by `{type}`, with
+    /// no start profile and no model, and no planner or verifier.
+    fn the_file_before() -> String {
+        let mut file: Json = serde_json::from_str(SEED_AGENT_TYPES).expect("the shipped file");
+        let types = file.as_array_mut().expect("a list");
+        types.retain(|t| t["id"] != PLANNER && t["id"] != VERIFIER);
+        let orch = types
+            .iter_mut()
+            .find(|t| t["id"] == ORCH)
+            .expect("the orch");
+        orch["declaration"] = orch["previously_shipped"][0].clone();
+        orch["previously_shipped"] = Json::Array(Vec::new());
+        file.to_string()
+    }
+
+    /// A store the release before this one seeded, holding the rows and records it wrote.
+    async fn seeded_before() -> SettingsDb {
+        let db = with_start_rows().await;
+        let before = parse_shipped(&the_file_before()).expect("the file before");
+        db.seed_agent_types(before).await.expect("the seed before");
+        db
+    }
+
+    /// A store the release before this one seeded moves to this release's bodies at the next
+    /// seed. The unedited orch becomes `{type}{n}` on `claude-code` with its model, under the same
+    /// id: when its record holds that release's hash, and when it has no record and only
+    /// `previously_shipped` marks it. The builder and the researcher are this release's bodies,
+    /// and the planner and the verifier are inserted.
+    ///
+    /// Red: in `conffile_verdict`, change `recorded.as_deref() == Some(cur)` to `false`.
+    #[tokio::test]
+    async fn an_unedited_orch_from_before_moves_to_orch_n_on_claude_code() {
+        let db = seeded_before().await;
+        let before = db.agent_type_get(ORCH).await.expect("get").expect("row");
+        assert_eq!(before.declaration.naming_rule, "{type}", "the orch before");
+        let report = db.seed_default_agent_types().await.expect("this release");
+        assert_eq!(report.updated, keys(&[ORCH]), "{report:?}");
+        assert_eq!(report.inserted, keys(&[PLANNER, VERIFIER]), "{report:?}");
+        assert!(report.edited_kept.is_empty(), "{report:?}");
+        for id in ALL {
+            assert_eq!(
+                declaration(&db, id).await,
+                Some(shipped(id).declaration),
+                "{id}"
+            );
+        }
+        let moved = db.agent_type_get(ORCH).await.expect("get").expect("row");
+        assert_eq!(moved.created_at, before.created_at, "the same row, moved");
+        let d = &moved.declaration;
+        assert_eq!(
+            [d.naming_rule.as_str(), d.profile.as_str(), d.model.as_str(),],
+            ["{type}{n}", "claude-code", "claude-fable-5-2"]
+        );
+
+        let unrecorded = seeded_before().await;
+        unrecorded
+            .conn()
+            .execute(
+                "DELETE FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
+                [
+                    Value::Text(AGENT_TYPE_SEED_SET.to_owned()),
+                    Value::Text(ORCH.to_owned()),
+                ],
+            )
+            .await
+            .expect("an orch row seeded before records were kept");
+        let report = unrecorded
+            .seed_default_agent_types()
+            .await
+            .expect("this release");
+        assert_eq!(report.updated, keys(&[ORCH]), "{report:?}");
+        assert_eq!(
+            declaration(&unrecorded, ORCH).await,
+            Some(shipped(ORCH).declaration)
+        );
+    }
+
+    /// An orch the user edited under the release before this one is kept at the next seed and
+    /// named in the report; the other types still seed.
+    ///
+    /// Red: in `conffile_verdict`, change the last arm `(Some(_), Some(_)) => Conffile::EditedKept`
+    /// to `(Some(_), Some(_)) => Conffile::Replace`.
+    #[tokio::test]
+    async fn an_edited_orch_from_before_is_kept_and_reported() {
+        let db = seeded_before().await;
+        let mut edited = declaration(&db, ORCH).await.expect("the orch before");
+        edited.working_folder_rule = "lanes/wt-{name}".to_owned();
+        db.agent_type_upsert(Some(ORCH), &edited.stated())
+            .await
+            .expect("edit");
+        let report = db.seed_default_agent_types().await.expect("this release");
+        assert_eq!(report.edited_kept, keys(&[ORCH]), "{report:?}");
+        assert!(report.updated.is_empty(), "{report:?}");
+        assert_eq!(report.inserted, keys(&[PLANNER, VERIFIER]), "{report:?}");
+        assert_eq!(declaration(&db, ORCH).await, Some(edited));
     }
 
     /// A user who clears the profile of a shipped builder or researcher keeps that edit at the
@@ -1071,7 +1198,11 @@ mod tests {
             .await
             .expect("the user's own builder");
         let report = db.seed_default_agent_types().await.expect("seed");
-        assert_eq!(report.inserted, keys(&[RESEARCHER, ORCH]), "{report:?}");
+        assert_eq!(
+            report.inserted,
+            keys(&[RESEARCHER, ORCH, PLANNER, VERIFIER]),
+            "{report:?}"
+        );
         assert_eq!(raw_row(&db, BUILDER).await, None);
         assert_eq!(raw_record(&db, BUILDER).await, None);
         assert_eq!(declaration(&db, &other.id).await, Some(theirs));
@@ -1178,7 +1309,7 @@ mod tests {
         );
         let listed = db.agent_type_list(None).await.expect("list");
         assert!(listed.items.is_empty(), "nothing is written");
-        for id in [BUILDER, RESEARCHER, ORCH] {
+        for id in ALL {
             assert_eq!(raw_record(&db, id).await, None, "{id} is not recorded");
         }
     }

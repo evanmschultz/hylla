@@ -10,7 +10,7 @@
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::sync::Once;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -1208,23 +1208,28 @@ fn hold_terminal() -> anyhow::Result<(TerminalGuard, ScreenTerminal)> {
 /// gives it back for each start. A start the core stopped because the given name is taken opens
 /// the screen again at the name, with every answer kept; any other end of a start ends it. The
 /// screen hears the terminal's signals itself for its whole life, so a closed window ends it
-/// before and after a start alike: see [`leave_on_signal`].
+/// before and after a start alike. It holds two watches: one a task waits on, which ends the
+/// process while the screen is up (see [`leave_on_signal`]), and one it only asks, which keeps
+/// a signal that came while the screen was down for the screen and the next start.
 ///
 /// # Errors
 /// The terminal's signals cannot be heard, the terminal cannot be taken the first time, drawn
 /// on or read, the core's preview cannot be asked, or the core's ask cannot be built.
 async fn full_screen(core: &Core<'_>, screen: Screen) -> anyhow::Result<LaunchReport> {
+    // WHY made before the waiting watch: so a signal that watch takes while the screen is down
+    // is still here.
+    let mut heard = TerminalSignals::watch().context("hear the terminal's signals")?;
     let signals = TerminalSignals::watch().context("hear the terminal's signals")?;
     let watch = leave_on_signal(signals);
-    let report = screens(core, screen).await;
+    let report = screens(core, screen, &mut heard).await;
     watch.abort();
     report
 }
 
 /// Ends this process when a signal of the terminal arrives while the screen holds the terminal:
 /// it gives the terminal back and exits with 128 and the signal's number, as the signal's own
-/// default would have. It signals nothing. While a start runs, the screen does not hold the
-/// terminal and the signal is the launch's: this does nothing then.
+/// default would have. It signals nothing. While the screen does not hold the terminal, this
+/// lets the signal go: the screen's other watch still holds it, and so does a running start.
 ///
 /// WHY the process ends here and the screen does not return: the read of a key cannot be
 /// interrupted, and on a terminal whose window is closed it never returns.
@@ -1232,9 +1237,6 @@ fn leave_on_signal(mut signals: TerminalSignals) -> tokio::task::JoinHandle<()> 
     tokio::spawn(async move {
         loop {
             let signal = signals.next().await;
-            // WHY stored before the look at the screen: the screen looks here after it takes the
-            // terminal, so one of the two always sees the other.
-            SIGNAL_SEEN.store(signal.exit_status(), Ordering::SeqCst);
             if SCREEN_UP.load(Ordering::SeqCst) {
                 restore_terminal();
                 std::process::exit(i32::from(signal.exit_status()));
@@ -1243,24 +1245,12 @@ fn leave_on_signal(mut signals: TerminalSignals) -> tokio::task::JoinHandle<()> 
     })
 }
 
-/// The exit status of a terminal's signal that arrived while the screen did not hold the
-/// terminal, or 0. A start asks for it once it listens itself, and starts nothing after one.
-/// The screen does not open again after one: on a closed terminal no second signal follows,
-/// and the screen's read of a key would never return.
-static SIGNAL_SEEN: AtomicU8 = AtomicU8::new(0);
-
-/// The terminal's signal that arrived while the screen did not hold the terminal, if any.
-fn seen_signal() -> Option<StopSignal> {
-    let exit = SIGNAL_SEEN.load(Ordering::SeqCst);
-    [StopSignal::Hangup, StopSignal::Interrupt, StopSignal::Quit]
-        .into_iter()
-        .find(|signal| signal.exit_status() == exit)
-}
-
-/// The end of the screen when a terminal's signal arrived while a start ran: the start's own stop
-/// words when it had some, and the signal's exit status.
-fn left_by_signal(taken: Option<(String, u8)>) -> Option<LaunchReport> {
-    seen_signal().map(|signal| LaunchReport::Stopped {
+/// The end of the screen when `signal`, a terminal's signal, arrived while the screen did not
+/// hold the terminal: the start's own stop words when it had some, and the signal's exit status.
+/// The screen does not open again after one: on a closed terminal no second signal follows, and
+/// the screen's read of a key would never return.
+fn left_by_signal(signal: Option<StopSignal>, taken: Option<(String, u8)>) -> Option<LaunchReport> {
+    signal.map(|signal| LaunchReport::Stopped {
         stop: taken.map_or_else(|| LEFT.to_owned(), |(stop, _)| stop),
         exit: signal.exit_status(),
         name_taken: None,
@@ -1268,14 +1258,19 @@ fn left_by_signal(taken: Option<(String, u8)>) -> Option<LaunchReport> {
 }
 
 /// The screen and its starts, one after the other, until a start ends the command or the
-/// person leaves.
+/// person leaves. `heard` is the watch this asks, and each start asks, for a signal that came
+/// while the screen did not hold the terminal.
 ///
 /// # Errors
 /// As [`full_screen`], but for the signals.
-async fn screens(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<LaunchReport> {
+async fn screens(
+    core: &Core<'_>,
+    mut screen: Screen,
+    heard: &mut TerminalSignals,
+) -> anyhow::Result<LaunchReport> {
     let mut taken: Option<(String, u8)> = None;
     loop {
-        if let Some(report) = left_by_signal(taken.clone()) {
+        if let Some(report) = left_by_signal(heard.heard(), taken.clone()) {
             return Ok(report);
         }
         let (guard, terminal) = match hold_terminal() {
@@ -1291,7 +1286,7 @@ async fn screens(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<LaunchRe
                 });
             }
         };
-        if let Some(report) = left_by_signal(taken.clone()) {
+        if let Some(report) = left_by_signal(heard.heard(), taken.clone()) {
             drop(terminal);
             drop(guard);
             return Ok(report);
@@ -1300,7 +1295,7 @@ async fn screens(core: &Core<'_>, mut screen: Screen) -> anyhow::Result<LaunchRe
         let Some(ask) = held else {
             return Ok(stopped(LEFT));
         };
-        let report = unix::start_after(ask, seen_signal).await;
+        let report = unix::start_after(ask, || heard.heard()).await;
         if let LaunchReport::Stopped { stop, exit, .. } = &report {
             taken = Some((stop.clone(), *exit));
         }
@@ -1556,24 +1551,25 @@ mod tests {
         KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL)
     }
 
-    /// The words the core lists `orch` with: it names no start profile.
-    const ORCH_WORDS: &str = "agent type \"orch\" names no start profile, so it has no start line";
+    /// The words the core lists `no-line` with: it names no start profile.
+    const NO_LINE_WORDS: &str =
+        "agent type \"no-line\" names no start profile, so it has no start line";
 
-    /// A type the core lists: with `profile`, or with no profile and `ORCH_WORDS`.
+    /// A type the core lists: with `profile`, or with no profile and `NO_LINE_WORDS`.
     fn launch_type(name: &str, profile: Option<&str>) -> LaunchType {
         LaunchType {
             name: name.to_owned(),
             profile: profile.map(str::to_owned),
             naming_rule: "{type}{n}".to_owned(),
-            not_startable: profile.is_none().then(|| ORCH_WORDS.to_owned()),
+            not_startable: profile.is_none().then(|| NO_LINE_WORDS.to_owned()),
         }
     }
 
-    /// `builder` and `researcher` start with a profile; `orch` has none.
+    /// `builder` and `researcher` start with a profile; `no-line` has none.
     fn screen() -> Screen {
         Screen::new(vec![
             launch_type("builder", Some("claude-code")),
-            launch_type("orch", None),
+            launch_type("no-line", None),
             launch_type("researcher", Some("claude-code")),
         ])
     }
@@ -1704,16 +1700,16 @@ mod tests {
     /// delete the `if let Some(words) = &row.not_startable { .. }` that draws the core's words.
     #[test]
     fn a_type_the_core_refuses_cannot_be_picked() {
-        let words = "stopped at the start line: agent type orch names no start profile";
+        let words = "stopped at the start line: agent type no-line names no start profile";
         let mut screen = screen();
-        assert!(drawn(&screen, 80, 24).contains(ORCH_WORDS));
+        assert!(drawn(&screen, 80, 24).contains(NO_LINE_WORDS));
         assert_eq!(screen.on_key(letter('j')), Next::Stay);
         match screen.on_key(key(KeyCode::Enter)) {
             Next::Preview(request) => {
-                assert_eq!(request.type_name, "orch");
+                assert_eq!(request.type_name, "no-line");
                 assert_eq!(request.prompt, None);
             }
-            other => panic!("expected the core to be asked about orch, got {other:?}"),
+            other => panic!("expected the core to be asked about no-line, got {other:?}"),
         }
         screen.on_answer(Answer::Refused(words.to_owned()));
         assert_eq!(screen.step(), Step::Pick);
@@ -2206,14 +2202,14 @@ mod tests {
     /// Red: in `Screen::on_key`, add `self.note = None;` as its first line.
     #[test]
     fn esc_at_the_list_keeps_the_core_s_refusal() {
-        let words = "stopped at the start line: agent type orch names no start profile";
+        let words = "stopped at the start line: agent type no-line names no start profile";
         let mut screen = screen();
-        for typed in "orc".chars() {
+        for typed in "no-".chars() {
             assert_eq!(screen.on_key(letter(typed)), Next::Stay);
         }
         match screen.on_key(key(KeyCode::Enter)) {
-            Next::Preview(request) => assert_eq!(request.type_name, "orch"),
-            other => panic!("expected the core to be asked about orch, got {other:?}"),
+            Next::Preview(request) => assert_eq!(request.type_name, "no-line"),
+            other => panic!("expected the core to be asked about no-line, got {other:?}"),
         }
         screen.on_answer(Answer::Refused(words.to_owned()));
         assert_eq!(screen.note(), Some(words));
