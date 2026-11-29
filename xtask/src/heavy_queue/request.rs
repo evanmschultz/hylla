@@ -13,8 +13,11 @@
 //! override is refused, whatever its value, so no two sources ever need ranking. A boolean or the
 //! mere presence of `jobs` proves nothing: only the number counts. The cap is proven only for a
 //! cargo run in the checkout: `playwright` and `knip` run in `app`, where any cargo they start
-//! reads config the reader does not prove, so they are refused. The service runs the check at
-//! submit and again at dispatch. It does not contain the code a run executes: whoever can write in
+//! reads config the reader does not prove, so they are refused. A listed `cargo xtask ci-job
+//! <name>` runs under `run_env = "operator"` only, and as the service's own locked
+//! `cargo run --package xtask` argv, never through the tracked alias ([`check_ci_job`]); the
+//! job's own child programs (vitest, vite, tsc, biome) run too, under their own configs, and the
+//! jobs cap is not proven for them. The service runs the check at submit and again at dispatch. It does not contain the code a run executes: whoever can write in
 //! the bound worktree chooses that, and can change the chain between the dispatch check and the
 //! spawn.
 //!
@@ -30,8 +33,8 @@
 //! such inputs yet, so the production reader marks every one unqualified.
 //!
 //! Operator: a run gets the service's own `HOME`, and when the service has them its `CARGO_HOME`,
-//! `RUSTUP_HOME` and `TMPDIR` ([`OPERATOR_ENV`]), and the network, as a plain `cargo xtask
-//! heavy-run` gives. Nothing is sealed: the run reads and writes the operator's Cargo home and may
+//! `RUSTUP_HOME` and `TMPDIR` ([`OPERATOR_ENV`]), and the network, as a cargo the operator
+//! starts in a shell has. Nothing is sealed: the run reads and writes the operator's Cargo home and may
 //! fetch dependencies. The owned folders are still named and made, but the environment does not
 //! point at them. The reader proves the jobs cap against the Cargo home the run really uses
 //! ([`JobEnv::cargo_home`]). This keeps honest agents in order; it does not defend against a
@@ -424,12 +427,14 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
     }
     let checkout = check_checkout(config, request, facts)?;
     check_build_folder(config, checkout, facts)?;
-    let (program, cwd) = check_argv(config, &request.argv, checkout)?;
+    let (program, args, cwd) = check_argv(config, &request.argv, checkout)?;
     // After the argv check, which already refuses every cargo flag that sets jobs, and before the
-    // env check, so a jobs key in either environment is named as such.
+    // env check, so a jobs key in either environment is named as such. It reads the argv that
+    // runs, which for a ci-job is the service's own, not the request's.
+    let run_argv: Vec<String> = request.argv[..1].iter().chain(&args).cloned().collect();
     let jobs = effective_jobs(
         &facts.config_jobs,
-        &request.argv,
+        &run_argv,
         &request.env,
         &facts.service_env,
     )
@@ -444,7 +449,7 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
     }
     Ok(Admitted {
         program,
-        args: request.argv[1..].to_vec(),
+        args,
         cwd,
         env,
         home: job.home.clone(),
@@ -862,30 +867,46 @@ fn jobs_in_range(n: i64) -> Result<u32, String> {
     }
 }
 
-/// The program path and cwd the allow-list entry for `argv` gives, once every argument passes.
+/// The program path, the arguments to run and the cwd the allow-list entry for `argv` gives, once
+/// every argument passes. The arguments are the request's own, except for a ci-job, whose are
+/// the service's ([`check_ci_job`]).
 fn check_argv(
     config: &Config,
     argv: &[String],
     checkout: &Path,
-) -> Result<(PathBuf, PathBuf), Denied> {
-    let Some((word, args)) = argv.split_first() else {
+) -> Result<(PathBuf, Vec<String>, PathBuf), Denied> {
+    let Some((word, given)) = argv.split_first() else {
         return deny("argv is empty");
     };
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args: Vec<&str> = given.iter().map(String::as_str).collect();
     match word.as_str() {
         "cargo" => {
-            check_cargo(config, &args)?;
-            Ok((config.cargo.clone(), checkout.to_path_buf()))
+            let run = match args.split_first() {
+                Some((&"xtask", rest)) => check_ci_job(config, rest)?,
+                _ => {
+                    check_cargo(&args)?;
+                    given.to_vec()
+                }
+            };
+            Ok((config.cargo.clone(), run, checkout.to_path_buf()))
         }
         "playwright" => {
             check_playwright(&args)?;
-            Ok((config.node_bin.join("playwright"), checkout.join("app")))
+            Ok((
+                config.node_bin.join("playwright"),
+                given.to_vec(),
+                checkout.join("app"),
+            ))
         }
         "knip" => {
             if let Some(arg) = args.first() {
                 return deny(format!("knip takes no arguments, got {}", echo(arg)));
             }
-            Ok((config.node_bin.join("knip"), checkout.join("app")))
+            Ok((
+                config.node_bin.join("knip"),
+                Vec::new(),
+                checkout.join("app"),
+            ))
         }
         other => deny(format!(
             "program {} is not allowed; only cargo, playwright and knip",
@@ -903,15 +924,12 @@ enum Sub {
     Nextest,
 }
 
-fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
+fn check_cargo(args: &[&str]) -> Result<(), Denied> {
     if let Some(first) = args.first().filter(|a| a.starts_with('+')) {
         return deny(format!(
             "cargo toolchain override {} is not allowed",
             echo(first)
         ));
-    }
-    if args.first() == Some(&"xtask") {
-        return check_ci_job(config, &args[1..]);
     }
     if args.first() == Some(&"fmt") {
         return check_fmt(&args[1..]);
@@ -1108,26 +1126,56 @@ const FMT_AFTER_SEPARATOR: &str = "cargo fmt takes only `--check` after `--`";
 /// checkout's files.
 const FMT_CHECK_ONCE: &str = "cargo fmt runs only in check mode, with `--check` exactly once";
 
-/// `cargo xtask ci-job <name>`, nothing more, and refused for every name: the tracked `xtask`
-/// alias runs cargo with neither `--locked` nor `--frozen`, and the cargo runs a ci-job starts
-/// are not checked here, so any of them could rewrite `Cargo.lock`. The requester hears one text
-/// for every name, so a denial tells nothing of the service's `ci_jobs` setting; whether the name
-/// is on it goes to the audit detail.
-fn check_ci_job(config: &Config, args: &[&str]) -> Result<(), Denied> {
+/// `cargo xtask ci-job <name>`, nothing more, for a name on the config's `ci_jobs` and outside
+/// [`EXCLUDED_CI_JOBS`], under `run_env = "operator"` only. The request's words choose only the
+/// name: the service runs its own argv, `cargo run --locked --quiet --package xtask -- ci-job
+/// <name>`, so the tracked `xtask` alias, which has no `--locked`, never runs. That locks the
+/// outer cargo only; the cargo calls and the other programs the job starts (vitest, vite, tsc,
+/// biome) are the lane's own `xtask` code, trusted as a `build.rs` is, and nothing here proves
+/// they keep `Cargo.lock` or the jobs cap. A listed name is trusted to be a real job: one that is
+/// not fails inside xtask at once. Every name gets the sealed
+/// denial under `run_env = "sealed"`, and every unlisted or excluded name one text under
+/// operator, so a denial tells nothing of which names are on the list; whether the name is on
+/// it goes to the audit detail.
+fn check_ci_job(config: &Config, args: &[&str]) -> Result<Vec<String>, Denied> {
     let ["ci-job", name] = args else {
         return deny("cargo xtask runs only `ci-job <name>`, with nothing else");
     };
     let listed = !EXCLUDED_CI_JOBS.contains(name) && config.ci_jobs.iter().any(|j| j == name);
-    Err(Denied {
-        reason: CI_JOB_REFUSED.into(),
-        detail: Some(format!("on the config's ci_jobs list: {listed}")),
-    })
+    let refuse = |reason: &str| {
+        Err(Denied {
+            reason: reason.into(),
+            detail: Some(format!("on the config's ci_jobs list: {listed}")),
+        })
+    };
+    if config.run_env == RunEnv::Sealed {
+        return refuse(CI_JOB_SEALED);
+    }
+    if !listed {
+        return refuse(CI_JOB_REFUSED);
+    }
+    Ok([
+        "run",
+        "--locked",
+        "--quiet",
+        "--package",
+        "xtask",
+        "--",
+        "ci-job",
+        name,
+    ]
+    .map(String::from)
+    .to_vec())
 }
 
-/// The one denial of every `cargo xtask ci-job <name>`.
-pub const CI_JOB_REFUSED: &str = "cargo xtask ci-job is not admitted: the tracked xtask alias \
-     runs cargo with neither --locked nor --frozen, and the cargo runs a ci-job starts are not \
-     checked, so any of them could rewrite Cargo.lock";
+/// The one denial of a `cargo xtask ci-job <name>` whose name the service does not run.
+pub const CI_JOB_REFUSED: &str =
+    "cargo xtask ci-job is not admitted for that name: only the jobs the service lists run";
+
+/// The denial of every `cargo xtask ci-job <name>` under `run_env = "sealed"`: a ci-job runs
+/// with the operator's [`OPERATOR_ENV`] keys, which a sealed run never has.
+pub const CI_JOB_SEALED: &str = "cargo xtask ci-job runs only under run_env = \"operator\": a \
+     ci-job needs the operator's HOME, CARGO_HOME and RUSTUP_HOME";
 
 /// `playwright test`, then test paths, `--grep` and `--project` only.
 fn check_playwright(args: &[&str]) -> Result<(), Denied> {
@@ -1364,22 +1412,71 @@ mod tests {
         assert!(check(&config(), &request(&argv), &facts()).is_ok());
     }
 
-    #[test]
-    fn a_listed_ci_job_is_refused_since_its_cargo_runs_are_not_locked() {
-        let why = denied_argv(&["cargo", "xtask", "ci-job", "lint"]);
-        assert_eq!(why, CI_JOB_REFUSED);
-        assert!(why.contains("--locked nor --frozen"), "{why}");
+    /// The argv the service itself writes for a listed ci-job: the outer cargo runs locked.
+    fn ci_job_args(job: &str) -> Vec<String> {
+        strings(&[
+            "run",
+            "--locked",
+            "--quiet",
+            "--package",
+            "xtask",
+            "--",
+            "ci-job",
+            job,
+        ])
     }
 
-    /// The config's list decides nothing the requester hears; only the audit detail says whether
-    /// the name is on it.
-    fn ci_job_denial(config: &Config, job: &str) -> Denied {
-        check(
-            config,
-            &request(&["cargo", "xtask", "ci-job", job]),
-            &facts(),
-        )
-        .unwrap_err()
+    #[test]
+    fn a_listed_ci_job_under_operator_runs_the_services_own_locked_argv() {
+        let request = request(&["cargo", "xtask", "ci-job", "lint"]);
+        let admitted = match check(&operator_config(), &request, &operator_facts()) {
+            Ok(admitted) => admitted,
+            Err(denied) => panic!("{denied:?}"),
+        };
+        assert_eq!(admitted.program, operator_config().cargo);
+        assert_eq!(admitted.args, ci_job_args("lint"));
+        assert_eq!(admitted.cwd, PathBuf::from(ADA));
+        // What runs is what was admitted.
+        let command = admitted.command();
+        let ran: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(ran, admitted.args);
+    }
+
+    /// The config's list is the only way in: a name that is not on it never reaches the
+    /// service's own argv, however odd.
+    #[test]
+    fn an_odd_ci_job_name_under_operator_is_refused_as_unlisted() {
+        for job in ["--help", "lint;x", "", "lint x"] {
+            let denied = ci_job_denial(&operator_config(), &operator_facts(), job);
+            assert_eq!(denied.reason, CI_JOB_REFUSED, "{job:?}");
+            assert_eq!(
+                denied.detail.as_deref(),
+                Some("on the config's ci_jobs list: false"),
+                "{job:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ci_job_under_sealed_is_refused_with_the_sealed_reason_listed_or_not() {
+        for (job, listed) in [("lint", true), ("changed", false), ("frontend-unit", false)] {
+            let denied = ci_job_denial(&config(), &facts(), job);
+            assert_eq!(denied.reason, CI_JOB_SEALED, "{job}");
+            assert_eq!(
+                denied.detail,
+                Some(format!("on the config's ci_jobs list: {listed}")),
+                "{job}"
+            );
+        }
+    }
+
+    /// The config's list decides nothing the requester hears beyond admission; only the audit
+    /// detail says whether the name is on it.
+    fn ci_job_denial(config: &Config, facts: &Facts, job: &str) -> Denied {
+        check(config, &request(&["cargo", "xtask", "ci-job", job]), facts).unwrap_err()
     }
 
     #[test]
@@ -1392,8 +1489,9 @@ mod tests {
             "drag",
             "--project=chromium",
         ];
-        let (program, cwd) = check_argv(&config(), &strings(&argv), Path::new(ADA)).unwrap();
+        let (program, args, cwd) = check_argv(&config(), &strings(&argv), Path::new(ADA)).unwrap();
         assert_eq!(program, PathBuf::from("/opt/node/bin/playwright"));
+        assert_eq!(args, strings(&argv[1..]));
         assert_eq!(cwd, PathBuf::from(ADA).join("app"));
         let why = denied_argv(&argv);
         assert!(why.contains("proven only for cargo"), "{why}");
@@ -1401,8 +1499,10 @@ mod tests {
 
     #[test]
     fn knip_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
-        let (program, cwd) = check_argv(&config(), &strings(&["knip"]), Path::new(ADA)).unwrap();
+        let (program, args, cwd) =
+            check_argv(&config(), &strings(&["knip"]), Path::new(ADA)).unwrap();
         assert_eq!(program, PathBuf::from("/opt/node/bin/knip"));
+        assert!(args.is_empty(), "{args:?}");
         assert_eq!(cwd, PathBuf::from(ADA).join("app"));
         let why = denied_argv(&["knip"]);
         assert!(why.contains("proven only for cargo"), "{why}");
@@ -2370,9 +2470,16 @@ mod tests {
     }
 
     #[test]
-    fn an_unlisted_or_excluded_ci_job_is_denied() {
-        for job in ["changed", "all", "e2e", "e2e-full", "deps-security"] {
-            let denied = ci_job_denial(&config(), job);
+    fn an_unlisted_or_excluded_ci_job_under_operator_gets_the_one_unlisted_text() {
+        for job in [
+            "changed",
+            "all",
+            "e2e",
+            "e2e-full",
+            "deps-security",
+            "frontend-unit",
+        ] {
+            let denied = ci_job_denial(&operator_config(), &operator_facts(), job);
             assert_eq!(denied.reason, CI_JOB_REFUSED, "{job}");
             assert_eq!(
                 denied.detail.as_deref(),
@@ -2380,19 +2487,15 @@ mod tests {
                 "{job}"
             );
         }
-        let listed = ci_job_denial(&config(), "lint");
-        assert_eq!(listed.reason, CI_JOB_REFUSED);
-        assert_eq!(
-            listed.detail.as_deref(),
-            Some("on the config's ci_jobs list: true")
-        );
     }
 
+    /// Config validation refuses a config that lists an excluded name, so this state is built by
+    /// hand: the check refuses it again on its own.
     #[test]
     fn an_excluded_ci_job_is_denied_even_when_listed() {
-        let mut config = config();
+        let mut config = operator_config();
         config.ci_jobs.push("changed".into());
-        let denied = ci_job_denial(&config, "changed");
+        let denied = ci_job_denial(&config, &operator_facts(), "changed");
         assert_eq!(denied.reason, CI_JOB_REFUSED);
         assert_eq!(
             denied.detail.as_deref(),
@@ -2402,8 +2505,49 @@ mod tests {
 
     #[test]
     fn other_xtask_commands_and_extra_ci_job_args_are_denied() {
-        assert!(denied_argv(&["cargo", "xtask", "heavy-run", "--status"]).contains("ci-job"));
-        assert!(denied_argv(&["cargo", "xtask", "ci-job", "lint", "--x"]).contains("ci-job"));
+        for config in [config(), operator_config()] {
+            for argv in [
+                &["cargo", "xtask", "heavy-run", "--status"][..],
+                &["cargo", "xtask", "ci-job", "lint", "--x"][..],
+                &["cargo", "xtask"][..],
+            ] {
+                let why = denied(&config, &request(argv), &operator_facts());
+                assert!(why.contains("only `ci-job <name>`"), "{argv:?}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_listed_ci_job_from_the_gate_checkout_or_another_build_folder_is_denied() {
+        let mut gate = operator_facts();
+        gate.gate_marked = true;
+        let why = denied(
+            &operator_config(),
+            &request(&["cargo", "xtask", "ci-job", "lint"]),
+            &gate,
+        );
+        assert!(why.contains("gate"), "{why}");
+        let mut elsewhere = operator_facts();
+        elsewhere.build_folder = Some("/Volumes/HyllaBuild/hylla-build-wt-bo".into());
+        let why = denied(
+            &operator_config(),
+            &request(&["cargo", "xtask", "ci-job", "lint"]),
+            &elsewhere,
+        );
+        assert!(
+            why.contains("not this worktree's own build folder"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_program_word_is_denied() {
+        let why = denied(
+            &operator_config(),
+            &request(&["make", "all"]),
+            &operator_facts(),
+        );
+        assert!(why.contains("only cargo, playwright and knip"), "{why}");
     }
 
     #[test]
@@ -2687,7 +2831,10 @@ mod tests {
             (&["cargo", "build"][..], "--locked or --frozen"),
             (&["cargo", "+nightly", "check"][..], "toolchain override"),
             (&["cargo", "build", "-j", "4"][..], "is not allowed"),
-            (&["cargo", "xtask", "ci-job", "lint"][..], "not admitted"),
+            (
+                &["cargo", "xtask", "ci-job", "frontend-unit"][..],
+                "not admitted",
+            ),
             (&["playwright", "test"][..], "proven only for cargo"),
             (&["knip"][..], "proven only for cargo"),
         ] {
