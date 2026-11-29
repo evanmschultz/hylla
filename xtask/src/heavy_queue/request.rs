@@ -17,9 +17,9 @@
 //! <name>` runs under `run_env = "operator"` only, and as the service's own locked
 //! `cargo run --package xtask` argv, never through the tracked alias ([`check_ci_job`]); the
 //! job's own child programs (vitest, vite, tsc, biome) run too, under their own configs, and the
-//! jobs cap is not proven for them. The service runs the check at submit and again at dispatch. It does not contain the code a run executes: whoever can write in
-//! the bound worktree chooses that, and can change the chain between the dispatch check and the
-//! spawn.
+//! jobs cap is not proven for them. The service runs the check at submit and again at dispatch.
+//! It does not contain the code a run executes: whoever can write in the bound worktree chooses
+//! that, and can change the chain between the dispatch check and the spawn.
 //!
 //! The reader names one working directory and one environment ([`JobEnv`]) for the run and checks
 //! cargo's config against exactly those. The check admits only that working directory and that
@@ -36,8 +36,8 @@
 //!
 //! Operator: a run gets the service's own `HOME`, and when the service has them its `CARGO_HOME`,
 //! `RUSTUP_HOME` and `TMPDIR` ([`OPERATOR_ENV`]), and the network, as a cargo the operator
-//! starts in a shell has. Nothing is sealed: the run reads and writes the operator's Cargo home and may
-//! fetch dependencies. The owned folders are still named and made, but the environment does not
+//! starts in a shell has. Nothing is sealed: the run reads and writes the operator's Cargo home
+//! and may fetch dependencies. The owned folders are still named and made, but the environment does not
 //! point at them. The reader proves the jobs cap against the Cargo home the run really uses
 //! ([`JobEnv::cargo_home`]). This keeps honest agents in order; it does not defend against a
 //! hostile process of the service's user, which can change the operator's Cargo home or the
@@ -949,6 +949,7 @@ fn check_argv(config: &Config, argv: &[String], checkout: &Path) -> Result<Check
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sub {
     Plain,
+    Doc,
     Clippy,
     Test,
     Nextest,
@@ -972,7 +973,8 @@ fn check_cargo(args: &[&str]) -> Result<(), Denied> {
         return check_fmt(&args[1..]);
     }
     let (sub, rest) = match args {
-        ["build" | "check" | "doc", rest @ ..] => (Sub::Plain, rest),
+        ["build" | "check", rest @ ..] => (Sub::Plain, rest),
+        ["doc", rest @ ..] => (Sub::Doc, rest),
         ["clippy", rest @ ..] => (Sub::Clippy, rest),
         ["test", rest @ ..] => (Sub::Test, rest),
         ["nextest", "run", rest @ ..] => (Sub::Nextest, rest),
@@ -1051,6 +1053,9 @@ fn check_cargo(args: &[&str]) -> Result<(), Denied> {
             // It picks the doctests. Rustdoc compiles each one in libtest's test threads,
             // outside the jobs cap, as a plain `cargo test` already does.
             "--doc" if sub == Sub::Test => false,
+            // It skips the docs of dependencies: less work, nothing written outside the build
+            // folder, and no change to the job count.
+            "--no-deps" if sub == Sub::Doc => false,
             "-p" | "--package" | "--bin" | "--test" | "--features" => true,
             // It only widens which tests run past the profile's default filter.
             "--ignore-default-filter" if sub == Sub::Nextest => false,
@@ -2634,6 +2639,52 @@ mod tests {
         assert!(why.contains("takes no value"), "{why}");
         let why = denied_argv(&["cargo", "test", "--locked", "--doc", "--docs"]);
         assert!(why.contains(r#"flag "--docs" is not allowed"#), "{why}");
+    }
+
+    #[test]
+    fn no_deps_is_admitted_for_cargo_doc() {
+        for argv in [
+            &["cargo", "doc", "--locked", "--no-deps"][..],
+            &["cargo", "doc", "--locked", "--no-deps", "-p", "x"],
+            &["cargo", "doc", "--locked", "--workspace", "--no-deps"],
+        ] {
+            let admitted = match check(&config(), &request(argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{argv:?}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn no_deps_is_denied_outside_cargo_doc_and_takes_no_value() {
+        for argv in [
+            &["cargo", "build", "--locked", "--no-deps"][..],
+            &["cargo", "check", "--locked", "--no-deps"],
+            &["cargo", "clippy", "--locked", "--no-deps"],
+            &["cargo", "test", "--locked", "--no-deps"],
+            &["cargo", "nextest", "run", "--locked", "--no-deps"],
+        ] {
+            let why = denied_argv(argv);
+            assert!(
+                why.contains(r#"flag "--no-deps" is not allowed"#),
+                "{argv:?}: {why}"
+            );
+        }
+        for flag in ["--no-deps=1", "--no-deps=true"] {
+            let why = denied_argv(&["cargo", "doc", "--locked", flag]);
+            assert!(why.contains("takes no value"), "{flag}: {why}");
+        }
+    }
+
+    #[test]
+    fn cargo_doc_with_no_deps_still_needs_the_lock_flag_and_takes_no_separator() {
+        let why = denied_argv(&["cargo", "doc", "--no-deps"]);
+        assert!(why.contains("needs --locked"), "{why}");
+        let why = denied_argv(&["cargo", "doc", "--locked", "--no-deps", "--", "x"]);
+        assert!(why.contains("allowed only for test"), "{why}");
+        let why = denied_argv(&["cargo", "doc", "--locked", "--no-deps", "x"]);
+        assert!(why.contains("not allowed here"), "{why}");
     }
 
     #[test]
