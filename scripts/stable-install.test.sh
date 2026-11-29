@@ -2,39 +2,41 @@
 # Test stand-ins replace script functions and are called by the script, and each test is a
 # subshell on purpose.
 # shellcheck source-path=SCRIPTDIR disable=SC2329,SC2030,SC2031
-# Tests for the one-way-back clean-up in scripts/stable-install.sh, and for the text index check
-# an install and the clean-up both run on a database copy. Plain bash; it needs only what
-# the script needs (macOS stat, find, rm, shasum, sort, awk, sqlite3).
+# Tests for scripts/stable-install.sh: the clean-up that keeps one backup, the text index check an
+# install and the clean-up both run on a database copy, and the install itself against a made-up
+# app. Plain bash; it needs what the script needs (macOS stat, find, rm, shasum, sort, awk,
+# sqlite3) and python3 for the made-up app's socket.
 #
 #   bash scripts/stable-install.test.sh
 #
-# It sources the script, which then defines its functions and runs nothing, and calls the
-# clean-up functions and the text index check directly. No test runs an install step. Every test makes its own folder
+# It sources the script, which then defines its functions and runs nothing. Most tests call the
+# clean-up functions and the text index check directly. The install tests (group K and the
+# recovery tests) run the install against an app, a program and a data folder made inside the
+# test's own folder, with stand-ins for the running app, `open` and the signing check: they reach
+# no real app, process or data. Every test makes its own folder
 # under one mktemp -d root and removes it when it ends; the root goes on exit. HOME points into
 # the root, and every call into the script first checks that the backups variable names a folder
 # inside the root, so no test can reach the real backups folder or fall back to the default.
 #
-# What the text checks do not run. Two tests (group G, and the lock test beside it) read the
-# script's text for the order of its lines, and so does the last test of group J. They do not
-# run install_main. So these are not
-# exercised by any test here: the route from three arguments into install_main (only the count of
-# arguments is run), the gate that keeps the clean-up from a failed swap (swap_ok), and what the
-# loser of the lock does after the quit, and what the install does with each answer of the text
-# index check. A
-# change that keeps the line order and breaks the behaviour passes them.
+# What the text checks do not run. The lock test (t_g_install_takes_the_lock_before_the_quit) and
+# the last test of group J read the script's text for the order of its lines. So these are not
+# exercised by any test here: what the loser of the lock does after the quit, and what the
+# install does when the text index check itself is broken. A change that keeps the line order and
+# breaks the behaviour passes them. Group K runs the install with a copy that fails the check.
 #
 # The text index tests (group J) make a board file by hand: the `nodes` columns and the
 # `nodes_fts` table and triggers are copied from crates/hylla-storage-sqlite/src (schema.rs,
 # search.rs), with a plain default for uuid. The file is not made through the storage crate, so a
 # later change of that schema is not followed here.
 #
-# Coverage debt: the tests of a kept pair or a candidate on another device give the decision a
+# Coverage debt: the tests of a kept backup or a candidate on another device give the decision a
 # made-up walk (a stand-in for walk_stat). They prove what the script decides from that metadata.
 # They do not prove that a real mounted volume is seen: no test mounts one.
 #
 # The typed yes needs a terminal. The production `confirm` is tested on its own (no terminal, end
 # of input, near-yes answers). Flow tests stand in for the person by replacing `stdin_is_terminal`
 # (answers then come from a file) or `confirm` itself (to change the disk between list and yes).
+# The clean-up an install runs asks nothing: its tests give it no terminal and no answer.
 set -uo pipefail
 
 case "$(uname -s)" in
@@ -149,8 +151,8 @@ backup_half() {
 # Every database an install copies, as a marker lists them.
 ALL_COPIES="${DBS// /,}"
 
-# old_half <stamp> <id>: a prev folder in the shape an install leaves, with a marker and no
-# completion.
+# old_half <stamp> <id>: a prev folder with an old-app marker and no completion. An install makes
+# no such folder; the clean-up removes one it finds.
 old_half() {
   local d="$BK/prev-$1"
   mkdir -p "$d/Hylla.app/Contents/MacOS" || return 1
@@ -163,16 +165,24 @@ old_half() {
     "$(stat -f %z -- "$d/Hylla.app/Contents/MacOS/Hylla")" "$(stat -f %z -- "$d/hylla")"
 }
 
-# pair <stamp> <id>: a complete pair, as a passed install leaves it.
-pair() {
-  if ! { backup_half "$1" "$2" "$ALL_COPIES" && publish_complete "$BK/stable-$1" "$2" &&
-    old_half "$1" "$2" && publish_complete "$BK/prev-$1" "$2"; }; then
+# complete_backup <stamp> <id>: a complete backup, as a passed install leaves it.
+complete_backup() {
+  if ! { backup_half "$1" "$2" "$ALL_COPIES" && publish_complete "$BK/stable-$1" "$2"; }; then
     echo "fixture failed"
     exit 99
   fi
 }
 
-# unmarked <stamp>: an old-style pair with no marker at all.
+# pair <stamp> <id>: a complete backup with a complete old-app folder beside it.
+pair() {
+  complete_backup "$1" "$2"
+  if ! { old_half "$1" "$2" && publish_complete "$BK/prev-$1" "$2"; }; then
+    echo "fixture failed"
+    exit 99
+  fi
+}
+
+# unmarked <stamp>: a stable and a prev folder with no marker.
 unmarked() {
   mkdir "$BK/stable-$1" "$BK/prev-$1" || exit 99
   mkdb "$BK/stable-$1/hylla.db"
@@ -229,24 +239,19 @@ run_install_cleanup() {
 
 # ---- A: markers ----
 
-t_a_good_pair_is_own_and_paired() (
+t_a_good_pair_is_own_and_complete() (
   setup
   pair "$S1" "$ID1"
   want_state "stable-$S1" own
   test "$C_COMPLETE" = 1 || fail "stable not complete"
   want_state "prev-$S1" own
   test "$C_COMPLETE" = 1 || fail "prev not complete"
-  scan_backups
-  idx_of "stable-$S1" || fail "not scanned"
-  test "${E_PAIRED[IDX]}" = 1 || fail "stable not paired"
-  idx_of "prev-$S1" || fail "not scanned"
-  test "${E_PAIRED[IDX]}" = 1 || fail "prev not paired"
 )
 
 t_a_symlinked_folder_is_not_mine() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   mv "$BK/stable-$S1" "$CASE/real" || exit 99
   ln -s "$CASE/real" "$BK/stable-$S1"
   want_state "stable-$S1" notmine
@@ -277,14 +282,13 @@ t_a_wrong_stamp_is_invalid() (
 )
 
 # An older folder with a marker and no completion file is ours and unfinished: it is offered in
-# the first list, marked incomplete. Its complete half has no complete partner, so it is no way
-# back by itself: it is offered too, marked no partner.
-t_a_older_halves_of_a_dead_install_are_both_offered() (
+# the first list, marked incomplete. The complete old-app folder beside it is offered as older.
+t_a_older_unfinished_backup_and_old_app_folder_are_both_offered() (
   setup
   backup_half "$S1" "$ID1" hylla.db
   old_half "$S1" "$ID1"
   publish_complete "$BK/prev-$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   want_state "stable-$S1" own
   test "$C_COMPLETE" = 0 || fail "seen as complete"
   as_terminal
@@ -292,22 +296,21 @@ t_a_older_halves_of_a_dead_install_are_both_offered() (
   run_clean 0
   want_rc "$RC" 0
   want_out "mine, older, incomplete: offered"
-  want_out "mine, older, no partner: offered"
+  want_out "mine, older: offered"
   want_out "Type yes to remove these 2 folders:"
   grep -qE "^  stable-$S1  \[.*\]  incomplete: an install did not finish it; it may still hold an old app or database copies$" "$OUT" ||
     fail "the list line of stable-$S1 does not say incomplete"
-  grep -qE "^  prev-$S1  \[.*\]  no partner: the other half of this install is missing$" "$OUT" ||
-    fail "the list line of prev-$S1 does not say no partner"
+  grep -qE "^  prev-$S1  \[[^]]*\]$" "$OUT" || fail "the list line of prev-$S1 is not plain"
   want_out "Removed: prev-$S1 stable-$S1"
   want_gone "$BK/stable-$S1"
   want_gone "$BK/prev-$S1"
   want_here "$BK/stable-$S3"
-  want_here "$BK/prev-$S3"
 )
 
 # ---- I: folders an install began and did not finish ----
 
-# incomplete_pair <stamp> <id>: both folders of an install that died before either was complete.
+# incomplete_pair <stamp> <id>: a stable and a prev folder, each with a marker and no completion
+# file.
 incomplete_pair() {
   if ! { backup_half "$1" "$2" "$ALL_COPIES" && old_half "$1" "$2"; }; then
     echo "fixture failed"
@@ -318,7 +321,7 @@ incomplete_pair() {
 t_i_incomplete_without_a_yes_stays() (
   setup
   incomplete_pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers no
   run_clean 0
@@ -329,44 +332,42 @@ t_i_incomplete_without_a_yes_stays() (
   want_here "$BK/prev-$S1"
 )
 
-# One that is not older than the kept pair may be an install still at work.
-t_i_incomplete_not_older_than_the_kept_pair_is_left_alone() (
+# One that is not older than the kept backup may be an install still at work.
+t_i_incomplete_not_older_than_the_kept_backup_is_left_alone() (
   setup
-  pair "$S2" "$ID2"
+  complete_backup "$S2" "$ID2"
   incomplete_pair "$S3" "$ID3"
   as_terminal
   answers yes
   run_clean 0
   want_rc "$RC" 0
-  want_out "Kept, the one way back: stable-$S2 and prev-$S2"
-  want_out "incomplete, not older than the kept pair, left alone"
+  want_out "Kept, the one way back: stable-$S2"
+  want_out "incomplete, not older than the kept backup, left alone"
   want_no_out "Type yes"
   want_out "Nothing to remove."
   want_here "$BK/stable-$S3"
   want_here "$BK/prev-$S3"
 )
 
-# The newest install failed at its swap: its backup is complete, its old-app folder is not, and
-# that folder may hold the only copy of the old app. The older complete pair is kept and neither
-# folder of the failed install is offered.
-t_i_failed_swap_newer_than_the_kept_pair_is_left_alone() (
+# The newest backup is complete and an unfinished old-app folder shares its stamp. The backup is
+# kept. The old-app folder is no way back (an install puts the old app back from its stage
+# folders), so it is offered, marked incomplete, with the older pair.
+t_i_unfinished_old_app_beside_the_kept_backup_is_offered() (
   setup
   pair "$S1" "$ID1"
-  if ! { backup_half "$S3" "$ID3" "$ALL_COPIES" && publish_complete "$BK/stable-$S3" "$ID3" &&
-    old_half "$S3" "$ID3"; }; then
-    fail "the fixture failed"
-  fi
+  complete_backup "$S3" "$ID3"
+  old_half "$S3" "$ID3" || fail "the fixture failed"
   as_terminal
   answers yes
   run_clean 0
   want_rc "$RC" 0
-  want_out "Kept, the one way back: stable-$S1 and prev-$S1"
-  want_out "incomplete, not older than the kept pair, left alone"
-  want_out "no partner, not older than the kept pair, left alone"
-  want_no_out "Type yes"
-  want_out "Nothing to remove."
-  want_here "$BK/stable-$S3"
-  want_here "$BK/prev-$S3/Hylla.app"
+  want_out "Kept, the one way back: stable-$S3"
+  want_out "mine, old app copy, incomplete: offered"
+  want_out "Type yes to remove these 3 folders:"
+  want_gone "$BK/prev-$S3"
+  want_gone "$BK/stable-$S1"
+  want_gone "$BK/prev-$S1"
+  want_here "$BK/stable-$S3/work.db"
 )
 
 # An older incomplete folder that holds a mount (a made-up walk says so) is left alone; its
@@ -374,7 +375,7 @@ t_i_failed_swap_newer_than_the_kept_pair_is_left_alone() (
 t_i_older_incomplete_holding_a_mount_is_left_alone() (
   setup
   incomplete_pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   walk_stat() {
     # shellcheck disable=SC2034
     W_COUNT=1 W_BYTES=1 W_FP=stand-in W_FOREIGN=0
@@ -391,24 +392,23 @@ t_i_older_incomplete_holding_a_mount_is_left_alone() (
   want_gone "$BK/stable-$S1"
 )
 
-# The clean-up an install reaches offers older incomplete folders beside older complete pairs,
-# under the one yes.
-t_i_install_offers_older_incomplete_with_older_pairs() (
+# The clean-up an install runs removes older incomplete folders beside older complete pairs, and
+# the old-app folder of its own stamp, and asks nothing.
+t_i_install_removes_older_incomplete_with_older_pairs() (
   setup
   incomplete_pair "$S0" "$ID9"
   pair "$S1" "$ID1"
   pair "$S2" "$ID2"
-  as_terminal
-  answers yes
+  no_answers
   run_install_cleanup "$S2" "$ID2"
   want_rc "$RC" 0
-  want_out "Type yes to remove these 4 folders:"
+  want_no_out "Type yes"
   want_gone "$BK/stable-$S0"
   want_gone "$BK/prev-$S0"
   want_gone "$BK/stable-$S1"
   want_gone "$BK/prev-$S1"
-  want_here "$BK/stable-$S2"
-  want_here "$BK/prev-$S2"
+  want_gone "$BK/prev-$S2"
+  want_here "$BK/stable-$S2/work.db"
 )
 
 # Each change to a listed incomplete folder after the list refuses every removal.
@@ -429,7 +429,7 @@ t_i_incomplete_changed_before_yes_removes_nothing() (
     esac
     setup
     incomplete_pair "$S1" "$ID1"
-    pair "$S3" "$ID3"
+    complete_backup "$S3" "$ID3"
     yes_after "$change"
     run_clean 0
     want_rc "$RC" 9
@@ -450,7 +450,7 @@ t_a_non_matching_names_are_not_mine() (
     want_state "$n" notmine
   done
   pair "$S0" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers yes
   run_clean 0
@@ -531,69 +531,57 @@ t_a_marker_that_is_a_link_is_invalid() (
   want_state "stable-$S2" invalid
 )
 
-# ---- B: the kept pair ----
+# ---- B: the kept backup ----
 
-t_b_shared_stamp_with_different_ids_is_not_a_pair() (
+# Two folders that share a stamp and name different installs are each judged by their own marker:
+# both are older, both are offered, and without a yes both stay.
+t_b_shared_stamp_with_different_ids_are_each_offered() (
   setup
   backup_half "$S1" "$ID1" hylla.db
   publish_complete "$BK/stable-$S1" "$ID1"
   old_half "$S1" "$ID2"
   publish_complete "$BK/prev-$S1" "$ID2"
-  pair "$S3" "$ID3"
-  scan_backups
-  idx_of "stable-$S1" && test "${E_PAIRED[IDX]}" = 0 || fail "stable seen as paired"
-  idx_of "prev-$S1" && test "${E_PAIRED[IDX]}" = 0 || fail "prev seen as paired"
-  # Neither is a way back by itself: each is listed as having no partner, and without a yes
-  # both stay.
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers no
   run_clean 0
   want_rc "$RC" 0
-  want_out "Kept, the one way back: stable-$S3 and prev-$S3"
-  grep -qE "^  stable-$S1  \[.*\]  no partner: the other half of this install is missing$" "$OUT" ||
-    fail "the list line of stable-$S1 does not say no partner"
-  grep -qE "^  prev-$S1  \[.*\]  no partner: the other half of this install is missing$" "$OUT" ||
-    fail "the list line of prev-$S1 does not say no partner"
+  want_out "Kept, the one way back: stable-$S3"
+  want_out "Type yes to remove these 2 folders:"
   want_out "Nothing removed."
   want_here "$BK/stable-$S1"
   want_here "$BK/prev-$S1"
 )
 
-# A complete folder with no partner that is not older than the kept pair stays; so does one that
-# changed after the list.
-t_b_no_partner_not_older_than_the_kept_pair_is_left_alone() (
+# A backup with no old-app folder beside it is a whole way back: the newest one is kept and the
+# older pair is offered.
+t_b_clean_only_keeps_the_newest_backup_with_no_old_app_folder() (
   setup
   pair "$S1" "$ID1"
-  if ! { backup_half "$S3" "$ID3" "$ALL_COPIES" && publish_complete "$BK/stable-$S3" "$ID3"; }; then
-    fail "the fixture failed"
-  fi
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers yes
   run_clean 0
   want_rc "$RC" 0
-  want_out "Kept, the one way back: stable-$S1 and prev-$S1"
-  want_out "no partner, not older than the kept pair, left alone"
-  want_no_out "Type yes"
-  want_here "$BK/stable-$S3"
+  want_out "Kept, the one way back: stable-$S3"
+  want_gone "$BK/stable-$S1"
+  want_gone "$BK/prev-$S1"
+  want_here "$BK/stable-$S3/work.db"
 )
 
-t_b_no_partner_changed_before_yes_removes_nothing() (
+# An older backup that changed after the list stays.
+t_b_older_backup_changed_before_yes_removes_nothing() (
   local change why
   uncompleted() { rm "$BK/stable-$S1/$COMPLETE_NAME"; }
   grown() { printf 'x\n' > "$BK/stable-$S1/added"; }
-  # Its partner turns up complete: the folder itself is unchanged, the words "no partner" are not.
-  partnered() { old_half "$S1" "$ID1" && publish_complete "$BK/prev-$S1" "$ID1"; }
-  for change in uncompleted grown partnered; do
+  for change in uncompleted grown; do
     case "$change" in
       uncompleted) why="stable-$S1: its marker is no longer valid and complete" ;;
-      partnered) why="stable-$S1 now has a complete partner, prev-$S1" ;;
       *) why="stable-$S1 changed inside" ;;
     esac
     setup
-    if ! { backup_half "$S1" "$ID1" "$ALL_COPIES" && publish_complete "$BK/stable-$S1" "$ID1"; }; then
-      fail "the fixture failed"
-    fi
-    pair "$S3" "$ID3"
+    complete_backup "$S1" "$ID1"
+    complete_backup "$S3" "$ID3"
     yes_after "$change"
     run_clean 0
     want_rc "$RC" 9
@@ -602,10 +590,9 @@ t_b_no_partner_changed_before_yes_removes_nothing() (
   done
 )
 
-# Two pairs with one stamp cannot be built: a pair's names are fixed by its stamp
-# (stable-<s>, prev-<s>) and a marker must name exactly that partner. The nearest case is markers
-# that cross stamps, which are invalid; with no complete pair left, nothing is removed.
-t_b_cross_stamp_markers_are_not_a_pair() (
+# A marker must name the partner its own stamp fixes (prev-<s> for stable-<s>). Markers that
+# cross stamps are invalid; with no complete backup left, nothing is removed.
+t_b_cross_stamp_markers_are_invalid() (
   setup
   mkdir "$BK/stable-$S1" "$BK/prev-$S2" "$BK/prev-$S2/Hylla.app"
   mkdb "$BK/stable-$S1/hylla.db"
@@ -622,30 +609,31 @@ t_b_cross_stamp_markers_are_not_a_pair() (
   answers yes
   run_clean 0
   want_rc "$RC" 9
-  want_out "no complete pair"
+  want_out "no complete backup"
   want_here "$BK/stable-$S1"
   want_here "$BK/prev-$S2"
 )
 
-t_b_install_keeps_its_pair_older_offered_newer_left() (
+t_b_install_keeps_its_backup_older_removed_newer_left() (
   setup
   pair "$S1" "$ID1"
   pair "$S2" "$ID2"
   pair "$S3" "$ID3"
-  as_terminal
-  answers yes
+  no_answers
   run_install_cleanup "$S2" "$ID2"
   want_rc "$RC" 0
+  want_no_out "Type yes"
   want_gone "$BK/stable-$S1"
   want_gone "$BK/prev-$S1"
+  want_gone "$BK/prev-$S2"
   want_here "$BK/stable-$S2/hylla.db"
-  want_here "$BK/prev-$S2/hylla"
   want_here "$BK/stable-$S3"
   want_here "$BK/prev-$S3"
-  want_out "mine, not older than the kept pair, left alone"
+  want_out "mine, not older than the kept backup, left alone"
 )
 
-t_b_clean_only_keeps_the_newest_pair() (
+# The old-app folder that shares the kept backup's stamp goes with the older pairs.
+t_b_clean_only_keeps_the_newest_backup() (
   setup
   pair "$S1" "$ID1"
   pair "$S2" "$ID2"
@@ -654,19 +642,20 @@ t_b_clean_only_keeps_the_newest_pair() (
   answers yes
   run_clean 0
   want_rc "$RC" 0
+  want_out "Kept, the one way back: stable-$S3"
+  want_out "mine, old app copy: offered"
   want_gone "$BK/stable-$S1"
   want_gone "$BK/prev-$S1"
   want_gone "$BK/stable-$S2"
   want_gone "$BK/prev-$S2"
+  want_gone "$BK/prev-$S3"
   want_here "$BK/stable-$S3/work.db"
-  want_here "$BK/prev-$S3/Hylla.app"
-  want_out "Kept, the one way back: stable-$S3 and prev-$S3"
 )
 
-t_b_kept_pair_missing_copy_refuses_all() (
+t_b_kept_backup_missing_copy_refuses_all() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   rm "$BK/stable-$S3/work.db"
   as_terminal
   answers yes
@@ -677,19 +666,19 @@ t_b_kept_pair_missing_copy_refuses_all() (
   want_here "$BK/prev-$S1"
 )
 
-# The fixture itself: a made pair passes the kept pair's check, so a later refusal is the fault a
-# test made and not the fixture's.
-t_a_fixture_pair_passes_the_kept_check() (
+# The fixture itself: a made backup passes the kept backup's check, so a later refusal is the
+# fault a test made and not the fixture's.
+t_a_fixture_backup_passes_the_kept_check() (
   setup
-  pair "$S3" "$ID3"
-  KEPT_B="stable-$S3" KEPT_P="prev-$S3" KEPT_ID="$ID3"
-  kept_pair_validate || fail "a made pair fails the kept pair's check: $WHY"
-  kept_identity || fail "a made pair has no identity"
+  complete_backup "$S3" "$ID3"
+  KEPT_B="stable-$S3" KEPT_ID="$ID3"
+  kept_backup_validate || fail "a made backup fails the kept backup's check: $WHY"
+  kept_identity || fail "a made backup has no identity"
 )
 
 # The kept backup must hold every database an install copies: a marker that lists fewer, or more,
 # is not a way back, whatever the copies it does list look like.
-t_b_kept_pair_other_copy_set_refuses_all() (
+t_b_kept_backup_other_copy_set_refuses_all() (
   local set
   for set in hylla.db,work.db hylla.db "$ALL_COPIES,extra.db"; do
     setup
@@ -711,7 +700,7 @@ t_b_kept_pair_other_copy_set_refuses_all() (
 
 # Every database is on disk and sound; only the marker's list is short, or long. So nothing but
 # the comparison with the script's own set can refuse.
-t_b_kept_pair_marker_list_alone_refuses() (
+t_b_kept_backup_marker_list_alone_refuses() (
   local set c
   for set in hylla.db,work.db "$ALL_COPIES,extra.db"; do
     setup
@@ -735,17 +724,17 @@ t_b_kept_pair_marker_list_alone_refuses() (
   done
 )
 
-# A kept half swapped for a link after the list: the check before the first removal refuses it by
-# its shape, before it follows the link anywhere.
-t_d_kept_half_swapped_for_a_link_before_yes_removes_nothing() (
+# The kept backup swapped for a link after the list: the check before the first removal refuses
+# it by its shape, before it follows the link anywhere.
+t_d_kept_backup_swapped_for_a_link_before_yes_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
-  swap_kept() { mv "$BK/prev-$S3" "$CASE/moved" && ln -s "$CASE/moved" "$BK/prev-$S3"; }
+  complete_backup "$S3" "$ID3"
+  swap_kept() { mv "$BK/stable-$S3" "$CASE/moved" && ln -s "$CASE/moved" "$BK/stable-$S3"; }
   yes_after swap_kept
   run_clean 0
   want_rc "$RC" 9
-  want_out "the kept pair: prev-$S3 is missing or a link"
+  want_out "the kept backup: stable-$S3 is missing or a link"
   want_here "$BK/prev-$S1"
   want_here "$BK/stable-$S1"
 )
@@ -762,17 +751,16 @@ t_b_copies_are_the_set() (
   ! copies_are_the_set hylla.db,hylla.db,settings.db,audit.db || fail "a repeat in place of a name passes"
 )
 
-# kept_mount_case <stable|prev>: that half of the kept pair reports an entry on another device (a
-# stand-in walk: no volume is mounted here). Every removal is refused, and no database is opened.
-kept_mount_case() {
+# The kept backup reports an entry on another device (a stand-in walk: no volume is mounted
+# here). Every removal is refused, and no database is opened.
+t_b_kept_backup_on_another_device_refuses_before_reading() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
-  FOREIGN_HALF="$1-$S3"
+  complete_backup "$S3" "$ID3"
   walk_stat() {
     # shellcheck disable=SC2034
     W_COUNT=1 W_BYTES=1 W_FP=stand-in W_FOREIGN=0
-    case "$1" in */"$FOREIGN_HALF") W_FOREIGN=1 ;; esac
+    case "$1" in */stable-"$S3") W_FOREIGN=1 ;; esac
     return 0
   }
   sqlite3() { echo opened >> "$CASE/opened"; command sqlite3 "$@"; }
@@ -781,37 +769,29 @@ kept_mount_case() {
   answers yes
   run_clean 0
   want_rc "$RC" 9
-  want_out "NOTHING REMOVED: the kept pair failed its check: $FOREIGN_HALF holds a mount or sits on another volume"
+  want_out "NOTHING REMOVED: the kept backup failed its check: stable-$S3 holds a mount or sits on another volume"
   want_no_out "Type yes"
   want_gone "$CASE/opened"
   want_here "$BK/stable-$S1"
   want_here "$BK/prev-$S1"
-}
-
-t_b_kept_backup_on_another_device_refuses_before_reading() (kept_mount_case stable)
-t_b_kept_old_app_on_another_device_refuses_before_reading() (kept_mount_case prev)
-
-# The kept pair's identity refuses a mount by itself too: a mount that appears between the check
-# and the identity read is not recorded as a good state.
-t_b_kept_identity_refuses_a_mount() (
-  local half
-  setup
-  pair "$S3" "$ID3"
-  KEPT_B="stable-$S3" KEPT_P="prev-$S3" KEPT_ID="$ID3"
-  kept_identity || fail "a plain kept pair has no identity"
-  walk_stat() {
-    # shellcheck disable=SC2034
-    W_COUNT=1 W_BYTES=1 W_FP=stand-in W_FOREIGN=0
-    case "$1" in */"$FOREIGN_HALF") W_FOREIGN=1 ;; esac
-    return 0
-  }
-  for half in stable prev; do
-    FOREIGN_HALF="$half-$S3"
-    ! kept_identity || fail "the identity of a kept pair whose $half half holds a mount was taken"
-  done
 )
 
-t_b_kept_pair_zero_copies_refuses_all() (
+# The kept backup's identity refuses a mount by itself too: a mount that appears between the
+# check and the identity read is not recorded as a good state.
+t_b_kept_identity_refuses_a_mount() (
+  setup
+  complete_backup "$S3" "$ID3"
+  KEPT_B="stable-$S3" KEPT_ID="$ID3"
+  kept_identity || fail "a plain kept backup has no identity"
+  walk_stat() {
+    # shellcheck disable=SC2034
+    W_COUNT=1 W_BYTES=1 W_FP=stand-in W_FOREIGN=1
+    return 0
+  }
+  ! kept_identity || fail "the identity of a kept backup that holds a mount was taken"
+)
+
+t_b_kept_backup_zero_copies_refuses_all() (
   setup
   pair "$S1" "$ID1"
   backup_half "$S3" "$ID3" ""
@@ -827,10 +807,10 @@ t_b_kept_pair_zero_copies_refuses_all() (
   want_here "$BK/prev-$S1"
 )
 
-t_b_kept_pair_corrupt_copy_refuses_all() (
+t_b_kept_backup_corrupt_copy_refuses_all() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   printf 'this is not a database\n' > "$BK/stable-$S3/work.db"
   as_terminal
   answers yes
@@ -840,31 +820,15 @@ t_b_kept_pair_corrupt_copy_refuses_all() (
   want_here "$BK/stable-$S1"
 )
 
-t_b_kept_pair_missing_old_app_refuses_all() (
+# A backup of this install with no completion file did not pass its checks.
+t_b_install_backup_without_completion_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
-  rm -rf -- "$BK/prev-$S3/Hylla.app"
-  as_terminal
-  answers yes
-  run_clean 0
-  want_rc "$RC" 9
-  want_out "Hylla.app is missing"
-  want_here "$BK/prev-$S1"
-)
-
-# A failed swap leaves this install's prev folder without its completion file.
-t_b_failed_swap_pair_removes_nothing() (
-  setup
-  pair "$S1" "$ID1"
-  backup_half "$S2" "$ID2" hylla.db
-  publish_complete "$BK/stable-$S2" "$ID2"
-  old_half "$S2" "$ID2"
-  as_terminal
-  answers yes
+  backup_half "$S2" "$ID2" "$ALL_COPIES"
+  no_answers
   run_install_cleanup "$S2" "$ID2"
   want_rc "$RC" 9
-  want_out "is not a complete pair"
+  want_out "is not a complete backup of this install"
   want_here "$BK/stable-$S1"
   want_here "$BK/prev-$S1"
 )
@@ -880,44 +844,98 @@ t_b_install_id_must_match() (
   want_here "$BK/stable-$S1"
 )
 
-# ---- G: the install reaches the clean-up only after a passed swap ----
+# ---- G: the clean-up an install runs ----
 
-# The paired-install fixture below refuses a cleanup call even when a terminal is available.
-# Explicit --clean-only confirmation and candidate retention are exercised separately.
+# It asks nothing: an older marked pair goes with no terminal and no answer.
+t_g_install_removes_an_older_marked_pair_with_no_terminal() (
+  setup
+  pair "$S1" "$ID1"
+  complete_backup "$S2" "$ID2"
+  no_answers
+  run_install_cleanup "$S2" "$ID2"
+  want_rc "$RC" 0
+  want_no_out "Type yes"
+  want_no_out "No terminal"
+  want_out "Removed: prev-$S1 stable-$S1"
+  want_gone "$BK/stable-$S1"
+  want_gone "$BK/prev-$S1"
+  want_here "$BK/stable-$S2/work.db"
+)
 
-# The kept old app must be a way back that can be used: each made-up fault refuses every removal.
-t_b_kept_old_app_that_is_not_usable_refuses_all() (
-  local fault
-  empty_bundle() { rm -rf -- "$BK/prev-$S3/Hylla.app/Contents"; }
-  empty_plist() { : > "$BK/prev-$S3/Hylla.app/Contents/Info.plist"; }
-  empty_app_program() { : > "$BK/prev-$S3/Hylla.app/Contents/MacOS/Hylla"; }
-  cut_app_program() { printf 'cut\n' > "$BK/prev-$S3/Hylla.app/Contents/MacOS/Hylla"; }
-  app_program_not_executable() { chmod 644 "$BK/prev-$S3/Hylla.app/Contents/MacOS/Hylla"; }
-  empty_program() { : > "$BK/prev-$S3/hylla"; }
-  cut_program() { printf 'cut\n' > "$BK/prev-$S3/hylla"; }
-  program_not_executable() { chmod 644 "$BK/prev-$S3/hylla"; }
-  program_is_a_link() {
-    mv "$BK/prev-$S3/hylla" "$CASE/elsewhere" && ln -s "$CASE/elsewhere" "$BK/prev-$S3/hylla"
+# A folder without a marker is never removed by an install, even when the call asks for unmarked
+# folders and a terminal says yes.
+t_g_install_never_touches_an_unmarked_folder() (
+  setup
+  unmarked "$S0"
+  pair "$S1" "$ID1"
+  complete_backup "$S2" "$ID2"
+  as_terminal
+  answers yes yes
+  guard
+  (clean_up install 1 "$S2" "$ID2") < "$CASE/answers" > "$OUT" 2>&1
+  want_rc "$?" 0
+  want_out "unmarked; origin unproven; left alone"
+  want_here "$BK/stable-$S0/hylla.db"
+  want_here "$BK/prev-$S0/hylla"
+  want_gone "$BK/stable-$S1"
+  want_gone "$BK/prev-$S1"
+  want_here "$BK/stable-$S2/work.db"
+)
+
+# The new backup fails a check when it is read again from disk: nothing is removed.
+t_g_install_backup_failing_its_check_removes_nothing() (
+  setup
+  pair "$S1" "$ID1"
+  complete_backup "$S2" "$ID2"
+  printf 'this is not a database\n' > "$BK/stable-$S2/work.db"
+  no_answers
+  run_install_cleanup "$S2" "$ID2"
+  want_rc "$RC" 9
+  want_out "NOTHING REMOVED: the kept backup failed its check: stable-$S2: copy work.db fails its integrity check"
+  want_here "$BK/stable-$S1"
+  want_here "$BK/prev-$S1"
+)
+
+# An older folder changes after the list and before the removal: an install removes nothing.
+t_g_install_candidate_changed_after_the_list_removes_nothing() (
+  setup
+  pair "$S1" "$ID1"
+  complete_backup "$S2" "$ID2"
+  eval "$(declare -f build_list | sed '1s/build_list/real_build_list/')"
+  build_list() { real_build_list "$@"; touch "$BK/stable-$S1/added"; }
+  no_answers
+  run_install_cleanup "$S2" "$ID2"
+  want_rc "$RC" 9
+  want_out "NOTHING REMOVED"
+  want_here "$BK/stable-$S1/work.db"
+  want_here "$BK/prev-$S1/hylla"
+)
+
+# A link, and a folder on another device (a stand-in walk says so: no volume is mounted here),
+# stay while the plain older folders go.
+t_g_install_leaves_a_link_and_a_folder_on_another_device() (
+  setup
+  pair "$S0" "$ID9"
+  pair "$S1" "$ID1"
+  complete_backup "$S2" "$ID2"
+  mv "$BK/stable-$S1" "$CASE/real" && ln -s "$CASE/real" "$BK/stable-$S1" || fail "the fixture failed"
+  walk_stat() {
+    # shellcheck disable=SC2034
+    W_COUNT=1 W_BYTES=1 W_FP=stand-in W_FOREIGN=0
+    case "$1" in */prev-"$S0") W_FOREIGN=1 ;; esac
+    return 0
   }
-  bundle_part_is_a_link() {
-    mv "$BK/prev-$S3/Hylla.app/Contents" "$CASE/contents" &&
-      ln -s "$CASE/contents" "$BK/prev-$S3/Hylla.app/Contents"
-  }
-  for fault in empty_bundle empty_plist empty_app_program cut_app_program \
-    app_program_not_executable empty_program cut_program program_not_executable \
-    program_is_a_link bundle_part_is_a_link; do
-    setup
-    pair "$S1" "$ID1"
-    pair "$S3" "$ID3"
-    "$fault" || fail "$fault: the fixture failed"
-    as_terminal
-    answers yes
-    run_clean 0
-    want_rc "$RC" 9
-    want_out "NOTHING REMOVED: the kept pair failed its check"
-    want_here "$BK/stable-$S1"
-    want_here "$BK/prev-$S1"
-  done
+  no_answers
+  run_install_cleanup "$S2" "$ID2"
+  want_rc "$RC" 0
+  want_out "a link, not followed"
+  want_out "mine, older; holds a mount, left alone"
+  test -L "$BK/stable-$S1" || fail "the link was removed"
+  want_here "$CASE/real/hylla.db"
+  want_here "$BK/prev-$S0/hylla"
+  want_gone "$BK/stable-$S0"
+  want_gone "$BK/prev-$S1"
+  want_here "$BK/stable-$S2/work.db"
 )
 
 # An old-app marker records the two sizes; a backup marker may not carry them.
@@ -968,13 +986,13 @@ t_b_kept_copy_empty_or_without_a_table_refuses_all() (
   for fault in empty_copy copy_without_a_table; do
     setup
     pair "$S1" "$ID1"
-    pair "$S3" "$ID3"
+    complete_backup "$S3" "$ID3"
     "$fault" || fail "$fault: the fixture failed"
     as_terminal
     answers yes
     run_clean 0
     want_rc "$RC" 9
-    want_out "NOTHING REMOVED: the kept pair failed its check: stable-$S3: copy work.db"
+    want_out "NOTHING REMOVED: the kept backup failed its check: stable-$S3: copy work.db"
     want_here "$BK/stable-$S1"
     want_here "$BK/prev-$S1"
   done
@@ -1003,7 +1021,7 @@ t_d_confirm_needs_a_terminal_and_exactly_yes() (
 t_d_non_terminal_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   answers yes
   run_clean 0
   want_rc "$RC" 0
@@ -1016,7 +1034,7 @@ t_d_non_terminal_removes_nothing() (
 t_d_no_empty_and_end_of_input_remove_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   as_terminal
   local a
   for a in no "" Yes; do
@@ -1038,7 +1056,7 @@ t_d_no_empty_and_end_of_input_remove_nothing() (
 t_d_yes_removes_only_the_older_pair() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   mkdir "$BK/other"
   printf 'x\n' > "$BK/notes.txt"
   as_terminal
@@ -1051,7 +1069,6 @@ t_d_yes_removes_only_the_older_pair() (
   want_gone "$BK/stable-$S1"
   want_gone "$BK/prev-$S1"
   want_here "$BK/stable-$S3"
-  want_here "$BK/prev-$S3"
   want_here "$BK/other"
   want_here "$BK/notes.txt"
 )
@@ -1059,7 +1076,7 @@ t_d_yes_removes_only_the_older_pair() (
 t_c_unmarked_not_offered_without_the_flag() (
   setup
   unmarked "$S1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers yes yes
   run_clean 0
@@ -1075,7 +1092,7 @@ t_c_unmarked_needs_its_own_yes() (
   setup
   unmarked "$S1"
   pair "$S2" "$ID2"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers no yes
   run_clean 1
@@ -1092,7 +1109,7 @@ t_c_first_yes_does_not_cover_unmarked() (
   setup
   unmarked "$S1"
   pair "$S2" "$ID2"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers yes no
   run_clean 1
@@ -1108,7 +1125,7 @@ t_c_invalid_marker_never_enters_unmarked() (
   mkdir "$BK/stable-$S1" "$BK/prev-$S1"
   printf 'garbage\n' > "$BK/stable-$S1/$MARKER_NAME"
   printf 'half written\n' > "$BK/prev-$S1/$MARKER_NAME.tmp"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers yes yes
   run_clean 1
@@ -1121,7 +1138,7 @@ t_c_invalid_marker_never_enters_unmarked() (
 
 t_c_newer_and_not_mine_never_offered() (
   setup
-  pair "$S2" "$ID2"
+  complete_backup "$S2" "$ID2"
   unmarked "$S3"
   mkdir "$BK/other" "$CASE/target"
   ln -s "$CASE/target" "$BK/stable-$S1"
@@ -1130,7 +1147,7 @@ t_c_newer_and_not_mine_never_offered() (
   answers yes yes
   run_clean 1
   want_rc "$RC" 0
-  want_out "unmarked, not older than the kept pair, left alone"
+  want_out "unmarked, not older than the kept backup, left alone"
   want_out "not mine, left alone"
   want_out "Nothing to remove."
   want_here "$BK/stable-$S3"
@@ -1158,7 +1175,7 @@ t_f_flags_are_checked() (
 t_f_clean_only_does_no_install_step() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   mkdir "$CASE/bin"
   local t n
   for t in open ditto rsync uuidgen ps sleep; do
@@ -1172,7 +1189,7 @@ t_f_clean_only_does_no_install_step() (
   want_rc "$?" 0
   ! present "$CASE/calls" || fail "install tools were called"
   n="$(find "$BK" -mindepth 1 -maxdepth 1 | wc -l)"
-  test "${n//[!0-9]/}" = 4 || fail "the backups folder holds $n entries, wanted 4"
+  test "${n//[!0-9]/}" = 3 || fail "the backups folder holds $n entries, wanted 3"
   want_here "$BK/stable-$S1"
 )
 
@@ -1181,7 +1198,7 @@ t_f_clean_only_does_no_install_step() (
 t_d_candidate_swapped_before_yes_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   swap_it() { mv "$BK/prev-$S1" "$CASE/moved" && cp -Rp "$CASE/moved" "$BK/prev-$S1"; }
   yes_after swap_it
   run_clean 0
@@ -1196,7 +1213,7 @@ t_d_candidate_swapped_before_yes_removes_nothing() (
 t_d_file_added_before_yes_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   add_file() { printf 'new\n' > "$BK/stable-$S1/new.txt"; }
   yes_after add_file
   run_clean 0
@@ -1217,7 +1234,7 @@ t_d_same_size_change_before_yes_removes_nothing() (
   for change in rewrite_same_size change_mode replace_same_size; do
     setup
     pair "$S1" "$ID1"
-    pair "$S3" "$ID3"
+    complete_backup "$S3" "$ID3"
     yes_after "$change"
     run_clean 0
     want_rc "$RC" 9
@@ -1231,7 +1248,7 @@ t_d_same_size_change_before_yes_removes_nothing() (
 t_d_marker_changed_before_yes_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   remark() {
     rm "$BK/stable-$S1/$MARKER_NAME" "$BK/stable-$S1/$COMPLETE_NAME"
     marker_write "$BK/stable-$S1" backup "$S1" "$ID9" "prev-$S1" "$ALL_COPIES"
@@ -1245,42 +1262,38 @@ t_d_marker_changed_before_yes_removes_nothing() (
   want_here "$BK/stable-$S1"
 )
 
-t_d_kept_pair_changed_before_yes_removes_nothing() (
+t_d_kept_backup_changed_before_yes_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   break_kept() { rm "$BK/stable-$S3/hylla.db"; }
   yes_after break_kept
   run_clean 0
   want_rc "$RC" 9
-  want_out "the kept pair"
+  want_out "the kept backup"
   want_here "$BK/prev-$S1"
   want_here "$BK/stable-$S1"
 )
 
-# A change inside the kept pair that still passes every check of it is seen too.
-t_d_kept_pair_changed_inside_before_yes_removes_nothing() (
-  local change
+# A change inside the kept backup that still passes every check of it is seen too.
+t_d_kept_backup_changed_inside_before_yes_removes_nothing() (
+  setup
+  pair "$S1" "$ID1"
+  complete_backup "$S3" "$ID3"
   add_to_backup() { printf 'new\n' > "$BK/stable-$S3/new.txt"; }
-  add_to_old_app() { printf 'new\n' > "$BK/prev-$S3/Hylla.app/Contents/new.txt"; }
-  for change in add_to_backup add_to_old_app; do
-    setup
-    pair "$S1" "$ID1"
-    pair "$S3" "$ID3"
-    yes_after "$change"
-    run_clean 0
-    want_rc "$RC" 9
-    want_out "NOTHING REMOVED: the kept pair changed since the list"
-    want_here "$BK/prev-$S1"
-    want_here "$BK/stable-$S1"
-  done
+  yes_after add_to_backup
+  run_clean 0
+  want_rc "$RC" 9
+  want_out "NOTHING REMOVED: the kept backup changed since the list"
+  want_here "$BK/prev-$S1"
+  want_here "$BK/stable-$S1"
 )
 
 # A name with a newline would break the walk's lines apart: such a folder is never offered.
 t_d_a_name_with_a_newline_is_left_alone() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   : > "$BK/prev-$S1/"$'two\nlines'
   as_terminal
   answers yes
@@ -1295,7 +1308,7 @@ t_d_a_name_with_a_newline_is_left_alone() (
 t_d_backups_folder_replaced_before_yes_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   replace() { mv "$BK" "$CASE/old" && cp -Rp "$CASE/old" "$BK"; }
   yes_after replace
   run_clean 0
@@ -1308,7 +1321,7 @@ t_d_backups_folder_replaced_before_yes_removes_nothing() (
 t_d_nested_link_is_not_followed() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   mkdir "$CASE/outside"
   printf 'keep\n' > "$CASE/outside/keep.txt"
   ln -s "$CASE/outside" "$BK/prev-$S1/out"
@@ -1327,7 +1340,7 @@ t_d_nested_link_is_not_followed() (
 t_d_mount_is_left_alone() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   # shellcheck disable=SC2218
   walk_stat "$BK/prev-$S1" || fail "walk failed"
   test "$W_FOREIGN" = 0 || fail "a plain folder reported a mount"
@@ -1354,7 +1367,7 @@ t_e_partial_removal_reports_exactly() (
   setup
   pair "$S1" "$ID1"
   pair "$S2" "$ID2"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   mkdir "$BK/prev-$S2/sub"
   printf 'stuck\n' > "$BK/prev-$S2/sub/f"
   chmod 500 "$BK/prev-$S2/sub"
@@ -1378,7 +1391,7 @@ t_e_partial_removal_reports_exactly() (
 t_e_first_removal_failing_never_says_nothing_removed() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   mkdir "$BK/prev-$S1/sub"
   printf 'stuck\n' > "$BK/prev-$S1/sub/f"
   chmod 500 "$BK/prev-$S1/sub"
@@ -1397,7 +1410,7 @@ t_e_first_removal_failing_never_says_nothing_removed() (
 t_e_lock_held_refuses() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   mkdir "$BK/$LOCK_NAME"
   as_terminal
   answers yes
@@ -1413,7 +1426,7 @@ t_e_lock_held_refuses() (
 t_e_lock_is_released_after_a_run() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   as_terminal
   answers no
   run_clean 0
@@ -1639,17 +1652,17 @@ t_j_copy_with_a_second_name_is_not_opened() (
 )
 
 # A check that proved nothing must not let a removal through.
-t_j_kept_pair_with_a_broken_check_refuses_all() (
+t_j_kept_backup_with_a_broken_check_refuses_all() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   board_as_work_db "$S3" || fail "the fixture failed"
   : > "$BK/stable-$S3/work.db-journal"
   as_terminal
   answers yes
   run_clean 0
   want_rc "$RC" 9
-  want_out "NOTHING REMOVED: the kept pair failed its check: stable-$S3: copy work.db: the text index check is broken, which proves nothing about the copy: work.db-journal sits beside the copy"
+  want_out "NOTHING REMOVED: the kept backup failed its check: stable-$S3: copy work.db: the text index check is broken, which proves nothing about the copy: work.db-journal sits beside the copy"
   want_no_out "Type yes"
   want_here "$BK/stable-$S1"
   want_here "$BK/prev-$S1"
@@ -1661,12 +1674,12 @@ board_as_work_db() {
     copy_as_install "$CASE/board.db" "$BK/stable-$1/work.db"
 }
 
-# The control: a kept pair whose board copy passes the check is still the same pair after the
+# The control: a kept backup whose board copy passes the check is still the same after the
 # check ran twice (at the list and before the removal), so the older pair is removed.
-t_j_kept_pair_with_a_sound_board_copy_still_removes_the_older_pair() (
+t_j_kept_backup_with_a_sound_board_copy_still_removes_the_older_pair() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   board_as_work_db "$S3" || fail "the fixture failed"
   as_terminal
   answers yes
@@ -1678,10 +1691,10 @@ t_j_kept_pair_with_a_sound_board_copy_still_removes_the_older_pair() (
   want_here "$BK/stable-$S3/work.db"
 )
 
-t_j_kept_pair_with_a_wrong_text_index_refuses_all() (
+t_j_kept_backup_with_a_wrong_text_index_refuses_all() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   if ! { board_as_work_db "$S3" && renumber "$BK/stable-$S3/work.db"; }; then
     fail "the fixture failed"
   fi
@@ -1689,7 +1702,7 @@ t_j_kept_pair_with_a_wrong_text_index_refuses_all() (
   answers yes
   run_clean 0
   want_rc "$RC" 9
-  want_out "NOTHING REMOVED: the kept pair failed its check: stable-$S3: copy work.db: its text index does not agree with its rows"
+  want_out "NOTHING REMOVED: the kept backup failed its check: stable-$S3: copy work.db: its text index does not agree with its rows"
   want_no_out "Type yes"
   want_here "$BK/stable-$S1"
   want_here "$BK/prev-$S1"
@@ -1699,18 +1712,18 @@ t_j_kept_pair_with_a_wrong_text_index_refuses_all() (
 t_j_kept_board_copy_wrong_after_the_list_removes_nothing() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   board_as_work_db "$S3" || fail "the fixture failed"
   go_wrong() { renumber "$BK/stable-$S3/work.db"; }
   yes_after go_wrong
   run_clean 0
   want_rc "$RC" 9
-  want_out "NOTHING REMOVED: the kept pair: stable-$S3: copy work.db: its text index does not agree with its rows"
+  want_out "NOTHING REMOVED: the kept backup: stable-$S3: copy work.db: its text index does not agree with its rows"
   want_here "$BK/stable-$S1"
   want_here "$BK/prev-$S1"
 )
 
-# The install steps are not run here. This reads the script's text: the install's one call of the
+# This test runs no install step. It reads the script's text: the install's one call of the
 # check stands after the line that makes the copy and before the line that publishes the backup
 # as complete. What the install does with the answer is read by a person, not by a test.
 t_j_install_checks_each_copy_before_the_backup_is_complete() (
@@ -1734,7 +1747,7 @@ t_j_install_checks_each_copy_before_the_backup_is_complete() (
 t_h_relative_path_refused() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   cd "$CASE" || exit 99
   export HYLLA_STABLE_BACKUPS_DIR=backups
   run_clean 0
@@ -1754,7 +1767,7 @@ t_h_missing_folder_refused() (
 t_h_link_refused() (
   setup
   pair "$S1" "$ID1"
-  pair "$S3" "$ID3"
+  complete_backup "$S3" "$ID3"
   ln -s "$BK" "$CASE/link"
   export HYLLA_STABLE_BACKUPS_DIR="$CASE/link"
   run_clean 0
@@ -1771,22 +1784,237 @@ t_h_link_refused() (
   want_here "$BK/stable-$S1"
 )
 
-# Exercise the paired install with a real Unix socket, private fixture databases and fake app.
-t_paired_update_asks_fixture_app_and_preserves_rollback() (
-  setup
+# ---- K: the install, against a made-up app ----
+
+# install_fixture: a made-up installed app, program and data folder inside the test's own folder,
+# a new app and program to install, and stand-ins for the running app, `open`, `sleep` and the
+# signing check. The app counts as running while $CASE/running is there.
+install_fixture() {
   APP="$CASE/Hylla.app"; APP_BIN="$APP/Contents/MacOS/Hylla"; CLI="$CASE/hylla"
-  DATA="$CASE/data"; new_app="$CASE/new.app"; new_cli="$CASE/new-hylla"
+  DATA="$CASE/data"; new_app="$CASE/new.app"; new_cli="$CASE/new-hylla"; team=FIXTURE123
   mkdir -p "$DATA" "$APP/Contents/MacOS" "$new_app/Contents/MacOS" || fail mkdir
   printf 'old-app' > "$APP_BIN"; printf 'old-cli' > "$CLI"
   printf 'new-app' > "$new_app/Contents/MacOS/Hylla"; printf 'new-cli' > "$new_cli"
   chmod 755 "$APP_BIN" "$CLI" "$new_app/Contents/MacOS/Hylla" "$new_cli" || fail chmod
+  printf 'new-daemon' > "$new_app/Contents/MacOS/hylla-sessions"
   for db in $DBS; do mkdb "$DATA/$db" || fail mkdb; done
-  stdin_is_terminal() { return 0; }
-  clean_up() { fail 'normal install entered interactive cleanup'; }
   app_state() { test -f "$CASE/running"; }
   open() { test "$1" = -g && test "$2" = "$APP" || fail 'unexpected open'; touch "$CASE/running"; }
   sleep() { command sleep 0.01; }
   touch "$CASE/running"
+  WAIT_LIMIT_S=10
+  export FIXTURE_SIGN_ROOT="$CASE" FIXTURE_SIGN_TEAM="$team"
+  fixture_sign() ( . "$HERE/sign-stable.sh"; codesign() { bash "$HERE/tests/fixture-codesign" "$@"; }; sign_main "$@"; )
+  verify_team() { fixture_sign --check "$@"; }
+  rev=$(git -C "$HERE" rev-parse HEAD) || fail revision
+}
+
+# signed_release <build number>: signs the new parts and writes their receipt.
+signed_release() {
+  fixture_sign 'fixture signing identity' "$team" "$new_app" "$new_cli" || fail signing
+  bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" "$1" > "$CASE/release.json" || fail producer
+}
+
+# stamp_is <stamp>: the stamp the next install gives its backup, so a test knows the folder's name
+# and its place among the fixture's stamps.
+stamp_is() {
+  NEXT_STAMP="$1"
+  date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$NEXT_STAMP"; else command date "$@"; fi; }
+}
+
+# want_names <names>: exactly these prev-* and stable-* entries are in the backups folder.
+want_names() {
+  local p got=''
+  for p in "$BK"/prev-* "$BK"/stable-*; do
+    if present "$p"; then got="$got${p##*/} "; fi
+  done
+  test "${got% }" = "$1" || fail "the backups folder holds [${got% }], wanted [$1]"
+}
+
+# No stage folder of an install is left: the old app and program are held nowhere.
+want_no_stage() {
+  local p
+  for p in "$CASE"/.hylla-update-* "$CASE"/.hylla-cli-update-* "$STATE"/.hylla-update-*; do
+    want_gone "$p"
+  done
+}
+
+# run_install: one install of the signed release, with no terminal. The made-up app quits when
+# asked. Sets RC.
+run_install() {
+  guard
+  RC=0
+  (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
+}
+
+# After a passed install the backups folder holds one backup folder and no old-app folder, and
+# the old app and program are held nowhere. The older marked pair goes with no terminal.
+t_k_passed_install_leaves_one_backup_and_no_old_app() (
+  setup
+  install_fixture
+  signed_release 12
+  pair "$S0" "$ID9"
+  stamp_is "$S1"
+  run_install
+  want_rc "$RC" 0
+  test "$(<"$APP_BIN")" = "$(<"$new_app/Contents/MacOS/Hylla")" && test "$(<"$CLI")" = "$(<"$new_cli")" || fail 'parts not swapped'
+  test -f "$CASE/running" || fail 'app not reopened'
+  want_names "stable-$S1"
+  want_state "stable-$S1" own
+  test "$C_COMPLETE" = 1 || fail "the kept backup is not complete"
+  want_no_stage
+  grep -qF "Removed: prev-$S0 stable-$S0" "$CASE/install.log" || fail "the log does not name what was removed"
+  # The lines of the clean-up go to the log only.
+  grep -qF "Backups folder:" "$OUT" && fail "the install printed its clean-up"
+  :
+)
+
+# A whole install leaves an older folder with no marker and an older link where they are, and
+# removes the marked pair beside them.
+t_k_passed_install_leaves_an_unmarked_folder_and_a_link() (
+  setup
+  install_fixture
+  signed_release 12
+  local link_stamp=20251101T000000Z
+  unmarked "$S0"
+  pair "$S1" "$ID1"
+  mkdir "$CASE/elsewhere" && touch "$CASE/elsewhere/kept" && ln -s "$CASE/elsewhere" "$BK/stable-$link_stamp" || fail fixture
+  stamp_is "$S2"
+  run_install
+  want_rc "$RC" 0
+  want_names "prev-$S0 stable-$link_stamp stable-$S0 stable-$S2"
+  test -L "$BK/stable-$link_stamp" || fail "the link was replaced"
+  want_here "$CASE/elsewhere/kept"
+  want_here "$BK/stable-$S0/hylla.db"
+  want_here "$BK/prev-$S0/hylla"
+  want_no_stage
+  grep -qF "Removed: prev-$S1 stable-$S1" "$CASE/install.log" || fail "the log does not name what was removed"
+)
+
+# The app is opened again while the new parts are staged: nothing is swapped, the stage folders
+# go, and no backup is removed.
+t_k_app_opened_while_staging_swaps_nothing() (
+  setup
+  install_fixture
+  signed_release 12
+  pair "$S0" "$ID9"
+  stamp_is "$S1"
+  ditto() { command ditto "$@" && touch "$CASE/running"; }
+  run_install
+  want_rc "$RC" 3
+  test "$(<"$APP_BIN")" = old-app && test "$(<"$CLI")" = old-cli || fail 'the old parts were moved'
+  want_gone "$STATE/installed-release.json"
+  want_gone "$STATE/.install-pending"; want_gone "$STATE/.install-reopen"
+  want_no_stage
+  want_names "prev-$S0 stable-$S0 stable-$S1"
+  grep -qF "opened again while the new parts were staged" "$CASE/install.log" || fail "the log does not say why"
+)
+
+# No usable stamp for the backup folder: the install stops before it makes one, with the old app
+# reopened.
+t_k_unusable_stamp_stops_before_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  pair "$S0" "$ID9"
+  stamp_is ''
+  run_install
+  want_rc "$RC" 4
+  test "$(<"$APP_BIN")" = old-app && test "$(<"$CLI")" = old-cli || fail 'the old parts were moved'
+  test -f "$CASE/running" || fail 'old app not reopened'
+  want_gone "$BK/stable-"
+  want_names "prev-$S0 stable-$S0"
+  want_no_stage
+)
+
+# A database copy fails its check while the backup is made: exit 4, nothing swapped, the old app
+# reopened, and no folder removed. The unfinished backup stays, without a completion file.
+t_k_backup_failing_its_check_at_install_time_swaps_and_removes_nothing() (
+  setup
+  install_fixture
+  signed_release 12
+  pair "$S0" "$ID9"
+  stamp_is "$S1"
+  text_index_check() { WHY='stand-in: the index does not match its rows'; return 1; }
+  run_install
+  want_rc "$RC" 4
+  test "$(<"$APP_BIN")" = old-app && test "$(<"$CLI")" = old-cli || fail 'the old parts were moved'
+  test -f "$CASE/running" || fail 'old app not reopened'
+  want_names "prev-$S0 stable-$S0 stable-$S1"
+  want_gone "$BK/stable-$S1/$COMPLETE_NAME"
+  want_no_stage
+  grep -qF "BACKUP FAILED" "$CASE/install.log" || fail "the log does not say the backup failed"
+)
+
+# The install's own backup fails its check when the clean-up reads it again: the install still
+# ends 0, the log says the clean-up stopped, and nothing is removed.
+t_k_clean_up_that_stops_leaves_the_install_done() (
+  setup
+  install_fixture
+  signed_release 12
+  pair "$S0" "$ID9"
+  stamp_is "$S1"
+  eval "$(declare -f finish_reopen | sed '1s/finish_reopen/real_finish/')"
+  finish_reopen() { real_finish || return $?; printf 'this is not a database\n' > "$BK/stable-$S1/work.db"; }
+  run_install
+  want_rc "$RC" 0
+  test "$(<"$APP_BIN")" = "$(<"$new_app/Contents/MacOS/Hylla")" || fail 'parts not swapped'
+  want_no_stage
+  want_names "prev-$S0 stable-$S0 stable-$S1"
+  grep -qF "CLEAN-UP STOPPED (code 9)" "$CASE/install.log" || fail "the log does not say the clean-up stopped"
+  grep -qF "NOTHING REMOVED: the kept backup failed its check" "$CASE/install.log" || fail "the log does not say why"
+)
+
+# A swap that fails part way puts the old app and program back and removes nothing: the older
+# pair and this install's own backup both stay, and no old-app folder is made.
+t_k_failed_swap_restores_the_old_parts_and_removes_nothing() (
+  setup
+  install_fixture
+  signed_release 12
+  pair "$S0" "$ID9"
+  stamp_is "$S1"
+  eval "$(declare -f publish_component | sed '1s/publish_component/real_publish/')"
+  publish_component() { if test "$1" = "$TX_RECORD"; then return 1; fi; real_publish "$@"; }
+  run_install
+  want_rc "$RC" 6
+  test "$(<"$APP_BIN")" = old-app && test "$(<"$CLI")" = old-cli || fail 'the old parts are not back'
+  want_gone "$STATE/installed-release.json"
+  test -f "$CASE/running" || fail 'old app not reopened'
+  want_names "prev-$S0 stable-$S0 stable-$S1"
+  want_here "$BK/stable-$S0/work.db"
+  want_here "$BK/prev-$S0/hylla"
+)
+
+# The new app is not seen running: the old app and program stay held in the stage folders, the
+# log names both, and no backup is removed. --recover then sees the app and removes the held
+# parts; it removes no backup either.
+t_k_app_not_seen_running_holds_the_old_parts_and_removes_nothing() (
+  setup
+  install_fixture
+  signed_release 12
+  pair "$S0" "$ID9"
+  stamp_is "$S1"
+  eval "$(declare -f open | sed '1s/open/real_open/')"
+  OPEN_FAILS=1
+  open() { if test "$OPEN_FAILS" = 1; then return 1; fi; real_open "$@"; }
+  run_install
+  want_rc "$RC" 8
+  local app_old=("$CASE"/.hylla-update-*/old) cli_old=("$CASE"/.hylla-cli-update-*/old)
+  test "$(<"${app_old[0]}/Contents/MacOS/Hylla")" = old-app || fail 'the old app is not held'
+  test "$(<"${cli_old[0]}")" = old-cli || fail 'the old program is not held'
+  grep -qF "${app_old[0]}" "$CASE/install.log" && grep -qF "${cli_old[0]}" "$CASE/install.log" ||
+    fail 'the log does not name where the old parts are held'
+  want_names "prev-$S0 stable-$S0 stable-$S1"
+  OPEN_FAILS=0
+  (main --recover) </dev/null > "$OUT" 2>&1 || fail 'recovery'
+  want_no_stage
+  want_names "prev-$S0 stable-$S0 stable-$S1"
+)
+
+# Exercise the paired install with a real Unix socket, private fixture databases and fake app.
+t_paired_update_asks_fixture_app_and_keeps_one_backup() (
+  setup
+  install_fixture
   python3 -I -c '
 import json, os, pathlib, socket, sys
 p = pathlib.Path(sys.argv[1]); data = p / "data"; token = "ab" * 32
@@ -1803,13 +2031,6 @@ with socket.socket(socket.AF_UNIX) as server:
   peer=$!
   for ((i=0;i<300;i++)); do test -f "$CASE/ready" && break; command sleep 0.01; done
   test -f "$CASE/ready" || fail 'fixture socket not ready'
-  WAIT_LIMIT_S=10
-  local rev team=FIXTURE123
-  export FIXTURE_SIGN_ROOT="$CASE" FIXTURE_SIGN_TEAM="$team"
-  fixture_sign() ( . "$HERE/sign-stable.sh"; codesign() { bash "$HERE/tests/fixture-codesign" "$@"; }; sign_main "$@"; )
-  verify_team() { fixture_sign --check "$@"; }
-  rev=$(git -C "$HERE" rev-parse HEAD) || fail revision
-  printf 'new-daemon' > "$new_app/Contents/MacOS/hylla-sessions"
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 12 > "$CASE/before-sign.json" || fail producer
   (export FIXTURE_SIGN_TEAM=adhoc; fixture_sign 'fixture signing identity' "$team" "$new_app" "$new_cli") && fail 'ad hoc signing accepted'
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 12 > "$CASE/adhoc.json" || fail producer
@@ -1824,6 +2045,7 @@ with socket.socket(socket.AF_UNIX) as server:
   if (main "$new_app" "$new_cli" "$CASE/refused.log" "$CASE/release.json" OTHER12345); then fail 'wrong team accepted'; fi
   if (main "$new_app" "$new_cli" "$CASE/refused.log" "$CASE/release.json"); then fail 'missing team accepted'; fi
   want_gone "$CASE/refused.log"
+  stamp_is "$S0"
   # Pause the normal owner just before the real socket request. A second normal entry
   # must refuse without invoking its request function or changing the fake running app.
   mkfifo "$CASE/owner-go" || fail fifo
@@ -1838,8 +2060,9 @@ with socket.socket(socket.AF_UNIX) as server:
   wait "$peer" || fail 'fixture request failed'
   test "$(<"$APP_BIN")" = "$signed_app" && test "$(<"$CLI")" = "$signed_cli" || fail 'parts not swapped'
   test -f "$CASE/running" || fail 'app not reopened'
-  local prev=("$BK"/prev-*) backup=("$BK"/stable-*)
-  test "$(<"${prev[0]}/hylla")" = old-cli && test "$(<"${prev[0]}/Hylla.app/Contents/MacOS/Hylla")" = old-app || fail 'rollback parts missing'
+  want_names "stable-$S0"
+  want_no_stage
+  local backup=("$BK"/stable-*)
   for db in $DBS; do test "$(sqlite3 -readonly "${backup[0]}/$db" 'SELECT x FROM t')" = 1 || fail 'database not backed up'; done
   want_gone "${backup[0]}/app-control.token"
   want_gone "${backup[0]}/app-control.sock"
@@ -1853,29 +2076,41 @@ with socket.socket(socket.AF_UNIX) as server:
   signed_cli=$(<"$new_cli")
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 13 > "$CASE/release.json" || fail producer
   # Separate backup stamps deterministically in this fixture.
-  date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S1"; else command date "$@"; fi; }
+  stamp_is "$S1"
   local app_inode cli_inode
   app_inode=$(stat -f %i "$APP_BIN")
   (ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || fail 'CLI-only install touched app or failed'
   test "$(stat -f %i "$APP_BIN")" = "$app_inode" && test "$(<"$CLI")" = "$signed_cli" || fail 'CLI-only result'
+  want_names "stable-$S1"
   cli_inode=$(stat -f %i "$CLI")
   mkdir "$new_app/Contents/Resources" && printf 'resource only' > "$new_app/Contents/Resources/update" || fail resource
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 14 > "$CASE/release.json" || fail producer
-  date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S2"; else command date "$@"; fi; }
+  stamp_is "$S2"
   (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || fail 'resource-only install'
   test "$(stat -f %i "$CLI")" = "$cli_inode" && test "$(<"$APP/Contents/Resources/update")" = 'resource only' || fail 'resource-only result'
+  want_names "stable-$S2"
   printf 'next resource' > "$new_app/Contents/Resources/update"
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 15 > "$CASE/release.json" || fail producer
-  date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S3"; else command date "$@"; fi; }
+  stamp_is "$S3"
   local rc=0
   (ask_app() { rm -- "$CASE/running"; }; open() { return 1; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || rc=$?
   want_rc "$rc" 8
+  # The new app was not seen running: the old app stays held and no backup is removed.
+  local held=("$CASE"/.hylla-update-*/old)
+  test "$(<"${held[0]}/Contents/Resources/update")" = 'resource only' || fail 'the old app is not held'
+  # Only the app was replaced: the log names the held app and the held receipt, and no program.
+  grep -qF "the old app in ${held[0]}" "$CASE/install.log" || fail 'the log does not name the held app'
+  grep -qF "the prior receipt in $STATE/.hylla-update-" "$CASE/install.log" || fail 'the log does not name the held receipt'
+  grep -qF "the old program in" "$CASE/install.log" && fail 'the log names a held program that is not there'
+  want_names "stable-$S2 stable-$S3"
   rc=0
   want_here "$STATE/.install-reopen"
   (app_state() { return 2; }; main --recover) </dev/null || rc=$?
   want_rc "$rc" 8
   (export HYLLA_STABLE_BACKUPS_DIR="$CASE/other-backups"; main --recover) || fail 'reopen-only recovery from alternate backup root'
   want_gone "$STATE/.install-reopen"; want_here "$CASE/running"
+  want_no_stage
+  want_names "stable-$S2 stable-$S3"
 )
 
 # Materialize each possible interruption between renames, including the receipt publication.
@@ -1967,7 +2202,7 @@ t_reopen_cleans_only_recorded_stages() (
 )
 
 # Keep the server end open until the client shell and all captured pipes finish.
-# A detached transport inheriting stderr used to delay that EOF past the fallback.
+# A detached transport that inherits stderr would hold that EOF open past the fallback.
 t_silent_peer_releases_socket_and_output_pipes() (
   setup
   python3 -I -c '
