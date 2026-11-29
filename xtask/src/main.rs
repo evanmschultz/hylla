@@ -115,6 +115,7 @@ mod gate_map;
 mod gate_run;
 mod gate_stamp;
 mod incremental_cap;
+mod job_log;
 mod job_times;
 mod licences;
 mod no_fonts;
