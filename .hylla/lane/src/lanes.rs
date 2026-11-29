@@ -1,0 +1,357 @@
+//! The repository's worktrees ("lanes"), the main checkout, and each lane's recorded owner.
+//!
+//! `git worktree list --porcelain` is the authority on which worktrees exist. Worktrunk's list
+//! names the main checkout and each lane's changes. The two are joined by canonical path.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use camino::{Utf8Path, Utf8PathBuf};
+
+use crate::git::Git;
+use crate::machine::{GATE_FOLDER, GATE_FRESH_SECS, GATE_MARKER, GATE_RUNNING};
+use crate::rules::Refusal;
+use crate::wt::Wt;
+use crate::{Error, OWNER_KEY, Result};
+
+/// The worktree a command runs in.
+#[derive(Debug, Clone)]
+pub struct Here {
+    pub top: Utf8PathBuf,
+    pub git: Git,
+}
+
+impl Here {
+    /// The worktree that holds `cwd`.
+    pub fn find(cwd: &Utf8Path) -> Result<Self> {
+        let out = Git::at(cwd).output(&["rev-parse", "--show-toplevel"])?;
+        if !out.status.success() {
+            return Err(Refusal::NotInWorktree.into());
+        }
+        let top = canonical(Utf8Path::new(String::from_utf8_lossy(&out.stdout).trim()));
+        Ok(Self {
+            git: Git::at(&top),
+            top,
+        })
+    }
+}
+
+/// One worktree.
+#[derive(Debug, Clone)]
+pub struct Lane {
+    pub path: Utf8PathBuf,
+    pub branch: Option<String>,
+    pub is_main: bool,
+    pub is_gate: bool,
+    /// Worktrunk's view: no staged, modified, untracked, renamed, deleted or conflicted file.
+    pub clean: bool,
+}
+
+impl Lane {
+    pub fn git(&self) -> Git {
+        Git::at(&self.path)
+    }
+}
+
+/// Every lane, with the main checkout named.
+#[derive(Debug)]
+pub struct Repo {
+    pub main: Utf8PathBuf,
+    pub lanes: Vec<Lane>,
+}
+
+impl Repo {
+    /// Reads git's worktree list and worktrunk's list from `here`.
+    pub fn load(here: &Here) -> Result<Self> {
+        let listed = here.git.run(&["worktree", "list", "--porcelain", "-z"])?;
+        let wt = Wt::at(&here.top).list()?;
+        let mut main = None;
+        let mut clean = BTreeMap::new();
+        for item in wt.items {
+            let Some(info) = item.worktree else { continue };
+            let path = canonical(&info.path);
+            if info.main {
+                main = Some(path.clone());
+            }
+            clean.insert(path, info.changes.is_clean());
+        }
+        let main = main.ok_or_else(|| Error::Failed("wt list names no main checkout".into()))?;
+        let lanes: Vec<Lane> = parse_porcelain(&listed)
+            .into_iter()
+            .map(|(path, branch)| {
+                let path = canonical(&path);
+                Lane {
+                    is_main: path == main,
+                    is_gate: is_gate(&path),
+                    clean: clean.get(&path).copied().unwrap_or(false),
+                    branch,
+                    path,
+                }
+            })
+            .collect();
+        if !lanes.iter().any(|l| l.is_main) {
+            return Err(Error::Failed(format!(
+                "wt names {main} as the main checkout, but git does not list it"
+            )));
+        }
+        Ok(Self { main, lanes })
+    }
+
+    /// The lane at `path`, which must be absolute.
+    pub fn lane(&self, path: &Utf8Path) -> Result<&Lane> {
+        if !path.is_absolute() {
+            return Err(Refusal::NotALane {
+                path: path.to_string(),
+            }
+            .into());
+        }
+        let want = canonical(path);
+        self.lanes.iter().find(|l| l.path == want).ok_or_else(|| {
+            Refusal::NotALane {
+                path: path.to_string(),
+            }
+            .into()
+        })
+    }
+
+    pub fn lane_of_branch(&self, branch: &str) -> Option<&Lane> {
+        self.lanes
+            .iter()
+            .find(|l| l.branch.as_deref() == Some(branch))
+    }
+
+    pub fn main_git(&self) -> Git {
+        Git::at(&self.main)
+    }
+}
+
+/// Worktrees of `git worktree list --porcelain -z`, each with its branch; the bare entry and
+/// prunable records with no folder are left out.
+pub fn parse_porcelain(text: &str) -> Vec<(Utf8PathBuf, Option<String>)> {
+    let mut out = Vec::new();
+    let mut path: Option<Utf8PathBuf> = None;
+    let mut branch = None;
+    let mut bare = false;
+    let mut flush =
+        |path: &mut Option<Utf8PathBuf>, branch: &mut Option<String>, bare: &mut bool| {
+            if let Some(p) = path.take()
+                && !*bare
+                && p.exists()
+            {
+                out.push((p, branch.take()));
+            }
+            *branch = None;
+            *bare = false;
+        };
+    for field in text.split('\0') {
+        if field.is_empty() {
+            flush(&mut path, &mut branch, &mut bare);
+        } else if let Some(p) = field.strip_prefix("worktree ") {
+            flush(&mut path, &mut branch, &mut bare);
+            path = Some(Utf8PathBuf::from(p));
+        } else if let Some(b) = field.strip_prefix("branch ") {
+            branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_owned());
+        } else if field == "bare" {
+            bare = true;
+        }
+    }
+    flush(&mut path, &mut branch, &mut bare);
+    out
+}
+
+/// The real path when it exists, so `/tmp` and `/private/tmp` compare equal.
+pub fn canonical(path: &Utf8Path) -> Utf8PathBuf {
+    std::fs::canonicalize(path)
+        .ok()
+        .and_then(|p| Utf8PathBuf::from_path_buf(p).ok())
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// The gate's checkout: its fixed folder name, or its marker file.
+pub fn is_gate(path: &Utf8Path) -> bool {
+    path.file_name() == Some(GATE_FOLDER) || path.join(GATE_MARKER).exists()
+}
+
+/// True while the gate's round marker is younger than its limit.
+pub fn gate_round_runs() -> bool {
+    let Ok(meta) = std::fs::metadata(GATE_RUNNING) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return true;
+    };
+    is_fresh(
+        modified,
+        SystemTime::now(),
+        Duration::from_secs(GATE_FRESH_SECS),
+    )
+}
+
+/// A file touched at `modified` is fresh at `now` when younger than `limit`; a time in the
+/// future counts as fresh.
+pub fn is_fresh(modified: SystemTime, now: SystemTime, limit: Duration) -> bool {
+    now.duration_since(modified).map_or(true, |age| age < limit)
+}
+
+fn owner_var(branch: &str) -> String {
+    format!("branch.{branch}.{OWNER_KEY}")
+}
+
+/// The recorded owner of `branch`. Git config is shared by every worktree of the repository.
+pub fn owner_of(git: &Git, branch: &str) -> Result<Option<String>> {
+    let var = owner_var(branch);
+    let out = git.output(&["config", "--local", "--get", &var])?;
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
+        Some(1) => Ok(None),
+        _ => Err(crate::git::failure(
+            "git",
+            git.dir(),
+            &["config", "--local", "--get", &var],
+            &out,
+        )),
+    }
+}
+
+pub fn set_owner(git: &Git, branch: &str, owner: &str) -> Result<()> {
+    git.run(&["config", "--local", &owner_var(branch), owner])?;
+    Ok(())
+}
+
+/// Drops the owner record of `branch`; absent is fine.
+pub fn clear_owner(git: &Git, branch: &str) -> Result<()> {
+    let var = owner_var(branch);
+    let out = git.output(&["config", "--local", "--unset-all", &var])?;
+    match out.status.code() {
+        Some(0 | 5) => Ok(()),
+        _ => Err(crate::git::failure(
+            "git",
+            git.dir(),
+            &["config", "--unset-all", &var],
+            &out,
+        )),
+    }
+}
+
+/// Every recorded owner, by branch.
+pub fn owners(git: &Git) -> Result<BTreeMap<String, String>> {
+    let pattern = format!("^branch\\..*\\.{OWNER_KEY}$");
+    let out = git.output(&["config", "--local", "--null", "--get-regexp", &pattern])?;
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(BTreeMap::new()),
+        _ => {
+            return Err(crate::git::failure(
+                "git",
+                git.dir(),
+                &["config", "--get-regexp"],
+                &out,
+            ));
+        }
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let suffix = format!(".{OWNER_KEY}");
+    Ok(text
+        .split('\0')
+        .filter_map(|entry| {
+            let (key, value) = entry.split_once('\n')?;
+            let branch = key.strip_prefix("branch.")?.strip_suffix(&suffix)?;
+            Some((branch.to_owned(), value.to_owned()))
+        })
+        .collect())
+}
+
+/// A path the caller named, as a path relative to `top`. A relative path is read from `cwd`.
+/// No `..` step is taken, and the result stays inside `top`.
+pub fn lane_relative(
+    top: &Utf8Path,
+    cwd: &Utf8Path,
+    raw: &str,
+) -> std::result::Result<String, Refusal> {
+    let bad = || Refusal::BadPath {
+        path: raw.to_owned(),
+    };
+    let given = Utf8Path::new(raw);
+    if raw.is_empty()
+        || given
+            .components()
+            .any(|c| matches!(c, camino::Utf8Component::ParentDir))
+    {
+        return Err(bad());
+    }
+    let full = if given.is_absolute() {
+        given.to_owned()
+    } else {
+        canonical(cwd).join(given)
+    };
+    let rel = full.strip_prefix(top).map_err(|_| bad())?;
+    let parts: Vec<&str> = rel
+        .components()
+        .filter(|c| !matches!(c, camino::Utf8Component::CurDir))
+        .map(|c| c.as_str())
+        .collect();
+    if parts.first() == Some(&".git") {
+        return Err(bad());
+    }
+    Ok(if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn porcelain_skips_the_bare_root_and_reads_branches() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let a = Utf8PathBuf::from_path_buf(tmp.path().join("a")).expect("utf8");
+        let b = Utf8PathBuf::from_path_buf(tmp.path().join("b")).expect("utf8");
+        std::fs::create_dir_all(&a).expect("a");
+        std::fs::create_dir_all(&b).expect("b");
+        let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
+        let text = format!(
+            "worktree {root}\0bare\0\0worktree {a}\0HEAD 1\0branch refs/heads/feat/x\0\0worktree {b}\0HEAD 2\0detached\0\0worktree /no/such\0HEAD 3\0prunable gone\0\0"
+        );
+        let got = parse_porcelain(&text);
+        assert_eq!(got, vec![(a, Some("feat/x".into())), (b, None)]);
+    }
+
+    #[test]
+    fn freshness() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100_000);
+        let limit = Duration::from_secs(GATE_FRESH_SECS);
+        assert!(is_fresh(now - Duration::from_secs(10), now, limit));
+        assert!(!is_fresh(
+            now - Duration::from_secs(GATE_FRESH_SECS),
+            now,
+            limit
+        ));
+        assert!(is_fresh(now + Duration::from_secs(5), now, limit));
+    }
+
+    #[test]
+    fn caller_paths_stay_in_the_lane() {
+        let top = Utf8Path::new("/no/lane");
+        let sub = Utf8Path::new("/no/lane/src");
+        assert_eq!(lane_relative(top, top, "a.rs"), Ok("a.rs".into()));
+        assert_eq!(lane_relative(top, sub, "a.rs"), Ok("src/a.rs".into()));
+        assert_eq!(lane_relative(top, top, "./x/./y"), Ok("x/y".into()));
+        assert_eq!(lane_relative(top, top, "/no/lane/b"), Ok("b".into()));
+        assert_eq!(lane_relative(top, top, "-x"), Ok("-x".into()));
+        assert_eq!(lane_relative(top, top, ":/"), Ok(":".into()));
+        assert_eq!(lane_relative(top, top, "."), Ok(".".into()));
+        for bad in [
+            "",
+            "../x",
+            "a/../../x",
+            "/elsewhere/x",
+            "/no/lanex/y",
+            ".git/config",
+        ] {
+            assert!(lane_relative(top, top, bad).is_err(), "{bad}");
+        }
+    }
+}
