@@ -256,8 +256,15 @@ pub fn record_scoped(
     Ok(Some(stamp.path))
 }
 
-fn version_probe(root: &Path, program: &str, args: &[&str]) -> std::process::Command {
-    let mut command = std::process::Command::new(program);
+fn version_probe(root: &Path, program: &str, args: &[&str]) -> Result<std::process::Command> {
+    // The lint steps run the pinned CPython, found where they find it, never the first python3.
+    let mut command = if program == "python3" {
+        let found = crate::pinned_python::pinned(root)
+            .map_err(|why| anyhow::anyhow!("gate-stamp: {why}"))?;
+        std::process::Command::new(&found.program)
+    } else {
+        std::process::Command::new(program)
+    };
     command.args(args);
     // pnpm resolves its self-managed version where the frontend commands run.
     // Probing at the repo root can create a new package-manager lockfile.
@@ -266,7 +273,7 @@ fn version_probe(root: &Path, program: &str, args: &[&str]) -> std::process::Com
     } else {
         command.current_dir(root);
     }
-    command
+    Ok(command)
 }
 
 /// Actual executables matter: tracked pins alone do not identify what ran.
@@ -280,7 +287,7 @@ pub(crate) fn recipe_producer(root: &Path) -> Result<serde_json::Value> {
         ("pnpm", vec!["--version"]),
         ("python3", vec!["--version"]),
     ] {
-        let output = version_probe(root, program, &args)
+        let output = version_probe(root, program, &args)?
             .output()
             .with_context(|| format!("gate-stamp: probing actual {program}"))?;
         let version = String::from_utf8(output.stdout)?;
@@ -1323,9 +1330,9 @@ mod tests {
     #[test]
     fn pnpm_version_probe_uses_the_frontends_package_directory() {
         let root = Path::new("/checkout");
-        let pnpm = version_probe(root, "pnpm", &["--version"]);
+        let pnpm = version_probe(root, "pnpm", &["--version"]).unwrap();
         assert_eq!(pnpm.get_current_dir(), Some(root.join("app").as_path()));
-        let cargo = version_probe(root, "cargo", &["-V"]);
+        let cargo = version_probe(root, "cargo", &["-V"]).unwrap();
         assert_eq!(cargo.get_current_dir(), Some(root));
     }
 

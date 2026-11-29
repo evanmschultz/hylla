@@ -17,8 +17,8 @@ use crate::gate_flakes::RERUNS;
 use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, prepush,
-    test_doubles_guard, tree_leaks,
+    foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, pinned_python,
+    prepush, test_doubles_guard, tree_leaks,
 };
 
 mod reruns;
@@ -61,6 +61,8 @@ pub enum Probe {
     Reports(&'static str, &'static [&'static str], &'static str),
     /// A file relative to the workspace root.
     File(&'static str),
+    /// The CPython of [`PYTHON_PIN`], as [`pinned_python`] finds it.
+    PinnedPython,
 }
 
 pub struct Tool {
@@ -109,11 +111,27 @@ const CARGO_SHEAR: Tool = Tool {
            cargo install --locked cargo-shear --version =1.14.1",
 };
 
-/// The retained guard suites need one interpreter version for reproducible local checks.
+/// The one CPython version the retained guard suites run under, for reproducible local checks.
+/// xtask finds that interpreter itself ([`pinned_python`]); nothing has to put it first on PATH.
+/// [`PYTHON_PIN`] as a literal, so the tool's words below are built from the same one place.
+macro_rules! python_pin {
+    () => {
+        "3.14.10"
+    };
+}
+
+pub const PYTHON_PIN: &str = python_pin!();
+
 pub const PYTHON: Tool = Tool {
-    what: "python3 3.14.10",
-    probe: Probe::Reports("python3", &["--version"], "Python 3.14.10"),
-    hint: "install CPython 3.14.10 and put it first on PATH as python3",
+    what: concat!("CPython ", python_pin!()),
+    probe: Probe::PinnedPython,
+    hint: concat!(
+        "install CPython ",
+        python_pin!(),
+        " (the python.org installer, or Homebrew's python@ formula of that minor version when it is at ",
+        python_pin!(),
+        "); xtask looks for it on PATH and then in the installers' own places"
+    ),
 };
 
 const NODE: Tool = Tool {
@@ -878,6 +896,9 @@ enum Action {
         target_dir: Option<PathBuf>,
         /// Set on the child alone, so a step's tool flags never leak into the next step.
         env: Vec<(&'static str, &'static str)>,
+        /// Run by the CPython of [`PYTHON_PIN`] in place of `program`, with that interpreter's
+        /// folder first on the child's PATH ([`pinned_python`]).
+        pinned_python: bool,
     },
     Task(fn(&Path) -> Result<()>),
 }
@@ -903,10 +924,20 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
             cwd: root.to_path_buf(),
             target_dir: None,
             env: Vec::new(),
+            pinned_python: false,
         },
         independent: false,
         report: None,
     }
+}
+
+/// `step` run by the pinned CPython in place of the first `python3` on PATH. Its label keeps the
+/// word it was written with, so a log reads as the command does.
+fn with_pinned_python(mut step: Step) -> Step {
+    if let Action::Cmd { pinned_python, .. } = &mut step.action {
+        *pinned_python = true;
+    }
+    step
 }
 
 /// `nextest run`, then the checkout's profile ([`gate_checkout::nextest_profile`]: the gate's
@@ -1063,17 +1094,17 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             RUSTDOC_FLAGS,
         ),
         // A retained refusal needs a reached suite to prove it still fires.
-        cmd(
+        with_pinned_python(cmd(
             root,
             "python3",
             &["-B", ".claude/hooks/secret_guard_test.py"],
-        ),
+        )),
     ]
     .into_iter()
     .chain(
         HOOK_GUARD_SUITES
             .iter()
-            .map(|suite| cmd(root, "python3", &["-B", suite])),
+            .map(|suite| with_pinned_python(cmd(root, "python3", &["-B", suite]))),
     )
     .collect()
 }
@@ -1103,6 +1134,7 @@ pub(crate) fn frontend_static_commands() -> serde_json::Value {
                 cwd,
                 target_dir,
                 env,
+                pinned_python: _,
             } => Some(serde_json::json!({
                 "program": program, "args": args, "cwd": cwd,
                 "target_dir": target_dir, "env": env,
@@ -1905,12 +1937,14 @@ impl RecipeReuse {
         if job != "frontend-static" {
             return false;
         }
+        // A step the pinned CPython runs names no program the recipe could compare.
         let Action::Cmd {
             program,
             args,
             cwd,
             target_dir,
             env,
+            pinned_python: false,
         } = &step.action
         else {
             return false;
@@ -2415,17 +2449,6 @@ fn run_step(
     }
 }
 
-pub(crate) fn probe(root: &Path, p: &Probe) -> bool {
-    probe_with(
-        root,
-        p,
-        &mut CommandRunner {
-            status: &mut Command::status,
-            output: &mut Command::output,
-        },
-    )
-}
-
 fn probe_with(root: &Path, p: &Probe, runner: &mut CommandRunner<'_>) -> bool {
     match p {
         Probe::OnPath(names) => names.iter().any(|n| on_path(n)),
@@ -2451,6 +2474,19 @@ fn probe_with(root: &Path, p: &Probe, runner: &mut CommandRunner<'_>) -> bool {
                     .starts_with(prefix)
         }),
         Probe::File(rel) => root.join(rel).is_file(),
+        // Asked through the runner, in the folder the lint steps run in.
+        Probe::PinnedPython => {
+            let path = std::env::var_os("PATH");
+            pinned_python::find(
+                PYTHON_PIN,
+                path.as_deref(),
+                &pinned_python::known_places(PYTHON_PIN),
+                &mut |candidate| {
+                    pinned_python::ask_with(candidate, root, PYTHON_PIN, &mut *runner.output)
+                },
+            )
+            .is_ok()
+        }
     }
 }
 
@@ -6684,12 +6720,9 @@ pub(crate) mod tests {
 
     #[test]
     fn only_retained_guard_suites_require_the_pinned_python_interpreter() {
-        let Probe::Reports("python3", args, want) = PYTHON.probe else {
-            panic!("the Python probe must read python3's version");
-        };
-        assert_eq!(args, ["--version"]);
-        let version = want.strip_prefix("Python ").unwrap();
-        assert!(PYTHON.hint.contains(version), "{}", PYTHON.hint);
+        assert!(matches!(PYTHON.probe, Probe::PinnedPython));
+        assert!(PYTHON.what.contains(PYTHON_PIN), "{}", PYTHON.what);
+        assert!(PYTHON.hint.contains(PYTHON_PIN), "{}", PYTHON.hint);
         let python_jobs: Vec<_> = JOBS
             .iter()
             .filter(|job| {
@@ -6697,15 +6730,36 @@ pub(crate) mod tests {
                     Probe::OnPath(names) => names.contains(&"python3"),
                     Probe::Runs(program, _) | Probe::Reports(program, _, _) => program == "python3",
                     Probe::File(_) => false,
+                    Probe::PinnedPython => true,
                 })
             })
             .map(|job| job.name)
             .collect();
         assert_eq!(python_jobs, ["lint"]);
-        assert!(job("lint").unwrap().tools.iter().any(|tool| {
-            tool.what == PYTHON.what
-                && matches!(tool.probe, Probe::Reports("python3", _, prefix) if prefix == want)
-        }));
+        assert!(
+            job("lint").unwrap().tools.iter().any(|tool| {
+                tool.what == PYTHON.what && matches!(tool.probe, Probe::PinnedPython)
+            })
+        );
+        // Every Python step of lint is run by the pinned interpreter, and no other step is.
+        let pinned: Vec<String> = steps(job("lint").unwrap(), &root())
+            .into_iter()
+            .filter(|s| {
+                matches!(
+                    s.action,
+                    Action::Cmd {
+                        pinned_python: true,
+                        ..
+                    }
+                )
+            })
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(pinned.len(), 1 + HOOK_GUARD_SUITES.len(), "{pinned:?}");
+        assert!(
+            pinned.iter().all(|l| l.starts_with("python3 -B ")),
+            "{pinned:?}"
+        );
         assert!(job(TEST).unwrap().tools.iter().any(|tool| {
             matches!(tool.probe, Probe::OnPath(names)
                 if names == ["basedpyright-langserver", "pyright-langserver"])

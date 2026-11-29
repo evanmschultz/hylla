@@ -321,9 +321,6 @@ impl Place {
         fs::create_dir(base.join("bin")).unwrap();
         let cargo = base.join("bin").join("cargo");
         warm_up::write_admitted_script(&cargo, STAND_IN);
-        // The config's first PATH folder must name Python 3.14. The stand-in starts only
-        // /bin/sleep, so that folder need not exist.
-        let python = base.join("python@3.14").join("bin");
         // The real binary has no way to skip a sync, so a restart reads a state whose every write
         // was synced to the drive.
         let text = format!(
@@ -331,7 +328,7 @@ impl Place {
              floor_gib = 0\n\
              gate_marker = \"{marker}\"\n\
              state_dir = \"{state}\"\n\
-             path = \"{python}:/usr/bin:/bin\"\n\
+             path = \"/usr/bin:/bin\"\n\
              cargo = \"{cargo}\"\n\
              node_bin = \"{node}\"\n\
              ci_jobs = []\n\
@@ -346,7 +343,6 @@ impl Place {
             volume = volume.display(),
             marker = base.join("gate-e2e-running").display(),
             state = state.display(),
-            python = python.display(),
             cargo = cargo.display(),
             node = base.join("node-bin").display(),
             lane = lane.display(),
