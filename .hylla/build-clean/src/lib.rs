@@ -23,7 +23,7 @@ pub const OWNER_MARKER: &str = ".hylla-build-owner";
 /// Name prefix of every build folder this tool creates.
 pub const FOLDER_PREFIX: &str = "hylla-build-";
 /// Suffixes xtask adds to `CARGO_TARGET_DIR` for the two Tauri crates' own target folders
-/// (`with_sibling_target` in `xtask/src/ci_job.rs` and `xtask/src/prepush.rs`). Cargo makes them
+/// (`with_sibling_target` in `xtask/src/ci_job.rs`). Cargo makes them
 /// on first build, so they carry no owner marker: they belong to the build folder they extend.
 pub const SIBLING_SUFFIXES: [&str; 2] = ["-tauri", "-mobile"];
 

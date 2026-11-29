@@ -17,8 +17,8 @@ use crate::gate_flakes::RERUNS;
 use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, prepush,
-    test_doubles_guard, tree_leaks,
+    foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, test_doubles_guard,
+    tree_leaks,
 };
 
 mod reruns;
@@ -1736,7 +1736,6 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             &|s| !is_workspace_build(s),
             false,
         ),
-        Some("pre-push") => prepush::run(root),
         Some("release-check") => release_check(root, keep_going_flag("release-check", &args[1..])?),
         Some("list") => {
             for j in JOBS {
@@ -1761,7 +1760,7 @@ fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
         "usage: cargo xtask ci-job <{}|all [{KEEP_GOING}]\
-         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|lint-no-clippy|pre-push\
+         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|lint-no-clippy\
          |release-check [{KEEP_GOING}]|list>",
         names.join("|")
     )
@@ -4536,14 +4535,7 @@ pub(crate) mod tests {
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 6] = [
-        "all",
-        "changed",
-        LINT_NO_CLIPPY,
-        "pre-push",
-        "release-check",
-        "list",
-    ];
+    const MODES: [&str; 5] = ["all", "changed", LINT_NO_CLIPPY, "release-check", "list"];
 
     fn test_labels(scope: Option<&str>) -> Vec<String> {
         sharded_test_labels(scope, None)
