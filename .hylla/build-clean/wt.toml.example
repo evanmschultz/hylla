@@ -10,6 +10,12 @@
 # owner marker names another worktree. worktrunk runs post-remove in the background, so a refusal
 # is not shown where wt remove ran.
 #
+# A build folder made before its worktree was claimed has no owner marker, so claim and release
+# both refuse it. `hylla-build claim --adopt <worktree> --repo <repo>`, run by hand, marks it for
+# that worktree: only when git lists the worktree in <repo>, no other worktree owns the folder,
+# and lsof shows no file open in it. It never creates a folder and never marks the -tauri or
+# -mobile siblings.
+#
 # Anything release left behind goes with `hylla-build sweep --repo <repo>`, run by hand. It
 # deletes a build folder only when no listed worktree has its name, its marker names no listed
 # worktree and none still on disk, it is not on the keep list (add names with --keep), and lsof

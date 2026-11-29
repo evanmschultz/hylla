@@ -4,7 +4,8 @@ use anyhow::{Context as _, bail};
 use camino::Utf8PathBuf;
 use clap::{Parser, Subcommand};
 use hylla_build_clean::{
-    FOLDER_PREFIX, Kept, Outcome, ScratchRoot, SweepOptions, claim, lsof_open_files, release, sweep,
+    FOLDER_PREFIX, Kept, Outcome, ScratchRoot, SweepOptions, adopt, claim, lsof_open_files,
+    release, sweep,
 };
 
 /// Environment variable the machine uses to declare its scratch root.
@@ -27,7 +28,18 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Create or confirm the worktree's build folder and print `CARGO_TARGET_DIR=<folder>`.
-    Claim { worktree: Utf8PathBuf },
+    Claim {
+        worktree: Utf8PathBuf,
+        /// Mark the worktree's existing, unmarked build folder as its own instead of creating
+        /// one, or confirm it is already this worktree's. Needs `--repo`, and refused unless git
+        /// lists the worktree there, when another worktree owns the folder, or when `lsof +D`
+        /// shows a file open in it. Its `-tauri` and `-mobile` siblings stay unmarked.
+        #[arg(long, requires = "repo")]
+        adopt: bool,
+        /// The repository whose `git worktree list` must name the worktree (with `--adopt`).
+        #[arg(long, requires = "adopt")]
+        repo: Option<Utf8PathBuf>,
+    },
     /// Delete the build folder of a worktree that is gone and that git no longer lists, with
     /// its `-tauri` and `-mobile` siblings.
     Release {
@@ -75,8 +87,21 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let root = ScratchRoot::open(declared_root(cli.root)?.as_deref())?;
     match cli.command {
-        Cmd::Claim { worktree } => {
+        Cmd::Claim {
+            worktree,
+            adopt: false,
+            ..
+        } => {
             let made = claim(&root, &worktree)?;
+            println!("CARGO_TARGET_DIR={}", made.folder);
+        }
+        Cmd::Claim {
+            worktree,
+            adopt: true,
+            repo,
+        } => {
+            let repo = repo.context("--adopt needs --repo")?;
+            let made = adopt(&root, &worktree, &repo, &lsof_open_files)?;
             println!("CARGO_TARGET_DIR={}", made.folder);
         }
         Cmd::Release { worktree, repo } => {

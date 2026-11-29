@@ -8,7 +8,13 @@ use std::process::Command;
 
 use camino::Utf8Path;
 use common::{BIN, Fixture, isolate, run_ok, size_of, stderr, stdout};
-use hylla_build_clean::{Error, OWNER_MARKER, ROOT_MARKER, ScratchRoot, claim, release};
+use hylla_build_clean::{
+    Error, OWNER_MARKER, OpenFiles, ROOT_MARKER, ScratchRoot, adopt, claim, release,
+};
+
+fn no_open_files(_: &Utf8Path) -> OpenFiles {
+    OpenFiles::Clear
+}
 
 #[test]
 fn wt_hook_claims_and_release_deletes_only_after_git_drops_the_worktree() {
@@ -145,6 +151,254 @@ fn claim_refuses_a_folder_owned_by_another_worktree() {
         Err(Error::OwnedByOther { owner, .. }) => assert_eq!(owner, a),
         other => panic!("expected OwnedByOther, got {other:?}"),
     }
+}
+
+#[test]
+fn claim_without_adopt_refuses_an_unmarked_folder() {
+    let fx = Fixture::new();
+    let wt = fx.base.join("early");
+    fs::create_dir_all(&wt).expect("wt");
+    let folder = fx.folder(&wt);
+    fs::create_dir_all(&folder).expect("folder");
+    assert!(matches!(
+        claim(&fx.scratch(), &wt),
+        Err(Error::UnmarkedFolder(f)) if f == folder
+    ));
+    assert!(!folder.join(OWNER_MARKER).exists(), "claim marked it");
+}
+
+#[test]
+fn adopt_marks_an_unmarked_folder_for_its_worktree_once() {
+    let fx = Fixture::new();
+    let wt = fx.wt_create("early");
+    let folder = fx.folder(&wt);
+    // A folder made before its worktree was claimed: the hook's marker taken away.
+    fs::remove_file(folder.join(OWNER_MARKER)).expect("drop marker");
+    fs::write(folder.join("artifact.bin"), vec![4u8; 64]).expect("artifact");
+
+    // Through the binary, which runs the real `lsof +D`: this test needs lsof on the path.
+    let out = fx.bin_rooted(&["claim", "--adopt", wt.as_str(), "--repo", fx.repo.as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), format!("CARGO_TARGET_DIR={folder}\n"));
+    let marker = folder.join(OWNER_MARKER);
+    let bytes = fs::read(&marker).expect("marker");
+    let owner: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(owner, serde_json::json!({ "worktree": wt.as_str() }));
+    let modified = fs::metadata(&marker)
+        .expect("meta")
+        .modified()
+        .expect("mtime");
+
+    let again = adopt(&fx.scratch(), &wt, &fx.repo, &no_open_files).expect("adopt again");
+    assert!(!again.created, "{again:?}");
+    assert_eq!(again.folder, folder);
+    assert_eq!(fs::read(&marker).expect("marker"), bytes);
+    assert_eq!(
+        fs::metadata(&marker)
+            .expect("meta")
+            .modified()
+            .expect("mtime"),
+        modified
+    );
+    assert_eq!(
+        fs::read(folder.join("artifact.bin")).expect("artifact"),
+        vec![4u8; 64]
+    );
+    // Once adopted, a plain claim confirms it.
+    assert!(!claim(&fx.scratch(), &wt).expect("claim").created);
+}
+
+#[test]
+fn adopt_refuses_a_worktree_git_does_not_list_so_release_cannot_delete_its_folder() {
+    let fx = Fixture::new();
+    let live = fx.wt_create("lane");
+    let folder = fx.folder(&live);
+    // A live worktree's folder that was never marked, as a folder made before its claim is.
+    fs::remove_file(folder.join(OWNER_MARKER)).expect("drop marker");
+    fs::write(folder.join("artifact.bin"), vec![5u8; 32]).expect("artifact");
+    // A plain directory whose last path part gives the same folder name.
+    let impostor = fx.base.join("stray").join(live.file_name().expect("name"));
+    fs::create_dir_all(&impostor).expect("impostor");
+    let root = fx.scratch();
+
+    match adopt(&root, &impostor, &fx.repo, &no_open_files) {
+        Err(Error::NotListed { worktree, repo }) => {
+            assert_eq!(worktree, impostor);
+            assert_eq!(repo, fx.repo);
+        }
+        other => panic!("expected NotListed, got {other:?}"),
+    }
+    let out = fx.bin_rooted(&[
+        "claim",
+        "--adopt",
+        impostor.as_str(),
+        "--repo",
+        fx.repo.as_str(),
+    ]);
+    assert!(!out.status.success(), "the binary adopted a stray path");
+    let out = fx.bin_rooted(&["claim", "--adopt", impostor.as_str()]);
+    assert!(!out.status.success(), "--adopt ran without --repo");
+    assert!(
+        !folder.join(OWNER_MARKER).exists(),
+        "a refused adopt marked it"
+    );
+
+    fs::remove_dir(&impostor).expect("rmdir impostor");
+    assert!(matches!(
+        release(&root, &impostor, &fx.repo),
+        Err(Error::UnmarkedFolder(f)) if f == folder
+    ));
+    assert_eq!(
+        fs::read(folder.join("artifact.bin")).expect("artifact"),
+        vec![5u8; 32]
+    );
+}
+
+#[test]
+fn adopt_refuses_a_folder_owned_by_another_worktree() {
+    let fx = Fixture::new();
+    let wt = fx.wt_create("same");
+    let folder = fx.folder(&wt);
+    let other = fx.base.join("elsewhere/same");
+    fx.mark(&folder, &other);
+    let marker = folder.join(OWNER_MARKER);
+    let before = fs::read(&marker).expect("marker");
+    match adopt(&fx.scratch(), &wt, &fx.repo, &no_open_files) {
+        Err(Error::OwnedByOther { owner, .. }) => assert_eq!(owner, other),
+        other => panic!("expected OwnedByOther, got {other:?}"),
+    }
+    assert_eq!(fs::read(&marker).expect("marker"), before);
+}
+
+#[test]
+fn adopt_refuses_a_folder_in_use_or_one_it_cannot_check() {
+    let fx = Fixture::new();
+    let wt = fx.wt_create("busy");
+    let folder = fx.folder(&wt);
+    fs::remove_file(folder.join(OWNER_MARKER)).expect("drop marker");
+    let root = fx.scratch();
+
+    let in_use = |_: &Utf8Path| OpenFiles::Some("pids 1".to_owned());
+    assert!(matches!(
+        adopt(&root, &wt, &fx.repo, &in_use),
+        Err(Error::InUse(f, who)) if f == folder && who == "pids 1"
+    ));
+    let unknown = |_: &Utf8Path| OpenFiles::Unknown("lsof missing".to_owned());
+    assert!(matches!(
+        adopt(&root, &wt, &fx.repo, &unknown),
+        Err(Error::OpenCheckFailed(f, why)) if f == folder && why == "lsof missing"
+    ));
+    assert!(
+        !folder.join(OWNER_MARKER).exists(),
+        "a refused adopt marked it"
+    );
+}
+
+#[test]
+fn adopt_leaves_the_siblings_unmarked_so_release_still_deletes_them() {
+    let fx = Fixture::new();
+    let wt = fx.wt_create("early");
+    let folder = fx.folder(&wt);
+    // A folder made before its worktree was claimed: the hook's marker taken away.
+    fs::remove_file(folder.join(OWNER_MARKER)).expect("drop marker");
+    let tauri = fx
+        .root
+        .join(format!("{}-tauri", folder.file_name().expect("name")));
+    fs::create_dir_all(tauri.join("debug")).expect("tauri");
+    fs::write(tauri.join("debug/app"), vec![2u8; 20]).expect("tauri artifact");
+
+    let made = adopt(&fx.scratch(), &wt, &fx.repo, &no_open_files).expect("adopt");
+    assert!(made.created, "{made:?}");
+    assert!(folder.join(OWNER_MARKER).is_file());
+    assert!(
+        !tauri.join(OWNER_MARKER).exists(),
+        "adopt marked the sibling"
+    );
+
+    fx.wt_remove("early");
+    let gone = release(&fx.scratch(), &wt, &fx.repo).expect("release");
+    let deleted: Vec<_> = gone.iter().map(|d| d.folder.clone()).collect();
+    assert_eq!(deleted, vec![folder.clone(), tauri.clone()]);
+    for dir in [&folder, &tauri] {
+        assert!(fs::symlink_metadata(dir).is_err(), "{dir} survived");
+    }
+}
+
+#[test]
+fn adopt_refuses_a_symlinked_folder() {
+    let fx = Fixture::new();
+    let wt = fx.wt_create("linked");
+    let outside = fx.base.join("outside");
+    fs::create_dir_all(&outside).expect("outside");
+    let folder = fx.folder(&wt);
+    fs::remove_dir_all(&folder).expect("drop folder");
+    std::os::unix::fs::symlink(&outside, &folder).expect("symlink");
+
+    assert!(matches!(
+        adopt(&fx.scratch(), &wt, &fx.repo, &no_open_files),
+        Err(Error::Symlink(f)) if f == folder
+    ));
+    assert!(
+        !outside.join(OWNER_MARKER).exists(),
+        "adopt wrote through a link"
+    );
+}
+
+#[test]
+fn adopt_never_creates_a_missing_folder() {
+    let fx = Fixture::new();
+    let wt = fx.wt_create("missing");
+    let folder = fx.folder(&wt);
+    fs::remove_dir_all(&folder).expect("drop folder");
+
+    match adopt(&fx.scratch(), &wt, &fx.repo, &no_open_files) {
+        Err(Error::Io { path, source }) => {
+            assert_eq!(path, folder);
+            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => panic!("expected a not-found Io error, got {other:?}"),
+    }
+    assert!(
+        fs::symlink_metadata(&folder).is_err(),
+        "adopt made the folder"
+    );
+}
+
+#[test]
+fn adopt_refuses_a_worktree_that_is_not_a_directory() {
+    let fx = Fixture::new();
+    let not_dir = fx.base.join("plain-file");
+    fs::write(&not_dir, b"x").expect("file");
+    assert!(matches!(
+        adopt(&fx.scratch(), &not_dir, &fx.repo, &no_open_files),
+        Err(Error::WorktreeNotDirectory(p)) if p == not_dir
+    ));
+}
+
+#[test]
+fn adopt_refuses_a_bad_or_symlinked_marker() {
+    let fx = Fixture::new();
+    let wt = fx.wt_create("bad");
+    let folder = fx.folder(&wt);
+    let marker = folder.join(OWNER_MARKER);
+    let root = fx.scratch();
+
+    fs::write(&marker, b"not json").expect("bad marker");
+    assert!(matches!(
+        adopt(&root, &wt, &fx.repo, &no_open_files),
+        Err(Error::BadMarker { path, .. }) if path == marker
+    ));
+    assert_eq!(fs::read(&marker).expect("marker"), b"not json");
+
+    fs::remove_file(&marker).expect("drop marker");
+    let target = fx.base.join("marker-target");
+    fs::write(&target, b"{}").expect("target");
+    std::os::unix::fs::symlink(&target, &marker).expect("symlink marker");
+    assert!(matches!(
+        adopt(&root, &wt, &fx.repo, &no_open_files),
+        Err(Error::Symlink(p)) if p == marker
+    ));
+    assert_eq!(fs::read(&target).expect("target"), b"{}");
 }
 
 #[test]

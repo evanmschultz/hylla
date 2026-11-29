@@ -1,5 +1,5 @@
-//! Per-worktree scratch build folders: claim one when worktrunk creates a worktree, and delete
-//! it when worktrunk removes the worktree.
+//! Per-worktree scratch build folders: claim one when worktrunk creates a worktree (or adopt one
+//! made before its worktree was claimed), and delete it when worktrunk removes the worktree.
 //!
 //! Git is the authority on whether a worktree still exists. The owner marker inside a build
 //! folder is only a cross-check, so a stale or copied marker can never cause a delete on its own.
@@ -65,6 +65,10 @@ pub enum Error {
     },
     #[error("build folder {0} exists but has no {OWNER_MARKER} marker; refusing to use it")]
     UnmarkedFolder(Utf8PathBuf),
+    #[error("build folder {0} has files open in it ({1}); refusing to adopt it")]
+    InUse(Utf8PathBuf, String),
+    #[error("build folder {0} could not be checked for open files ({1}); refusing to adopt it")]
+    OpenCheckFailed(Utf8PathBuf, String),
     #[error("{0} is a symlink; refusing to follow or delete through it")]
     Symlink(Utf8PathBuf),
     #[error("{0} exists but is not a directory")]
@@ -82,6 +86,11 @@ pub enum Error {
     },
     #[error("worktree {worktree} is still listed by git in {repo}; nothing deleted")]
     StillListed {
+        worktree: Utf8PathBuf,
+        repo: Utf8PathBuf,
+    },
+    #[error("worktree {worktree} is not listed by git in {repo}; refusing to adopt its folder")]
+    NotListed {
         worktree: Utf8PathBuf,
         repo: Utf8PathBuf,
     },
@@ -283,20 +292,38 @@ fn read_owner(folder: &Utf8Path) -> Result<Option<Owner>> {
         })
 }
 
-/// What `claim` produced.
+/// What `claim` or `adopt` produced.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Claim {
     pub folder: Utf8PathBuf,
-    /// False when the folder already belonged to this worktree.
+    /// False when the folder already belonged to this worktree, so nothing was written.
     pub created: bool,
 }
 
-/// Creates, or confirms, the build folder owned by `worktree`.
-pub fn claim(root: &ScratchRoot, worktree: &Utf8Path) -> Result<Claim> {
+/// The canonical path of `worktree`, which must be a directory.
+fn worktree_dir(worktree: &Utf8Path) -> Result<Utf8PathBuf> {
     let worktree = canonical(worktree)?;
     if !fs::metadata(&worktree).map_err(io_err(&worktree))?.is_dir() {
         return Err(Error::WorktreeNotDirectory(worktree));
     }
+    Ok(worktree)
+}
+
+/// Refuses a build folder that is a symlink or not a directory.
+fn real_dir(folder: &Utf8Path) -> Result<()> {
+    let meta = fs::symlink_metadata(folder).map_err(io_err(folder))?;
+    if meta.file_type().is_symlink() {
+        return Err(Error::Symlink(folder.to_owned()));
+    }
+    if !meta.is_dir() {
+        return Err(Error::NotDirectory(folder.to_owned()));
+    }
+    Ok(())
+}
+
+/// Creates, or confirms, the build folder owned by `worktree`.
+pub fn claim(root: &ScratchRoot, worktree: &Utf8Path) -> Result<Claim> {
+    let worktree = worktree_dir(worktree)?;
     let folder = folder_for(root, &worktree)?;
     match fs::create_dir(&folder) {
         Ok(()) => {
@@ -312,13 +339,7 @@ pub fn claim(root: &ScratchRoot, worktree: &Utf8Path) -> Result<Claim> {
             })
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let meta = fs::symlink_metadata(&folder).map_err(io_err(&folder))?;
-            if meta.file_type().is_symlink() {
-                return Err(Error::Symlink(folder));
-            }
-            if !meta.is_dir() {
-                return Err(Error::NotDirectory(folder));
-            }
+            real_dir(&folder)?;
             match read_owner(&folder)? {
                 Some(owner) if owner.worktree == worktree => Ok(Claim {
                     folder,
@@ -337,6 +358,62 @@ pub fn claim(root: &ScratchRoot, worktree: &Utf8Path) -> Result<Claim> {
             source: e,
         }),
     }
+}
+
+/// Marks an existing, unmarked build folder as owned by `worktree`, for a folder made before
+/// its worktree was claimed. `worktree` must be one git lists for `repo`: `release` deletes a
+/// marked folder once its owner is gone, so a marker naming a plain directory would let a
+/// stray path delete a live worktree's build state. The folder is the one its worktree's own
+/// name gives, so no other worktree's folder can be named. A folder another worktree owns is
+/// refused, as `claim` does;
+/// one this worktree already owns is left as it is. A folder in use, or one whose open-file
+/// check cannot be made, is refused. `open_files` is that check; the binary passes
+/// `lsof_open_files`.
+///
+/// Only the base folder is marked, never its `-tauri` or `-mobile` sibling: `release` reads a
+/// marked sibling as another worktree's folder and would never delete it.
+pub fn adopt(
+    root: &ScratchRoot,
+    worktree: &Utf8Path,
+    repo: &Utf8Path,
+    open_files: &dyn Fn(&Utf8Path) -> OpenFiles,
+) -> Result<Claim> {
+    let worktree = worktree_dir(worktree)?;
+    if !listed_worktrees(repo)?.contains(&worktree) {
+        return Err(Error::NotListed {
+            worktree,
+            repo: repo.to_owned(),
+        });
+    }
+    let folder = folder_for(root, &worktree)?;
+    real_dir(&folder)?;
+    match read_owner(&folder)? {
+        Some(owner) if owner.worktree == worktree => {
+            return Ok(Claim {
+                folder,
+                created: false,
+            });
+        }
+        Some(owner) => {
+            return Err(Error::OwnedByOther {
+                folder,
+                owner: owner.worktree,
+                worktree,
+            });
+        }
+        None => {}
+    }
+    match open_files(&folder) {
+        OpenFiles::Clear => {}
+        OpenFiles::Some(who) => return Err(Error::InUse(folder, who)),
+        OpenFiles::Unknown(why) => return Err(Error::OpenCheckFailed(folder, why)),
+    }
+    // `write_owner` creates the marker only if none exists, so a racing adopt fails.
+    write_owner(&folder, &worktree)?;
+    Ok(Claim {
+        folder,
+        created: true,
+    })
 }
 
 fn write_owner(folder: &Utf8Path, worktree: &Utf8Path) -> Result<()> {
