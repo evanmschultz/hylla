@@ -256,23 +256,33 @@ fn sees_card(sight: &Sight, head: &WorkHead, card: &NodeId) -> Result<Option<boo
 }
 
 /// Whether what `blocker` names has finished, by typed facts alone. One no
-/// longer on the board has not: nothing can say it finished.
+/// longer on the board has not: nothing can say it finished. A duty has finished
+/// in a finished state, and also while its card is in a releasing column, since
+/// work waiting on it waits on that card's work being done, whoever moved it.
 fn released(view: &View<'_>, blocker: &NodeId) -> Result<bool, WorkError> {
     let (head, queue) = (view.head, view.rules.queue);
+    let card_released = |card: &NodeId| -> Result<bool, WorkError> {
+        if !head.ids_contains(card) {
+            return Ok(false);
+        }
+        Ok(head
+            .column_of(card)?
+            .is_some_and(|column| queue.released_columns.contains(&column)))
+    };
     match WorkNodeKind::of_id(blocker) {
-        Some(WorkNodeKind::Assignment) => Ok(view.rows.get(blocker).is_some_and(|row| {
-            queue
+        Some(WorkNodeKind::Assignment) => {
+            let Some(row) = view.rows.get(blocker) else {
+                return Ok(false);
+            };
+            if queue
                 .state(&row.record.state)
                 .is_some_and(|s| s.means == QueueStateMeans::Finished)
-        })),
-        Some(WorkNodeKind::Card) => {
-            if !head.ids_contains(blocker) {
-                return Ok(false);
+            {
+                return Ok(true);
             }
-            Ok(head
-                .column_of(blocker)?
-                .is_some_and(|column| queue.released_columns.contains(&column)))
+            card_released(&row.record.card)
         }
+        Some(WorkNodeKind::Card) => card_released(blocker),
         Some(WorkNodeKind::Question) => Ok(head.ids_contains(blocker)
             && !head.sources_into(blocker, WorkEdgeKind::Answers).is_empty()),
         _ => Ok(false),
@@ -1051,10 +1061,13 @@ impl<'a> QueueWrite<'a> {
             .state_of(&chosen.record)
             .is_some_and(|state| state.means == QueueStateMeans::Active);
         // Started work cannot be reported as started again, so its line says so.
-        let (lead, report_when) = if started {
-            ("Work already started, now for", "it finishes or stops")
+        let (lead, report_start) = if started {
+            ("Work already started, now for", "")
         } else {
-            ("Next work for", "you start")
+            (
+                "Next work for",
+                ", then hylla_assignment_report when you start",
+            )
         };
         // A session pinned to one card reaches no queue tool, and its line
         // cannot know that, so it says what such a session does instead. It tells
@@ -1065,8 +1078,10 @@ impl<'a> QueueWrite<'a> {
             &chosen.record.card,
             format!(
                 "{lead} {current}: {title}. Assignment {}, version {generation}. Call \
-                 hylla_board_next to read it, then hylla_assignment_report when {report_when}. \
-                 A session without those tools tells {}.",
+                 hylla_board_next to read it{report_start}. When it is done, move its card to \
+                 Done with hylla_card_move: that finishes it. Report it finished instead on a \
+                 standing card or one others still work on. A session without those tools \
+                 tells {}.",
                 chosen.id,
                 self.rules.queue.escalation_name(self.rules.names)
             ),
@@ -1160,7 +1175,8 @@ impl<'a> QueueWrite<'a> {
     }
 
     /// Hands over what each agent `node` held does next: an agent waiting on
-    /// `node` once it has finished, and any agent whose work is on `node`, wherever
+    /// `node` once it has finished, an agent waiting on a duty on `node` that the
+    /// card's place has released, and any agent whose work is on `node`, wherever
     /// that card went or if it is gone. Its place holds that work just as a blocker
     /// does, and a card arriving or leaving may change what comes next. What each
     /// is owed decides the line, so a release said twice sends one, and work stopped
@@ -1182,13 +1198,27 @@ impl<'a> QueueWrite<'a> {
         let finished = BadCard::PassedOver
             .judge(released(&view, node))?
             .unwrap_or(false);
+        // A duty on `node` that its card's place has released frees what waits on it.
+        let mut freed = Vec::new();
+        for row in rows.values().filter(|row| row.record.card == *node) {
+            if BadCard::PassedOver
+                .judge(released(&view, &row.id))?
+                .unwrap_or(false)
+            {
+                freed.push(row.id.clone());
+            }
+        }
         let mut held: Vec<String> = Vec::new();
         for row in rows.values() {
             let record = &row.record;
             let Some(assignee) = &record.assignee else {
                 continue;
             };
-            if (finished && record.blocked_by.contains(node)) || record.card == *node {
+            let waits_on_freed = record.blocked_by.iter().any(|b| freed.contains(b));
+            if (finished && record.blocked_by.contains(node))
+                || waits_on_freed
+                || record.card == *node
+            {
                 let current = self.rules.names.current(assignee).to_owned();
                 if !held.contains(&current) {
                     held.push(current);
@@ -1199,6 +1229,31 @@ impl<'a> QueueWrite<'a> {
             self.hand_over(&who, cause)?;
         }
         Ok(())
+    }
+
+    /// Hands over what `who`'s report of `id`, already placed in this write in a
+    /// state that `means` so, leaves to do: settles the queue, hands `who` its next
+    /// work when the report finished or stopped `id`, and releases what waited on a
+    /// finished `id`. `source` is the report's own version, which each line names.
+    /// Answers the cause of the release, for [`Self::hand_over_stopped`] to run
+    /// once every report of this write is placed and followed.
+    pub(crate) fn follow_report(
+        &mut self,
+        id: &NodeId,
+        who: &str,
+        means: QueueStateMeans,
+        source: QueueEventSource,
+    ) -> Result<Cause, WorkError> {
+        self.settle()?;
+        if matches!(means, QueueStateMeans::Finished | QueueStateMeans::Held) {
+            let mut stopped = Cause::new(QueueTrigger::Finished, who, Some(source.clone()));
+            self.hand_over(who, &mut stopped)?;
+        }
+        let mut freed = Cause::new(QueueTrigger::Released, who, Some(source));
+        if means == QueueStateMeans::Finished {
+            self.release(id, &mut freed)?;
+        }
+        Ok(freed)
     }
 
     /// Every row this write changed that is already on the board, as its
@@ -1518,7 +1573,8 @@ impl WorkGraph {
     }
 
     /// A view of the assignment rows in `stored`, and the cards, blockers and last
-    /// lines of the `rows` that `who` holds.
+    /// lines of the `rows` that `who` holds, with the card of each duty they wait
+    /// on, since that card's place can release the duty.
     async fn narrow_view(
         &self,
         who: &str,
@@ -1545,6 +1601,11 @@ impl WorkGraph {
                     .cloned(),
             );
             facts.extend(row.record.offer.iter().map(|offer| offer.line.clone()));
+            facts.extend(
+                rows.iter()
+                    .filter(|blocker| row.record.blocked_by.contains(&blocker.id))
+                    .map(|blocker| blocker.record.card.clone()),
+            );
         }
         self.narrow_head(stored, facts.into_iter().collect(), at)
             .await
@@ -1627,6 +1688,8 @@ impl WorkGraph {
         rules: QueueRules<'_>,
     ) -> Result<Vec<Assignment>, WorkError> {
         rules.check_writes_for_agents()?;
+        // A row waiting on a duty on `blocker` is reached through that duty's own row,
+        // which stands on `blocker`, so it touches it too.
         let mut touches = false;
         let mut unreadable = Vec::new();
         for row in self.assignment_rows().await? {
@@ -1919,15 +1982,7 @@ impl WorkGraph {
 
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.place(next);
-        write.settle()?;
-        if matches!(to.means, QueueStateMeans::Finished | QueueStateMeans::Held) {
-            let mut stopped = Cause::new(QueueTrigger::Finished, &current, Some(source.clone()));
-            write.hand_over(&current, &mut stopped)?;
-        }
-        let mut freed = Cause::new(QueueTrigger::Released, &current, Some(source));
-        if to.means == QueueStateMeans::Finished {
-            write.release(id, &mut freed)?;
-        }
+        let mut freed = write.follow_report(id, &current, to.means, source)?;
         write.hand_over_stopped(&mut freed)?;
         if let Some(after_read) = after_read {
             after_read().await;
@@ -1945,6 +2000,188 @@ impl WorkGraph {
             }
             Err(other) => Err(other),
         }
+    }
+
+    /// What `by`'s move of `card` into a releasing column finishes, when the move
+    /// speaks for `speaks_for`: every duty of that session on the card that is not
+    /// finished, each as that session's own report of the queue's first finished
+    /// state would, with what each finish frees. `None` when that session has no
+    /// unfinished duty there, which costs a read of the card's own duties alone.
+    /// Nothing is written: the move lands the parts in its own write.
+    ///
+    /// # Errors
+    /// [`WorkError::BadAssignment`] when `by` is not `speaks_for` while that session
+    /// has unfinished work on the card, when one of its duties there cannot finish,
+    /// for a queue that declares no finished state, or for a person's sight; a row on
+    /// the board that cannot be read, as a report refuses one; a malformed row or
+    /// storage failure.
+    pub(crate) async fn finish_on_move(
+        &self,
+        card: &NodeId,
+        by: &str,
+        speaks_for: &str,
+        rules: QueueRules<'_>,
+    ) -> Result<Option<MoveFinish>, WorkError> {
+        let unfinished = |record: &AssignmentRecord| {
+            record.card == *card
+                && record
+                    .assignee
+                    .as_deref()
+                    .is_some_and(|name| rules.same(name, speaks_for))
+                && rules
+                    .state_of(record)
+                    .is_none_or(|state| state.means != QueueStateMeans::Finished)
+        };
+        let mut any = false;
+        for node in self.assignment_nodes_on(card).await? {
+            if let Ok(row) = crate::decode(&node).and_then(assignment_of) {
+                any |= unfinished(&row.record);
+            }
+        }
+        if !any {
+            return Ok(None);
+        }
+        let held = rules.names.current(speaks_for).to_owned();
+        if !rules.same(by, speaks_for) {
+            return Err(WorkError::BadAssignment {
+                reason: format!(
+                    "author {by} is not this serve's name {held}, which has unfinished work on \
+                     this card; move it as {held}"
+                ),
+            });
+        }
+        let finished = rules
+            .queue
+            .states
+            .iter()
+            .find(|state| state.means == QueueStateMeans::Finished)
+            .ok_or_else(|| WorkError::BadAssignment {
+                reason: "the board's queue declares no finished state, so no duty on this card \
+                         can finish"
+                    .to_owned(),
+            })?;
+        let head = self.queue_view(&[]).await?;
+        let mut write = QueueWrite::new(self, &head, rules)?;
+        let rows = assignments_in(&head)?;
+        let mine: Vec<&Assignment> = rows
+            .values()
+            .filter(|row| unfinished(&row.record))
+            .collect();
+        if mine.is_empty() {
+            return Ok(None);
+        }
+        let view = View {
+            head: &head,
+            rules,
+            rows: &rows,
+        };
+        for row in &mine {
+            may_report(&view, by, &row.record, finished)
+                .map_err(|refused| cannot_finish(&view, by, row, refused))?;
+        }
+        let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
+        let author = Author::new(by)?;
+        let mut sources = Vec::new();
+        for row in &mine {
+            let mut next = head.node(&row.id)?;
+            let record = next.assignment.as_mut().ok_or_else(|| WorkError::Corrupt {
+                id: row.id.clone(),
+                reason: "an assignment node carries no record".to_owned(),
+            })?;
+            record.state = finished.name.clone();
+            record.note = None;
+            record.held_by = None;
+            record.started_by = None;
+            record.at.clone_from(&at);
+            next.author = author.clone();
+            next.uuid = Uuid::new_v4();
+            sources.push(QueueEventSource {
+                node: row.id.clone(),
+                version: next.uuid,
+            });
+            write.place(next);
+        }
+        // Each finish frees under its own row's version, so each line names its own.
+        let mut freed = None;
+        for source in sources {
+            let id = source.node.clone();
+            freed = Some(write.follow_report(&id, &held, QueueStateMeans::Finished, source)?);
+        }
+        if let Some(freed) = &mut freed {
+            write.hand_over_stopped(freed)?;
+        }
+        let finished = mine.iter().map(|row| row.id.clone()).collect();
+        Ok(Some(MoveFinish {
+            parts: write.into_parts()?,
+            finished,
+        }))
+    }
+}
+
+/// What a move by a duty's assignee into a releasing column finishes, as
+/// parts the move's own write lands.
+pub(crate) struct MoveFinish {
+    /// The finished rows and what goes with them.
+    pub(crate) parts: WriteParts,
+    /// The duties it finishes, in id order.
+    pub(crate) finished: Vec<NodeId>,
+}
+
+/// The refusal of a move that cannot finish `row`, which `who` holds, in words that
+/// name the row, why, and what to do: `refused` is what [`may_report`] said.
+fn cannot_finish(view: &View<'_>, who: &str, row: &Assignment, refused: WorkError) -> WorkError {
+    let WorkError::BadAssignment { reason } = refused else {
+        return refused;
+    };
+    let record = &row.record;
+    let report_then = |why: &str| {
+        format!("{why}. Report it with hylla_assignment_report, then move the card again.")
+    };
+    let why = match view.rules.state_of(record).map(|state| state.means) {
+        Some(QueueStateMeans::Waiting) => {
+            "it was never started. Report it started with hylla_assignment_report, then move \
+             the card again."
+                .to_owned()
+        }
+        Some(QueueStateMeans::Held) => match record.held_by.as_deref() {
+            Some(holder) if view.rules.same(holder, who) => {
+                "it is on hold by you. Report it started with hylla_assignment_report, then \
+                 move the card again."
+                    .to_owned()
+            }
+            holder => {
+                let holder = holder.unwrap_or("someone else");
+                format!(
+                    "it is on hold by {holder}, and only {holder} can lift the hold. Ask \
+                     {holder} to lift it, then move the card again."
+                )
+            }
+        },
+        Some(QueueStateMeans::Active) => match open_blockers(view, record) {
+            Ok(Some(QueueWait::Blocked {
+                by,
+                out_of_sight,
+                gone,
+            })) => {
+                let open = by.len() + out_of_sight + gone.len();
+                let noun = if open == 1 { "thing" } else { "things" };
+                let named = if by.is_empty() {
+                    String::new()
+                } else {
+                    let names: Vec<&str> = by.iter().map(NodeId::as_str).collect();
+                    format!(", among them {}", names.join(", "))
+                };
+                format!(
+                    "it still waits on {open} open {noun}{named}. Move the card again once \
+                     they are done."
+                )
+            }
+            _ => report_then(&reason),
+        },
+        _ => report_then(&reason),
+    };
+    WorkError::BadAssignment {
+        reason: format!("assignment {} on this card cannot finish: {why}", row.id),
     }
 }
 
@@ -2281,6 +2518,21 @@ mod look_tests {
         let started = l.report("r3", &blocker, QueueStateMeans::Active).await;
         l.report("r3", &started, QueueStateMeans::Finished).await;
         assert_eq!(l.owed_on_both("r4").await, Some(row.id), "the assignment");
+
+        let unfinished_on = l.ready_card("unfinished-on").await;
+        let unfinished = l.row(&unfinished_on, "r7", Vec::new()).await;
+        let on_its_card = l.ready_card("on-its-card").await;
+        let row = l.row(&on_its_card, "r8", vec![unfinished.id.clone()]).await;
+        assert_eq!(
+            l.owed_on_both("r8").await,
+            None,
+            "control: its card is open"
+        );
+        l.work
+            .move_card(&unfinished_on, orch(), "done", &columns())
+            .await
+            .expect("moved");
+        assert_eq!(l.owed_on_both("r8").await, Some(row.id), "the duty's card");
 
         let open_step = l.step("open-step", "backlog").await;
         let on_open_step = l.ready_card("on-open-step").await;

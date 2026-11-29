@@ -331,7 +331,8 @@ pub struct BoardQueue {
     pub states: Vec<QueueState>,
     /// Columns a card must be in for its assignments to be handed out.
     pub eligible_columns: Vec<String>,
-    /// Columns that release whatever names the card as its blocker.
+    /// Columns that release whatever names the card as its blocker, and whatever waits on a
+    /// duty on that card.
     pub released_columns: Vec<String>,
     /// Whole seconds an addressed item may wait unread before its owner counts
     /// as quiet, and with no word from them before they show no signal.

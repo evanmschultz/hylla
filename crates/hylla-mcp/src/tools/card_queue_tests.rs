@@ -1373,3 +1373,104 @@ async fn card_duties_a_duty_row_that_cannot_be_read_is_counted() {
     let text = serde_json::to_string(&card).expect("json");
     assert!(text.contains("\"duties_unreadable\":1"), "{text}");
 }
+
+/// A serve's move of its own card to Done finishes its started duty there, by the move
+/// tool and by a batch's move, and says so. A serve whose name the queue holds, with no
+/// lock on it, speaks for no one, so its move finishes nothing.
+/// Red: in `apply_move`, pass no `speaks_for`; or in `move_speaks_for`, drop the
+/// holder check.
+#[tokio::test]
+async fn a_serves_move_to_done_finishes_its_own_started_duty() {
+    let board = Board::new().await;
+    let queue = shipped_board_queue().expect("the seed");
+    let sight = Sight::new(Reader::Agent, BTreeSet::new());
+    let names = no_aliases();
+    let rules = QueueRules {
+        queue: &queue,
+        sight: &sight,
+        names: &names,
+    };
+    let started = queue
+        .states
+        .iter()
+        .find(|state| state.means == QueueStateMeans::Active)
+        .expect("declared")
+        .name
+        .clone();
+    let work = board.work().await;
+    let start = async |row: hylla_work::Assignment, who: &str| {
+        work.assignment_report(who, &row.id, row.version, &started, None, rules, &limits())
+            .await
+            .expect("started")
+    };
+    let finished_now = async |id: &NodeId| {
+        let state = work
+            .node(id)
+            .await
+            .expect("row")
+            .assignment
+            .expect("a row")
+            .state;
+        queue.state(&state).expect("declared").means == QueueStateMeans::Finished
+    };
+    let moved = |key: &str, author: &str| CardMoveParams {
+        card_key: key.to_owned(),
+        author: author.to_owned(),
+        column: "done".to_owned(),
+        position: None,
+        ask: None,
+    };
+
+    let alone = board.card("alone", "ready").await;
+    let row = board.assign(&alone, None, "b-an1", Vec::new(), None).await;
+    let row = start(row, "b-an1").await;
+    let serve = board.serve_as("b-an1", None).await;
+    let out = serve
+        .run_card_move(moved("alone", "b-an1"))
+        .await
+        .expect("moved");
+    assert_eq!(out.finished, Some(vec![row.id.to_string()]));
+    assert!(finished_now(&row.id).await, "the duty finished");
+
+    let batched = board.card("batched", "ready").await;
+    let row = board
+        .assign(&batched, None, "b-an1", Vec::new(), None)
+        .await;
+    let row = start(row, "b-an1").await;
+    let out = serve
+        .run_board_batch(BoardBatchParams {
+            author: "b-an1".to_owned(),
+            items: vec![BoardBatchItem::Move {
+                card_key: "batched".to_owned(),
+                column: "done".to_owned(),
+                position: None,
+                ask: None,
+            }],
+        })
+        .await
+        .expect("the batch lands");
+    let item = out.items.into_iter().next().expect("the item");
+    assert_eq!(item.status, BatchItemStatus::Landed, "{item:?}");
+    match item.result {
+        Some(BatchItemResult::Moved(moved)) => {
+            assert_eq!(moved.finished, Some(vec![row.id.to_string()]));
+        }
+        other => panic!("not a move: {other:?}"),
+    }
+    assert!(finished_now(&row.id).await, "the batched duty finished");
+
+    let held = board.card("held-name", "ready").await;
+    let row = board.assign(&held, None, "orch", Vec::new(), None).await;
+    let row = start(row, "orch").await;
+    let out = board
+        .serve_as("orch", None)
+        .await
+        .run_card_move(moved("held-name", "orch"))
+        .await
+        .expect("moved");
+    assert_eq!(
+        out.finished, None,
+        "a serve not holding its name speaks for no one"
+    );
+    assert!(!finished_now(&row.id).await, "the duty stopped, unfinished");
+}

@@ -2959,6 +2959,10 @@ pub struct CardMoveOutput {
     pub actor: String,
     /// Whether the move wrote a column change or an order and history line.
     pub changed: bool,
+    /// The duties this move finished in its own write, by id: this serve's own
+    /// unfinished work on the card, moved to a releasing column such as Done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Vec<String>>,
 }
 
 /// One declared column as an agent reads it.
@@ -6847,9 +6851,16 @@ impl HyllaServer {
             None
         };
         self.plan_columns(plan, TOOL).await?;
+        let speaks_for = self.move_speaks_for(TOOL).await;
         let moved = self
             .board_for(TOOL)?
-            .place_outcome(&card, &step.author, &step.column, step.position)
+            .place_outcome_speaking(
+                &card,
+                &step.author,
+                speaks_for.as_ref(),
+                &step.column,
+                step.position,
+            )
             .await
             .map_err(|source| CardToolError::board(TOOL, source))?;
         let needs_you = match asking {
@@ -6868,9 +6879,12 @@ impl HyllaServer {
             ),
             None => None,
         };
+        let finished = (!moved.finished.is_empty())
+            .then(|| moved.finished.iter().map(ToString::to_string).collect());
         Ok(CardMoveOutput {
             actor: moved.actor.as_str().to_owned(),
             changed: moved.changed,
+            finished,
             state: CardStateOutput {
                 queue_push_failed: moved.queue_push_failed,
                 ..card_state(step.card_key, moved.card, needs_you)
@@ -7344,6 +7358,20 @@ impl HyllaServer {
             return Err(self.holder_not_bound(tool, declared));
         }
         Ok(())
+    }
+
+    /// The session a move speaks for: this serve's channel author, when the report's
+    /// own holder check would let it report. A serve with no channel, or no queue
+    /// declared, speaks for no one, and its move stops work as any other move does.
+    async fn move_speaks_for(&self, tool: &'static str) -> Option<Author> {
+        let channel = self.board_channel.as_ref()?;
+        let declared = self.queue_declared(tool).await.ok()?;
+        let who = channel.author();
+        let holds = declared.queue.holds(&declared.names, who.as_str());
+        if holds && !self.serve_is_holder(&declared) {
+            return None;
+        }
+        Some(who.clone())
     }
 
     /// Whether this serve is one the queue's holders write through
@@ -10606,7 +10634,7 @@ impl HyllaServer {
     /// Moves a board card to a declared column, at a place in its order.
     #[tool(
         name = "hylla_card_move",
-        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask."
+        description = "Moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A serve that holds a corpus authority, or that is pinned to one card, cannot call it. A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask. A move to Done, or another releasing column, by a serve with a board channel finishes that serve's own started duties on the card in the same write, frees the work that waited on them, and lists them in finished. It finishes nothing when the board's queue cannot be read or its names do not agree, or when the serve's name is one the queue holds and the serve is not the holder's own. When the serve has unfinished duties on the card, one that was never started, is on hold, or still waits on a blocker refuses the move, and so does an author other than the serve's own name. A move by anyone else stops the duties on the card, and the work that waited on them is freed."
     )]
     async fn hylla_card_move_tool(
         &self,
