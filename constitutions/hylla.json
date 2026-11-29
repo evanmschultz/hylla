@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "44ad3e92fb468ba8ddb7db5acb538d4f066008d3f6895e7fdeea97006ee91c3e",
+  "digest": "a96f1fcd9306e7cbabfe88238a3cc9fcd1dc60983348864db91897cf3bc361bb",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -39,7 +39,7 @@
         {
           "id": "shared-make-every-surface-accessible-and-seen",
           "title": "shared: make every surface accessible and seen",
-          "body": "Keep text scannable; offer detail on request. Default to about 80% ASD-STE100, never overriding the user's instruction files.\n\nMeet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.\n\nNo agent accepts a surface it has not run and used in the real app or simulator, as a person would. Read every screenshot and judge design as well as accessibility. A green suite is not visual acceptance. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release; running and seeing every surface does not wait.",
+          "body": "Keep text scannable; offer detail on request. Default to about 80% ASD-STE100, never overriding the user's instruction files.\n\nMeet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.\n\nEvery UI piece gets one real-app check before it lands: one agent its card names runs and uses it in the real app or simulator, as a person would, reads every screenshot and judges design as well as accessibility. Vitest and the browser suite on the real core accept UI logic. A green suite is not the real-app check. A change that reaches native code, UI or not (the bridge, windows, drag and drop, the clipboard, a native plugin), is accepted only in the real app or simulator. A full real-app pass over every surface runs before release. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release; the real-app check does not wait.",
           "source": "card constitution-shared-accessibility-draft"
         },
         {
@@ -57,7 +57,7 @@
         {
           "id": "shared-keep-owned-work-in-its-true-state",
           "title": "shared: keep owned work in its true state",
-          "body": "Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling.\n\nNo agent sits idle behind a block. Tell orch2 the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch2. Orch2 reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.\n\nAn agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to orch and orch2: \"stopped by the developer's hand, waiting for his word\". It starts no work after that until he speaks in its terminal. This stop is not a block: orch2 dispatches nothing for it.\n\nArchive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.\n\nArchive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite a title or body the developer wrote without his yes; comment instead.",
+          "body": "Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling.\n\nNo agent sits idle behind a block. Tell your orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for your orch. The orch that owns the queue row reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.\n\nAn agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to every orch: \"stopped by the developer's hand, waiting for his word\". It starts no work after that until he speaks in its terminal. This stop is not a block: no orch dispatches work for it.\n\nArchive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.\n\nArchive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite a title or body the developer wrote without his yes; comment instead.",
           "source": "card constitution-shared-state-draft"
         },
         {
@@ -254,7 +254,7 @@
         {
           "id": "orch-declare-model-routing-and-report-the-actual-model",
           "title": "Orch: declare model routing and report the actual model",
-          "body": "Use Opus by default; Sonnet only for a simple read-only lookup/count/known file. When unsure, Opus; never haiku or luna. Apply the ruled OpenAI-family exceptions for builder/research lanes. Report actual routing, not a requested model label. Independent checks stay in the lane's family unless ruled otherwise.",
+          "body": "Set each helper's model by its task, as AGENTS.md says; never luna. Apply the ruled OpenAI-family exceptions for builder/research lanes. Report actual routing, not a requested model label. Independent checks stay in the lane's family unless ruled otherwise.",
           "source": "card constitution-orch-model-draft"
         },
         {
@@ -307,13 +307,13 @@
         {
           "id": "builder-run-meaningful-work-as-workflows",
           "title": "Builder: run meaningful work as Claude Code workflows",
-          "body": "A builder may hold several related cards and stays until all are closed and the verifier approves. Tests run once: report their result on the card so the verifier reads it, not runs it again.",
+          "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. A builder may hold several related cards and stays until all are closed and the verifier approves. Tests run once: report their result on the card so the verifier reads it, not runs it again.",
           "source": "card q-clean-up-13-of-14-2026-11-15"
         },
         {
           "id": "builder-run-the-gates-lint-job-before-a-ready-call",
-          "title": "Builder: run the gate's lint job before a ready call",
-          "body": "Before you tell orch your branch is ready (the ready call), commit everything, then run the gate's lint job on that commit as a heavy run, started the way the machine file says: `cargo xtask ci-job lint`. If you commit again, run it again. In the ready call, name the commit it passed on.",
+          "title": "Builder: run the gate's lint job and the touched tests before a ready call",
+          "body": "Before you tell orch your branch is ready (the ready call), commit everything, then run the gate's lint job on that commit as a heavy run, started the way the machine file says: `cargo xtask ci-job lint`, and the tests of the code you touched. If you commit again, run them again. In the ready call, name the commit they passed on and which tests ran. The gate runs the heavier jobs.",
           "source": "developer's yes to retro.3 on card q-retro-fable4-one-proposal-2026-11-21"
         }
       ]
@@ -412,7 +412,7 @@
         {
           "id": "verifier-send-each-finding-to-its-party",
           "title": "Verifier: send each finding to its party",
-          "body": "Post a verdict on the piece's card, to the builder and orch. A finding the builder or orch can settle stays there. A finding only the developer can rule goes on your own Q card, linked on the piece's card; orch2 adds its view there. A slow, unsafe or core-breaking finding blocks the piece.",
+          "body": "Post a verdict on the piece's card, to the builder and orch. A finding the builder or orch can settle stays there. A finding only the developer can rule goes on your own Q card, linked on the piece's card; your orch adds its view there. A slow, unsafe or core-breaking finding blocks the piece.",
           "source": "developer, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca (answers 3 and 5); shared rule \"verifiers read main as work goes on\"; the MVP order"
         }
       ]
@@ -624,7 +624,7 @@
         {
           "id": "test-use-physical-devices-only-in-an-agreed-window",
           "title": "test: use physical devices only in an agreed window",
-          "body": "Simulator first. Physical iPhone/iPad testing needs the agreed bounded window or a specific request; touch only Hylla screens. iOS changes check iPad as well as iPhone.",
+          "body": "Simulator before a physical device. Physical iPhone/iPad testing needs the agreed bounded window or a specific request; touch only Hylla screens. By default an iOS change is proved by the Rust tests on the Mac and the phone-sized browser specs. Use the simulator for a change to a native plugin or the Keychain. Check the iPad simulator for a layout change and before each TestFlight upload.",
           "source": "card skill-test-devices-draft"
         },
         {
@@ -642,7 +642,7 @@
         {
           "id": "test-report-skips-and-measurement-limits-honestly",
           "title": "test: report skips and measurement limits honestly",
-          "body": "Unable to run means SKIP, not PASS. Required real prerequisites fail when missing. Report actual counts, logs and omitted coverage. Report binary size without a size veto; unused or duplicate dependencies require recorded reasons.\n\nUntil MVP (card order-mvp-edge-cases-never-block-2026-11-04), a rare-edge test is turned off only as a declared skip with the reason \"turn back on and fix once the feature is built; card <key>\": Rust `#[ignore = \"…\"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. It counts as SKIP, never PASS. Some tiers fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL fail a skip. There, stop and tell orch and orch2; never bypass the tier. If the fix needs a cut, you and orch2 bring it to the developer on your Q card. Never turn off a foundation test or a test of normal core behaviour. Never hide an unlikely race by raising a timeout. Run the mapped tier and show the gate stays green.",
+          "body": "Unable to run means SKIP, not PASS. Required real prerequisites fail when missing. Report actual counts, logs and omitted coverage. Report binary size without a size veto; unused or duplicate dependencies require recorded reasons.\n\nUntil MVP (card order-mvp-edge-cases-never-block-2026-11-04), a rare-edge test is turned off only as a declared skip with the reason \"turn back on and fix once the feature is built; card <key>\": Rust `#[ignore = \"…\"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. It counts as SKIP, never PASS. Some tiers fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL fail a skip. There, stop and tell your orch; never bypass the tier. If the fix needs a cut, you and your orch bring it to the developer on your Q card. Never turn off a foundation test or a test of normal core behaviour. Never hide an unlikely race by raising a timeout. Run the mapped tier and show the gate stays green.",
           "source": "card skill-test-skip-draft"
         },
         {
@@ -676,13 +676,13 @@
         {
           "id": "fe-accept-the-seen-design-and-accessible-defaults",
           "title": "FE: accept the seen design and accessible defaults",
-          "body": "Apply the shared rule \"make every surface accessible and seen\" in component defaults. Use the developer's wanted/unwanted visual anchors; show a real before/after and resolve the needed style decision before a broad sweep.\n\nCover reached desktop/phone/iPad layouts. Corpus-scale graph/performance claims need real inputs and retained raw evidence. State when loopback preview does not cover shipped packaging.",
+          "body": "Apply the shared rule \"make every surface accessible and seen\" in component defaults. Use the developer's wanted/unwanted visual anchors; show a real before/after and resolve the needed style decision before a broad sweep.\n\nCover reached desktop and phone layouts, and the iPad as the test skill's device rule says. Corpus-scale graph/performance claims need real inputs and retained raw evidence. State when loopback preview does not cover shipped packaging.",
           "source": "card skill-fe-accept-draft"
         },
         {
           "id": "fe-check-entropy-and-retained-behaviour",
           "title": "FE: check entropy and retained behaviour",
-          "body": "Every surface lane includes real app/simulator entropy: careless actions, errors, relaunch, persisted data and retained working behaviour. Each failure needs a reproducing test and owned fix. Whole-app sweep runs before release.\n\nFollow test capture/device/cleanup children rather than alternate host instruments. Re-map cross-layer consumers in the independent check.",
+          "body": "The real-app check of a UI piece includes entropy: careless actions, errors, relaunch, persisted data and retained working behaviour. Each failure needs a reproducing test and owned fix.\n\nFollow test capture/device/cleanup children rather than alternate host instruments. Re-map cross-layer consumers in the independent check.",
           "source": "card skill-fe-entropy-draft"
         }
       ]
