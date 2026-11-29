@@ -1041,6 +1041,9 @@ fn check_cargo(args: &[&str]) -> Result<(), Denied> {
             | "--no-default-features"
             | "--release" => false,
             "--no-fail-fast" | "--no-run" if testing => false,
+            // It picks the doctests. Rustdoc compiles each one in libtest's test threads,
+            // outside the jobs cap, as a plain `cargo test` already does.
+            "--doc" if sub == Sub::Test => false,
             "-p" | "--package" | "--bin" | "--test" | "--features" => true,
             // It only widens which tests run past the profile's default filter.
             "--ignore-default-filter" if sub == Sub::Nextest => false,
@@ -2551,6 +2554,32 @@ mod tests {
         }
         let why = denied_argv(&["cargo", "build", "--locked", "--no-run"]);
         assert!(why.contains(r#"flag "--no-run" is not allowed"#), "{why}");
+    }
+
+    #[test]
+    fn doc_is_admitted_for_cargo_test_only_and_still_needs_the_lock_flag() {
+        let argv = ["cargo", "test", "--locked", "--doc", "-p", "x"];
+        let admitted = check(&config(), &request(&argv), &facts()).unwrap();
+        assert_eq!(admitted.args, ["test", "--locked", "--doc", "-p", "x"]);
+        for argv in [
+            &["cargo", "build", "--locked", "--doc"][..],
+            &["cargo", "check", "--locked", "--doc"],
+            &["cargo", "clippy", "--locked", "--doc"],
+            &["cargo", "doc", "--locked", "--doc"],
+            &["cargo", "nextest", "run", "--locked", "--doc"],
+        ] {
+            let why = denied_argv(argv);
+            assert!(
+                why.contains(r#"flag "--doc" is not allowed"#),
+                "{argv:?}: {why}"
+            );
+        }
+        let why = denied_argv(&["cargo", "test", "--doc", "-p", "x"]);
+        assert!(why.contains("needs --locked"), "{why}");
+        let why = denied_argv(&["cargo", "test", "--locked", "--doc=1"]);
+        assert!(why.contains("takes no value"), "{why}");
+        let why = denied_argv(&["cargo", "test", "--locked", "--doc", "--docs"]);
+        assert!(why.contains(r#"flag "--docs" is not allowed"#), "{why}");
     }
 
     #[test]
