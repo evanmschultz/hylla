@@ -7,8 +7,10 @@
 # {{ repo_path }} names, whether the worktree is still listed. It deletes only the folder claim
 # made and that folder's -tauri and -mobile siblings (xtask's targets for the two Tauri crates),
 # and only when the worktree folder is gone and git no longer lists it. It refuses a folder whose
-# owner marker names another worktree. worktrunk runs post-remove in the background, so a refusal
-# is not shown where wt remove ran.
+# owner marker names another worktree. It also refuses, whole and before any delete, when one is
+# on the keep list, when lsof shows a file open in one, or when lsof cannot be run. A sibling whose
+# delete fails leaves the build folder and its marker. worktrunk runs post-remove in the
+# background, so a refusal is not shown where wt remove ran.
 #
 # A build folder made before its worktree was claimed has no owner marker, so claim and release
 # both refuse it. `hylla-build claim --adopt <worktree> --repo <repo>`, run by hand, marks it for

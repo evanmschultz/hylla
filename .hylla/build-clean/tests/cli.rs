@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::process::Command;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use common::{BIN, Fixture, isolate, run_ok, size_of, stderr, stdout};
 use hylla_build_clean::{
     Error, OWNER_MARKER, OpenFiles, ROOT_MARKER, ScratchRoot, adopt, claim, release,
@@ -99,16 +99,157 @@ fn release_also_deletes_the_tauri_and_mobile_siblings_and_no_other_worktrees_fol
 
     // With the folder already gone, a sibling left behind still goes.
     fs::create_dir_all(&tauri).expect("tauri again");
-    let again = release(&fx.scratch(), &gone, &fx.repo).expect("release again");
+    let again = release(&fx.scratch(), &gone, &fx.repo, &no_open_files).expect("release again");
     assert_eq!(again.len(), 1, "{again:?}");
     assert_eq!(again[0].folder, tauri);
 
     // A sibling that carries a marker is some other worktree's claimed folder.
     fs::create_dir_all(&tauri).expect("tauri marked");
     fx.mark(&tauri, &fx.base.join("someone-else"));
-    let none = release(&fx.scratch(), &gone, &fx.repo).expect("release marked");
+    let none = release(&fx.scratch(), &gone, &fx.repo, &no_open_files).expect("release marked");
     assert!(none.is_empty(), "{none:?}");
     assert!(tauri.is_dir(), "a marked sibling was deleted");
+}
+
+/// A removed worktree's marked build folder and its unmarked `-tauri` sibling, one file in each.
+fn released_pair(fx: &Fixture, branch: &str) -> (Utf8PathBuf, Utf8PathBuf, Utf8PathBuf) {
+    let worktree = fx.wt_create(branch);
+    let folder = fx.folder(&worktree);
+    let tauri = fx
+        .root
+        .join(format!("{}-tauri", folder.file_name().expect("name")));
+    fs::write(folder.join("artifact.bin"), vec![6u8; 16]).expect("artifact");
+    fs::create_dir_all(tauri.join("debug")).expect("tauri");
+    fs::write(tauri.join("debug/app"), vec![8u8; 24]).expect("tauri artifact");
+    fx.wt_remove(branch);
+    (worktree, folder, tauri)
+}
+
+fn assert_pair_untouched(folder: &Utf8Path, tauri: &Utf8Path) {
+    assert!(folder.join(OWNER_MARKER).is_file(), "the marker is gone");
+    assert!(
+        folder.join("artifact.bin").is_file(),
+        "the folder lost a file"
+    );
+    assert!(tauri.join("debug/app").is_file(), "the sibling lost a file");
+}
+
+#[test]
+fn release_deletes_nothing_when_the_folder_or_a_sibling_is_in_use() {
+    let fx = Fixture::new();
+    let (worktree, folder, tauri) = released_pair(&fx, "busy");
+    for busy in [&folder, &tauri] {
+        let open = |f: &Utf8Path| {
+            if f == busy {
+                OpenFiles::Some("pids 1".to_owned())
+            } else {
+                OpenFiles::Clear
+            }
+        };
+        assert!(
+            matches!(
+                release(&fx.scratch(), &worktree, &fx.repo, &open),
+                Err(Error::InUse(f, who)) if f == *busy && who == "pids 1"
+            ),
+            "{busy}"
+        );
+        assert_pair_untouched(&folder, &tauri);
+    }
+}
+
+#[test]
+fn release_deletes_nothing_when_the_folder_or_a_sibling_cannot_be_checked_for_open_files() {
+    let fx = Fixture::new();
+    let (worktree, folder, tauri) = released_pair(&fx, "unsure");
+    for unsure in [&folder, &tauri] {
+        let unknown = |f: &Utf8Path| {
+            if f == unsure {
+                OpenFiles::Unknown("lsof missing".to_owned())
+            } else {
+                OpenFiles::Clear
+            }
+        };
+        assert!(
+            matches!(
+                release(&fx.scratch(), &worktree, &fx.repo, &unknown),
+                Err(Error::OpenCheckFailed(f, why)) if f == *unsure && why == "lsof missing"
+            ),
+            "{unsure}"
+        );
+        assert_pair_untouched(&folder, &tauri);
+    }
+}
+
+#[test]
+fn the_binary_refuses_to_release_while_a_file_in_a_sibling_is_open() {
+    let fx = Fixture::new();
+    let (worktree, folder, tauri) = released_pair(&fx, "held");
+    let args = ["release", worktree.as_str(), "--repo", fx.repo.as_str()];
+
+    // Through the binary, which runs the real `lsof +D`: this test needs lsof on the path.
+    let held = fs::File::open(tauri.join("debug/app")).expect("open");
+    let out = fx.bin_rooted(&args);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains(&format!("{tauri} has files open in it")),
+        "{}",
+        stderr(&out)
+    );
+    assert_pair_untouched(&folder, &tauri);
+
+    // Control: with the file closed, the same call deletes both.
+    drop(held);
+    let out = fx.bin_rooted(&args);
+    assert!(out.status.success(), "{}", stderr(&out));
+    for dir in [&folder, &tauri] {
+        assert!(fs::symlink_metadata(dir).is_err(), "{dir} survived");
+    }
+}
+
+#[test]
+fn release_refuses_a_name_on_the_keep_list_with_or_without_its_folder() {
+    let fx = Fixture::new();
+    for name in ["main", "wt-batch3"] {
+        // A worktree of a kept name that is gone and that git never listed.
+        let worktree = fx.base.join("gone").join(name);
+        let folder = fx.root.join(format!("hylla-build-{name}"));
+        let tauri = fx.root.join(format!("hylla-build-{name}-tauri"));
+        let refused = || {
+            matches!(
+                release(&fx.scratch(), &worktree, &fx.repo, &no_open_files),
+                Err(Error::KeepList(f)) if f == folder
+            )
+        };
+        assert!(refused(), "{name}, no folder on disk");
+
+        fs::create_dir_all(&folder).expect("folder");
+        fx.mark(&folder, &worktree);
+        fs::write(folder.join("artifact.bin"), vec![6u8; 16]).expect("artifact");
+        fs::create_dir_all(tauri.join("debug")).expect("tauri");
+        fs::write(tauri.join("debug/app"), vec![8u8; 24]).expect("tauri artifact");
+        assert!(refused(), "{name}");
+        assert_pair_untouched(&folder, &tauri);
+    }
+}
+
+#[test]
+fn a_sibling_that_cannot_be_deleted_leaves_the_folder_and_its_marker() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fx = Fixture::new();
+    let (worktree, folder, tauri) = released_pair(&fx, "stuck");
+    // A read-only folder refuses the removal of the file inside it.
+    let locked = tauri.join("debug");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("lock");
+
+    let result = release(&fx.scratch(), &worktree, &fx.repo, &no_open_files);
+    // Writable again before any assert, so the temp folder can be removed.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock");
+    assert!(
+        matches!(&result, Err(Error::Io { path, .. }) if *path == tauri),
+        "{result:?}"
+    );
+    assert_pair_untouched(&folder, &tauri);
 }
 
 #[test]
@@ -245,7 +386,7 @@ fn adopt_refuses_a_worktree_git_does_not_list_so_release_cannot_delete_its_folde
 
     fs::remove_dir(&impostor).expect("rmdir impostor");
     assert!(matches!(
-        release(&root, &impostor, &fx.repo),
+        release(&root, &impostor, &fx.repo, &no_open_files),
         Err(Error::UnmarkedFolder(f)) if f == folder
     ));
     assert_eq!(
@@ -316,7 +457,7 @@ fn adopt_leaves_the_siblings_unmarked_so_release_still_deletes_them() {
     );
 
     fx.wt_remove("early");
-    let gone = release(&fx.scratch(), &wt, &fx.repo).expect("release");
+    let gone = release(&fx.scratch(), &wt, &fx.repo, &no_open_files).expect("release");
     let deleted: Vec<_> = gone.iter().map(|d| d.folder.clone()).collect();
     assert_eq!(deleted, vec![folder.clone(), tauri.clone()]);
     for dir in [&folder, &tauri] {
@@ -514,7 +655,7 @@ fn release_refuses_a_worktree_git_still_lists_after_its_folder_is_gone() {
         stderr(&out)
     );
     assert!(matches!(
-        release(&fx.scratch(), &stale, &fx.repo),
+        release(&fx.scratch(), &stale, &fx.repo, &no_open_files),
         Err(Error::StillListed { .. })
     ));
     assert!(folder.is_dir(), "deleted while git still lists it");
@@ -690,7 +831,7 @@ fn a_git_failure_is_an_error_not_an_empty_list() {
 
     // The library refuses the same way; the temp folder sits inside no repository.
     assert!(matches!(
-        release(&root, &wt, &not_a_repo),
+        release(&root, &wt, &not_a_repo, &no_open_files),
         Err(Error::Git { .. })
     ));
     assert!(claimed.folder.is_dir());

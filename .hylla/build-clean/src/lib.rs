@@ -1,5 +1,6 @@
 //! Per-worktree scratch build folders: claim one when worktrunk creates a worktree (or adopt one
-//! made before its worktree was claimed), and delete it when worktrunk removes the worktree.
+//! made before its worktree was claimed), and delete it when worktrunk removes the worktree,
+//! unless a file is open in it.
 //!
 //! Git is the authority on whether a worktree still exists. The owner marker inside a build
 //! folder is only a cross-check, so a stale or copied marker can never cause a delete on its own.
@@ -65,10 +66,14 @@ pub enum Error {
     },
     #[error("build folder {0} exists but has no {OWNER_MARKER} marker; refusing to use it")]
     UnmarkedFolder(Utf8PathBuf),
-    #[error("build folder {0} has files open in it ({1}); refusing to adopt it")]
+    #[error("build folder {0} has files open in it ({1}); refusing to adopt or delete it")]
     InUse(Utf8PathBuf, String),
-    #[error("build folder {0} could not be checked for open files ({1}); refusing to adopt it")]
+    #[error(
+        "build folder {0} could not be checked for open files ({1}); refusing to adopt or delete it"
+    )]
     OpenCheckFailed(Utf8PathBuf, String),
+    #[error("{0} is on the keep list; refusing to delete it")]
+    KeepList(Utf8PathBuf),
     #[error("{0} is a symlink; refusing to follow or delete through it")]
     Symlink(Utf8PathBuf),
     #[error("{0} exists but is not a directory")]
@@ -403,11 +408,7 @@ pub fn adopt(
         }
         None => {}
     }
-    match open_files(&folder) {
-        OpenFiles::Clear => {}
-        OpenFiles::Some(who) => return Err(Error::InUse(folder, who)),
-        OpenFiles::Unknown(why) => return Err(Error::OpenCheckFailed(folder, why)),
-    }
+    refuse_open(&folder, open_files)?;
     // `write_owner` creates the marker only if none exists, so a racing adopt fails.
     write_owner(&folder, &worktree)?;
     Ok(Claim {
@@ -513,7 +514,17 @@ pub struct Deleted {
 /// Only the folders `claim` and xtask name for this worktree are ever candidates: a marker
 /// copied into some other folder must not make that folder deletable. The on-disk check guards
 /// against a wrong `repo`, which would list other worktrees and so never list this one.
-pub fn release(root: &ScratchRoot, worktree: &Utf8Path, repo: &Utf8Path) -> Result<Vec<Deleted>> {
+///
+/// Every refusal comes before any delete, so a refused release deletes nothing: a name on the
+/// keep list, a folder in use, or one whose open-file check cannot be made refuses it whole. A
+/// sibling whose delete fails leaves the build folder and its owner marker. `open_files` is the
+/// open-file check; the binary passes `lsof_open_files`.
+pub fn release(
+    root: &ScratchRoot,
+    worktree: &Utf8Path,
+    repo: &Utf8Path,
+    open_files: &dyn Fn(&Utf8Path) -> OpenFiles,
+) -> Result<Vec<Deleted>> {
     let worktree = resolve(worktree)?;
     match fs::symlink_metadata(&worktree) {
         Ok(_) => return Err(Error::WorktreeStillExists(worktree)),
@@ -534,7 +545,9 @@ pub fn release(root: &ScratchRoot, worktree: &Utf8Path, repo: &Utf8Path) -> Resu
     }
     let folder = folder_for(root, &worktree)?;
     let live = live_names(&listed);
-    // Every sibling is checked before anything is deleted, so a refusal leaves all in place.
+    // Every check on the folder and its siblings runs before anything is deleted, so a refusal
+    // leaves all in place. A sibling's name is on the keep list only when its folder's is.
+    refuse_kept(&folder)?;
     let mut siblings = Vec::new();
     for suffix in SIBLING_SUFFIXES {
         let sibling = Utf8PathBuf::from(format!("{folder}{suffix}"));
@@ -542,8 +555,7 @@ pub fn release(root: &ScratchRoot, worktree: &Utf8Path, repo: &Utf8Path) -> Resu
             siblings.push(sibling);
         }
     }
-    let mut deleted = Vec::new();
-    match fs::symlink_metadata(&folder) {
+    let base = match fs::symlink_metadata(&folder) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
                 return Err(Error::Symlink(folder));
@@ -552,9 +564,7 @@ pub fn release(root: &ScratchRoot, worktree: &Utf8Path, repo: &Utf8Path) -> Resu
                 return Err(Error::NotDirectory(folder));
             }
             match read_owner(&folder)? {
-                Some(owner) if owner.worktree == worktree => {
-                    deleted.push(delete_folder(root, &folder)?);
-                }
+                Some(owner) if owner.worktree == worktree => Some(&folder),
                 Some(owner) => {
                     return Err(Error::OwnedByOther {
                         folder,
@@ -565,20 +575,46 @@ pub fn release(root: &ScratchRoot, worktree: &Utf8Path, repo: &Utf8Path) -> Resu
                 None => return Err(Error::UnmarkedFolder(folder)),
             }
         }
-        // The folder can be gone while a sibling remains, from a release that only knew the
-        // folder itself.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // The folder can be gone while a sibling remains; the sibling still goes.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => {
             return Err(Error::Io {
                 path: folder,
                 source: e,
             });
         }
+    };
+    for candidate in base.into_iter().chain(&siblings) {
+        refuse_open(candidate, open_files)?;
     }
-    for sibling in siblings {
-        deleted.push(delete_folder(root, &sibling)?);
+    // The folder holds the owner marker, so it goes last: a sibling that cannot be deleted then
+    // leaves the marker in place, and a later release or sweep can finish.
+    let mut deleted = Vec::with_capacity(siblings.len() + 1);
+    for sibling in &siblings {
+        deleted.push(delete_folder(root, sibling)?);
+    }
+    if let Some(base) = base {
+        // Reported first, whatever the delete order.
+        deleted.insert(0, delete_folder(root, base)?);
     }
     Ok(deleted)
+}
+
+/// Refuses a folder whose name is on the built-in keep list.
+fn refuse_kept(folder: &Utf8Path) -> Result<()> {
+    if folder.file_name().is_some_and(|n| is_kept_name(n, &[])) {
+        return Err(Error::KeepList(folder.to_owned()));
+    }
+    Ok(())
+}
+
+/// Refuses a folder in use, or one whose open-file check cannot be made.
+fn refuse_open(folder: &Utf8Path, open_files: &dyn Fn(&Utf8Path) -> OpenFiles) -> Result<()> {
+    match open_files(folder) {
+        OpenFiles::Clear => Ok(()),
+        OpenFiles::Some(who) => Err(Error::InUse(folder.to_owned(), who)),
+        OpenFiles::Unknown(why) => Err(Error::OpenCheckFailed(folder.to_owned(), why)),
+    }
 }
 
 /// `Some` when `sibling` is a `-tauri` or `-mobile` folder that `release` deletes with its

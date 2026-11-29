@@ -41,7 +41,9 @@ enum Cmd {
         repo: Option<Utf8PathBuf>,
     },
     /// Delete the build folder of a worktree that is gone and that git no longer lists, with
-    /// its `-tauri` and `-mobile` siblings.
+    /// its `-tauri` and `-mobile` siblings. Refused whole, before any delete, when one is on the
+    /// keep list, or when `lsof +D` shows a file open in one or cannot be run. A sibling whose
+    /// delete fails leaves the build folder and its marker.
     Release {
         /// The worktree's full path as it was; a bare name is read from the current folder.
         worktree: Utf8PathBuf,
@@ -105,7 +107,7 @@ fn main() -> anyhow::Result<()> {
             println!("CARGO_TARGET_DIR={}", made.folder);
         }
         Cmd::Release { worktree, repo } => {
-            let gone = release(&root, &worktree, &repo)?;
+            let gone = release(&root, &worktree, &repo, &lsof_open_files)?;
             if gone.is_empty() {
                 eprintln!("no build folder for {worktree}");
             }
