@@ -1,8 +1,8 @@
 //! The repository's own worktrunk pre-start hook (`.config/wt.toml`), run under `sh` as worktrunk
 //! runs it, with this build's `hylla-build` on PATH and a temp scratch root: the cargo config it
 //! writes names the claimed build folder, and caps cargo at half the cores in every worktree but
-//! the gate's fixed `wt-batch3` checkout. The hook also copies the listed ignored files and links
-//! the main checkout's machine file into the new worktree.
+//! the gate's fixed `wt-batch3` checkout. The hook also copies the listed ignored files into
+//! the new worktree.
 
 use std::fs;
 use std::process::{Child, Command};
@@ -58,7 +58,6 @@ struct Hook {
     base: Utf8PathBuf,
     root: Utf8PathBuf,
     bin: Utf8PathBuf,
-    main: Utf8PathBuf,
 }
 
 /// Stands in for `wt step copy-ignored`, which needs a real repository: it copies the one listed
@@ -83,15 +82,11 @@ impl Hook {
         fs::write(&wt, WT_STUB).expect("wt stub");
         fs::set_permissions(&wt, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("wt stub executable");
-        let main = base.join("main");
-        fs::create_dir_all(main.join(".hylla")).expect("main .hylla");
-        fs::write(main.join(".hylla/MACHINE.md"), b"# machine\n").expect("main machine file");
         Self {
             _tmp: tmp,
             base,
             root,
             bin,
-            main,
         }
     }
 
@@ -105,12 +100,7 @@ impl Hook {
     /// Starts pre-start `key` for `worktree` under `sh`, in the worktree, with the templates
     /// filled in as worktrunk fills them.
     fn spawn(&self, key: &str, worktree: &Utf8Path) -> Child {
-        let script = pre_start(key)
-            .replace("{{ worktree_path }}", &sh_word(worktree))
-            .replace(
-                "{{ worktree_path_of_branch('main') }}",
-                &sh_word(&self.main),
-            );
+        let script = pre_start(key).replace("{{ worktree_path }}", &sh_word(worktree));
         let path = format!("{}:{}", self.bin, std::env::var("PATH").unwrap_or_default());
         Command::new("sh")
             .args(["-c", &script])
@@ -198,28 +188,9 @@ fn a_new_worktree_gets_the_heavy_run_settings_copied() {
     );
 }
 
-#[test]
-fn the_machine_key_links_the_main_checkouts_machine_file() {
-    let hook = Hook::new();
-    let worktree = hook.worktree("wt-feat");
-    Hook::finish("machine", hook.spawn("machine", &worktree));
-    let link = worktree.join(".hylla/MACHINE.md");
-    let meta = fs::symlink_metadata(&link).expect("the hook made .hylla/MACHINE.md");
-    assert!(meta.file_type().is_symlink(), "{link} is not a link");
-    assert_eq!(
-        fs::read_link(&link).expect("read link"),
-        hook.main.join(".hylla/MACHINE.md")
-    );
-    assert_eq!(
-        fs::read_to_string(&link).expect("follow link"),
-        "# machine\n"
-    );
-}
-
 /// No include pattern may reach a file another pre-start key writes: copy-ignored would then race
-/// claim for `.hylla/cargo-build.toml`, or put a plain `.hylla/MACHINE.md` where the link goes.
-/// A pattern naming either file, naming the `.hylla` folder whole, or with a glob outside a fixed
-/// folder other than `.hylla` is refused.
+/// claim for `.hylla/cargo-build.toml`. A pattern naming that file, naming the `.hylla` folder
+/// whole, or with a glob outside a fixed folder other than `.hylla` is refused.
 #[test]
 fn the_include_list_reaches_no_file_another_key_writes() {
     let globbed = |s: &str| s.contains(['*', '?', '[']);
@@ -229,7 +200,7 @@ fn the_include_list_reaches_no_file_another_key_writes() {
         }
         let path = line.trim_start_matches('/');
         assert!(
-            !path.contains("cargo-build.toml") && !path.contains("MACHINE.md"),
+            !path.contains("cargo-build.toml"),
             "{line} names a file another key writes"
         );
         let first = path.split_once('/').map(|(first, _)| first);
@@ -249,7 +220,7 @@ fn the_include_list_reaches_no_file_another_key_writes() {
 /// `the_include_list_reaches_no_file_another_key_writes` holds what it may copy.
 #[test]
 fn every_pre_start_key_at_once_leaves_the_cargo_config_as_claim_wrote_it() {
-    assert_eq!(pre_start_keys(), ["hylla-build", "copy", "machine"]);
+    assert_eq!(pre_start_keys(), ["hylla-build", "copy"]);
     let hook = Hook::new();
     let cores = std::thread::available_parallelism().expect("cores").get();
     for n in 0..8 {
@@ -265,12 +236,6 @@ fn every_pre_start_key_at_once_leaves_the_cargo_config_as_claim_wrote_it() {
         let written = fs::read_to_string(worktree.join(".hylla/cargo-build.toml"))
             .expect("claim wrote .hylla/cargo-build.toml");
         assert_eq!(written, hook.claimed(&name, cores.div_ceil(2)));
-        assert!(
-            fs::symlink_metadata(worktree.join(".hylla/MACHINE.md"))
-                .expect("machine file")
-                .file_type()
-                .is_symlink()
-        );
         assert_eq!(
             fs::read_to_string(worktree.join(".hylla/heavy-run.toml")).expect("copied file"),
             "copied\n"
