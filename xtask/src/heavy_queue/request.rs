@@ -25,6 +25,8 @@
 //! cargo's config against exactly those. The check admits only that working directory and that
 //! environment, and [`Admitted::command`] starts the run with them and nothing else, so what was
 //! checked and what runs cannot differ. The config's `run_env` decides what that environment is.
+//! One key is added for a listed ci-job: [`TARGET_DIR_ENV`], set to the lane's own build folder,
+//! the folder the build folder check has already proven, so it names nothing the check did not.
 //!
 //! Sealed, the default: a run never sees the operator's Cargo home, home or temporary folder. It
 //! gets an owned, empty `HOME`, an owned `CARGO_HOME` and an owned `TMPDIR` under the service's
@@ -70,6 +72,11 @@ pub const NO_OFFLINE_INPUTS: &str = "no verified offline dependency inputs";
 
 /// The only keys a request may add to the child's environment.
 pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLOR", "NO_COLOR"];
+
+/// The environment key the service sets for an admitted ci-job, to the lane's own build folder
+/// ([`own_build_folder`]), so the job puts each Tauri crate's build folder beside it. A request
+/// never sets it.
+pub const TARGET_DIR_ENV: &str = "CARGO_TARGET_DIR";
 
 /// The most jobs a run beside the gate may compile with, the cap every builder run keeps.
 pub const JOBS_MAX: u32 = 6;
@@ -279,7 +286,8 @@ pub struct Admitted {
     pub args: Vec<String>,
     /// The working directory the reader checked cargo's config from.
     pub cwd: PathBuf,
-    /// The child's whole environment: the reader's [`JobEnv::env`] and the allowed extras.
+    /// The child's whole environment: the reader's [`JobEnv::env`], the allowed extras, and for a
+    /// ci-job [`TARGET_DIR_ENV`].
     pub env: BTreeMap<String, String>,
     /// The run's owned folders, which the service makes at admission and removes with its claim.
     pub home: RunHome,
@@ -426,8 +434,13 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         return Err(Denied::unreadable(&facts.unreadable));
     }
     let checkout = check_checkout(config, request, facts)?;
-    check_build_folder(config, checkout, facts)?;
-    let (program, args, cwd) = check_argv(config, &request.argv, checkout)?;
+    let own = check_build_folder(config, checkout, facts)?;
+    let CheckedArgv {
+        program,
+        args,
+        cwd,
+        ci_job,
+    } = check_argv(config, &request.argv, checkout)?;
     // After the argv check, which already refuses every cargo flag that sets jobs, and before the
     // env check, so a jobs key in either environment is named as such. It reads the argv that
     // runs, which for a ci-job is the service's own, not the request's.
@@ -442,7 +455,12 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
     // Under run_env = "operator" this admits the service's own home, Cargo home and network.
     // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
     let job = check_job(config, request, facts, &cwd)?;
-    let env = child_env(&request.env, job)?;
+    let mut env = child_env(&request.env, job)?;
+    if ci_job {
+        // The folder the build folder check proved. A request never sets this key (child_env
+        // refuses it), and the reader's environment never holds it (check_job refuses it).
+        env.insert(TARGET_DIR_ENV.into(), own.display().to_string());
+    }
     // Last, so a job that passes every other check is named unqualified for this alone.
     if let Err(why) = &facts.dependency_inputs {
         return deny(format!("the job is not qualified to run: {why}"));
@@ -608,8 +626,8 @@ fn check_checkout<'a>(
 /// The checkout builds into its own folder on `disk`, the one the worktree hook claims for it
 /// (`hylla-build-<worktree folder name>`), which exists, and its config chain sets a jobs cap
 /// from 1 to [`JOBS_MAX`]. Any other folder could be another lane's, main's, the gate's or this
-/// service's own state.
-fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result<(), Denied> {
+/// service's own state. Gives that folder.
+fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result<PathBuf, Denied> {
     let refuse = |why: String| deny(format!("no capped build folder on the build volume: {why}"));
     let Some(folder) = facts.build_folder.as_deref() else {
         return refuse(match &facts.config_jobs {
@@ -651,7 +669,7 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
     match &facts.config_jobs {
         Err(why) => refuse(why.clone()),
         Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(cap_not_allowed(cap)),
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(own),
     }
 }
 
@@ -867,46 +885,58 @@ fn jobs_in_range(n: i64) -> Result<u32, String> {
     }
 }
 
+/// What [`check_argv`] admitted: the program path, the arguments to run, the cwd, and whether it
+/// is a listed ci-job.
+struct CheckedArgv {
+    program: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    ci_job: bool,
+}
+
 /// The program path, the arguments to run and the cwd the allow-list entry for `argv` gives, once
 /// every argument passes. The arguments are the request's own, except for a ci-job, whose are
 /// the service's ([`check_ci_job`]).
-fn check_argv(
-    config: &Config,
-    argv: &[String],
-    checkout: &Path,
-) -> Result<(PathBuf, Vec<String>, PathBuf), Denied> {
+fn check_argv(config: &Config, argv: &[String], checkout: &Path) -> Result<CheckedArgv, Denied> {
     let Some((word, given)) = argv.split_first() else {
         return deny("argv is empty");
     };
     let args: Vec<&str> = given.iter().map(String::as_str).collect();
     match word.as_str() {
         "cargo" => {
-            let run = match args.split_first() {
-                Some((&"xtask", rest)) => check_ci_job(config, rest)?,
+            let (run, ci_job) = match args.split_first() {
+                Some((&"xtask", rest)) => (check_ci_job(config, rest)?, true),
                 _ => {
                     check_cargo(&args)?;
-                    given.to_vec()
+                    (given.to_vec(), false)
                 }
             };
-            Ok((config.cargo.clone(), run, checkout.to_path_buf()))
+            Ok(CheckedArgv {
+                program: config.cargo.clone(),
+                args: run,
+                cwd: checkout.to_path_buf(),
+                ci_job,
+            })
         }
         "playwright" => {
             check_playwright(&args)?;
-            Ok((
-                config.node_bin.join("playwright"),
-                given.to_vec(),
-                checkout.join("app"),
-            ))
+            Ok(CheckedArgv {
+                program: config.node_bin.join("playwright"),
+                args: given.to_vec(),
+                cwd: checkout.join("app"),
+                ci_job: false,
+            })
         }
         "knip" => {
             if let Some(arg) = args.first() {
                 return deny(format!("knip takes no arguments, got {}", echo(arg)));
             }
-            Ok((
-                config.node_bin.join("knip"),
-                Vec::new(),
-                checkout.join("app"),
-            ))
+            Ok(CheckedArgv {
+                program: config.node_bin.join("knip"),
+                args: Vec::new(),
+                cwd: checkout.join("app"),
+                ci_job: false,
+            })
         }
         other => deny(format!(
             "program {} is not allowed; only cargo, playwright and knip",
@@ -1445,6 +1475,80 @@ mod tests {
         assert_eq!(ran, admitted.args);
     }
 
+    /// A listed ci-job's run, admitted under operator.
+    fn admitted_ci_job(facts: &Facts) -> Admitted {
+        let request = request(&["cargo", "xtask", "ci-job", "lint"]);
+        match check(&operator_config(), &request, facts) {
+            Ok(admitted) => admitted,
+            Err(denied) => panic!("{denied:?}"),
+        }
+    }
+
+    #[test]
+    fn an_admitted_ci_job_builds_in_the_lanes_own_build_folder() {
+        let facts = operator_facts();
+        let mut env = admitted_ci_job(&facts).env;
+        assert_eq!(
+            env.remove(TARGET_DIR_ENV).map(PathBuf::from),
+            facts.build_folder.clone()
+        );
+        // Nothing else is added to the environment the reader checked.
+        assert_eq!(env, facts.job.unwrap().env);
+    }
+
+    #[test]
+    fn a_plain_cargo_run_gets_no_cargo_target_dir() {
+        let sealed = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        let operator = check(&operator_config(), &request(CARGO_OK), &operator_facts()).unwrap();
+        for admitted in [sealed, operator] {
+            assert!(
+                !admitted.env.contains_key(TARGET_DIR_ENV),
+                "{:?}",
+                admitted.env
+            );
+        }
+    }
+
+    /// The service alone names a ci-job's build folder: the request may not, even with the
+    /// value the service would set.
+    #[test]
+    fn a_ci_job_request_cannot_set_its_build_or_scratch_keys() {
+        let own = own_build_folder(&operator_config().disk, Path::new(ADA)).unwrap();
+        for key in [
+            TARGET_DIR_ENV,
+            "CASCADE_SCRATCH_ROOT",
+            "XTASK_VITEST_WORKERS",
+        ] {
+            let mut req = request(&["cargo", "xtask", "ci-job", "lint"]);
+            req.env.insert(key.into(), own.display().to_string());
+            let why = denied(&operator_config(), &req, &operator_facts());
+            assert!(why.contains("is not allowed; only"), "{key}: {why}");
+        }
+    }
+
+    /// The reader's environment for a ci-job is still exactly [`JobEnv::new`]'s: the build
+    /// folder key, or any other, put there is refused at submit and at the dispatch recheck.
+    #[test]
+    fn a_ci_jobs_reader_env_with_an_extra_key_is_refused() {
+        let own = own_build_folder(&operator_config().disk, Path::new(ADA)).unwrap();
+        for (key, value) in [
+            (TARGET_DIR_ENV, own.display().to_string()),
+            ("CASCADE_SCRATCH_ROOT", "/Volumes/HyllaBuild".to_string()),
+            ("SECRET", "s".to_string()),
+        ] {
+            let mut facts = operator_facts();
+            if let Ok(job) = facts.job.as_mut() {
+                job.env.insert(key.into(), value);
+            }
+            let req = request(&["cargo", "xtask", "ci-job", "lint"]);
+            assert_eq!(
+                denied(&operator_config(), &req, &facts),
+                OPERATOR_ENV_DIFFERS,
+                "{key}"
+            );
+        }
+    }
+
     /// The config's list is the only way in: a name that is not on it never reaches the
     /// service's own argv, however odd.
     #[test]
@@ -1489,7 +1593,9 @@ mod tests {
             "drag",
             "--project=chromium",
         ];
-        let (program, args, cwd) = check_argv(&config(), &strings(&argv), Path::new(ADA)).unwrap();
+        let CheckedArgv {
+            program, args, cwd, ..
+        } = check_argv(&config(), &strings(&argv), Path::new(ADA)).unwrap();
         assert_eq!(program, PathBuf::from("/opt/node/bin/playwright"));
         assert_eq!(args, strings(&argv[1..]));
         assert_eq!(cwd, PathBuf::from(ADA).join("app"));
@@ -1499,8 +1605,9 @@ mod tests {
 
     #[test]
     fn knip_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
-        let (program, args, cwd) =
-            check_argv(&config(), &strings(&["knip"]), Path::new(ADA)).unwrap();
+        let CheckedArgv {
+            program, args, cwd, ..
+        } = check_argv(&config(), &strings(&["knip"]), Path::new(ADA)).unwrap();
         assert_eq!(program, PathBuf::from("/opt/node/bin/knip"));
         assert!(args.is_empty(), "{args:?}");
         assert_eq!(cwd, PathBuf::from(ADA).join("app"));
