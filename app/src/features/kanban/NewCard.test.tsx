@@ -106,7 +106,10 @@ function open(
 }
 
 describe("a new card", () => {
-  it("is made in the first column with its title, Details and the files added in the composer", async () => {
+  // Catches: an untouched To row sending its shown names, or an empty list,
+  // as `to`, so the core takes the defaults as picked and never says which
+  // it left out.
+  it("is made in the first column with its title, Details and the files added in the composer, with no `to` while no one is picked", async () => {
     const d = desk();
     const { form, onCreated } = open(d.client);
     // The title is where the person starts.
@@ -144,12 +147,13 @@ describe("a new card", () => {
             title: "Fix the login",
             body: "It fails on the phone.",
             column: "todo",
-            to: DEFAULT_TO,
             attachments: [`${FOLDER}/shot.png`],
           },
         },
       ]),
     );
+    // No one picked: the core sends to the declared defaults itself.
+    expect(d.calls("hylla_card_create")[0]).not.toHaveProperty("request.to");
     await waitFor(() =>
       expect(onCreated).toHaveBeenCalledWith(
         "Fix the login",
@@ -329,7 +333,9 @@ describe("a new card", () => {
     );
   });
 
-  it("saves a draft for no one into the board's first private column, while Create still waits for a pick (DL-738 item 4)", async () => {
+  // Catches: a row emptied on purpose sent as no one picked, which the core
+  // would fill with the defaults.
+  it("saves a draft for no one into the board's first private column, while Create still waits for a pick", async () => {
     const d = desk();
     const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
     const save = within(form).getByRole("button", { name: "Save draft" });
@@ -390,6 +396,8 @@ describe("a new card", () => {
     );
   });
 
+  // Catches: a draft no one picked for sent with no `to`, which the core
+  // fills with no one in a column that is the person's alone.
   it("keeps whoever was picked on a saved draft, whatever column is chosen", async () => {
     const d = desk();
     const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
@@ -554,10 +562,10 @@ describe("a new card", () => {
     );
   });
 
-  it("offers every session the board knows, once each by its current name, with only the defaults picked (DL-619)", async () => {
+  it("offers every session the board knows, once each by its current name, with only the defaults picked", async () => {
     const d = desk();
     const { form } = open(d.client, ["orchestrator", "reviewer"], {
-      participants: ["lead", "planner", "valv", "developer"],
+      participants: ["lead", "reviewer", "planner", "valv", "developer"],
       aliases: { orchestrator: "lead" },
     });
     fireEvent.change(within(form).getByLabelText("Title"), {
@@ -618,7 +626,7 @@ describe("a new card", () => {
     expect(within(menu).queryAllByRole("menuitem")).toEqual([]);
   });
 
-  it("never wakes Create for a typed @name: nothing is read out of the text (DL-681 item 2)", () => {
+  it("never wakes Create for a typed @name: nothing is read out of the text", () => {
     const d = desk();
     const { form } = open(d.client);
     fireEvent.change(within(form).getByLabelText("Title"), {
@@ -638,7 +646,7 @@ describe("a new card", () => {
     expect(d.calls("hylla_card_create")).toEqual([]);
   });
 
-  it("picks with @ in Details: the name joins To and goes with the card as a mention its own recipients may hold (DL-681 items 1 and 5)", async () => {
+  it("picks with @ in Details: the name joins To and goes with the card as a mention its own recipients may hold", async () => {
     const d = desk();
     const { form } = open(d.client, ["lead"], {
       participants: ["lead", "planner"],
@@ -675,8 +683,42 @@ describe("a new card", () => {
     );
   });
 
-  // Back is the board header's arrow, above the panel (DL-557 item 3): the
-  // panel draws no labelled Back of its own; Escape still leaves it.
+  // Catches: a pick that ends as the defaults again read as no pick, so the
+  // core would fill in whom the person took off and put back.
+  it("sends exactly the names picked once the person changed the row, even back to the defaults", async () => {
+    const d = desk();
+    const { form } = open(d.client);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    // Each default off and back, in the defaults' order: the row ends as
+    // the defaults were, names and order alike.
+    for (const name of DEFAULT_TO) {
+      fireEvent.click(
+        within(form).getByRole("button", { name: `Remove ${name}` }),
+      );
+      fireEvent.keyDown(
+        within(form).getByRole("button", { name: "Add recipient" }),
+        { key: "Enter" },
+      );
+      fireEvent.click(
+        within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+          name,
+        }),
+      );
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        { request: expect.objectContaining({ to: DEFAULT_TO }) },
+      ]),
+    );
+  });
+
+  // Back is the board header's arrow, above the panel: the panel draws no
+  // labelled Back of its own; Escape still leaves it.
   it("goes back to the board on Escape, and draws no Back button of its own", () => {
     const { onClose } = open(desk().client);
     expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
@@ -685,18 +727,13 @@ describe("a new card", () => {
   });
 });
 
-describe("a new card that reaches a name nobody holds", () => {
-  // The core's two notes, as `hylla_work::NOT_HELD_NOTE` and
-  // `hylla_work::NOT_READ_NOTE` say them.
-  const NOT_HELD =
-    "nobody holds this name now; it is kept for the next agent that takes it";
+describe("a new card whose names could not be checked", () => {
+  // The core's note, as `hylla_work::NOT_READ_NOTE` says it.
   const NOT_READ =
     "Hylla could not check who holds these names now; the message is stored";
 
-  it.each([
-    { names: ["reviewer"], note: NOT_HELD },
-    { names: [], note: NOT_READ },
-  ])("hands what the core told, %j, to the board with the card made", async (notHeld) => {
+  it("hands what the core told to the board with the card made", async () => {
+    const notHeld = { names: [], note: NOT_READ };
     const d = desk(() => ({
       node_id: "hylla.work@main/card/new",
       card_id: "hylla.work@main/card/new",
@@ -715,5 +752,56 @@ describe("a new card that reaches a name nobody holds", () => {
         notHeld,
       ),
     );
+  });
+});
+
+describe("a new card no one picked for, with a default that ran and ended", () => {
+  // The core's note beside the defaults it left out, as
+  // `hylla_work::SKIPPED_NOTE` says it.
+  const SKIPPED = "skipped, not running now";
+
+  // Catches: the untouched row sending the offered defaults as `to`, so the
+  // core takes them as picked and never tells of the one it skipped; and the
+  // screen dropping or rewording the core's note.
+  it("shows only the default the board offers, sends no `to`, and hands on the core's note as worded", async () => {
+    const notHeld = { names: ["gone"], note: SKIPPED };
+    const d = desk(() => ({
+      node_id: "hylla.work@main/card/new",
+      card_id: "hylla.work@main/card/new",
+      attached: 0,
+      not_held: notHeld,
+    }));
+    const { form, onCreated } = open(d.client, ["lead", "gone"], {
+      participants: ["lead", "developer"],
+    });
+    expect(
+      [
+        ...within(form)
+          .getByRole("group", { name: "To" })
+          .querySelectorAll("[data-recipient]"),
+      ].map((c) => c.getAttribute("data-recipient")),
+    ).toEqual(["lead"]);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Ask the lead" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith(
+        "Ask the lead",
+        "hylla.work@main/card/new",
+        notHeld,
+      ),
+    );
+    expect(d.calls("hylla_card_create")).toEqual([
+      {
+        request: {
+          key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          title: "Ask the lead",
+          body: "",
+          column: "todo",
+        },
+      },
+    ]);
+    expect(d.calls("hylla_card_create")[0]).not.toHaveProperty("request.to");
   });
 });

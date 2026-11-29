@@ -147,6 +147,25 @@ impl Root {
             + 1
     }
 
+    /// Stores a copy of the shipped `builder` type as `name` that names no start profile and no
+    /// model, so it has no start line.
+    async fn add_type_with_no_start_profile(&self, name: &str) {
+        let settings = self.settings().await;
+        let mut declared = settings
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("the builder")
+            .expect("the builder is stored")
+            .declaration;
+        declared.name = name.to_owned();
+        declared.profile = String::new();
+        declared.model = String::new();
+        settings
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("the type is stored");
+    }
+
     /// Stores a copy of the shipped `builder` type as `name`, with a new start profile that
     /// holds only the program, so it has no place for a first prompt.
     async fn add_type_with_no_prompt_place(&self, name: &str) {
@@ -325,8 +344,9 @@ async fn input_that_ends_inside_the_prompt_stops_and_saves_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn picking_a_type_with_no_start_profile_stops_and_saves_nothing() {
     let root = Root::new().await;
-    let orch = root.number_of("orch").await;
-    let launched = root.launch(&format!("{orch}\n{PROMPT}\n.\n.\n\ny\n"));
+    root.add_type_with_no_start_profile("no-line").await;
+    let no_line = root.number_of("no-line").await;
+    let launched = root.launch(&format!("{no_line}\n{PROMPT}\n.\n.\n\ny\n"));
     let stdout = stdout_of(&launched);
     assert!(
         !stdout.contains("2 of 5"),
@@ -662,7 +682,7 @@ async fn a_window_closed_on_the_first_screen_ends_hylla() {
 ///
 /// Red: in `full_screen` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `let watch = leave_on_signal(signals);` to `let watch = tokio::spawn(async move { drop(signals) });`,
-/// so nothing hears the hangup after the start.
+/// so nothing acts on the hangup after the start.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_window_closed_on_the_screen_that_opened_again_ends_hylla() {
     let root = Root::new().await;

@@ -86,6 +86,7 @@ pub mod tools {
     /// way to put that text back in the worker's queue.
     pub mod board_embed_failed;
     /// `hylla_board_name_remove`: the orchestrator takes one session's name off the board.
+    /// `hylla_board_agents`: an unpinned session whose limit keeps it reads who runs now.
     pub mod board_name;
     /// `hylla_board_search` — one orch-only search over the board — plus the
     /// orch-only `hylla_settings_board_search_get` /

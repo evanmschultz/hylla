@@ -324,14 +324,9 @@ describe("who a card goes to", () => {
     ).toBe(true);
   });
 
+  // A recipients change tells only `hylla_work::NOT_READ_NOTE`: an added
+  // name not running refuses the change.
   it.each([
-    [
-      {
-        names: ["planner"],
-        note: "nobody holds this name now; it is kept for the next agent that takes it",
-      },
-      "Now goes to lead and planner. planner: nobody holds this name now; it is kept for the next agent that takes it",
-    ],
     [
       {
         names: [],
@@ -339,7 +334,7 @@ describe("who a card goes to", () => {
       },
       "Now goes to lead and planner. Hylla could not check who holds these names now; the message is stored",
     ],
-  ])("says what the core told of a name added that nobody holds, %j, in its own words", async (notHeld, said) => {
+  ])("says what the core told of a name added whose holder could not be checked, %j, in its own words", async (notHeld, said) => {
     panel(() => ({
       card_id: CARD,
       column: "todo",

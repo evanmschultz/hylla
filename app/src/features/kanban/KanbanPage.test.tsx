@@ -598,7 +598,7 @@ function readOnly(read: () => KanbanBoard): TestDesktop {
   return desktop({ hylla_kanban_board: () => read() });
 }
 
-describe("KanbanPage card in the board's place (DL-460)", () => {
+describe("KanbanPage card in the board's place", () => {
   it("shows the card where the board was, with Back, and never as a dialog", async () => {
     render(<KanbanPage client={readOnly(() => boardOnly(false)).client} />);
     const board = await screen.findByTestId("kanban-board");
@@ -617,8 +617,8 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       Node.DOCUMENT_POSITION_PRECEDING,
     );
 
-    // The card's own one bar holds Back (DL-607): no board header row over
-    // it, so no search while a card is shown (DL-557 item 3).
+    // The card's own one bar holds Back: no board header row over it, so no
+    // search while a card is shown.
     expect(screen.queryByRole("banner")).toBeNull();
     expect(screen.queryByRole("button", { name: "Search cards" })).toBeNull();
     const bar = within(card).getByTestId("kanban-card-bar");
@@ -1098,7 +1098,7 @@ describe("KanbanPage finding cards", () => {
     expect(shown.textContent).toBe("3 of 3 cards");
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 
-    // The cards whose own text holds the words show at once (DL-560); the
+    // The cards whose own text holds the words show at once; the
     // count says the deeper search is still coming, then settles.
     fireEvent.change(search, { target: { value: "RELEASE" } });
     expect(order()).toEqual(["a", "b"]);
@@ -1107,7 +1107,7 @@ describe("KanbanPage finding cards", () => {
     expect(order()).toEqual(["a", "b"]);
 
     // The filters open on request, from the one fold that says whether it is
-    // open (DL-557).
+    // open.
     const toggle = screen.getByRole("button", { name: "Show sort and filter" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(
@@ -1170,7 +1170,7 @@ describe("KanbanPage finding cards", () => {
     expect(order()).toEqual(["a", "c", "b"]);
   });
 
-  // DL-557 / DL-578 item 1 (C2): one sticky header row holds "Board", New
+  // One sticky header row holds "Board", New
   // card and a magnifier; the search opens in that row beside a small
   // "Board", which stays in view.
   it("opens the search in the header row beside a small Board that stays in view", async () => {
@@ -1184,7 +1184,7 @@ describe("KanbanPage finding cards", () => {
     expect(header.contains(magnifier)).toBe(true);
     const title = within(header).getByRole("heading", { name: "Board" });
     // The board's panel title, the size the graph's and every other panel's
-    // is (DL-598 item 2).
+    // is.
     expect([roleOf(title), title.hasAttribute("data-panel-title")]).toEqual([
       "panel",
       true,
@@ -1201,7 +1201,7 @@ describe("KanbanPage finding cards", () => {
     });
     const name = within(header).getByRole("heading", { name: "Board" });
     // Small, beside the field, in the same row: a section title's size, not
-    // the page title's (DL-578 item 1).
+    // the page title's.
     expect(name.className).toMatch(/\btext-section\b/);
     expect(
       name.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -1339,21 +1339,14 @@ describe("KanbanPage taking a session off the list (card 28e9f4e5 item 1)", () =
   });
 });
 
-describe("KanbanPage making a card that reaches a name nobody holds", () => {
-  // The core's two notes, as `hylla_work::NOT_HELD_NOTE` and
-  // `hylla_work::NOT_READ_NOTE` say them.
-  const NOT_HELD =
-    "nobody holds this name now; it is kept for the next agent that takes it";
+describe("KanbanPage making a card whose names could not be checked", () => {
+  // The core's note, as `hylla_work::NOT_READ_NOTE` says it.
   const NOT_READ =
     "Hylla could not check who holds these names now; the message is stored";
 
-  it.each([
-    [
-      { names: ["valv"], note: NOT_HELD },
-      `Created “Ask valv”. valv: ${NOT_HELD}`,
-    ],
-    [{ names: [], note: NOT_READ }, `Created “Ask valv”. ${NOT_READ}`],
-  ])("says what the core told, %j, where it says the card was made", async (notHeld, said) => {
+  it("says what the core told where it says the card was made", async () => {
+    const notHeld = { names: [], note: NOT_READ };
+    const said = `Created “Ask valv”. ${NOT_READ}`;
     const d = desktop({
       hylla_kanban_board: () => ({
         ...boardOnly(false),
@@ -1382,5 +1375,58 @@ describe("KanbanPage making a card that reaches a name nobody holds", () => {
     const notice = await screen.findByTestId("kanban-notice");
     await waitFor(() => expect(notice.textContent).toBe(said));
     expect(notice.getAttribute("role")).toBe("status");
+  });
+});
+
+describe("KanbanPage making a card no one picked for, with a default that ran and ended", () => {
+  // The core's note beside the defaults it left out, as
+  // `hylla_work::SKIPPED_NOTE` says it.
+  const SKIPPED = "skipped, not running now";
+
+  // Catches: the untouched form sending its shown names as `to`, so the core
+  // never says which default it left out; and the screen writing its own
+  // words in place of the core's.
+  it("sends no `to`, and says the core's note on the default it skipped as the core words it", async () => {
+    const notHeld = { names: ["lagom"], note: SKIPPED };
+    const d = desktop({
+      hylla_kanban_board: () => ({
+        ...boardOnly(false),
+        // lagom ran and ended: the board does not offer it.
+        recipients_default: ["valv", "lagom"],
+        participants: ["developer", "valv"],
+      }),
+      hylla_card_create: () => ({
+        node_id: "hylla.work@main/card/new",
+        card_id: "hylla.work@main/card/new",
+        attached: 0,
+        not_held: notHeld,
+      }),
+    });
+    render(<KanbanPage client={d.client} />);
+    fireEvent.click(await screen.findByTestId("kanban-new-card-open"));
+    const form = await screen.findByTestId("kanban-new-card-form");
+    expect(
+      [
+        ...within(form)
+          .getByRole("group", { name: "To" })
+          .querySelectorAll("[data-recipient]"),
+      ].map((c) => c.getAttribute("data-recipient")),
+    ).toEqual(["valv"]);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Ask valv" },
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(form).getByRole("button", { name: "Create card" }),
+      );
+    });
+    const notice = await screen.findByTestId("kanban-notice");
+    await waitFor(() =>
+      expect(notice.textContent).toBe(`Created “Ask valv”. lagom: ${SKIPPED}`),
+    );
+    const [{ request }] = d.calls("hylla_card_create") as [
+      { request: Record<string, unknown> },
+    ];
+    expect(request).not.toHaveProperty("to");
   });
 });

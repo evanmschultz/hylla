@@ -32,8 +32,9 @@ const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 19] = [
+const BUILDER: [&str; 21] = [
     "hylla_assignment_report",
+    "hylla_board_agents",
     "hylla_board_available",
     "hylla_board_columns",
     "hylla_board_entry_get",
@@ -52,6 +53,7 @@ const BUILDER: [&str; 19] = [
     "hylla_card_history",
     "hylla_card_move",
     "hylla_card_outline",
+    "hylla_question_ask",
 ];
 
 /// A data root with one corpus node, one card, the channel's cadence row and an embedding
@@ -1193,11 +1195,11 @@ async fn corpus_pins_are_refused_where_unused_and_demanded_where_kept() {
 
     let stderr = refused(&fixture.mint(&[
         "--ceiling",
-        "orchestrator",
+        "concept",
         "--serve",
         "unbound",
         "--session",
-        "ke-orch",
+        "ke-concept",
     ]));
     assert!(
         stderr.contains("binds no corpus") && stderr.contains("hylla_"),
@@ -1561,6 +1563,8 @@ async fn a_builder_that_is_the_rows_assignee_moves_its_card_from_running_to_done
     let moved = &moved["result"]["structuredContent"];
     assert_eq!(moved["column"], "done", "{moved}");
     assert_eq!(moved["author"], "builder-assigned", "{moved}");
+    // The move is the one finishing act: the builder's started row is finished in that write.
+    assert_eq!(moved["finished"], json!([row["assignment_id"]]), "{moved}");
 
     let read = orch.call("hylla_card_get", json!({"card_id": "kc-work"}));
     assert_eq!(
@@ -1627,12 +1631,6 @@ async fn the_holders_close_and_repair_pass_the_orchestrator_seal_and_stop_where_
         let entry = entry_of(&fixture.mint(&[
             "--ceiling",
             ceiling,
-            "--artifact-id",
-            ARTIFACT,
-            "--branch",
-            BRANCH,
-            "--version-pin",
-            "@LATEST",
             "--serve",
             "unbound",
             "--board-channel",
@@ -1817,7 +1815,7 @@ async fn a_pin_that_sees_nothing_on_its_own_branch_and_snapshot_is_refused() {
     ] {
         let stderr = refused(&fixture.mint(&[
             "--ceiling",
-            "orchestrator",
+            "concept",
             "--artifact-id",
             ARTIFACT,
             "--branch",
@@ -1853,7 +1851,7 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
         &link,
         &[
             "--ceiling",
-            "orchestrator",
+            "concept",
             "--artifact-id",
             ARTIFACT,
             "--branch",
@@ -1863,7 +1861,7 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
             "--serve",
             "unbound",
             "--session",
-            "ki-orch",
+            "ki-concept",
         ],
     ));
     assert_eq!(entry["command"], canonical, "{entry}");
@@ -1920,4 +1918,303 @@ async fn a_minted_limit_without_the_launch_tool_refuses_it_under_the_holders_nam
         is_lagom_refusal(&launched, "hylla_agent_launch"),
         "{launched}"
     );
+}
+
+/// The name of the agent each who-runs test reads: it runs, an agent record with a terminal holds
+/// its name, and it is started on a row of rank 1 on [`WHO_CARD`].
+#[cfg(target_os = "macos")]
+const WHO_RUNS: &str = "b-run";
+/// The card [`WHO_RUNS`] is on.
+#[cfg(target_os = "macos")]
+const WHO_CARD: &str = "kw-work";
+/// The terminal the record holding [`WHO_RUNS`] names.
+#[cfg(target_os = "macos")]
+const WHO_TERMINAL: &str = "term-run";
+
+/// Every field a read of who runs can leave out, as `withheld` names them.
+#[cfg(target_os = "macos")]
+const ALL_WITHHELD: [&str; 4] = [
+    "agent.terminal",
+    "work.assignment_id",
+    "work.state",
+    "work.rank",
+];
+
+/// Who runs, as a session minted with `mint_args` reads it through its gate, while
+/// [`WHO_RUNS`] runs on its row; and the row's assignment id. The command line's read is the
+/// control that the record's terminal and the row's standing are there to leave out: the person
+/// reads every field.
+#[cfg(target_os = "macos")]
+async fn who_runs_through(fixture: &Fixture, mint_args: &[&str]) -> (Value, Value) {
+    let settings = hylla_settings::SettingsDb::open(
+        Utf8PathBuf::from_path_buf(fixture.data_dir().join("settings.db")).expect("utf8"),
+    )
+    .await
+    .expect("settings");
+    let declared = hylla_settings::AgentTypeDeclaration {
+        name: "who-runs".to_owned(),
+        constitutions: Vec::new(),
+        lagom_limit: "builder".to_owned(),
+        profile: String::new(),
+        prompt_parts: Vec::new(),
+        skills: Vec::new(),
+        naming_rule: "{type}-{n}".to_owned(),
+        start_folder_rule: "a fresh folder".to_owned(),
+        working_folder_rule: "a lent checkout".to_owned(),
+        when_cut_off: hylla_settings::WhenCutOff::Offer,
+        fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
+    };
+    let stored = settings
+        .agent_type_upsert(None, &declared.stated())
+        .await
+        .expect("a stored type");
+    settings
+        .agent_record_save(&hylla_settings::NewAgentRecord {
+            short_id: hylla_settings::ShortId::parse("aaaaaa").expect("a short id"),
+            name: WHO_RUNS.to_owned(),
+            type_id: stored.id,
+            terminal: Some(WHO_TERMINAL.to_owned()),
+            start_folder: Utf8PathBuf::from("/agents/aaaaaa"),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: time::OffsetDateTime::now_utc(),
+            host: None,
+        })
+        .await
+        .expect("an agent holds the name");
+    let plain = |name: &str| {
+        let mut serve = Gated::spawn(&json!({
+            "command": env!("CARGO_BIN_EXE_hylla"),
+            "args": ["serve", "--board-channel", name],
+            "env": {"HYLLA_DATA_DIR": fixture.data_dir().to_str().expect("utf8")},
+        }));
+        serve.initialize();
+        serve
+    };
+    let mut running = plain(WHO_RUNS);
+    {
+        let mut orch = plain("orch");
+        let created = orch.call(
+            "hylla_card_create",
+            json!({"card_id": WHO_CARD, "author": "orch", "column": "ready",
+                "title": "the work", "body": "scope"}),
+        );
+        assert!(created.get("error").is_none(), "{created}");
+        let written = orch.call(
+            "hylla_assignment_set",
+            json!({"card_key": WHO_CARD, "author": "orch", "assignee": WHO_RUNS,
+                "rank": 1, "state": "queued", "scope": "the whole scope"}),
+        );
+        assert!(written.get("error").is_none(), "{written}");
+    }
+    let next = running.call("hylla_board_next", json!({}));
+    let row = next["result"]["structuredContent"]["assignment"].clone();
+    let assignment = row["assignment_id"].clone();
+    assert!(assignment.is_string(), "{next}");
+    let started = running.call(
+        "hylla_assignment_report",
+        json!({"assignment_id": assignment, "version": row["version"], "state": "started"}),
+    );
+    assert_eq!(
+        started["result"]["structuredContent"]["state"],
+        json!("started"),
+        "{started}"
+    );
+
+    let person = settings_rows::hylla(&fixture.data_dir())
+        .args(["board", "agents", "--json"])
+        .output()
+        .expect("hylla board agents");
+    assert!(person.status.success(), "{}", stderr_of(&person));
+    let person: Value = serde_json::from_slice(&person.stdout).expect("the report is JSON");
+    let whole = entry_named(&person["result"], WHO_RUNS);
+    assert_eq!(
+        whole["agent"]["terminal"], WHO_TERMINAL,
+        "control: {person}"
+    );
+    assert_eq!(
+        whole["work"]["assignment_id"], assignment,
+        "control: {person}"
+    );
+    assert_eq!(whole["work"]["state"], "started", "control: {person}");
+    assert_eq!(whole["work"]["rank"], 1, "control: {person}");
+
+    let mut gated = Gated::spawn(&entry_of(&fixture.mint(mint_args)));
+    gated.initialize();
+    let listed = gated.call("hylla_board_agents", json!({}));
+    assert!(listed.get("error").is_none(), "{listed}");
+    drop(running);
+    (listed["result"]["structuredContent"].clone(), assignment)
+}
+
+/// The entry for `name` in a read of who runs.
+#[cfg(target_os = "macos")]
+fn entry_named<'a>(listed: &'a Value, name: &str) -> &'a Value {
+    listed["running"]
+        .as_array()
+        .unwrap_or_else(|| panic!("running: {listed}"))
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap_or_else(|| panic!("{name} is listed: {listed}"))
+}
+
+/// What every session reads of who runs through the tool, whatever its limit and its name:
+/// every name, the record's short id and type, and the row's card, and no terminal and no row's
+/// assignment id, state or rank, each named in `withheld`.
+#[cfg(target_os = "macos")]
+fn assert_names_and_cards_only(listed: &Value, own: &str) {
+    entry_named(listed, own);
+    let other = entry_named(listed, WHO_RUNS);
+    assert_eq!(other["agent"]["short_id"], "aaaaaa", "{listed}");
+    assert_eq!(other["agent"]["type_name"], "who-runs", "{listed}");
+    assert_eq!(other["agent"]["terminal"], Value::Null, "{listed}");
+    assert_eq!(other["work"]["card_key"], WHO_CARD, "{listed}");
+    assert_eq!(other["work"]["card_title"], "the work", "{listed}");
+    for field in ["assignment_id", "state", "rank"] {
+        assert_eq!(other["work"][field], Value::Null, "{field}: {listed}");
+    }
+    assert_eq!(listed["withheld"], json!(ALL_WITHHELD), "{listed}");
+}
+
+/// A builder behind its shipped limit reads who runs, by name and card, and no terminal and no
+/// other agent's assignment id, state or rank: its limit keeps neither `hylla_terminal_list`
+/// nor `hylla_board_queue`.
+///
+/// Red: in `AGENTS_DETAIL` in `crates/hylla-mcp/src/tools/board_name.rs`, `rows: false`
+/// becomes `rows: true`, or `terminal: false` becomes `terminal: true`; or, in `agents_running`
+/// in `crates/hylla-work`, the line `rank: row.record.rank.filter(|_| detail.rows),` becomes
+/// `rank: row.record.rank,`.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_builder_reads_who_runs_with_no_terminal_and_no_rows_standing() {
+    let fixture = Fixture::new().await;
+    let (listed, _) = who_runs_through(&fixture, &builder_args("kw-builder", "builder-kw")).await;
+    assert_names_and_cards_only(&listed, "builder-kw");
+}
+
+/// A planner behind its shipped limit reads who runs as a builder does. Red: as for
+/// [`a_builder_reads_who_runs_with_no_terminal_and_no_rows_standing`].
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planner_reads_who_runs_with_no_terminal_and_no_rows_standing() {
+    let fixture = Fixture::new().await;
+    let (listed, _) = who_runs_through(
+        &fixture,
+        &[
+            "--ceiling",
+            "planner",
+            "--board-channel",
+            "planner-kw",
+            "--card-scope",
+            "free",
+            "--serve",
+            "unbound",
+            "--session",
+            "kw-planner",
+        ],
+    )
+    .await;
+    assert_names_and_cards_only(&listed, "planner-kw");
+}
+
+/// A researcher behind its shipped limit reads who runs as a builder does. Red: as for
+/// [`a_builder_reads_who_runs_with_no_terminal_and_no_rows_standing`].
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_researcher_reads_who_runs_with_no_terminal_and_no_rows_standing() {
+    let fixture = Fixture::new().await;
+    let (listed, _) = who_runs_through(
+        &fixture,
+        &[
+            "--ceiling",
+            "researcher",
+            "--board-channel",
+            "researcher-kw",
+            "--card-scope",
+            "free",
+            "--serve",
+            "unbound",
+            "--session",
+            "kw-researcher",
+        ],
+    )
+    .await;
+    assert_names_and_cards_only(&listed, "researcher-kw");
+}
+
+/// A board agent behind its shipped limit reads who runs as a builder does. Red: as for
+/// [`a_builder_reads_who_runs_with_no_terminal_and_no_rows_standing`].
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_agent_reads_who_runs_with_no_terminal_and_no_rows_standing() {
+    let fixture = Fixture::new().await;
+    let (listed, _) = who_runs_through(
+        &fixture,
+        &[
+            "--ceiling",
+            "board-agent",
+            "--board-channel",
+            "board-kw",
+            "--card-scope",
+            "free",
+            "--serve",
+            "unbound",
+            "--session",
+            "kw-board",
+        ],
+    )
+    .await;
+    assert_names_and_cards_only(&listed, "board-kw");
+}
+
+/// The orchestrator behind its shipped limit reads who runs by names and cards only, as `orch`,
+/// as `orch2` and under a name no pattern of the queue's `holds_by` matches: the serve cannot
+/// read its caller's limit, so it gives no caller a row's assignment id, state or rank, which the
+/// queue's holders read through `hylla_board_queue`, and no terminal.
+///
+/// Red: put the holder check back: in `run_board_agents` in
+/// `crates/hylla-mcp/src/tools/board_name.rs`, pass `rows: true` to a serve for which
+/// `BoardChannel::serve_is_holder` holds; `orch` and `orch2` then read the three fields.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_orchestrator_reads_who_runs_by_names_and_cards_only_under_any_name() {
+    let orchestrator = |name: &'static str, session: &'static str| {
+        [
+            "--ceiling",
+            "orchestrator",
+            "--serve",
+            "unbound",
+            "--board-channel",
+            name,
+            "--card-scope",
+            "free",
+            "--session",
+            session,
+        ]
+    };
+    for (name, session) in [
+        ("orch", "kw-orch"),
+        ("orch2", "kw-orch-two"),
+        ("orch-kw", "kw-orch-other"),
+    ] {
+        let fixture = Fixture::new().await;
+        let (listed, _) = who_runs_through(&fixture, &orchestrator(name, session)).await;
+        assert_names_and_cards_only(&listed, name);
+    }
+}
+
+/// The control at the returned fields: a builder behind its shipped limit, whose limit keeps
+/// no `hylla_board_queue`, minted under `orch`, a name the queue's `holds_by` matches, reads
+/// who runs by names and cards only.
+///
+/// Red: put the holder check back: in `run_board_agents` in
+/// `crates/hylla-mcp/src/tools/board_name.rs`, pass `rows: true` to a serve for which
+/// `BoardChannel::serve_is_holder` holds; this session then reads the three fields.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_builder_under_the_holders_name_reads_who_runs_by_names_and_cards_only() {
+    let fixture = Fixture::new().await;
+    let (listed, _) = who_runs_through(&fixture, &builder_args("kw-builder-orch", "orch")).await;
+    assert_names_and_cards_only(&listed, "orch");
 }
