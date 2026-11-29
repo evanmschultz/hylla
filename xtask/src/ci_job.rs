@@ -5,13 +5,13 @@
 //! Local runs do not establish hosted-platform coverage.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 #[cfg(test)]
 use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use xtask::tauri_crates::sibling_target_dir;
 
 use crate::gate_flakes::RERUNS;
 use crate::gate_stamp::Rerun;
@@ -128,13 +128,7 @@ const MOBILE_VITEST: Tool = Tool {
     hint: "cd mobile && pnpm install --frozen-lockfile",
 };
 
-/// The crates the Tauri suites build, each with the `CARGO_TARGET_DIR` suffix that keeps it off
-/// the workspace's artifacts. Both are excluded from the workspace, so every `--workspace` tool
-/// is blind to them and whatever reaches them has to name them here.
-pub const TAURI_MANIFESTS: &[(&str, &str)] = &[
-    ("mobile/src-tauri/Cargo.toml", "-mobile"),
-    ("app/src-tauri/Cargo.toml", "-tauri"),
-];
+pub use xtask::tauri_crates::TAURI_MANIFESTS;
 
 /// Each [`TAURI_MANIFESTS`] entry's formatting check, in the same order, behind the rustfmt proof.
 /// A task takes only the root, so each manifest needs its own; the length is the manifests' own,
@@ -980,12 +974,6 @@ fn with_sibling_target(mut step: Step, suffix: &str) -> Step {
         *target_dir = Some(sibling_target_dir(base, suffix));
     }
     step
-}
-
-/// The Tauri crate's build folder beside the declared `CARGO_TARGET_DIR` `base`.
-fn sibling_target_dir(mut base: OsString, suffix: &str) -> PathBuf {
-    base.push(suffix);
-    PathBuf::from(base)
 }
 
 /// The build folders whose incremental state a ci-job run caps: the checkout's own, and with a
