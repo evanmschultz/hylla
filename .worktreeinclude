@@ -3,6 +3,6 @@
 app/node_modules/
 mobile/node_modules/
 vendor/pdfium/lib/
-# Route 2's heavy-run lock root; it goes when the run service takes every heavy run.
+# The lock root `cargo xtask heavy-run` reads; it goes when that command does.
 # Never list `.hylla/` whole or `cargo-build.toml`: another pre-start key writes that file.
 .hylla/heavy-run.toml
