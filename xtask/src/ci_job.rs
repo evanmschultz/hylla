@@ -3500,7 +3500,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pass_without_required_pdfium_is_not_reused_once_it_is_required() {
         let d = tempfile::tempdir().unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let plan = gate_map::plan(&pkgs, &[]);
         let open = |required: Option<&str>| {
             let var = |key: &str| {
@@ -3849,7 +3849,7 @@ pub(crate) mod tests {
         std::fs::write(root.join("README.md"), "changed receipt fixture\n").unwrap();
         git(&["commit", "-qam", "changed fixture"]);
         let before = crate::gate_stamp::completion_identity(root).unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
         assert_eq!(files, vec!["README.md"]);
         let decisions = gate_map::local_decisions(&plan, &Default::default(), None);
@@ -4026,7 +4026,7 @@ pub(crate) mod tests {
         git(&["config", "core.excludesFile", "/dev/null"]);
         std::fs::write(root.join(".git/info/exclude"), "app/node_modules/\n").unwrap();
         let before = crate::gate_stamp::completion_identity(root).unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
         assert_eq!(files, ["app/src/App.tsx"]);
         let (selected, _) = partition(&plan);
