@@ -275,6 +275,22 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 ## Git and worktrees
 
+- Every commit goes through our git tool, `/Volumes/HyllaBuild/lane-bin/lane`, never through
+  `git commit`: `lane commit --as <your board name> -m '<subject>' [paths]`. A builder commits
+  only in the lane recorded as its own; an orch may run every command on any worktree; a helper
+  never runs `lane commit`. This is how a builder makes the commit that the shared rule "non-orch
+  agents use read-only git" allows it. Exit 77 is a rule's refusal: do what its sentence says,
+  and never retry with git. `lane status` shows every lane, its branch and its owner;
+  `lane --help` shows the rest.
+  The name you pass is your honest claim; the tool cannot check it. (Developer, 2026-11-29,
+  answers A to Git 1 to 5 on card
+  q-orch-auto-mode-was-right-about-commits-and-should-git-go-through-the-one-tool-2026-11-29:
+  "the tool should take the agents xtask name and be able to route things for it, and gate it".)
+- Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into
+  lanes with `lane sync` and removes a lane with `lane release`. The tool runs worktrunk and git
+  for these itself: where a line below has orch run a `wt` or git command for one of them, read
+  "through the tool"; what those lines forbid stays forbidden. Push, pull request and merge stay
+  orch's own git and `gh` until the tool lands them too.
 - Orch makes every worktree with worktrunk. Who may change git state: the shared rule "non-orch
   agents use read-only git". Installs: any orch, as the orch rule "perform only the
   authorized release duties" says.
