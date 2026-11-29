@@ -25,8 +25,12 @@
 //! cargo's config against exactly those. The check admits only that working directory and that
 //! environment, and [`Admitted::command`] starts the run with them and nothing else, so what was
 //! checked and what runs cannot differ. The config's `run_env` decides what that environment is.
-//! One key is added for a listed ci-job: [`TARGET_DIR_ENV`], set to the lane's own build folder,
-//! the folder the build folder check has already proven, so it names nothing the check did not.
+//! One key is added for a listed ci-job and for a cargo run on a Tauri crate: [`TARGET_DIR_ENV`].
+//! A ci-job gets the lane's own build folder, the folder the build folder check has already proven.
+//! A Tauri crate's run (`--manifest-path` naming one of [`TAURI_MANIFESTS`], exactly as tracked)
+//! gets that crate's folder beside it, the one a ci-job's Tauri steps use, once the reader found
+//! the crate real and that folder a real folder or absent, and no worktree owns it. Neither names
+//! a folder the checks did not.
 //!
 //! Sealed, the default: a run never sees the operator's Cargo home, home or temporary folder. It
 //! gets an owned, empty `HOME`, an owned `CARGO_HOME` and an owned `TMPDIR` under the service's
@@ -51,6 +55,7 @@ use std::process::Command;
 use serde::Deserialize;
 
 use super::config::{Config, EXCLUDED_CI_JOBS, RunEnv};
+use crate::tauri_crates::{TAURI_MANIFESTS, sibling_target_dir};
 
 /// The environment keys the child takes from the service's own environment in every mode. `HOME`
 /// and `TMPDIR` are never among them: a sealed run gets an owned, empty home, so no cargo it starts
@@ -74,8 +79,9 @@ pub const NO_OFFLINE_INPUTS: &str = "no verified offline dependency inputs";
 pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLOR", "NO_COLOR"];
 
 /// The environment key the service sets for an admitted ci-job, to the lane's own build folder
-/// ([`own_build_folder`]), so the job puts each Tauri crate's build folder beside it. A request
-/// never sets it.
+/// ([`own_build_folder`]), so the job puts each Tauri crate's build folder beside it; and for a
+/// cargo run on a Tauri crate, to that crate's folder beside it ([`sibling_target_dir`]). A
+/// request never sets it.
 pub const TARGET_DIR_ENV: &str = "CARGO_TARGET_DIR";
 
 /// The most jobs a run beside the gate may compile with, the cap every builder run keeps.
@@ -119,6 +125,11 @@ pub struct Facts {
     pub build_folder: Option<PathBuf>,
     /// Whether that build folder exists as a folder.
     pub build_folder_is_dir: bool,
+    /// Each Tauri crate of [`TAURI_MANIFESTS`] as the reader found it: `Ok` when its manifest is a
+    /// real file in real folders of the checkout, none of them a link, and the build folder beside
+    /// this worktree's own ([`sibling_target_dir`]) is a real folder or absent; otherwise why not,
+    /// in words that name no path outside the checkout. A crate missing here is denied.
+    pub tauri_crates: Vec<(&'static str, Result<(), String>)>,
     /// The `[build] jobs` the checkout's cargo config chain sets, with the file it comes from, or
     /// why the reader proved none. [`check`] derives the run's effective cap from it.
     pub config_jobs: Result<JobsCap, String>,
@@ -287,7 +298,7 @@ pub struct Admitted {
     /// The working directory the reader checked cargo's config from.
     pub cwd: PathBuf,
     /// The child's whole environment: the reader's [`JobEnv::env`], the allowed extras, and for a
-    /// ci-job [`TARGET_DIR_ENV`].
+    /// ci-job or a Tauri crate's run [`TARGET_DIR_ENV`].
     pub env: BTreeMap<String, String>,
     /// The run's owned folders, which the service makes at admission and removes with its claim.
     pub home: RunHome,
@@ -440,6 +451,7 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         args,
         cwd,
         ci_job,
+        tauri,
     } = check_argv(config, &request.argv, checkout)?;
     // After the argv check, which already refuses every cargo flag that sets jobs, and before the
     // env check, so a jobs key in either environment is named as such. It reads the argv that
@@ -456,10 +468,15 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
     // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
     let job = check_job(config, request, facts, &cwd)?;
     let mut env = child_env(&request.env, job)?;
+    // A request never sets this key (child_env refuses it), and the reader's environment never
+    // holds it (check_job refuses it).
     if ci_job {
-        // The folder the build folder check proved. A request never sets this key (child_env
-        // refuses it), and the reader's environment never holds it (check_job refuses it).
+        // The folder the build folder check proved.
         env.insert(TARGET_DIR_ENV.into(), own.display().to_string());
+    }
+    if let Some(crate_) = tauri {
+        let sibling = check_tauri_crate(config, facts, &own, crate_)?;
+        env.insert(TARGET_DIR_ENV.into(), sibling.display().to_string());
     }
     // Last, so a job that passes every other check is named unqualified for this alone.
     if let Err(why) = &facts.dependency_inputs {
@@ -670,6 +687,42 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
         Err(why) => refuse(why.clone()),
         Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(cap_not_allowed(cap)),
         Ok(_) => Ok(own),
+    }
+}
+
+/// The build folder a run on the Tauri crate `(manifest, suffix)` builds in: the one beside the
+/// lane's own folder `own` ([`sibling_target_dir`]), the folder a ci-job's Tauri steps use. The
+/// reader found the crate's manifest real and that folder a real folder or absent
+/// ([`Facts::tauri_crates`]); the folder is no worktree's own build folder, so the run cannot
+/// write into another lane's.
+fn check_tauri_crate(
+    config: &Config,
+    facts: &Facts,
+    own: &Path,
+    (manifest, suffix): &(&'static str, &'static str),
+) -> Result<PathBuf, Denied> {
+    let sibling = sibling_target_dir(own.as_os_str().to_owned(), suffix);
+    // The reason names the folder by its place, never by its path on the service's volume.
+    if facts
+        .worktrees
+        .iter()
+        .any(|w| own_build_folder(&config.disk, w).as_deref() == Some(sibling.as_path()))
+    {
+        return Err(Denied {
+            reason: format!(
+                "the build folder beside this worktree's own for {manifest} is another \
+                 worktree's own build folder"
+            ),
+            detail: Some(format!(
+                "{} is the build folder of a listed worktree",
+                sibling.display()
+            )),
+        });
+    }
+    match facts.tauri_crates.iter().find(|(m, _)| m == manifest) {
+        Some((_, Ok(()))) => Ok(sibling),
+        Some((_, Err(why))) => deny(why.clone()),
+        None => deny(format!("the Tauri crate {manifest} was not read")),
     }
 }
 
@@ -885,13 +938,14 @@ fn jobs_in_range(n: i64) -> Result<u32, String> {
     }
 }
 
-/// What [`check_argv`] admitted: the program path, the arguments to run, the cwd, and whether it
-/// is a listed ci-job.
+/// What [`check_argv`] admitted: the program path, the arguments to run, the cwd, whether it
+/// is a listed ci-job, and the Tauri crate a cargo run names.
 struct CheckedArgv {
     program: PathBuf,
     args: Vec<String>,
     cwd: PathBuf,
     ci_job: bool,
+    tauri: Option<&'static (&'static str, &'static str)>,
 }
 
 /// The program path, the arguments to run and the cwd the allow-list entry for `argv` gives, once
@@ -904,18 +958,16 @@ fn check_argv(config: &Config, argv: &[String], checkout: &Path) -> Result<Check
     let args: Vec<&str> = given.iter().map(String::as_str).collect();
     match word.as_str() {
         "cargo" => {
-            let (run, ci_job) = match args.split_first() {
-                Some((&"xtask", rest)) => (check_ci_job(config, rest)?, true),
-                _ => {
-                    check_cargo(&args)?;
-                    (given.to_vec(), false)
-                }
+            let (run, ci_job, tauri) = match args.split_first() {
+                Some((&"xtask", rest)) => (check_ci_job(config, rest)?, true, None),
+                _ => (given.to_vec(), false, check_cargo(&args)?),
             };
             Ok(CheckedArgv {
                 program: config.cargo.clone(),
                 args: run,
                 cwd: checkout.to_path_buf(),
                 ci_job,
+                tauri,
             })
         }
         "playwright" => {
@@ -925,6 +977,7 @@ fn check_argv(config: &Config, argv: &[String], checkout: &Path) -> Result<Check
                 args: given.to_vec(),
                 cwd: checkout.join("app"),
                 ci_job: false,
+                tauri: None,
             })
         }
         "knip" => {
@@ -936,6 +989,7 @@ fn check_argv(config: &Config, argv: &[String], checkout: &Path) -> Result<Check
                 args: Vec::new(),
                 cwd: checkout.join("app"),
                 ci_job: false,
+                tauri: None,
             })
         }
         other => deny(format!(
@@ -962,7 +1016,9 @@ enum Sub {
 /// run's output bound like any other output.
 const TEST_BINARY_FLAGS: [&str; 4] = ["--list", "--nocapture", "--show-output", "--exact"];
 
-fn check_cargo(args: &[&str]) -> Result<(), Denied> {
+/// The words of an allowed cargo argv after the program, and the [`TAURI_MANIFESTS`] entry it
+/// names with `--manifest-path`, if any.
+fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static str)>, Denied> {
     if let Some(first) = args.first().filter(|a| a.starts_with('+')) {
         return deny(format!(
             "cargo toolchain override {} is not allowed",
@@ -970,7 +1026,7 @@ fn check_cargo(args: &[&str]) -> Result<(), Denied> {
         ));
     }
     if args.first() == Some(&"fmt") {
-        return check_fmt(&args[1..]);
+        return check_fmt(&args[1..]).map(|()| None);
     }
     let (sub, rest) = match args {
         ["build" | "check", rest @ ..] => (Sub::Plain, rest),
@@ -989,6 +1045,7 @@ fn check_cargo(args: &[&str]) -> Result<(), Denied> {
     };
     let testing = matches!(sub, Sub::Test | Sub::Nextest);
     let mut locked = false;
+    let mut tauri = None;
     let mut rest = rest.iter();
     while let Some(&arg) = rest.next() {
         if arg == "--" {
@@ -1060,6 +1117,9 @@ fn check_cargo(args: &[&str]) -> Result<(), Denied> {
             // It only widens which tests run past the profile's default filter.
             "--ignore-default-filter" if sub == Sub::Nextest => false,
             "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => true,
+            // Only a tracked Tauri crate, named as the checkout tracks it; the run then builds in
+            // that crate's own folder beside the lane's ([`check`]).
+            "--manifest-path" if sub != Sub::Doc => true,
             _ => return deny(format!("cargo flag {} is not allowed", echo(name))),
         };
         let value = match (takes_value, inline) {
@@ -1071,13 +1131,37 @@ fn check_cargo(args: &[&str]) -> Result<(), Denied> {
         if !is_value(value) {
             return deny(format!("cargo flag {} needs a value", echo(name)));
         }
+        if name == "--manifest-path" {
+            if tauri.is_some() {
+                return deny("cargo --manifest-path is allowed at most once");
+            }
+            tauri = Some(tauri_manifest(value.unwrap_or_default())?);
+        }
     }
     // --locked keeps Cargo.lock as it is in every mode. A sealed run also has
     // CARGO_NET_OFFLINE=true, so there --locked runs as --frozen.
     if !locked {
         return deny("cargo needs --locked or --frozen");
     }
-    Ok(())
+    Ok(tauri)
+}
+
+/// The [`TAURI_MANIFESTS`] entry whose manifest is `value`, byte for byte. Any other spelling is
+/// refused, even one naming the same file: only these exact words have the build folder and the
+/// checks [`check`] gives them.
+fn tauri_manifest(value: &str) -> Result<&'static (&'static str, &'static str), Denied> {
+    TAURI_MANIFESTS
+        .iter()
+        .find(|(manifest, _)| *manifest == value)
+        .ok_or_else(|| {
+            let mut only: Vec<&str> = TAURI_MANIFESTS.iter().map(|(m, _)| *m).collect();
+            only.sort_unstable();
+            Denied::new(format!(
+                "cargo --manifest-path {} is not allowed; only {}",
+                echo(value),
+                only.join(" and ")
+            ))
+        })
 }
 
 /// What follows `--` in `cargo clippy`: only separate `-D`, `-W` or `-A` flags, each with one
@@ -1291,6 +1375,7 @@ mod tests {
             gate_marked: false,
             build_folder: Some("/Volumes/HyllaBuild/hylla-build-wt-ada".into()),
             build_folder_is_dir: true,
+            tauri_crates: TAURI_MANIFESTS.iter().map(|(m, _)| (*m, Ok(()))).collect(),
             config_jobs: Ok(cap(6)),
             unreadable: Vec::new(),
             service_env: [
@@ -3104,5 +3189,293 @@ mod tests {
         let dispatch = check(&config, &request(CARGO_OK), &moved).unwrap();
         assert_ne!(submit, dispatch);
         assert_eq!(dispatch.env["CARGO_HOME"], "/Users/u/other-cargo");
+    }
+
+    /// The cargo subcommands a Tauri crate's run may use, as their argv words.
+    const TAURI_SUBS: [&[&str]; 5] = [
+        &["build"],
+        &["check"],
+        &["clippy"],
+        &["test"],
+        &["nextest", "run"],
+    ];
+
+    /// `cargo <sub> --locked` on `manifest`, in one of the two spellings of the flag.
+    fn tauri_argv(sub: &[&str], manifest: &str, inline: bool) -> Vec<String> {
+        let mut argv = vec!["cargo".to_owned()];
+        argv.extend(sub.iter().map(|w| (*w).to_owned()));
+        argv.push("--locked".to_owned());
+        if inline {
+            argv.push(format!("--manifest-path={manifest}"));
+        } else {
+            argv.extend(["--manifest-path".to_owned(), manifest.to_owned()]);
+        }
+        argv
+    }
+
+    fn tauri_request(argv: &[String]) -> Request {
+        let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+        request(&words)
+    }
+
+    #[test]
+    fn a_tauri_manifest_run_is_admitted_in_its_sibling_folder() {
+        for (manifest, suffix) in TAURI_MANIFESTS {
+            for sub in TAURI_SUBS {
+                for inline in [false, true] {
+                    let argv = tauri_argv(sub, manifest, inline);
+                    let admitted = match check(&config(), &tauri_request(&argv), &facts()) {
+                        Ok(admitted) => admitted,
+                        Err(denied) => panic!("{argv:?}: {denied:?}"),
+                    };
+                    assert_eq!(admitted.args, argv[1..], "{argv:?}");
+                    assert_eq!(admitted.cwd, PathBuf::from(ADA), "{argv:?}");
+                    assert_eq!(admitted.jobs, cap(6), "{argv:?}");
+                    let mut env = admitted.env;
+                    assert_eq!(
+                        env.remove(TARGET_DIR_ENV),
+                        Some(format!("/Volumes/HyllaBuild/hylla-build-wt-ada{suffix}")),
+                        "{argv:?}"
+                    );
+                    // Nothing else is added to the environment the reader checked.
+                    assert_eq!(env, job().env, "{argv:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_manifest_path_other_than_the_two_is_denied() {
+        let only = "only app/src-tauri/Cargo.toml and mobile/src-tauri/Cargo.toml";
+        for value in [
+            "x",
+            "/repo/lanes/wt-ada/app/src-tauri/Cargo.toml",
+            "./app/src-tauri/Cargo.toml",
+            "app/./src-tauri/Cargo.toml",
+            "app/src-tauri/../src-tauri/Cargo.toml",
+            "../wt-bo/app/src-tauri/Cargo.toml",
+            "Cargo.toml",
+            "app/src-tauri",
+            "app/src-tauri/Cargo.toml/",
+            "App/src-tauri/Cargo.toml",
+            "app/src-tauri/cargo.toml",
+            "xtask/Cargo.toml",
+        ] {
+            for inline in [false, true] {
+                let why = denied(
+                    &config(),
+                    &tauri_request(&tauri_argv(&["build"], value, inline)),
+                    &facts(),
+                );
+                assert!(why.contains("is not allowed"), "{value}: {why}");
+                assert!(why.contains(only), "{value}: {why}");
+            }
+        }
+        let app = "app/src-tauri/Cargo.toml";
+        let mobile = "mobile/src-tauri/Cargo.toml";
+        for (argv, want) in [
+            (
+                &["cargo", "build", "--locked", "--manifest-path"][..],
+                "needs a value",
+            ),
+            (
+                &["cargo", "build", "--locked", "--manifest-path="],
+                "needs a value",
+            ),
+            (
+                &["cargo", "build", "--manifest-path", "--locked"],
+                "needs a value",
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "--manifest-path",
+                    app,
+                ],
+                "at most once",
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "--manifest-path",
+                    mobile,
+                ],
+                "at most once",
+            ),
+            (
+                &["cargo", "test", "--locked", "--", "--manifest-path", app],
+                "test-binary flag",
+            ),
+            (
+                &[
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "--",
+                    "--manifest-path",
+                    app,
+                ],
+                "test-binary flag",
+            ),
+            (
+                &["cargo", "clippy", "--locked", "--", "--manifest-path", app],
+                "after `--` is not allowed",
+            ),
+            (
+                &["cargo", "--manifest-path", app, "build", "--locked"],
+                "is not allowed",
+            ),
+            (
+                &["cargo", "doc", "--locked", "--manifest-path", app],
+                r#"cargo flag "--manifest-path" is not allowed"#,
+            ),
+            (
+                &["cargo", "fmt", "--check", "--manifest-path", app],
+                "not allowed",
+            ),
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains(want), "{argv:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_tauri_run_keeps_every_other_cargo_rule() {
+        let app = "app/src-tauri/Cargo.toml";
+        for (argv, want) in [
+            (
+                &["cargo", "build", "--manifest-path", app][..],
+                "needs --locked or --frozen",
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "--target-dir",
+                    "/tmp/t",
+                ],
+                r#"cargo flag "--target-dir" is not allowed"#,
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "-j",
+                    "2",
+                ],
+                r#"cargo flag "-j" is not allowed"#,
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "--config",
+                    "build.jobs=2",
+                ],
+                r#"cargo flag "--config" is not allowed"#,
+            ),
+            (
+                &[
+                    "cargo",
+                    "+nightly",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                ],
+                "toolchain",
+            ),
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains(want), "{argv:?}: {why}");
+        }
+        // The request may not name the build folder either, even the one the service would set.
+        let mut req = request(&["cargo", "build", "--locked", "--manifest-path", app]);
+        req.env.insert(
+            TARGET_DIR_ENV.into(),
+            "/Volumes/HyllaBuild/hylla-build-wt-ada-tauri".into(),
+        );
+        let why = denied(&config(), &req, &facts());
+        assert!(why.contains("is not allowed; only"), "{why}");
+    }
+
+    #[test]
+    fn a_tauri_run_whose_sibling_is_another_lanes_own_folder_is_denied() {
+        // A lane named `wt-ada-tauri` owns `hylla-build-wt-ada-tauri`, ada's app sibling.
+        let mut facts = facts();
+        facts.worktrees.push("/repo/lanes/wt-ada-tauri".into());
+        let app = request(&[
+            "cargo",
+            "build",
+            "--locked",
+            "--manifest-path",
+            "app/src-tauri/Cargo.toml",
+        ]);
+        let denied = check(&config(), &app, &facts).unwrap_err();
+        assert!(
+            denied
+                .reason
+                .contains("is another worktree's own build folder"),
+            "{denied:?}"
+        );
+        // The volume's path reaches only the operator.
+        assert!(!denied.reason.contains("/Volumes"), "{denied:?}");
+        assert!(
+            denied
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("hylla-build-wt-ada-tauri")),
+            "{denied:?}"
+        );
+        // The other crate's sibling is no lane's, so its run goes on.
+        let mobile = request(&[
+            "cargo",
+            "build",
+            "--locked",
+            "--manifest-path",
+            "mobile/src-tauri/Cargo.toml",
+        ]);
+        assert!(check(&config(), &mobile, &facts).is_ok());
+    }
+
+    #[test]
+    fn a_tauri_crate_the_reader_found_unfit_or_did_not_read_is_denied() {
+        let app = "app/src-tauri/Cargo.toml";
+        let tauri = request(&["cargo", "check", "--locked", "--manifest-path", app]);
+        let mut unfit = facts();
+        for (m, state) in &mut unfit.tauri_crates {
+            if *m == app {
+                *state = Err("app/src-tauri in the checkout is a link".into());
+            }
+        }
+        let why = denied(&config(), &tauri, &unfit);
+        assert!(
+            why.contains("app/src-tauri in the checkout is a link"),
+            "{why}"
+        );
+        let mut unread = facts();
+        unread.tauri_crates.retain(|(m, _)| *m != app);
+        let why = denied(&config(), &tauri, &unread);
+        assert!(why.contains("was not read"), "{why}");
+        // A plain run never needs them.
+        assert!(check(&config(), &request(CARGO_OK), &unread).is_ok());
     }
 }
