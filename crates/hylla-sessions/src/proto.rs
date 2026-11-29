@@ -559,6 +559,10 @@ pub struct AgentLaunchAsk {
     /// The space the tab opens in; `None` leaves the choice to the handler.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// The start profile this launch uses in place of its type's own, by name; `None` uses
+    /// the type's. Left off the wire when `None`, so an ask without it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// What became of an [`AgentLaunchAsk`]. It holds no prompt, so it may be
@@ -869,6 +873,20 @@ mod tests {
         let sent = serde_json::to_vec(&spaced).unwrap();
         let read: AgentLaunchAsk = parse(Tag::AgentLaunch, &sent).unwrap();
         assert_eq!(read.space.as_deref(), Some("work"));
+        assert_eq!(read.profile, None);
+
+        let profiled = AgentLaunchAsk {
+            profile: Some("codex".into()),
+            ..read
+        };
+        let sent = serde_json::to_vec(&profiled).unwrap();
+        assert!(
+            String::from_utf8_lossy(&sent).contains(r#""profile":"codex""#),
+            "{}",
+            String::from_utf8_lossy(&sent)
+        );
+        let read: AgentLaunchAsk = parse(Tag::AgentLaunch, &sent).unwrap();
+        assert_eq!(read.profile.as_deref(), Some("codex"));
 
         let unknown = br#"{"agent_type":"b","name":"n","prompt":"p","folder":"/f","Prompt":"x"}"#;
         assert!(parse::<AgentLaunchAsk>(Tag::AgentLaunch, unknown).is_err());

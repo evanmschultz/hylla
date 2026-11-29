@@ -482,6 +482,7 @@ impl Place {
             hylla: self.hylla.clone(),
             prompt: PROMPT.into(),
             extra_words: Vec::new(),
+            profile: None,
             within: CALL,
             terminal: terminal(&self.folder),
         }
@@ -841,19 +842,19 @@ fn a_start_for_another_type_or_an_unstored_type_is_refused_and_saves_nothing() {
     let request = place.request(&store.type_id, Some(NAME));
     let starts = store.starts(&exec, &request);
     assert_eq!(
-        starts.check_start(&store.type_id, PROMPT, &[]),
+        starts.check_start(&store.type_id, PROMPT, &[], None),
         Ok(()),
         "control: the request's stored type"
     );
     assert_eq!(
-        starts.check_start("another-type", PROMPT, &[]),
+        starts.check_start("another-type", PROMPT, &[], None),
         Err(StartRefused::OtherType)
     );
 
     let unstored = place.request("no-such-type", Some(NAME));
     let starts = store.starts(&exec, &unstored);
     assert_eq!(
-        starts.check_start("no-such-type", PROMPT, &[]),
+        starts.check_start("no-such-type", PROMPT, &[], None),
         Err(StartRefused::NoSuchType)
     );
     let launch = launched(unstored, starts);
@@ -878,7 +879,7 @@ fn a_prompt_the_start_line_has_no_place_for_is_refused_before_anything_is_saved_
     assert_eq!(
         store
             .starts(&exec, &with_place)
-            .check_start(&store.type_id, PROMPT, &[]),
+            .check_start(&store.type_id, PROMPT, &[], None),
         Ok(()),
         "control: a line with a place for the prompt"
     );
@@ -887,7 +888,7 @@ fn a_prompt_the_start_line_has_no_place_for_is_refused_before_anything_is_saved_
     let request = place.request(&quiet, Some(NAME));
     let starts = store.starts(&exec, &request);
     assert_eq!(
-        starts.check_start(&quiet, PROMPT, &[]),
+        starts.check_start(&quiet, PROMPT, &[], None),
         Err(StartRefused::NoPromptPlace)
     );
     let launch = launched(request, starts);
@@ -918,7 +919,7 @@ fn a_type_whose_name_went_to_another_type_during_the_check_is_refused() {
     let run: RunRecordJob = Box::new(move |job: RecordJob| keep.send(job).expect("keep the job"));
     let starts = SettingsStarts::new(store.one(run), &request);
     let asked = quiet.clone();
-    let checking = thread::spawn(move || starts.check_start(&asked, PROMPT, &[]));
+    let checking = thread::spawn(move || starts.check_start(&asked, PROMPT, &[], None));
     let next = |what: &str| {
         kept.recv_timeout(BOUND)
             .unwrap_or_else(|e| panic!("the runner kept no job for {what}: {e}"))
@@ -1043,7 +1044,7 @@ fn a_runner_that_panics_or_drops_the_job_is_a_refusal_and_saves_nothing() {
     for (how, run) in runners {
         let starts = SettingsStarts::new(store.one(run), &request);
         assert_eq!(
-            starts.check_start(&store.type_id, PROMPT, &[]),
+            starts.check_start(&store.type_id, PROMPT, &[], None),
             Err(StartRefused::NoAnswer),
             "{how}"
         );

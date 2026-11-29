@@ -536,6 +536,7 @@ fn launch(
         prompt,
         folder,
         space,
+        profile: None,
     };
     match hylla_sessions::agent_launch(&service.socket, &ask, service.timeout) {
         Ok(AgentLaunchAnswer::Typed {

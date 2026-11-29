@@ -10,6 +10,11 @@
 //! runs the account's login shell, and it comes before the settings are read. Then a terminal id is recorded, and the launch's own refusals come after
 //! that, so each of them uses up one id. The answer's words come from fixed text or from errors
 //! that hold no prompt. No log line and no panic holds a word of the ask.
+//!
+//! The tab's shell is the account's login shell, started with `-l` on a terminal of its own, so
+//! it is also interactive and reads the user's own startup files, `.zshrc` too, as a terminal
+//! app's shell does. The agent the typed line starts inherits every variable they export, its
+//! `PATH` included. The `PATH` read before the tab opens only checks the start line.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -27,7 +32,9 @@ use hylla_sessions::ids::{self, IdFile};
 use hylla_sessions::serve::LaunchHandler;
 use hylla_sessions::terminals;
 use hylla_sessions::{AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, NOT_HOSTED_CODE};
-use hylla_settings::{OpenLockBudget, SettingsDb, TerminalSessionBounds};
+use hylla_settings::{
+    OpenLockBudget, ProfileName, SettingsDb, StartRowsError, TerminalSessionBounds,
+};
 
 use crate::entry::{Runner, Runtimes};
 use crate::launch_in_tab::{Launch, LaunchRequest, Refusal, StartRefused, Terminal, launch_in_tab};
@@ -98,6 +105,10 @@ const NAME_TAKEN_WORDS: &str = "another agent holds this name; this may be your 
 /// The words of the refusal of a type name no stored type has. They do not repeat the name.
 const NO_SUCH_TYPE_WORDS: &str = "no agent type has the name this launch asked for";
 
+/// The words of the refusal of a start profile name that is empty or only blank signs.
+const NO_PROFILE_NAME_WORDS: &str = "the start profile this launch asked for has no name; nothing \
+                                     was started";
+
 /// The words of a settings database that could not be read.
 const SETTINGS_UNREADABLE_WORDS: &str = "settings.db could not be read; nothing was started";
 
@@ -163,6 +174,7 @@ impl Asks {
             prompt,
             folder,
             space,
+            profile,
         } = ask;
         let run = self
             .runtimes
@@ -195,7 +207,7 @@ impl Asks {
                 "settings.db is not there; open the app once",
             ));
         }
-        let read = read_settings(&run, dirs.settings_db.clone(), agent_type)?;
+        let read = read_settings(&run, dirs.settings_db.clone(), agent_type, profile.clone())?;
         let admission = board_admission(&dirs).map_err(|_| {
             refused(
                 "settings-unreadable",
@@ -237,6 +249,7 @@ impl Asks {
             hylla: link.into_std_path_buf(),
             prompt,
             extra_words: Vec::new(),
+            profile,
             within: OPEN_WITHIN,
             terminal: Terminal {
                 argv: vec![shell, "-l".to_owned()],
@@ -252,18 +265,20 @@ impl Asks {
     }
 }
 
-/// Opens the settings database at `settings_db` and reads the terminals' bounds and the type
-/// named `type_name`, in one job on the host's runtime, waited for up to [`SETTINGS_WAIT`]. A
+/// Opens the settings database at `settings_db` and reads the terminals' bounds, the type
+/// named `type_name` and the start profile `profile` when the ask names one, in one job on the
+/// host's runtime, waited for up to [`SETTINGS_WAIT`]. A
 /// job that answers late finishes its open and its reads, and nobody hears them. A job that is
 /// dropped unrun, as a stopped runtime drops it, is refused as not hosted.
 fn read_settings(
     run: &Runner,
     settings_db: ResolvedPath,
     type_name: String,
+    profile: Option<String>,
 ) -> Result<Read, AgentLaunchAnswer> {
     let (sent, heard) = mpsc::sync_channel(1);
     run(Box::pin(async move {
-        let read = read_rows(settings_db, type_name).await;
+        let read = read_rows(settings_db, type_name, profile).await;
         // WHY: the caller stopped waiting, so nobody needs the answer.
         let _ = sent.try_send(read);
     }));
@@ -281,6 +296,7 @@ fn read_settings(
 async fn read_rows(
     settings_db: ResolvedPath,
     type_name: String,
+    profile: Option<String>,
 ) -> Result<Read, AgentLaunchAnswer> {
     let unreadable = |_| refused("settings-unreadable", SETTINGS_UNREADABLE_WORDS);
     // Never the open that makes the file: one moved away after the check above is refused.
@@ -302,11 +318,33 @@ async fn read_rows(
         .await
         .map_err(unreadable)?
         .ok_or_else(|| refused("no-such-type", NO_SUCH_TYPE_WORDS))?;
+    if let Some(profile) = profile {
+        stored_profile(&settings, &profile).await?;
+    }
     Ok(Read {
         settings,
         bounds,
         type_id: row.id,
     })
+}
+
+/// Refuses a start profile name no stored profile has, naming it, before any terminal id is
+/// used. The store's words for a missing profile do not show a name that looks like a key
+/// value.
+async fn stored_profile(settings: &SettingsDb, profile: &str) -> Result<(), AgentLaunchAnswer> {
+    let Ok(name) = ProfileName::parse(profile) else {
+        return Err(refused("no-such-profile", NO_PROFILE_NAME_WORDS));
+    };
+    match settings.start_profile_get(&name).await {
+        Ok(_) => Ok(()),
+        Err(
+            missing @ (StartRowsError::ProfileNotFound { .. } | StartRowsError::KeyLikeName { .. }),
+        ) => Err(refused(
+            "no-such-profile",
+            format!("{missing}; nothing was started"),
+        )),
+        Err(_) => Err(refused("settings-unreadable", SETTINGS_UNREADABLE_WORDS)),
+    }
 }
 
 /// The open's budget against another process that holds the file: well inside
@@ -405,6 +443,7 @@ pub(crate) fn refusal_code(why: &Refusal) -> &'static str {
         Refusal::Start(start) => start_code(*start),
         Refusal::Name(_) => "name-not-a-word",
         Refusal::PromptFilePath(_) => "prompt-file-path-not-a-word",
+        Refusal::Profile(_) => "profile-not-a-word",
         Refusal::ExtraWord { .. } => "extra-word-not-a-word",
         Refusal::PromptFileExists => "prompt-file-exists",
         Refusal::PromptFileNotWritten(_) => "prompt-file-not-written",
@@ -418,6 +457,7 @@ fn start_code(why: StartRefused) -> &'static str {
     match why {
         StartRefused::NoSuchType => "start-no-such-type",
         StartRefused::NoStartLine => "start-no-start-line",
+        StartRefused::NoSuchProfile => "start-no-such-profile",
         StartRefused::NoPromptPlace => "start-no-prompt-place",
         StartRefused::LineNotFilled => "start-line-not-filled",
         StartRefused::NoProgram => "start-no-program",
@@ -447,7 +487,7 @@ mod tests {
     const BOUND: Duration = Duration::from_secs(10);
 
     /// The codes this module gives besides the launch's own refusals.
-    const OWN_CODES: [&str; 11] = [
+    const OWN_CODES: [&str; 12] = [
         NOT_HOSTED_CODE,
         "account-unreadable",
         "hylla-not-installed",
@@ -457,6 +497,7 @@ mod tests {
         "settings-unreadable",
         "no-terminal-bounds",
         "no-such-type",
+        "no-such-profile",
         "no-terminal-id",
         "name-taken",
     ];
@@ -494,6 +535,7 @@ mod tests {
                 Refusal::PromptFilePath(fault),
                 "prompt-file-path-not-a-word",
             ),
+            (Refusal::Profile(fault), "profile-not-a-word"),
             (Refusal::ExtraWord { at: 1, fault }, "extra-word-not-a-word"),
             (Refusal::PromptFileExists, "prompt-file-exists"),
             (
@@ -508,6 +550,7 @@ mod tests {
             [
                 (StartRefused::NoSuchType, "start-no-such-type"),
                 (StartRefused::NoStartLine, "start-no-start-line"),
+                (StartRefused::NoSuchProfile, "start-no-such-profile"),
                 (StartRefused::NoPromptPlace, "start-no-prompt-place"),
                 (StartRefused::LineNotFilled, "start-line-not-filled"),
                 (StartRefused::NoProgram, "start-no-program"),
@@ -577,6 +620,7 @@ mod tests {
             prompt: "the first words".to_owned(),
             folder: "/abs/lane".to_owned(),
             space: None,
+            profile: None,
         }
     }
 
@@ -668,6 +712,7 @@ mod tests {
             &run,
             dirs.settings_db.clone(),
             "builder".to_owned(),
+            None,
         ));
         assert_ne!(there, "settings-unreadable", "a file that is there");
         assert!(path.exists(), "the control file stays");
@@ -678,6 +723,7 @@ mod tests {
             &run,
             dirs.settings_db.clone(),
             "builder".to_owned(),
+            None,
         ));
         assert_eq!(gone, "settings-unreadable");
         assert!(!path.exists(), "the read made a settings.db");

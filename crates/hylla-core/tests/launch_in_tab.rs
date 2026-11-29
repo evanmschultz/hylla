@@ -213,6 +213,7 @@ done
             hylla: self.hylla.clone(),
             prompt: PROMPT.into(),
             extra_words: Vec::from(WORDS.map(str::to_owned)),
+            profile: None,
             within: CALL,
             terminal: terminal(&self.folder),
         }
@@ -375,6 +376,7 @@ impl AgentStarts for Records {
         agent_type: &str,
         prompt: &str,
         extra_words: &[String],
+        _profile: Option<&str>,
     ) -> Result<(), StartRefused> {
         self.record(Call::Check {
             agent_type: agent_type.into(),

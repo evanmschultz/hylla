@@ -234,6 +234,7 @@ impl AgentStarts for SettingsStarts {
         agent_type: &str,
         prompt: &str,
         extra_words: &[String],
+        profile: Option<&str>,
     ) -> Result<(), StartRefused> {
         let Some(folder) = self.start_folder.clone() else {
             return Err(StartRefused::StartFolderNotText);
@@ -263,6 +264,8 @@ impl AgentStarts for SettingsStarts {
             search_path,
         } = self.preview.clone();
         let (prompt, extra) = (prompt.to_owned(), extra_words.to_vec());
+        let profile = profile.map(str::to_owned);
+        let asked = profile.is_some();
         let fits = self.ask(async move {
             let ask = LaunchAsk {
                 settings,
@@ -277,8 +280,9 @@ impl AgentStarts for SettingsStarts {
                 home,
                 program,
                 search_path,
+                profile,
             };
-            preview_fits(launch_preview(&ask).await, &type_id)
+            preview_fits(launch_preview(&ask).await, &type_id, asked)
         });
         fits.ok_or(StartRefused::NoAnswer)?
     }
@@ -372,8 +376,9 @@ fn refused(refusal: &AgentStartError) -> SaveRefused {
 fn preview_fits(
     preview: Result<LaunchPreview, LaunchError>,
     type_id: &str,
+    profile_asked: bool,
 ) -> Result<(), StartRefused> {
-    let preview = preview.map_err(|stopped| preview_refusal(&stopped.source))?;
+    let preview = preview.map_err(|stopped| preview_refusal(&stopped.source, profile_asked))?;
     if preview.type_id != type_id {
         return Err(StartRefused::TypeChanged);
     }
@@ -385,25 +390,29 @@ fn preview_fits(
     }
 }
 
-/// The check's refusal for the preview's `fault`.
-fn preview_refusal(fault: &LaunchFault) -> StartRefused {
+/// The check's refusal for the preview's `fault`, for a launch that asked for a start profile
+/// of its own when `profile_asked`.
+fn preview_refusal(fault: &LaunchFault, profile_asked: bool) -> StartRefused {
     match fault {
         LaunchFault::NoPlaceForPrompt { .. } => StartRefused::NoPromptPlace,
         LaunchFault::RepeatedFlag(_) => StartRefused::RepeatedFlag,
-        LaunchFault::Line(line) => line_refusal(line),
+        LaunchFault::ProfileNameBlank => StartRefused::NoSuchProfile,
+        LaunchFault::Line(line) => line_refusal(line, profile_asked),
         _ => StartRefused::LineNotFilled,
     }
 }
 
 /// The check's refusal for the store's refusal of a start line. The type was read by its id
-/// just before, so a name no type holds now means the type changed.
-fn line_refusal(line: &AgentTypeStartLineError) -> StartRefused {
+/// just before, so a name no type holds now means the type changed. A missing profile is the
+/// one the launch asked for when it asked for one, else the type's own.
+fn line_refusal(line: &AgentTypeStartLineError, profile_asked: bool) -> StartRefused {
     match line {
         AgentTypeStartLineError::UnknownId { .. } => StartRefused::NoSuchType,
         AgentTypeStartLineError::UnknownName { .. } => StartRefused::TypeChanged,
         AgentTypeStartLineError::NoStartProfile { .. } => StartRefused::NoStartLine,
         AgentTypeStartLineError::NoModel { .. } => StartRefused::LineNotFilled,
         AgentTypeStartLineError::Line(rows) => match rows.as_ref() {
+            StartRowsError::ProfileNotFound { .. } if profile_asked => StartRefused::NoSuchProfile,
             StartRowsError::ProfileNotFound { .. } => StartRefused::NoStartLine,
             StartRowsError::Storage(_) => StartRefused::NotRead,
             _ => StartRefused::LineNotFilled,
@@ -667,6 +676,7 @@ mod tests {
                 hylla: self.root.join("hylla"),
                 prompt: PROMPT.into(),
                 extra_words: Vec::new(),
+                profile: None,
                 within: CALL,
                 terminal: Terminal {
                     argv: vec!["/bin/sh".into()],
@@ -822,14 +832,46 @@ mod tests {
         let request = place.request(&store.type_id);
         let found = store.starts(exec.runner(), &place.with_program, &request);
         assert_eq!(
-            found.check_start(&store.type_id, PROMPT, &[]),
+            found.check_start(&store.type_id, PROMPT, &[], None),
             Ok(()),
             "control: the search path holds the program"
         );
         let missing = store.starts(exec.runner(), &place.without_program, &request);
         assert_eq!(
-            missing.check_start(&store.type_id, PROMPT, &[]),
+            missing.check_start(&store.type_id, PROMPT, &[], None),
             Err(StartRefused::NoProgram)
+        );
+        assert_eq!(store.given(&exec), 0);
+    }
+
+    /// It fails when the check reads the type's own profile in place of the one the launch asks
+    /// for, or when a profile no row has is refused as anything but a missing profile. The
+    /// stand-in program is `claude`, so the shipped `codex` profile is refused as no program:
+    /// that shows the asked profile was read. Nothing is saved.
+    ///
+    /// Red: in `line_refusal`, drop
+    /// `StartRowsError::ProfileNotFound { .. } if profile_asked => StartRefused::NoSuchProfile,`.
+    #[test]
+    fn the_check_reads_the_profile_the_launch_asks_for() {
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let request = place.request(&store.type_id);
+        let starts = store.starts(exec.runner(), &place.with_program, &request);
+        assert_eq!(
+            starts.check_start(&store.type_id, PROMPT, &[], Some("claude-code")),
+            Ok(()),
+            "control: the type's own profile, asked for by name"
+        );
+        let starts = store.starts(exec.runner(), &place.with_program, &request);
+        assert_eq!(
+            starts.check_start(&store.type_id, PROMPT, &[], Some("codex")),
+            Err(StartRefused::NoProgram)
+        );
+        let starts = store.starts(exec.runner(), &place.with_program, &request);
+        assert_eq!(
+            starts.check_start(&store.type_id, PROMPT, &[], Some("no-such-profile")),
+            Err(StartRefused::NoSuchProfile)
         );
         assert_eq!(store.given(&exec), 0);
     }
@@ -869,13 +911,13 @@ mod tests {
 
         let found = store.starts(exec.runner(), &with_wrapper, &request);
         assert_eq!(
-            found.check_start(&store.type_id, PROMPT, &[]),
+            found.check_start(&store.type_id, PROMPT, &[], None),
             Ok(()),
             "the search path holds the wrapper and not the program"
         );
         let missing = store.starts(exec.runner(), &place.with_program, &request);
         assert_eq!(
-            missing.check_start(&store.type_id, PROMPT, &[]),
+            missing.check_start(&store.type_id, PROMPT, &[], None),
             Err(StartRefused::NoProgram),
             "the search path holds the program and not the wrapper"
         );
@@ -901,7 +943,7 @@ mod tests {
             let request = place.request(type_id);
             store
                 .starts(exec.runner(), bin, &request)
-                .check_start(type_id, prompt, &[])
+                .check_start(type_id, prompt, &[], None)
         };
 
         assert_eq!(check("no-such-type", PROMPT), Err(StartRefused::NoSuchType));
@@ -937,18 +979,18 @@ mod tests {
         for extra in [vec!["--model", "x"], vec!["--model=x"]] {
             let extra: Vec<String> = extra.into_iter().map(str::to_owned).collect();
             assert_eq!(
-                starts.check_start(&store.type_id, PROMPT, &extra),
+                starts.check_start(&store.type_id, PROMPT, &extra, None),
                 Err(StartRefused::RepeatedFlag),
                 "{extra:?}"
             );
         }
         assert_eq!(
-            starts.check_start("another-type", PROMPT, &[]),
+            starts.check_start("another-type", PROMPT, &[], None),
             Err(StartRefused::OtherType)
         );
         let drops = store.starts(Box::new(drop::<RecordJob>), bin, &request);
         assert_eq!(
-            drops.check_start(&store.type_id, PROMPT, &[]),
+            drops.check_start(&store.type_id, PROMPT, &[], None),
             Err(StartRefused::NoAnswer)
         );
         assert_eq!(store.given(&exec), 0);

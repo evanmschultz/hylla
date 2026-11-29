@@ -46,6 +46,7 @@ fn ask(name: &str, prompt: &str, space: Option<&str>) -> AgentLaunchAsk {
         prompt: prompt.into(),
         folder: "/abs/lane".into(),
         space: space.map(str::to_owned),
+        profile: None,
     }
 }
 
@@ -179,6 +180,35 @@ fn an_echo_handler_gets_every_field_of_the_ask() {
         let sent = ask("b-ada", "the first words", space);
         let got = agent_launch(&socket, &sent, TIMEOUT).expect("an answer");
         assert_eq!(got, echoed(ask("b-ada", "the first words", space)));
+    }
+}
+
+/// It fails when the start profile an ask names is dropped or changed on the way to the
+/// daemon's handler, or when an ask that names none reaches it with one.
+#[test]
+fn the_daemon_hands_its_handler_the_start_profile_the_ask_names() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    serving(
+        &socket,
+        Box::new(|ask: AgentLaunchAsk| AgentLaunchAnswer::Refused {
+            code: "seen".into(),
+            words: format!("{:?}", ask.profile),
+        }),
+    );
+    for profile in [Some("codex"), None] {
+        let sent = AgentLaunchAsk {
+            profile: profile.map(str::to_owned),
+            ..ask("b-ada", "the first words", None)
+        };
+        let got = agent_launch(&socket, &sent, TIMEOUT).expect("an answer");
+        assert_eq!(
+            got,
+            AgentLaunchAnswer::Refused {
+                code: "seen".into(),
+                words: format!("{:?}", profile.map(str::to_owned)),
+            }
+        );
     }
 }
 
