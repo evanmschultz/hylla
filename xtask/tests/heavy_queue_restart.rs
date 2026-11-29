@@ -1,6 +1,8 @@
-//! A run's child outlives a stop of the real `heavy serve`, and the next `heavy serve` on the same
+//! A run's child outlives a kill of the real `heavy serve`, and the next `heavy serve` on the same
 //! state folder finds it as a leftover that keeps its slot: the first test that restarts the
-//! service across two real processes.
+//! service across two real processes. A hang-up, and the end of the service's input, drain the
+//! real service instead: the run goes on, a new submit is denied, and the service exits once the
+//! run has ended.
 //!
 //! The service admits a run only on a mounted build volume that holds its lock root and the lane's
 //! own build folder, so the test attaches a small disk image of its own inside its temporary
@@ -438,10 +440,15 @@ impl Serve {
         read_credential_file(Path::new(path)).unwrap()
     }
 
-    /// Ends the service's input, which stops it, and gives its exit code once it has exited
-    /// within [`PATIENCE`].
+    /// Ends the service's input, which drains it, and gives its exit code once it has exited
+    /// within [`PATIENCE`]: at once when no run of its own is live.
     fn stop(&mut self) -> Option<i32> {
         drop(self.input.take());
+        self.exited()
+    }
+
+    /// The service's exit code once it has exited by itself, within [`PATIENCE`].
+    fn exited(&mut self) -> Option<i32> {
         let deadline = Instant::now() + PATIENCE;
         let status = loop {
             let child = self.child.as_mut().unwrap();
@@ -458,6 +465,27 @@ impl Serve {
         };
         self.child = None;
         status.code()
+    }
+
+    /// Kills the service, as a crash ends it, and reaps it.
+    fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    /// Whether the service has not exited.
+    fn lives(&mut self) -> bool {
+        let child = self.child.as_mut().unwrap();
+        child.try_wait().unwrap().is_none()
+    }
+
+    /// Sends the service `signal`, as its terminal does.
+    fn signal(&self, signal: i32) {
+        let pid = i32::try_from(self.child.as_ref().unwrap().id()).unwrap();
+        // SAFETY: the signal goes only to the service this test started.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "signal {signal}");
     }
 }
 
@@ -579,81 +607,134 @@ fn audit_lines(state: &Path, event: &str) -> Vec<Value> {
         .collect()
 }
 
-#[test]
-fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    // Checked before the image is attached, so a too-long TMPDIR fails at once.
-    let socket = base.join("state").join(SOCKET_FILE);
-    assert!(
-        socket.as_os_str().len() < SOCKET_PATH_LIMIT,
-        "the service's socket path {} is {} bytes, and macOS binds a socket path only below {} \
-         bytes: run the test with a shorter TMPDIR",
-        socket.display(),
-        socket.as_os_str().len(),
-        SOCKET_PATH_LIMIT
-    );
-    // Dropped in reverse order: each service, then the run's group, then the volume, then the
-    // folder, so every process the test started is gone before its folder goes. On success the
-    // volume is detached by its own step instead, which fails the test if it cannot.
-    let volume = Volume::attach(&base);
-    let place = Place::make(&base, &volume.mount);
-    warm_up::admit(
-        Path::new(env!("CARGO_BIN_EXE_heavy")),
-        &["accept", "--help"],
-    );
-    // Declared here so it drops after the services and before the volume. It is taken as soon as
-    // the child's pid is known, so a failure after that still ends the child.
-    let mut group: Option<Group> = None;
-    assert_eq!(place.socket(), socket);
-    let output = place.output();
+/// One real service with the test's run running under it, on a volume and in a folder of the
+/// test's own. Its fields drop in this order: the service, then the run's group, then the
+/// volume, then the folder, so every process the test started is gone before its folder goes.
+struct Running {
+    serve: Serve,
+    group: Group,
+    volume: Volume,
+    place: Place,
+    credential: Credential,
+    base: PathBuf,
+    tmp: tempfile::TempDir,
+}
 
-    let mut first = Serve::start(&place, &base, 1);
-    let credential = first.credential();
-    wait_ready(&socket, &credential);
-    let submit = Op::Submit {
+impl Running {
+    /// Starts the first service, submits the run, and waits until it runs and its child has
+    /// printed its pid.
+    fn start() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        // Checked before the image is attached, so a too-long TMPDIR fails at once.
+        let socket = base.join("state").join(SOCKET_FILE);
+        assert!(
+            socket.as_os_str().len() < SOCKET_PATH_LIMIT,
+            "the service's socket path {} is {} bytes, and macOS binds a socket path only below \
+             {} bytes: run the test with a shorter TMPDIR",
+            socket.display(),
+            socket.as_os_str().len(),
+            SOCKET_PATH_LIMIT
+        );
+        // Dropped in reverse order on a failure here: the service, then the run's group, then
+        // the volume, then the folder.
+        let volume = Volume::attach(&base);
+        let place = Place::make(&base, &volume.mount);
+        warm_up::admit(
+            Path::new(env!("CARGO_BIN_EXE_heavy")),
+            &["accept", "--help"],
+        );
+        // Declared here so it drops after the service and before the volume. It is taken as soon
+        // as the child's pid is known, so a failure after that still ends the child.
+        let mut group: Option<Group> = None;
+        assert_eq!(place.socket(), socket);
+        let output = place.output();
+
+        let serve = Serve::start(&place, &base, 1);
+        let credential = serve.credential();
+        wait_ready(&socket, &credential);
+        match call(&socket, &submit(&place, &credential, "k1")) {
+            Reply::Submitted { id, .. } => assert_eq!(id, RUN),
+            other => panic!("the submit was not taken: {other:?}\n{}", serve.stderr()),
+        }
+        eventually("the run is running and its child printed its pid", || {
+            if group.is_none() {
+                group = child_pid(&output).map(Group);
+            }
+            let running = matches!(
+                result_of(&socket, &credential),
+                Reply::NotFinished {
+                    state: State::Running,
+                    ..
+                }
+            );
+            running && group.is_some()
+        });
+        let group = group.unwrap();
+        // SAFETY: `getpgid` only reads the process table.
+        assert_eq!(
+            unsafe { libc::getpgid(group.0) },
+            group.0,
+            "the child leads its group"
+        );
+        assert!(place.slot.is_dir(), "the run holds the slot");
+        Self {
+            serve,
+            group,
+            volume,
+            place,
+            credential,
+            base,
+            tmp,
+        }
+    }
+
+    /// The run's child, which leads its group.
+    fn pid(&self) -> i32 {
+        self.group.0
+    }
+
+    /// Ends what is left, in the order the fields drop, and detaches the volume by its own step,
+    /// which fails the test if it cannot.
+    fn end(self) {
+        let Self {
+            serve,
+            group,
+            volume,
+            tmp,
+            ..
+        } = self;
+        drop(serve);
+        drop(group);
+        volume.detach();
+        drop(tmp);
+    }
+}
+
+/// The holder's submit of the stand-in check under `key`.
+fn submit(place: &Place, credential: &Credential, key: &str) -> Op {
+    Op::Submit {
         credential: credential.clone(),
         holder: HOLDER.into(),
-        key: "k1".into(),
+        key: key.into(),
         checkout: place.lane.clone(),
         argv: CHECK.iter().map(|a| a.to_string()).collect(),
         env: BTreeMap::new(),
-    };
-    match call(&socket, &submit) {
-        Reply::Submitted { id, .. } => assert_eq!(id, RUN),
-        other => panic!("the submit was not taken: {other:?}\n{}", first.stderr()),
     }
-    eventually("the run is running and its child printed its pid", || {
-        if group.is_none() {
-            group = child_pid(&output).map(Group);
-        }
-        let running = matches!(
-            result_of(&socket, &credential),
-            Reply::NotFinished {
-                state: State::Running,
-                ..
-            }
-        );
-        running && group.is_some()
-    });
-    let pid = group.as_ref().map(|group| group.0).unwrap();
-    // SAFETY: `getpgid` only reads the process table.
-    assert_eq!(
-        unsafe { libc::getpgid(pid) },
-        pid,
-        "the child leads its group"
-    );
-    assert!(place.slot.is_dir(), "the run holds the slot");
+}
 
-    assert_eq!(first.stop(), Some(0), "{}", first.stderr());
-    let stopped = first.stderr();
-    assert!(
-        stopped.contains("a run still going keeps its slot"),
-        "{stopped}"
-    );
-    assert_still_writing(&output, pid, "after the service exited");
+#[test]
+fn a_run_outlives_a_kill_of_the_service_and_the_next_service_keeps_its_slot() {
+    let mut running = Running::start();
+    let socket = running.place.socket();
+    let output = running.place.output();
+    let pid = running.pid();
 
-    let mut second = Serve::start(&place, &base, 2);
+    running.serve.kill();
+    assert_still_writing(&output, pid, "after the service was killed");
+
+    let place = &running.place;
+    let mut second = Serve::start(place, &running.base, 2);
     let kept = format!(
         "heavy: {RUN} ({HOLDER}) was found running by a restart and keeps slot {}",
         place.slot.display()
@@ -697,7 +778,60 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
         Reply::RunResult { run } => assert_eq!(run.held, None, "{run:?}"),
         other => panic!("no result of the freed run: {other:?}"),
     }
+    // Nothing of this service's own is live, so its drain ends at once.
     assert_eq!(second.stop(), Some(0), "{}", second.stderr());
-    drop(group);
-    volume.detach();
+    drop(second);
+    running.end();
+}
+
+/// The real service drains once `begin` has run: it lives on while its run runs, denies a new
+/// submit with the draining text, never stops the run, and exits 0 by itself once the run has
+/// ended.
+fn drains_until_its_run_ends(begin: impl FnOnce(&mut Serve)) {
+    let mut running = Running::start();
+    let socket = running.place.socket();
+    let output = running.place.output();
+    let pid = running.pid();
+
+    begin(&mut running.serve);
+    let state = running.place.state.clone();
+    eventually("the service began its drain", || {
+        !audit_lines(&state, "quit-drain").is_empty()
+    });
+    assert!(running.serve.lives(), "{}", running.serve.stderr());
+    match call(&socket, &submit(&running.place, &running.credential, "k2")) {
+        Reply::Denied { reason } => {
+            assert!(reason.contains("draining for a restart"), "{reason}");
+        }
+        other => panic!("a submit during the drain was not denied: {other:?}"),
+    }
+    assert_still_writing(&output, pid, "while the service drains");
+    assert!(running.serve.lives(), "{}", running.serve.stderr());
+
+    signal_group(pid, libc::SIGTERM);
+    eventually("the run's group emptied", || !group_lives(pid));
+    assert_eq!(
+        running.serve.exited(),
+        Some(0),
+        "{}",
+        running.serve.stderr()
+    );
+    let stopped = running.serve.stderr();
+    assert!(
+        stopped.contains("heavy: stopping; every run this service started has ended"),
+        "{stopped}"
+    );
+    assert!(stopped.contains("heavy: stopped"), "{stopped}");
+    assert_eq!(audit_lines(&state, "quit-drain").len(), 1);
+    running.end();
+}
+
+#[test]
+fn a_hang_up_drains_the_service_and_its_run_goes_on_to_its_end() {
+    drains_until_its_run_ends(|serve| serve.signal(libc::SIGHUP));
+}
+
+#[test]
+fn the_end_of_the_input_drains_the_service_and_its_run_goes_on_to_its_end() {
+    drains_until_its_run_ends(|serve| drop(serve.input.take()));
 }

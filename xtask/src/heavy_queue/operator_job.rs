@@ -1144,7 +1144,7 @@ impl OutputOpen {
 /// How long the processes the job left may take, once the program is reaped, to close what they
 /// inherited, before the end says its output is still open.
 #[cfg(target_os = "macos")]
-const OUTPUT_DRAIN: Duration = Duration::from_secs(2);
+pub(crate) const OUTPUT_DRAIN: Duration = Duration::from_secs(2);
 
 /// Who stopped an operator job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
