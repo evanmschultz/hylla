@@ -954,6 +954,13 @@ enum Sub {
     Nextest,
 }
 
+/// The libtest flags `cargo test` may hand to its test binaries. `--list` prints each binary's
+/// tests and runs none, after the build; `--nocapture` and `--show-output` change only what a
+/// test prints; `--exact` narrows which names match. None changes how many tests run at once,
+/// which tests count as ignored, or where a binary writes. Uncaptured output counts toward the
+/// run's output bound like any other output.
+const TEST_BINARY_FLAGS: [&str; 4] = ["--list", "--nocapture", "--show-output", "--exact"];
+
 fn check_cargo(args: &[&str]) -> Result<(), Denied> {
     if let Some(first) = args.first().filter(|a| a.starts_with('+')) {
         return deny(format!(
@@ -990,16 +997,16 @@ fn check_cargo(args: &[&str]) -> Result<(), Denied> {
             if !testing {
                 return deny("cargo `--` is allowed only for test, nextest run and clippy");
             }
-            // `--list` makes each test binary print its tests and run none; the build before it
-            // still runs. Only `cargo test` hands it to the test binaries: nextest reads the
-            // words after `--` itself.
-            let list = sub == Sub::Test;
+            // Only `cargo test` hands these words to the test binaries: nextest reads the words
+            // after `--` itself.
+            let libtest = sub == Sub::Test;
             if let Some(flag) = rest
                 .by_ref()
-                .find(|a| a.starts_with('-') && !(list && **a == "--list"))
+                .find(|a| a.starts_with('-') && !(libtest && TEST_BINARY_FLAGS.contains(a)))
             {
-                let follow = if list {
-                    "only test names and `--list` follow `--`"
+                let follow = if libtest {
+                    "only test names, `--list`, `--nocapture`, `--show-output` and `--exact` \
+                     follow `--`"
                 } else {
                     "only test names follow `--` for nextest run"
                 };
@@ -2469,22 +2476,69 @@ mod tests {
         let why = denied_argv(&["cargo", "test", "--locked", "--", "--test-threads=12"]);
         assert!(why.contains("test-binary flag"), "{why}");
         for tail in [
-            &["--list", "--nocapture"][..],
+            &["--test-threads", "12"][..],
             &["--list=1"],
+            &["--nocapture=1"],
+            &["--show-output=1"],
+            &["--exact=1"],
+            &["--exact", "--", "--ignored"],
             &["--ignored"],
+            &["--include-ignored"],
+            &["--logfile", "f"],
+            &["--format", "json"],
+            &["-Z", "x"],
             &["-l"],
+            &["--exact", "--ignored"],
         ] {
             let mut argv = vec!["cargo", "test", "--locked", "-p", "xtask", "--"];
             argv.extend_from_slice(tail);
             let why = denied_argv(&argv);
             assert!(why.contains("test-binary flag"), "{tail:?}: {why}");
         }
-        // nextest reads the words after `--` itself, so `--list` there reaches no test binary.
-        let why = denied_argv(&["cargo", "nextest", "run", "--locked", "--", "--list"]);
-        assert!(
-            why.contains("test-binary flag") && why.contains("only test names follow"),
-            "{why}"
-        );
+        // nextest reads the words after `--` itself, so none of them reaches a test binary.
+        for flag in ["--list", "--nocapture", "--show-output", "--exact"] {
+            let why = denied_argv(&["cargo", "nextest", "run", "--locked", "--", "name", flag]);
+            assert!(
+                why.contains("test-binary flag") && why.contains("only test names follow"),
+                "{flag}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_and_exact_flags_after_the_separator_are_admitted_for_cargo_test() {
+        for tail in [
+            &["name", "--exact", "--nocapture"][..],
+            &["--show-output"],
+            &["--list", "--nocapture"],
+        ] {
+            let mut argv = vec!["cargo", "test", "--locked", "-p", "x", "--"];
+            argv.extend_from_slice(tail);
+            let admitted = match check(&config(), &request(&argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{tail:?}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]));
+        }
+    }
+
+    /// The lines the module's verification list sends to the run service, word for word.
+    #[test]
+    fn the_verification_lines_of_steps_one_and_five_are_admitted() {
+        for line in [
+            "cargo test --locked -p xtask --lib heavy_queue",
+            "cargo test --locked -p xtask --test heavy_queue_service",
+            "cargo clippy --locked -p xtask --test heavy_queue_fixture -- -D warnings",
+            "cargo clippy --locked -p xtask --test heavy_queue_restart -- -D warnings",
+            "cargo test --locked -p xtask --test heavy_queue_restart -- --nocapture",
+        ] {
+            let argv: Vec<&str> = line.split(' ').collect();
+            let admitted = match check(&config(), &request(&argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{line}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]));
+        }
     }
 
     #[test]
