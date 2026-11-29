@@ -27,7 +27,8 @@ Nobody commits on `main` or in the main checkout.
 ## Commands
 
 - `lane status`: one line per worktree: path, branch, owner, clean or dirty, and `main` or
-  `gate`. It also names owner records whose branch has no worktree. Reads only.
+  `gate`. It also names owner records whose branch has no worktree. Reads git only; it writes its
+  log line.
 - `lane commit --as <name> -m <subject> [paths...]`: one commit whose message is the subject
   and nothing else. The subject is one lowercase conventional line, like
   `fix(board): the move keeps its rank`. With paths, only those paths are staged, and a file
@@ -55,6 +56,26 @@ Nobody commits on `main` or in the main checkout.
   checkout, the gate's checkout, a lane with any change (untracked files too), a HEAD no branch
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
+
+## The log
+
+Every call that gets past argument parsing appends one line of JSON to
+`<main checkout>/.hylla/logs/lane/YYYY-MM-DD.jsonl`, one file per UTC day. A usage error, `--help`
+and `--version` write none. The main checkout is the folder that holds git's common `.git`
+folder, found through git alone, so a lane that holds `main` never takes its place. Only in a bare
+repository is it the worktree on `main` (`git worktree list`). `.gitignore` ignores `/.hylla/*`, so the log is never committed, and
+`wt step copy-ignored` does not copy it.
+
+A line holds: `schema` (1), `at` (the start, UTC), `as` (the `--as` name, or null for `status`),
+`command`, `lane` and `branch` (where it ran), `target` (what else it acts on: a path, a branch
+and builder, or `all`), `result` (`done`, `partial`, `refused` or `failed`), `refusal` (its
+variant name as `kind`, and its `sentence`), `error` (a failure's first line, at most 400
+characters), `commit` (the commit `lane commit` made or found) and `ms`.
+
+Each line is one `write` call on a file opened in append mode, so two calls at once never tear a
+line. A log that cannot be written is one stderr line, `lane: log not written: <why>`, and never
+changes the command or its exit code. `lane status` still reads git only. No tool trims the folder
+yet: one file per day bounds each file, not the folder.
 
 ## Where the owner is recorded
 

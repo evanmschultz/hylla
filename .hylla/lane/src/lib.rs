@@ -11,6 +11,7 @@
 pub mod cmd;
 pub mod git;
 pub mod lanes;
+pub mod log;
 pub mod machine;
 pub mod name;
 pub mod rules;

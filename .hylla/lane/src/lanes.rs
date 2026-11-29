@@ -12,7 +12,7 @@ use crate::git::Git;
 use crate::machine::{GATE_FOLDER, GATE_FRESH_SECS, GATE_MARKER, GATE_RUNNING};
 use crate::rules::Refusal;
 use crate::wt::Wt;
-use crate::{Error, OWNER_KEY, Result};
+use crate::{DEFAULT_BRANCH, Error, OWNER_KEY, Result};
 
 /// The worktree a command runs in.
 #[derive(Debug, Clone)]
@@ -123,6 +123,31 @@ impl Repo {
     pub fn main_git(&self) -> Git {
         Git::at(&self.main)
     }
+}
+
+/// The main checkout of the repository `git` runs in: the folder that holds git's common `.git`
+/// folder, so a lane that holds `main` never takes its place. Only when the common folder is not
+/// a `.git` folder (a bare repository) is it the worktree on `main`. It reads git alone, so a
+/// broken worktrunk still finds it. xtask's `gate_stamp::main_checkout` holds the same rule; a
+/// change updates both.
+pub fn main_checkout(git: &Git) -> Result<Utf8PathBuf> {
+    let common = git.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let common = Utf8PathBuf::from(common.trim());
+    if let Some(parent) = common.parent()
+        && common.file_name() == Some(".git")
+    {
+        return Ok(canonical(parent));
+    }
+    let listed = git.run(&["worktree", "list", "--porcelain", "-z"])?;
+    parse_porcelain(&listed)
+        .into_iter()
+        .find(|(_, branch)| branch.as_deref() == Some(DEFAULT_BRANCH))
+        .map(|(path, _)| canonical(&path))
+        .ok_or_else(|| {
+            Error::Failed(format!(
+                "{common} is not a .git folder and no worktree is on {DEFAULT_BRANCH}"
+            ))
+        })
 }
 
 /// Worktrees of `git worktree list --porcelain -z`, each with its branch; the bare entry and
@@ -317,6 +342,58 @@ mod tests {
         );
         let got = parse_porcelain(&text);
         assert_eq!(got, vec![(a, Some("feat/x".into())), (b, None)]);
+    }
+
+    fn git_in(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new(crate::machine::GIT)
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    #[test]
+    fn the_main_checkout_is_the_worktree_on_main_from_any_lane() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let main = tmp.path().join("main");
+        std::fs::create_dir_all(&main).expect("main");
+        git_in(&main, &["init", "-q", "-b", "main"]);
+        git_in(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git_in(&main, &["worktree", "add", "-q", "-b", "feat", "../lane"]);
+        let lane = Utf8PathBuf::from_path_buf(tmp.path().join("lane")).expect("utf8");
+        let want = canonical(&Utf8PathBuf::from_path_buf(main).expect("utf8"));
+        assert_eq!(main_checkout(&Git::at(&lane)).expect("from the lane"), want);
+        assert_eq!(main_checkout(&Git::at(&want)).expect("from main"), want);
+    }
+
+    #[test]
+    fn the_main_checkout_stays_put_when_a_lane_holds_main() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let main = tmp.path().join("main");
+        std::fs::create_dir_all(&main).expect("main");
+        git_in(&main, &["init", "-q", "-b", "main"]);
+        git_in(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git_in(&main, &["switch", "-q", "-c", "elsewhere"]);
+        git_in(&main, &["worktree", "add", "-q", "../lane", "main"]);
+        let lane = Utf8PathBuf::from_path_buf(tmp.path().join("lane")).expect("utf8");
+        let want = canonical(&Utf8PathBuf::from_path_buf(main).expect("utf8"));
+        assert_eq!(main_checkout(&Git::at(&lane)).expect("from the lane"), want);
+        assert_eq!(main_checkout(&Git::at(&want)).expect("from main"), want);
+    }
+
+    #[test]
+    fn a_clone_with_no_worktree_on_main_is_its_own_main_checkout() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        git_in(tmp.path(), &["init", "-q", "-b", "other"]);
+        let dir = canonical(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8"));
+        assert_eq!(main_checkout(&Git::at(&dir)).expect("clone"), dir);
     }
 
     #[test]

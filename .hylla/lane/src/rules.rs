@@ -112,6 +112,39 @@ pub enum Refusal {
     Unreachable { path: Utf8PathBuf },
 }
 
+impl Refusal {
+    /// The variant's name, as the log names a refusal. One exhaustive match, so a new variant
+    /// cannot be missed.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::BadName => "BadName",
+            Self::BadBuilder => "BadBuilder",
+            Self::BadSubject(_) => "BadSubject",
+            Self::BadBranch => "BadBranch",
+            Self::OrchOnly { .. } => "OrchOnly",
+            Self::NotYours { .. } => "NotYours",
+            Self::NoOwner => "NoOwner",
+            Self::OnMain => "OnMain",
+            Self::Detached => "Detached",
+            Self::NotInWorktree => "NotInWorktree",
+            Self::NothingStaged => "NothingStaged",
+            Self::ForeignStaged { .. } => "ForeignStaged",
+            Self::Untracked { .. } => "Untracked",
+            Self::BadPath { .. } => "BadPath",
+            Self::Dirty { .. } => "Dirty",
+            Self::Busy { .. } => "Busy",
+            Self::Unapproved { .. } => "Unapproved",
+            Self::GateOrMain => "GateOrMain",
+            Self::InUse { .. } => "InUse",
+            Self::BranchExists { .. } => "BranchExists",
+            Self::BranchOwned { .. } => "BranchOwned",
+            Self::BranchElsewhere { .. } => "BranchElsewhere",
+            Self::NotALane { .. } => "NotALane",
+            Self::Unreachable { .. } => "Unreachable",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,9 +213,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_refusal_is_one_sentence() {
-        let all = [
+    fn every_refusal() -> Vec<Refusal> {
+        vec![
             Refusal::BadName,
             Refusal::BadBuilder,
             Refusal::BadSubject("x"),
@@ -216,12 +248,35 @@ mod tests {
             },
             Refusal::NotALane { path: "a".into() },
             Refusal::Unreachable { path: "/a".into() },
-        ];
-        for r in all {
+        ]
+    }
+
+    #[test]
+    fn every_refusal_is_one_sentence() {
+        for r in every_refusal() {
             let text = r.to_string();
             assert!(text.ends_with('.'), "{text}");
             assert_eq!(text.matches(". ").count(), 0, "{text}");
             assert!(!text.contains('\n'), "{text}");
         }
+    }
+
+    #[test]
+    fn each_refusal_kind_is_its_variant_name() {
+        let all = every_refusal();
+        let mut kinds: Vec<&str> = all.iter().map(Refusal::kind).collect();
+        for (r, kind) in all.iter().zip(&kinds) {
+            let debug = format!("{r:?}");
+            let rest = debug
+                .strip_prefix(kind)
+                .unwrap_or_else(|| panic!("{debug} {kind}"));
+            assert!(
+                rest.is_empty() || rest.starts_with(['(', ' ']),
+                "{debug} {kind}"
+            );
+        }
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds.len(), all.len(), "a kind is named twice");
     }
 }

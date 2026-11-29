@@ -15,7 +15,8 @@ pub struct Args<'a> {
     pub paths: &'a [String],
 }
 
-pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<Done> {
+/// Makes the commit, or finds the one a lost reply made, and hands back its id.
+pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<(Done, String)> {
     let name = SessionName::parse(args.name)?;
     check_subject(args.subject)?;
     let here = Here::find(cwd)?;
@@ -76,7 +77,7 @@ pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<Done> {
         && !git.is_ancestor("HEAD", &base)?
     {
         println!("already committed {}", one_line(git)?);
-        return Ok(Done::All);
+        return Ok((Done::All, git.head()?));
     }
     Err(Refusal::NothingStaged.into())
 }
@@ -86,7 +87,7 @@ fn covers(n: &str, s: &str) -> bool {
     n == "." || n == s || s.strip_prefix(n).is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn commit(git: &crate::git::Git, subject: &str) -> Result<Done> {
+fn commit(git: &crate::git::Git, subject: &str) -> Result<(Done, String)> {
     let before = git.head()?;
     let message = format!("--message={subject}");
     git.run(&[
@@ -108,7 +109,7 @@ fn commit(git: &crate::git::Git, subject: &str) -> Result<Done> {
         )));
     }
     println!("{}", one_line(git)?);
-    Ok(Done::All)
+    Ok((Done::All, after))
 }
 
 /// The raw message of `rev`: the commit object's text after its header.

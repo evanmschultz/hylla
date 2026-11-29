@@ -1,11 +1,12 @@
 //! `lane`: the one route for git writes in this repository's worktrees.
 
 use std::process::ExitCode;
+use std::time::{Instant, SystemTime};
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Parser, Subcommand};
 use hylla_lane::cmd::{commit, cut, own, release, status, sync};
-use hylla_lane::{Done, EXIT_PARTIAL, Error, TOOL};
+use hylla_lane::{Done, EXIT_PARTIAL, Error, TOOL, log};
 
 const ABOUT: &str = "The one route for git writes in this repository's worktrees.
 
@@ -15,6 +16,10 @@ runs lane commit.
 
 Any orch (orch, or orch followed by digits) may run every command on any worktree. A builder may \
 only commit, and only in the lane recorded as its own. Everyone else only reads.
+
+Every call that parses appends one JSON line to the main checkout's \
+.hylla/logs/lane/<UTC date>.jsonl. A line that cannot be written is one warning on stderr and \
+never changes the result.
 
 Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped or aborted a lane; 77 refused by a rule.";
 
@@ -27,7 +32,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show each worktree: its path, branch, owner, and whether it is clean. Reads only.
+    /// Show each worktree: its path, branch, owner, and whether it is clean. Reads git only.
     Status,
     /// Commit in your own lane: one lowercase conventional subject, no body, no trailer.
     ///
@@ -109,34 +114,85 @@ fn version() -> &'static str {
     }
 }
 
-fn run(cli: Cli) -> Result<Done, Error> {
+impl Command {
+    /// What the call is and what it acts on, for the log.
+    fn call(&self) -> log::Call {
+        let (name, command, target) = match self {
+            Self::Status => (None, "status", None),
+            Self::Commit { name, .. } => (Some(name), "commit", None),
+            Self::Cut {
+                name,
+                builder,
+                branch,
+                slot,
+            } => {
+                let mut target = format!("{branch} for {builder}");
+                if let Some(slot) = slot {
+                    target.push_str(&format!(" in {slot}"));
+                }
+                (Some(name), "cut", Some(target))
+            }
+            Self::Own {
+                name,
+                builder,
+                path,
+            } => (Some(name), "own", Some(format!("{path} for {builder}"))),
+            Self::Sync { name, lane, all } => {
+                let target = match (lane, all) {
+                    (Some(p), _) => Some(p.to_string()),
+                    (None, true) => Some("all".to_owned()),
+                    (None, false) => None,
+                };
+                (Some(name), "sync", target)
+            }
+            Self::Release { name, path } => (Some(name), "release", Some(path.to_string())),
+        };
+        log::Call {
+            name: name.cloned(),
+            command,
+            target,
+        }
+    }
+}
+
+fn current_dir() -> Result<Utf8PathBuf, Error> {
     let cwd = std::env::current_dir().map_err(|source| Error::Io {
         what: "read the current folder".into(),
         source,
     })?;
-    let cwd = Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|p| Error::Failed(format!("the current folder {} is not UTF-8", p.display())))?;
-    match cli.command {
-        Command::Status => status::run(&cwd),
+    Utf8PathBuf::from_path_buf(cwd)
+        .map_err(|p| Error::Failed(format!("the current folder {} is not UTF-8", p.display())))
+}
+
+/// Runs `command` in `cwd`; the second value is the commit `commit` made or found.
+fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Option<String>) {
+    let done = match command {
+        Command::Status => status::run(cwd),
         Command::Commit {
             name,
             subject,
             paths,
-        } => commit::run(
-            &cwd,
-            &commit::Args {
-                name: &name,
-                subject: &subject,
-                paths: &paths,
-            },
-        ),
+        } => {
+            let made = commit::run(
+                cwd,
+                &commit::Args {
+                    name: &name,
+                    subject: &subject,
+                    paths: &paths,
+                },
+            );
+            return match made {
+                Ok((done, id)) => (Ok(done), Some(id)),
+                Err(e) => (Err(e), None),
+            };
+        }
         Command::Cut {
             name,
             builder,
             branch,
             slot,
         } => cut::run(
-            &cwd,
+            cwd,
             &cut::Args {
                 name: &name,
                 builder: &builder,
@@ -148,21 +204,37 @@ fn run(cli: Cli) -> Result<Done, Error> {
             name,
             builder,
             path,
-        } => own::run(&cwd, &name, &builder, &path),
+        } => own::run(cwd, &name, &builder, &path),
         Command::Sync { name, lane, all } => {
             let target = match (&lane, all) {
                 (Some(p), _) => sync::Target::Lane(p),
                 (None, true) => sync::Target::All,
                 (None, false) => sync::Target::Here,
             };
-            sync::run(&cwd, &name, &target)
+            sync::run(cwd, &name, &target)
         }
-        Command::Release { name, path } => release::run(&cwd, &name, &path),
-    }
+        Command::Release { name, path } => release::run(cwd, &name, &path),
+    };
+    (done, None)
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    // A usage error exits inside parse, so it writes no log line.
+    let cli = Cli::parse();
+    let at = SystemTime::now();
+    let started = Instant::now();
+    let call = cli.command.call();
+    let (result, commit, cwd) = match current_dir() {
+        Ok(cwd) => {
+            let (result, commit) = run(cli.command, &cwd);
+            (result, commit, Some(cwd))
+        }
+        Err(e) => (Err(e), None, None),
+    };
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let entry = log::Entry::new(call, at, cwd.as_deref(), &result, commit, ms);
+    log::record(cwd.as_deref(), &entry);
+    match result {
         Ok(Done::All) => ExitCode::SUCCESS,
         Ok(Done::Partial) => ExitCode::from(EXIT_PARTIAL),
         Err(e) => {
