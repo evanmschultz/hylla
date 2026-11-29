@@ -1023,6 +1023,7 @@ fn bans_files(root: &Path) -> Result<()> {
 /// reaches a workspace package; hosted CI runs it always.
 const WORKSPACE_CLIPPY: &[&str] = &[
     "clippy",
+    "--locked",
     "--all-targets",
     "--all-features",
     "--workspace",
@@ -1287,8 +1288,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 osv.extend_from_slice(&["--lockfile", l]);
             }
             let mut out = vec![cmd(root, "osv-scanner", &osv)];
-            // `--config` and `--manifest-path` are cargo-deny's own options, so both precede
-            // `check`; after it they parse as the WHICH positional and the run dies on usage.
+            // `--locked`, `--manifest-path` and `--config` are cargo-deny's own options, so they
+            // precede `check`; after it they parse as the WHICH positional and the run dies on usage.
             // Bans are named out: duplicates are judged per graph by `lint` (dep_hygiene), and
             // deny.toml carries no `[bans]`, whose defaults would warn on every duplicate here.
             for m in DENY_MANIFESTS {
@@ -1297,6 +1298,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                     "cargo",
                     &[
                         "deny",
+                        "--locked",
                         "--manifest-path",
                         m,
                         "--config",
@@ -5942,7 +5944,8 @@ pub(crate) mod tests {
         assert_eq!(
             dropped,
             [
-                "cargo clippy --all-targets --all-features --workspace -- -D warnings".to_owned(),
+                "cargo clippy --locked --all-targets --all-features --workspace -- -D warnings"
+                    .to_owned(),
                 format!(
                     "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo doc --locked --workspace \
                      --all-features --no-deps"
@@ -6591,11 +6594,56 @@ pub(crate) mod tests {
         for m in DENY_MANIFESTS {
             assert!(
                 l.iter().any(|s| s.contains(&format!(
-                    "deny --manifest-path {m} --config deny.toml check advisories licenses sources"
+                    "deny --locked --manifest-path {m} --config deny.toml check advisories licenses \
+                     sources"
                 ))),
                 "{m}: {l:?}"
             );
         }
+    }
+
+    /// Whether a cargo argument list asserts the lock file: `--locked` or `--frozen` among cargo's
+    /// or the subcommand's own options, never after `--`, where it is the tool's argument.
+    fn runs_locked(args: &[String]) -> bool {
+        args.iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--locked" || a == "--frozen")
+    }
+
+    /// A cargo call free to resolve the graph may rewrite the Cargo.lock a lane committed, and
+    /// the job then judges a graph nobody checked in. Covers every cargo step of the three jobs a
+    /// lane runs before its ready call, and the argument lists `cargo xtask unused-deps` and
+    /// `cargo xtask duplicate-deps` spawn in process, which `lint` also runs.
+    #[test]
+    fn every_cargo_call_of_a_lane_job_runs_locked() {
+        let mut unlocked = Vec::new();
+        for name in ["lint", "frontend-static", "tauri-suites"] {
+            for s in steps(job(name).unwrap(), &root()) {
+                if let Action::Cmd { program, args, .. } = &s.action
+                    && program.as_os_str() == "cargo"
+                    && !runs_locked(args)
+                {
+                    unlocked.push(format!("{name}: {}", s.label));
+                }
+            }
+        }
+        for args in dep_hygiene::unused_args()
+            .into_iter()
+            .chain(dep_hygiene::duplicate_args())
+        {
+            if !runs_locked(&args) {
+                unlocked.push(format!("dep hygiene: cargo {}", args.join(" ")));
+            }
+        }
+        assert!(
+            unlocked.is_empty(),
+            "cargo calls without --locked: {unlocked:#?}"
+        );
+        let tool = ["clippy", "--", "--locked"].map(str::to_owned);
+        assert!(
+            !runs_locked(&tool),
+            "a flag after `--` is the tool's, not cargo's"
+        );
     }
 
     /// A dropped graph is a set of unused or duplicated crates no gate sees. The checks
@@ -6607,7 +6655,7 @@ pub(crate) mod tests {
         let fmt = l.iter().position(|x| x.starts_with("cargo fmt")).unwrap();
         for m in DENY_MANIFESTS {
             let deny = format!(
-                "cargo deny --manifest-path {m} --config {} check bans",
+                "cargo deny --locked --manifest-path {m} --config {} check bans",
                 dep_hygiene::bans_file(m)
             );
             let dir = m.strip_suffix("Cargo.toml").unwrap().trim_end_matches('/');
