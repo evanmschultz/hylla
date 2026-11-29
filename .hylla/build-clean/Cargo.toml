@@ -1,6 +1,6 @@
 [package]
 name = "hylla-build-clean"
-description = "Removes a worktree's scratch build folders when worktrunk removes the worktree"
+description = "Removes a worktree's scratch build folders when worktrunk removes the worktree, and keeps sccache's basedirs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

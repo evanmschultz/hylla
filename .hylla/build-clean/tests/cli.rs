@@ -1,5 +1,6 @@
-//! End-to-end checks of claim and release with real git and real worktrunk (`wt`) in temp
-//! folders; `tests/common` builds each test's own repository, home folder and scratch root.
+//! End-to-end checks of claim, check-free and release with real git and real worktrunk (`wt`) in
+//! temp folders; `tests/common` builds each test's own repository, home folder, scratch root and
+//! sccache settings file.
 
 mod common;
 
@@ -7,7 +8,7 @@ use std::fs;
 use std::process::Command;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use common::{BIN, Fixture, isolate, run_ok, size_of, stderr, stdout};
+use common::{BIN, Fixture, isolate, run_ok, sccache_config, size_of, stderr, stdout};
 use hylla_build_clean::{
     Error, OWNER_MARKER, OpenFiles, ROOT_MARKER, ScratchRoot, adopt, claim, release,
 };
@@ -835,4 +836,253 @@ fn a_git_failure_is_an_error_not_an_empty_list() {
         Err(Error::Git { .. })
     ));
     assert!(claimed.folder.is_dir());
+}
+
+#[test]
+fn wt_pre_remove_hook_stops_wt_remove_while_a_file_is_open() {
+    let fx = Fixture::new();
+    let root = &fx.root;
+    let hooks = format!(
+        "[pre-start]\nhylla-build = \"'{BIN}' --root '{root}' claim {{{{ worktree_path }}}}\"\n\
+         [pre-remove]\nhylla-build = \"'{BIN}' --root '{root}' check-free {{{{ worktree_path }}}} --repo {{{{ repo_path }}}}\"\n"
+    );
+    fs::write(fx.repo.join(".config/wt.toml"), hooks).expect("wt.toml");
+    fx.git(&["add", "."]);
+    fx.git(&["commit", "-q", "-m", "hooks"]);
+
+    let feat = fx.wt_create("feat");
+    let folder = fx.folder(&feat);
+    fs::write(folder.join("artifact.bin"), vec![5u8; 32]).expect("artifact");
+    let listed = || {
+        stdout(&fx.git(&["worktree", "list", "--porcelain"]))
+            .lines()
+            .any(|l| l == format!("worktree {feat}"))
+    };
+
+    // The real lsof runs in the hook: this test needs it on the path.
+    let held = fs::File::open(folder.join("artifact.bin")).expect("open");
+    let out = fx.wt_output(&["remove", "feat", "--foreground", "--yes"]);
+    let said = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("wt remove stopped before removing anything"),
+        "{said}"
+    );
+    assert!(feat.is_dir(), "the worktree was removed");
+    assert!(listed(), "git no longer lists the worktree");
+    assert_eq!(
+        fs::read(folder.join("artifact.bin")).expect("artifact kept"),
+        vec![5u8; 32]
+    );
+
+    // Control: with the file closed, the same remove goes through.
+    drop(held);
+    fx.wt(&["remove", "feat", "--foreground", "--yes"]);
+    assert!(!feat.exists(), "the worktree survived");
+    assert!(!listed(), "git still lists the worktree");
+}
+
+#[test]
+fn check_free_passes_a_listed_worktree_whose_folder_is_gone() {
+    let fx = Fixture::new();
+    let gone = fx.wt_create("gone");
+    fs::remove_dir_all(&gone).expect("drop worktree dir");
+    let out = fx.bin_rooted(&["check-free", gone.as_str(), "--repo", fx.repo.as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+}
+
+#[test]
+fn check_free_with_no_scratch_root_stops_with_one_sentence() {
+    let fx = Fixture::new();
+    let feat = fx.wt_create("feat");
+    let out = fx
+        .bin()
+        .args(["check-free", feat.as_str(), "--repo", fx.repo.as_str()])
+        .output()
+        .expect("spawn");
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out)
+            .contains("wt remove stopped before removing anything: no scratch root declared"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn check_free_only_notes_a_foreign_or_unmarked_folder_and_exits_0() {
+    let fx = Fixture::new();
+    let feat = fx.wt_create("feat");
+    let folder = fx.folder(&feat);
+    let args = ["check-free", feat.as_str(), "--repo", fx.repo.as_str()];
+
+    fx.mark(&folder, &fx.base.join("elsewhere"));
+    let out = fx.bin_rooted(&args);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("belongs to worktree"),
+        "{}",
+        stderr(&out)
+    );
+
+    fs::remove_file(folder.join(OWNER_MARKER)).expect("unmark");
+    let out = fx.bin_rooted(&args);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("has no"), "{}", stderr(&out));
+}
+
+#[test]
+fn release_takes_its_paths_out_of_basedirs_but_not_a_live_lanes_folder() {
+    let fx = Fixture::new();
+    let config = sccache_config(&fx.home);
+    let head = "# sccache settings.\nbasedirs = [\n  \"/c/main\",\n";
+    let tail = "]\n\n[cache.disk]\ndir = \"/b/sccache\"\n";
+    fs::write(&config, format!("{head}{tail}")).expect("sccache config");
+
+    // The pre-start hook claims each lane, which adds its paths.
+    let x = fx.wt_create("x");
+    let x_tauri = fx.wt_create("x-tauri");
+    let fx_dir = fx.folder(&x);
+    let ft_dir = fx.folder(&x_tauri);
+    assert_eq!(ft_dir, Utf8PathBuf::from(format!("{fx_dir}-tauri")));
+    let entry = |p: &dyn std::fmt::Display| format!("  \"{p}\",\n");
+    let kept = [
+        entry(&ft_dir),
+        entry(&x_tauri),
+        entry(&format!("{ft_dir}-tauri")),
+        entry(&format!("{ft_dir}-mobile")),
+    ]
+    .concat();
+    assert_eq!(
+        fs::read_to_string(&config).expect("read"),
+        [
+            head.to_owned(),
+            entry(&x),
+            entry(&fx_dir),
+            entry(&ft_dir),
+            entry(&format!("{fx_dir}-mobile")),
+            entry(&x_tauri),
+            entry(&format!("{ft_dir}-tauri")),
+            entry(&format!("{ft_dir}-mobile")),
+            tail.to_owned(),
+        ]
+        .concat(),
+        "claim added each lane's four paths, a shared one once"
+    );
+
+    // Not `wt_remove`: its check that git lists no `.x` would match `.x-tauri`.
+    fx.wt(&["remove", "x", "--foreground", "--yes", "--no-hooks"]);
+    let out = fx.bin_rooted(&["release", x.as_str(), "--repo", fx.repo.as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("sccache: removed 3 paths from basedirs"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(&config).expect("read"),
+        format!("{head}{kept}{tail}")
+    );
+}
+
+#[test]
+fn check_free_passes_a_worktree_whose_name_gives_no_build_folder() {
+    let fx = Fixture::new();
+    let odd = fx.base.join("a+b");
+    fx.git(&["worktree", "add", "-q", "-b", "odd", odd.as_str()]);
+    let out = fx.bin_rooted(&["check-free", odd.as_str(), "--repo", fx.repo.as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+    assert!(
+        stderr(&out).contains("does not slug cleanly")
+            && stderr(&out).contains("no build folder to check"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn claim_and_release_with_no_sccache_file_say_so_in_one_line_and_create_nothing() {
+    let fx = Fixture::new();
+    let config = sccache_config(&fx.home);
+    let line = format!("sccache: {config} does not exist; basedirs not changed\n");
+    let feat = fx.wt_create("feat");
+    let folder = fx.folder(&feat);
+
+    let out = fx.bin_rooted(&["claim", feat.as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), format!("CARGO_TARGET_DIR={folder}\n"));
+    assert_eq!(stderr(&out), line);
+    assert!(
+        !config.as_std_path().exists(),
+        "claim made the sccache file"
+    );
+
+    fx.wt_remove("feat");
+    let out = fx.bin_rooted(&["release", feat.as_str(), "--repo", fx.repo.as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), line);
+    assert!(
+        !config.as_std_path().exists(),
+        "release made the sccache file"
+    );
+}
+
+#[test]
+fn claiming_a_lane_again_writes_nothing() {
+    let fx = Fixture::new();
+    let config = sccache_config(&fx.home);
+    fs::write(&config, "basedirs = [\n  \"/c/main\",\n]\n").expect("sccache config");
+    let feat = fx.wt_create("feat");
+    let before = fs::read(&config).expect("read");
+    assert!(
+        String::from_utf8_lossy(&before).contains(feat.as_str()),
+        "the hook's claim added nothing"
+    );
+    for _ in 0..2 {
+        let out = fx.bin_rooted(&["claim", feat.as_str()]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("already right; nothing written"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(fs::read(&config).expect("read"), before);
+    }
+}
+
+#[test]
+fn releasing_lane_x_tauri_keeps_the_entry_that_is_lane_xs_sibling() {
+    let fx = Fixture::new();
+    let config = sccache_config(&fx.home);
+    let head = "basedirs = [\n";
+    let tail = "]\n";
+    fs::write(&config, format!("{head}{tail}")).expect("sccache config");
+    let x = fx.wt_create("x");
+    let x_tauri = fx.wt_create("x-tauri");
+    let fx_dir = fx.folder(&x);
+    let ft_dir = fx.folder(&x_tauri);
+    let entry = |p: &dyn std::fmt::Display| format!("  \"{p}\",\n");
+
+    fx.wt(&["remove", "x-tauri", "--foreground", "--yes", "--no-hooks"]);
+    let out = fx.bin_rooted(&["release", x_tauri.as_str(), "--repo", fx.repo.as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("sccache: removed 3 paths from basedirs"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(&config).expect("read"),
+        [
+            head.to_owned(),
+            entry(&x),
+            entry(&fx_dir),
+            entry(&ft_dir),
+            entry(&format!("{fx_dir}-mobile")),
+            tail.to_owned(),
+        ]
+        .concat()
+    );
 }

@@ -1,6 +1,8 @@
 //! Per-worktree scratch build folders: claim one when worktrunk creates a worktree (or adopt one
 //! made before its worktree was claimed), and delete it when worktrunk removes the worktree,
-//! unless a file is open in it.
+//! unless a file is open in it. `check_free` refuses before the removal while a file is open, so
+//! worktrunk stops with the worktree still in place. `basedirs` keeps sccache's list of lane
+//! folders in step with claim and release.
 //!
 //! Git is the authority on whether a worktree still exists. The owner marker inside a build
 //! folder is only a cross-check, so a stale or copied marker can never cause a delete on its own.
@@ -27,6 +29,7 @@ pub const FOLDER_PREFIX: &str = "hylla-build-";
 /// on first build, so they carry no owner marker: they belong to the build folder they extend.
 pub const SIBLING_SUFFIXES: [&str; 2] = ["-tauri", "-mobile"];
 
+pub mod basedirs;
 mod sweep;
 pub use sweep::{
     Gone, KEEP, KEEP_PREFIXES, Kept, OpenFiles, Outcome, SweepOptions, SweepReport, Swept,
@@ -498,6 +501,112 @@ pub fn size_of(path: &Path) -> io::Result<u64> {
         }
     }
     Ok(total)
+}
+
+/// The paths sccache's basedirs list holds for one lane: its checkout, its build folder, and the
+/// folder's `-tauri` and `-mobile` siblings, which need not exist yet.
+pub fn lane_paths(worktree: &Utf8Path, folder: &Utf8Path) -> Vec<Utf8PathBuf> {
+    let mut paths = vec![worktree.to_owned(), folder.to_owned()];
+    paths.extend(SIBLING_SUFFIXES.map(|suffix| Utf8PathBuf::from(format!("{folder}{suffix}"))));
+    paths
+}
+
+/// The basedirs entries a released lane gives up: `lane_paths`, less any build folder name that is a
+/// worktree's own build folder git still lists in `repo`, or a `-tauri` or `-mobile` sibling of
+/// one. So lane `<name>-tauri` keeps its entry when lane `<name>` goes, and the other way round.
+pub fn released_lane_paths(
+    root: &ScratchRoot,
+    worktree: &Utf8Path,
+    repo: &Utf8Path,
+) -> Result<Vec<Utf8PathBuf>> {
+    let worktree = resolve(worktree)?;
+    let folder = folder_for(root, &worktree)?;
+    let live = live_names(&listed_worktrees(repo)?);
+    let mut paths = lane_paths(&worktree, &folder);
+    let is_live = |rest: &str| {
+        live.contains_key(rest)
+            || SIBLING_SUFFIXES
+                .iter()
+                .any(|s| rest.strip_suffix(s).is_some_and(|n| live.contains_key(n)))
+    };
+    paths.retain(|p| {
+        *p == worktree
+            || !p
+                .file_name()
+                .and_then(|n| n.strip_prefix(FOLDER_PREFIX))
+                .is_some_and(is_live)
+    });
+    Ok(paths)
+}
+
+/// Refuses, before worktrunk removes `worktree`, while a file is open in its build folder or in a
+/// `-tauri` or `-mobile` sibling `release` would delete, or while that check cannot be made. A refusal
+/// here stops the removal before anything is gone; `release` runs only after it.
+///
+/// It refuses nothing `release` would not delete. A folder another worktree owns, one with no owner
+/// marker, a symlink or a plain file is not checked: it comes back as a note, and `release` still
+/// refuses it later. A worktree whose folder is already gone is checked the same way, so a
+/// worktree git still lists after its folder went can still be removed.
+pub fn check_free(
+    root: &ScratchRoot,
+    worktree: &Utf8Path,
+    repo: &Utf8Path,
+    open_files: &dyn Fn(&Utf8Path) -> OpenFiles,
+) -> Result<Vec<String>> {
+    let worktree = resolve(worktree)?;
+    // A name claim cannot slug has no build folder, so there is nothing to keep it from going.
+    let folder = match folder_for(root, &worktree) {
+        Ok(folder) => folder,
+        Err(e @ (Error::BadSlug { .. } | Error::NoFolderName(_))) => {
+            return Ok(vec![format!("{e}; no build folder to check")]);
+        }
+        Err(e) => return Err(e),
+    };
+    let live = live_names(&listed_worktrees(repo)?);
+    let mut notes = Vec::new();
+    let mut candidates = Vec::new();
+    match owned_folder(&folder, &worktree) {
+        Ok(true) => candidates.push(folder.clone()),
+        Ok(false) => {}
+        Err(e) => notes.push(format!("{e}; not checked for open files")),
+    }
+    for suffix in SIBLING_SUFFIXES {
+        let sibling = Utf8PathBuf::from(format!("{folder}{suffix}"));
+        match sibling_to_release(&sibling, &live) {
+            Ok(Some(sibling)) => candidates.push(sibling),
+            Ok(None) => {}
+            Err(e) => notes.push(format!("{e}; not checked for open files")),
+        }
+    }
+    for candidate in &candidates {
+        refuse_open(candidate, open_files)?;
+    }
+    Ok(notes)
+}
+
+/// True when `folder` is a real directory whose marker names `worktree`, false when it does not
+/// exist, and the reason `release` would refuse it otherwise.
+fn owned_folder(folder: &Utf8Path, worktree: &Utf8Path) -> Result<bool> {
+    match fs::symlink_metadata(folder) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(Error::Io {
+                path: folder.to_owned(),
+                source: e,
+            });
+        }
+    }
+    real_dir(folder)?;
+    match read_owner(folder)? {
+        Some(owner) if owner.worktree == worktree => Ok(true),
+        Some(owner) => Err(Error::OwnedByOther {
+            folder: folder.to_owned(),
+            owner: owner.worktree,
+            worktree: worktree.to_owned(),
+        }),
+        None => Err(Error::UnmarkedFolder(folder.to_owned())),
+    }
 }
 
 /// One deleted build folder.
