@@ -407,6 +407,18 @@ pub struct MoveOutcome {
     /// Why what the operation released was not pushed to the agents it held. It
     /// stands, and each of them is handed its work by its next event.
     pub queue_push_failed: Option<String>,
+    /// The duties this move finished in its own write, in id order: its mover's
+    /// own work on the card, moved into a releasing column by that work's assignee.
+    pub finished: Vec<NodeId>,
+}
+
+/// What a move writes on its card: the change, the column orders it touches, its
+/// thread line, and the columns it goes by.
+struct Landing<'c> {
+    change: CardChange,
+    orders: Vec<OrderWrite>,
+    line: ChangeLine,
+    columns: &'c BoardColumns,
 }
 
 /// What [`Board::delete_card`] did.
@@ -610,11 +622,59 @@ impl<'a> Board<'a> {
         column: &str,
         position: Option<usize>,
     ) -> Result<MoveOutcome, BoardControlError> {
+        self.place_outcome_speaking(card, by, None, column, position)
+            .await
+    }
+
+    /// [`Self::place_outcome`] for a caller that speaks for `speaks_for`, the session
+    /// its serve holds, when it has one. A move into a releasing column by that
+    /// session finishes its unfinished duties on the card in the move's own write,
+    /// and frees what waits on them, as its own report of each would. A duty that
+    /// cannot finish refuses the whole move, and so does a move written as someone
+    /// else while that session has unfinished work on the card. Every other move,
+    /// one with no `speaks_for` among them, stops what it stops as before.
+    ///
+    /// # Errors
+    /// As [`Self::place`]; [`WorkError::BadAssignment`] when a duty cannot finish or
+    /// `by` is not `speaks_for` while that session has unfinished work on the card;
+    /// a row on the board that cannot be read, for such a move; [`WorkError::Drift`]
+    /// when rival writes to those duties outlasted the declared wait. Nothing lands.
+    pub async fn place_outcome_speaking(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        speaks_for: Option<&Author>,
+        column: &str,
+        position: Option<usize>,
+    ) -> Result<MoveOutcome, BoardControlError> {
+        self.place_outcome_after_read(card, by, speaks_for, column, position, || {
+            std::future::ready(())
+        })
+        .await
+    }
+
+    /// [`Self::place_outcome_speaking`], with `after_read` run once, after the first
+    /// read of the duties a move finishes and before it lands: where a rival can
+    /// land unseen by that read.
+    async fn place_outcome_after_read<F, Fut>(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        speaks_for: Option<&Author>,
+        column: &str,
+        position: Option<usize>,
+        after_read: F,
+    ) -> Result<MoveOutcome, BoardControlError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let outcome = |card, changed| MoveOutcome {
             card,
             actor: by.clone(),
             changed,
             queue_push_failed: None,
+            finished: Vec::new(),
         };
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
@@ -776,7 +836,15 @@ impl<'a> Board<'a> {
             column: Some(column.to_owned()),
             ..CardChange::default()
         };
-        let card = self.write(card, change, orders, line, &columns).await?;
+        let landing = Landing {
+            change,
+            orders,
+            line,
+            columns: &columns,
+        };
+        let (card, finished) = self
+            .land_move(card, by, speaks_for, landing, after_read)
+            .await?;
         let queue_push_failed = self
             .release(&card.id, by)
             .await
@@ -784,8 +852,95 @@ impl<'a> Board<'a> {
             .map(|e| e.to_string());
         Ok(MoveOutcome {
             queue_push_failed,
+            finished,
             ..outcome(card, true)
         })
+    }
+
+    /// Lands a move of `card` as `landing` says. A move that speaks for a session
+    /// with unfinished duties on the card, into a releasing column, finishes them in
+    /// the same write ([`WorkGraph::finish_on_move`]), built again when a rival
+    /// changed one of those rows first; a rival on the card refuses it. Answers the
+    /// card as moved and the duties it finished. A queue whose names do not check
+    /// finishes nothing here, and the release after the move says why.
+    async fn land_move<F, Fut>(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        speaks_for: Option<&Author>,
+        landing: Landing<'_>,
+        after_read: F,
+    ) -> Result<(WorkNode, Vec<NodeId>), BoardControlError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let Landing {
+            change,
+            orders,
+            line,
+            columns,
+        } = landing;
+        let into = change.column.clone().unwrap_or_default();
+        let queue = match speaks_for {
+            Some(_) => self
+                .settings
+                .board_queue()
+                .await?
+                .filter(|queue| queue.released_columns.contains(&into)),
+            None => None,
+        };
+        let (Some(speaks_for), Some(queue)) = (speaks_for, queue) else {
+            let card = self.write(card, change, orders, line, columns).await?;
+            return Ok((card, Vec::new()));
+        };
+        let names = self.settings.board_names().await?;
+        if queue.check_names(&names).is_err() {
+            let card = self.write(card, change, orders, line, columns).await?;
+            return Ok((card, Vec::new()));
+        }
+        let sight = Sight::of(Reader::Agent, columns);
+        let rules = QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+        };
+        let declared = columns.declared()?;
+        let retry = crate::WriteRetry::new(self.work.lock);
+        let mut after_read = Some(after_read);
+        loop {
+            let Some(finish) = self
+                .work
+                .finish_on_move(&card.id, by.as_str(), speaks_for.as_str(), rules)
+                .await?
+            else {
+                let card = self.write(card, change, orders, line, columns).await?;
+                return Ok((card, Vec::new()));
+            };
+            if let Some(after_read) = after_read.take() {
+                after_read().await;
+            }
+            let landed = self
+                .work
+                .change_card_read_at(
+                    card,
+                    change.clone(),
+                    orders.clone(),
+                    line.clone(),
+                    &declared,
+                    None,
+                    finish.parts,
+                )
+                .await;
+            match landed {
+                Ok(moved) => return Ok((moved, finish.finished)),
+                // A rival on a duty leaves the card's own read standing.
+                Err(WorkError::Drift { id, .. })
+                    if WorkNodeKind::of_id(&id) == Some(WorkNodeKind::Assignment)
+                        && retry.again() => {}
+                Err(other) => return Err(other.into()),
+            }
+        }
     }
 
     /// Hands over what `blocker` released, now it has landed: a card moved,
@@ -972,6 +1127,7 @@ impl<'a> Board<'a> {
                 actor: by.clone(),
                 changed: false,
                 queue_push_failed: None,
+                finished: Vec::new(),
             });
         }
         let columns = board_columns(self.settings).await?;
@@ -1008,6 +1164,7 @@ impl<'a> Board<'a> {
             actor: by.clone(),
             changed: true,
             queue_push_failed,
+            finished: Vec::new(),
         })
     }
 
@@ -2248,6 +2405,7 @@ mod tests {
                         },
                         &declared,
                         Some(read),
+                        (Vec::new(), Vec::new()),
                     )
                     .await
                     .expect_err("the column went"),
@@ -2340,6 +2498,7 @@ mod tests {
                     },
                     &declared,
                     Some(read),
+                    (Vec::new(), Vec::new()),
                 )
                 .await
                 .map(|_| ())
@@ -2388,5 +2547,143 @@ mod tests {
         ] {
             assert!(!says_yes(not), "{not:?} is not a yes");
         }
+    }
+
+    /// A rival write to a row the move hands over, landing after the move read the
+    /// queue, makes the move build its finish again: it lands once, over the rival.
+    /// Red: in `land_move`, return a drift on a duty instead of building again.
+    #[tokio::test]
+    async fn an_assignees_move_builds_its_finish_again_past_a_rival_row_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cascade = hylla_config::Cascade::new();
+        for definition in [
+            hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
+            hylla_config::WORK_LIMITS_DEFAULTS_TOML,
+        ] {
+            cascade.push(hylla_config::Layer::defaults(definition).expect("definition"));
+        }
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade).await.expect("work.db");
+        let settings = SettingsDb::open(path.with_file_name("settings.db"))
+            .await
+            .expect("settings.db");
+        settings
+            .seed_default_board_queue()
+            .await
+            .expect("the queue");
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let queue = hylla_settings::shipped_board_queue().expect("the seed");
+        let names = settings.board_names().await.expect("names");
+        let sight = Sight::new(Reader::Agent, BTreeSet::new());
+        let rules = QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+        };
+        let state = |means| {
+            queue
+                .states
+                .iter()
+                .find(|state| state.means == means)
+                .expect("declared")
+                .name
+                .clone()
+        };
+        let declared = board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let card = |key: &str| NewCard {
+            key: key.into(),
+            author: orchestrator(),
+            title: key.into(),
+            column: "ready".into(),
+            body: String::new(),
+            to: Vec::new(),
+        };
+        let a = work.create_card(card("a"), &declared).await.expect("a");
+        let b = work.create_card(card("b"), &declared).await.expect("b");
+        let set =
+            |on: &NodeId, who: &str, rank: u32, blocked_by: Vec<NodeId>| crate::AssignmentSet {
+                card: on.clone(),
+                duty: None,
+                owner: Some("orch".into()),
+                assignee: Some(who.into()),
+                rank: Some(rank),
+                state: state(hylla_settings::QueueStateMeans::Waiting),
+                blocked_by,
+                scope: "scope".into(),
+                author: Author::new("orch").expect("author"),
+            };
+        let known = ["b-an1".to_owned(), "b-an2".to_owned()];
+        let r1 = work
+            .assignment_set(
+                set(&a.id, "b-an1", 1, Vec::new()),
+                None,
+                rules,
+                &known,
+                &limits,
+            )
+            .await
+            .expect("r1");
+        let r1 = work
+            .assignment_report(
+                "b-an1",
+                &r1.id,
+                r1.version,
+                &state(hylla_settings::QueueStateMeans::Active),
+                None,
+                rules,
+                &limits,
+            )
+            .await
+            .expect("started");
+        let r2 = work
+            .assignment_set(
+                set(&b.id, "b-an2", 1, vec![r1.id.clone()]),
+                None,
+                rules,
+                &known,
+                &limits,
+            )
+            .await
+            .expect("r2");
+        let me = Author::new("b-an1").expect("author");
+        let board = Board::new(&work, &settings);
+        let (graph, set, known, limits, rival_on, blocker) =
+            (&work, &set, &known, &limits, &b.id, &r1.id);
+        let moved = board
+            .place_outcome_after_read(&a, &me, Some(&me), "done", None, || async move {
+                graph
+                    .assignment_set(
+                        set(rival_on, "b-an2", 2, vec![blocker.clone()]),
+                        Some(r2.version),
+                        rules,
+                        known,
+                        limits,
+                    )
+                    .await
+                    .expect("the rival lands");
+            })
+            .await
+            .expect("moved past the rival");
+        assert_eq!(moved.finished, vec![r1.id.clone()]);
+        let finished = work
+            .assignment(&a.id, None)
+            .await
+            .expect("read")
+            .expect("r1");
+        assert_eq!(
+            finished.record.state,
+            state(hylla_settings::QueueStateMeans::Finished)
+        );
+        let freed = work
+            .assignment(&b.id, None)
+            .await
+            .expect("read")
+            .expect("r2");
+        assert_eq!(freed.record.rank, Some(2), "the rival stands");
+        assert!(freed.record.offer.is_some(), "handed over, once rebuilt");
     }
 }

@@ -1068,7 +1068,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // for its own card.
     ToolSpec {
         wire_name: "hylla_card_move",
-        summary: "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask.",
+        summary: "Moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A serve that holds a corpus authority, or that is pinned to one card, cannot call it. A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask. A move to Done, or another releasing column, by a serve with a board channel finishes that serve's own started duties on the card in the same write, frees the work that waited on them, and lists them in finished. It finishes nothing when the board's queue cannot be read or its names do not agree, or when the serve's name is one the queue holds and the serve is not the holder's own. When the serve has unfinished duties on the card, one that was never started, is on hold, or still waits on a blocker refuses the move, and so does an author other than the serve's own name. A move by anyone else stops the duties on the card, and the work that waited on them is freed.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1188,9 +1188,23 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_name_remove",
-        summary: "Orch-only: takes one session's name off the board. It is then offered to no picker, and a message to it is refused as an unknown name, except on a card the session wrote on or while the name is a declared default recipient: there it is still kept for the next agent that takes the name. Refused while a living session or an agent Hylla started holds it, for a name not on the board, for an alias, for a name aliases stand for, and for the person's name. What the session wrote keeps its text.",
+        summary: "Orch-only: takes one session's name off the board. It is then offered to no picker, and a new message to it is refused: as an unknown name, or, on a card the session wrote on or while the name is a declared default recipient, as a session not running now, unless Hylla cannot read who runs: then it is stored and the writer is told. Refused while a living session or an agent Hylla started holds it, for a name not on the board, for an alias, for a name aliases stand for, and for the person's name. What the session wrote keeps its text.",
         category: ToolCategory::Work,
         mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Who runs now. `Sm`: a spawn bound to an authority tuple is refused it, as it is
+    // `hylla_board_get` and `hylla_board_queue`. Which unpinned sessions reach it is their limit's
+    // choice: the shipped board-agent, builder, planner, researcher and orchestrator limits keep
+    // it, so its summary does not say orch-only. A serve cannot read its caller's limit, so it
+    // gives no caller the terminal or a row's assignment id, state and rank: the queue's holders
+    // read rows with hylla_board_queue.
+    ToolSpec {
+        wire_name: "hylla_board_agents",
+        summary: "Lists the agents running now, sorted by name, and writes nothing. An agent is listed while a running program holds its board name's lock, under any name it goes by. A record alone, an agent that ran and runs no more, and a name that never ran here are not listed, and no one is shown as gone. An agent pinned to a card takes no lock, so it is never listed; it is reached on its card, as pinned says. Each entry gives the name, the agent record that holds it (short_id, type_name, state) when one does, and the queue row it is on now (card_key, card_title, duty), as the queue's read of the next work answers it for that name. A row on a card you may not see is not named. No caller gets terminal, or a row's assignment_id, state or rank, here: withheld names those four, which are null in every entry. The queue's holders read rows with hylla_board_queue, and your own row is whole in the read of your next work. The person's command line gives every field. When a lock cannot be read, unread says the list may be short. A serve pinned to a card is refused.",
+        category: ToolCategory::Work,
+        mutating: false,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -1854,6 +1868,7 @@ mod tests {
             "hylla_card_delete",
             "hylla_board_purge_archived",
             "hylla_board_name_remove",
+            "hylla_board_agents",
             "hylla_assignment_set",
             "hylla_board_holes",
             "hylla_board_queue",
@@ -2071,6 +2086,7 @@ mod tests {
             ("hylla_card_delete", Sm),
             ("hylla_board_purge_archived", Sm),
             ("hylla_board_name_remove", Sm),
+            ("hylla_board_agents", Sm),
             ("hylla_question_ask", Sm),
             ("hylla_board_batch", Sm),
             ("hylla_card_batch", Wc),

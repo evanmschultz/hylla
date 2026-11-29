@@ -361,7 +361,7 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
 
   it("a reply whose asker the board offers starts with the asker alone", () => {
     expect(replyRecipients("valv", BOARD, ME)).toEqual(["valv"]);
-    // A declared default is offered, as the core offers it.
+    // A declared default the participants hold is offered.
     expect(replyRecipients("orchestrator", BOARD, ME)).toEqual(["orch"]);
     // Where the read does not say who is offered, the asker still.
     expect(replyRecipients("builder", only(["lead"]), ME)).toEqual(["builder"]);
@@ -594,19 +594,11 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
 
 describe("anyone known is addable anywhere (DL-619)", () => {
   it("offers the defaults and every session the board offers, once each, never the person", () => {
-    expect(recipientChoices(BOARD, ["orchestrator", ME, "valv"], ME)).toEqual([
-      "orch",
-      "planner",
-      "valv",
-    ]);
+    expect(recipientChoices(BOARD, ME)).toEqual(["orch", "planner", "valv"]);
   });
 
   it("a new card offers every known session, with only the defaults picked", () => {
-    expect(recipientChoices(BOARD, [], ME)).toEqual([
-      "orch",
-      "planner",
-      "valv",
-    ]);
+    expect(recipientChoices(BOARD, ME)).toEqual(["orch", "planner", "valv"]);
     expect(defaultRecipients(BOARD, ME)).toEqual(["orch"]);
   });
 
@@ -625,30 +617,56 @@ describe("anyone known is addable anywhere (DL-619)", () => {
     ).toBe(false);
   });
 
-  it("never offers a writer the board's participants do not hold: its agent has ended", () => {
-    expect(recipientChoices(BOARD, ["builder"], ME)).not.toContain("builder");
-    expect(recipientChoices(BOARD, ["builder", "planner"], ME)).toEqual([
-      "orch",
-      "planner",
-      "valv",
-    ]);
+  it("offers the defaults alone where the read does not say who is offered", () => {
+    // The core's list always holds the person, so an empty one says nothing,
+    // and the card's writers are not brought back on the screen's own say.
+    expect(recipientChoices(only(["lead"]), ME)).toEqual(["lead"]);
   });
 
-  it("offers a writer the board's participants hold, by its current name", () => {
-    expect(recipientChoices(BOARD, ["valv"], ME)).toContain("valv");
-    expect(recipientChoices(BOARD, ["hylla-main"], ME)).toEqual([
+  it("a default the board's participants do not hold is neither offered nor started with", () => {
+    // dead is declared, and its agent ran and ended: the core left it out.
+    const names = { ...BOARD, defaults: ["orchestrator", "dead", "planner"] };
+    expect(recipientChoices(names, ME)).toEqual(["orch", "planner", "valv"]);
+    expect(defaultRecipients(names, ME)).toEqual(["orch", "planner"]);
+    // isOffered says no: a reply to it starts from the defaults offered.
+    expect(replyRecipients("dead", names, ME)).toEqual(["orch", "planner"]);
+    // A comment on a card dead made for the person alone starts the same way.
+    const card = {
+      id: "card",
+      title: "A card",
+      author: "dead",
+      body: "",
+      to: [ME],
+      comments: [],
+      history: [],
+      questions: [],
+      outcomes: [],
+    } as unknown as Parameters<typeof commentStartRecipients>[0];
+    expect(commentStartRecipients(card, names, ME)).toEqual([
       "orch",
       "planner",
-      "valv",
     ]);
+    // Only dead declared: nothing starts, and the person picks.
+    expect(defaultRecipients({ ...BOARD, defaults: ["dead"] }, ME)).toEqual([]);
   });
 
-  it("offers the card's writers where the read does not say who is offered", () => {
-    // The core's list always holds the person, so an empty one says nothing.
-    expect(recipientChoices(only(["lead"]), ["builder", ME], ME)).toEqual([
-      "lead",
-      "builder",
-    ]);
+  it("a default the participants hold under an older name is offered and started with", () => {
+    // The core lists the session as hylla-main, an older name of orch.
+    const names = {
+      ...BOARD,
+      defaults: ["orchestrator"],
+      participants: ["hylla-main", ME],
+    };
+    expect(recipientChoices(names, ME)).toEqual(["orch"]);
+    expect(defaultRecipients(names, ME)).toEqual(["orch"]);
+    expect(replyRecipients("orch", names, ME)).toEqual(["orch"]);
+  });
+
+  it("a default is offered and started with where the read does not say who is offered", () => {
+    const names = only(["dead", "lead"]);
+    expect(recipientChoices(names, ME)).toEqual(["dead", "lead"]);
+    expect(defaultRecipients(names, ME)).toEqual(["dead", "lead"]);
+    expect(replyRecipients("dead", names, ME)).toEqual(["dead"]);
   });
 
   it("reads the names off a board read, absent fields as none", () => {
