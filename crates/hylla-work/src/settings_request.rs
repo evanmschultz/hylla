@@ -175,6 +175,10 @@ pub async fn declared_recipients(
 /// Whom the answer recording `decision` on the request `asked` goes to: whom
 /// the decision named, else whoever asked and the declared recipients, less
 /// any the request's card took off.
+///
+/// The names a decision records were checked by the send rule when it was
+/// made ([`crate::address_message`]). The fallback serves a decision recorded
+/// with none; it reads no lock, so it is not checked here.
 async fn answer_to(
     work: &WorkGraph,
     settings: &SettingsDb,

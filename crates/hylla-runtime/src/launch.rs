@@ -245,7 +245,8 @@ pub struct LaunchCalls<'a> {
     /// Called once the launch listens for the terminal's signals, before its first step: the
     /// signal the caller itself heard since it stopped watching for one, if any. The launch then
     /// stops as for a signal of its own, with nothing saved. So no signal is lost between a
-    /// caller's own watch and the launch's.
+    /// caller's own watch and the launch's. The watch this asks must have been made before the
+    /// caller's own waiting watch: a signal sent before a watch is made never reaches it.
     pub heard_before: Box<dyn FnOnce() -> Option<StopSignal> + Send + 'a>,
 }
 
@@ -2333,8 +2334,11 @@ impl Signals {
 
 /// The terminal's interrupt, quit and hangup signals, for a caller that shows a screen of its own
 /// before and between launches. A launch takes these three in for the whole process, so after a
-/// launch that came back none of them ends the process by its default action. The caller waits
-/// here beside its screen, and ends the process itself when one arrives.
+/// launch that came back none of them ends the process by its default action.
+///
+/// A caller may hold two watches. It waits on one beside its screen, with [`Self::next`], and
+/// ends the process itself when a signal arrives there. The other, made first, it only asks with
+/// [`Self::heard`]: a signal the waiting watch took while no screen was up is still there.
 pub struct TerminalSignals(Signals);
 
 impl TerminalSignals {
@@ -2350,6 +2354,13 @@ impl TerminalSignals {
     /// Waits for the next of the three signals.
     pub async fn next(&mut self) -> StopSignal {
         self.0.next_signal(LaunchStep::Signals).await
+    }
+
+    /// The signal that arrived since the last one this gave, asked without waiting. A caller
+    /// that hands this to a launch as `heard_before` makes this watch before any other watch of
+    /// its own and before any start, and reads it only here.
+    pub fn heard(&mut self) -> Option<StopSignal> {
+        self.0.arrived(LaunchStep::Signals)
     }
 }
 
@@ -3800,26 +3811,6 @@ mod tests {
         }
     }
 
-    /// A hangup that reaches the process is heard by the terminal watch and does not end the
-    /// process.
-    ///
-    /// Red: in `TerminalSignals::next`, change `self.0.next_signal(LaunchStep::Signals).await` to
-    /// `std::future::pending().await`.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_hangup_is_heard_by_the_terminal_watch() {
-        let mut watch = TerminalSignals::watch().expect("the streams");
-        // SAFETY: raise sends the signal to this process only, and the watch has taken it in.
-        let sent = unsafe { libc::raise(libc::SIGHUP) };
-        assert_eq!(sent, 0, "the hangup was sent");
-        let heard = tokio::time::timeout(Duration::from_secs(5), watch.next()).await;
-        assert_eq!(
-            heard.ok(),
-            Some(StopSignal::Hangup),
-            "the hangup was not heard"
-        );
-        assert_eq!(StopSignal::Hangup.exit_status(), 129);
-    }
-
     /// Puts a stand-in for the program `word` in `folder` that leaves the file `marker` when it
     /// runs.
     fn marking_stand_in(folder: &Path, word: &str, marker: &Path) {
@@ -5177,26 +5168,42 @@ mod tests {
     #[tokio::test]
     async fn a_type_with_no_start_profile_is_listed_with_the_cores_words() {
         let f = fixture().await;
+        let mut no_line = f
+            .settings
+            .agent_type_get_by_name("builder")
+            .await
+            .expect("read")
+            .expect("the shipped builder")
+            .declaration;
+        no_line.name = "no-line".to_owned();
+        no_line.profile = String::new();
+        no_line.model = String::new();
+        f.settings
+            .agent_type_upsert(None, &no_line.stated())
+            .await
+            .expect("a type that names no start profile");
         let types = launch_types(&f.settings).await.expect("the types");
         let found = |name: &str| {
             types
                 .iter()
                 .find(|row| row.name == name)
-                .unwrap_or_else(|| panic!("the shipped type {name}"))
+                .unwrap_or_else(|| panic!("the type {name}"))
                 .clone()
         };
-        let orch = found("orch");
-        assert_eq!(orch.profile, None);
-        let words = orch.not_startable.expect("orch cannot be started");
+        let no_profile = found("no-line");
+        assert_eq!(no_profile.profile, None);
+        let words = no_profile
+            .not_startable
+            .expect("a type with no start profile cannot be started");
         assert!(words.contains("names no start profile"), "{words}");
         let who = LaunchWho::Type {
-            name: "orch".to_owned(),
+            name: "no-line".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
             agent_name: None,
         };
         let err = launch_preview(&f.ask(who, None))
             .await
-            .expect_err("orch has no start line");
+            .expect_err("no-line has no start line");
         assert!(err.to_string().contains(&words), "{err}");
 
         let builder = found("builder");

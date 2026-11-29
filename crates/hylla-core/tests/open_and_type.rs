@@ -1363,11 +1363,14 @@ fn a_line_dropped_and_then_shown_on_the_joined_connection_is_still_dropped() {
             let frame = proto::read_frame(&mut second).expect("read a frame of the attach");
             again.extend(frame.map(|(tag, _)| tag));
         }
+        // One write: the call leaves once the attach is answered, so a later write could meet a
+        // connection it has already closed.
+        let mut shown = resumed_answer();
+        proto::write_frame(&mut shown, Tag::Output, b"$ echo typed\r\n")
+            .expect("frame the line shown on the new connection");
         second
-            .write_all(&resumed_answer())
-            .expect("answer the attach again");
-        proto::write_frame(&mut second, Tag::Output, b"$ echo typed\r\n")
-            .expect("show the line on the new connection");
+            .write_all(&shown)
+            .expect("answer the attach again and show the line");
         let later = frames_until_closed(&mut second);
         listener
             .set_nonblocking(true)
