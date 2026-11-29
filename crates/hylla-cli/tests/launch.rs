@@ -933,6 +933,7 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
     let lines = [
         "hylla launch: preview of agent type builder (naming rule {type}{n}). Nothing is saved or \
          started.",
+        "start profile claude-code, the type's own",
         "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
          CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
         "claude-program: \"claude\"",
@@ -993,6 +994,55 @@ async fn preview_of_a_type_with_a_name_shows_the_name() {
     assert_eq!(report["name"], "ana", "{report}");
     assert_eq!(root.records().await.0, 0, "no short id was given");
     assert!(!root.has_run_folder(), "nothing was minted");
+}
+
+/// A preview with `--profile` shows the words of the profile named, says which it used in place
+/// of the type's own, in the text and in the JSON, and saves nothing. The stand-in is only
+/// `claude`, so the codex line finds no program and exits 1. A profile no row has stops the
+/// launch with words that name it, and saves nothing.
+///
+/// Red: in `ask_with` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `profile: args.profile,` to `profile: None,`.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_with_another_profile_shows_it_and_an_unknown_profile_is_refused() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let previewed = root.run(&["launch", "builder", "--profile=codex", "--preview"]);
+    let shown = String::from_utf8(previewed.stdout).expect("utf8");
+    assert_eq!(previewed.status.code(), Some(1), "{shown}");
+    assert!(
+        shown.contains(
+            "\nstart profile codex, asked for this launch in place of the type's own \
+             claude-code\n"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("\ncodex-program: \"codex\"\n"), "{shown}");
+    assert!(!shown.contains("claude-program"), "{shown}");
+
+    let json = root.run(&[
+        "--json",
+        "launch",
+        "builder",
+        "--profile",
+        "codex",
+        "--preview",
+    ]);
+    let report: Value = serde_json::from_slice(&json.stdout).expect("the preview is JSON");
+    assert_eq!(report["outcome"], "preview", "{report}");
+    assert_eq!(report["profile"], "codex", "{report}");
+    assert_eq!(report["type_profile"], "claude-code", "{report}");
+    assert_eq!(report["words"][0]["component"], "codex-program", "{report}");
+
+    let refused = root.run(&["launch", "builder", "--profile=no-such-profile"]);
+    let stderr = stderr_of(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("no start profile named \"no-such-profile\""),
+        "{stderr}"
+    );
+    assert_eq!(root.records().await.0, 0, "no short id was given");
+    assert!(!root.out().join("args").exists(), "nothing started");
 }
 
 /// A preview with no `claude` on the search path shows the core's words for the miss, in the

@@ -1092,6 +1092,7 @@ impl Core<'_> {
                 preview: false,
                 plain: false,
                 extra: request.extra,
+                profile: None,
             },
         )
     }
@@ -1591,6 +1592,8 @@ mod tests {
             type_id: "type-builder".to_owned(),
             type_name: "builder".to_owned(),
             naming_rule: "{type}{n}".to_owned(),
+            profile: "claude-code".to_owned(),
+            type_profile: "claude-code".to_owned(),
             words: vec![
                 word(None, "A=1"),
                 word(Some("claude-program"), "claude"),
@@ -1617,6 +1620,8 @@ mod tests {
             type_id: "type-quiet".to_owned(),
             type_name: "quiet".to_owned(),
             naming_rule: "{type}{n}".to_owned(),
+            profile: "quiet".to_owned(),
+            type_profile: "quiet".to_owned(),
             words: vec![word(Some("claude-program"), "claude")],
             wrappers: 0,
             extra_at: None,

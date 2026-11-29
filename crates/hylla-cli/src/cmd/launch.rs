@@ -63,6 +63,10 @@ pub struct LaunchArgs {
     /// Words added to the start line, given after `--`. They go where the line says they may.
     #[arg(last = true, value_name = "EXTRA", requires = "who")]
     pub extra: Vec<String>,
+    /// The stored start profile this one launch uses in place of its type's own. A name no
+    /// stored profile has stops the launch before anything is saved.
+    #[arg(long, value_name = "PROFILE", requires = "who")]
+    pub profile: Option<String>,
 }
 
 /// What `hylla launch` answers: a preview, a program that ran and ended, or a stop.
@@ -75,6 +79,11 @@ pub enum LaunchReport {
         type_name: String,
         /// The agent type's naming rule, as stored.
         naming_rule: String,
+        /// The start profile whose words make the line: the one --profile named, else the
+        /// type's own.
+        profile: String,
+        /// The type's own start profile, as stored; empty when the type names none.
+        type_profile: String,
         /// Every word of the start line, in order, each with its row.
         words: Vec<PreviewWord>,
         /// The index in `words` where extra words go; `None` puts them at the end.
@@ -277,6 +286,7 @@ pub(crate) mod unix {
             home: hylla_config::login_shell::account_home(),
             program: common::own_gate()?,
             search_path: hylla_config::login_shell::search_path(),
+            profile: args.profile,
         })
     }
 
@@ -348,6 +358,8 @@ pub(crate) mod unix {
         LaunchReport::Preview {
             type_name: previewed.type_name,
             naming_rule: previewed.naming_rule,
+            profile: previewed.profile,
+            type_profile: previewed.type_profile,
             words,
             extra_at: previewed.extra_at,
             made_at_save: previewed.made_at_save,

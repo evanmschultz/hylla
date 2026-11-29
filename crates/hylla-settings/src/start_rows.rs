@@ -624,6 +624,9 @@ impl std::fmt::Debug for LineWord {
 pub struct AgentTypeStartLine {
     /// The type, as stored when the line was read.
     pub agent_type: AgentTypeRow,
+    /// The start profile the line was made from: the one the caller asked for, else the
+    /// type's own.
+    pub profile: ProfileName,
     /// Every word of the line, as [`SettingsDb::start_line`] gives them.
     pub words: Vec<LineWord>,
     /// How many words of the line after the before text are wrapper words. The
@@ -1796,6 +1799,25 @@ impl SettingsDb {
         key: AgentTypeKey<'_>,
         values: &Values<'_>,
     ) -> Result<AgentTypeStartLine, AgentTypeStartLineError> {
+        self.agent_type_start_line_with(key, values, None).await
+    }
+
+    /// As [`Self::agent_type_start_line`], with the start profile `profile` in place of the
+    /// type's own when it is given. The type, the given profile and its components are read in
+    /// the same one read. A given profile is used whatever the type names, an empty profile
+    /// too: the caller asked for it by name.
+    ///
+    /// # Errors
+    /// As [`Self::agent_type_start_line`]; a given profile that is not stored is
+    /// [`StartRowsError::ProfileNotFound`] naming it, inside
+    /// [`AgentTypeStartLineError::Line`].
+    pub async fn agent_type_start_line_with(
+        &self,
+        key: AgentTypeKey<'_>,
+        values: &Values<'_>,
+        profile: Option<&ProfileName>,
+    ) -> Result<AgentTypeStartLine, AgentTypeStartLineError> {
+        let given = profile.cloned();
         let (by_id, asked) = match key {
             AgentTypeKey::Id(id) => (true, id.to_owned()),
             AgentTypeKey::Name(name) => (false, name.to_owned()),
@@ -1816,18 +1838,24 @@ impl SettingsDb {
                         AgentTypeStartLineError::UnknownName { name: asked }
                     });
                 };
-                let stored = &row.declaration.profile;
-                if stored.is_empty() {
-                    return Err(AgentTypeStartLineError::NoStartProfile {
-                        name: row.declaration.name,
-                    });
-                }
-                let name = stored_name(stored).ok_or_else(|| {
-                    SettingsError::CorruptRow(format!(
-                        "agent_types.profile is not a start profile name for agent type {:?}",
-                        row.id
-                    ))
-                })?;
+                let name = match given {
+                    Some(name) => name,
+                    None => {
+                        let stored = &row.declaration.profile;
+                        if stored.is_empty() {
+                            return Err(AgentTypeStartLineError::NoStartProfile {
+                                name: row.declaration.name,
+                            });
+                        }
+                        stored_name(stored).ok_or_else(|| {
+                            SettingsError::CorruptRow(format!(
+                                "agent_types.profile is not a start profile name for agent \
+                                 type {:?}",
+                                row.id
+                            ))
+                        })?
+                    }
+                };
                 let (profile, words) = profile_with_words(&tx, &name)?;
                 tx.rollback().seal()?;
                 Ok((row, profile, words))
@@ -1853,6 +1881,7 @@ impl SettingsDb {
         };
         Ok(AgentTypeStartLine {
             agent_type,
+            profile: profile.name,
             words: line.words,
             wrappers: line.wrappers,
             extra_at: line.extra_at,

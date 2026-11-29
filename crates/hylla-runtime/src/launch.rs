@@ -50,7 +50,7 @@ use hylla_harness::GateProgram;
 use hylla_settings::launcher_arguments::{RepeatedFlag, VALUE_LIMIT, Values, check_extra_words};
 use hylla_settings::{
     AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey, AgentTypeStartLine,
-    AgentTypeStartLineError, LineSource, LineWord, SettingsDb, SettingsError, ShortId,
+    AgentTypeStartLineError, LineSource, LineWord, ProfileName, SettingsDb, SettingsError, ShortId,
 };
 
 use futures::FutureExt as _;
@@ -158,6 +158,10 @@ pub struct LaunchAsk {
     /// word or the first wrapper, is found through it, and through nothing else; `None` finds
     /// no program.
     pub search_path: Option<OsString>,
+    /// The start profile this one launch uses in place of its type's own, by name; `None` uses
+    /// the type's. A name no stored profile has stops the launch at its line, before a new
+    /// start saves anything.
+    pub profile: Option<String>,
 }
 
 /// What a launch would start, read with nothing saved.
@@ -170,6 +174,10 @@ pub struct LaunchPreview {
     pub type_name: String,
     /// The agent type's naming rule, as stored.
     pub naming_rule: String,
+    /// The start profile whose words make the line: the one the ask named, else the type's own.
+    pub profile: String,
+    /// The type's own start profile, as stored; empty when the type names none.
+    pub type_profile: String,
     /// Every word of the start line, each with the row it came from. A value the launch makes
     /// later is shown as its slot name in braces.
     pub words: Vec<LineWord>,
@@ -606,6 +614,9 @@ pub enum LaunchFault {
     /// A before word uses `$HOME`, and no home folder was given.
     #[error("a word before the program uses $HOME, and no home folder was given: set HOME")]
     NoHome,
+    /// The start profile the ask names is no profile name: it is empty or only blank signs.
+    #[error("the start profile asked for has no name; give a stored start profile's name")]
+    ProfileNameBlank,
     /// The program word was not found as an executable file on the search path.
     #[error(
         "no program {word:?} was found on the search path given. Install it, or put its folder \
@@ -1055,10 +1066,12 @@ struct Facts<'a> {
     working_folder: Option<&'a str>,
     board_config: Option<&'a str>,
     prompt: Option<&'a str>,
+    /// The start profile asked for in place of the type's own.
+    profile: Option<&'a str>,
 }
 
-/// The start line of the agent type `key` filled with `facts`. A prompt given to a line with no
-/// place for one is refused.
+/// The start line of the agent type `key` filled with `facts`, from the profile the facts ask
+/// for or the type's own. A prompt given to a line with no place for one is refused.
 async fn filled(
     settings: &SettingsDb,
     key: AgentTypeKey<'_>,
@@ -1073,8 +1086,12 @@ async fn filled(
         prompt: facts.prompt,
         ..Values::default()
     };
+    let profile = facts
+        .profile
+        .map(|raw| ProfileName::parse(raw).map_err(|_| LaunchFault::ProfileNameBlank))
+        .transpose()?;
     let line = settings
-        .agent_type_start_line(key, &values)
+        .agent_type_start_line_with(key, &values, profile.as_ref())
         .await
         .map_err(|err| LaunchFault::Line(Box::new(err)))?;
     if facts.prompt.is_some() && !line.has_prompt_place {
@@ -1116,6 +1133,7 @@ async fn type_line(
     type_name: &str,
     start_folder: &str,
     agent_name: Option<&str>,
+    profile: Option<&str>,
 ) -> Result<AgentTypeStartLine, LaunchFault> {
     let facts = Facts {
         name: agent_name.unwrap_or(NAME_STAND_IN),
@@ -1124,6 +1142,7 @@ async fn type_line(
         working_folder: None,
         board_config: Some(BOARD_CONFIG_STAND_IN),
         prompt: preview_prompt(prompt),
+        profile,
     };
     filled(settings, AgentTypeKey::Name(type_name), &facts).await
 }
@@ -1133,6 +1152,7 @@ async fn saved_line(
     settings: &SettingsDb,
     prompt: Option<&PromptFrom>,
     record: &AgentRecord,
+    profile: Option<&str>,
 ) -> Result<AgentTypeStartLine, LaunchFault> {
     let agent = &record.agent;
     let facts = Facts {
@@ -1142,6 +1162,7 @@ async fn saved_line(
         working_folder: agent.working_folder.as_ref().map(AsRef::<str>::as_ref),
         board_config: Some(BOARD_CONFIG_STAND_IN),
         prompt: preview_prompt(prompt),
+        profile,
     };
     filled(settings, AgentTypeKey::Id(&agent.type_id), &facts).await
 }
@@ -1224,6 +1245,8 @@ fn preview_of(
         type_id: row.id,
         type_name: declared.name,
         naming_rule: declared.naming_rule,
+        profile: line.profile.as_str().to_owned(),
+        type_profile: declared.profile,
         words: line.words,
         wrappers: line.wrappers,
         extra_at: line.extra_at,
@@ -1368,7 +1391,20 @@ impl LaunchPreview {
                 self.type_name, self.naming_rule
             ),
         };
-        let mut lines = vec![head];
+        let profile = if self.profile == self.type_profile {
+            format!("start profile {}, the type's own", self.profile)
+        } else if self.type_profile.is_empty() {
+            format!(
+                "start profile {}, asked for this launch; the type names none",
+                self.profile
+            )
+        } else {
+            format!(
+                "start profile {}, asked for this launch in place of the type's own {}",
+                self.profile, self.type_profile
+            )
+        };
+        let mut lines = vec![head, profile];
         let wrappers = self
             .words
             .iter()
@@ -1496,7 +1532,8 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
             let given = agent_name.as_deref();
             check_given(given).map_err(none)?;
             let folder = folder_text(start_folder).map_err(none)?;
-            let line = type_line(&ask.settings, prompt, name, folder, given)
+            let profile = ask.profile.as_deref();
+            let line = type_line(&ask.settings, prompt, name, folder, given, profile)
                 .await
                 .map_err(none)?;
             let program = preview_program(&line, ask).map_err(none)?;
@@ -1504,7 +1541,7 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
         }
         LaunchWho::Saved { name } => {
             let record = saved_record(&ask.settings, name).await?;
-            let line = saved_line(&ask.settings, prompt, &record)
+            let line = saved_line(&ask.settings, prompt, &record, ask.profile.as_deref())
                 .await
                 .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
             let program = preview_program(&line, ask)
@@ -1523,6 +1560,7 @@ struct Context<'a> {
     home: Option<&'a Path>,
     program: &'a GateProgram,
     search_path: Option<&'a OsStr>,
+    profile: Option<&'a str>,
 }
 
 impl Context<'_> {
@@ -1645,6 +1683,7 @@ async fn launch_watched<W: SignalWatch>(
         home,
         program,
         search_path,
+        profile,
     } = ask;
     let context = Context {
         settings: &settings,
@@ -1653,6 +1692,7 @@ async fn launch_watched<W: SignalWatch>(
         home: home.as_deref(),
         program: &program,
         search_path: search_path.as_deref(),
+        profile: profile.as_deref(),
     };
     let begun = match who {
         LaunchWho::Type {
@@ -1700,6 +1740,7 @@ async fn new_start<W: SignalWatch>(
         type_name,
         folder,
         agent_name,
+        context.profile,
     )
     .await
     .map_err(|fault| none((LaunchStep::Line, fault)))?;
@@ -1804,10 +1845,11 @@ async fn saved_start<W: SignalWatch>(
         let step = LaunchStep::Record;
         return Err(signalled(context.settings, &short_id, None, step, signal).await);
     }
-    let checked = match saved_line(context.settings, prompt.as_ref(), &record).await {
-        Ok(line) => context.check_program(&line).map(|()| line),
-        Err(fault) => Err((LaunchStep::Line, fault)),
-    };
+    let checked =
+        match saved_line(context.settings, prompt.as_ref(), &record, context.profile).await {
+            Ok(line) => context.check_program(&line).map(|()| line),
+            Err(fault) => Err((LaunchStep::Line, fault)),
+        };
     let line = match checked {
         Ok(line) => line,
         Err((step, fault @ (LaunchFault::NoHome | LaunchFault::WrapperNotFound { .. }))) => {
@@ -2231,6 +2273,7 @@ async fn child_of(
         working_folder: begun.working_folder.as_deref(),
         board_config,
         prompt: begun.prompt.as_deref(),
+        profile: context.profile,
     };
     let line = filled(context.settings, AgentTypeKey::Id(&begun.type_id), &facts)
         .await
@@ -2580,6 +2623,7 @@ mod tests {
                 home: Some(self.temp.path().join("home")),
                 program: GateProgram::new("/fixture/hylla").expect("an absolute program"),
                 search_path: Some(self.bin.clone().into_os_string()),
+                profile: None,
             }
         }
 
@@ -3241,6 +3285,110 @@ mod tests {
         assert!(!started, "nothing started");
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A preview of the shipped builder with the `codex` profile asked for shows the codex
+    /// profile's words, the type's own model in them, and says which profile it used, in place
+    /// of which. The control is the same preview with no profile asked for.
+    ///
+    /// Red: in `filled`, change `.agent_type_start_line_with(key, &values, profile.as_ref())` to
+    /// `.agent_type_start_line_with(key, &values, None)`.
+    #[tokio::test]
+    async fn a_preview_with_another_profile_shows_that_profiles_words() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let prompt = Some(PromptFrom::Text("hello".to_owned()));
+        let own = launch_preview(&f.ask(who.clone(), prompt.clone()))
+            .await
+            .expect("a preview");
+        assert_eq!(
+            (own.profile.as_str(), own.type_profile.as_str()),
+            ("claude-code", "claude-code")
+        );
+        let mut ask = f.ask(who, prompt);
+        ask.profile = Some("codex".to_owned());
+        let call = launch_preview(&ask).await.expect("a preview");
+        assert_eq!(
+            (call.profile.as_str(), call.type_profile.as_str()),
+            ("codex", "claude-code")
+        );
+        let shown: Vec<(&str, &str)> = call
+            .words
+            .iter()
+            .map(|word| match &word.source {
+                LineSource::Before => ("before", word.text.as_str()),
+                LineSource::Component(name) => (name.as_str(), word.text.as_str()),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("codex-program", "codex"),
+                ("codex-model", "--model=claude-opus-5-5"),
+                ("codex-first-prompt", "--"),
+                ("codex-first-prompt", "hello"),
+            ]
+        );
+        assert_eq!(
+            call.lines()[1],
+            "start profile codex, asked for this launch in place of the type's own claude-code"
+        );
+        assert_eq!(call.program, PreviewProgram::Found(f.bin.join("codex")));
+    }
+
+    /// A start profile no row has stops a new start at its line, naming the profile, before
+    /// any record is saved or any short id is given; a preview is refused the same way.
+    ///
+    /// Red: in `SettingsDb::agent_type_start_line_with`, change `Some(name) => name,` to
+    /// `Some(_) => ProfileName::parse("claude-code").expect("a name"),`.
+    #[tokio::test]
+    async fn an_unknown_profile_is_refused_and_saves_no_record() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let mut ask = f.ask(who, None);
+        ask.profile = Some("no-such-profile".to_owned());
+        let previewed = launch_preview(&ask).await.expect_err("an unknown profile");
+        assert_eq!(
+            (previewed.step, &previewed.record),
+            (LaunchStep::Line, &RecordState::NoneSaved)
+        );
+        let mut started = false;
+        let err = launch_agent(ask, noting(&mut started))
+            .await
+            .expect_err("an unknown profile");
+        assert_eq!(
+            (err.step, &err.record),
+            (LaunchStep::Line, &RecordState::NoneSaved)
+        );
+        assert!(
+            err.to_string()
+                .contains("no start profile named \"no-such-profile\""),
+            "{err}"
+        );
+        assert!(!started, "nothing started");
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let mut blank = f.ask(who, None);
+        blank.profile = Some("  ".to_owned());
+        let err = launch_preview(&blank).await.expect_err("a blank profile");
+        assert!(
+            matches!(err.source, LaunchFault::ProfileNameBlank),
+            "{err:?}"
+        );
     }
 
     /// A program word not on the search path, after a saved name is read, removes the starting
@@ -4986,6 +5134,7 @@ mod tests {
             [
                 "preview of agent type builder (naming rule {type}{n}). Nothing is saved or \
                  started.",
+                "start profile claude-code, the type's own",
                 "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
                  CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
                 "claude-program: \"claude\"",
