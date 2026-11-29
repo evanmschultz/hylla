@@ -17,6 +17,8 @@ mod fixture;
 pub mod handover;
 pub mod ids;
 pub mod modes;
+#[cfg(target_os = "macos")]
+pub mod own_responsibility;
 #[cfg(unix)]
 mod place;
 #[cfg(unix)]

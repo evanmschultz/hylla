@@ -16,6 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hylla_sessions::own_responsibility::{AGAIN_FLAG, responsible_for};
 use hylla_sessions::serve::{APP_ARG, PROGRAM};
 use hylla_sessions::{Client, ClientError, Handover, Open, identify, list};
 
@@ -237,6 +238,19 @@ fn listed_name(pid: u32) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// How many times the command line of `pid` carries the flag a daemon adds
+/// when it starts in place to answer for itself.
+fn again_flags(pid: u32) -> usize {
+    let out = Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .expect("run ps");
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .filter(|a| *a == AGAIN_FLAG)
+        .count()
+}
+
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only asks whether the pid exists.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
@@ -316,6 +330,8 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
         name.ends_with(&format!("/{PROGRAM}")),
         "the new daemon is listed as {name:?}"
     );
+    // The one exec that made it its own program also made it answer for
+    // itself, and it started no second time.
     let listed = list(&socket, TIMEOUT).expect("list");
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(
@@ -324,6 +340,17 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
     );
     assert!(listed[0].exited.is_none(), "{listed:?}");
     assert!(alive(shell_pid), "the shell died in the move");
+    let opened = Client::open(&socket, &shell("after"), TIMEOUT).expect("open a shell");
+    let opened_pid = opened.attached().pid;
+    drop(opened);
+    assert_eq!(
+        (
+            responsible_for(after.pid),
+            again_flags(after.pid),
+            responsible_for(opened_pid)
+        ),
+        (Some(after.pid), 1, Some(after.pid))
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     while old.0.try_wait().expect("try_wait").is_none() {
         assert!(Instant::now() < deadline, "the old daemon never left");
