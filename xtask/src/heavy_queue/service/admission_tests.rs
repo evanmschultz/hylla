@@ -71,6 +71,10 @@ pub(super) struct KeepRunner {
     pub(super) cancellable: Mutex<bool>,
     /// Every cancel accepted, in order.
     pub(super) cancels: Mutex<Vec<RunId>>,
+    /// Every attested ask to stop one process of a run, in order: the run, the pid and its start.
+    pub(super) pid_stops: Mutex<Vec<(RunId, i32, u64)>>,
+    /// Every leftover stop the service asked for, in order.
+    pub(super) leftover_stops: Mutex<Vec<RunId>>,
 }
 
 impl Runner for KeepRunner {
@@ -119,6 +123,22 @@ impl Runner for KeepRunner {
         cancels.push(id);
         Ok(())
     }
+
+    fn stop_pid(&self, id: RunId, pid: i32, start_us: u64) -> std::result::Result<(), String> {
+        if !self.is_live(id) {
+            return Err(format!("run {id} is not live here"));
+        }
+        self.pid_stops.lock().unwrap().push((id, pid, start_us));
+        Ok(())
+    }
+
+    fn stop_leftovers(&self, id: RunId) -> std::result::Result<(), String> {
+        if !self.is_live(id) {
+            return Err(format!("run {id} is not live here"));
+        }
+        self.leftover_stops.lock().unwrap().push(id);
+        Ok(())
+    }
 }
 
 impl KeepRunner {
@@ -154,6 +174,13 @@ impl KeepRunner {
     /// Ends a live run with exit 0, its work not affirmed gone.
     pub(super) fn finish_held(&self, id: RunId, reason: &str) {
         self.take(id).exited_held(0, reason);
+    }
+
+    /// Ends a live run whose program exited 0 by itself and whose leftovers the service's stop
+    /// reached, `pids` among them, as the command runner reports it: its work affirmed gone.
+    pub(super) fn finish_leftovers_stopped(&self, id: RunId, pids: &[i32]) {
+        let why = crate::heavy_queue::command_runner::leftovers_stopped_reason(pids);
+        self.take(id).exited_noted(0, why, None);
     }
 
     /// Ends a live run as an accepted cancel whose program exited with `code`.
@@ -230,6 +257,16 @@ impl KeepRunner {
         // across it.
         let done = self.take(id);
         done.keep_held_pipe(pipe);
+        self.live.lock().unwrap().insert(id, done);
+    }
+
+    /// Has a live run's completion hear what still keeps its slot after its main program ended,
+    /// through the runner's report trait.
+    pub(super) fn settling(&self, id: RunId, view: crate::heavy_queue::command_runner::Settling) {
+        // Out of the map while the completion takes the service's lock, so no lock is held
+        // across it.
+        let done = self.take(id);
+        crate::heavy_queue::command_runner::RunReport::settling(&done, view);
         self.live.lock().unwrap().insert(id, done);
     }
 

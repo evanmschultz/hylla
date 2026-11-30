@@ -118,8 +118,8 @@
 //! one user. The environment is the operator's own, as `run_env = "operator"` builds it
 //! ([`JobEnv::new`]): the [`BASE_ENV`] and [`OPERATOR_ENV`] keys the service has, `PATH` from the
 //! config, then the job's fixed values, then [`JOB_MARKER_ENV`] when the job declares a marker.
-//! The job never goes through the queue's runner, the cargo-only check of `heavy serve` or the
-//! submit check: it takes no measured slot, and neither
+//! The job never goes through the queue's runner, the program check of `heavy serve`'s runner
+//! or the submit check: it takes no measured slot, and neither
 //! the gate's marker nor the measured limits hold it, since it is the gate. The service does no
 //! git and never changes the job's folder; it only starts the program there.
 //!
