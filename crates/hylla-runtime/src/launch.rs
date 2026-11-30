@@ -12,7 +12,8 @@
 //!    first wrapper when wrapper words stand before it. On a saved start the record is read
 //!    first.
 //! 2. A new start draws and saves its record: its short id, and the name given or one drawn by
-//!    the type's rule. So a name that is taken never costs the prompt file.
+//!    the type's rule. So a name that is taken never costs the prompt file. The launch's own
+//!    call is saved on the record, so a later saved start of the same agent asks the same.
 //! 3. A prompt given as a private file is read whole and removed.
 //! 4. The board entry is minted from the record, when the line has a `{board_config}` slot.
 //! 5. The line is filled with the record's values, and the caller is told what starts.
@@ -50,7 +51,9 @@ use hylla_harness::GateProgram;
 use hylla_settings::launcher_arguments::{RepeatedFlag, VALUE_LIMIT, Values, check_extra_words};
 use hylla_settings::{
     AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey, AgentTypeStartLine,
-    AgentTypeStartLineError, LineSource, LineWord, ProfileName, SettingsDb, SettingsError, ShortId,
+    AgentTypeStartLineError, CallEditError, CallLayout, CallRow, CallSave, CallSaveError,
+    CallSaved, KeptCall, LaunchCall, LineSource, LineWord, ProfileName, RepoRows, RowHome, SaveAsk,
+    SettingsDb, SettingsError, ShortId, StartScope, TakenOut,
 };
 
 use futures::FutureExt as _;
@@ -158,10 +161,14 @@ pub struct LaunchAsk {
     /// word or the first wrapper, is found through it, and through nothing else; `None` finds
     /// no program.
     pub search_path: Option<OsString>,
-    /// The start profile this one launch uses in place of its type's own, by name; `None` uses
-    /// the type's. A name no stored profile has stops the launch at its line, before a new
-    /// start saves anything.
-    pub profile: Option<String>,
+    /// This launch's own call: the start profile it uses in place of its type's own, the model
+    /// that fills `{model}` before the profile's and the type's, and its changes to the line.
+    /// Empty uses the type's own line. A call that does not fit stops the launch at its line,
+    /// before a new start saves anything. A new start saves a call that is not empty on its
+    /// record. A saved start with an empty call uses the call its record keeps; one with a call
+    /// of its own uses that and saves it on the record in place of the kept one, so a later
+    /// saved start of the same agent asks the same.
+    pub call: LaunchCall,
 }
 
 /// What a launch would start, read with nothing saved.
@@ -176,11 +183,33 @@ pub struct LaunchPreview {
     pub naming_rule: String,
     /// The start profile whose words make the line: the one the ask named, else the type's own.
     pub profile: String,
-    /// The type's own start profile, as stored; empty when the type names none.
+    /// Where the start profile was found: the project's rows, the repository file or the
+    /// user's rows.
+    pub profile_home: RowHome,
+    /// The type's own start profile in the project the launch runs in: the project's choice,
+    /// else the repository file's, else the one the type names; empty when none names one.
     pub type_profile: String,
+    /// Each component the line's places hold, once each, in line order, with where it was
+    /// found.
+    pub component_homes: Vec<(ProfileName, RowHome)>,
+    /// The project the launch runs in, by the real path of its root folder; `None` when its
+    /// start folder is in none, and the user's rows alone are read.
+    pub project: Option<String>,
+    /// The project's repository file when the launch read one. No launch reads it until a
+    /// trust step for its rows is ruled, so it is `None`.
+    pub repo_file: Option<PathBuf>,
     /// Every word of the start line, each with the row it came from. A value the launch makes
     /// later is shown as its slot name in braces.
     pub words: Vec<LineWord>,
+    /// What the launch's own call took out of the stored line whole, which no word shows.
+    pub taken_out: Vec<TakenOut>,
+    /// The rows a person edits the call by, in line order: each component of the line with its
+    /// words before the fill, where it was found and what the call changed of it, and each place
+    /// the call took out where it stood.
+    pub rows: Vec<CallRow>,
+    /// The index in `rows` of the row the caller's extra words go before; `None` puts them
+    /// after the last row.
+    pub extra_row: Option<usize>,
     /// How many words after the before text are wrapper words, which stand before the program
     /// word.
     pub wrappers: usize,
@@ -454,6 +483,8 @@ pub enum LaunchStep {
     Bind,
     /// Waiting for the program's end.
     Wait,
+    /// Saving the edited call as start rows.
+    Save,
 }
 
 impl std::fmt::Display for LaunchStep {
@@ -470,6 +501,7 @@ impl std::fmt::Display for LaunchStep {
             Self::Spawn => "the program start",
             Self::Bind => "marking the agent living",
             Self::Wait => "the wait for the program",
+            Self::Save => "the save of the edited call",
         })
     }
 }
@@ -617,6 +649,79 @@ pub enum LaunchFault {
     /// The start profile the ask names is no profile name: it is empty or only blank signs.
     #[error("the start profile asked for has no name; give a stored start profile's name")]
     ProfileNameBlank,
+    /// A change the ask makes to its start line is not written in its flag's form, or clashes
+    /// with another change.
+    #[error("this launch's change to its start line is refused: {0}")]
+    Call(CallEditError),
+    /// A save the ask makes of its edited call is not written in its flag's form.
+    #[error("this launch's save is refused: {0}")]
+    SaveAsk(CallSaveError),
+    /// The edited call could not be saved as start rows; nothing of it was saved.
+    #[error("{}", chained(.0))]
+    Save(Box<AgentTypeStartLineError>),
+    /// A save for the project of a saved start whose start folder Hylla made for it: that
+    /// folder is its own project, which no later launch finds, so the rows would be lost.
+    #[error(
+        "the start folder {folder} is one Hylla made for this agent, so no later launch finds \
+         rows saved for its project; give --user to save them in your own rows"
+    )]
+    SaveInMadeFolder {
+        /// The start folder Hylla made.
+        folder: String,
+    },
+    /// A save for the project of a start folder that is in no project: it is not there, or its
+    /// real path is not UTF-8 text. The rows would land nowhere a later launch finds them.
+    #[error(
+        "the start folder {folder} is in no project, so no later launch finds rows saved for \
+         its project; give --user to save them in your own rows"
+    )]
+    SaveInNoProject {
+        /// The start folder of the launch.
+        folder: String,
+    },
+    /// The launch's call could not be read from, or saved on, its record.
+    #[error("the launch's call could not be kept on its record: {0}")]
+    CallRecord(Box<SettingsError>),
+    /// The place changes the saved agent's record keeps were counted against its start
+    /// profile's places as they stood then, and those places, a component at one of them, or a
+    /// component a kept `--use` or `--add` puts in, have changed since, so a kept change would
+    /// now change another component or word.
+    #[error(
+        "agent {name}'s record keeps changes to places of its start profile, and the profile's \
+         places, a component at one of them, or a component the changes put in changed since \
+         they were kept; give the place changes again, or --reset-call to start from the type's \
+         own line"
+    )]
+    KeptCallMoved {
+        /// The saved agent's name.
+        name: String,
+    },
+    /// The call the saved agent's record keeps cannot be read: a later build may have saved
+    /// it with a change this build does not know.
+    #[error(
+        "the call agent {name}'s record keeps cannot be read: {}; give --reset-call to start \
+         from the type's own line",
+        chained(.cause)
+    )]
+    KeptCallUnread {
+        /// The saved agent's name.
+        name: String,
+        /// Why the read failed.
+        cause: Box<SettingsError>,
+    },
+    /// The call the saved agent's record keeps no longer makes a line that can start: a
+    /// profile it names is gone, a name it unsets is no longer set, or a change it makes no
+    /// longer fits.
+    #[error(
+        "the call agent {name}'s record keeps no longer fits its start profile: {fault}; give \
+         the changes again, or --reset-call to start from the type's own line"
+    )]
+    KeptCallUnfit {
+        /// The saved agent's name.
+        name: String,
+        /// Why the line was refused.
+        fault: Box<LaunchFault>,
+    },
     /// The program word was not found as an executable file on the search path.
     #[error(
         "no program {word:?} was found on the search path given. Install it, or put its folder \
@@ -1066,12 +1171,13 @@ struct Facts<'a> {
     working_folder: Option<&'a str>,
     board_config: Option<&'a str>,
     prompt: Option<&'a str>,
-    /// The start profile asked for in place of the type's own.
-    profile: Option<&'a str>,
+    /// The launch's own call.
+    call: &'a LaunchCall,
 }
 
-/// The start line of the agent type `key` filled with `facts`, from the profile the facts ask
-/// for or the type's own. A prompt given to a line with no place for one is refused.
+/// The start line of the agent type `key` filled with `facts`, from the profile the facts' call
+/// asks for or the type's own, with the call's changes. A prompt given to a line with no place
+/// for one is refused.
 async fn filled(
     settings: &SettingsDb,
     key: AgentTypeKey<'_>,
@@ -1087,11 +1193,15 @@ async fn filled(
         ..Values::default()
     };
     let profile = facts
+        .call
         .profile
+        .as_deref()
         .map(|raw| ProfileName::parse(raw).map_err(|_| LaunchFault::ProfileNameBlank))
         .transpose()?;
+    let edits = facts.call.edits().map_err(LaunchFault::Call)?;
+    let scope = start_scope(facts.start_folder);
     let line = settings
-        .agent_type_start_line_with(key, &values, profile.as_ref())
+        .agent_type_start_line_in(&scope, key, &values, profile.as_ref(), &edits)
         .await
         .map_err(|err| LaunchFault::Line(Box::new(err)))?;
     if facts.prompt.is_some() && !line.has_prompt_place {
@@ -1100,6 +1210,27 @@ async fn filled(
         });
     }
     Ok(line)
+}
+
+/// Where a launch in `start_folder` reads its start rows: the project whose root holds that
+/// folder, keyed by the root's real path, as every per-project setting is, before the user's
+/// own rows. The root is the nearest folder at or above it that holds `.git`, else the folder
+/// itself. A folder that is not there, or whose real path is not UTF-8, is in no project: the
+/// launch reads the user's rows alone, its preview says so, and a save for its project is
+/// refused ([`LaunchFault::SaveInNoProject`]).
+///
+/// The project's repository file is not read. Its rows would choose the program and the before
+/// text a launch runs from what a cloned repository holds, so they wait for a trust step the
+/// developer rules on.
+#[must_use]
+pub fn start_scope(start_folder: &str) -> StartScope {
+    let Ok((root, _)) = hylla_work::new_file::project_root(Path::new(start_folder)) else {
+        return StartScope::user();
+    };
+    let Some(key) = root.to_str() else {
+        return StartScope::user();
+    };
+    StartScope::project(key.to_owned(), RepoRows::default())
 }
 
 /// The start folder of a new start as text: it must be absolute and UTF-8.
@@ -1133,7 +1264,7 @@ async fn type_line(
     type_name: &str,
     start_folder: &str,
     agent_name: Option<&str>,
-    profile: Option<&str>,
+    call: &LaunchCall,
 ) -> Result<AgentTypeStartLine, LaunchFault> {
     let facts = Facts {
         name: agent_name.unwrap_or(NAME_STAND_IN),
@@ -1142,17 +1273,20 @@ async fn type_line(
         working_folder: None,
         board_config: Some(BOARD_CONFIG_STAND_IN),
         prompt: preview_prompt(prompt),
-        profile,
+        call,
     };
     filled(settings, AgentTypeKey::Name(type_name), &facts).await
 }
 
-/// The line the saved `record` makes, with a stand-in for the board entry.
+/// The line the saved `record` makes with `saved`'s call, with a stand-in for the board entry.
+/// When the call's place changes are the ones the record keeps, the profile's places must be
+/// the ones they were counted against. When the call uses any part the record keeps, a line it
+/// cannot make is the kept call's fault, so the start leaves the record for `--reset-call`.
 async fn saved_line(
     settings: &SettingsDb,
     prompt: Option<&PromptFrom>,
     record: &AgentRecord,
-    profile: Option<&str>,
+    saved: &SavedCall,
 ) -> Result<AgentTypeStartLine, LaunchFault> {
     let agent = &record.agent;
     let facts = Facts {
@@ -1162,9 +1296,69 @@ async fn saved_line(
         working_folder: agent.working_folder.as_ref().map(AsRef::<str>::as_ref),
         board_config: Some(BOARD_CONFIG_STAND_IN),
         prompt: preview_prompt(prompt),
-        profile,
+        call: &saved.call,
     };
-    filled(settings, AgentTypeKey::Id(&agent.type_id), &facts).await
+    match filled(settings, AgentTypeKey::Id(&agent.type_id), &facts).await {
+        Ok(line) => match &saved.kept_places {
+            Some(kept) if kept.as_ref() != Some(&line.layout) => Err(LaunchFault::KeptCallMoved {
+                name: agent.name.clone(),
+            }),
+            _ => Ok(line),
+        },
+        Err(
+            fault @ (LaunchFault::Line(_)
+            | LaunchFault::NoPlaceForPrompt { .. }
+            | LaunchFault::Call(_)
+            | LaunchFault::ProfileNameBlank),
+        ) if saved.uses_kept => Err(LaunchFault::KeptCallUnfit {
+            name: agent.name.clone(),
+            fault: Box::new(fault),
+        }),
+        Err(fault) => Err(fault),
+    }
+}
+
+/// The call a saved start uses, and what its kept place changes were counted against.
+struct SavedCall {
+    /// The ask's call laid over the record's, as [`LaunchCall::over`] lays it.
+    call: LaunchCall,
+    /// `Some` when the call's place changes are the ones the record keeps: the layout the
+    /// record kept with them, `None` inside when it kept none.
+    kept_places: Option<Option<CallLayout>>,
+    /// Whether the call holds any part the record keeps that the ask did not give.
+    uses_kept: bool,
+}
+
+/// The call a saved start of `record` uses: the ask's own laid over the one the record keeps.
+/// With a reset the record's call is not read, so a kept call that does not read cannot stop
+/// the start.
+async fn saved_call(
+    settings: &SettingsDb,
+    asked: &LaunchCall,
+    record: &AgentRecord,
+) -> Result<SavedCall, LaunchFault> {
+    if asked.reset {
+        return Ok(SavedCall {
+            call: asked.over(&LaunchCall::default()),
+            kept_places: None,
+            uses_kept: false,
+        });
+    }
+    let kept = settings
+        .agent_record_launch_call(&record.agent.short_id)
+        .await
+        .map_err(|err| LaunchFault::KeptCallUnread {
+            name: record.agent.name.clone(),
+            cause: Box::new(err),
+        })?;
+    let call = asked.over(&kept.call);
+    let kept_places = (!asked.changes_places() && call.changes_places()).then_some(kept.layout);
+    let uses_kept = call != asked.over(&LaunchCall::default());
+    Ok(SavedCall {
+        call,
+        kept_places,
+        uses_kept,
+    })
 }
 
 /// A stop at `step` that left `record` and made no run folder.
@@ -1246,8 +1440,18 @@ fn preview_of(
         type_name: declared.name,
         naming_rule: declared.naming_rule,
         profile: line.profile.as_str().to_owned(),
-        type_profile: declared.profile,
+        profile_home: line.profile_home,
+        type_profile: line
+            .type_profile
+            .map(|(name, _)| name.as_str().to_owned())
+            .unwrap_or_default(),
+        component_homes: line.component_homes,
+        project: line.project,
+        repo_file: line.repo_file,
         words: line.words,
+        taken_out: line.taken_out,
+        rows: line.rows,
+        extra_row: line.extra_row,
         wrappers: line.wrappers,
         extra_at: line.extra_at,
         has_prompt_place: line.has_prompt_place,
@@ -1375,9 +1579,35 @@ impl LaunchPreview {
         }
     }
 
+    /// The line a person reads of where the rows came from: the project the launch runs in and
+    /// its repository file, then the start profile and each component with its home.
+    #[must_use]
+    pub fn rows_line(&self) -> String {
+        let place = match (&self.project, &self.repo_file) {
+            (Some(project), Some(file)) => {
+                format!("project {project}, repository file {}", file.display())
+            }
+            (Some(project), None) => format!("project {project}, repository file not read"),
+            (None, _) => "no project, the user's rows alone".to_owned(),
+        };
+        let components: Vec<String> = self
+            .component_homes
+            .iter()
+            .map(|(name, home)| format!("{} ({})", name.as_str(), home.label()))
+            .collect();
+        format!(
+            "rows for {place}: start profile {} ({}); components {}",
+            self.profile,
+            self.profile_home.label(),
+            components.join(", ")
+        )
+    }
+
     /// The lines a person reads, in order: the type and its naming rule or the name given,
-    /// every word with the row it came from, each wrapper word tagged so, where the extra words
-    /// go, what the save makes, the prompt's file when one holds it, and the program.
+    /// the start profile, where each row came from, every word with the row it came from, each wrapper word tagged so and each word this
+    /// launch's own call changed tagged `changed for this launch`, each part of the stored line
+    /// that call took out whole tagged `taken out for this launch`, where the extra words go,
+    /// what the save makes, the prompt's file when one holds it, and the program.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         let head = match &self.given_name {
@@ -1404,7 +1634,7 @@ impl LaunchPreview {
                 self.profile, self.type_profile
             )
         };
-        let mut lines = vec![head, profile];
+        let mut lines = vec![head, profile, self.rows_line()];
         let wrappers = self
             .words
             .iter()
@@ -1415,12 +1645,23 @@ impl LaunchPreview {
                 LineSource::Before => "before",
                 LineSource::Component(name) => name.as_str(),
             };
-            let tag = if wrappers.contains(&at) {
-                " (wrapper)"
-            } else {
-                ""
+            let tag = match (wrappers.contains(&at), word.changed) {
+                (true, true) => " (wrapper, changed for this launch)",
+                (true, false) => " (wrapper)",
+                (false, true) => " (changed for this launch)",
+                (false, false) => "",
             };
             lines.push(format!("{source}{tag}: {:?}", word.text));
+        }
+        for taken in &self.taken_out {
+            lines.push(match taken {
+                TakenOut::Before => {
+                    "before (taken out for this launch): every name it set is unset".to_owned()
+                }
+                TakenOut::Place { place, component } => {
+                    format!("{component} (taken out for this launch): place {place} is dropped")
+                }
+            });
         }
         let place = self
             .extra_at
@@ -1532,8 +1773,7 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
             let given = agent_name.as_deref();
             check_given(given).map_err(none)?;
             let folder = folder_text(start_folder).map_err(none)?;
-            let profile = ask.profile.as_deref();
-            let line = type_line(&ask.settings, prompt, name, folder, given, profile)
+            let line = type_line(&ask.settings, prompt, name, folder, given, &ask.call)
                 .await
                 .map_err(none)?;
             let program = preview_program(&line, ask).map_err(none)?;
@@ -1541,7 +1781,10 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
         }
         LaunchWho::Saved { name } => {
             let record = saved_record(&ask.settings, name).await?;
-            let line = saved_line(&ask.settings, prompt, &record, ask.profile.as_deref())
+            let call = saved_call(&ask.settings, &ask.call, &record)
+                .await
+                .map_err(|fault| stop(LaunchStep::Record, RecordState::LeftAsFound, fault))?;
+            let line = saved_line(&ask.settings, prompt, &record, &call)
                 .await
                 .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
             let program = preview_program(&line, ask)
@@ -1549,6 +1792,109 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
             Ok(preview_of(line, false, None, prompt, program))
         }
     }
+}
+
+/// Saves what `save` asks of the edited call `ask` makes, and starts nothing: the whole call
+/// as a new start profile, the edited words of a component as a new start component, or both,
+/// as [`SettingsDb::agent_type_call_save`] writes them. A new start's call is its own; a saved
+/// start's is the one [`launch_preview`] reads, the ask's laid over the one its record keeps.
+/// The line is checked first as the preview checks it, so a call that makes no line saves
+/// nothing. No record is saved or changed.
+///
+/// # Errors
+/// [`LaunchError`] at [`LaunchStep::Save`] for a save not in its flag's form
+/// ([`LaunchFault::SaveAsk`]), for a save of a saved start whose start folder Hylla made that
+/// does not ask for the user's rows ([`LaunchFault::SaveInMadeFolder`]), for a save in a start
+/// folder that is in no project that does not ask for them ([`LaunchFault::SaveInNoProject`]),
+/// and for a save the
+/// store refuses ([`LaunchFault::Save`]: a taken name with no replace, a place the edited line
+/// does not keep, a row that breaks a stored rule); every stop [`launch_preview`] makes at the
+/// record and the line.
+pub async fn save_call(ask: &LaunchAsk, save: &CallSave) -> Result<CallSaved, LaunchError> {
+    let left = match &ask.who {
+        LaunchWho::Type { .. } => RecordState::NoneSaved,
+        LaunchWho::Saved { .. } => RecordState::LeftAsFound,
+    };
+    let asked = save
+        .read()
+        .map_err(|err| stop(LaunchStep::Save, left.clone(), LaunchFault::SaveAsk(err)))?;
+    let prompt = ask.prompt.as_ref();
+    let (type_id, call, folder, made) = match &ask.who {
+        LaunchWho::Type {
+            name,
+            start_folder,
+            agent_name,
+        } => {
+            let none = |fault| stop(LaunchStep::Line, RecordState::NoneSaved, fault);
+            let given = agent_name.as_deref();
+            check_given(given).map_err(none)?;
+            let folder = folder_text(start_folder).map_err(none)?;
+            let line = type_line(&ask.settings, prompt, name, folder, given, &ask.call)
+                .await
+                .map_err(none)?;
+            (
+                line.agent_type.id,
+                ask.call.clone(),
+                folder.to_owned(),
+                false,
+            )
+        }
+        LaunchWho::Saved { name } => {
+            let record = saved_record(&ask.settings, name).await?;
+            let saved = saved_call(&ask.settings, &ask.call, &record)
+                .await
+                .map_err(|fault| stop(LaunchStep::Record, RecordState::LeftAsFound, fault))?;
+            saved_line(&ask.settings, prompt, &record, &saved)
+                .await
+                .map_err(|fault| stop(LaunchStep::Line, RecordState::LeftAsFound, fault))?;
+            let folder = record.agent.start_folder.to_string();
+            let made = record.agent.hylla_made_start_folder;
+            (record.agent.type_id, saved.call, folder, made)
+        }
+    };
+    if made && !asked.user {
+        return Err(stop(
+            LaunchStep::Save,
+            left,
+            LaunchFault::SaveInMadeFolder { folder },
+        ));
+    }
+    store_call(&ask.settings, &type_id, &folder, &call, &asked)
+        .await
+        .map_err(|fault| stop(LaunchStep::Save, left, fault))
+}
+
+/// Saves `save` of the line the agent type `type_id` makes with `call` in `start_folder`: in
+/// the rows of the project the folder is in, or with `save.user` in the user's rows.
+async fn store_call(
+    settings: &SettingsDb,
+    type_id: &str,
+    start_folder: &str,
+    call: &LaunchCall,
+    save: &SaveAsk,
+) -> Result<CallSaved, LaunchFault> {
+    let profile = call
+        .profile
+        .as_deref()
+        .map(|raw| ProfileName::parse(raw).map_err(|_| LaunchFault::ProfileNameBlank))
+        .transpose()?;
+    let edits = call.edits().map_err(LaunchFault::Call)?;
+    let scope = start_scope(start_folder);
+    if scope.project_key().is_none() && !save.user {
+        return Err(LaunchFault::SaveInNoProject {
+            folder: start_folder.to_owned(),
+        });
+    }
+    settings
+        .agent_type_call_save_in(
+            &scope,
+            AgentTypeKey::Id(type_id),
+            profile.as_ref(),
+            &edits,
+            save,
+        )
+        .await
+        .map_err(|err| LaunchFault::Save(Box::new(err)))
 }
 
 /// What every step of one launch reads: the parts of its [`LaunchAsk`] but the agent and the
@@ -1560,7 +1906,8 @@ struct Context<'a> {
     home: Option<&'a Path>,
     program: &'a GateProgram,
     search_path: Option<&'a OsStr>,
-    profile: Option<&'a str>,
+    /// The ask's own call.
+    call: &'a LaunchCall,
 }
 
 impl Context<'_> {
@@ -1582,6 +1929,9 @@ struct Begun {
     uses_board_config: bool,
     /// The host claim a new record names, held until the launch ends.
     host: Option<Arc<AgentHost>>,
+    /// The call the line is made with: the ask's own, or on a saved start, the ask's own laid
+    /// over the record's.
+    call: LaunchCall,
 }
 
 /// Starts one agent's program in this terminal under one record, and waits for its end.
@@ -1637,7 +1987,9 @@ struct Begun {
 /// [`LaunchFault::PromptFile`]; [`LaunchFault::HostClaim`]; [`LaunchFault::SessionsFolder`];
 /// [`LaunchFault::Draw`]; [`LaunchFault::Mint`]; [`LaunchFault::Line`] at the fill;
 /// [`LaunchFault::NotText`]; [`LaunchFault::BeforeWord`]; [`LaunchFault::NoHome`];
-/// [`LaunchFault::RepeatedFlag`];
+/// [`LaunchFault::RepeatedFlag`]; on a saved start, [`LaunchFault::KeptCallUnread`],
+/// [`LaunchFault::KeptCallMoved`] and [`LaunchFault::KeptCallUnfit`], which leave the record
+/// as found;
 /// [`LaunchFault::Signals`]; [`LaunchFault::Signalled`];
 /// [`LaunchFault::Spawn`]; [`LaunchFault::Bind`]; [`LaunchFault::Wait`];
 /// [`LaunchFault::OwnerLost`] when the owner task ended before it answered. How the program
@@ -1683,7 +2035,7 @@ async fn launch_watched<W: SignalWatch>(
         home,
         program,
         search_path,
-        profile,
+        call,
     } = ask;
     let context = Context {
         settings: &settings,
@@ -1692,7 +2044,7 @@ async fn launch_watched<W: SignalWatch>(
         home: home.as_deref(),
         program: &program,
         search_path: search_path.as_deref(),
-        profile: profile.as_deref(),
+        call: &call,
     };
     let begun = match who {
         LaunchWho::Type {
@@ -1740,7 +2092,7 @@ async fn new_start<W: SignalWatch>(
         type_name,
         folder,
         agent_name,
-        context.profile,
+        context.call,
     )
     .await
     .map_err(|fault| none((LaunchStep::Line, fault)))?;
@@ -1781,6 +2133,13 @@ async fn new_start<W: SignalWatch>(
         let step = LaunchStep::Record;
         return Err(signalled(context.settings, &drawn.short_id, None, step, signal).await);
     }
+    // A new record keeps no call yet, so an empty call needs no write.
+    if !context.call.is_empty()
+        && let Err(fault) = keep_call(context.settings, &drawn.short_id, context.call, &line).await
+    {
+        let step = LaunchStep::Record;
+        return Err(undone(context.settings, &drawn.short_id, None, step, fault).await);
+    }
     let prompt = match prompt_text(prompt, context.dirs) {
         Ok(prompt) => prompt,
         Err(fault) => {
@@ -1802,7 +2161,27 @@ async fn new_start<W: SignalWatch>(
         prompt,
         uses_board_config: line.uses_board_config,
         host: Some(host),
+        call: context.call.clone(),
     })
+}
+
+/// Saves `call` on the starting record `short_id`, with the layout of `line` when the call
+/// changes places, so a later saved start of the same agent asks the same. An empty call
+/// clears what the record kept.
+async fn keep_call(
+    settings: &SettingsDb,
+    short_id: &ShortId,
+    call: &LaunchCall,
+    line: &AgentTypeStartLine,
+) -> Result<(), LaunchFault> {
+    let kept = KeptCall {
+        call: call.over(&LaunchCall::default()),
+        layout: call.changes_places().then(|| line.layout.clone()),
+    };
+    settings
+        .agent_record_set_launch_call(short_id, &kept)
+        .await
+        .map_err(|err| LaunchFault::CallRecord(Box::new(err)))
 }
 
 /// What a failed draw left of its record, as the draw's error `err` says it. Two errors may
@@ -1822,8 +2201,8 @@ fn draw_stop_record(err: &AgentStartError) -> RecordState {
 }
 
 /// Reads the starting record that holds `name`, then checks its line, finds the program and
-/// takes the prompt. A stop at the read, for a missing home folder, or for a first wrapper not
-/// on the search path, leaves the record as found; every other stop removes it, a signal that
+/// takes the prompt. A stop at the read, for a missing home folder, for a first wrapper not
+/// on the search path, or for a kept call that no longer fits, leaves the record as found; every other stop removes it, a signal that
 /// `watch` sees after the read too. A signal it sees right before the prompt file is taken
 /// leaves the file unread.
 async fn saved_start<W: SignalWatch>(
@@ -1845,14 +2224,24 @@ async fn saved_start<W: SignalWatch>(
         let step = LaunchStep::Record;
         return Err(signalled(context.settings, &short_id, None, step, signal).await);
     }
-    let checked =
-        match saved_line(context.settings, prompt.as_ref(), &record, context.profile).await {
-            Ok(line) => context.check_program(&line).map(|()| line),
-            Err(fault) => Err((LaunchStep::Line, fault)),
-        };
+    let saved = match saved_call(context.settings, context.call, &record).await {
+        Ok(saved) => saved,
+        Err(fault) => return Err(stop(LaunchStep::Record, RecordState::LeftAsFound, fault)),
+    };
+    let checked = match saved_line(context.settings, prompt.as_ref(), &record, &saved).await {
+        Ok(line) => context.check_program(&line).map(|()| line),
+        Err(fault) => Err((LaunchStep::Line, fault)),
+    };
+    let call = saved.call;
     let line = match checked {
         Ok(line) => line,
-        Err((step, fault @ (LaunchFault::NoHome | LaunchFault::WrapperNotFound { .. }))) => {
+        Err((
+            step,
+            fault @ (LaunchFault::NoHome
+            | LaunchFault::WrapperNotFound { .. }
+            | LaunchFault::KeptCallMoved { .. }
+            | LaunchFault::KeptCallUnfit { .. }),
+        )) => {
             return Err(stop(step, RecordState::LeftAsFound, fault));
         }
         Err((step, fault)) => {
@@ -1863,6 +2252,10 @@ async fn saved_start<W: SignalWatch>(
     if let Some(signal) = watch.arrived(LaunchStep::Program) {
         let step = LaunchStep::Program;
         return Err(signalled(context.settings, &short_id, None, step, signal).await);
+    }
+    if let Err(fault) = keep_call(context.settings, &short_id, &call, &line).await {
+        let step = LaunchStep::Record;
+        return Err(undone(context.settings, &short_id, None, step, fault).await);
     }
     let prompt = match prompt_text(prompt, context.dirs) {
         Ok(prompt) => prompt,
@@ -1886,6 +2279,7 @@ async fn saved_start<W: SignalWatch>(
         prompt,
         uses_board_config: line.uses_board_config,
         host: None,
+        call,
     })
 }
 
@@ -2273,7 +2667,7 @@ async fn child_of(
         working_folder: begun.working_folder.as_deref(),
         board_config,
         prompt: begun.prompt.as_deref(),
-        profile: context.profile,
+        call: &begun.call,
     };
     let line = filled(context.settings, AgentTypeKey::Id(&begun.type_id), &facts)
         .await
@@ -2623,7 +3017,7 @@ mod tests {
                 home: Some(self.temp.path().join("home")),
                 program: GateProgram::new("/fixture/hylla").expect("an absolute program"),
                 search_path: Some(self.bin.clone().into_os_string()),
-                profile: None,
+                call: LaunchCall::default(),
             }
         }
 
@@ -3291,8 +3685,8 @@ mod tests {
     /// profile's words, the type's own model in them, and says which profile it used, in place
     /// of which. The control is the same preview with no profile asked for.
     ///
-    /// Red: in `filled`, change `.agent_type_start_line_with(key, &values, profile.as_ref())` to
-    /// `.agent_type_start_line_with(key, &values, None)`.
+    /// Red: in `filled`, change `.agent_type_start_line_with(key, &values, profile.as_ref(), &edits)`
+    /// to `.agent_type_start_line_with(key, &values, None, &edits)`.
     #[tokio::test]
     async fn a_preview_with_another_profile_shows_that_profiles_words() {
         let f = fixture().await;
@@ -3310,7 +3704,7 @@ mod tests {
             ("claude-code", "claude-code")
         );
         let mut ask = f.ask(who, prompt);
-        ask.profile = Some("codex".to_owned());
+        ask.call.profile = Some("codex".to_owned());
         let call = launch_preview(&ask).await.expect("a preview");
         assert_eq!(
             (call.profile.as_str(), call.type_profile.as_str()),
@@ -3354,7 +3748,7 @@ mod tests {
             agent_name: None,
         };
         let mut ask = f.ask(who, None);
-        ask.profile = Some("no-such-profile".to_owned());
+        ask.call.profile = Some("no-such-profile".to_owned());
         let previewed = launch_preview(&ask).await.expect_err("an unknown profile");
         assert_eq!(
             (previewed.step, &previewed.record),
@@ -3383,11 +3777,922 @@ mod tests {
             agent_name: None,
         };
         let mut blank = f.ask(who, None);
-        blank.profile = Some("  ".to_owned());
+        blank.call.profile = Some("  ".to_owned());
         let err = launch_preview(&blank).await.expect_err("a blank profile");
         assert!(
             matches!(err.source, LaunchFault::ProfileNameBlank),
             "{err:?}"
+        );
+    }
+
+    /// A preview with the launch's own model, `--set` and `--word` tags each word they changed
+    /// as changed for this launch, and no other word. Control: the same preview with no call
+    /// tags none.
+    ///
+    /// Red: in `LaunchPreview::lines`, change `(false, true) => " (changed for this launch)",`
+    /// to `(false, true) => "",`.
+    #[tokio::test]
+    async fn a_preview_tags_each_word_the_launchs_call_changed() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let own = launch_preview(&f.ask(who.clone(), None))
+            .await
+            .expect("a preview");
+        assert!(
+            own.lines()
+                .iter()
+                .all(|line| !line.contains("changed for this launch")),
+            "{:?}",
+            own.lines()
+        );
+        let mut ask = f.ask(who, None);
+        ask.call = LaunchCall {
+            model: Some("claude-made-up-1".to_owned()),
+            set: vec!["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0".to_owned()],
+            words: vec!["6.2=plan".to_owned()],
+            ..LaunchCall::default()
+        };
+        let call = launch_preview(&ask).await.expect("a preview");
+        let tagged: Vec<String> = call
+            .lines()
+            .into_iter()
+            .filter(|line| line.contains("changed for this launch"))
+            .collect();
+        assert_eq!(
+            tagged,
+            [
+                "before (changed for this launch): \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
+                 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
+                "claude-model (changed for this launch): \"claude-made-up-1\"",
+                "claude-permission-mode (changed for this launch): \"plan\"",
+            ]
+        );
+        assert!(
+            call.lines()
+                .contains(&"claude-permission-mode: \"--permission-mode\"".to_owned()),
+            "{:?}",
+            call.lines()
+        );
+    }
+
+    /// `save_call` saves the edited call of a new start as a start profile and starts nothing:
+    /// a preview from the saved profile with no changes shows the changed word as stored. A
+    /// save not in its form and a taken name stop at the save, with none saved.
+    ///
+    /// Red: in `save_call`, pass `&LaunchCall::default()` to `store_call` in place of the
+    /// new start's call.
+    #[tokio::test]
+    async fn a_new_starts_edited_call_is_saved_as_a_profile_and_nothing_starts() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let mut ask = f.ask(who.clone(), None);
+        ask.call = LaunchCall {
+            words: vec!["6.2=plan".to_owned()],
+            ..LaunchCall::default()
+        };
+        let mine = CallSave {
+            profile: Some("mine".to_owned()),
+            ..CallSave::default()
+        };
+        let saved = save_call(&ask, &mine).await.expect("the save");
+        let real = std::fs::canonicalize(f.temp.path()).expect("the real folder");
+        let key = real.to_str().expect("utf8");
+        assert_eq!(
+            saved.lines(),
+            [
+                format!("saved start component \"mine-claude-permission-mode\" for project {key}"),
+                format!("saved start profile \"mine\" for project {key}"),
+            ]
+        );
+        let records = f.settings.agent_record_list(None).await.expect("records");
+        assert!(records.items.is_empty(), "a save starts nothing");
+
+        let mut from_saved = f.ask(who, None);
+        from_saved.call.profile = Some("mine".to_owned());
+        let previewed = launch_preview(&from_saved).await.expect("a preview");
+        assert!(
+            previewed
+                .lines()
+                .contains(&"mine-claude-permission-mode: \"plan\"".to_owned()),
+            "{:?}",
+            previewed.lines()
+        );
+
+        let refused = save_call(&ask, &mine).await.expect_err("the name is taken");
+        assert_eq!(refused.step, LaunchStep::Save);
+        assert_eq!(refused.record, RecordState::NoneSaved);
+        assert!(
+            matches!(refused.source, LaunchFault::Save(_)),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("--replace"), "{refused}");
+        let bad = CallSave {
+            components: vec!["six:x".to_owned()],
+            ..CallSave::default()
+        };
+        let refused = save_call(&ask, &bad).await.expect_err("not in its form");
+        assert!(
+            matches!(refused.source, LaunchFault::SaveAsk(_)),
+            "{refused:?}"
+        );
+    }
+
+    /// A launch reads its start rows by the project its start folder is in, and never its
+    /// repository file: a component the file names keeps the user's words, a file that does not
+    /// read stops nothing, and the preview names the project. A save goes to that project's
+    /// rows, so a launch in another folder does not read it; with `user` it goes to the user's
+    /// rows, which every folder reads.
+    ///
+    /// Red: in `start_scope`, return `StartScope::user()` first, and the save lands in the
+    /// user's rows.
+    #[tokio::test]
+    async fn a_launch_reads_and_saves_the_rows_of_the_project_it_runs_in() {
+        let f = fixture().await;
+        let root = f.temp.path().join("project");
+        let start = root.join("crates/one");
+        std::fs::create_dir_all(&start).expect("the start folder");
+        std::fs::create_dir_all(root.join(".git")).expect("the project's .git");
+        std::fs::create_dir_all(root.join(".hylla")).expect("the project's own folder");
+        std::fs::write(
+            root.join(hylla_settings::REPO_FILE),
+            r#"{"version": 1, "start_components": [{"name": "claude-permission-mode",
+                "declaration": {"words": [[{"text": "--permission-mode"}], [{"text": "plan"}]]}}]}"#,
+        )
+        .expect("the repository file");
+        let real = std::fs::canonicalize(&root).expect("the real root");
+        let key = real.to_str().expect("utf8").to_owned();
+        let who = |folder: &Path| LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: folder.to_path_buf(),
+            agent_name: None,
+        };
+        let previewed = launch_preview(&f.ask(who(&start), None))
+            .await
+            .expect("a preview");
+        let lines = previewed.lines();
+        assert!(
+            lines.contains(&"claude-permission-mode: \"auto\"".to_owned()),
+            "the repository file is not read: {lines:?}"
+        );
+        assert_eq!(previewed.project.as_deref(), Some(key.as_str()));
+        assert_eq!(previewed.repo_file, None);
+        assert_eq!(previewed.profile_home, RowHome::User);
+        assert!(
+            lines[2].starts_with(&format!(
+                "rows for project {key}, repository file not read: start profile claude-code"
+            )),
+            "{}",
+            lines[2]
+        );
+
+        let mut ask = f.ask(who(&start), None);
+        ask.call.words = vec!["6.2=default".to_owned()];
+        let mine = CallSave {
+            profile: Some("mine".to_owned()),
+            ..CallSave::default()
+        };
+        let saved = save_call(&ask, &mine).await.expect("the save");
+        assert_eq!(
+            saved.lines(),
+            [
+                format!("saved start component \"mine-claude-permission-mode\" for project {key}"),
+                format!("saved start profile \"mine\" for project {key}"),
+            ]
+        );
+        let other = f.temp.path().join("other");
+        std::fs::create_dir_all(&other).expect("another folder");
+        let mut elsewhere = f.ask(who(&other), None);
+        elsewhere.call.profile = Some("mine".to_owned());
+        launch_preview(&elsewhere)
+            .await
+            .expect_err("another project does not read it");
+        let mut here = f.ask(who(&root), None);
+        here.call.profile = Some("mine".to_owned());
+        let read = launch_preview(&here).await.expect("its project reads it");
+        assert_eq!(read.profile_home, RowHome::Project);
+
+        let everywhere = CallSave {
+            profile: Some("everywhere".to_owned()),
+            user: true,
+            ..CallSave::default()
+        };
+        save_call(&ask, &everywhere).await.expect("the save");
+        elsewhere.call.profile = Some("everywhere".to_owned());
+        let read = launch_preview(&elsewhere)
+            .await
+            .expect("every folder reads it");
+        assert_eq!(read.profile_home, RowHome::User);
+
+        std::fs::write(root.join(hylla_settings::REPO_FILE), "not json").expect("a bad file");
+        launch_preview(&f.ask(who(&start), None))
+            .await
+            .expect("a file that is not read stops nothing");
+    }
+
+    /// A save of a saved start whose start folder Hylla made is refused unless it asks for the
+    /// user's rows: that folder is its own project, which no later launch finds. With `user` the
+    /// save lands in the user's rows.
+    ///
+    /// Red: in `save_call`, change `if made && !asked.user` to `if false`, and the save lands
+    /// in rows keyed by the made folder.
+    #[tokio::test]
+    async fn a_save_in_a_folder_hylla_made_needs_the_users_rows() {
+        let f = fixture().await;
+        let short_id = ShortId::parse("abcdef").expect("a short id");
+        let made = f.temp.path().join("made");
+        std::fs::create_dir_all(&made).expect("the made folder");
+        let record = NewAgentRecord {
+            short_id: short_id.clone(),
+            name: "ana".to_owned(),
+            type_id: f.type_id("builder").await,
+            terminal: None,
+            start_folder: made.to_str().expect("utf8").into(),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: SystemTime::now().into(),
+            host: None,
+        };
+        f.settings
+            .agent_record_save(&record)
+            .await
+            .expect("the record is saved");
+        let ask = f.ask(
+            LaunchWho::Saved {
+                name: "ana".to_owned(),
+            },
+            None,
+        );
+        let project = CallSave {
+            profile: Some("lost".to_owned()),
+            ..CallSave::default()
+        };
+        let refused = save_call(&ask, &project)
+            .await
+            .expect_err("a made folder is no project");
+        assert!(
+            matches!(refused.source, LaunchFault::SaveInMadeFolder { .. }),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("--user"), "{refused}");
+        let user = CallSave {
+            profile: Some("kept".to_owned()),
+            user: true,
+            ..CallSave::default()
+        };
+        save_call(&ask, &user).await.expect("the save");
+        f.settings
+            .start_profile_get(&ProfileName::parse("kept").expect("a name"))
+            .await
+            .expect("the user's rows hold it");
+        assert!(
+            f.settings
+                .start_profile_get(&ProfileName::parse("lost").expect("a name"))
+                .await
+                .is_err(),
+            "nothing of the refused save was written"
+        );
+        let record = f.record(&short_id).await.expect("the record stays");
+        assert_eq!(record.state, AgentState::Starting);
+    }
+
+    /// A save of a start whose start folder is in no project is refused unless it asks for the
+    /// user's rows, and never falls back to the user's rows unasked.
+    ///
+    /// Red: in `store_call`, drop the `scope.project_key().is_none()` check, and the save lands
+    /// in the user's rows, which every project reads.
+    #[tokio::test]
+    async fn a_save_in_no_project_needs_the_users_rows() {
+        let f = fixture().await;
+        let short_id = ShortId::parse("abcdef").expect("a short id");
+        let gone = f.temp.path().join("gone");
+        let record = NewAgentRecord {
+            short_id: short_id.clone(),
+            name: "ana".to_owned(),
+            type_id: f.type_id("builder").await,
+            terminal: None,
+            start_folder: gone.to_str().expect("utf8").into(),
+            hylla_made_start_folder: false,
+            working_folder: None,
+            started_at: SystemTime::now().into(),
+            host: None,
+        };
+        f.settings
+            .agent_record_save(&record)
+            .await
+            .expect("the record is saved");
+        let ask = f.ask(
+            LaunchWho::Saved {
+                name: "ana".to_owned(),
+            },
+            None,
+        );
+        let project = CallSave {
+            profile: Some("lost".to_owned()),
+            ..CallSave::default()
+        };
+        let refused = save_call(&ask, &project)
+            .await
+            .expect_err("a folder that is not there is in no project");
+        assert!(
+            matches!(refused.source, LaunchFault::SaveInNoProject { .. }),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("--user"), "{refused}");
+        assert!(
+            f.settings
+                .start_profile_get(&ProfileName::parse("lost").expect("a name"))
+                .await
+                .is_err(),
+            "nothing of the refused save was written"
+        );
+        let user = CallSave {
+            profile: Some("kept".to_owned()),
+            user: true,
+            ..CallSave::default()
+        };
+        save_call(&ask, &user).await.expect("the save");
+        f.settings
+            .start_profile_get(&ProfileName::parse("kept").expect("a name"))
+            .await
+            .expect("the user's rows hold it");
+    }
+
+    /// A saved start's save uses the call its record keeps, and leaves the record as found.
+    ///
+    /// Red: in `save_call`, pass `&ask.call` to `store_call` for a saved start.
+    #[tokio::test]
+    async fn a_saved_starts_save_uses_the_kept_call_and_leaves_the_record() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "ana").await;
+        let kept = KeptCall {
+            call: LaunchCall {
+                model: Some("claude-made-up-1".to_owned()),
+                ..LaunchCall::default()
+            },
+            layout: None,
+        };
+        f.settings
+            .agent_record_set_launch_call(&short_id, &kept)
+            .await
+            .expect("a kept call");
+        let ask = f.ask(
+            LaunchWho::Saved {
+                name: "ana".to_owned(),
+            },
+            None,
+        );
+        let save = CallSave {
+            profile: Some("kept".to_owned()),
+            user: true,
+            ..CallSave::default()
+        };
+        save_call(&ask, &save).await.expect("the save");
+        let profile = f
+            .settings
+            .start_profile_get(&ProfileName::parse("kept").expect("a name"))
+            .await
+            .expect("the saved profile");
+        assert_eq!(profile.model, "claude-made-up-1");
+        let record = f.record(&short_id).await.expect("the record stays");
+        assert_eq!(record.state, AgentState::Starting);
+    }
+
+    /// A call that does not fit is refused at the line before anything is saved, with its
+    /// reason: a place the profile does not have, and a change not in its flag's form.
+    ///
+    /// Red: in `filled`, change `let edits = facts.call.edits().map_err(LaunchFault::Call)?;`
+    /// to `let edits = hylla_settings::LineEdits::default();`, and the bad form passes.
+    #[tokio::test]
+    async fn a_call_that_does_not_fit_is_refused_with_its_reason_and_saves_nothing() {
+        let f = fixture().await;
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        for (call, words) in [
+            (
+                LaunchCall {
+                    drops: vec!["9".to_owned()],
+                    ..LaunchCall::default()
+                },
+                "--drop names place 9, and the start profile has 8",
+            ),
+            (
+                LaunchCall {
+                    uses: vec!["two=claude-name".to_owned()],
+                    ..LaunchCall::default()
+                },
+                "--use number 1 is not <place>=<component>",
+            ),
+        ] {
+            let mut ask = f.ask(who.clone(), None);
+            ask.call = call;
+            let mut started = false;
+            let err = launch_agent(ask, noting(&mut started))
+                .await
+                .expect_err("the call does not fit");
+            assert_eq!(
+                (err.step, &err.record),
+                (LaunchStep::Line, &RecordState::NoneSaved)
+            );
+            assert!(err.to_string().contains(words), "{err}");
+            assert!(!started, "nothing started");
+        }
+        let given = f.settings.agent_short_ids_given().await.expect("ids");
+        assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// A new start saves its call on its record; a saved start with no call of its own uses the
+    /// call its record keeps, and one that gives the model uses its own model and keeps it in
+    /// place of the old. The `codex` line has no board entry, so no mint runs, and its stand-in ends at
+    /// once.
+    ///
+    /// Red: in `saved_call`, answer `Ok(asked.clone())` always, and the saved preview shows no
+    /// model.
+    #[tokio::test]
+    async fn the_call_is_kept_on_the_record_and_a_saved_start_asks_the_same() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let first = LaunchCall {
+            model: Some("gpt-made-up-1".to_owned()),
+            ..LaunchCall::default()
+        };
+        let mut ask = f.ask(
+            LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: None,
+            },
+            None,
+        );
+        ask.call = first.clone();
+        let launched = launch_agent(ask, quiet()).await.expect("it ran");
+        assert_eq!(launched.end, ChildEnd::Exited(3));
+        assert_eq!(
+            f.settings
+                .agent_record_launch_call(&launched.short_id)
+                .await
+                .expect("the call"),
+            KeptCall {
+                call: first.clone(),
+                layout: None
+            }
+        );
+
+        let short_id = f.save("coder", "c9").await;
+        let kept = KeptCall {
+            call: first.clone(),
+            layout: None,
+        };
+        f.settings
+            .agent_record_set_launch_call(&short_id, &kept)
+            .await
+            .expect("a kept call");
+        let saved = LaunchWho::Saved {
+            name: "c9".to_owned(),
+        };
+        let previewed = launch_preview(&f.ask(saved.clone(), None))
+            .await
+            .expect("a preview");
+        let model: Vec<(&str, bool)> = previewed
+            .words
+            .iter()
+            .filter(|word| word.text.starts_with("--model="))
+            .map(|word| (word.text.as_str(), word.changed))
+            .collect();
+        assert_eq!(model, [("--model=gpt-made-up-1", true)]);
+
+        let second = LaunchCall {
+            model: Some("gpt-made-up-2".to_owned()),
+            ..LaunchCall::default()
+        };
+        let mut again = f.ask(saved, None);
+        again.call = second.clone();
+        let relaunched = launch_agent(again, quiet()).await.expect("it ran");
+        assert_eq!(relaunched.short_id, short_id);
+        assert_eq!(
+            f.settings
+                .agent_record_launch_call(&short_id)
+                .await
+                .expect("the call"),
+            KeptCall {
+                call: second,
+                layout: None
+            }
+        );
+    }
+
+    /// A saved start keeps each part of the kept call it does not give; a kept place change
+    /// counted against places that have changed since is refused with the way out, and the
+    /// record stays; a reset or new place changes start without the kept ones.
+    ///
+    /// Red: in `saved_line`, change
+    /// `Some(kept) if kept.as_ref() != Some(&line.layout) => Err(LaunchFault::KeptCallMoved {`
+    /// to `Some(kept) if false => Err(LaunchFault::KeptCallMoved {`, and the moved layout is not
+    /// refused.
+    #[tokio::test]
+    async fn a_kept_place_change_holds_only_for_the_places_it_was_counted_against() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "b9").await;
+        let saved = LaunchWho::Saved {
+            name: "b9".to_owned(),
+        };
+        let layout = builder_line(&f.settings, None).await.layout;
+        let keep = |layout: Option<CallLayout>| KeptCall {
+            call: LaunchCall {
+                words: vec!["6.2=plan".to_owned()],
+                ..LaunchCall::default()
+            },
+            layout,
+        };
+        let preview = |call: LaunchCall| {
+            let mut ask = f.ask(saved.clone(), None);
+            ask.call = call;
+            async move { launch_preview(&ask).await }
+        };
+        let tagged = |previewed: &LaunchPreview| -> Vec<String> {
+            previewed
+                .lines()
+                .into_iter()
+                .filter(|line| line.contains("changed for this launch"))
+                .collect()
+        };
+        let plan = "claude-permission-mode (changed for this launch): \"plan\"".to_owned();
+
+        f.settings
+            .agent_record_set_launch_call(&short_id, &keep(Some(layout.clone())))
+            .await
+            .expect("a kept call");
+        let model_only = LaunchCall {
+            model: Some("claude-made-up-1".to_owned()),
+            ..LaunchCall::default()
+        };
+        let previewed = preview(model_only.clone()).await.expect("a preview");
+        assert_eq!(
+            tagged(&previewed),
+            [
+                "claude-model (changed for this launch): \"claude-made-up-1\"".to_owned(),
+                plan.clone()
+            ],
+            "a model alone keeps the kept place change"
+        );
+
+        let mut moved = layout.clone();
+        moved.0[0].updated_at = "2000-01-01T00:00:00Z".to_owned();
+        for stale in [Some(moved), None] {
+            f.settings
+                .agent_record_set_launch_call(&short_id, &keep(stale))
+                .await
+                .expect("a kept call");
+            let refused = preview(model_only.clone())
+                .await
+                .expect_err("the places moved");
+            assert!(
+                matches!(&refused.source, LaunchFault::KeptCallMoved { name } if name == "b9"),
+                "{refused}"
+            );
+            assert!(refused.to_string().contains("--reset-call"), "{refused}");
+            let reset = LaunchCall {
+                reset: true,
+                ..LaunchCall::default()
+            };
+            let fresh = preview(reset)
+                .await
+                .expect("a reset starts from the type's own line");
+            assert!(tagged(&fresh).is_empty(), "{:?}", tagged(&fresh));
+            let given = LaunchCall {
+                words: vec!["6.2=default".to_owned()],
+                ..LaunchCall::default()
+            };
+            let anew = preview(given).await.expect("new place changes");
+            assert_eq!(
+                tagged(&anew),
+                ["claude-permission-mode (changed for this launch): \"default\""]
+            );
+        }
+
+        let mut ask = f.ask(saved, None);
+        ask.call = model_only;
+        let mut started = false;
+        let err = launch_agent(ask, noting(&mut started))
+            .await
+            .expect_err("the kept call no longer fits");
+        assert!(
+            matches!(err.source, LaunchFault::KeptCallMoved { .. }),
+            "{err}"
+        );
+        assert_eq!(err.record, RecordState::LeftAsFound);
+        assert!(!started);
+        assert!(f.record(&short_id).await.is_some(), "the record stays");
+    }
+
+    /// A kept `--word` at a place a kept `--use` filled counts the words of the component put
+    /// in, so a later change to that component refuses the start, as a change to one of the
+    /// profile's own does, and the record stays.
+    ///
+    /// Red: in `layout_of`, change `for component in named.chain(put_in) {` to
+    /// `for component in named {`, and the layout holds no stamp of the used component.
+    #[tokio::test]
+    async fn a_kept_word_change_at_a_used_component_holds_only_while_that_component_stays() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "b9").await;
+        let mode = ProfileName::parse("mode-of-b9").expect("a name");
+        let words = |raw: &[&str]| -> Vec<Vec<StartPart>> {
+            raw.iter()
+                .map(|word| vec![StartPart::Text((*word).to_owned())])
+                .collect()
+        };
+        f.settings
+            .start_component_create(&mode, &words(&["--permission-mode", "auto"]))
+            .await
+            .expect("the component is stored");
+        let call = LaunchCall {
+            uses: vec!["6=mode-of-b9".to_owned()],
+            words: vec!["6.2=plan".to_owned()],
+            ..LaunchCall::default()
+        };
+        let values = Values {
+            name: Some("b9"),
+            id: Some("abcdef"),
+            start_folder: Some("/work/start"),
+            board_config: Some("/runs/agent-abcdef/claude/board.json"),
+            ..Values::default()
+        };
+        let layout = f
+            .settings
+            .agent_type_start_line_with(
+                AgentTypeKey::Name("builder"),
+                &values,
+                None,
+                &call.edits().expect("the call reads"),
+            )
+            .await
+            .expect("the builder's line with the call")
+            .layout;
+        assert!(
+            layout
+                .0
+                .last()
+                .is_some_and(|stamp| stamp.component == "mode-of-b9"),
+            "{layout:?}"
+        );
+        f.settings
+            .agent_record_set_launch_call(
+                &short_id,
+                &KeptCall {
+                    call,
+                    layout: Some(layout),
+                },
+            )
+            .await
+            .expect("a kept call");
+        let saved = LaunchWho::Saved {
+            name: "b9".to_owned(),
+        };
+        let held = launch_preview(&f.ask(saved.clone(), None))
+            .await
+            .expect("the kept call fits");
+        assert!(
+            held.lines()
+                .iter()
+                .any(|line| line == "mode-of-b9 (changed for this launch): \"plan\""),
+            "{:?}",
+            held.lines()
+        );
+
+        f.settings
+            .start_component_update(&mode, &words(&["--verbose", "--permission-mode", "auto"]))
+            .await
+            .expect("the component changes");
+        let refused = launch_preview(&f.ask(saved.clone(), None))
+            .await
+            .expect_err("the used component moved");
+        assert!(
+            matches!(&refused.source, LaunchFault::KeptCallMoved { name } if name == "b9"),
+            "{refused}"
+        );
+        let mut started = false;
+        let err = launch_agent(f.ask(saved, None), noting(&mut started))
+            .await
+            .expect_err("the kept call no longer fits");
+        assert!(
+            matches!(err.source, LaunchFault::KeptCallMoved { .. }),
+            "{err}"
+        );
+        assert_eq!(err.record, RecordState::LeftAsFound);
+        assert!(!started);
+        assert!(f.record(&short_id).await.is_some(), "the record stays");
+    }
+
+    /// A kept call this build cannot read refuses a saved start at the record, with the way
+    /// out, and leaves the record; a reset does not read the kept call and starts the line.
+    ///
+    /// Red: where a saved start reads its call, change
+    /// `Err(fault) => return Err(stop(LaunchStep::Record, RecordState::LeftAsFound, fault)),` to
+    /// `Err(fault) => return Err(undone(context.settings, &short_id, None, LaunchStep::Record, fault).await),`,
+    /// and the start removes the record.
+    #[tokio::test]
+    async fn a_kept_call_this_build_cannot_read_refuses_the_start_and_leaves_the_record() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "b9").await;
+        f.settings
+            .agent_record_set_launch_call_text(&short_id, r#"{"call":{},"from_a_later_build":1}"#)
+            .await
+            .expect("the text is stored");
+        let saved = LaunchWho::Saved {
+            name: "b9".to_owned(),
+        };
+        let refused = launch_preview(&f.ask(saved.clone(), None))
+            .await
+            .expect_err("the kept call does not read");
+        assert!(
+            matches!(&refused.source, LaunchFault::KeptCallUnread { name, .. } if name == "b9"),
+            "{refused}"
+        );
+        assert_eq!(refused.step, LaunchStep::Record);
+        assert!(refused.to_string().contains("--reset-call"), "{refused}");
+
+        let mut started = false;
+        let err = launch_agent(f.ask(saved.clone(), None), noting(&mut started))
+            .await
+            .expect_err("the kept call does not read");
+        assert!(
+            matches!(err.source, LaunchFault::KeptCallUnread { .. }),
+            "{err}"
+        );
+        assert_eq!(err.step, LaunchStep::Record);
+        assert_eq!(err.record, RecordState::LeftAsFound);
+        assert!(!started);
+        assert!(f.record(&short_id).await.is_some(), "the record stays");
+
+        let mut reset = f.ask(saved, None);
+        reset.call = LaunchCall {
+            reset: true,
+            ..LaunchCall::default()
+        };
+        launch_preview(&reset)
+            .await
+            .expect("a reset starts from the type's own line");
+    }
+
+    /// A kept call that uses no place change and no longer makes a line is the kept call's
+    /// fault: a kept `--unset` of a name the profile has since stopped setting, and a kept
+    /// `--profile` whose profile was since deleted. Each refuses the start with the way out,
+    /// leaves the record, and a reset then starts from the type's own line.
+    ///
+    /// Red: in `saved_line`, change `) if saved.uses_kept => Err(LaunchFault::KeptCallUnfit {`
+    /// to `) if false => Err(LaunchFault::KeptCallUnfit {`, and the start removes the record.
+    #[tokio::test]
+    async fn a_kept_call_with_no_place_change_that_no_longer_fits_leaves_the_record() {
+        let own = ProfileName::parse("claude-code").expect("a name");
+        let copy = ProfileName::parse("claude-copy").expect("a name");
+        let unset = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+        let kept_calls = [
+            LaunchCall {
+                unset: vec![unset.to_owned()],
+                ..LaunchCall::default()
+            },
+            LaunchCall {
+                profile: Some(copy.as_str().to_owned()),
+                ..LaunchCall::default()
+            },
+        ];
+        for kept in kept_calls {
+            let f = fixture().await;
+            let stored = f
+                .settings
+                .start_profile_get(&own)
+                .await
+                .expect("the profile");
+            assert!(stored.before.contains(unset), "{}", stored.before);
+            f.settings
+                .start_profile_create(&copy, &stored.before, &stored.components)
+                .await
+                .expect("a copy of the profile");
+            let short_id = f.save("builder", "b9").await;
+            f.settings
+                .agent_record_set_launch_call(
+                    &short_id,
+                    &KeptCall {
+                        call: kept,
+                        layout: None,
+                    },
+                )
+                .await
+                .expect("a kept call");
+            let saved = LaunchWho::Saved {
+                name: "b9".to_owned(),
+            };
+            launch_preview(&f.ask(saved.clone(), None))
+                .await
+                .expect("control: the kept call fits before the profiles change");
+            let before: Vec<&str> = stored
+                .before
+                .split(' ')
+                .filter(|word| !word.starts_with(&format!("{unset}=")))
+                .collect();
+            f.settings
+                .start_profile_update(&own, &before.join(" "), &stored.components)
+                .await
+                .expect("the profile no longer sets the name");
+            assert!(
+                f.settings
+                    .start_profile_delete(&copy)
+                    .await
+                    .expect("the copy is deleted")
+            );
+            let mut started = false;
+            let err = launch_agent(f.ask(saved.clone(), None), noting(&mut started))
+                .await
+                .expect_err("the kept call no longer fits");
+            assert!(
+                matches!(&err.source, LaunchFault::KeptCallUnfit { name, .. } if name == "b9"),
+                "{err}"
+            );
+            assert!(err.to_string().contains("--reset-call"), "{err}");
+            assert_eq!(err.record, RecordState::LeftAsFound);
+            assert!(!started);
+            assert!(f.record(&short_id).await.is_some(), "the record stays");
+            let mut reset = f.ask(saved, None);
+            reset.call = LaunchCall {
+                reset: true,
+                ..LaunchCall::default()
+            };
+            launch_preview(&reset)
+                .await
+                .expect("a reset starts from the type's own line");
+        }
+    }
+
+    /// A kept call that does not read names the way out.
+    ///
+    /// Red: in `LaunchFault::KeptCallUnread`'s words, drop `give --reset-call`.
+    #[test]
+    fn an_unread_kept_call_names_the_reset() {
+        let fault = LaunchFault::KeptCallUnread {
+            name: "b9".to_owned(),
+            cause: Box::new(SettingsError::CorruptRow(
+                "a field it does not know".to_owned(),
+            )),
+        };
+        let words = fault.to_string();
+        assert!(words.contains("agent b9's record"), "{words}");
+        assert!(words.contains("--reset-call"), "{words}");
+    }
+
+    /// A preview names each part of the stored line the launch's own call took out whole: an
+    /// emptied before text and a dropped place, which no word shows.
+    ///
+    /// Red: in `LaunchPreview::lines`, drop the loop over `self.taken_out`.
+    #[tokio::test]
+    async fn a_preview_names_what_the_call_takes_out_whole() {
+        let f = fixture().await;
+        let own = ProfileName::parse("claude-code").expect("a name");
+        let stored = f
+            .settings
+            .start_profile_get(&own)
+            .await
+            .expect("the profile");
+        let unset = stored
+            .before
+            .split(' ')
+            .filter_map(|word| word.split_once('=').map(|(name, _)| name.to_owned()))
+            .collect();
+        let who = LaunchWho::Type {
+            name: "builder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: None,
+        };
+        let mut ask = f.ask(who, None);
+        ask.call = LaunchCall {
+            unset,
+            drops: vec!["3".to_owned()],
+            ..LaunchCall::default()
+        };
+        let previewed = launch_preview(&ask).await.expect("a preview");
+        let taken: Vec<String> = previewed
+            .lines()
+            .into_iter()
+            .filter(|line| line.contains("taken out for this launch"))
+            .collect();
+        assert_eq!(
+            taken,
+            [
+                "before (taken out for this launch): every name it set is unset".to_owned(),
+                format!(
+                    "{} (taken out for this launch): place 3 is dropped",
+                    stored.components[2].component
+                ),
+            ]
         );
     }
 
@@ -5129,12 +6434,22 @@ mod tests {
             .await
             .expect("a preview");
         let program = format!("program: {}", f.bin.join("claude").display());
+        let real = std::fs::canonicalize(f.temp.path()).expect("the real folder");
+        let rows = format!(
+            "rows for project {}, repository file not read: start profile claude-code (the \
+             user's rows); components claude-program (the user's rows), claude-board-connection (the \
+             user's rows), claude-channels (the user's rows), claude-name (the user's rows), \
+             claude-model (the user's rows), claude-permission-mode (the user's rows), \
+             claude-agent-type (the user's rows), claude-first-prompt (the user's rows)",
+            real.display()
+        );
         assert_eq!(
             call.lines(),
             [
                 "preview of agent type builder (naming rule {type}{n}). Nothing is saved or \
                  started.",
                 "start profile claude-code, the type's own",
+                rows.as_str(),
                 "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
                  CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
                 "claude-program: \"claude\"",
@@ -5655,6 +6970,52 @@ mod tests {
         );
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// It fails when the agent's program does not get every variable of the process that starts
+    /// it, or misses a variable of its line. A launch typed into a tab hands on what the tab's
+    /// shell exports, the user's `.zshrc` exports too, only so.
+    ///
+    /// Red: add `command.env_clear();` in `command_of`.
+    #[tokio::test]
+    async fn the_program_inherits_the_starting_processs_variables_and_gets_its_lines() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let spec = ChildSpec {
+            wrappers: Vec::new(),
+            program: "env".to_owned(),
+            args: Vec::new(),
+            envs: vec![(
+                "HYLLA_LINE_MARK".to_owned(),
+                OsString::from("from-the-line"),
+            )],
+        };
+        let mut command = command_of(Path::new("/usr/bin/env"), &spec, folder.path());
+        let output = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .output()
+            .await
+            .expect("run env");
+        assert!(output.status.success(), "{output:?}");
+        let seen = String::from_utf8_lossy(&output.stdout);
+        let lines: std::collections::BTreeSet<&str> = seen.lines().collect();
+        assert!(lines.contains("HYLLA_LINE_MARK=from-the-line"), "{seen}");
+        let own: Vec<String> = std::env::vars_os()
+            .filter_map(|(name, value)| Some(format!("{}={}", name.to_str()?, value.to_str()?)))
+            .filter(|pair| !pair.contains('\n'))
+            // macOS drops `DYLD_` variables when it starts a system program such as `env`.
+            .filter(|pair| !pair.starts_with("DYLD_"))
+            .collect();
+        assert!(
+            own.iter().any(|pair| pair.starts_with("PATH=")),
+            "control: this process has a PATH to hand on"
+        );
+        for pair in &own {
+            assert!(
+                lines.contains(pair.as_str()),
+                "{pair} did not reach the program"
+            );
+        }
     }
 
     /// The core's words for a first wrapper `ful` that is on no search path. In these tests

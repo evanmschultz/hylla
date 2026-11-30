@@ -70,6 +70,8 @@ tempfile = { workspace = true }
 # `vouching_the_stub`: the shipped deny asset pointed at a probe's stub binary, so a fixture cannot
 # drift from the policy the product stamps.
 hylla-test-support = { path = "../hylla-test-support" }
+# a saved start's test stores a launch call this build cannot read.
+hylla-settings = { path = "../hylla-settings", features = ["test-support"] }
 
 [lints]
 workspace = true
