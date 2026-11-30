@@ -592,12 +592,12 @@ fn the_install_script_and_tooling_routes_ask_for_their_own_proof_and_say_so() {
         (
             "--install-script",
             "install-script",
-            "the install script alone, with no gate round, checked by lane land; its own tests and a verifier's read come first.",
+            "the install script alone, with no gate round; lane land checked only that every changed path is the install script or its test file. Its own tests and a verifier's read are the lander's duty, named on the card.",
         ),
         (
             "--tooling",
             "tooling",
-            "tooling only, with no gate round, checked by lane land; lint and the tool's own tests pass on this commit first.",
+            "tooling only, with no gate round; lane land checked only that every changed path is a tooling path. Lint and the tool's own tests on this commit are the lander's duty, named on the card.",
         ),
     ] {
         let l = Land::new();

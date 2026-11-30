@@ -148,11 +148,12 @@ enum Command {
         #[arg(long, conflicts_with_all = ["install_script", "tooling"])]
         docs_only: bool,
         /// Land a change to the install script alone with no gate round, once its own tests ran
-        /// and a verifier read it.
+        /// and a verifier read it; refused while a gate round runs.
         #[arg(long, conflicts_with = "tooling")]
         install_script: bool,
         /// Land a tooling change with no gate round, once lint and the tool's own tests pass on
-        /// the exact commit.
+        /// the exact commit. Tooling is xtask/, .claude/hooks/, .hylla/lane/, .hylla/build-clean/,
+        /// .hylla/launcher/ and scripts/ other than the install script.
         #[arg(long)]
         tooling: bool,
     },

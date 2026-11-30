@@ -171,6 +171,10 @@ pub enum Refusal {
         "The main checkout {why}; it runs the proof, so put it on main at or behind origin/main with no tracked change and no untracked file under xtask, .hylla/launcher, crates or .cargo, then run lane land again."
     )]
     MainNotReady { why: String },
+    #[error(
+        "The gate's round runs, and the install script waits for a running round to end; run lane land --install-script again after it."
+    )]
+    InstallScriptWaits,
 }
 
 impl Refusal {
@@ -216,6 +220,7 @@ impl Refusal {
             Self::PrSeveral { .. } => "PrSeveral",
             Self::BaseMoved => "BaseMoved",
             Self::MainNotReady { .. } => "MainNotReady",
+            Self::InstallScriptWaits => "InstallScriptWaits",
         }
     }
 }
@@ -367,6 +372,7 @@ mod tests {
             },
             Refusal::BaseMoved,
             Refusal::MainNotReady { why: "w".into() },
+            Refusal::InstallScriptWaits,
         ]
     }
 

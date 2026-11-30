@@ -205,6 +205,31 @@ pub fn gate_round_runs() -> bool {
         || checkout_lock_held(std::path::Path::new(GATE_CHECKOUT_LOCK))
 }
 
+/// The gate's checkout, held for one merge into it: a shared lock on the checkout's lock file,
+/// released when this drops. A round that starts meanwhile waits on xtask's own retry instead of
+/// testing a tree that moves. With no lock file there is nothing to hold, and none is made.
+#[derive(Debug)]
+pub struct GateHold {
+    _lock: Option<std::fs::File>,
+}
+
+/// A hold on the gate's checkout, or `None` while its round runs.
+pub fn hold_gate() -> Option<GateHold> {
+    hold_gate_at(
+        std::path::Path::new(GATE_RUNNING),
+        std::path::Path::new(GATE_CHECKOUT_LOCK),
+    )
+}
+
+pub(crate) fn hold_gate_at(marker: &std::path::Path, lock: &std::path::Path) -> Option<GateHold> {
+    if e2e_marker_fresh(marker) {
+        return None;
+    }
+    hold_checkout_lock(lock)
+        .ok()
+        .map(|lock| GateHold { _lock: lock })
+}
+
 /// True while the marker at `path` is younger than its limit.
 fn e2e_marker_fresh(path: &std::path::Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
@@ -221,21 +246,25 @@ fn e2e_marker_fresh(path: &std::path::Path) -> bool {
 }
 
 /// True while another process holds the advisory lock on the file at `path`, as xtask's
-/// `gate_checkout::hold_at` takes it (`File::try_lock`, an exclusive flock). The check opens the
-/// file read-only, never creates it, and tries a shared lock without waiting; a lock it gets is
-/// released at once when the file closes, as xtask's `object_prune::hold_cargo_locks` tests
-/// cargo's lock. A round that starts in that instant waits one retry and goes on. A missing file
-/// is free. A file that cannot be opened or locked counts as held, so a doubt never merges into
-/// the gate's checkout.
+/// `gate_checkout::hold_at` takes it (`File::try_lock`, an exclusive flock). The lock it gets
+/// here is released at once, as xtask's `object_prune::hold_cargo_locks` tests cargo's lock.
 fn checkout_lock_held(path: &std::path::Path) -> bool {
+    hold_checkout_lock(path).is_err()
+}
+
+/// A shared lock on the file at `path`, taken without waiting: `Ok(Some)` holds it until the file
+/// drops, `Ok(None)` means no file, and `Err` that another process holds it. The file is opened
+/// read-only and never created. A file that cannot be opened or locked counts as held, so a doubt
+/// never merges into the gate's checkout.
+fn hold_checkout_lock(path: &std::path::Path) -> std::result::Result<Option<std::fs::File>, ()> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
     };
     match file.try_lock_shared() {
-        Ok(()) => false,
-        Err(std::fs::TryLockError::WouldBlock | std::fs::TryLockError::Error(_)) => true,
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock | std::fs::TryLockError::Error(_)) => Err(()),
     }
 }
 
@@ -421,6 +450,50 @@ mod tests {
         git_in(tmp.path(), &["init", "-q", "-b", "other"]);
         let dir = canonical(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8"));
         assert_eq!(main_checkout(&Git::at(&dir)).expect("clone"), dir);
+    }
+
+    #[test]
+    fn a_gate_hold_keeps_a_round_out_until_it_drops_and_a_busy_or_fresh_gate_gives_none() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let lock = tmp.path().join("checkout.lock");
+        let missing = tmp.path().join("missing.lock");
+        let no_marker = tmp.path().join("no-marker");
+        std::fs::write(&lock, "").expect("lock");
+        let round = || std::fs::File::open(&lock).expect("open").try_lock();
+
+        let hold = hold_gate_at(&no_marker, &lock).expect("free gate");
+        assert!(
+            matches!(round(), Err(std::fs::TryLockError::WouldBlock)),
+            "a round waits while the hold lives"
+        );
+        drop(hold);
+        let taken = std::fs::File::open(&lock).expect("open");
+        // A child another test forks shares the dropped descriptor until it starts its program.
+        let free = (0..100).any(|_| {
+            taken.try_lock().is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(free, "a round goes on once the hold drops");
+        assert!(
+            hold_gate_at(&no_marker, &lock).is_none(),
+            "a held lock is busy"
+        );
+        drop(taken);
+
+        assert!(
+            hold_gate_at(&no_marker, &missing).is_some(),
+            "no file holds nothing"
+        );
+        assert!(!missing.exists(), "the hold creates nothing");
+
+        let marker = tmp.path().join("gate-e2e-running");
+        std::fs::write(&marker, "").expect("marker");
+        assert!(
+            hold_gate_at(&marker, &lock).is_none(),
+            "a fresh marker is busy"
+        );
     }
 
     #[test]

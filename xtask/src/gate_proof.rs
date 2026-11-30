@@ -45,13 +45,17 @@ const INSTALL_SCRIPT_PATHS: [&str; 2] = [
     "scripts/stable-install.test.sh",
 ];
 
-/// The folders `--tooling` takes paths under: xtask, the Claude Code hooks, the tools under
-/// `.hylla/`, and `scripts/` (less [`INSTALL_SCRIPT_PATHS`]).
-const TOOLING_PREFIXES: [&str; 4] = ["xtask/", ".claude/hooks/", ".hylla/", "scripts/"];
-
-/// The rules document under a tooling folder: a rules change, which lands as docs or rules and is
-/// followed by the rules install, never as tooling.
-const RULES_DOCUMENTS: [&str; 1] = [".hylla/constitutions.json"];
+/// The folders `--tooling` takes paths under: xtask, the Claude Code hooks, the three tool crates
+/// under `.hylla/` by name, and `scripts/` (less [`INSTALL_SCRIPT_PATHS`]). Nothing else under
+/// `.hylla/` is tooling: its other files feed the app build, the gate or the rules.
+const TOOLING_PREFIXES: [&str; 6] = [
+    "xtask/",
+    ".claude/hooks/",
+    ".hylla/lane/",
+    ".hylla/build-clean/",
+    ".hylla/launcher/",
+    "scripts/",
+];
 
 /// Which proof the commit must carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,12 +266,10 @@ fn is_install_script_path(path: &str) -> bool {
     INSTALL_SCRIPT_PATHS.contains(&path)
 }
 
-/// A path under a tooling folder that is neither the install script nor a rules document. A prose
-/// file there, like a tool's README, is tooling too, so a tool and its own docs land together.
+/// A path under a tooling folder that is not the install script. A prose file there, like a tool's
+/// README, is tooling too, so a tool and its own docs land together.
 fn is_tooling_path(path: &str) -> bool {
-    TOOLING_PREFIXES.iter().any(|p| path.starts_with(p))
-        && !is_install_script_path(path)
-        && !RULES_DOCUMENTS.contains(&path)
+    TOOLING_PREFIXES.iter().any(|p| path.starts_with(p)) && !is_install_script_path(path)
 }
 
 fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
@@ -717,10 +719,12 @@ mod tests {
         commit(root, ".claude/hooks/guard.sh", "#!/bin/sh\n");
         commit(root, ".hylla/lane/src/main.rs", "fn main() {}\n");
         commit(root, ".hylla/lane/README.md", "lane\n");
+        commit(root, ".hylla/build-clean/src/main.rs", "fn main() {}\n");
+        commit(root, ".hylla/launcher/src/main.rs", "fn main() {}\n");
         let head = commit(root, "scripts/sign-stable.sh", "#!/bin/sh\n");
         let v = judge(root, Mode::Tooling, &head).unwrap();
         assert!(v.landable, "{}", v.line);
-        assert_eq!(v.line, format!("gate-proof: tooling {head} 5 path(s)"));
+        assert_eq!(v.line, format!("gate-proof: tooling {head} 7 path(s)"));
 
         for (file, text) in [
             ("src/lib.rs", "pub fn e() {}\n"),
@@ -728,6 +732,11 @@ mod tests {
             ("scripts/stable-install.test.sh", "#!/bin/sh\n"),
             (".hylla/constitutions.json", "{}\n"),
             (".claude/skills/build/SKILL.md", "skill\n"),
+            (".hylla/cargo-build.toml", "[build]\n"),
+            (".hylla/cargo-tauri.toml", "[build]\n"),
+            (".hylla/gate-checkout", ""),
+            (".hylla/heavy-run.toml", "lock_root = \"/x\"\n"),
+            (".hylla/lanex/src/main.rs", "fn main() {}\n"),
         ] {
             git(root, &["switch", "-q", "-C", "mixed", &head]);
             let mixed = commit(root, file, text);

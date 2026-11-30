@@ -166,7 +166,8 @@ fn drop_old_days(dir: &Utf8Path, today: i64, remove: impl Fn(&Utf8Path) -> std::
 }
 
 /// The day, as days since 1970-01-01, that the day file `name` holds; `None` for any name
-/// [`day_file`] does not make.
+/// [`day_file`] does not make. xtask holds the same rule (`job_log::day_of_file`); a change
+/// updates both.
 fn day_of_file(name: &str) -> Option<i64> {
     let date = name.strip_suffix(".jsonl")?;
     let shaped = date.len() == 10
@@ -242,6 +243,7 @@ pub fn rfc3339(secs: u64) -> String {
 }
 
 /// Days since 1970-01-01 of the proleptic Gregorian date `y`-`m`-`d`; the inverse of [`civil`].
+/// xtask holds the same rule (`nightly_timer::days_from_civil`); a change updates both.
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);

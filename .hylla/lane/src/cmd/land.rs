@@ -18,7 +18,7 @@ use serde::Deserialize;
 use crate::cmd::refuse_busy;
 use crate::cmd::sync::{Outcome, done_of, sync_lanes};
 use crate::git::{Git, drop_redirects, failure};
-use crate::lanes::{Here, Repo, main_checkout};
+use crate::lanes::{Here, Repo, gate_round_runs, main_checkout};
 use crate::machine::{CARGO, GH};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
@@ -508,6 +508,7 @@ pub fn github_repo(url: &str) -> Option<String> {
 
 /// Runs the main checkout's xtask on H; anything but its landable line stops the landing.
 fn prove(main: &Utf8Path, mode: Mode, head: &str) -> Result<()> {
+    waits_for_round(mode, gate_round_runs)?;
     let mut args = vec![
         "run",
         "--locked",
@@ -535,6 +536,15 @@ fn prove(main: &Utf8Path, mode: Mode, head: &str) -> Result<()> {
         }
         other => other,
     })
+}
+
+/// AGENTS.md: the install script alone waits for a running gate round to end. `round_runs` is
+/// asked only in that mode.
+fn waits_for_round(mode: Mode, round_runs: impl FnOnce() -> bool) -> Result<()> {
+    if mode == Mode::InstallScript && round_runs() {
+        return Err(Refusal::InstallScriptWaits.into());
+    }
+    Ok(())
 }
 
 /// Variables that would make the proof's cargo build somewhere else, or with other flags or
@@ -700,10 +710,10 @@ fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode
             format!("Lands {head}: docs or rules only, with no gate round, checked by lane land.")
         }
         Mode::InstallScript => format!(
-            "Lands {head}: the install script alone, with no gate round, checked by lane land; its own tests and a verifier's read come first."
+            "Lands {head}: the install script alone, with no gate round; lane land checked only that every changed path is the install script or its test file. Its own tests and a verifier's read are the lander's duty, named on the card."
         ),
         Mode::Tooling => format!(
-            "Lands {head}: tooling only, with no gate round, checked by lane land; lint and the tool's own tests pass on this commit first."
+            "Lands {head}: tooling only, with no gate round; lane land checked only that every changed path is a tooling path. Lint and the tool's own tests on this commit are the lander's duty, named on the card."
         ),
     };
     gh.run(&[
@@ -871,6 +881,21 @@ mod tests {
 
     fn landable(mode: Mode, code: i32, out: &str) -> Result<()> {
         read_proof(mode, H, Some(code), out)
+    }
+
+    #[test]
+    fn only_the_install_script_waits_for_a_running_round() {
+        assert!(matches!(
+            waits_for_round(Mode::InstallScript, || true),
+            Err(Error::Refused(Refusal::InstallScriptWaits))
+        ));
+        assert!(waits_for_round(Mode::InstallScript, || false).is_ok());
+        for mode in [Mode::Gate, Mode::DocsOnly, Mode::Tooling] {
+            assert!(
+                waits_for_round(mode, || panic!("{mode:?} asks no round")).is_ok(),
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]

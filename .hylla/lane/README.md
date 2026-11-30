@@ -60,7 +60,9 @@ Nobody commits on `main` or in the main checkout.
   while its round runs is skipped and named. The round runs while the gate's e2e mark
   (`/Volumes/HyllaGate/gate-e2e-running`) is younger than 14400 s, or while a run holds the lock
   on `/Volumes/HyllaGate/gate-checkout-run.lock` (xtask's `gate_checkout::hold_checkout`, held
-  for the whole round); the lock is tested without waiting and never created. A lane with uncommitted, untracked or ignored files
+  for the whole round). The check runs when the sync reaches the gate's checkout. The lock is
+  tried shared without waiting and never created; when the sync gets it, it holds it through that
+  lane's merge, so a round that starts meanwhile waits on xtask's own retry. A lane with uncommitted, untracked or ignored files
   is merged when none of them sits at a path that differs between the lane's merge base and
   `origin/main` (the same path, or a folder above or below it); else it is skipped and the line
   names those paths. It never stashes, resets or checks out over a file. A lane with uncommitted
@@ -110,12 +112,17 @@ Nobody commits on `main` or in the main checkout.
      `receipt_docs_path`). No changed path is not docs only. The install script alone
      (`scripts/stable-install.sh` and its test file) is refused as not docs only. It lands with
      `--install-script`, once its own tests ran and a verifier read it, as AGENTS.md says: every
-     changed path must be the install script or its test file. A tooling change (`xtask/`,
-     `.claude/hooks/`, the tools under `.hylla/`, and `scripts/` other than the install script)
+     changed path must be the install script or its test file. It refuses while a gate round runs
+     (the gate's e2e marker is fresh or a run holds the gate checkout's lock), since the install
+     script waits for a running round to end. A tooling change (`xtask/`, `.claude/hooks/`, the
+     tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, and `scripts/`
+     other than the install script)
      lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass on H:
      every changed path must be a tooling path. A tooling path is under one of those folders, a
-     tool's own `.md` there included, and is neither an install-script file nor the rules
-     document `.hylla/constitutions.json`. A path outside the set refuses with gate-proof's
+     tool's own `.md` there included, and is not an install-script file. Nothing else under
+     `.hylla/` is tooling: `.hylla/constitutions.json`, `.hylla/cargo-build.toml`,
+     `.hylla/cargo-tauri.toml`, `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the
+     rules, the app build or the gate. A path outside the set refuses with gate-proof's
      reason, and a change that also touches app or core code lands after a gate round. No
      changed path refuses in both modes, as for `--docs-only`.
   3. Push H to `origin`'s branch by its hash, unless the branch is H already. A remote branch with
