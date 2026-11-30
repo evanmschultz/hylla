@@ -1895,6 +1895,34 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         assert_eq!(config.assignment("nobody"), None);
     }
 
+    /// The nightly job is declared as the gate is: in the gate's checkout, under the gate's
+    /// environment, started by orch. It runs `ci-job nightly` and, with no marker, holds every
+    /// session while it runs.
+    #[test]
+    fn a_nightly_job_declared_like_the_gate_is_accepted() {
+        let nightly = r#"
+[operator_jobs.nightly]
+cwd = "/Users/u/repo/lanes/wt-batch3"
+argv = ["cargo", "xtask", "ci-job", "nightly"]
+requesters = ["orch"]
+max_secs = 10800
+[operator_jobs.nightly.env]
+CASCADE_SCRATCH_ROOT = "/Volumes/HyllaGate"
+CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
+"#;
+        let config = Config::parse(&format!("{}{nightly}", operator_text())).unwrap();
+        let (job, gate) = (
+            &config.operator_jobs["nightly"],
+            &config.operator_jobs["gate"],
+        );
+        assert_eq!(job.argv, ["cargo", "xtask", "ci-job", "nightly"]);
+        assert_eq!(
+            (&job.cwd, &job.env, &job.requesters),
+            (&gate.cwd, &gate.env, &gate.requesters)
+        );
+        assert_eq!(job.form(), Form::Strict);
+    }
+
     #[test]
     fn beside_with_no_marker_is_refused() {
         // The leading newline keeps the top-level `gate_marker` line out of the replacement.
