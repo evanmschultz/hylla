@@ -81,7 +81,7 @@ pub struct CommitProvenance {
 /// [`NonUtf8`](Self::NonUtf8)/[`ParseOrdinal`](Self::ParseOrdinal)) are retained
 /// for that stability but are no longer produced; live gix failures surface as
 /// [`Command`](Self::Command) (operation + cause), [`NotAGitRepo`](Self::NotAGitRepo),
-/// or [`ShallowClone`](Self::ShallowClone).
+/// [`ShallowClone`](Self::ShallowClone) or [`CommitTime`](Self::CommitTime).
 #[derive(Debug, Error)]
 pub enum GitError {
     /// Retained for API stability; not produced since V1c-gix (no subprocess).
@@ -140,6 +140,16 @@ pub enum GitError {
         code: Option<i32>,
         /// The underlying gix error, stringified for the operator.
         stderr: String,
+    },
+    /// A commit's committer time cannot be read as whole UTC seconds that
+    /// fit in an `i64`, or a corrected date built on it overflows: no date
+    /// is given rather than a wrong one.
+    #[error("commit {commit} has a committer time that does not fit: {cause}")]
+    CommitTime {
+        /// The commit's full hash.
+        commit: String,
+        /// What did not fit, for the operator.
+        cause: String,
     },
     /// Retained for API stability; not produced since V1c-gix (the ordinal is a
     /// counted rev-walk length, never parsed from text).
@@ -322,6 +332,238 @@ pub fn head_provenance(repo_root: &Utf8Path) -> Result<CommitProvenance, GitErro
     let hash = head_hash(repo_root)?;
     let ordinal = first_parent_ordinal(repo_root, &hash)?;
     Ok(CommitProvenance { ordinal, hash })
+}
+
+/// One commit on a first-parent line with its git-axis number: the
+/// corrected commit date that orders it, and the raw committer time it came
+/// from. The hash is the commit's identity; the dates only order it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDate {
+    /// Full 40-hex commit hash.
+    pub hash: String,
+    /// Git's corrected commit date (commit-graph generation number v2), in
+    /// UTC seconds: see [`corrected_commit_date`].
+    pub corrected: i64,
+    /// The raw committer time, in UTC seconds.
+    pub committed: i64,
+}
+
+/// What [`CorrectedDates`] keeps for each commit it has dated.
+#[derive(Debug, Clone, Copy)]
+struct Dated {
+    corrected: i64,
+    committed: i64,
+    first_parent: Option<gix::ObjectId>,
+}
+
+/// A commit read but not yet dated: its parents are dated first.
+struct Pending {
+    id: gix::ObjectId,
+    committed: i64,
+    parents: Vec<gix::ObjectId>,
+    /// How many of `parents` are already known to be dated.
+    next: usize,
+}
+
+/// Corrected commit dates over one repository, memoised: each commit is
+/// read once however many descendants ask for it. The walk keeps its own
+/// stack, so a deep history costs heap, never the thread's stack.
+///
+/// Parents are read from each commit object as written. gix applies
+/// `refs/replace/` only when it finds `core.useReplaceRefs` set, and the
+/// hardened open admits no repository-local config, so no replacement
+/// applies; gix never reads `info/grafts`. A test holds both.
+struct CorrectedDates<'r> {
+    repo: &'r gix::Repository,
+    memo: std::collections::HashMap<gix::ObjectId, Dated>,
+    /// Commit objects read so far.
+    reads: usize,
+}
+
+impl<'r> CorrectedDates<'r> {
+    fn new(repo: &'r gix::Repository) -> Self {
+        Self {
+            repo,
+            memo: std::collections::HashMap::new(),
+            reads: 0,
+        }
+    }
+
+    /// The raw committer time and the parents of `id`, in their written order.
+    fn read(&mut self, id: gix::ObjectId) -> Result<Pending, GitError> {
+        self.reads += 1;
+        let commit = self
+            .repo
+            .find_commit(id)
+            .map_err(|e| op_failed(format!("read commit {id}"), e))?;
+        let decoded = commit
+            .decode()
+            .map_err(|e| op_failed(format!("decode commit {id}"), e))?;
+        let time_error = |cause: &dyn std::fmt::Display| GitError::CommitTime {
+            commit: id.to_string(),
+            cause: cause.to_string(),
+        };
+        let committed = decoded
+            .committer()
+            .map_err(|e| time_error(&e))?
+            .time()
+            .map_err(|e| time_error(&e))?
+            .seconds;
+        Ok(Pending {
+            id,
+            committed,
+            parents: decoded.parents().collect(),
+            next: 0,
+        })
+    }
+
+    /// The corrected commit date of `id` and of every ancestor it needs.
+    fn date(&mut self, id: gix::ObjectId) -> Result<Dated, GitError> {
+        if let Some(dated) = self.memo.get(&id) {
+            return Ok(*dated);
+        }
+        let mut stack = vec![self.read(id)?];
+        while let Some(top) = stack.last_mut() {
+            while top
+                .parents
+                .get(top.next)
+                .is_some_and(|p| self.memo.contains_key(p))
+            {
+                top.next += 1;
+            }
+            if let Some(&parent) = top.parents.get(top.next) {
+                let pending = self.read(parent)?;
+                stack.push(pending);
+                continue;
+            }
+            let done = stack.pop().expect("the loop holds a top");
+            let dated = self.settle(&done)?;
+            self.memo.insert(done.id, dated);
+        }
+        Ok(self.memo[&id])
+    }
+
+    /// Dates `pending`, whose parents are all dated.
+    fn settle(&self, pending: &Pending) -> Result<Dated, GitError> {
+        let newest_parent = pending.parents.iter().map(|p| self.memo[p].corrected).max();
+        let corrected = match newest_parent {
+            // 0 stays free to mean "no git", so a root at or before the epoch is 1.
+            None => pending.committed.max(1),
+            Some(newest) => newest
+                .checked_add(1)
+                .ok_or_else(|| GitError::CommitTime {
+                    commit: pending.id.to_string(),
+                    cause: format!(
+                        "one past its newest parent's date {newest} does not fit in i64"
+                    ),
+                })?
+                .max(pending.committed),
+        };
+        Ok(Dated {
+            corrected,
+            committed: pending.committed,
+            first_parent: pending.parents.first().copied(),
+        })
+    }
+}
+
+/// `repo_root` opened as [`open_worktree`] opens it, refused when shallow:
+/// a cut history gives a wrong date.
+fn open_full_history(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
+    let repo = open_worktree(repo_root)?;
+    if repo.is_shallow() {
+        return Err(GitError::ShallowClone {
+            root: repo_root.to_owned(),
+        });
+    }
+    Ok(repo)
+}
+
+/// The commit `rev` names, through gix's revspec parser, peeled to a commit.
+fn resolve_commit(repo: &gix::Repository, rev: &str) -> Result<gix::ObjectId, GitError> {
+    Ok(repo
+        .rev_parse_single(rev)
+        .map_err(|e| op_failed(format!("rev-parse {rev}"), e))?
+        .object()
+        .map_err(|e| op_failed(format!("read object {rev}"), e))?
+        .peel_to_commit()
+        .map_err(|e| op_failed(format!("peel {rev} to commit"), e))?
+        .id)
+}
+
+/// The git-axis number of `rev`: git's corrected commit date (the
+/// commit-graph generation number v2), in UTC seconds. A commit with no
+/// parent has its committer time, or 1 when that time is 0 or earlier; any
+/// other commit has the larger of its committer time and one more than the
+/// largest date among ALL its parents. It depends only on the commit and its
+/// ancestors, so a commit older than, or between, others already dated gets
+/// its own place among them.
+///
+/// Iterative and memoised: one read per ancestor.
+///
+/// # Errors
+/// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root;
+/// [`GitError::CommitTime`] when a committer time cannot be read as i64
+/// seconds or a date overflows; [`GitError::Command`] for an unknown `rev`
+/// or an unreadable commit.
+pub fn corrected_commit_date(repo_root: &Utf8Path, rev: &str) -> Result<i64, GitError> {
+    let repo = open_full_history(repo_root)?;
+    let tip = resolve_commit(&repo, rev)?;
+    Ok(CorrectedDates::new(&repo).date(tip)?.corrected)
+}
+
+/// Every commit on the first-parent line of `rev`, oldest first, with its
+/// corrected and raw committer dates. Corrected dates rise strictly along
+/// the line, since each commit is dated after its first parent.
+///
+/// # Errors
+/// As [`corrected_commit_date`].
+pub fn first_parent_dates(repo_root: &Utf8Path, rev: &str) -> Result<Vec<CommitDate>, GitError> {
+    let repo = open_full_history(repo_root)?;
+    let tip = resolve_commit(&repo, rev)?;
+    let mut dates = CorrectedDates::new(&repo);
+    let mut line = Vec::new();
+    let mut next = Some(tip);
+    while let Some(id) = next {
+        let dated = dates.date(id)?;
+        line.push(CommitDate {
+            hash: id.to_string(),
+            corrected: dated.corrected,
+            committed: dated.committed,
+        });
+        next = dated.first_parent;
+    }
+    line.reverse();
+    Ok(line)
+}
+
+/// Whether `commit` is on the first-parent line of `tip`, `tip` itself
+/// included. Parents are read as [`corrected_commit_date`] reads them.
+///
+/// # Errors
+/// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root;
+/// [`GitError::Command`] when either rev is unknown or a commit is unreadable.
+pub fn is_on_first_parent_line(
+    repo_root: &Utf8Path,
+    tip: &str,
+    commit: &str,
+) -> Result<bool, GitError> {
+    let repo = open_full_history(repo_root)?;
+    let wanted = resolve_commit(&repo, commit)?;
+    let mut next = Some(resolve_commit(&repo, tip)?);
+    while let Some(id) = next {
+        if id == wanted {
+            return Ok(true);
+        }
+        next = repo
+            .find_commit(id)
+            .map_err(|e| op_failed(format!("read commit {id}"), e))?
+            .decode()
+            .map_err(|e| op_failed(format!("decode commit {id}"), e))?
+            .parents()
+            .next();
+    }
+    Ok(false)
 }
 
 /// What `HEAD` names in a work tree. Ingest compares it against the declared
@@ -1032,6 +1274,350 @@ mod tests {
         let f = std::fs::File::open(root.join(file).as_std_path()).expect("open for mtime");
         f.set_modified(SystemTime::now() + Duration::from_secs(600))
             .expect("set mtime");
+    }
+
+    /// A commit OBJECT committed at `seconds` UTC with explicit parents.
+    fn commit_at(repo: &gix::Repository, seconds: i64, parents: &[ObjectId]) -> ObjectId {
+        let who = gix::actor::Signature {
+            time: gix::date::Time { seconds, offset: 0 },
+            ..osig()
+        };
+        let commit = gix::objs::Commit {
+            message: format!("at {seconds}").into(),
+            tree: empty_tree(repo),
+            author: who.clone(),
+            committer: who,
+            encoding: None,
+            parents: parents.iter().copied().collect(),
+            extra_headers: Vec::new(),
+        };
+        repo.write_object(&commit).expect("write commit").detach()
+    }
+
+    fn corrected(root: &Utf8Path, id: ObjectId) -> i64 {
+        corrected_commit_date(root, &id.to_string()).expect("corrected date")
+    }
+
+    #[test]
+    fn corrected_date_of_a_rising_line_is_its_committer_times() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let c1 = commit_at(&repo, 1_000, &[]);
+        let c2 = commit_at(&repo, 2_000, &[c1]);
+        let c3 = commit_at(&repo, 3_000, &[c2]);
+        assert_eq!(corrected(&root, c1), 1_000);
+        assert_eq!(corrected(&root, c2), 2_000);
+        assert_eq!(corrected(&root, c3), 3_000);
+    }
+
+    #[test]
+    fn corrected_date_of_a_child_in_its_parents_second_is_one_more() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let c1 = commit_at(&repo, 1_000, &[]);
+        let c2 = commit_at(&repo, 1_000, &[c1]);
+        let c3 = commit_at(&repo, 1_000, &[c2]);
+        assert_eq!(corrected(&root, c2), 1_001);
+        assert_eq!(corrected(&root, c3), 1_002);
+    }
+
+    #[test]
+    fn corrected_date_of_a_child_older_than_its_parent_is_one_more_than_the_parent() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let c1 = commit_at(&repo, 2_000, &[]);
+        let c2 = commit_at(&repo, 1_500, &[c1]);
+        assert_eq!(corrected(&root, c2), 2_001);
+    }
+
+    #[test]
+    fn corrected_date_of_a_merge_follows_its_newer_second_parent() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let base = commit_at(&repo, 100, &[]);
+        let main = commit_at(&repo, 200, &[base]);
+        let side = commit_at(&repo, 500, &[base]);
+        let merge = commit_at(&repo, 300, &[main, side]);
+        assert_eq!(corrected(&root, merge), 501);
+    }
+
+    #[test]
+    fn corrected_date_of_an_octopus_merge_reads_every_parent() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let base = commit_at(&repo, 100, &[]);
+        let p1 = commit_at(&repo, 150, &[base]);
+        let p2 = commit_at(&repo, 400, &[base]);
+        let p3 = commit_at(&repo, 900, &[base]);
+        let p4 = commit_at(&repo, 300, &[base]);
+        let octopus = commit_at(&repo, 200, &[p1, p2, p3, p4]);
+        assert_eq!(corrected(&root, octopus), 901);
+    }
+
+    #[test]
+    fn corrected_date_of_a_root_at_or_before_the_epoch_is_one() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let at_zero = commit_at(&repo, 0, &[]);
+        let before = commit_at(&repo, -50, &[]);
+        let child = commit_at(&repo, 0, &[at_zero]);
+        assert_eq!(corrected(&root, at_zero), 1);
+        assert_eq!(corrected(&root, before), 1);
+        assert_eq!(corrected(&root, child), 2);
+    }
+
+    /// A history with a merge whose side is newer, equal seconds and a
+    /// backward time: `(commits by name, first-parent line oldest first)`.
+    fn tangled_history(repo: &gix::Repository) -> (Vec<ObjectId>, Vec<ObjectId>) {
+        let c1 = commit_at(repo, 1_000, &[]);
+        let c2 = commit_at(repo, 1_000, &[c1]);
+        let side = commit_at(repo, 5_000, &[c1]);
+        let c3 = commit_at(repo, 900, &[c2]);
+        let merge = commit_at(repo, 1_000, &[c3, side]);
+        let c4 = commit_at(repo, 1_000, &[merge]);
+        let c5 = commit_at(repo, 500, &[c4]);
+        (
+            vec![c1, c2, side, c3, merge, c4, c5],
+            vec![c1, c2, c3, merge, c4, c5],
+        )
+    }
+
+    #[test]
+    fn corrected_date_does_not_depend_on_what_was_asked_before() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let (all, _) = tangled_history(&repo);
+        let alone: Vec<i64> = all.iter().map(|id| corrected(&root, *id)).collect();
+        assert_eq!(alone, vec![1_000, 1_001, 5_000, 1_002, 5_001, 5_002, 5_003]);
+
+        let opened = open_full_history(&root).expect("open");
+        let mut tip_first = CorrectedDates::new(&opened);
+        let mut asked: Vec<i64> = all
+            .iter()
+            .rev()
+            .map(|id| tip_first.date(*id).expect("date").corrected)
+            .collect();
+        asked.reverse();
+        assert_eq!(asked, alone, "asked tip first, after other commits");
+
+        let mut root_first = CorrectedDates::new(&opened);
+        let asked: Vec<i64> = all
+            .iter()
+            .map(|id| root_first.date(*id).expect("date").corrected)
+            .collect();
+        assert_eq!(asked, alone, "asked root first, after other commits");
+    }
+
+    #[test]
+    fn first_parent_dates_rise_strictly_over_equal_and_backward_times() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let (_, line) = tangled_history(&repo);
+        let tip = line.last().expect("a line").to_string();
+        let dates = first_parent_dates(&root, &tip).expect("dates");
+
+        let hashes: Vec<String> = line.iter().map(ToString::to_string).collect();
+        let got: Vec<String> = dates.iter().map(|d| d.hash.clone()).collect();
+        assert_eq!(
+            got, hashes,
+            "the first-parent line, oldest first, side excluded"
+        );
+        let committed: Vec<i64> = dates.iter().map(|d| d.committed).collect();
+        assert_eq!(committed, vec![1_000, 1_000, 900, 1_000, 1_000, 500]);
+        assert!(
+            dates.windows(2).all(|w| w[0].corrected < w[1].corrected),
+            "corrected dates rise strictly: {dates:?}"
+        );
+        for date in &dates {
+            assert_eq!(
+                date.corrected,
+                corrected_commit_date(&root, &date.hash).expect("alone"),
+                "the line's date of {} is its date asked alone",
+                date.hash
+            );
+        }
+    }
+
+    #[test]
+    fn is_on_first_parent_line_excludes_merged_sides_and_descendants() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let base = commit_at(&repo, 100, &[]);
+        let main = commit_at(&repo, 200, &[base]);
+        let side = commit_at(&repo, 300, &[base]);
+        let merge = commit_at(&repo, 400, &[main, side]);
+        let on = |tip: ObjectId, commit: ObjectId| {
+            is_on_first_parent_line(&root, &tip.to_string(), &commit.to_string()).expect("check")
+        };
+        assert!(on(merge, merge));
+        assert!(on(merge, main));
+        assert!(on(merge, base));
+        assert!(!on(merge, side), "a merged side is not on the line");
+        assert!(!on(main, merge), "a descendant is not on the line");
+    }
+
+    #[test]
+    fn corrected_dates_refuse_a_shallow_clone() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let c1 = commit_at(&repo, 100, &[]);
+        let c2 = commit_at(&repo, 200, &[c1]);
+        std::fs::write(
+            root.join(".git").join("shallow").as_std_path(),
+            format!("{c2}\n"),
+        )
+        .expect("write .git/shallow");
+        let rev = c2.to_string();
+        assert!(matches!(
+            corrected_commit_date(&root, &rev),
+            Err(GitError::ShallowClone { .. })
+        ));
+        assert!(matches!(
+            first_parent_dates(&root, &rev),
+            Err(GitError::ShallowClone { .. })
+        ));
+        assert!(matches!(
+            is_on_first_parent_line(&root, &rev, &rev),
+            Err(GitError::ShallowClone { .. })
+        ));
+    }
+
+    #[test]
+    fn corrected_date_refuses_a_committer_time_that_does_not_fit() {
+        use gix::objs::Write as _;
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = empty_tree(&repo);
+        let raw = format!(
+            "tree {tree}\nauthor T <t@t.test> 1 +0000\n\
+             committer T <t@t.test> 99999999999999999999 +0000\n\nhuge\n"
+        );
+        let huge = repo
+            .objects
+            .write_buf(gix::objs::Kind::Commit, raw.as_bytes())
+            .expect("write raw commit");
+        let got = corrected_commit_date(&root, &huge.to_string());
+        assert!(
+            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == huge.to_string()),
+            "a time past i64 is refused: {got:?}"
+        );
+
+        let newest = commit_at(&repo, i64::MAX, &[]);
+        let child = commit_at(&repo, 1, &[newest]);
+        let got = corrected_commit_date(&root, &child.to_string());
+        assert!(
+            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == child.to_string()),
+            "one past i64::MAX is refused: {got:?}"
+        );
+    }
+
+    #[test]
+    fn corrected_date_reads_written_parents_past_replace_refs_and_grafts() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let c1 = commit_at(&repo, 100, &[]);
+        let c2 = commit_at(&repo, 200, &[c1]);
+        let newer = commit_at(&repo, 5_000, &[]);
+        let replace = root.join(".git").join("refs").join("replace");
+        std::fs::create_dir_all(replace.as_std_path()).expect("refs/replace");
+        std::fs::write(
+            replace.join(c1.to_string()).as_std_path(),
+            format!("{newer}\n"),
+        )
+        .expect("write replace ref");
+        let info = root.join(".git").join("info");
+        std::fs::create_dir_all(info.as_std_path()).expect("info");
+        std::fs::write(info.join("grafts").as_std_path(), format!("{c2} {newer}\n"))
+            .expect("write grafts");
+        // gix applies replace refs only when it finds this key set.
+        append_git_config(&root, "[core]\n\tuseReplaceRefs = false\n");
+
+        // Control: an open that does honour the replacement sees it, so the
+        // fixture would change the date if the hardened open honoured it.
+        let honouring = gix::open_opts(
+            root.as_std_path(),
+            gix::open::Options::isolated().config_overrides(["core.useReplaceRefs=false"]),
+        )
+        .expect("open honouring replacements");
+        let seen = honouring.find_commit(c1).expect("c1");
+        assert_eq!(
+            seen.decode()
+                .expect("decode")
+                .committer()
+                .expect("committer")
+                .time()
+                .expect("time")
+                .seconds,
+            5_000,
+            "the control open reads c1 as its replacement"
+        );
+
+        assert_eq!(corrected(&root, c1), 100);
+        assert_eq!(corrected(&root, c2), 200);
+        let line: Vec<String> = first_parent_dates(&root, &c2.to_string())
+            .expect("dates")
+            .into_iter()
+            .map(|d| d.hash)
+            .collect();
+        assert_eq!(line, vec![c1.to_string(), c2.to_string()]);
+    }
+
+    /// Histories are deep: 5,000 commits on a thread whose stack would not
+    /// hold one frame per commit, each commit read exactly once.
+    #[test]
+    fn corrected_date_walks_a_deep_history_without_recursion() {
+        const DEPTH: usize = 5_000;
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let mut tip = commit_at(&repo, 1_000, &[]);
+        for _ in 1..DEPTH {
+            tip = commit_at(&repo, 1_000, &[tip]);
+        }
+        let worker_root = root.clone();
+        let (corrected, reads) = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let opened = open_full_history(&worker_root).expect("open");
+                let mut dates = CorrectedDates::new(&opened);
+                let corrected = dates.date(tip).expect("date").corrected;
+                (corrected, dates.reads)
+            })
+            .expect("spawn")
+            .join()
+            .expect("the walk finishes on a small stack");
+        assert_eq!(reads, DEPTH, "each commit is read once");
+        assert_eq!(corrected, 1_000 + i64::try_from(DEPTH).expect("fits") - 1);
+    }
+
+    /// The design's measured claim on this repository: on main's first-parent
+    /// line no two commits share a corrected date, though many share a second.
+    #[test]
+    #[ignore = "measure, run by hand"]
+    fn corrected_dates_on_this_repository_main_are_distinct() {
+        let root = Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let started = std::time::Instant::now();
+        let dates = first_parent_dates(&root, "main").expect("main's dates");
+        let took = started.elapsed();
+        let mut raw: Vec<i64> = dates.iter().map(|d| d.committed).collect();
+        raw.sort_unstable();
+        let sharing_a_second = raw.windows(2).filter(|w| w[0] == w[1]).count();
+        assert!(
+            dates.windows(2).all(|w| w[0].corrected < w[1].corrected),
+            "corrected dates rise strictly along main"
+        );
+        let mut corrected: Vec<i64> = dates.iter().map(|d| d.corrected).collect();
+        corrected.sort_unstable();
+        corrected.dedup();
+        assert_eq!(
+            corrected.len(),
+            dates.len(),
+            "no two corrected dates are equal"
+        );
+        println!(
+            "measure: {} commits on main's first-parent line, {sharing_a_second} repeat a raw second, \
+             0 repeat a corrected date, {took:?}",
+            dates.len()
+        );
     }
 
     #[test]
