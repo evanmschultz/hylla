@@ -14,10 +14,8 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -30,6 +28,7 @@ use crate::daemon::{
     start_reader, start_waiter,
 };
 use crate::exits::Watcher;
+use crate::launch::{DaemonChild, DaemonCommand};
 use crate::modes::Modes;
 use crate::proto::{self, Exited, Handover, HandoverResult, PROTOCOL, ProtoError, Tag};
 use crate::ring::Ring;
@@ -344,7 +343,7 @@ struct Handing<'a> {
     /// every session it holds, so it must never see it while this daemon
     /// still serves them.
     channel: ManuallyDrop<UnixStream>,
-    child: Child,
+    child: DaemonChild,
     paused: Paused,
     kept: bool,
 }
@@ -672,12 +671,13 @@ fn unexpected(wanted: &str, got: &Step) -> String {
 }
 
 /// Starts `relaunch import` with the child end of a fresh socket pair on
-/// [`CHANNEL_FD`], an empty environment, and this daemon's stderr.
+/// [`CHANNEL_FD`], an empty environment, and this daemon's stderr, through
+/// the one daemon start, so on macOS it answers for itself.
 fn spawn_new(
     relaunch: &[std::ffi::OsString],
     timeout_ms: u64,
     [client_write, open, input]: [u64; 3],
-) -> io::Result<(UnixStream, Child)> {
+) -> io::Result<(UnixStream, DaemonChild)> {
     let (program, prefix) = relaunch
         .split_first()
         .ok_or_else(|| io::Error::other("no program to start"))?;
@@ -688,9 +688,8 @@ fn spawn_new(
         crate::pty::close_on_exec(&theirs)?;
         (ours, theirs)
     };
-    let theirs_fd = theirs.as_raw_fd();
-    let mut cmd = Command::new(program);
-    cmd.args(prefix)
+    let mut cmd = DaemonCommand::new(program)
+        .args(prefix)
         .arg("import")
         .args(["--channel-fd", &CHANNEL_FD.to_string()])
         .args(["--timeout-ms", &timeout_ms.to_string()])
@@ -698,45 +697,28 @@ fn spawn_new(
         .args(["--open-timeout-ms", &open.to_string()])
         .args(["--input-timeout-ms", &input.to_string()])
         .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
+        .place(theirs, CHANNEL_FD);
     // An instrumented build's successor writes its coverage where this one
     // does, never into its working directory.
     if let Some(profile) = hylla_config::sessions_env::llvm_profile_file() {
-        cmd.env(hylla_config::sessions_env::LLVM_PROFILE_FILE, profile);
+        cmd = cmd.env(hylla_config::sessions_env::LLVM_PROFILE_FILE, profile);
     }
     #[cfg(debug_assertions)]
     if let Some(point) = hylla_config::sessions_env::sessions_test_faults() {
-        cmd.env(FAULT_ENV, point);
+        cmd = cmd.env(FAULT_ENV, point);
     }
+    // A debug build that holds a test's lifetime channel hands it on.
     #[cfg(debug_assertions)]
-    let lifetime = crate::fixture::adopted();
-    // SAFETY: runs in the forked child before exec and calls only dup2 and
-    // fcntl, both async-signal-safe. In a debug build that holds a test's
-    // lifetime channel, it also clears close-on-exec on that channel's
-    // descriptor with fcntl, and whether it holds that channel was read
-    // before the fork. That call is the forked child's, as it requires.
-    unsafe {
-        cmd.pre_exec(move || {
-            if theirs_fd == CHANNEL_FD {
-                let flags = libc::fcntl(CHANNEL_FD, libc::F_GETFD);
-                if flags == -1
-                    || libc::fcntl(CHANNEL_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) == -1
-                {
-                    return Err(io::Error::last_os_error());
-                }
-            } else if libc::dup2(theirs_fd, CHANNEL_FD) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            #[cfg(debug_assertions)]
-            if lifetime {
-                crate::fixture::place_in_child()?;
-            }
-            Ok(())
-        });
+    if crate::fixture::adopted() {
+        cmd = cmd.place(crate::fixture::lifetime()?, crate::fixture::LIFETIME_FD);
     }
     let child = cmd.spawn()?;
-    drop(theirs);
+    if let Some(why) = child.not_disclaimed() {
+        log!(
+            "hylla-sessions: pid {} and the programs in its terminals answer to this daemon's responsible process: {why}",
+            child.id()
+        );
+    }
     Ok((ours, child))
 }
 
@@ -770,7 +752,11 @@ fn write(
 
 /// The next step, within `deadline`. With `child`, a new daemon that exits
 /// is reported as that, not as a silent channel.
-fn read_step(channel: &UnixStream, deadline: Instant, child: &mut Child) -> Result<Step, String> {
+fn read_step(
+    channel: &UnixStream,
+    deadline: Instant,
+    child: &mut DaemonChild,
+) -> Result<Step, String> {
     match read_step_raw(channel, deadline) {
         Ok(step) => Ok(step),
         Err(e) => {
@@ -1447,10 +1433,8 @@ mod tests {
     #[test]
     fn a_closed_channel_ends_the_wait_while_the_child_lives() {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair");
-        let mut child = Command::new("/bin/sleep")
+        let mut child = DaemonCommand::new("/bin/sleep")
             .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .spawn()
             .expect("a child that keeps running");
         drop(theirs);

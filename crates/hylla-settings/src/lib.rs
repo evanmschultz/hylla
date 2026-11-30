@@ -71,6 +71,7 @@ mod harness;
 mod key_shape;
 mod labels;
 mod lagom_assets;
+mod launch_call;
 pub mod launcher_arguments;
 mod lsp;
 mod lsp_session;
@@ -208,6 +209,10 @@ pub use lagom_assets::{
     ShippedDenySet, ShippedLagomPolicy, parse_deny_set, parse_lagom_policy, shipped_deny_sets,
     shipped_lagom_policies, shipped_names,
 };
+pub use launch_call::{
+    CallEditError, CallLayout, CallSave, CallSaveError, CallSaved, KeptCall, LaunchCall, LineEdits,
+    PlaceStamp, SaveAsk, SavedRow,
+};
 pub use lsp::{
     InvalidLspDeclaration, LspCandidate, LspDeclaration, LspMissingExecutablePattern, LspProjects,
     LspQueryBounds, LspReadyFailure, LspReadyMode, LspReadySignal, LspServer, LspWorkspace,
@@ -261,10 +266,11 @@ pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
 pub use start_rows::{
-    AgentTypeStartLine, AgentTypeStartLineError, LineSource, LineWord, ProfileFault,
-    ProfileFaultKind, START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartComponent,
-    StartEntry, StartPart, StartProfile, StartRowSet, StartRowsError, StartRowsHeldBack,
-    StartRowsSeed, StartWord, settings_key_shown,
+    AgentTypeStartLine, AgentTypeStartLineError, CallRow, CallRowWord, LineSource, LineWord,
+    ProfileFault, ProfileFaultKind, ProjectRowsForgotten, REPO_FILE, RepoFileError, RepoRows,
+    RowHome, START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartComponent, StartEntry,
+    StartPart, StartProfile, StartRowDeclared, StartRowDeleteError, StartRowSet, StartRowsError,
+    StartRowsHeldBack, StartRowsSeed, StartScope, StartWord, TakenOut, settings_key_shown,
 };
 pub use terminal_sessions::{
     TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
@@ -1040,7 +1046,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 75);
+        assert_eq!(v, 77);
 
         for table in [
             "settings",
@@ -1081,6 +1087,9 @@ mod tests {
             "agent_short_ids_given",
             "start_components",
             "start_profiles",
+            "project_start_components",
+            "project_start_profiles",
+            "project_type_profiles",
         ] {
             let mut rows = db
                 .conn()

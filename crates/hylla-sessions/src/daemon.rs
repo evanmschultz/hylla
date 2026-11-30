@@ -1112,8 +1112,11 @@ enum Request {
     Watch,
     AgentLaunch(AgentLaunchAsk),
     /// A launch ask whose body did not read. Kept apart from a parse error, so the parser's
-    /// words, which can quote the prompt, reach no log line and no answer.
-    UnreadableAsk,
+    /// words, which can quote the prompt, reach no log line and no answer. `edit` is set when
+    /// the body asks for a change to the start line, which no launch ask carries.
+    UnreadableAsk {
+        edit: bool,
+    },
 }
 
 impl Sink {
@@ -1289,9 +1292,12 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         }
         Some((Tag::AgentLaunch, body)) => {
             let ask = proto::parse::<AgentLaunchAsk>(Tag::AgentLaunch, &body);
-            Ok(Some(
-                ask.map_or(Request::UnreadableAsk, Request::AgentLaunch),
-            ))
+            Ok(Some(ask.map_or_else(
+                |_| Request::UnreadableAsk {
+                    edit: proto::asks_a_launch_edit(&body),
+                },
+                Request::AgentLaunch,
+            )))
         }
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
@@ -1319,10 +1325,20 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         Request::List => {
             return proto::write_json(&mut stream, Tag::Listing, &listing(&core.sessions));
         }
-        Request::UnreadableAsk => {
+        Request::UnreadableAsk { edit } => {
+            // A board launch may pick a start profile and a model only, so a change to the
+            // start line is refused by the rule's own words, before any handler sees the ask.
+            let (code, words) = if edit {
+                (
+                    proto::LAUNCH_EDIT_REFUSED_CODE,
+                    proto::LAUNCH_EDIT_REFUSED_WORDS,
+                )
+            } else {
+                (ASK_UNREADABLE_CODE, ASK_UNREADABLE_WORDS)
+            };
             let refused = AgentLaunchAnswer::Refused {
-                code: ASK_UNREADABLE_CODE.to_owned(),
-                words: ASK_UNREADABLE_WORDS.to_owned(),
+                code: code.to_owned(),
+                words: words.to_owned(),
             };
             return proto::write_json(&mut stream, Tag::AgentLaunched, &refused);
         }

@@ -154,6 +154,16 @@ pub struct AgentLaunchParams {
     /// The space the tab opens in. Left out, the core picks its default.
     #[serde(default)]
     pub space: Option<String>,
+    /// The stored start profile this launch uses in place of its type's own. Left out, the
+    /// type's own. This and the model are this launch's alone: the core checks each and the
+    /// whole line, and keeps the call on the agent's record. A board launch may pick a profile
+    /// and a model only; a change to a word, a component or a variable stays with a person, so
+    /// the tool takes no other field.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// The model that fills the line's `{model}` slot, before the profile's and the type's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// An agent whose launch line was typed into its new tab.
@@ -529,6 +539,8 @@ fn launch(
         prompt,
         folder,
         space,
+        profile,
+        model,
     } = params;
     let ask = AgentLaunchAsk {
         agent_type,
@@ -536,6 +548,8 @@ fn launch(
         prompt,
         folder,
         space,
+        profile,
+        model,
     };
     match hylla_sessions::agent_launch(&service.socket, &ask, service.timeout) {
         Ok(AgentLaunchAnswer::Typed {
@@ -650,7 +664,12 @@ impl HyllaServer {
                        free board name, in an absolute folder, and tells it the prompt first. \
                        Only a serve that holds by its live lock a name the board queue's holds_by matches \
                        may call it. launch-unknown means it may have started: hylla_terminal_list shows \
-                       a terminal named for it if it did. Never launch again under a new name."
+                       a terminal named for it if it did. Never launch again under a new name. \
+                       It may pick a start profile and a model, and nothing else: a board \
+                       launch may pick a profile and a model only, and a change to a word, a \
+                       component or a variable stays with a person, through hylla launch or its \
+                       launch screen. The core checks both and the whole line, and refuses one \
+                       that does not fit with the reason."
     )]
     async fn hylla_agent_launch_tool(
         &self,
@@ -850,6 +869,8 @@ mod tests {
                 prompt: SECRET.into(),
                 folder: "/abs/lane".into(),
                 space: None,
+                profile: None,
+                model: None,
             }
         }
 
@@ -993,6 +1014,96 @@ mod tests {
                 assert_eq!(out.name, "b-ada", "{holder}");
                 let stopgap = out.stopgap.expect("a launch by the held name says so");
                 assert!(stopgap.contains(holder), "{holder}: {stopgap}");
+            }
+        }
+
+        /// It fails when the start profile or the model the tool is given does not reach the
+        /// core's ask as given, or reaches it under another field; when the tool's input offers
+        /// a field besides the launch's own and the profile and the model; or when it takes a
+        /// change to a word, a component or a variable rather than refuse it.
+        ///
+        /// Red: in `launch`, change `model,` in the `AgentLaunchAsk` to `model: None,`.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_board_launch_gives_the_core_its_profile_and_model_and_nothing_else() {
+            let heard = Arc::new(std::sync::Mutex::new(None));
+            let kept = Arc::clone(&heard);
+            let (_dir, socket) = launching(Box::new(move |ask: AgentLaunchAsk| {
+                *kept.lock().expect("the call") = Some((ask.profile.clone(), ask.model.clone()));
+                AgentLaunchAnswer::Typed {
+                    short_id: "k3f9".into(),
+                    name: ask.name,
+                    session: "desktop-57".into(),
+                    terminal: Some(57),
+                    words: "started".into(),
+                }
+            }));
+            let locks = tempfile::tempdir().expect("locks");
+            let serve = speaking_as(
+                launcher(&socket, Some(HOLDER)).await,
+                &locks,
+                HOLDER,
+                Some(HOLDER),
+            );
+            let params = AgentLaunchParams {
+                profile: Some("codex".into()),
+                model: Some("m".into()),
+                ..asked("b-ada")
+            };
+            serve.run_agent_launch(params).await.expect("typed");
+            let call = heard
+                .lock()
+                .expect("the call")
+                .take()
+                .expect("the core was asked");
+            assert_eq!(call, (Some("codex".to_owned()), Some("m".to_owned())));
+
+            let tool = crate::HyllaServer::combined_tool_router()
+                .list_all()
+                .into_iter()
+                .find(|tool| tool.name == LAUNCH_TOOL)
+                .expect("the launch tool is routed");
+            let schema = serde_json::Value::Object((*tool.input_schema).clone());
+            let offered: std::collections::BTreeSet<&str> = schema["properties"]
+                .as_object()
+                .expect("the tool's fields")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                offered,
+                [
+                    "type", "name", "prompt", "folder", "space", "profile", "model"
+                ]
+                .into_iter()
+                .collect(),
+                "{schema}"
+            );
+            assert_eq!(schema["additionalProperties"], false, "{schema}");
+
+            let plain = serde_json::json!({
+                "type": "builder", "name": "b", "prompt": "p", "folder": "/f",
+                "profile": "codex", "model": "m"
+            });
+            let read: AgentLaunchParams =
+                serde_json::from_value(plain.clone()).expect("the control reads");
+            assert_eq!(
+                (read.profile.as_deref(), read.model.as_deref()),
+                (Some("codex"), Some("m"))
+            );
+            for (key, value) in [
+                ("set", serde_json::json!(["A=1"])),
+                ("unset", serde_json::json!(["B"])),
+                ("use", serde_json::json!(["2=c"])),
+                ("word", serde_json::json!(["1.1=x"])),
+                ("add", serde_json::json!(["3=d"])),
+                ("drop", serde_json::json!(["4"])),
+            ] {
+                let mut edited = plain.clone();
+                edited[key] = value;
+                assert!(
+                    serde_json::from_value::<AgentLaunchParams>(edited).is_err(),
+                    "the tool took {key}"
+                );
             }
         }
 
