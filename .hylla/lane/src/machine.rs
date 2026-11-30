@@ -6,8 +6,13 @@ pub const GATE_MARKER: &str = ".hylla/gate-checkout";
 /// Folder name of the gate's one fixed checkout.
 pub const GATE_FOLDER: &str = "wt-batch3";
 
-/// File the gate writes while its round runs.
+/// File the gate writes while its round's end-to-end job runs, and only then.
 pub const GATE_RUNNING: &str = "/Volumes/HyllaGate/gate-e2e-running";
+
+/// Lock file beside the gate's build folder whose advisory lock one whole gate round (or nightly)
+/// holds from its start to its end. The file stays after its holder ends; only a live lock counts.
+/// It must agree with xtask's `gate_checkout::CHECKOUT_RUN_LOCK` and `gate_checkout::hold_checkout`.
+pub const GATE_CHECKOUT_LOCK: &str = "/Volumes/HyllaGate/gate-checkout-run.lock";
 
 /// A gate marker younger than this, in seconds, means a round runs: the gate job's 10800 s plus
 /// 3600 s.
