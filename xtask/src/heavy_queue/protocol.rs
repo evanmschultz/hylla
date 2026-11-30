@@ -5,8 +5,11 @@
 //! an old service. A line over [`MAX_LINE`] is refused, and the service waits at most
 //! [`HANDSHAKE`] for each line it reads.
 //!
-//! Every request carries the requester's credential, and the service asks its trusted issuer who
-//! that is. A holder a request names is only a cross-check: it must be the credential's own holder.
+//! Every request says who asks ([`Requester`]). A lane names its own checkout, and the service
+//! proves that the checkout is a worktree git lists for this repository: that folder's name is the
+//! lane, and its runs build only into its own build folder. A submit names only its checkout. An
+//! operator presents its credential, and the service asks its trusted issuer who that is; the
+//! operator ops carry only a credential, and the holder they name must be the credential's own.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,7 +26,7 @@ use super::outbox::{Delivery, EventId, Record};
 use super::store::{Meta, RunId, State};
 
 /// The protocol version a hello names.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// The longest line either side accepts, newline excluded.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long the service waits for each line a client sends.
@@ -60,14 +63,22 @@ pub struct Hello {
     pub hello: u32,
 }
 
+/// Who asks: a lane by its own checkout, or an operator by its credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Requester {
+    Credential(Credential),
+    /// The absolute path of the lane's own worktree.
+    Checkout(PathBuf),
+}
+
 /// One request after the hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Op {
+    /// A lane's run in `checkout`, which is the whole identity of the request: its folder name is
+    /// the run's holder.
     Submit {
-        credential: Credential,
-        /// Must be the credential's own holder.
-        holder: String,
         key: String,
         checkout: PathBuf,
         argv: Vec<String>,
@@ -87,27 +98,21 @@ pub enum Op {
     /// Blocks until the run ends, or until `timeout_secs` passes. Only for the session that
     /// submitted the run.
     Wait {
-        credential: Credential,
+        from: Requester,
         id: RunId,
         #[serde(default)]
         timeout_secs: Option<u64>,
     },
     /// Only for the session that submitted the run.
     #[serde(rename = "result")]
-    RunResult { credential: Credential, id: RunId },
+    RunResult { from: Requester, id: RunId },
     /// Ends the run cancelled while it is still queued: it holds no slot and has no process, so
     /// nothing is signalled. Only for the session that submitted the run, and never for an
     /// operator job. The reply is the run's end, as a wait hears it; a run in any other state is
     /// denied, and the same cancel again answers the same end.
-    Cancel {
-        credential: Credential,
-        /// Must be the credential's own holder. The run is matched by its session and grant, as
-        /// wait and result match it, not by this name.
-        holder: String,
-        id: RunId,
-    },
-    /// The credential's own session's runs, and only a count of every other session's.
-    List { credential: Credential },
+    Cancel { from: Requester, id: RunId },
+    /// The requester's own runs, and only a count of every other session's.
+    List { from: Requester },
     /// An operator's act on run `id`: the same command the service's console has, through the
     /// same checks, with `reason` in place of typing the run id twice. Only a holder in the
     /// config's `[operators]` may ask, for any run of any holder; every other requester hears one
@@ -126,31 +131,23 @@ pub enum Op {
         /// Why the operator acts: 1 to 500 bytes, not blank, no control character.
         reason: String,
     },
-    /// The pending, claimed or uncertain notices of the holder's runs the credential's session
-    /// submitted, as they stand. A look marks nothing.
-    Notices {
-        credential: Credential,
-        holder: String,
-    },
+    /// The pending, claimed or uncertain notices of the runs the requester submitted, as they
+    /// stand. A look marks nothing.
+    Notices { from: Requester },
     /// Hands the pending ones of those notices to the session's client to write. Each is claimed
     /// and never handed out again; the records show the claim. A claimed notice is settled only by
     /// the client's ack with the board entry's id, or its report that the write is uncertain.
-    NoticesClaim {
-        credential: Credential,
-        holder: String,
-    },
+    NoticesClaim { from: Requester },
     /// The submitting session's client wrote the notice to the board as entry `item`.
     NoticeAck {
-        credential: Credential,
+        from: Requester,
         event: EventId,
-        holder: String,
         item: String,
     },
     /// The submitting session's client cannot tell whether its write of the notice landed.
     NoticeUncertain {
-        credential: Credential,
+        from: Requester,
         event: EventId,
-        holder: String,
         reason: String,
     },
 }
@@ -559,13 +556,13 @@ impl Client {
     /// client never polls.
     pub fn wait(
         &mut self,
-        credential: &Credential,
+        from: &Requester,
         id: RunId,
         timeout_secs: Option<u64>,
         mut progress: impl FnMut(&Reply),
     ) -> Result<Reply, ClientError> {
         self.send(&Op::Wait {
-            credential: credential.clone(),
+            from: from.clone(),
             id,
             timeout_secs,
         })?;
@@ -652,7 +649,7 @@ mod tests {
     #[test]
     fn ops_round_trip() {
         let op = Op::Wait {
-            credential: Credential::new("opaque"),
+            from: Requester::Credential(Credential::new("opaque")),
             id: RunId(4),
             timeout_secs: None,
         };
@@ -663,26 +660,51 @@ mod tests {
             "a debug line shows no credential"
         );
         assert_eq!(
-            parse::<Op>(r#"{"op":"list","credential":"opaque"}"#).unwrap(),
+            parse::<Op>(r#"{"op":"list","from":{"credential":"opaque"}}"#).unwrap(),
             Op::List {
-                credential: Credential::new("opaque")
+                from: Requester::Credential(Credential::new("opaque"))
+            }
+        );
+        assert_eq!(
+            parse::<Op>(r#"{"op":"list","from":{"checkout":"/lanes/wt-ada"}}"#).unwrap(),
+            Op::List {
+                from: Requester::Checkout("/lanes/wt-ada".into())
             }
         );
         assert!(
             parse::<Op>(r#"{"op":"list"}"#).is_err(),
-            "a list needs a credential"
+            "a list needs a requester"
         );
-        let cancel = r#"{"op":"cancel","credential":"opaque","holder":"ada","id":3}"#;
+        assert!(
+            parse::<Op>(r#"{"op":"list","from":{"checkout":"/a","credential":"x"}}"#).is_err(),
+            "a requester is one of the two"
+        );
+        let cancel = r#"{"op":"cancel","from":{"checkout":"/lanes/wt-ada"},"id":3}"#;
         assert_eq!(
             parse::<Op>(cancel).unwrap(),
             Op::Cancel {
-                credential: Credential::new("opaque"),
-                holder: "ada".into(),
+                from: Requester::Checkout("/lanes/wt-ada".into()),
                 id: RunId(3),
             }
         );
-        let extra = r#"{"op":"cancel","credential":"opaque","holder":"ada","id":3,"x":1}"#;
+        let extra = r#"{"op":"cancel","from":{"checkout":"/lanes/wt-ada"},"holder":"ada","id":3}"#;
         assert!(parse::<Op>(extra).is_err(), "a cancel takes no other field");
+        let submit = r#"{"op":"submit","key":"k","checkout":"/lanes/wt-ada","argv":["cargo"]}"#;
+        assert!(
+            parse::<Op>(submit).is_ok(),
+            "a submit names only its checkout"
+        );
+        for field in [r#""credential":"opaque""#, r#""holder":"ada""#] {
+            let named = submit.replace(r#""key":"k""#, &format!(r#""key":"k",{field}"#));
+            assert!(parse::<Op>(&named).is_err(), "a submit takes no {field}");
+        }
+        // The operator ops take a credential only, so a lane cannot even ask for one.
+        for op in [
+            r#"{"op":"submit-job","from":{"checkout":"/lanes/wt-ada"},"holder":"orch","job":"gate","key":"k"}"#,
+            r#"{"op":"operator-act","from":{"checkout":"/lanes/wt-ada"},"holder":"orch","action":"stop-run","id":7,"reason":"hung"}"#,
+        ] {
+            assert!(parse::<Op>(op).is_err(), "{op}");
+        }
     }
 
     #[test]

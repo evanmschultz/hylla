@@ -59,6 +59,7 @@ use super::operator_act_tests::set_aside_run;
 use super::reconcile_tests::{OTHER as OTHER_CLAIM, console};
 use super::*;
 use crate::heavy_queue::config::{Assignment, RunEnv};
+use crate::heavy_queue::identity::{GrantRef, Refused};
 use crate::heavy_queue::operator_job::{
     DEFAULT_HELD_LIMIT_SECS, DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS,
     ENDED_BY_EXIT_AND_MARKER, Form, Held, JOB_BUSY, JOB_CLEARED, JOB_DRAINED_TOO_LONG,
@@ -159,8 +160,17 @@ pub(super) fn harness_job(
     marker: bool,
     edit: impl FnOnce(&Path, &mut OperatorJob),
 ) -> Harness {
-    // Two holders, since one holder has one run at a time.
-    let mut h = Harness::start_edited(&["ada", "bo"], |root, config| {
+    harness_granted(argv, marker, edit, None)
+}
+
+/// As [`harness_job`], with `check` as the service's grant check when one is given.
+fn harness_granted(
+    argv: impl FnOnce(&Path) -> Vec<String>,
+    marker: bool,
+    edit: impl FnOnce(&Path, &mut OperatorJob),
+    check: Option<Arc<dyn GrantCheck>>,
+) -> Harness {
+    let configure = |root: &Path, config: &mut Config| {
         config.run_env = RunEnv::Operator;
         for name in [ORCH, OTHER] {
             let assignment = Assignment {
@@ -186,10 +196,16 @@ pub(super) fn harness_job(
         };
         edit(root, &mut job);
         config.operator_jobs.insert(JOB.into(), job);
-    });
+    };
+    // Two holders, since one holder has one run at a time.
+    let mut h = match check {
+        Some(check) => Harness::start_edited_with_grants(&["ada", "bo"], check, configure),
+        None => Harness::start_edited(&["ada", "bo"], configure),
+    };
     for name in [ORCH, OTHER] {
         let credential = h.issue(&format!("{name}-session"), name);
-        h.creds.insert(name.into(), credential);
+        h.creds
+            .insert(name.into(), Requester::Credential(credential));
     }
     h
 }
@@ -202,7 +218,7 @@ pub(super) fn root(h: &Harness) -> PathBuf {
 /// Asks for `job` with `who`'s credential, naming `holder` as the requester.
 fn ask(h: &Harness, who: &str, holder: &str, job: &str, key: &str) -> Reply {
     let op = Op::SubmitJob {
-        credential: h.creds[who].clone(),
+        credential: h.credential(who),
         holder: holder.into(),
         job: job.into(),
         key: key.into(),
@@ -262,6 +278,135 @@ fn held_by_the_job(h: &Harness) -> bool {
         .is_some_and(|hold| hold.starts_with(JOB_RUNS))
 }
 
+/// Holds every grant.
+struct HoldsAll;
+
+impl GrantCheck for HoldsAll {
+    fn holds(&self, _session_id: &str, _grant: &GrantRef) -> std::result::Result<(), Refused> {
+        Ok(())
+    }
+}
+
+/// The operator's wait on job run `id`, on a thread of its own, once the service counts it.
+fn waiting(h: &Harness, id: RunId) -> thread::JoinHandle<Reply> {
+    let from = h.creds[ORCH].clone();
+    let mut client = h.client();
+    let waiter = thread::spawn(move || {
+        client
+            .wait(&from, id, Some(PATIENCE.as_secs()), |_| {})
+            .unwrap()
+    });
+    until("the operator's wait", || h.list().waiters == 1);
+    waiter
+}
+
+#[test]
+fn an_operator_wait_whose_credential_is_revoked_meanwhile_gets_a_denial_not_the_end() {
+    let h = harness(gated, false);
+    let (id, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    let waiter = waiting(&h, id);
+    h.revoke(&h.credential(ORCH));
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert_eq!(
+        waiter.join().unwrap(),
+        Reply::Denied {
+            reason: CREDENTIAL_REFUSED.into(),
+        }
+    );
+    let refused = audit_lines(&h, "identity-refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("revoked")),
+        "{refused:?}"
+    );
+    assert_eq!(starts(&root(&h)), 1);
+}
+
+#[test]
+fn an_operator_credential_revoked_while_the_wait_sends_status_lines_is_denied_before_the_end() {
+    let h = harness(gated, false);
+    let (id, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    let (lines, heard) = mpsc::channel();
+    let waiter = {
+        let from = h.creds[ORCH].clone();
+        let mut client = h.client();
+        // No timeout of its own: only a status line's check can end this wait early.
+        thread::spawn(move || {
+            client
+                .wait(&from, id, None, |line| {
+                    let _ = lines.send(line.clone());
+                })
+                .unwrap()
+        })
+    };
+    let first = heard.recv_timeout(PATIENCE).expect("a status line");
+    assert!(
+        matches!(first, Reply::Waiting { id: seen, state: State::Running, .. } if seen == id),
+        "{first:?}"
+    );
+    h.revoke(&h.credential(ORCH));
+    assert_eq!(
+        waiter.join().unwrap(),
+        Reply::Denied {
+            reason: CREDENTIAL_REFUSED.into(),
+        }
+    );
+    // The job has not ended: the denial came from a status line's own check.
+    assert!(audit_lines(&h, "operator-job-ended").is_empty());
+    assert_eq!(h.list().waiters, 0);
+    assert_eq!(audit_lines(&h, "identity-refused").len(), 1);
+    fs::write(root(&h).join("go"), "").unwrap();
+    let again = Requester::Credential(h.issue(&format!("{ORCH}-session"), ORCH));
+    let end = h
+        .client()
+        .wait(&again, id, Some(PATIENCE.as_secs()), |_| {})
+        .unwrap();
+    assert!(matches!(end, Reply::End { code: Some(3), .. }), "{end:?}");
+    assert_eq!(starts(&root(&h)), 1);
+}
+
+#[test]
+fn an_operator_wait_whose_credential_comes_to_name_another_grant_is_denied_and_the_job_runs_on() {
+    let grant = |generation| GrantRef {
+        assignment_id: format!("a-{ORCH}"),
+        assignee: format!("{ORCH}-session"),
+        generation,
+        job: JOB.into(),
+        card: format!("card-{ORCH}-grant"),
+    };
+    let check = Arc::new(HoldsAll) as Arc<dyn GrantCheck>;
+    let mut h = harness_granted(gated, false, |_, _| {}, Some(check));
+    let credential = h.issue_granted(&format!("{ORCH}-session"), ORCH, grant(1));
+    h.creds
+        .insert(ORCH.into(), Requester::Credential(credential.clone()));
+    let (id, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    let waiter = waiting(&h, id);
+    // The issuer now binds the waiting credential to the assignment's next generation.
+    h.rebind(&credential, grant(2));
+    fs::write(root(&h).join("go"), "").unwrap();
+    let reason = "the credential now names another grant";
+    assert_eq!(
+        waiter.join().unwrap(),
+        Reply::Denied {
+            reason: reason.into(),
+        }
+    );
+    let refused = audit_lines(&h, "identity-refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["reason"], reason);
+    // The job runs on to its own end, started once.
+    until("the job's end", || {
+        !audit_lines(&h, "operator-job-ended").is_empty()
+    });
+    assert_eq!(audit_lines(&h, "operator-job-ended")[0]["code"], 3);
+    assert_eq!(starts(&root(&h)), 1);
+}
+
 #[test]
 fn a_permitted_requester_starts_the_job_once_and_hears_its_code_and_its_wake() {
     let h = harness(exits_3, false);
@@ -280,8 +425,7 @@ fn a_permitted_requester_starts_the_job_once_and_hears_its_code_and_its_wake() {
     assert_eq!(starts(&root(&h)), 1);
     assert_eq!(h.ended_notices(ORCH, id), 1);
     let op = Op::Notices {
-        credential: h.creds[ORCH].clone(),
-        holder: ORCH.into(),
+        from: h.creds[ORCH].clone(),
     };
     let Reply::Notices { records } = h.client().call(&op).unwrap() else {
         panic!("the requester's notices did not come");
@@ -1201,7 +1345,7 @@ fn an_operators_stop_job_of_a_job_a_restart_left_sends_nothing() {
 /// The operator's act `action` on run `id`, with [`KILL_WHY`].
 fn operator_act(h: &Harness, action: OperatorAction, id: RunId) -> Reply {
     let op = Op::OperatorAct {
-        credential: h.creds[ORCH].clone(),
+        credential: h.credential(ORCH),
         holder: ORCH.into(),
         action,
         id,
@@ -1920,8 +2064,7 @@ fn the_requester_cannot_cancel_its_operator_job_that_waits() {
     assert_eq!(h.wait_starts(1), vec![run]);
     let job = accepted(&h, "k1");
     let op = Op::Cancel {
-        credential: h.creds[ORCH].clone(),
-        holder: ORCH.into(),
+        from: h.creds[ORCH].clone(),
         id: job,
     };
     let refused = denial(h.client().call(&op).unwrap());

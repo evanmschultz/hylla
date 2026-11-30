@@ -435,7 +435,8 @@ fn gate_marker_job(beside: bool) -> Harness {
     h.config = h.config.clone().checked().unwrap();
     h.restart();
     let credential = h.issue(&format!("{ORCH}-session"), ORCH);
-    h.creds.insert(ORCH.into(), credential);
+    h.creds
+        .insert(ORCH.into(), Requester::Credential(credential));
     h
 }
 

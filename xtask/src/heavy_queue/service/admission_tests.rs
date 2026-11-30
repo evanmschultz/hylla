@@ -624,7 +624,10 @@ struct LaneFacts {
 
 impl FactsReader for LaneFacts {
     fn read(&self, config: &Config, request: &Request) -> Facts {
-        self.gate.pass(request);
+        // A lane's identity read asks for no run, so the gate sees only the reads of runs.
+        if !request.argv.is_empty() {
+            self.gate.pass(request);
+        }
         let checkout = request.checkout.canonicalize().ok();
         let build_folder = checkout
             .as_ref()
@@ -641,6 +644,11 @@ impl FactsReader for LaneFacts {
             .clone()
             .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
             .ok_or_else(|| "the checkout does not resolve".to_string());
+        // The harness's lanes are canonical worktree paths, so each resolves to itself.
+        let bound = checkout
+            .clone()
+            .filter(|c| self.worktrees.contains(c))
+            .ok_or_else(|| "is named by no worktree admin folder of this repository".into());
         Facts {
             main_checkout: self.main.clone(),
             checkout,
@@ -655,14 +663,10 @@ impl FactsReader for LaneFacts {
                 from: PathBuf::from(".hylla/cargo-build.toml"),
             }),
             unreadable: self.unreadable.lock().unwrap().clone(),
+            identity_unreadable: false,
             service_env,
             job,
-            // The harness configures canonical lane paths, so each resolves to itself.
-            bound: config
-                .holders
-                .get(&request.holder)
-                .cloned()
-                .ok_or_else(|| "is not in the config's [holders]".to_string()),
+            bound,
             holder_unproven: None,
             // The stand-in runner starts nothing, so nothing needs a dependency.
             dependency_inputs: Ok(()),
@@ -670,8 +674,9 @@ impl FactsReader for LaneFacts {
     }
 }
 
-/// The harness's grant check unless a test gives its own. [`TestIssuer::issue`] binds no grant,
-/// so the service never asks it; a grant it is asked about anyway is refused.
+/// The harness's grant check unless a test gives its own. A lane and a credential of
+/// [`TestIssuer::issue`] have no grant, so the service never asks it; a grant it is asked about
+/// anyway is refused.
 struct NoGrants;
 
 impl GrantCheck for NoGrants {
@@ -684,7 +689,7 @@ impl GrantCheck for NoGrants {
 pub(super) struct Harness {
     pub(super) service: Option<Service>,
     root: PathBuf,
-    lanes: BTreeMap<String, PathBuf>,
+    pub(super) lanes: BTreeMap<String, PathBuf>,
     pub(super) config: Config,
     pub(super) runner: Arc<KeepRunner>,
     pub(super) slots: Arc<TwoSlots>,
@@ -697,7 +702,8 @@ pub(super) struct Harness {
     issuer: Arc<TestIssuer>,
     /// The grant check the service asks, [`NoGrants`] unless a test gives its own.
     grant_check: Arc<dyn GrantCheck>,
-    pub(super) creds: BTreeMap<String, Credential>,
+    /// How each holder asks: by its lane's checkout, unless a test gives it a credential.
+    pub(super) creds: BTreeMap<String, Requester>,
     /// The jobs cap every lane's facts read, 6 until a test changes it.
     pub(super) jobs: Arc<Mutex<u32>>,
     /// The service's `LANG` every lane's facts read, `C` until a test changes it.
@@ -754,7 +760,17 @@ impl Harness {
     /// Starts the service on the harness's config as `edit` changes it, given the harness's own
     /// folder, and checked as a parsed config is, with a progress line every [`STATUS_SHORT`].
     pub(super) fn start_edited(holders: &[&str], edit: impl FnOnce(&Path, &mut Config)) -> Self {
+        Self::start_edited_with_grants(holders, Arc::new(NoGrants), edit)
+    }
+
+    /// As [`Harness::start_edited`], with `check` as the service's grant check.
+    pub(super) fn start_edited_with_grants(
+        holders: &[&str],
+        check: Arc<dyn GrantCheck>,
+        edit: impl FnOnce(&Path, &mut Config),
+    ) -> Self {
         let mut h = Self::unstarted(holders);
+        h.grant_check = check;
         edit(&h.root, &mut h.config);
         h.config = h.config.clone().checked().unwrap();
         h.status_every = STATUS_SHORT;
@@ -762,8 +778,8 @@ impl Harness {
         h
     }
 
-    /// Starts the service with `check` as its grant check, each holder's credential bound to the
-    /// grant `grants` gives for it, or to none where it gives none.
+    /// Starts the service with `check` as its grant check, each holder asking with a credential
+    /// bound to the grant `grants` gives for it, or by its lane where it gives none.
     pub(super) fn start_with_grants(
         holders: &[&str],
         check: Arc<dyn GrantCheck>,
@@ -775,7 +791,8 @@ impl Harness {
             if let Some(grant) = grants(holder) {
                 let session = format!("{holder}-requester");
                 let credential = h.issuer.issue_granted(&session, holder, grant).unwrap();
-                h.creds.insert(holder.to_string(), credential);
+                h.creds
+                    .insert(holder.to_string(), Requester::Credential(credential));
             }
         }
         h.serve();
@@ -799,9 +816,23 @@ impl Harness {
         self.issuer.issue(session_id, holder).unwrap()
     }
 
-    /// Binds `credential` to `grant` from now on.
+    /// The issuer refuses `credential` from now on.
+    pub(super) fn revoke(&self, credential: &Credential) {
+        self.issuer.revoke(credential);
+    }
+
+    /// The issuer binds `credential` to `grant` from now on.
     pub(super) fn rebind(&self, credential: &Credential, grant: GrantRef) {
         self.issuer.rebind(credential, grant);
+    }
+
+    /// `name`'s credential: the one a test gave it, or else a new one bound to no grant, for a
+    /// holder that asks by its lane and so has none.
+    pub(super) fn credential(&self, name: &str) -> Credential {
+        match self.creds.get(name) {
+            Some(Requester::Credential(credential)) => credential.clone(),
+            _ => self.issue(&format!("{name}-session"), name),
+        }
     }
 
     /// The harness with its folders and config made and no service started, so a test can lay
@@ -814,19 +845,13 @@ impl Harness {
         let issuer = Arc::new(TestIssuer::new());
         let mut lanes = BTreeMap::new();
         let mut creds = BTreeMap::new();
-        let mut holder_lines = String::new();
-        let mut notice_tables = String::new();
+        // A lane's folder name is its holder.
         for holder in holders {
-            let lane = root.join("lanes").join(format!("wt-{holder}"));
+            let lane = root.join("lanes").join(holder);
             fs::create_dir_all(&lane).unwrap();
-            fs::create_dir_all(disk.join(format!("hylla-build-wt-{holder}"))).unwrap();
-            holder_lines.push_str(&format!("{holder} = \"{}\"\n", lane.display()));
-            notice_tables.push_str(&format!(
-                "[notices.{holder}]\nsession = \"{holder}-session\"\ncard = \"lane-{holder}\"\n\n"
-            ));
-            lanes.insert(holder.to_string(), lane);
-            let session = format!("{holder}-requester");
-            creds.insert(holder.to_string(), issuer.issue(&session, holder).unwrap());
+            fs::create_dir_all(disk.join(format!("hylla-build-{holder}"))).unwrap();
+            lanes.insert(holder.to_string(), lane.clone());
+            creds.insert(holder.to_string(), Requester::Checkout(lane));
         }
         let text = format!(
             "disk = \"{disk}\"\n\
@@ -836,8 +861,8 @@ impl Harness {
              path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
              cargo = \"{root}/no-such-cargo\"\n\
              node_bin = \"{root}/no-such-node-bin\"\n\
-             ci_jobs = [\"lint\"]\n\n\
-             [holders]\n{holder_lines}\n{notice_tables}",
+             ci_jobs = [\"lint\"]\n\
+             lane_notice_card = \"lanes-card\"\n",
             disk = disk.display(),
             root = root.display(),
         );
@@ -950,8 +975,6 @@ impl Harness {
     /// The submit of `holder`'s lane under `key`, as every harness submit sends it.
     pub(super) fn submit_op(&self, holder: &str, key: &str) -> Op {
         Op::Submit {
-            credential: self.creds[holder].clone(),
-            holder: holder.into(),
             key: key.into(),
             checkout: self.lanes[holder].clone(),
             argv: CHECK.iter().map(|a| a.to_string()).collect(),
@@ -976,7 +999,7 @@ impl Harness {
 
     pub(super) fn list(&self) -> ListView {
         let op = Op::List {
-            credential: self.creds.values().next().unwrap().clone(),
+            from: self.creds.values().next().unwrap().clone(),
         };
         match self.client().call(&op).unwrap() {
             Reply::List { view } => *view,
@@ -987,7 +1010,7 @@ impl Harness {
     /// The queue as `holder`'s session sees it.
     pub(super) fn list_as(&self, holder: &str) -> ListView {
         let op = Op::List {
-            credential: self.creds[holder].clone(),
+            from: self.creds[holder].clone(),
         };
         match self.client().call(&op).unwrap() {
             Reply::List { view } => *view,
@@ -998,8 +1021,7 @@ impl Harness {
     /// How many ended notices of run `id` its holder's notices hold.
     pub(super) fn ended_notices(&self, holder: &str, id: RunId) -> usize {
         let op = Op::Notices {
-            credential: self.creds[holder].clone(),
-            holder: holder.into(),
+            from: self.creds[holder].clone(),
         };
         match self.client().call(&op).unwrap() {
             Reply::Notices { records } => records
@@ -1420,8 +1442,7 @@ fn a_run_whose_request_the_service_lost_is_cancelled_with_an_ended_notice() {
     let epoch = crate::heavy_queue::store::read_epoch(&h.config.state_dir).unwrap();
     let ended = EventId::of(&epoch, a, EventKind::Ended);
     let op = Op::Notices {
-        credential: h.creds["ada"].clone(),
-        holder: "ada".into(),
+        from: h.creds["ada"].clone(),
     };
     let records = match h.client().call(&op).unwrap() {
         Reply::Notices { records } => records,
@@ -1544,8 +1565,7 @@ fn a_scheduler_that_dies_mid_admission_ends_every_waiter_and_keeps_the_heads_cla
     for &(holder, id) in &ids {
         assert_eq!(h.audit_events("ended", id), 1, "{holder}");
         let op = Op::Notices {
-            credential: h.creds[holder].clone(),
-            holder: holder.into(),
+            from: h.creds[holder].clone(),
         };
         let records = match h.client().call(&op).unwrap() {
             Reply::Notices { records } => records,
@@ -1564,8 +1584,6 @@ fn a_scheduler_that_dies_mid_admission_ends_every_waiter_and_keeps_the_heads_cla
     }
     // A new submit is denied: nothing would start it.
     let op = Op::Submit {
-        credential: h.creds["bo"].clone(),
-        holder: "bo".into(),
         key: "k2".into(),
         checkout: h.lanes["bo"].clone(),
         argv: CHECK.iter().map(|a| a.to_string()).collect(),
@@ -1896,12 +1914,9 @@ fn marked_main(root: &Path) -> PathBuf {
 /// for the fixture job so a request that passes every other check queues.
 fn git_facts(root: &Path, config: &Config, holder: &str) -> Arc<dyn FactsReader> {
     let main = marked_main(root);
-    let admin = main
-        .join(".git")
-        .join("worktrees")
-        .join(format!("wt-{holder}"));
+    let admin = main.join(".git").join("worktrees").join(holder);
     fs::create_dir_all(&admin).unwrap();
-    let lane = config.holders[holder].clone();
+    let lane = root.join("lanes").join(holder);
     fs::write(
         admin.join("gitdir"),
         format!("{}\n", lane.join(".git").display()),
@@ -1912,7 +1927,7 @@ fn git_facts(root: &Path, config: &Config, holder: &str) -> Arc<dyn FactsReader>
     fs::create_dir_all(lane.join(".cargo")).unwrap();
     fs::create_dir_all(lane.join(".hylla")).unwrap();
     fs::write(lane.join(".cargo/config.toml"), tracked_config()).unwrap();
-    let folder = config.disk.join(format!("hylla-build-wt-{holder}"));
+    let folder = config.disk.join(format!("hylla-build-{holder}"));
     fs::write(
         lane.join(".hylla/cargo-build.toml"),
         format!("[build]\ntarget-dir = \"{}\"\njobs = 6\n", folder.display()),
@@ -1943,8 +1958,6 @@ fn submit_reply(h: &Harness, key: &str) -> Reply {
 /// What `holder` hears for a submit of `key` in its own lane.
 fn submit_reply_as(h: &Harness, holder: &str, key: &str) -> Reply {
     let op = Op::Submit {
-        credential: h.creds[holder].clone(),
-        holder: holder.into(),
         key: key.into(),
         checkout: h.lanes[holder].clone(),
         argv: CHECK.iter().map(|a| a.to_string()).collect(),
@@ -2009,8 +2022,7 @@ fn assert_busy_lines(lines: &[Reply], id: RunId) {
 /// `holder`'s owed notices, as its own session looks at them.
 fn notices_of(h: &Harness, holder: &str) -> Reply {
     let op = Op::Notices {
-        credential: h.creds[holder].clone(),
-        holder: holder.into(),
+        from: h.creds[holder].clone(),
     };
     h.client().call(&op).unwrap()
 }
@@ -2018,7 +2030,7 @@ fn notices_of(h: &Harness, holder: &str) -> Reply {
 /// `holder`'s result of run `id`.
 pub(super) fn result_of(h: &Harness, holder: &str, id: RunId) -> Reply {
     let op = Op::RunResult {
-        credential: h.creds[holder].clone(),
+        from: h.creds[holder].clone(),
         id,
     };
     h.client().call(&op).unwrap()
@@ -2309,8 +2321,7 @@ fn a_notice_report_the_store_cannot_settle_tells_the_requester_no_path() {
     let claimed = h
         .client()
         .call(&Op::NoticesClaim {
-            credential: h.creds["ada"].clone(),
-            holder: "ada".into(),
+            from: h.creds["ada"].clone(),
         })
         .unwrap();
     let Reply::Notices { records } = &claimed else {
@@ -2319,9 +2330,8 @@ fn a_notice_report_the_store_cannot_settle_tells_the_requester_no_path() {
     assert!(!records.is_empty(), "{claimed:?}");
     let event = records[0].event.id.clone();
     let ack = |item: &str| Op::NoticeAck {
-        credential: h.creds["ada"].clone(),
+        from: h.creds["ada"].clone(),
         event: event.clone(),
-        holder: "ada".into(),
         item: item.into(),
     };
 
@@ -2348,9 +2358,8 @@ fn a_notice_report_the_store_cannot_settle_tells_the_requester_no_path() {
     assert!(audit_lines(&h, "notice-report-denied").is_empty());
 
     let unknown = Op::NoticeAck {
-        credential: h.creds["ada"].clone(),
+        from: h.creds["ada"].clone(),
         event: EventId("made-up".into()),
-        holder: "ada".into(),
         item: "entry-1".into(),
     };
     match h.client().call(&unknown).unwrap() {
@@ -2413,36 +2422,110 @@ fn an_audit_detail_is_cut_to_its_bound_on_a_char_boundary() {
     assert_eq!(detail.len(), AUDIT_DETAIL_MAX - 1);
 }
 
-/// A holder or key of quote characters, each of which the reply escapes twice over, is denied
-/// with a reason that quotes only its start, so the reply fits a protocol line: echoed whole, the
-/// value alone would pass the bound.
+/// A folder named like a lane that git does not list is no lane: its submit of the lane's key gets
+/// no run back, and none of its other requests is served. Another lane hears that the lane's run
+/// does not exist.
+#[test]
+fn a_fake_path_named_like_a_lane_gets_no_run_back_and_another_lane_sees_none() {
+    let h = Harness::start(&["ada", "bo"]);
+    let a = h.submit("ada", "k1");
+    let fake = h.root.join("elsewhere").join("ada");
+    fs::create_dir_all(&fake).unwrap();
+    let mut op = h.submit_op("ada", "k1");
+    if let Op::Submit { checkout, .. } = &mut op {
+        *checkout = fake.clone();
+    }
+    let reply = h.client().call(&op).unwrap();
+    let Reply::Denied { reason } = &reply else {
+        panic!("a fake path got {reply:?}");
+    };
+    assert!(
+        reason.contains("is not a canonical worktree path"),
+        "{reason}"
+    );
+    assert!(!reason.contains(&a.to_string()), "{reason}");
+    let from = Requester::Checkout(fake);
+    for op in [
+        Op::RunResult {
+            from: from.clone(),
+            id: a,
+        },
+        Op::List { from: from.clone() },
+        Op::Cancel {
+            from: from.clone(),
+            id: a,
+        },
+    ] {
+        let reply = h.client().call(&op).unwrap();
+        assert!(matches!(reply, Reply::Denied { .. }), "{op:?}: {reply:?}");
+    }
+    let no_such_run = Reply::Denied {
+        reason: NO_SUCH_RUN.into(),
+    };
+    assert_eq!(result_of(&h, "bo", a), no_such_run);
+    let cancel = Op::Cancel {
+        from: h.creds["bo"].clone(),
+        id: a,
+    };
+    assert_eq!(h.client().call(&cancel).unwrap(), no_such_run);
+    let wait = h.client().wait(&h.creds["bo"], a, Some(1), |_| {}).unwrap();
+    assert_eq!(wait, no_such_run);
+    let view = h.list_as("bo");
+    assert!(
+        view.running.is_empty() && view.queued.is_empty(),
+        "{view:?}"
+    );
+    assert_eq!(h.audit_events("dedup-hit", a), 0);
+}
+
+/// A lane that sends the same key again gets the same run back, as a dedup hit, keyed by its own
+/// checkout; the same key with another argv is denied.
+#[test]
+fn a_lane_that_sends_its_key_again_gets_the_same_run() {
+    let h = Harness::start(&["ada"]);
+    let first = h.submit("ada", "k1");
+    let again = h.client().call(&h.submit_op("ada", "k1")).unwrap();
+    let Reply::Submitted { id, dedup, .. } = again else {
+        panic!("the same key got {again:?}");
+    };
+    assert_eq!((id, dedup), (first, true));
+    assert_eq!(h.audit_events("dedup-hit", first), 1);
+    let mut changed = h.submit_op("ada", "k1");
+    if let Op::Submit { argv, .. } = &mut changed {
+        argv.push("--offline".into());
+    }
+    let reply = h.client().call(&changed).unwrap();
+    let Reply::Denied { reason } = &reply else {
+        panic!("a changed request under the same key got {reply:?}");
+    };
+    assert!(
+        reason.contains("key reused with a different request"),
+        "{reason}"
+    );
+}
+
+/// A key of quote characters, each of which the reply escapes twice over, is denied with a reason
+/// that quotes only its start, so the reply fits a protocol line: echoed whole, the value alone
+/// would pass the bound.
 #[test]
 fn a_huge_value_of_quote_characters_is_denied_within_the_line_bound() {
     use crate::heavy_queue::protocol::MAX_LINE;
     use crate::heavy_queue::request::ECHO_MAX;
     let h = Harness::start(&["ada"]);
-    let huge = "\"".repeat(MAX_LINE / 3);
-    for (holder, key, said) in [
-        (huge.clone(), "k1".to_string(), "holder"),
-        ("ada".to_string(), huge, "key"),
-    ] {
-        let op = Op::Submit {
-            credential: h.creds["ada"].clone(),
-            holder,
-            key,
-            checkout: h.lanes["ada"].clone(),
-            argv: CHECK.iter().map(|a| a.to_string()).collect(),
-            env: BTreeMap::new(),
-        };
-        let reply = h.client().call(&op).unwrap();
-        let Reply::Denied { reason } = &reply else {
-            panic!("{said}: not denied: {reply:?}");
-        };
-        assert!(reason.starts_with(said), "{reason}");
-        assert!(reason.contains(CUT_MARK), "{said}: {reason}");
-        assert!(reason.len() < 4 * ECHO_MAX, "{said}: {}", reason.len());
-        assert!(json(&reply).len() < MAX_LINE, "{said}");
-    }
+    let op = Op::Submit {
+        key: "\"".repeat(MAX_LINE / 3),
+        checkout: h.lanes["ada"].clone(),
+        argv: CHECK.iter().map(|a| a.to_string()).collect(),
+        env: BTreeMap::new(),
+    };
+    let reply = h.client().call(&op).unwrap();
+    let Reply::Denied { reason } = &reply else {
+        panic!("not denied: {reply:?}");
+    };
+    assert!(reason.starts_with("key"), "{reason}");
+    assert!(reason.contains(CUT_MARK), "{reason}");
+    assert!(reason.len() < 4 * ECHO_MAX, "{}", reason.len());
+    assert!(json(&reply).len() < MAX_LINE);
     assert!(h.runner.starts().is_empty());
 }
 
@@ -2481,8 +2564,6 @@ fn a_store_that_cannot_number_a_run_tells_the_requester_no_state_path() {
         .join("next_id");
     fs::remove_file(&counter).unwrap();
     let op = Op::Submit {
-        credential: h.creds["bo"].clone(),
-        holder: "bo".into(),
         key: "k1".into(),
         checkout: h.lanes["bo"].clone(),
         argv: CHECK.iter().map(|a| a.to_string()).collect(),
@@ -2522,7 +2603,7 @@ fn a_store_read_that_fails_tells_the_requester_no_state_path() {
     let run = h.service.as_ref().unwrap().shared.lock().store.run_dir(a);
     fs::write(run.join("meta.json"), "not json").unwrap();
     let op = Op::RunResult {
-        credential: h.creds["ada"].clone(),
+        from: h.creds["ada"].clone(),
         id: a,
     };
     assert_eq!(
@@ -2548,8 +2629,6 @@ fn a_submit_whose_facts_cannot_be_read_tells_the_requester_no_path() {
     let entry = format!("{OUTSIDE} cannot be read (permission denied)");
     *h.unreadable.lock().unwrap() = vec![entry.clone()];
     let op = Op::Submit {
-        credential: h.creds["ada"].clone(),
-        holder: "ada".into(),
         key: "k1".into(),
         checkout: h.lanes["ada"].clone(),
         argv: CHECK.iter().map(|a| a.to_string()).collect(),
@@ -2580,8 +2659,7 @@ fn a_dispatch_read_that_cannot_be_read_ends_the_run_telling_no_path() {
     let view = serde_json::to_string(&h.list_as("ada")).unwrap();
     assert!(!view.contains(OUTSIDE), "{view}");
     let op = Op::Notices {
-        credential: h.creds["ada"].clone(),
-        holder: "ada".into(),
+        from: h.creds["ada"].clone(),
     };
     let notices = h.client().call(&op).unwrap();
     assert!(matches!(notices, Reply::Notices { .. }), "{notices:?}");
@@ -2656,7 +2734,7 @@ fn a_blocked_dispatch_read_lets_another_session_list_and_read_its_result() {
         "ada's head is still queued: {view:?}"
     );
     let op = Op::RunResult {
-        credential: h.creds["bo"].clone(),
+        from: h.creds["bo"].clone(),
         id: b,
     };
     match h.client().call(&op).unwrap() {

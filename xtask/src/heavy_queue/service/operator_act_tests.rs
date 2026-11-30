@@ -42,7 +42,7 @@ const START: u64 = 1_800_000_000_000_000;
 /// `who`'s act `action` on run `id`, naming `who` as the holder, with `reason`.
 fn act_as(h: &Harness, who: &str, action: OperatorAction, id: RunId, reason: &str) -> Reply {
     let op = Op::OperatorAct {
-        credential: h.creds[who].clone(),
+        credential: h.credential(who),
         holder: who.into(),
         action,
         id,
@@ -79,8 +79,7 @@ fn hold_slots(h: &Harness, hold: Option<&str>) {
 /// The operator's notices of its acts, in order.
 fn act_notices(h: &Harness) -> Vec<Record> {
     let op = Op::Notices {
-        credential: h.creds[ORCH].clone(),
-        holder: ORCH.into(),
+        from: h.creds[ORCH].clone(),
     };
     match h.client().call(&op).unwrap() {
         Reply::Notices { records } => records
@@ -169,7 +168,7 @@ fn a_holder_is_refused_with_one_text_for_every_action_and_nothing_changes() {
         }
         // A holder that names an operator with its own credential hears the same.
         let op = Op::OperatorAct {
-            credential: h.creds["ada"].clone(),
+            credential: h.credential("ada"),
             holder: ORCH.into(),
             action,
             id: a,
