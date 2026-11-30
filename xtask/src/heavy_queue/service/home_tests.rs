@@ -68,7 +68,7 @@ fn a_run_gets_fresh_private_folders_in_its_env_and_they_go_when_its_claim_is_fre
     let request = Request {
         holder: "ada".into(),
         key: "k1".into(),
-        checkout: h.config.holders["ada"].clone(),
+        checkout: h.lanes["ada"].clone(),
         argv: ["cargo", "check", "--locked", "-p", "xtask"]
             .map(String::from)
             .to_vec(),
