@@ -1,4 +1,4 @@
-//! The contributor constitution document (`constitutions/hylla.json`): its exact parse, its
+//! The contributor constitution document (`.hylla/constitutions.json`): its exact parse, its
 //! checks and the Markdown each part renders to. The launcher and `cargo xtask constitution` read
 //! it through this one module, so both see the same rules from the same bytes.
 
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// The tracked document, relative to the checkout.
-pub const DOCUMENT: &str = "constitutions/hylla.json";
+pub const DOCUMENT: &str = ".hylla/constitutions.json";
 /// The one format this module reads.
 pub const FORMAT: u32 = 1;
 
@@ -97,7 +97,7 @@ pub enum DocumentError {
     Defective { path: PathBuf, defects: Vec<String> },
 }
 
-/// Reads `<root>/constitutions/hylla.json` exactly; no check beyond the parse.
+/// Reads `<root>/.hylla/constitutions.json` exactly; no check beyond the parse.
 pub fn load(root: &Path) -> Result<Document, DocumentError> {
     let path = root.join(DOCUMENT);
     let text = std::fs::read_to_string(&path).map_err(|source| DocumentError::Read {

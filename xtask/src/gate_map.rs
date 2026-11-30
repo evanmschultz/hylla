@@ -231,7 +231,7 @@ pub const RULES: &[Rule] = &[
         why: "osv-scanner's configuration, read by lint's advisory-ignores check",
     },
     Rule {
-        pat: Pat::Under("constitutions/"),
+        pat: Pat::File(".hylla/constitutions.json"),
         effects: &[T(Tier::Lint)],
         why: "the contributor constitutions, which lint's constitution check validates",
     },
@@ -4492,11 +4492,7 @@ GATE_FLAKES=/owned/flakes
     #[test]
     fn a_constitution_document_runs_lint_not_every_tier() {
         let pkgs = real();
-        for f in [
-            "constitutions/hylla.json",
-            "constitutions/other.json",
-            "AGENTS.md",
-        ] {
+        for f in [".hylla/constitutions.json", "AGENTS.md"] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
