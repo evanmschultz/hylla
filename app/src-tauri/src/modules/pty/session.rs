@@ -254,7 +254,7 @@ pub(crate) const GONE_WORDS: &str =
 
 /// A desktop shell lost without an exit: the words its page shows, and
 /// whether its terminal service stopped. A stopped service took the shell
-/// with it, so the window keeps the tab as ended (DL-661) rather than leaving
+/// with it, so the window keeps the tab as ended rather than leaving
 /// it to look live until a list drops it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Lost {
@@ -504,7 +504,7 @@ pub(crate) struct Sink {
     pub ended: Option<Gone>,
     /// A person closed it from outside its pane. Ending with no page to hear
     /// it, it is forgotten rather than kept ended: no pane is left to close
-    /// it, and a closed terminal never comes back on any list (DL-660 item 2).
+    /// it, and a closed terminal never comes back on any list.
     pub dismissed: bool,
 }
 
@@ -599,7 +599,7 @@ pub(super) struct SessionHost {
     /// Runs once the child has exited and its last output is delivered.
     pub on_reaped: Box<dyn FnOnce() + Send>,
     /// Runs once when the shell exits by itself or is ended, after the page
-    /// is told: every list of terminals shows it ended at once (DL-656).
+    /// is told: every list of terminals shows it ended at once.
     pub on_exited: Box<dyn FnOnce() + Send>,
     /// Runs when the shell marks a command starting or ending, the marks the
     /// desktop's own tab names follow: the program in the foreground changed.

@@ -5,7 +5,8 @@
 //! never a guess.
 
 use std::os::fd::RawFd;
-use std::sync::{Mutex, PoisonError, TryLockError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use crate::exits::{Probe, ProbeState};
 
@@ -169,21 +170,44 @@ pub struct ClosingSession {
     /// Why nothing was captured: the caller could not show that `sid` was
     /// still its terminal's session.
     unowned: Option<&'static str>,
+    /// The shell's reap, held off from the capture until the rounds end.
+    /// While it holds, the shell holds its pid, so `sid` names no other
+    /// session, and every member is read afresh with no original to vouch.
+    held: Option<Held>,
 }
 
 impl ClosingSession {
     /// Captures session `sid` before the hang-up, while `owner` shows that
-    /// its leader, the shell, is not reaped. `owner` is the lock the reap
-    /// takes. An unreaped shell holds its pid, so no other session can take
-    /// the number `sid` while the lock is held. The lock is held for the
-    /// scan alone and never waited for: busy, or showing the shell reaped,
-    /// nothing is captured.
-    pub(crate) fn capture<G>(
+    /// its leader, the shell, is not reaped, and holds the reap off until the
+    /// close's rounds end. `owner` is the lock the reap takes, and `hold`
+    /// is what the reap waits on under it. An unreaped shell holds its pid,
+    /// so no other session can take the number `sid` while the hold lasts.
+    /// The lock is never waited for: busy, or showing the shell reaped,
+    /// nothing is captured and nothing is held. `release` lets the reap go;
+    /// it runs once, when this capture is dropped.
+    pub(crate) fn capture_holding<G>(
         sid: u32,
         owner: &Mutex<G>,
         unreaped: impl FnOnce(&G) -> bool,
+        hold: &ReapHold,
+        release: impl FnOnce() + Send + 'static,
     ) -> Self {
-        Self::held(sid, under_lock(owner, unreaped))
+        let mut taken = false;
+        let mut session = Self::held(
+            sid,
+            under_lock(owner, |state| {
+                let open = unreaped(state);
+                if open {
+                    hold.take();
+                    taken = true;
+                }
+                open
+            }),
+        );
+        if taken {
+            session.held = Some(Held(Some(Box::new(release))));
+        }
+        session
     }
 
     /// Captures session `sid` before the hang-up, while `probe`, set on its
@@ -202,6 +226,7 @@ impl ClosingSession {
                 members,
                 unpinned,
                 unowned: None,
+                held: None,
             },
             Err(why) => Self::unowned(sid, why),
         }
@@ -214,6 +239,7 @@ impl ClosingSession {
             members: Vec::new(),
             unpinned: Vec::new(),
             unowned: Some(why),
+            held: None,
         }
     }
 
@@ -224,15 +250,19 @@ impl ClosingSession {
     }
 
     /// End jobs still in this session after the caller's declared grace.
-    /// Nothing is signalled unless an original instance shows the session is
-    /// still this terminal's: its number may since name a stranger's session.
-    /// A session whose every original exited in the grace is not ended.
+    /// With the shell's reap held, the session is the terminal's for the
+    /// whole of the rounds, so each member is read afresh: a job that exec'd
+    /// in the grace is still ended. Without it, nothing is signalled unless
+    /// an original instance shows the session is still this terminal's: its
+    /// number may since name a stranger's session, and a session whose every
+    /// original exited or exec'd in the grace is not ended.
     pub fn end_after(self, name: &str, grace: std::time::Duration) -> std::io::Result<()> {
         let Self {
             sid,
             members,
             unpinned,
             unowned,
+            held,
         } = self;
         // SAFETY: getsid(0) takes no pointers and names this process.
         let own = unsafe { libc::getsid(0) };
@@ -260,14 +290,17 @@ impl ClosingSession {
             .name(format!("hylla-sessions-end-{sid}"))
             .spawn(move || {
                 std::thread::sleep(grace);
-                let rounds = end_rounds(
+                let rounds = end_rounds_proven(
                     sid,
                     &members,
+                    held.is_some(),
                     &|| session_members(sid),
                     &pin_of,
                     &session_of,
                     &mut kill_pinned,
                 );
+                // The rounds are over: the shell may be reaped now.
+                drop(held);
                 // Every original exited in the grace: nothing was listed,
                 // and nothing could be shown to be this terminal's. Said, so
                 // a process left behind is never silent.
@@ -311,12 +344,62 @@ impl ClosingSession {
     }
 }
 
+/// Keeps a child shell's reap off while a close ends its session. The count
+/// changes only under the lock the reap takes, and the reap waits on it under
+/// that lock, so a capture that took a hold is never overtaken by the reap.
+#[derive(Default)]
+pub(crate) struct ReapHold {
+    holds: AtomicUsize,
+    released: Condvar,
+}
+
+impl ReapHold {
+    /// Waits, with the reap's lock held as `held`, until no close holds the
+    /// reap. The wait lets go of the lock, so a read of the status still
+    /// goes on meanwhile.
+    pub(crate) fn wait<'a, G>(&self, mut held: MutexGuard<'a, G>) -> MutexGuard<'a, G> {
+        while self.holds.load(Ordering::Acquire) > 0 {
+            held = self
+                .released
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        held
+    }
+
+    /// One more close holds the reap. The caller holds the reap's lock.
+    fn take(&self) {
+        self.holds.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// One close lets the reap go, under `owner`, the reap's lock.
+    pub(crate) fn release<G>(&self, owner: &Mutex<G>) {
+        let held = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.holds.fetch_sub(1, Ordering::AcqRel);
+        drop(held);
+        self.released.notify_all();
+    }
+}
+
+/// A close's hold on its shell's reap; dropped, it lets the reap go.
+struct Held(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            release();
+        }
+    }
+}
+
 /// The reap of a shell this process started and waits on itself. Until it
 /// is reaped, the shell's pid, and so its session id, names nobody else, so
-/// a close captures the session only before the reap.
+/// a close captures the session only before the reap, and holds the reap
+/// off until it has ended what the hang-up left.
 #[derive(Default)]
 pub struct Reaping {
     reaped: Mutex<bool>,
+    hold: ReapHold,
 }
 
 impl Reaping {
@@ -330,17 +413,26 @@ impl Reaping {
         {
             crate::daemon::log!("hylla-sessions: waiting on pid {pid}: {e}");
         }
-        let mut reaped = self.reaped.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut reaped = self
+            .hold
+            .wait(self.reaped.lock().unwrap_or_else(PoisonError::into_inner));
         let out = reap();
         *reaped = true;
         out
     }
 
     /// Captures shell `pid`'s session before the hang-up, while it is not
-    /// reaped. Its reap busy, or done: nothing is captured, and the close
-    /// says so.
-    pub fn capture(&self, pid: u32) -> ClosingSession {
-        ClosingSession::capture(pid, &self.reaped, |reaped| !*reaped)
+    /// reaped, and holds its reap off until the close has ended the session.
+    /// Its reap busy, or done: nothing is captured, and the close says so.
+    pub fn capture(self: &Arc<Self>, pid: u32) -> ClosingSession {
+        let owner = self.clone();
+        ClosingSession::capture_holding(
+            pid,
+            &self.reaped,
+            |reaped| !*reaped,
+            &self.hold,
+            move || owner.hold.release(&owner.reaped),
+        )
     }
 }
 
@@ -533,6 +625,9 @@ struct Owner<'a, T> {
     /// an unreadable one fails closed.
     next: usize,
     anchor: Option<(u32, T)>,
+    /// The leader's reap is held for the whole of the rounds: `sid` is the
+    /// terminal's throughout, with no anchor needed.
+    held: bool,
     pin: &'a dyn Fn(u32) -> Option<T>,
     session: &'a dyn Fn(u32) -> Option<u32>,
 }
@@ -542,15 +637,18 @@ impl<T: Copy + Eq + std::hash::Hash> Owner<'_, T> {
         read_member(pid, self.sid, self.pin, self.session) == Read::Member(original)
     }
 
-    /// The anchor is still the same instance, in `sid`.
+    /// The anchor is still the same instance, in `sid`, or the reap is held.
     fn holds(&self) -> bool {
-        self.anchor.is_some_and(|a| self.still_original(a))
+        self.held || self.anchor.is_some_and(|a| self.still_original(a))
     }
 
     /// Takes the next original still the same instance in `sid`. One
     /// already signalled is skipped: it is ending. False when none is left.
     fn reanchor(&mut self, ended: &std::collections::HashSet<T>) -> bool {
         self.anchor = None;
+        if self.held {
+            return true;
+        }
         while let Some(&original) = self.originals.get(self.next) {
             self.next += 1;
             if !ended.contains(&original.1) && self.still_original(original) {
@@ -613,9 +711,15 @@ struct Rounds<T> {
 /// The anchor is signalled last, through the instance captured before the
 /// hang-up, and nothing is listed after it. A process forked in that last
 /// instant is left running: a visible leak, never a stranger's process.
-fn end_rounds<T: Copy + Eq + std::hash::Hash>(
+///
+/// With `held`, the leader's reap is held for the whole of the rounds: then
+/// `sid` cannot name a stranger's session, no original is needed or
+/// signalled, and the leader itself, unreaped with no instance left to read,
+/// is not reported left.
+fn end_rounds_proven<T: Copy + Eq + std::hash::Hash>(
     sid: u32,
     originals: &[(u32, T)],
+    held: bool,
     list: &dyn Fn() -> Vec<u32>,
     pin: &dyn Fn(u32) -> Option<T>,
     session: &dyn Fn(u32) -> Option<u32>,
@@ -634,6 +738,7 @@ fn end_rounds<T: Copy + Eq + std::hash::Hash>(
         originals,
         next: 0,
         anchor: None,
+        held,
         pin,
         session,
     };
@@ -676,6 +781,9 @@ fn end_rounds<T: Copy + Eq + std::hash::Hash>(
                 // A signalled process waiting to be reaped can have no
                 // instance left to read; it is not left running.
                 Read::Unpinned if ended_pids.contains(&pid) => {}
+                // The held leader: exited, waiting on the reap the close
+                // holds off.
+                Read::Unpinned if held && pid == sid => {}
                 Read::Unpinned => left.push(pid),
                 Read::Absent => {}
             }
@@ -698,6 +806,19 @@ fn end_rounds<T: Copy + Eq + std::hash::Hash>(
         }
     }
     rounds
+}
+
+/// The rounds with no hold on the leader's reap: only an original vouches.
+#[cfg(test)]
+fn end_rounds<T: Copy + Eq + std::hash::Hash>(
+    sid: u32,
+    originals: &[(u32, T)],
+    list: &dyn Fn() -> Vec<u32>,
+    pin: &dyn Fn(u32) -> Option<T>,
+    session: &dyn Fn(u32) -> Option<u32>,
+    signal: &mut dyn FnMut(&T) -> std::io::Result<bool>,
+) -> Rounds<T> {
+    end_rounds_proven(sid, originals, false, list, pin, session, signal)
 }
 
 /// Every process in session `sid` now, as the system lists them; empty where
@@ -783,6 +904,7 @@ mod tests {
             members: vec![(i32::MAX as u32, pin_of(sid).expect("a pin"))],
             unpinned: Vec::new(),
             unowned: None,
+            held: None,
         }
         .end_after("no-original-member", Duration::ZERO)
         .unwrap();
@@ -790,7 +912,7 @@ mod tests {
         let without_anchor = child.try_wait().unwrap();
         let grace = Duration::from_millis(150);
         // The child is reaped only below, so the stand-in reap lock is true.
-        let reaping = Reaping::default();
+        let reaping = Arc::new(Reaping::default());
         reaping
             .capture(sid)
             .end_after("declared-grace", grace)
@@ -1349,6 +1471,47 @@ mod tests {
         let rounds = end_rounds(SID, &[(PID, (PID, 2))], &list, &pin, &in_sid, &mut signal);
         assert!(!rounds.lost);
         assert_eq!(sent, [(PID, 2)]);
+    }
+
+    /// The leader's reap held, every original gone or exec'd: the members
+    /// in the session now are read afresh and signalled, the exited leader
+    /// is not reported left, and nothing outside the session is touched. The
+    /// same world with no hold ends nothing. Catches: a held close that still
+    /// asks an original to vouch, which lets a job that exec'd in the grace
+    /// run on.
+    #[test]
+    fn with_the_reap_held_every_member_is_read_afresh_and_ended() {
+        // The leader exited and has no instance to read; the job exec'd
+        // (version 2); a stranger is in another session.
+        let procs = [(M, 2, SID), (STRANGER, 1, SID + 1)];
+        let world = World::new(&procs, |_, _| {});
+        let leader_gone = |pid: u32| if pid == SID { None } else { world.pin(pid) };
+        let leader_in_sid = |pid: u32| if pid == SID { Some(SID) } else { world.session(pid) };
+        let list = || {
+            let mut pids = world.list();
+            pids.push(SID);
+            pids
+        };
+        let originals = [(SID, (SID, 1)), original(M)];
+        let mut signal = |t: &Fake| world.signal(t);
+        let rounds = end_rounds_proven(
+            SID,
+            &originals,
+            true,
+            &list,
+            &leader_gone,
+            &leader_in_sid,
+            &mut signal,
+        );
+        assert!(!rounds.lost);
+        assert_eq!(rounds.ended, [(M, 2)]);
+        assert!(rounds.left.is_empty(), "{:?}", rounds.left);
+        assert_eq!(world.signalled(), [(M, 2)]);
+        // The control: no hold, the same world, and no original is left.
+        let unheld = World::new(&procs, |_, _| {});
+        let rounds = unheld.run(&originals);
+        assert!(rounds.lost);
+        assert!(unheld.signalled().is_empty());
     }
 
     /// The capture's reads of `world`, under `owner`, the reap lock, whose

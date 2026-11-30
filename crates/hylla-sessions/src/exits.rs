@@ -210,8 +210,9 @@ mod imp {
     /// One process's exit, watched on a kqueue of its own. The watch is bound
     /// to the process one pid lookup found when it was set, and never to a
     /// later process on the same number. The kernel posts the exit to it
-    /// before the process is a zombie, so before its pid can be freed: while
-    /// a poll finds no exit, the pid is still that process's.
+    /// before the process is a zombie, or, where the exit is not posted to
+    /// it, the reap, and both come before its pid can be freed: while a poll
+    /// finds neither, the pid is still that process's.
     pub(crate) struct ExitProbe {
         pid: u32,
         /// `None` when no watch was set. Read only while the state is
@@ -222,14 +223,23 @@ mod imp {
         state: Mutex<ProbeState>,
     }
 
-    fn exit_event(pid: u32, flags: u16) -> libc::kevent {
+    /// The kernel's note that a process was reaped, as `sys/event.h`
+    /// defines it. A traced process can post its exit to its tracer alone,
+    /// so a watch that is not its parent may never see it; its reap is
+    /// posted to every watch, before its pid is freed.
+    pub(super) const NOTE_REAP: u32 = 0x1000_0000;
+
+    /// What a probe asks for: the exit, or failing that the reap.
+    const EXIT_OR_REAP: u32 = libc::NOTE_EXIT | NOTE_REAP;
+
+    fn exit_event(pid: u32, flags: u16, fflags: u32) -> libc::kevent {
         libc::kevent {
             ident: pid as libc::uintptr_t,
             filter: libc::EVFILT_PROC,
             flags,
             // No NOTE_EXITSTATUS: the status needs a right a plain watch
             // does not, and the board already carries it.
-            fflags: libc::NOTE_EXIT,
+            fflags,
             data: 0,
             udata: ptr::null_mut(),
         }
@@ -245,6 +255,11 @@ mod imp {
         /// none at all refuses the watch with ESRCH: `Exited`. Any other
         /// failure is `Unknown`.
         pub(crate) fn watch(pid: u32) -> Self {
+            Self::watch_for(pid, EXIT_OR_REAP)
+        }
+
+        /// Watches `pid` for the notes `fflags` names alone.
+        pub(super) fn watch_for(pid: u32, fflags: u32) -> Self {
             let kq = {
                 let _opening = crate::pty::opening();
                 // SAFETY: kqueue takes no arguments.
@@ -260,8 +275,12 @@ mod imp {
                 }
                 kq
             };
-            let change = exit_event(pid, libc::EV_ADD | libc::EV_RECEIPT | libc::EV_ONESHOT);
-            let mut out = exit_event(pid, 0);
+            let change = exit_event(
+                pid,
+                libc::EV_ADD | libc::EV_RECEIPT | libc::EV_ONESHOT,
+                fflags,
+            );
+            let mut out = exit_event(pid, 0, 0);
             // SAFETY: one change and one result slot, both live locals.
             let n = unsafe { libc::kevent(kq.as_raw_fd(), &change, 1, &mut out, 1, &NOW) };
             let errno = if n == -1 {
@@ -318,7 +337,7 @@ mod imp {
             let next = match &self.kq {
                 None => ProbeState::Unknown("its exit watch is gone".into()),
                 Some(kq) => loop {
-                    let mut out = exit_event(self.pid, 0);
+                    let mut out = exit_event(self.pid, 0, 0);
                     // SAFETY: no changes and one result slot, a live local.
                     let n =
                         unsafe { libc::kevent(kq.as_raw_fd(), ptr::null(), 0, &mut out, 1, &NOW) };
@@ -342,7 +361,7 @@ mod imp {
                                 io::Error::from_raw_os_error(i32::try_from(data).unwrap_or(0))
                             ));
                         }
-                        1 if fflags & libc::NOTE_EXIT != 0 => break ProbeState::Exited,
+                        1 if fflags & EXIT_OR_REAP != 0 => break ProbeState::Exited,
                         1 => break ProbeState::Unknown("an event that was not its exit".into()),
                         _ => {
                             let e = io::Error::last_os_error();
@@ -501,6 +520,27 @@ mod tests {
         assert!(matches!(probe.poll(), ProbeState::Unknown(_)));
         // The control: the child still runs.
         assert_eq!(ExitProbe::watch(child.0.id()).poll(), ProbeState::Running);
+    }
+
+    /// A watch for the reap alone, set by this test on a process whose parent
+    /// has gone, so launchd reaps it, is told of that reap. This is the note a
+    /// probe falls back on when an exit is posted to a tracer alone. Catches:
+    /// a kernel that refuses the note, or posts it only to the parent.
+    #[test]
+    fn a_reap_is_posted_to_a_watch_that_is_not_the_parent() {
+        // The shell starts the sleep and exits at once, so the sleep's
+        // parent is launchd before the watch is set. It ends by itself.
+        let out = Command::new("/bin/sh")
+            .args(["-c", "/bin/sleep 1 </dev/null >/dev/null 2>&1 & echo $!"])
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
+        let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let probe = ExitProbe::watch_for(pid, imp::NOTE_REAP);
+        // The control: the sleep runs, and the watch did not fire at once.
+        assert_eq!(probe.poll(), ProbeState::Running);
+        assert_eq!(crate::process::name(pid).as_deref(), Some("sleep"));
+        assert_eq!(settled(&probe), ProbeState::Exited);
     }
 
     /// An exec in the watched child keeps its probe running: the watch is
