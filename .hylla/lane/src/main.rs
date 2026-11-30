@@ -19,7 +19,8 @@ only commit, and only in the lane recorded as its own. Everyone else only reads.
 
 Every call that parses appends one JSON line to the main checkout's \
 .hylla/logs/lane/<UTC date>.jsonl. A line that cannot be written is one warning on stderr and \
-never changes the result.
+never changes the result. The call that makes a day's file removes the day files dated more than \
+30 days before it.
 
 lane land runs the main checkout's xtask (cargo run --locked --quiet --package xtask -- \
 gate-proof) for \
@@ -133,7 +134,8 @@ enum Command {
     /// Orch only: land this lane's HEAD on main through a pull request, once it carries its proof.
     ///
     /// The main checkout's xtask judges the proof: a changed-job receipt for the exact commit, or
-    /// with --docs-only, only docs or rules paths changed. The lane must be clean. A second run
+    /// with --docs-only, only docs or rules paths changed; with --install-script, only the install
+    /// script and its test file; with --tooling, only tooling paths. The lane must be clean. A second run
     /// after a lost reply repeats no write and does the work after the merge again. After it, the main checkout fast-forwards and
     /// every other lane is synced as lane sync --all does; when the merge changed
     /// .hylla/constitutions.json, the rules install runs in the main checkout and in each lane the
@@ -143,8 +145,17 @@ enum Command {
         #[arg(long = "as", value_name = "NAME")]
         name: String,
         /// Land a docs or rules change with no gate round.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["install_script", "tooling"])]
         docs_only: bool,
+        /// Land a change to the install script alone with no gate round, once its own tests ran
+        /// and a verifier read it; refused while a gate round runs.
+        #[arg(long, conflicts_with = "tooling")]
+        install_script: bool,
+        /// Land a tooling change with no gate round, once lint and the tool's own tests pass on
+        /// the exact commit. Tooling is xtask/, .claude/hooks/, .hylla/lane/, .hylla/build-clean/,
+        /// .hylla/launcher/ and scripts/ other than the install script.
+        #[arg(long)]
+        tooling: bool,
     },
 }
 
@@ -205,10 +216,17 @@ impl Command {
                 (Some(name), "sync", target)
             }
             Self::Release { name, path } => (Some(name), "release", Some(path.to_string())),
-            Self::Land { name, docs_only } => (
+            Self::Land {
+                name,
+                docs_only,
+                install_script,
+                tooling,
+            } => (
                 Some(name),
                 "land",
-                docs_only.then(|| "docs-only".to_owned()),
+                land_mode(*docs_only, *install_script, *tooling)
+                    .flag()
+                    .map(|f| f.trim_start_matches('-').to_owned()),
             ),
         };
         log::Call {
@@ -216,6 +234,19 @@ impl Command {
             command,
             target,
         }
+    }
+}
+
+/// The proof `lane land` asks for; clap lets at most one of the flags through.
+fn land_mode(docs_only: bool, install_script: bool, tooling: bool) -> land::Mode {
+    if docs_only {
+        land::Mode::DocsOnly
+    } else if install_script {
+        land::Mode::InstallScript
+    } else if tooling {
+        land::Mode::Tooling
+    } else {
+        land::Mode::Gate
     }
 }
 
@@ -302,12 +333,13 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
             sync::run(cwd, &name, &target, keep_conflict.is_some())
         }
         Command::Release { name, path } => release::run(cwd, &name, &path),
-        Command::Land { name, docs_only } => {
-            let mode = if docs_only {
-                land::Mode::DocsOnly
-            } else {
-                land::Mode::Gate
-            };
+        Command::Land {
+            name,
+            docs_only,
+            install_script,
+            tooling,
+        } => {
+            let mode = land_mode(docs_only, install_script, tooling);
             return match land::run(cwd, &name, mode) {
                 Ok((done, landed)) => (
                     Ok(done),

@@ -57,7 +57,12 @@ Nobody commits on `main` or in the main checkout.
 - `lane sync --as <orch> [--lane <absolute path> | --all]`: fetches `origin` once, then merges
   `origin/main` into the lane you run it in, the lane named, or every lane. The main checkout
   only fast-forwards. A lane with an operation in progress, no branch, or the gate's checkout
-  while its round runs is skipped and named. A lane with uncommitted, untracked or ignored files
+  while its round runs is skipped and named. The round runs while the gate's e2e mark
+  (`/Volumes/HyllaGate/gate-e2e-running`) is younger than 14400 s, or while a run holds the lock
+  on `/Volumes/HyllaGate/gate-checkout-run.lock` (xtask's `gate_checkout::hold_checkout`, held
+  for the whole round). The check runs when the sync reaches the gate's checkout. The lock is
+  tried shared without waiting and never created; when the sync gets it, it holds it through that
+  lane's merge, so a round that starts meanwhile waits on xtask's own retry. A lane with uncommitted, untracked or ignored files
   is merged when none of them sits at a path that differs between the lane's merge base and
   `origin/main` (the same path, or a folder above or below it); else it is skipped and the line
   names those paths. It never stashes, resets or checks out over a file. A lane with uncommitted
@@ -76,7 +81,7 @@ Nobody commits on `main` or in the main checkout.
   checkout, the gate's checkout, a lane with any change (untracked files too), a HEAD no branch
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
-- `lane land --as <orch> [--docs-only]`: lands the lane's HEAD (H) on `main` through a pull
+- `lane land --as <orch> [--docs-only | --install-script | --tooling]`: lands the lane's HEAD (H) on `main` through a pull
   request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
   files included, have a branch that is not `main`, and not be the main checkout. The steps:
   1. Read `origin`'s URL as `host/owner/name`; every gh call passes it as `--repo`, so gh never
@@ -88,11 +93,12 @@ Nobody commits on `main` or in the main checkout.
      `crates/` or `.cargo/`, where xtask builds from; else it refuses. An untracked file
      elsewhere, like a root `pnpm-lock.yaml`, does not refuse. Then in the main
      checkout, never the lane, run
-     `cargo run --locked --quiet --package xtask -- gate-proof [--docs-only] H`, so a branch never
+     `cargo run --locked --quiet --package xtask -- gate-proof [--docs-only | --install-script | --tooling] H`, so a branch never
      judges itself. That cargo runs without `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
      `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC_WRAPPER` and `RUSTC` from the caller, so it
      builds as a plain cargo in the main checkout does. Only exit 0 with one line `gate-proof: landable H ...` (or
-     `gate-proof: docs-only H <n> path(s)`, n above 0) goes on. Its exit 1 for H refuses with the
+     `gate-proof: docs-only H <n> path(s)`, `gate-proof: install-script H <n> path(s)` or
+     `gate-proof: tooling H <n> path(s)`, n above 0) goes on. Its exit 1 for H refuses with the
      reason; any other answer fails. Without `--docs-only`, xtask wants the changed-job receipt
      for H's exact tree, a tested base that H holds, and an `origin/main` that moved from that
      base by docs or rules alone. It refuses while the gate's e2e job holds its mark
@@ -104,8 +110,21 @@ Nobody commits on `main` or in the main checkout.
      path that differs from `origin/main` must be a docs or rules path: `AGENTS.md`,
      `.hylla/constitutions.json`, a skill's `SKILL.md`, or a prose `.md` no test reads (xtask's
      `receipt_docs_path`). No changed path is not docs only. The install script alone
-     (`scripts/stable-install.sh` and its test file) has no route through `lane land` yet: it is
-     refused as not docs only, and lands by hand as AGENTS.md says.
+     (`scripts/stable-install.sh` and its test file) is refused as not docs only. It lands with
+     `--install-script`, once its own tests ran and a verifier read it, as AGENTS.md says: every
+     changed path must be the install script or its test file. It refuses while a gate round runs
+     (the gate's e2e marker is fresh or a run holds the gate checkout's lock), since the install
+     script waits for a running round to end. A tooling change (`xtask/`, `.claude/hooks/`, the
+     tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, and `scripts/`
+     other than the install script)
+     lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass on H:
+     every changed path must be a tooling path. A tooling path is under one of those folders, a
+     tool's own `.md` there included, and is not an install-script file. Nothing else under
+     `.hylla/` is tooling: `.hylla/constitutions.json`, `.hylla/cargo-build.toml`,
+     `.hylla/cargo-tauri.toml`, `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the
+     rules, the app build or the gate. A path outside the set refuses with gate-proof's
+     reason, and a change that also touches app or core code lands after a gate round. No
+     changed path refuses in both modes, as for `--docs-only`.
   3. Push H to `origin`'s branch by its hash, unless the branch is H already. A remote branch with
      commits H does not hold refuses; the push is never forced. If a pre-push hook is installed,
      git runs it.
@@ -124,9 +143,10 @@ Nobody commits on `main` or in the main checkout.
      fact, not prevented. If the merge only armed auto-merge (pending required checks), it turns
      auto-merge off with `gh pr merge N --disable-auto` and fails, so nothing lands unproven
      later. Print `landed H as M (#N)`.
-  7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, and each
-     lane gets one line. The lane that landed keeps H, so a second run still finds its pull
-     request; `lane cut --slot` starts its next branch. When M changed `.hylla/constitutions.json` (against its first parent), run the
+  7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, each
+     lane gets one line, and the gate's checkout is skipped while its round runs. The lane that
+     landed keeps H, so a second run still finds its pull request; for a lane that is not the
+     gate's checkout, `lane cut --slot` starts its next branch. When M changed `.hylla/constitutions.json` (against its first parent), run the
      rules install for the main checkout and for each lane the sync merged into:
      `cargo run --locked --quiet --package xtask -- constitution install --root <checkout>` in the
      main checkout, with the same environment as the proof. It reads the install's list and answers
@@ -155,15 +175,20 @@ repository is it the worktree on `main` (`git worktree list`). `.gitignore` igno
 A line holds: `schema` (1), `at` (the start, UTC), `as` (the `--as` name, or null for `status`),
 `command`, `lane` and `branch` (where it ran), `target` (what else it acts on: a path, a branch
 and builder, `all`, `<path> keep-conflict` for a sync that keeps a conflict, `conclude-merge`
-for a commit that concludes a merge, or `docs-only` for a land), `result` (`done`, `partial`, `refused` or `failed`), `refusal` (its
+for a commit that concludes a merge, or `docs-only`, `install-script` or `tooling` for a land), `result` (`done`, `partial`, `refused` or `failed`), `refusal` (its
 variant name as `kind`, and its `sentence`), `error` (a failure's first line, at most 400
 characters), `commit` (the commit `lane commit` made or found, the merge commit `--conclude-merge` made, or the merge commit `lane land` made or found),
 `pr` (the pull request `lane land` merged or found) and `ms`.
 
 Each line is one `write` call on a file opened in append mode, so two calls at once never tear a
 line. A log that cannot be written is one stderr line, `lane: log not written: <why>`, and never
-changes the command or its exit code. `lane status` still reads git only. No tool trims the folder
-yet: one file per day bounds each file, not the folder.
+changes the command or its exit code. `lane status` still reads git only.
+
+The log keeps 30 days, ruled by the developer (`KEEP_DAYS` in `src/log.rs`). The call that makes a
+day's file removes each regular file directly in the folder named `YYYY-MM-DD.jsonl` whose date is
+more than 30 days before that day. It reads the date from the name, never the file's time; it
+follows no symlink, enters no folder and leaves every other name. A removal that fails is skipped
+without a word and never changes the command.
 
 ## Where the owner is recorded
 
@@ -178,7 +203,7 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named. For
   `land`, its merge landed but the sync or rules install after it left work; each is named.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
-  includes a missing proof, a change that is not docs only, a main checkout not ready to run the
+  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
   head, several open pull requests from the branch, an `origin/main` that moved during the proof,
   and a GitHub `main` other than the one just proven. The message is one

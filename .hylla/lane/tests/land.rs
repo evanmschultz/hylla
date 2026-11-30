@@ -587,6 +587,65 @@ fn docs_only_asks_for_the_docs_proof_and_says_so_on_the_pull_request() {
 }
 
 #[test]
+fn the_install_script_and_tooling_routes_ask_for_their_own_proof_and_say_so() {
+    for (flag, word, body) in [
+        (
+            "--install-script",
+            "install-script",
+            "the install script alone, with no gate round; lane land checked only that every changed path is the install script or its test file. Its own tests and a verifier's read are the lander's duty, named on the card.",
+        ),
+        (
+            "--tooling",
+            "tooling",
+            "tooling only, with no gate round; lane land checked only that every changed path is a tooling path. Lint and the tool's own tests on this commit are the lander's duty, named on the card.",
+        ),
+    ] {
+        let l = Land::new();
+        l.proof(&format!("gate-proof: {word} {} 2 path(s)", l.head), 0);
+        let out = l.land(&["--as", "orch", flag]);
+        assert_eq!(code(&out), 0, "{flag}: {}", stderr(&out));
+        let h = &l.head;
+        let main = l.fx.main.as_str();
+        let proof = format!("{main}|run --locked --quiet --package xtask -- gate-proof {flag} {h}");
+        assert_eq!(l.cargo_calls(), vec![proof.clone(), proof]);
+        let body = format!("--body=Lands {h}: {body}");
+        assert!(
+            l.gh_calls().iter().any(|c| c.ends_with(&body)),
+            "{flag}: {:?}",
+            l.gh_calls()
+        );
+        assert!(l.in_origin_main(h));
+    }
+}
+
+#[test]
+fn a_path_outside_the_install_script_or_tooling_set_refuses_before_any_write() {
+    for (flag, no, words) in [
+        (
+            "--install-script",
+            "not-install-script",
+            "not the install script alone",
+        ),
+        ("--tooling", "not-tooling", "not tooling only"),
+    ] {
+        let l = Land::new();
+        l.proof(
+            &format!("gate-proof: {no} {}: crates/a.rs: app code", l.head),
+            1,
+        );
+        let out = l.land(&["--as", "orch", flag]);
+        assert_refused(&out, "crates/a.rs: app code");
+        assert_refused(&out, words);
+        assert!(l.gh_calls().is_empty(), "{flag}: {:?}", l.gh_calls());
+        assert_eq!(l.origin_ref("feat-l"), None);
+    }
+    let l = Land::new();
+    let out = l.land(&["--as", "orch", "--tooling", "--docs-only"]);
+    assert_eq!(code(&out), 2, "{}", stderr(&out));
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+}
+
+#[test]
 fn a_commit_already_in_main_with_no_pull_request_is_done() {
     let l = Land::new();
     l.fx.git(&l.lane, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
@@ -798,7 +857,10 @@ fn a_landing_syncs_every_lane_after_its_merge() {
     let text = stdout(&out);
     assert!(text.contains(&format!("{} merged", l.fx.main)), "{text}");
     assert!(
-        text.contains(&format!("{} kept at the commit that landed", l.lane)),
+        text.contains(&format!(
+            "{} kept at the commit that landed; lane cut --slot starts its next branch",
+            l.lane
+        )),
         "{text}"
     );
     assert!(text.contains(&format!("{dirty} merged")), "{text}");
@@ -817,6 +879,21 @@ fn a_landing_syncs_every_lane_after_its_merge() {
         "{:?}",
         l.cargo_calls()
     );
+}
+
+#[test]
+fn a_landing_from_the_gate_checkout_gives_no_cut_slot_advice() {
+    let l = Land::new();
+    // The fixture ignores .hylla/, so the marker leaves the lane clean, as in the gate's checkout.
+    l.fx.write(&l.lane, ".hylla/gate-checkout", "");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains(&format!("{} kept at the commit that landed", l.lane)),
+        "{text}"
+    );
+    assert!(!text.contains("cut --slot"), "{text}");
 }
 
 #[test]
