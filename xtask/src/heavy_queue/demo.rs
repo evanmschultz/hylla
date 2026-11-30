@@ -4,22 +4,21 @@
 //!
 //! Nothing outside this process reaches the service. It binds no socket and has no listener: each
 //! connection is one end of a socket pair this process makes, handed to
-//! [`PrivateService::serve_stream`], with the other end in this process's own client. Its issuer
-//! accepts exactly one credential, minted at the start from `/dev/urandom` and held only in
-//! memory: never written, printed or passed to another process. That credential names the session
-//! [`SESSION`] and the holder [`HOLDER`]. No credential file, board delivery, external list or
-//! repository job exists here. The service records a submitted notice for the holder, as every
-//! submit does; nothing claims or delivers it, and it goes with the state folder.
+//! [`PrivateService::serve_stream`], with the other end in this process's own client. The requester
+//! names its worktree, as every lane does, and that worktree's folder name is its holder. The
+//! issuer accepts no credential, since no operator exists here. No credential file, board delivery,
+//! external list or repository job exists here. The service records a submitted notice for the
+//! holder, as every submit does; nothing claims or delivers it, and it goes with the state folder.
 //!
 //! The config is fixture-only ([`DemoConfig`]): the folder fresh state goes under, the lock root,
 //! the build volume, its floor, the gate's marker, the pinned toolchain, the folder the child
-//! records go to and the run correlation they carry. Every other key is
-//! refused by name, the heavy queue service's own keys (holders, notices, the state folder and the
-//! rest) with their own reason, so no holder, checkout or notice setting is ever silently taken.
+//! records go to and the run correlation they carry. Every other key is refused by name, the heavy
+//! queue service's own keys (the holders and notices tables, the state folder and the rest)
+//! with their own reason, so no holder, checkout or notice setting is ever silently taken.
 //!
 //! Under `state_root` the command makes one fresh owner-only folder, `hq-demo-<random>`, named on
 //! stderr at the start. In it: the service's state, a main checkout and one worktree registered
-//! to it in git's own layout, bound to holder [`HOLDER`] with a jobs cap of 1, and the fixture's
+//! to it in git's own layout, the lane, with a jobs cap of 1, and the fixture's
 //! own folders and package. The facts reader is the production one made fixture-only
 //! ([`GitFactsReader::fixture_job_only`]), so the submit check and the dispatch recheck read real
 //! files. The submit check needs that worktree's own build folder on the build volume, so the
@@ -103,8 +102,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::config::{
-    Assignment, Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, DEFAULT_OPEN_FILES,
-    DEFAULT_WAITING_LIMIT_SECS, RunEnv, check_path, check_tool_path, valid_sha256,
+    Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, DEFAULT_OPEN_FILES, DEFAULT_WAITING_LIMIT_SECS,
+    RunEnv, check_path, check_tool_path, valid_sha256,
 };
 use super::durable;
 use super::facts::GitFactsReader;
@@ -113,7 +112,7 @@ use super::fixture_runner::{
 };
 use super::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refused};
 use super::lock_slots::LockSlots;
-use super::protocol::{self, Client, Op, Reply, exit};
+use super::protocol::{self, Client, Op, Reply, Requester, exit};
 use super::request::own_build_folder;
 use super::service::{
     self, Completion, Parts, PrivateService, Runner, Slots, StartError, StartRun,
@@ -147,10 +146,6 @@ pub const SERVICE_KEYS: [&str; 8] = [
     "git_common_dir",
 ];
 
-/// The one holder, bound to the command's own worktree.
-pub const HOLDER: &str = "demo";
-/// The session the one credential names.
-pub const SESSION: &str = "demo-client";
 /// The fresh folder's name starts so; the rest is random.
 pub const FRESH_PREFIX: &str = "hq-demo-";
 /// The fixture build's own line that the output tail must hold.
@@ -162,8 +157,8 @@ const KEYS_RUN: [&str; 2] = ["serve-fixture-1", "serve-fixture-2"];
 const NOTICE_CARD: &str = "serve-fixture";
 /// What the submit names; the fixture runner runs its own job whatever it says.
 const ARGV: [&str; 6] = ["cargo", "build", "--locked", "--lib", "-p", "hq-fixture"];
-/// Satisfies the service config's check (Python 3.14 first); the fixture job sets its own PATH.
-const SERVICE_PATH: &str = "/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin";
+/// The service config's PATH; the fixture job sets its own.
+const SERVICE_PATH: &str = "/usr/bin:/bin";
 /// The worktree's cargo config as the repository tracks it.
 const TRACKED: &str = concat!(
     "include = [{ path = \"../.hylla/cargo-build.toml\", optional = true }]\n\n",
@@ -379,7 +374,7 @@ struct Places {
     main: PathBuf,
     /// The worktree's admin folder in that git folder.
     admin: PathBuf,
-    /// The worktree bound to [`HOLDER`]; its folder name is the fresh folder's.
+    /// The lane's worktree; its folder name is the fresh folder's, and the lane's holder.
     lane: PathBuf,
     /// The worktree's own build folder on the build volume.
     build_folder: PathBuf,
@@ -435,38 +430,17 @@ enum Ending {
     Stopped { failed: Vec<String> },
 }
 
-/// The issuer of one demo: it accepts the one credential it minted and no other.
-struct DemoIssuer {
-    token: String,
-}
+/// The issuer of one demo: no operator exists here, so it accepts no credential.
+struct NoCredentials;
 
-impl DemoIssuer {
-    /// The issuer and its one credential, random, in memory only.
-    fn mint() -> io::Result<(Self, Credential)> {
-        let token = random_hex(32)?;
-        let credential = Credential::new(token.clone());
-        Ok((Self { token }, credential))
+impl Issuer for NoCredentials {
+    fn verify(&self, _credential: &Credential) -> Result<Principal, Refused> {
+        Err(Refused("serve-fixture accepts no credential".into()))
     }
 }
 
-impl Issuer for DemoIssuer {
-    fn verify(&self, credential: &Credential) -> Result<Principal, Refused> {
-        if credential.expose() == self.token {
-            Ok(Principal {
-                session_id: SESSION.into(),
-                holder: HOLDER.into(),
-                grant: None,
-            })
-        } else {
-            Err(Refused(
-                "serve-fixture's issuer accepts only the one credential it minted".into(),
-            ))
-        }
-    }
-}
-
-/// The grant check of one demo. Its issuer binds no grant, so the service never asks it; a grant
-/// it is asked about anyway is refused.
+/// The grant check of one demo. A lane has no grant, so the service never asks it; a grant it is
+/// asked about anyway is refused.
 struct NoDemoGrants;
 
 impl GrantCheck for NoDemoGrants {
@@ -708,14 +682,7 @@ fn prepare(
         cargo: p.fresh.join("no-such-cargo"),
         node_bin: p.fresh.join("no-such-node-bin"),
         ci_jobs: Vec::new(),
-        holders: BTreeMap::from([(HOLDER.to_string(), p.lane.clone())]),
-        notices: BTreeMap::from([(
-            HOLDER.to_string(),
-            Assignment {
-                session: SESSION.into(),
-                card: NOTICE_CARD.into(),
-            },
-        )]),
+        lane_notice_card: NOTICE_CARD.into(),
         fixture_rustc: Some(config.fixture_rustc.clone()),
         fixture_rustc_sha256: Some(config.fixture_rustc_sha256.clone()),
         fixture_cargo_sha256: Some(config.fixture_cargo_sha256.clone()),
@@ -811,10 +778,6 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
         Err(e) if fixture_runner::is_uncertain(&e) => return Ending::Uncertain(e),
         Err(e) => return before_start(e, &receipts),
     };
-    let (issuer, credential) = match DemoIssuer::mint() {
-        Ok(minted) => minted,
-        Err(e) => return before_start(format!("cannot mint the credential: {e}"), &receipts),
-    };
     let runner = Arc::new(CountingRunner {
         fixture: FixtureRunner::new(job).with_child_log(Arc::clone(&receipts) as Arc<dyn ChildLog>),
         starts: Mutex::default(),
@@ -826,7 +789,7 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
         runner: Arc::clone(&runner) as Arc<dyn Runner>,
         slots: Arc::clone(&slots) as Arc<dyn Slots>,
         facts: Arc::new(facts),
-        issuer: Arc::new(issuer),
+        issuer: Arc::new(NoCredentials),
         grant_check: Arc::new(NoDemoGrants),
         peer_uid: None,
         status_every: protocol::STATUS_EVERY,
@@ -855,15 +818,7 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
             failed.push(format!("the run of {key} was not submitted: {why}"));
             break;
         }
-        let (id, heard) = one_run(
-            &service,
-            &credential,
-            &lane,
-            key,
-            n == 0,
-            &mut failed,
-            remains,
-        );
+        let (id, heard) = one_run(&service, &lane, key, n == 0, &mut failed, remains);
         // An id the store gave again is a failure already; its checks ran with its first run.
         let id = match id {
             Some(id) if ids.contains(&id) => {
@@ -1008,21 +963,20 @@ pub(super) fn stop_then_read(
 /// run's end was heard.
 fn one_run(
     service: &PrivateService,
-    credential: &Credential,
     checkout: &Path,
     key: &str,
     first: bool,
     failed: &mut Vec<String>,
     remains: &mut Vec<String>,
 ) -> (Option<RunId>, bool) {
-    let id = match submit(service, credential, checkout, key, first, remains) {
+    let id = match submit(service, checkout, key, first, remains) {
         Ok(id) => id,
         Err(e) => {
             failed.push(e);
             return (None, false);
         }
     };
-    match result(service, credential, id, remains) {
+    match result(service, checkout, id, remains) {
         Ok(reply) => {
             let Reply::RunResult { run } = &reply else {
                 failed.push(format!("the result of {id} came as {reply:?}"));
@@ -1160,7 +1114,6 @@ fn before_start(why: String, receipts: &Receipts) -> Ending {
 /// its thread joined either way.
 fn submit(
     service: &PrivateService,
-    credential: &Credential,
     checkout: &Path,
     key: &str,
     first: bool,
@@ -1170,7 +1123,7 @@ fn submit(
     let submitted = (|| {
         if first {
             match client.call(&Op::List {
-                credential: credential.clone(),
+                from: Requester::Checkout(checkout.to_path_buf()),
             }) {
                 Ok(Reply::List { .. }) => println!("serve-fixture: ready"),
                 Ok(other) => {
@@ -1184,8 +1137,6 @@ fn submit(
             }
         }
         let op = Op::Submit {
-            credential: credential.clone(),
-            holder: HOLDER.into(),
             key: key.into(),
             checkout: checkout.to_path_buf(),
             argv: ARGV.iter().map(|a| a.to_string()).collect(),
@@ -1210,14 +1161,15 @@ fn submit(
 /// result. The connection is closed and its thread joined either way.
 fn result(
     service: &PrivateService,
-    credential: &Credential,
+    checkout: &Path,
     id: RunId,
     remains: &mut Vec<String>,
 ) -> Result<Reply, String> {
     let (mut client, conn) = connect(service, remains)?;
+    let from = Requester::Checkout(checkout.to_path_buf());
     let read = (|| {
         let end = client
-            .wait(credential, id, Some(WAIT_SECS), |progress| {
+            .wait(&from, id, Some(WAIT_SECS), |progress| {
                 if let Reply::Waiting { id, state, hold } = progress {
                     match hold {
                         Some(hold) => eprintln!("serve-fixture: {id} {state}: {hold}"),
@@ -1230,7 +1182,7 @@ fn result(
             return Err(format!("the wait on {id} ended with {end:?}"));
         }
         match client.call(&Op::RunResult {
-            credential: credential.clone(),
+            from: from.clone(),
             id,
         }) {
             Ok(reply @ Reply::RunResult { .. }) => Ok(reply),
@@ -1592,22 +1544,13 @@ mod tests {
     }
 
     #[test]
-    fn the_issuer_accepts_its_one_credential_and_refuses_any_other() {
-        let (issuer, credential) = DemoIssuer::mint().unwrap();
-        assert_eq!(
-            issuer.verify(&credential).unwrap(),
-            Principal {
-                session_id: SESSION.into(),
-                holder: HOLDER.into(),
-                grant: None,
-            }
-        );
-        let (_, other) = DemoIssuer::mint().unwrap();
-        assert_ne!(other, credential);
-        assert!(issuer.verify(&other).is_err());
-        assert!(issuer.verify(&Credential::new("made-up")).is_err());
-        let shown = format!("{credential:?}");
-        assert!(!shown.contains(credential.expose()), "{shown}");
+    fn the_issuer_refuses_every_credential() {
+        for text in ["made-up", ""] {
+            assert!(
+                NoCredentials.verify(&Credential::new(text)).is_err(),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -1809,11 +1752,14 @@ mod tests {
         let receipts = Receipts::new(receipt_dir.path().to_path_buf(), "0123456789abcdef".into());
         // A probe started and never reaped, then a later step fails as not started.
         receipts.started(&child("rustc -V", 81)).unwrap();
-        let ending = before_start("cannot mint the credential: no entropy".into(), &receipts);
+        let ending = before_start(
+            "the private service did not start: no entropy".into(),
+            &receipts,
+        );
         let Ending::Uncertain(why) = &ending else {
             panic!("an unresolved child still ended not started");
         };
-        assert!(why.contains("cannot mint the credential"), "{why}");
+        assert!(why.contains("the private service did not start"), "{why}");
         assert!(why.contains("pid 81") && why.contains("no reap"), "{why}");
         let kept = kept_in(root.path());
         let fresh = kept.places.fresh.clone();
@@ -1822,7 +1768,10 @@ mod tests {
 
         // Control: with every child accounted for, the same failure removes the folders.
         let resolved = Receipts::new(receipt_dir.path().join("none"), "0123456789abcdef".into());
-        let ending = before_start("cannot mint the credential: no entropy".into(), &resolved);
+        let ending = before_start(
+            "the private service did not start: no entropy".into(),
+            &resolved,
+        );
         assert!(matches!(ending, Ending::NotStarted(_)));
         let kept = kept_in(root.path());
         let fresh = kept.places.fresh.clone();

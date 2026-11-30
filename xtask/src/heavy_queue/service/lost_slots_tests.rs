@@ -3863,7 +3863,6 @@ fn the_attested_reconciles_refusal_points_to_held_when_the_search_names_no_folde
         recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
         "{recorded:?}"
     );
-    h.config.holders.remove("ada");
     h.restart();
 
     h.slots.state.lock().unwrap().find_fails = true;

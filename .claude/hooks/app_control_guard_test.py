@@ -4,7 +4,8 @@ included. It must be wired in the tracked settings, for the shell and for every 
 tool.
 
 For Bash it also runs the launch rules of launch_guard.py: no app brought to the front, no app
-program run from a shell, no graphify git hook, and none of the developer's simulators. Each
+program run from a shell, no graphify git hook, none of the developer's simulators, and worktrees
+changed only through the lane tool. Each
 refusal must name its rule, and ordinary commands that only mention these words must pass.
 
 Paths are judged as the shell and the tools open them, so most cases run against a real data
@@ -68,6 +69,7 @@ OPEN_RULE = "open in the background"
 APP_RULE = "no app program from a shell"
 HOOK_RULE = "no graphify git hook"
 SIM_RULE = "never his simulators"
+LANE_RULE = "only through the lane tool"
 UDID = "0A1B2C3D-4E5F-4071-8293-A4B5C6D7E8F9"
 
 # (command, the rule its refusal must name)
@@ -145,6 +147,58 @@ LAUNCH_DENIED = [
     ("uv tool run graphify hook install", HOOK_RULE),
     ("uv run --with graphify graphify hook install", HOOK_RULE),
     ("uvx --from graphify graphify hook install", HOOK_RULE),
+    ("wt switch --create feature", LANE_RULE),
+    ("wt switch pr:12", LANE_RULE),
+    ("wt remove", LANE_RULE),
+    ("wt merge main", LANE_RULE),
+    ("wt step commit", LANE_RULE),
+    ("wt step copy-ignored feature", LANE_RULE),
+    ("wt hook pre-start", LANE_RULE),
+    ("wt hook show", LANE_RULE),
+    ("wt config approvals add", LANE_RULE),
+    ("wt config approvals clear", LANE_RULE),
+    ("wt config shell install", LANE_RULE),
+    ("wt config create --project", LANE_RULE),
+    ("wt config state clear", LANE_RULE),
+    ("wt select", LANE_RULE),
+    # An alias or any subcommand worktrunk adds later is refused until it is read.
+    ("wt my-alias", LANE_RULE),
+    ("wt", LANE_RULE),
+    ("wt -y remove /x/lanes/wt-a", LANE_RULE),
+    # A global option's value is no subcommand: here `list` is the directory.
+    ("wt -C list remove", LANE_RULE),
+    ("wt --config-set list.full=true switch x", LANE_RULE),
+    # `-x` may take `--help` as its value, so this is no help form.
+    ("wt switch -x --help feature", LANE_RULE),
+    ("env WORKTRUNK_VERBOSE=1 wt switch x", LANE_RULE),
+    ("A=1 wt remove", LANE_RULE),
+    ("/opt/homebrew/bin/wt remove", LANE_RULE),
+    ("WT remove", LANE_RULE),
+    ("command wt switch x", LANE_RULE),
+    ("sh -c 'wt switch x'", LANE_RULE),
+    ("bash -c \"cd /x && wt remove\"", LANE_RULE),
+    ("cd /x && wt remove", LANE_RULE),
+    ("true; wt merge", LANE_RULE),
+    ("wt list || wt remove", LANE_RULE),
+    ("echo y | wt remove", LANE_RULE),
+    ("(wt remove)", LANE_RULE),
+    ("echo $(wt switch x)", LANE_RULE),
+    ("echo feature | xargs wt", LANE_RULE),
+    ("echo feature | xargs wt --help", LANE_RULE),
+    ("git worktree add ../x", LANE_RULE),
+    ("git worktree remove ../x", LANE_RULE),
+    ("git worktree move ../x ../y", LANE_RULE),
+    ("git worktree prune", LANE_RULE),
+    ("git worktree lock ../x", LANE_RULE),
+    ("git worktree repair", LANE_RULE),
+    ("git -C /x worktree add y", LANE_RULE),
+    ("git -c core.x=1 --no-pager worktree remove y", LANE_RULE),
+    ("git --git-dir=/x/.git worktree prune", LANE_RULE),
+    ("/usr/bin/git worktree add y", LANE_RULE),
+    ("env A=1 git worktree add y", LANE_RULE),
+    ("sh -c 'git worktree add y'", LANE_RULE),
+    ("cd /x && git worktree remove y", LANE_RULE),
+    ("git worktree list | xargs git worktree remove", LANE_RULE),
 ]
 
 # (command, words its refusal must hold): refusals of the launch rules as a whole.
@@ -207,6 +261,42 @@ LAUNCH_ALLOWED = [
     " refused\nEOF",
     "gh pr create --title t --body \"$(cat <<'EOF'\nopen -a X is refused; graphify hook install"
     " too\nEOF\n)\"",
+    "wt list",
+    "wt list --format json",
+    "wt -C /x/lanes/wt-a list --full",
+    "wt --help",
+    "wt -h",
+    "wt --version",
+    "wt -V",
+    "wt switch --help",
+    "wt step commit -h",
+    "wt config approvals --help",
+    "wt config show",
+    "wt config show --full --format json",
+    "wt config approvals list",
+    "/opt/homebrew/bin/wt list",
+    "env A=1 wt list | rg main",
+    "sh -c 'wt list'",
+    "cd /x && wt list",
+    "git worktree list",
+    "git worktree list --porcelain",
+    "git -C /x worktree list",
+    "git worktree",
+    "git worktree add -h",
+    "git worktree --help",
+    "git help worktree",
+    "command -v wt",
+    "which wt",
+    # Words that only hold `wt` or `worktree` run no worktrunk.
+    "swt switch x",
+    "ls /x/lanes/wt-batch3",
+    "cat .config/wt.toml",
+    "grep wt file",
+    "rg -n 'wt switch' docs",
+    "echo wt remove",
+    "git log --grep 'git worktree add'",
+    "git commit -m 'wt remove is refused'",
+    "/Volumes/HyllaBuild/lane-bin/lane cut --as orch --for b feature",
 ]
 
 

@@ -14,8 +14,8 @@
 
 use super::{
     ADMISSION_FAILED, ALL_SLOTS_LOST, CANCELLED, CANCELLED_BY_OPERATOR, CANCELLED_QUEUED,
-    DISPATCH_REFUSED, DROPPED, END_UNRECORDED, LOST_START, OVER_BOUND, SCHEDULER_DOWN,
-    SPAWN_NOT_ATTEMPTED, START_FAILED,
+    DISPATCH_REFUSED, DROPPED, END_UNRECORDED, LOST_START, OVER_BOUND, QUIT_DRAINING, QUIT_FORCED,
+    SCHEDULER_DOWN, SPAWN_NOT_ATTEMPTED, START_FAILED,
     lost_slots::{CLAIMS_UNREAD, OTHERS_PAST_LIMIT, OTHERS_PAST_LIMIT_HELD},
 };
 use crate::heavy_queue::command_runner;
@@ -31,7 +31,7 @@ use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 pub(super) const DETAIL: &str = "the operator's audit log has the detail";
 
 /// Every reason the service stores that is a whole fixed text.
-const FIXED: [&str; 42] = [
+const FIXED: [&str; 44] = [
     ADMISSION_FAILED,
     ALL_SLOTS_LOST,
     CLAIMS_UNREAD,
@@ -44,6 +44,8 @@ const FIXED: [&str; 42] = [
     END_UNRECORDED,
     LOST_START,
     OVER_BOUND,
+    QUIT_DRAINING,
+    QUIT_FORCED,
     SCHEDULER_DOWN,
     SPAWN_NOT_ATTEMPTED,
     START_FAILED,
@@ -171,8 +173,8 @@ pub(super) fn tell_ends(store: &Store, principal: &Principal, records: &mut [Rec
 }
 
 /// Gives each notice in `records` the session and card of `principal`'s holder's assignment in
-/// `config`, or empty ones when it has none, in place of what the notices file stored: an older
-/// service's file is not checked. A principal with a grant is handed only notices of runs
+/// `config` ([`Config::assignment`]), in place of what the notices file stored: an older service's
+/// file is not checked. A principal with a grant is handed only notices of runs
 /// submitted under a grant of the same authority, which this service addressed to the run's
 /// submitting session on the grant's card, so their stored address stands.
 pub(super) fn address(config: &Config, principal: &Principal, records: &mut [Record]) {
@@ -182,10 +184,7 @@ pub(super) fn address(config: &Config, principal: &Principal, records: &mut [Rec
     let assignment = config.assignment(&principal.holder);
     for record in records {
         let event = &mut record.event;
-        (event.session, event.card) = match assignment {
-            Some(assignment) => (assignment.session.clone(), assignment.card.clone()),
-            None => (String::new(), String::new()),
-        };
+        (event.session, event.card) = (assignment.session.clone(), assignment.card.clone());
     }
 }
 
