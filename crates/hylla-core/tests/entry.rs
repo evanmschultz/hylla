@@ -97,8 +97,7 @@ fn a_copy_of_this_binary_runs_a_daemon_here() {
 
 /// The test harness's arguments that make a copy of this binary run [`DAEMON_TEST`] alone as
 /// `entry`. The harness takes whatever follows them as test name filters, and with `--exact`
-/// they match no test. On macOS the daemon starts itself again in place with its hidden flag
-/// added at the end of this line, and the harness reads that flag as one more filter.
+/// they match no test.
 fn harness_args(entry: &str) -> [&str; 6] {
     ["--exact", DAEMON_TEST, "--nocapture", "--", ROLE, entry]
 }
