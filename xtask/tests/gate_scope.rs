@@ -140,12 +140,12 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
     let narrow = f.shell(&f.base, &a);
     assert!(narrow.runs_tests);
     assert_eq!(
-        narrow.packages, "--workspace -E package(=a) --no-tests=warn",
+        narrow.packages, "--workspace -E (package(=a)) & not group(=timing) --no-tests=warn",
         "{}",
         narrow.packages
     );
     // The run's flake ledger, as `gate-flakes` writes it: the record names its flake and the load
-    // it ran under (DL-600).
+    // it ran under.
     let flakes = tempfile::tempdir().unwrap();
     let flake = "playwright.config.ts [desktop-1280x800] › a.spec.ts › t";
     let load = "first failure load1 40.00 load5 30.00; re-run 1 load1 9.00 load5 20.00";
@@ -212,7 +212,8 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
     assert_ne!(wider.scope, narrow.scope);
     assert!(wider.runs_tests, "{}", wider.reason);
     assert_eq!(
-        wider.packages, "--workspace -E package(=a) | package(=b) --no-tests=warn",
+        wider.packages,
+        "--workspace -E (package(=a) | package(=b)) & not group(=timing) --no-tests=warn",
         "{}",
         wider.packages
     );

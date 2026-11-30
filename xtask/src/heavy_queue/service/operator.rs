@@ -125,6 +125,9 @@ impl Shared {
         if self.stopping.load(Ordering::SeqCst) {
             return Ok(self.deny(&fields, STOPPING.into()));
         }
+        if !inner.quit.serving() {
+            return Ok(self.deny(&fields, QUIT_DRAINING.into()));
+        }
         self.refresh_operator(inner);
         if let Some(active) = &inner.operator {
             let denied = Denied {
@@ -253,7 +256,10 @@ impl Shared {
             return;
         };
         let (id, job, form) = (*id, job.clone(), form.clone());
-        if self.stopping.load(Ordering::SeqCst) || !self.scheduler_up.load(Ordering::SeqCst) {
+        if self.stopping.load(Ordering::SeqCst)
+            || !self.scheduler_up.load(Ordering::SeqCst)
+            || !inner.quit.serving()
+        {
             return;
         }
         let Some(declared) = self.config.operator_jobs.get(&job) else {
@@ -1277,16 +1283,25 @@ impl Shared {
     }
 
     /// Sends the running operator job `id`'s group its one SIGTERM for `actor`, or says why not.
-    /// An operator's act also arms the job's one SIGKILL after the grace, once the program has had
-    /// its one SIGTERM ([`JobControl::terminate_for_operator`]). It takes the service's lock, then
-    /// the job's, and audits after it lets both go.
+    /// An operator's act also arms the job's one SIGKILL after the grace
+    /// ([`Shared::stop_job_armed`]); the console's typed `stop-job` arms none.
     pub(super) fn stop_job_by(&self, id: RunId, actor: Actor<'_>) -> Stopped {
+        self.stop_job_armed(id, actor, matches!(actor, Actor::Operator(_)))
+    }
+
+    /// [`Shared::stop_job_by`], which with `kill` also arms the job's one SIGKILL after the
+    /// grace, once the program has had its one SIGTERM
+    /// ([`JobControl::terminate_for_operator`]): an operator's act, and the console's force
+    /// quit, which leaves no job running with no service to own it. It takes the service's lock,
+    /// then the job's, and audits after it lets both go.
+    pub(super) fn stop_job_armed(&self, id: RunId, actor: Actor<'_>, kill: bool) -> Stopped {
         let inner = self.lock();
         let (stop, control) = match stop_plan(&inner, id) {
             Ok((_, control)) => {
-                let stop = match actor {
-                    Actor::Operator(_) => control.terminate_for_operator(actor.intent(json!({}))),
-                    Actor::Console => control.terminate(actor.stop_by()),
+                let stop = if kill {
+                    control.terminate_for_operator(actor.intent(json!({})))
+                } else {
+                    control.terminate(actor.stop_by())
                 };
                 (stop, Some(control))
             }

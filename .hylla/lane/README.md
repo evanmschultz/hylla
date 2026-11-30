@@ -17,7 +17,7 @@ boundary. The tool cannot see whether a helper (subagent) calls it. A helper nev
 
 ## Who may run what
 
-| Name | status | commit | cut, own, sync, release |
+| Name | status | commit | cut, own, sync, release, land, commit --conclude-merge |
 |---|---|---|---|
 | an orch: `orch`, or `orch` followed by digits | yes | yes, in any lane | yes, on any worktree |
 | anyone else | yes | only in the lane recorded as theirs | no |
@@ -35,7 +35,15 @@ Nobody commits on `main` or in the main checkout.
   staged outside them refuses. With no path, changes to tracked files are staged, and untracked
   files refuse. Put `--` before a path that starts with `-`. Paths are literal: `*` and `:/`
   name files, not patterns. A lane in the middle of a merge, rebase, cherry-pick, revert or bisect
-  refuses. Git's hooks run. Running it again after a lost reply prints the commit it made.
+  refuses; a merge's refusal names `--conclude-merge`. Git's hooks run. Running it again after a
+  lost reply prints the commit it made.
+- `lane commit --as <orch> --conclude-merge`: orch only. In a lane where a merge is in progress
+  (`MERGE_HEAD` exists), with every conflict resolved and staged, it makes the merge commit with
+  git's own merge message, its commented conflict list stripped. It takes no `-m` and no paths;
+  it stages nothing, so stage each resolved file with `git add` first. It refuses when no merge
+  is in progress, and when unmerged paths remain, naming them. Never on `main` or in the main
+  checkout. Running it again after it made the commit refuses as no merge is in progress; the
+  merge commit is then HEAD.
 - `lane cut --as <orch> --for <builder> <branch> [--slot <absolute path>]`: fetches `origin` and
   starts `<branch>` at `origin/main`, with no upstream. With `--slot`, the branch starts in that
   standing worktree; the slot must be clean, not busy, not main or the gate, and its HEAD must be
@@ -51,11 +59,71 @@ Nobody commits on `main` or in the main checkout.
   only fast-forwards. A lane with uncommitted changes to tracked files, an operation in progress,
   no branch, or the gate's checkout while its round runs is skipped and named. A conflict is
   aborted, so the lane is as it was, and named. Merge commits take git's own message.
+- `lane sync --as <orch> --keep-conflict <absolute path>`: the same for that one lane, never
+  with `--lane` or `--all`, but a conflict is not aborted: the merge stays in progress and the
+  line names every conflicting file. Resolve and stage each, then run
+  `lane commit --as <orch> --conclude-merge` in the lane. The exit code is 3 while the conflict
+  is kept.
 - `lane release --as <orch> <absolute path>`: removes a lane with
   `wt remove <path> --foreground --yes`, never with `--force` or `-D`. It refuses the main
   checkout, the gate's checkout, a lane with any change (untracked files too), a HEAD no branch
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
+- `lane land --as <orch> [--docs-only]`: lands the lane's HEAD (H) on `main` through a pull
+  request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
+  files included, have a branch that is not `main`, and not be the main checkout. The steps:
+  1. Read `origin`'s URL as `host/owner/name`; every gh call passes it as `--repo`, so gh never
+     picks another remote. Fetch `origin`. If `origin/main` holds H already, print the merged pull request whose head
+     is H (`already landed H as M (#N)`), or `already in origin/main: H`, and stop.
+  2. The proof: check that the main checkout is on `main`, at or behind `origin/main`, with no
+     change to a tracked file anywhere and no untracked file under `xtask/`, `.hylla/launcher/`,
+     `crates/` or `.cargo/`, where xtask builds from; else it refuses. An untracked file
+     elsewhere, like a root `pnpm-lock.yaml`, does not refuse. Then in the main
+     checkout, never the lane, run
+     `cargo run --locked --quiet --package xtask -- gate-proof [--docs-only] H`, so a branch never
+     judges itself. That cargo runs without `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
+     `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC_WRAPPER` and `RUSTC` from the caller, so it
+     builds as a plain cargo in the main checkout does. Only exit 0 with one line `gate-proof: landable H ...` (or
+     `gate-proof: docs-only H <n> path(s)`, n above 0) goes on. Its exit 1 for H refuses with the
+     reason; any other answer fails. Without `--docs-only`, xtask wants the changed-job receipt
+     for H's exact tree, a tested base that H holds, and an `origin/main` that moved from that
+     base by docs or rules alone. It refuses while the gate's e2e job holds its mark
+     (`gate-e2e-running` beside the gate's build folder). That mark spans the e2e job only, not
+     the whole round; a landing during the round's other jobs moves main, and the round's own
+     receipt then fails the base check. A gate checkout whose `.hylla/cargo-build.toml` names no
+     build folder refuses too, since its mark cannot be found. With `--docs-only` it answers during the e2e job too, as
+     AGENTS.md lands docs and rules also while a gate round runs. With `--docs-only`, every
+     path that differs from `origin/main` must be a docs or rules path: `AGENTS.md`,
+     `constitutions/hylla.json`, a skill's `SKILL.md`, or a prose `.md` no test reads (xtask's
+     `receipt_docs_path`). No changed path is not docs only. The install script alone
+     (`scripts/stable-install.sh` and its test file) has no route through `lane land` yet: it is
+     refused as not docs only, and lands by hand as AGENTS.md says.
+  3. Push H to `origin`'s branch by its hash, unless the branch is H already. A remote branch with
+     commits H does not hold refuses; the push is never forced. If a pre-push hook is installed,
+     git runs it.
+  4. Pick the pull request by head commit, never by the first row: a merged or open one from this
+     repository whose head is H, else a new one (`gh pr create`, title the commit's subject). One
+     closed for H refuses, and so does an open one from the branch that shows another head.
+  5. Check the pull request targets `main` and shows H, fetch, check the main checkout again, read
+     `origin/main` (P), ask for the proof again, and read `origin/main` again: if it moved during
+     the proof, as another session's fetch can move it, it refuses. Then read the pull request again: it must still show H, and its
+     `baseRefOid` must be the `origin/main` P just proven (an empty one refuses). Then
+     `gh pr merge N --merge --match-head-commit=H`.
+  6. Check the pull request reads merged with head H, and that `origin/main` holds a merge commit
+     M whose second parent is H and whose first parent is P. If main moved on GitHub between the
+     proof and the merge, M sits on another base: the merge cannot be undone, so it fails loudly
+     and the log keeps the error. A main that moves during `gh pr merge` is detected after the
+     fact, not prevented. If the merge only armed auto-merge (pending required checks), it turns
+     auto-merge off with `gh pr merge N --disable-auto` and fails, so nothing lands unproven
+     later. Print `landed H as M (#N)`.
+
+  Each step reads the state first and skips a write already done, so a second run after a lost
+  reply repeats none. It never deletes a branch, never passes `--admin` or `--auto`, and never
+  forces a push. gh runs with prompts and update checks off; every value goes as `--flag=value`.
+  The proof's `cargo run` builds the main checkout's xtask when it is stale: that is a cargo build
+  outside the run service. A repository with required checks cannot land through `lane land`:
+  each run arms the merge, turns it off and fails. A required merge queue is not handled and not
+  verified: `lane land` must not be used on a repository with one.
 
 ## The log
 
@@ -68,9 +136,11 @@ repository is it the worktree on `main` (`git worktree list`). `.gitignore` igno
 
 A line holds: `schema` (1), `at` (the start, UTC), `as` (the `--as` name, or null for `status`),
 `command`, `lane` and `branch` (where it ran), `target` (what else it acts on: a path, a branch
-and builder, or `all`), `result` (`done`, `partial`, `refused` or `failed`), `refusal` (its
+and builder, `all`, `<path> keep-conflict` for a sync that keeps a conflict, `conclude-merge`
+for a commit that concludes a merge, or `docs-only` for a land), `result` (`done`, `partial`, `refused` or `failed`), `refusal` (its
 variant name as `kind`, and its `sentence`), `error` (a failure's first line, at most 400
-characters), `commit` (the commit `lane commit` made or found) and `ms`.
+characters), `commit` (the commit `lane commit` made or found, the merge commit `--conclude-merge` made, or the merge commit `lane land` made or found),
+`pr` (the pull request `lane land` merged or found) and `ms`.
 
 Each line is one `write` call on a file opened in append mode, so two calls at once never tear a
 line. A log that cannot be written is one stderr line, `lane: log not written: <why>`, and never
@@ -87,8 +157,12 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 0: done.
 - 1: a real failure; the message names the command that failed.
 - 2: a usage error.
-- 3: `sync` skipped or aborted at least one lane; each is named.
-- 77: refused by a rule, the same code the run service uses for a denial. The message is one
+- 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named.
+- 77: refused by a rule, the same code the run service uses for a denial. For `land` that
+  includes a missing proof, a change that is not docs only, a main checkout not ready to run the
+  proof, a diverged remote branch, a pull request that is closed, on another base or shows another
+  head, several open pull requests from the branch, an `origin/main` that moved during the proof,
+  and a GitHub `main` other than the one just proven. The message is one
   sentence that says what to do instead. Never retry with plain git.
 
 ## Install
@@ -107,5 +181,9 @@ install -m 0755 <the lane's build folder>/release/lane /Volumes/HyllaBuild/lane-
 
 The tests build a temp repository laid out like this machine's (a bare root, `main` as a worktree,
 lanes made by real worktrunk, a bare `origin`), and run every command with a cleared environment
-inside it. A stub `wt` on PATH logs each call and hands it to the real worktrunk. Nothing reaches
-the real lanes, the real repository or GitHub.
+inside it. A stub `wt` on PATH logs each call and hands it to the real worktrunk. The land tests
+put a stub `gh` and a stub `cargo` on PATH and prove first that PATH finds them: the stub `gh`
+keeps pull requests as files and merges through a seed clone into the bare `origin`, and the stub
+`cargo` prints the proof line the test wrote. Origin's URL reads as a GitHub repository and
+`insteadOf` sends git to the bare `origin`; the stub `gh` refuses any call without that `--repo`. `GH_CONFIG_DIR` is a temp folder and `GH_HOST` an
+invalid host. Nothing reaches the real lanes, the real repository, the network or GitHub.

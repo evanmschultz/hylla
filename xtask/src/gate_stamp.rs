@@ -310,8 +310,15 @@ pub fn record_scoped(
     Ok(Some(stamp.path))
 }
 
-fn version_probe(root: &Path, program: &str, args: &[&str]) -> std::process::Command {
-    let mut command = std::process::Command::new(program);
+fn version_probe(root: &Path, program: &str, args: &[&str]) -> Result<std::process::Command> {
+    // The lint steps run the pinned CPython, found where they find it, never the first python3.
+    let mut command = if program == "python3" {
+        let found = crate::pinned_python::pinned(root)
+            .map_err(|why| anyhow::anyhow!("gate-stamp: {why}"))?;
+        std::process::Command::new(&found.program)
+    } else {
+        std::process::Command::new(program)
+    };
     command.args(args);
     // pnpm resolves its self-managed version where the frontend commands run.
     // Probing at the repo root can create a new package-manager lockfile.
@@ -320,7 +327,7 @@ fn version_probe(root: &Path, program: &str, args: &[&str]) -> std::process::Com
     } else {
         command.current_dir(root);
     }
-    command
+    Ok(command)
 }
 
 /// Actual executables matter: tracked pins alone do not identify what ran.
@@ -334,7 +341,7 @@ pub(crate) fn recipe_producer(root: &Path) -> Result<serde_json::Value> {
         ("pnpm", vec!["--version"]),
         ("python3", vec!["--version"]),
     ] {
-        let output = version_probe(root, program, &args)
+        let output = version_probe(root, program, &args)?
             .output()
             .with_context(|| format!("gate-stamp: probing actual {program}"))?;
         let version = String::from_utf8(output.stdout)?;
@@ -371,8 +378,47 @@ pub fn completion_identity(root: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"head": head, "tree": tree, "base": base}))
 }
 
+/// Why `doc` is not a schema 1 changed-job receipt for `head`, naming the field; `None` when it
+/// is one. Prune and gate-proof both read receipts through this, so they agree on what counts.
+pub(crate) fn changed_receipt_fault(doc: &serde_json::Value, head: &str) -> Option<String> {
+    let object_id =
+        |s: &str| (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if doc["schema"] != 1 {
+        return Some(format!("has schema {}, not 1", doc["schema"]));
+    }
+    if doc["command"] != "ci-job changed" {
+        return Some(format!(
+            "has command {}, not ci-job changed",
+            doc["command"]
+        ));
+    }
+    if doc["head"].as_str() != Some(head) {
+        return Some(format!("names head {}", doc["head"]));
+    }
+    for key in ["tree", "base"] {
+        if !doc[key].as_str().is_some_and(object_id) {
+            return Some(format!("has {key} {}, not a commit id", doc[key]));
+        }
+    }
+    if !doc["scope"].is_object() {
+        return Some(format!("has scope {}, not an object", doc["scope"]));
+    }
+    if !doc["jobs"].as_array().is_some_and(|jobs| {
+        jobs.iter()
+            .all(|job| job.as_str().is_some_and(|s| !s.is_empty()))
+    }) {
+        return Some(format!("has jobs {}, not a list of job names", doc["jobs"]));
+    }
+    for key in ["quiet_before", "quiet_after"] {
+        if doc[key] != true {
+            return Some(format!("has {key} {}, not true", doc[key]));
+        }
+    }
+    None
+}
+
 /// Only changes to contributor rules or inert documentation may advance the base mid-round.
-fn receipt_docs_path(path: &str) -> bool {
+pub(crate) fn receipt_docs_path(path: &str) -> bool {
     matches!(path, "AGENTS.md" | "constitutions/hylla.json")
         || (path.starts_with(".claude/skills/") && path.ends_with("/SKILL.md"))
         || (path.ends_with(".md")
@@ -383,7 +429,7 @@ fn receipt_docs_path(path: &str) -> bool {
 }
 
 /// Inspect each landing on main, not just the net diff: a later revert cannot hide a code move.
-fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<bool> {
+pub(crate) fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<bool> {
     if !std::process::Command::new("git")
         .args(["merge-base", "--is-ancestor", old, new])
         .current_dir(root)
@@ -1447,9 +1493,9 @@ mod tests {
     #[test]
     fn pnpm_version_probe_uses_the_frontends_package_directory() {
         let root = Path::new("/checkout");
-        let pnpm = version_probe(root, "pnpm", &["--version"]);
+        let pnpm = version_probe(root, "pnpm", &["--version"]).unwrap();
         assert_eq!(pnpm.get_current_dir(), Some(root.join("app").as_path()));
-        let cargo = version_probe(root, "cargo", &["-V"]);
+        let cargo = version_probe(root, "cargo", &["-V"]).unwrap();
         assert_eq!(cargo.get_current_dir(), Some(root));
     }
 

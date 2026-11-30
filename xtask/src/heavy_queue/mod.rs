@@ -6,7 +6,9 @@
 //!
 //! # Verification
 //!
-//! The service's own checks, in this order. Each heavy step goes through `cargo xtask heavy-run`.
+//! The service's own checks, in this order. The run service admits the lines of steps 1 and 5.
+//! Steps 2 to 4 go through `cargo xtask heavy-run`: they need `HQ_FIXTURE_*` keys in the
+//! environment, and the run service refuses those keys.
 //!
 //! 1. `cargo test --locked -p xtask --lib heavy_queue` and
 //!    `cargo test --locked -p xtask --test heavy_queue_service`; then
@@ -37,8 +39,7 @@
 //!    case in it is required: its result must read 0 failed and 0 ignored.
 //! 5. `cargo clippy --locked -p xtask --test heavy_queue_restart -- -D warnings`, then
 //!    `cargo test --locked -p xtask --test heavy_queue_restart -- --nocapture`, by name, on macOS.
-//!    The run service refuses `--nocapture` after `--`, so the test line goes through
-//!    `cargo xtask heavy-run ... --wait --`. No gate round runs it yet. The test reads only a
+//!    No gate round runs it yet. The test reads only a
 //!    `gate-e2e-running` marker inside its own folder, so the gate's real marker does not change
 //!    its result. It attaches a 16 MB disk image of its own with `hdiutil`, stops and restarts a
 //!    real `heavy serve` on one state folder, and detaches the image by the device its attach
