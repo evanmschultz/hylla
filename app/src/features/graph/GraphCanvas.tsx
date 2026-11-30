@@ -35,7 +35,7 @@ import {
   type SelectedFoldControl,
   selectedFoldLabel,
 } from "./useFold";
-import { installZoomCeiling, MAX_ZOOM } from "./zoomCeiling";
+import { installZoomCeiling, MAX_ZOOM, shouldSnapBack } from "./zoomCeiling";
 
 /** Hard ceiling on one layout run. cosmos.gl cools down on its own and fires
  * `onSimulationEnd`; this only bounds a graph whose forces never settle, so the
@@ -309,6 +309,7 @@ export function GraphCanvas({
   const pendingReadyRef = useRef<(() => void) | null>(null);
   // The renderer effect must not re-run when these identities change, so it
   // reaches them through refs rather than through its dependency array.
+  const zoomStartLevelRef = useRef(0);
   const settleLayoutRef = useRef<(() => void) | null>(null);
   const runLayoutRef = useRef<(() => void) | null>(null);
   const readyRaf1Ref = useRef<number | null>(null);
@@ -452,6 +453,11 @@ export function GraphCanvas({
         cosmos.setConfigPartial({ enableSimulation: false });
         // Both preview inspectors leave the same central chain visible.
         cosmos.fitView(FIT_DURATION_MS, comparison ? 0.36 : FIT_PADDING);
+        // The fit clamps only to [0.001, Infinity], so a graph of one point or
+        // a few close ones lands far past the ceiling. The fit is immediate
+        // (FIT_DURATION_MS is 0), so the camera is taken back at once.
+        if (cosmos.getZoomLevel() > MAX_ZOOM)
+          cosmos.setZoomLevel(MAX_ZOOM, 0, false);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -598,6 +604,7 @@ export function GraphCanvas({
           hoveredRef.current = null;
         },
         onZoomStart: (_event, userDriven) => {
+          zoomStartLevelRef.current = cosmos.getZoomLevel();
           const probe = probeRef.current;
           if (!probe || !userDriven) return;
           if (probe.startedAt === null) probe.startedAt = performance.now();
@@ -636,10 +643,13 @@ export function GraphCanvas({
         onZoomEnd: (_event, userDriven) => {
           // A touch pinch never passes the wheel guard, so a zoom the reader
           // leaves past the ceiling is taken back to it, after the gesture.
-          if (userDriven && cosmos.getZoomLevel() > MAX_ZOOM * 1.001) {
+          if (
+            userDriven &&
+            shouldSnapBack(zoomStartLevelRef.current, cosmos.getZoomLevel())
+          ) {
             window.setTimeout(() => {
               if (active)
-                cosmos.setZoomLevel(MAX_ZOOM, motionMs(CEILING_SNAP_MS));
+                cosmos.setZoomLevel(MAX_ZOOM, motionMs(CEILING_SNAP_MS), false);
             }, 0);
           }
           const probe = probeRef.current;

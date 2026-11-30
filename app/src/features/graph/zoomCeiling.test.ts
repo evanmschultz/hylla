@@ -4,6 +4,7 @@ import {
   installZoomCeiling,
   judgeWheel,
   MAX_ZOOM,
+  shouldSnapBack,
   wheelStep,
 } from "./zoomCeiling";
 
@@ -27,6 +28,24 @@ describe("wheelStep", () => {
       0.2,
       12,
     );
+  });
+});
+
+describe("shouldSnapBack", () => {
+  it("gives no snap for a click or pan that ends where it began, above the ceiling", () => {
+    expect(shouldSnapBack(760, 760)).toBe(false);
+  });
+
+  it("snaps a pinch that raised the zoom past the ceiling", () => {
+    expect(shouldSnapBack(30, 55)).toBe(true);
+  });
+
+  it("gives no snap for a zoom out that ends above the ceiling", () => {
+    expect(shouldSnapBack(760, 500)).toBe(false);
+  });
+
+  it("gives no snap within the tolerance of the ceiling", () => {
+    expect(shouldSnapBack(30, MAX_ZOOM * 1.0005)).toBe(false);
   });
 });
 

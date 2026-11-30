@@ -295,8 +295,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(await livePointInvariant(page, pick.id)).toEqual(invariantBefore);
 
     // Click empty stage → selection clears. Target the TOP-CENTER edge: with a
-    // selection active the FE1d detail panel overlays the RIGHT edge (DL-29 FC2
-    // fix — full-width stable canvas), the IngestLauncher owns the bottom-left,
+    // selection active the FE1d detail panel overlays the RIGHT edge (the
+    // detail overlay keeps the canvas full width), the IngestLauncher owns the bottom-left,
     // and the HUD (top-left) is `pointer-events-none`; top-center is empty canvas
     // stage at every viewport, so the click resolves to `clickStage`.
     await page.mouse.click(rootBox.x + rootBox.width * 0.5, rootBox.y + 6);
@@ -655,6 +655,10 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     );
     expect(hovered).toBe(target.id);
     expect(await shownLabels()).toEqual(before);
+    // No selection exists, so a hover pins no label.
+    await expect(
+      page.locator('[data-testid="graph-label"][data-pinned="true"]'),
+    ).toHaveCount(0);
   });
 
   test("keyboard fold control collapses and expands the selected subtree", async ({
@@ -760,7 +764,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
-  // DL-29 FC2 regression: selecting opens the detail overlay without resizing
+  // Regression: selecting opens the detail overlay without resizing
   // the canvas, so the same user-picked pixel stays foldable and expandable.
   test("select then double-click the SAME node folds + expands (canvas stable)", async ({
     page,
@@ -859,7 +863,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       timeout: 8_000,
     });
 
-    // DL-29 FC2 fix-round REGRESSION LOCK: the `md:static` panel is content-height,
+    // Regression lock: the `md:static` panel is content-height,
     // so its own `overflow-y-auto` is inert — the md+ scroll MUST live on the
     // wrapper (parentElement). Assert the wrapper is a height-pinned scroll
     // container: `overflow-y: auto` + clientHeight bounded to the viewport (NOT

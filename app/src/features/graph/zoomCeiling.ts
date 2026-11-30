@@ -4,6 +4,15 @@
  */
 export const MAX_ZOOM = 40;
 
+/**
+ * Whether a zoom gesture that ended should be taken back to the ceiling: only
+ * one that raised the zoom past it. A click or a pan ends a gesture at the
+ * level it began, and a zoom out leaves the reader's own choice alone.
+ */
+export function shouldSnapBack(startLevel: number, endLevel: number): boolean {
+  return endLevel > startLevel && endLevel > MAX_ZOOM * 1.001;
+}
+
 /** What a wheel needs for its zoom step. */
 export interface WheelLike {
   deltaY: number;
