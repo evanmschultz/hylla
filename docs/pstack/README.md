@@ -23,7 +23,7 @@ Hylla skills and nothing loads them by itself.
 ## Hylla's rules win
 
 These texts were written for another setup. Take the idea of each; never follow one of its
-commands where `AGENTS.md`, `.hylla/MACHINE.md` or your role's limits say otherwise. In all six:
+commands where `AGENTS.md` or your role's limits say otherwise. In all six:
 
 - **Commits, pull requests, fetches and worktrees.** The texts say "commit", "one commit each",
   "pull the PR", "PR body", "your own worktree". In Hylla only orch touches main, pull requests,
@@ -40,7 +40,7 @@ commands where `AGENTS.md`, `.hylla/MACHINE.md` or your role's limits say otherw
   between crates is its own piece agreed with orch, and code a person could still want goes only by
   the developer's ruling.
 - **CI and rule tables.** `correct.md` names CI and a rule table in the agent instruction file.
-  Hosted CI is off: the check is the local gate. A rule changes only through
+  Hosted CI holds no merge: the check is the local gate. A rule changes only through
   `constitutions/hylla.json` with the developer's yes. A new lint tool is a new dependency and
   needs his approval.
 - **Names that are not here.** The texts name other pstack skills (`arena`, `in-your-own-words`,

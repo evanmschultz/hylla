@@ -321,17 +321,6 @@ impl Config {
         for entry in self.path.split(':') {
             self.check_tool("path", Path::new(entry))?;
         }
-        // The gate's guard suites need Python 3.14 found first.
-        if !self
-            .path
-            .split(':')
-            .next()
-            .is_some_and(|first| first.contains("python@3.14"))
-        {
-            return Err(
-                "has a `path` whose first folder is not Python 3.14's (python@3.14)".into(),
-            );
-        }
         for name in &self.ci_jobs {
             if !valid_job_name(name) {
                 return Err(format!(
@@ -501,7 +490,7 @@ disk = "/Volumes/HyllaBuild"
 floor_gib = 25
 gate_marker = "/Volumes/HyllaGate/gate-e2e-running"
 state_dir = "/Volumes/HyllaBuild/heavy-queue"
-path = "/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin"
+path = "/opt/local/bin:/usr/bin:/bin"
 cargo = "/opt/cargo/bin/cargo"
 node_bin = "/opt/node/bin"
 ci_jobs = ["lint", "frontend-static"]
@@ -901,7 +890,7 @@ card = "lane-bo"
     #[test]
     fn an_empty_path_list_is_refused() {
         let err = Config::parse(&with(
-            r#"path = "/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin""#,
+            r#"path = "/opt/local/bin:/usr/bin:/bin""#,
             r#"path = """#,
         ))
         .unwrap_err();
@@ -947,16 +936,6 @@ card = "lane-bo"
     }
 
     #[test]
-    fn a_path_without_python_first_is_refused() {
-        let err = Config::parse(&with(
-            r#"path = "/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin""#,
-            r#"path = "/usr/bin:/opt/homebrew/opt/python@3.14/libexec/bin:/bin""#,
-        ))
-        .unwrap_err();
-        assert!(err.contains("python@3.14"), "{err}");
-    }
-
-    #[test]
     fn a_path_in_a_cargo_or_rustup_home_is_refused_naming_its_key() {
         for (from, to, key) in [
             (
@@ -970,8 +949,8 @@ card = "lane-bo"
                 "node_bin",
             ),
             (
-                "path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"",
-                "path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/Users/u/.cargo/bin:/bin\"",
+                "path = \"/opt/local/bin:/usr/bin:/bin\"",
+                "path = \"/opt/local/bin:/Users/u/.cargo/bin:/bin\"",
                 "path",
             ),
         ] {
