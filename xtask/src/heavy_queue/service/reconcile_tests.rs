@@ -271,7 +271,7 @@ fn an_uncertain_end_stays_held_and_the_refusal_says_why() {
     let held = console(&h, "held\n");
     assert!(held.contains("evidence: none recorded"), "{held}");
     assert!(held.contains("reconcile: refused: no proof"), "{held}");
-    // There is no force.
+    // A reconcile has no force.
     let forced = console(&h, &format!("reconcile {a} --force\n{a}\n"));
     assert!(forced.contains("unknown command"), "{forced}");
 
@@ -454,14 +454,22 @@ fn a_read_error_at_a_terminal_ends_the_console_with_that_error() {
 }
 
 #[test]
-fn quit_at_a_terminal_stops_the_service_with_no_further_read() {
+fn quit_at_a_terminal_drains_and_the_console_reads_on_to_its_inputs_end() {
     let h = Harness::start(&["ada"]);
-    let (read, out) = stopped_at(&h, "quit\nheld\n", true);
-    assert_eq!(read, 5, "nothing after quit was read");
-    assert!(!out.contains("scheduler:"), "held never ran: {out}");
+    let lines = "quit\nheld\n";
+    let (read, out) = stopped_at(&h, lines, true);
+    assert_eq!(
+        read,
+        u64::try_from(lines.len()).unwrap(),
+        "the console read on after quit"
+    );
+    assert!(out.contains("scheduler:"), "held ran after quit: {out}");
     let off = events(&h, "console-off");
     assert_eq!(off.len(), 1, "{off:?}");
-    assert_eq!(off[0]["reason"], "the operator quit", "{off:?}");
+    assert_eq!(off[0]["reason"], "the input ended", "{off:?}");
+    let drained = events(&h, "quit-drain");
+    assert_eq!(drained.len(), 1, "{drained:?}");
+    assert_eq!(drained[0]["reason"], "the operator quit", "{drained:?}");
 }
 
 #[test]
@@ -1132,7 +1140,7 @@ fn a_lock_folder_with_no_holder_file_stops_the_attested_reconcile_until_a_person
 }
 
 #[test]
-fn an_ordinary_claim_with_no_slot_whose_holder_left_the_config_is_freed_on_the_operators_word() {
+fn an_ordinary_claim_with_no_slot_of_a_lane_no_config_names_is_freed_on_the_operators_word() {
     let mut h = Harness::start(&["ada", "bo"]);
     h.slots.state.lock().unwrap().panic_take_once = true;
     let a = h.submit("ada", "k1");
@@ -1142,7 +1150,6 @@ fn an_ordinary_claim_with_no_slot_whose_holder_left_the_config_is_freed_on_the_o
         recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
         "{recorded:?}"
     );
-    h.config.holders.remove("ada");
     h.restart();
 
     // The record names no job, so the claim stays an ordinary one and the plain form names the

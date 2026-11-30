@@ -64,13 +64,24 @@ filter = 'package(hylla-foundation)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 threads-required = 4
 
-# TIMING: tests whose verdict depends on wall-clock time, or that come near the 90 s kill when the
-# machine is busy, run one at a time, so one never competes with another for the cores it measures
-# (developer, 2026-11-13). A group bounds its members against each other only; every other
+# Two groups of tests run one at a time, so one never competes with another for the cores it
+# measures (developer, 2026-11-13). A group bounds its members against each other only; every other
 # test still runs beside them. Each filter names exact targets and tests, and
 # `xtask/tests/nextest_groups.rs` fails when one no longer exists in the tree.
+#
+# TIMING: the board cost and speed tests, which seed big boards or long histories and measure a
+# read or a write, and the three measures of the `hylla` program. No gate round runs this group,
+# whatever changed: every round's nextest selection leaves it out (`gate_map::OFF_GATE_GROUP`), so
+# a regression here lands and the next nightly run finds it. `cargo xtask ci-job timing` runs the
+# group by name, and `cargo xtask ci-job nightly` runs it with the real-app tier. The Tauri crate's
+# own `timing` group is not this one and still runs in a round.
+#
+# DEADLINE: tests of a behaviour that has a time limit: the session daemon's open time limits, a
+# dead daemon's typed error, the agent start deadline and stop, the land-forward retry wait, and a
+# search answering while work.db is held. They run in every round that reaches them, one at a time.
 [test-groups]
 timing = { max-threads = 1 }
+deadline = { max-threads = 1 }
 
 # The board-size budgets: the 3500-card read budget and the write cost take 40 to 70 s under load,
 # close to the kill; the 500-card read and the seed check share their fixture.
@@ -78,10 +89,10 @@ timing = { max-threads = 1 }
 filter = 'package(=hylla-work) & binary(=board_size_budget)'
 test-group = 'timing'
 
-# Search timing: each search must answer within 2 s while work.db is held.
+# Deadline: each search must answer within 2 s while work.db is held.
 [[profile.default.overrides]]
 filter = 'package(=hylla-work) & binary(=board_search_held_lock)'
-test-group = 'timing'
+test-group = 'deadline'
 
 # Run delayed-provider and cold/warm search measurements in the timing group.
 [[profile.default.overrides]]
@@ -160,12 +171,12 @@ filter = '''package(=hylla-cli) & (
 )'''
 test-group = 'timing'
 
-# Land-forward retry: it counts rebuilds inside a declared wait, so its verdict is wall-clock time.
+# Deadline: the land-forward retry counts rebuilds inside a declared wait.
 [[profile.default.overrides]]
 filter = 'package(=hylla-work) & kind(lib) & test(=tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared)'
-test-group = 'timing'
+test-group = 'deadline'
 
-# Session daemon timing: the daemon must close a silent or trickling first frame inside a window
+# Deadline: the session daemon must close a silent or trickling first frame inside a window
 # of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
 # within 5 s.
 [[profile.default.overrides]]
@@ -176,16 +187,16 @@ filter = '''package(=hylla-sessions) & (
     ))
     | (binary(=daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang))
 )'''
-test-group = 'timing'
+test-group = 'deadline'
 
-# Agent start: a 1.5 s deadline must fall after the agent's first heartbeat, and its end is judged
-# by a heartbeat file that must not grow for 1 s.
+# Deadline: the agent start's 1.5 s deadline must fall after the agent's first heartbeat, and its
+# end is judged by a heartbeat file that must not grow for 1 s.
 [[profile.default.overrides]]
 filter = '''package(=hylla-runtime) & kind(lib) & (
     test(=agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process)
     | test(=agent_start::tests::a_stop_through_the_handle_ends_the_agent_and_leaves_no_process)
 )'''
-test-group = 'timing'
+test-group = 'deadline'
 
 # TWO THREADS: a test that starts a language server or a compile does more than one thread of
 # work, so it takes two of the run's slots. The foundation's own weight is above.

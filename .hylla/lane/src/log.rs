@@ -42,8 +42,10 @@ pub struct Entry {
     pub refusal: Option<RefusalLine>,
     /// A failure's first line, capped.
     pub error: Option<String>,
-    /// The commit `commit` made or found.
+    /// The commit `commit` made or found, or the merge commit `land` made or found.
     pub commit: Option<String>,
+    /// The pull request `land` merged or found.
+    pub pr: Option<u64>,
     pub ms: u64,
 }
 
@@ -99,6 +101,7 @@ impl Entry {
             refusal,
             error,
             commit,
+            pr: None,
             ms,
         }
     }
