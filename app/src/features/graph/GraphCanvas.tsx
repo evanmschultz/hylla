@@ -12,6 +12,7 @@ import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConceptPane } from "./ConceptPane";
 import { isPinnedLabel } from "./labelPin";
+import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
 import { graphRendererConfig } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
@@ -30,6 +31,7 @@ import {
   type SelectedFoldControl,
   selectedFoldLabel,
 } from "./useFold";
+import { installZoomCeiling, MAX_ZOOM } from "./zoomCeiling";
 
 /** Hard ceiling on one layout run. cosmos.gl cools down on its own and fires
  * `onSimulationEnd`; this only bounds a graph whose forces never settle, so the
@@ -42,6 +44,8 @@ const FIT_PADDING = 0.12;
  * long as it lasts. */
 const FIT_DURATION_MS = 0;
 const FOCUS_DURATION_MS = 500;
+/** The glide back to the ceiling after a pinch ends past it. */
+const CEILING_SNAP_MS = 650;
 const FOCUS_SCALE = 3;
 /** Keeps a mobile single-click from opening the full-screen detail panel before
  * a browser-recognized second click can reach the canvas and fold the node. */
@@ -616,6 +620,14 @@ export function GraphCanvas({
           }
         },
         onZoomEnd: (_event, userDriven) => {
+          // A touch pinch never passes the wheel guard, so a zoom the reader
+          // leaves past the ceiling is taken back to it, after the gesture.
+          if (userDriven && cosmos.getZoomLevel() > MAX_ZOOM * 1.001) {
+            window.setTimeout(() => {
+              if (active)
+                cosmos.setZoomLevel(MAX_ZOOM, motionMs(CEILING_SNAP_MS));
+            }, 0);
+          }
           const probe = probeRef.current;
           if (!probe || !userDriven || probe.startedAt === null) return;
           probe.completedAt = performance.now();
@@ -645,6 +657,10 @@ export function GraphCanvas({
     host.addEventListener("dblclick", preventNativeDoubleClick, {
       capture: true,
     });
+
+    const removeZoomCeiling = installZoomCeiling(host, () =>
+      cosmos.getZoomLevel(),
+    );
 
     const aimedAtPick = (event: MouseEvent): boolean => {
       const pick = pointPickRef.current;
@@ -740,6 +756,7 @@ export function GraphCanvas({
       host.removeEventListener("dblclick", preventNativeDoubleClick, {
         capture: true,
       });
+      removeZoomCeiling();
       window.removeEventListener("click", reclaimCoveredClick, {
         capture: true,
       });
@@ -853,7 +870,7 @@ export function GraphCanvas({
       return false;
     cosmos.zoomToPointByIndex(
       index,
-      FOCUS_DURATION_MS,
+      motionMs(FOCUS_DURATION_MS),
       FOCUS_SCALE,
       true,
       false,
