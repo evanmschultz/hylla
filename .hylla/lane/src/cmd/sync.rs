@@ -1,9 +1,10 @@
 //! `lane sync`: one fetch, then `origin/main` merged into each lane asked for. A lane that is
 //! dirty, busy, detached or the gate's checkout during a round is skipped and named; a conflict is
-//! aborted, so the lane is as it was.
+//! aborted, so the lane is as it was, unless the caller asked to keep it for one lane.
 
 use camino::Utf8Path;
 
+use crate::cmd::commit::unmerged;
 use crate::lanes::{Here, Lane, Repo, gate_round_runs};
 use crate::name::SessionName;
 use crate::rules::{Cmd, decide};
@@ -24,9 +25,13 @@ pub enum Outcome {
     Current,
     Skipped(String),
     Aborted(String),
+    /// A conflict left in progress, with the paths git lists as unmerged.
+    Kept(Vec<String>),
 }
 
-pub fn run(cwd: &Utf8Path, name: &str, target: &Target<'_>) -> Result<Done> {
+/// Merges `origin/main` into the target lanes. With `keep_conflict`, a conflict is left in
+/// progress for an orch to resolve; the caller passes it only with one named lane.
+pub fn run(cwd: &Utf8Path, name: &str, target: &Target<'_>, keep_conflict: bool) -> Result<Done> {
     let name = SessionName::parse(name)?;
     decide(&name, Cmd::Sync, None)?;
     let here = Here::find(cwd)?;
@@ -42,7 +47,7 @@ pub fn run(cwd: &Utf8Path, name: &str, target: &Target<'_>) -> Result<Done> {
     let mut partial = false;
     for lane in lanes {
         // One lane's error is named and the rest still run.
-        let outcome = sync_one(lane, &base, gate_busy)
+        let outcome = sync_one(lane, &base, gate_busy, keep_conflict)
             .unwrap_or_else(|e| Outcome::Aborted(format!("error: {e}")));
         let text = match &outcome {
             Outcome::Merged => "merged".to_owned(),
@@ -55,13 +60,20 @@ pub fn run(cwd: &Utf8Path, name: &str, target: &Target<'_>) -> Result<Done> {
                 partial = true;
                 format!("aborted: {why}")
             }
+            Outcome::Kept(paths) => {
+                partial = true;
+                format!(
+                    "conflict kept, merge in progress in: {}; resolve and stage each, then run lane commit --conclude-merge in the lane",
+                    paths.join(", ")
+                )
+            }
         };
         println!("{} {}", lane.path, text);
     }
     Ok(if partial { Done::Partial } else { Done::All })
 }
 
-fn sync_one(lane: &Lane, base: &str, gate_busy: bool) -> Result<Outcome> {
+fn sync_one(lane: &Lane, base: &str, gate_busy: bool, keep_conflict: bool) -> Result<Outcome> {
     let git = lane.git();
     let Some(branch) = lane.branch.as_deref() else {
         return Ok(Outcome::Skipped("no branch".into()));
@@ -106,6 +118,9 @@ fn sync_one(lane: &Lane, base: &str, gate_busy: bool) -> Result<Outcome> {
         return Ok(Outcome::Merged);
     }
     let why = first_line(&out);
+    if keep_conflict && git.operation()? == Some("merge") {
+        return Ok(Outcome::Kept(unmerged(&git)?));
+    }
     if git.operation()?.is_some() {
         let abort = git.output(&["merge", "--abort"])?;
         if !abort.status.success() {

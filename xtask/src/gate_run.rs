@@ -897,21 +897,7 @@ fn stamp_heads(root: &Path, dir: &Path, name: &str) -> Option<Result<Vec<String>
             let object_id = |s: &str| {
                 (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
             };
-            if !object_id(head)
-                || doc["schema"] != 1
-                || doc["command"] != "ci-job changed"
-                || doc["head"].as_str() != Some(head)
-                || !["tree", "base"]
-                    .iter()
-                    .all(|key| doc[*key].as_str().is_some_and(object_id))
-                || !doc["scope"].is_object()
-                || !doc["jobs"].as_array().is_some_and(|jobs| {
-                    jobs.iter()
-                        .all(|job| job.as_str().is_some_and(|s| !s.is_empty()))
-                })
-                || doc["quiet_before"] != true
-                || doc["quiet_after"] != true
-            {
+            if !object_id(head) || gate_stamp::changed_receipt_fault(&doc, head).is_some() {
                 bail!("{name}: invalid schema 1 changed-job receipt");
             }
             Ok(Some(vec![head.to_owned()]))

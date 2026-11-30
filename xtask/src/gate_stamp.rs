@@ -378,8 +378,47 @@ pub fn completion_identity(root: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"head": head, "tree": tree, "base": base}))
 }
 
+/// Why `doc` is not a schema 1 changed-job receipt for `head`, naming the field; `None` when it
+/// is one. Prune and gate-proof both read receipts through this, so they agree on what counts.
+pub(crate) fn changed_receipt_fault(doc: &serde_json::Value, head: &str) -> Option<String> {
+    let object_id =
+        |s: &str| (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if doc["schema"] != 1 {
+        return Some(format!("has schema {}, not 1", doc["schema"]));
+    }
+    if doc["command"] != "ci-job changed" {
+        return Some(format!(
+            "has command {}, not ci-job changed",
+            doc["command"]
+        ));
+    }
+    if doc["head"].as_str() != Some(head) {
+        return Some(format!("names head {}", doc["head"]));
+    }
+    for key in ["tree", "base"] {
+        if !doc[key].as_str().is_some_and(object_id) {
+            return Some(format!("has {key} {}, not a commit id", doc[key]));
+        }
+    }
+    if !doc["scope"].is_object() {
+        return Some(format!("has scope {}, not an object", doc["scope"]));
+    }
+    if !doc["jobs"].as_array().is_some_and(|jobs| {
+        jobs.iter()
+            .all(|job| job.as_str().is_some_and(|s| !s.is_empty()))
+    }) {
+        return Some(format!("has jobs {}, not a list of job names", doc["jobs"]));
+    }
+    for key in ["quiet_before", "quiet_after"] {
+        if doc[key] != true {
+            return Some(format!("has {key} {}, not true", doc[key]));
+        }
+    }
+    None
+}
+
 /// Only changes to contributor rules or inert documentation may advance the base mid-round.
-fn receipt_docs_path(path: &str) -> bool {
+pub(crate) fn receipt_docs_path(path: &str) -> bool {
     matches!(path, "AGENTS.md" | "constitutions/hylla.json")
         || (path.starts_with(".claude/skills/") && path.ends_with("/SKILL.md"))
         || (path.ends_with(".md")
@@ -390,7 +429,7 @@ fn receipt_docs_path(path: &str) -> bool {
 }
 
 /// Inspect each landing on main, not just the net diff: a later revert cannot hide a code move.
-fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<bool> {
+pub(crate) fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<bool> {
     if !std::process::Command::new("git")
         .args(["merge-base", "--is-ancestor", old, new])
         .current_dir(root)

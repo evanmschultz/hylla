@@ -82,6 +82,10 @@
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` loads the role HYLLA_AGENT_TYPE names (XTASK_ROLE only when absent)
+//!   gate-proof [--docs-only] <commit>: one line on whether the commit may land: a changed-job
+//!              receipt for its exact tree on a base it holds, or with `--docs-only` only docs or
+//!              rules paths changed; exit 0 lands, 1 does not; the receipt path refuses while
+//!              the gate's e2e job holds its mark (gate_proof.rs)
 //!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
 //!              under the first free of the builders' two turn locks in the folder
 //!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
@@ -111,6 +115,7 @@ mod foundation;
 mod gate_checkout;
 mod gate_flakes;
 mod gate_map;
+mod gate_proof;
 mod gate_run;
 mod gate_stamp;
 mod incremental_cap;
@@ -222,6 +227,11 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        // The verdict is the exit code, so it leaves through `exit`, not `Result`.
+        Some("gate-proof") => std::process::exit(gate_proof::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?),
         // The run's own exit code is the program's, so it leaves through `exit`, not `Result`.
         Some("heavy-run") => std::process::exit(xtask::heavy_run::run(
             &workspace_root()?,
@@ -245,6 +255,7 @@ fn main() -> Result<()> {
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
+                 |gate-proof [--docs-only] <commit>\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status>",
                 other.unwrap_or("<none>")
             );
