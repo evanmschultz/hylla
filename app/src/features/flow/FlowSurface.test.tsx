@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { benchGraph } from "./benchGraph";
-import { FlowSurface, type FlowSurfaceProps } from "./FlowSurface";
+import { FlowSurface, type FlowSurfaceProps, steepStep } from "./FlowSurface";
 import { EdgeRoute, levelLayout } from "./layout/levelLayout";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -75,6 +75,40 @@ function setup(overrides: Partial<FlowSurfaceProps> = {}) {
   );
   return { bench, layout, calls, view };
 }
+
+/** The numbers of a path's commands, as [x, y] pairs. */
+const pairs = (d: string) => {
+  const n = d.match(/-?\d+(\.\d+)?/g)?.map(Number) ?? [];
+  const out: [number, number][] = [];
+  for (let i = 0; i < n.length; i += 2) out.push([n[i], n[i + 1]]);
+  return out;
+};
+
+describe("steepStep", () => {
+  it("turns near its start, crosses in the middle of the gap and ends level with its end", () => {
+    const d = steepStep(100, 0, 164, 500, true);
+    const p = pairs(d);
+    // Every point stays between the two ends.
+    for (const [x, y] of p) {
+      expect(x).toBeGreaterThanOrEqual(100);
+      expect(x).toBeLessThanOrEqual(164);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThanOrEqual(500);
+    }
+    // The straight run across sits in the middle of the gap.
+    const line = d.slice(d.indexOf("L") + 1).split("C")[0];
+    expect(pairs(line)[0]).toEqual([132, 468]);
+    // It ends at the end, its last control level with it, so an arrow there points along.
+    expect(p[p.length - 1]).toEqual([164, 500]);
+    expect(p[p.length - 2][1]).toBe(500);
+  });
+
+  it("swaps the axes for a flow that runs down, and goes either way across", () => {
+    const p = pairs(steepStep(500, 100, 0, 164, false));
+    expect(p[p.length - 1]).toEqual([0, 164]);
+    expect(p[2]).toEqual([468, 132]);
+  });
+});
 
 describe("FlowSurface", () => {
   it("draws every box as a button named by its title, and every edge as a path", () => {

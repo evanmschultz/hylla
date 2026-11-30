@@ -7,8 +7,9 @@
  * in view. Boxes are buttons, positioned in layout units under one camera
  * transform, so their text is the page's own text: it wraps, clamps and stays
  * sharp at every zoom. Edges and trunks are SVG paths under the same
- * transform. Zoomed so far out that more boxes are in view than the page can
- * hold as elements, the view draws them on one canvas instead, as marks.
+ * transform. Zoomed so far out that no box can show a word, or that more
+ * boxes are in view than the page can hold as elements, the view draws them
+ * on one canvas instead, as marks.
  *
  * The view state (what is lit, dimmed, selected and pinned) comes in as
  * props, and clicks go out as callbacks: the surface keeps no selection.
@@ -39,7 +40,9 @@ import {
   buildFlowIndex,
   edgeRun,
   type FlowIndex,
+  type FlowIndexParts,
   type FlowLayout,
+  joinFlowIndex,
   queryVisible,
   type Visible,
 } from "./flowIndex";
@@ -47,7 +50,9 @@ import {
   type Camera,
   contains,
   fitCamera,
+  homeCamera,
   type Rect,
+  titleLines,
   visibleRect,
   type ZoomBand,
   zoomAround,
@@ -78,6 +83,11 @@ export interface FlowEdgeContent {
 
 export interface FlowSurfaceProps {
   readonly layout: FlowLayout;
+  /**
+   * The spatial index the layout worker built for this layout and these box
+   * sizes; the surface builds it itself, on the page, when it is left out.
+   */
+  readonly index?: FlowIndexParts;
   /** Box sizes by node index, as given to the layout. */
   readonly boxWidth: ArrayLike<number>;
   readonly boxHeight: ArrayLike<number>;
@@ -117,7 +127,9 @@ const KEY_ZOOM = 1.25;
 /** A wheel's line, in px, for a wheel that counts in lines. */
 const WHEEL_LINE_PX = 16;
 /** An arrowhead's length, in layout px. */
-const ARROW = 9;
+const ARROW = 11;
+/** Below this zoom a block header's words would be under 10 px: none are drawn. */
+const HEADER_MIN_K = 0.5;
 
 const NO_VISIBLE: Visible = { nodes: [], edges: [], trunks: [], blocks: [] };
 
@@ -144,7 +156,48 @@ function nextWindow(old: Rect | null, cam: Camera, w: number, h: number): Rect {
 
 const round = (v: number) => Math.round(v * 10) / 10;
 
-/** An SVG path through a run of points, its gap steps as S curves. */
+/** A quarter circle as a cubic: its control points sit this share of the radius out. */
+const QUARTER = 0.5523;
+
+/**
+ * The path commands, after a move to its start, for one gap step that goes
+ * further across the flow than along it. An S curve there would run nearly
+ * along the boxes at both ends and hug them, so the step turns once near its
+ * start, runs straight across in the middle of the gap, and turns back into
+ * its end: every part stays between the two ends, as the curve's would.
+ */
+export function steepStep(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  right: boolean,
+): string {
+  // Work in (along, across) and write the points back in (x, y).
+  const a0 = right ? ax : ay;
+  const c0 = right ? ay : ax;
+  const a1 = right ? bx : by;
+  const c1 = right ? by : bx;
+  const sa = Math.sign(a1 - a0);
+  const sc = Math.sign(c1 - c0);
+  const r = Math.abs(a1 - a0) / 2;
+  const mid = a0 + sa * r;
+  const q = QUARTER * r;
+  const pt = (along: number, across: number) =>
+    right
+      ? `${round(along)} ${round(across)}`
+      : `${round(across)} ${round(along)}`;
+  return (
+    `C${pt(a0 + sa * q, c0)} ${pt(mid, c0 + sc * (r - q))} ${pt(mid, c0 + sc * r)}` +
+    `L${pt(mid, c1 - sc * r)}` +
+    `C${pt(mid, c1 - sc * (r - q))} ${pt(a1 - sa * q, c1)} ${pt(a1, c1)}`
+  );
+}
+
+/**
+ * An SVG path through a run of points: a gap step as an S curve, or, when it
+ * goes further across than along, as a steep step.
+ */
 function runPath(
   points: ArrayLike<number>,
   from: number,
@@ -159,11 +212,45 @@ function runPath(
     layout.bend.control,
   );
   if (pieces.length === 0) return "";
+  const right = layout.direction === "RIGHT";
   let d = `M${round(pieces[0])} ${round(pieces[1])}`;
   for (let p = 0; p < pieces.length; p += 8) {
-    d += `C${round(pieces[p + 2])} ${round(pieces[p + 3])} ${round(pieces[p + 4])} ${round(pieces[p + 5])} ${round(pieces[p + 6])} ${round(pieces[p + 7])}`;
+    const along = Math.abs(
+      right ? pieces[p + 6] - pieces[p] : pieces[p + 7] - pieces[p + 1],
+    );
+    const across = Math.abs(
+      right ? pieces[p + 7] - pieces[p + 1] : pieces[p + 6] - pieces[p],
+    );
+    d +=
+      across > along && along > 0
+        ? steepStep(
+            pieces[p],
+            pieces[p + 1],
+            pieces[p + 6],
+            pieces[p + 7],
+            right,
+          )
+        : `C${round(pieces[p + 2])} ${round(pieces[p + 3])} ${round(pieces[p + 4])} ${round(pieces[p + 5])} ${round(pieces[p + 6])} ${round(pieces[p + 7])}`;
   }
   return d;
+}
+
+/** Where the boxes of the first level lie across the flow; none when it has none. */
+function firstLevel(
+  index: FlowIndex,
+): { start: number; end: number } | undefined {
+  const { layout, levelStart, levelNodes } = index;
+  if (levelStart.length < 2) return undefined;
+  const right = layout.direction === "RIGHT";
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (let j = levelStart[0]; j < levelStart[1]; j += 1) {
+    const i = levelNodes[j];
+    const at = right ? layout.y[i] : layout.x[i];
+    start = Math.min(start, at);
+    end = Math.max(end, at + (right ? index.boxHeight[i] : index.boxWidth[i]));
+  }
+  return start <= end ? { start, end } : undefined;
 }
 
 /** Keeps the theme's computed colours current while the surface is open. */
@@ -207,6 +294,7 @@ interface CanvasColors {
   readonly lit: string;
   readonly wait: string;
   readonly box: string;
+  readonly card: string;
   readonly tone: Readonly<Record<string, string>>;
 }
 
@@ -224,12 +312,14 @@ function readCanvasColors(host: HTMLElement): CanvasColors {
     lit: read("--primary", "--foreground"),
     wait: read("--flow-wait", "--terminal-ansi-yellow"),
     box: read("--muted-foreground", "--foreground"),
+    card: read("--card", "--background"),
     tone,
   };
 }
 
 export function FlowSurface({
   layout,
+  index: builtIndex,
   boxWidth,
   boxHeight,
   nodes,
@@ -252,8 +342,11 @@ export function FlowSurface({
   const theme = useThemeVars();
 
   const index: FlowIndex = useMemo(
-    () => buildFlowIndex(layout, boxWidth, boxHeight),
-    [layout, boxWidth, boxHeight],
+    () =>
+      builtIndex === undefined
+        ? buildFlowIndex(layout, boxWidth, boxHeight)
+        : joinFlowIndex(builtIndex, layout, boxWidth, boxHeight),
+    [builtIndex, layout, boxWidth, boxHeight],
   );
   const heights = useMemo(() => {
     let lo = Number.POSITIVE_INFINITY;
@@ -295,15 +388,30 @@ export function FlowSurface({
     return () => observer.disconnect();
   }, []);
 
-  const fitView = useCallback(() => {
-    const s = sizeRef.current;
-    if (s === null || s.w === 0 || s.h === 0) return;
-    const cam = fitCamera(layout.width, layout.height, s.w, s.h, FIT_PAD);
-    fitRef.current = { index, k: cam.k };
-    setView({ cam, win: nextWindow(null, cam, s.w, s.h) });
-  }, [index, layout]);
+  // The whole flow fitted, or its home: fitted while it reads, else its start.
+  const jumpTo = useCallback(
+    (whole: boolean) => {
+      const s = sizeRef.current;
+      if (s === null || s.w === 0 || s.h === 0) return;
+      const fit = fitCamera(layout.width, layout.height, s.w, s.h, FIT_PAD);
+      const cam = whole
+        ? fit
+        : homeCamera(
+            layout.width,
+            layout.height,
+            s.w,
+            s.h,
+            FIT_PAD,
+            layout.direction,
+            firstLevel(index),
+          );
+      fitRef.current = { index, k: fit.k };
+      setView({ cam, win: nextWindow(null, cam, s.w, s.h) });
+    },
+    [index, layout],
+  );
 
-  // A new layout opens fitted, before the first paint.
+  // A new layout opens at its home, before the first paint.
   useLayoutEffect(() => {
     if (size === null || size.w === 0 || size.h === 0) return;
     if (fitRef.current?.index === index) {
@@ -314,8 +422,8 @@ export function FlowSurface({
       );
       return;
     }
-    fitView();
-  }, [index, size, fitView]);
+    jumpTo(false);
+  }, [index, size, jumpTo]);
 
   const limits = zoomLimits(fitRef.current?.k ?? 1);
   const move = useCallback((next: (cam: Camera) => Camera) => {
@@ -373,21 +481,27 @@ export function FlowSurface({
     return () => host.removeEventListener("wheel", onWheel);
   }, [move, zoomBy]);
 
+  const k = view?.cam.k ?? 1;
+  // When even the tallest box is only a mark, the page has no words to show:
+  // the canvas draws the marks, and the window is not looked up at all.
+  const allMarks = zoomBand(k, heights.hi) === "mark";
   const win = view?.win ?? null;
   const visible = useMemo(
-    () => (win === null ? NO_VISIBLE : queryVisible(index, win)),
-    [index, win],
+    () => (win === null || allMarks ? NO_VISIBLE : queryVisible(index, win)),
+    [index, win, allMarks],
   );
   const overview =
+    allMarks ||
     visible.nodes.length > DOM_NODE_LIMIT ||
     visible.edges.length + visible.trunks.length > DOM_RUN_LIMIT;
 
-  const k = view?.cam.k ?? 1;
   // Every box draws the same at any k inside one band, so the boxes are
   // drawn again on a zoom only when a band changes; when the tallest and the
   // shortest box differ in band, on every zoom.
-  const bandLo = zoomBand(k, heights.lo);
-  const bandKey = bandLo === zoomBand(k, heights.hi) ? bandLo : k;
+  const bandOf = (h: number) => `${zoomBand(k, h)}${titleLines(k, h)}`;
+  const bandLo = bandOf(heights.lo);
+  const bandKey = bandLo === bandOf(heights.hi) ? bandLo : k;
+  const headersShown = k >= HEADER_MIN_K;
   const [focused, setFocused] = useState<number | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: bandKey stands for k, see above.
@@ -465,6 +579,9 @@ export function FlowSurface({
           className="flow-box"
           data-flow-node={i}
           data-band={band}
+          data-lines={
+            band === "title" ? titleLines(k, boxHeight[i]) : undefined
+          }
           data-tone={node.tone}
           data-lit={on && lit !== null ? "" : undefined}
           data-dim={shown && !on ? "" : undefined}
@@ -478,7 +595,7 @@ export function FlowSurface({
             height: boxHeight[i],
           }}
         >
-          {band === "full" && node.mark !== undefined && (
+          {band !== "mark" && node.mark !== undefined && (
             <span className="flow-box-mark" aria-hidden="true">
               {node.mark}
             </span>
@@ -496,7 +613,9 @@ export function FlowSurface({
     });
 
     const headers =
-      blockHeaders === undefined || layout.blockHeader.length === 0
+      blockHeaders === undefined ||
+      layout.blockHeader.length === 0 ||
+      !headersShown
         ? []
         : visible.blocks.map((b) =>
             blockHeaders[b] === undefined ? null : (
@@ -584,6 +703,7 @@ export function FlowSurface({
     win,
     overview,
     bandKey,
+    headersShown,
     visible,
     layout,
     nodes,
@@ -628,10 +748,33 @@ export function FlowSurface({
     ctx.setTransform(dpr * cam.k, 0, 0, dpr * cam.k, dpr * cam.x, dpr * cam.y);
     const now = queryVisible(index, visibleRect(cam, size.w, size.h, 0));
     const shown = lit !== null && dimmed;
+    const right = layout.direction === "RIGHT";
+    // A step that goes further across than along turns in the middle of its
+    // gap, as the page draws it, so it never runs along the boxes.
     const polyline = (pts: ArrayLike<number>, from: number, to: number) => {
-      ctx.moveTo(pts[2 * from], pts[2 * from + 1]);
-      for (let p = from + 1; p < to; p += 1)
-        ctx.lineTo(pts[2 * p], pts[2 * p + 1]);
+      let ax = pts[2 * from];
+      let ay = pts[2 * from + 1];
+      ctx.moveTo(ax, ay);
+      for (let p = from + 1; p < to; p += 1) {
+        const bx = pts[2 * p];
+        const by = pts[2 * p + 1];
+        const along = Math.abs(right ? bx - ax : by - ay);
+        const across = Math.abs(right ? by - ay : bx - ax);
+        if (across > along && along > 0) {
+          if (right) {
+            const mid = (ax + bx) / 2;
+            ctx.lineTo(mid, ay);
+            ctx.lineTo(mid, by);
+          } else {
+            const mid = (ay + by) / 2;
+            ctx.lineTo(ax, mid);
+            ctx.lineTo(bx, mid);
+          }
+        }
+        ctx.lineTo(bx, by);
+        ax = bx;
+        ay = by;
+      }
     };
     const stroke = (
       color: string,
@@ -672,25 +815,56 @@ export function FlowSurface({
       (e) => !isWait(e) && !isLit(e),
       true,
     );
+    // Far out, a wait edge is one line among thousands: it keeps its hue
+    // and its dashes, but not the weight that would hide the rest.
     stroke(
       colors.wait,
-      shown ? 0.3 : 1,
-      1.5,
+      shown ? 0.25 : 0.6,
+      1,
       [2, 4],
       (e) => isWait(e) && !isLit(e),
       false,
     );
     stroke(colors.lit, 1, 2, [], isLit, false);
     ctx.setLineDash([]);
+    // Each mark as the page draws one: its card, then its tone over it at
+    // the mark band's strength; a lit mark in the lit colour. One path per
+    // colour and strength, so the canvas fills a few paths, not a box each.
+    const fills = new Map<
+      string,
+      { color: string; alpha: number; path: Path2D }
+    >();
+    const fill = (color: string, alpha: number, i: number) => {
+      const key = `${color} ${alpha}`;
+      let f = fills.get(key);
+      if (f === undefined) {
+        f = { color, alpha, path: new Path2D() };
+        fills.set(key, f);
+      }
+      f.path.rect(layout.x[i], layout.y[i], boxWidth[i], boxHeight[i]);
+    };
     for (const i of now.nodes) {
       const node = nodes[i];
       const on = node !== undefined && (lit?.has(node.id) ?? false);
-      ctx.globalAlpha = shown && !on ? 0.25 : 1;
-      ctx.fillStyle =
-        on && lit !== null
-          ? colors.lit
-          : (node?.tone && colors.tone[node.tone]) || colors.box;
-      ctx.fillRect(layout.x[i], layout.y[i], boxWidth[i], boxHeight[i]);
+      const dim = shown && !on;
+      fill(colors.card, dim ? 0.45 : 1, i);
+      if (on && lit !== null) fill(colors.lit, 1, i);
+      else
+        fill(
+          (node?.tone && colors.tone[node.tone]) || colors.box,
+          dim ? 0.18 : 0.45,
+          i,
+        );
+    }
+    // Cards first, so every tone lands on one.
+    const order = [...fills.values()].sort(
+      (a, b) =>
+        Number(a.color !== colors.card) - Number(b.color !== colors.card),
+    );
+    for (const f of order) {
+      ctx.globalAlpha = f.alpha;
+      ctx.fillStyle = f.color;
+      ctx.fill(f.path);
     }
     ctx.globalAlpha = 1;
   }, [
@@ -800,7 +974,10 @@ export function FlowSurface({
             zoomBy(1 / KEY_ZOOM);
             break;
           case "0":
-            fitView();
+            jumpTo(true);
+            break;
+          case "Home":
+            jumpTo(false);
             break;
           default:
             return;
@@ -866,7 +1043,8 @@ export function FlowSurface({
       }}
     >
       <p id={helpId} className="sr-only">
-        Arrow keys pan, plus and minus zoom, and 0 fits the whole flow.
+        Arrow keys pan, plus and minus zoom, 0 fits the whole flow, and Home
+        goes back to its start.
         {overview ? " Zoomed far out: zoom in to reach the boxes." : ""}
       </p>
       {overview ? (

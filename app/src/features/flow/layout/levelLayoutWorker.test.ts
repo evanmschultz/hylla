@@ -1,4 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { benchGraph } from "../benchGraph";
+import {
+  buildFlowIndex,
+  flowIndexBuffers,
+  joinFlowIndex,
+  queryVisible,
+} from "../flowIndex";
 import { packLevelGraph } from "./levelLayout";
 import { answer, resultArrays } from "./levelLayoutWorker";
 
@@ -26,6 +33,44 @@ describe("levelLayoutWorker answer", () => {
     expect(typed.every((a) => transfer.includes(a.buffer as ArrayBuffer))).toBe(
       true,
     );
+  });
+
+  it("builds the surface's index when asked, the same as the page would, and transfers it", () => {
+    const bench = benchGraph(300, 6, { blocks: 2 });
+    const { reply, transfer } = answer({
+      id: 1,
+      graph: bench.graph,
+      options: { blockHeader: 24 },
+      index: true,
+    });
+    if (!reply.ok || reply.index === undefined)
+      throw new Error("no index in the reply");
+    expect(reply.indexMs).toBeGreaterThanOrEqual(0);
+    for (const buffer of flowIndexBuffers(reply.index))
+      expect(transfer).toContain(buffer);
+    expect(new Set(transfer).size).toBe(transfer.length);
+    const sent = joinFlowIndex(
+      reply.index,
+      reply.result,
+      bench.width,
+      bench.height,
+    );
+    const page = buildFlowIndex(reply.result, bench.width, bench.height);
+    for (const view of [
+      { x0: 0, y0: 0, x1: 600, y1: 400 },
+      { x0: 300, y0: 900, x1: 1500, y1: 2000 },
+    ]) {
+      expect(queryVisible(sent, view)).toEqual(queryVisible(page, view));
+    }
+  });
+
+  it("sends no index unless asked", () => {
+    const { reply } = answer({
+      id: 2,
+      graph: packLevelGraph([{ id: "a", width: 1, height: 1 }], []),
+      options: {},
+    });
+    expect(reply.ok && reply.index).toBe(undefined);
   });
 
   it("answers an error with its text", () => {

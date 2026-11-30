@@ -42,6 +42,50 @@ export function zoomBand(k: number, boxHeight: number): ZoomBand {
   return "mark";
 }
 
+/**
+ * How many lines a title takes in the title band: two while the box is tall
+ * enough on screen to hold two lines of the floor size, else one.
+ */
+export function titleLines(k: number, boxHeight: number): 1 | 2 {
+  return boxHeight * k >= 2 * BAND_FLOOR_PX * TITLE_LINE + TITLE_ROOM_PX
+    ? 2
+    : 1;
+}
+
+/** The least zoom a flow opens at: there a title still reads, on two lines. */
+export const HOME_MIN_K = 0.75;
+
+/**
+ * The camera a flow opens at. The whole drawing, fitted, while its boxes
+ * still read at that zoom; else HOME_MIN_K at the start of the flow: level 0
+ * at the near edge (the left for RIGHT, the top for DOWN), and across the
+ * flow on the first level's boxes, from start to end in layout units
+ * (the whole drawing when left out): centred when they fit, else from their
+ * start.
+ */
+export function homeCamera(
+  width: number,
+  height: number,
+  viewWidth: number,
+  viewHeight: number,
+  pad: number,
+  direction: "RIGHT" | "DOWN",
+  first?: { readonly start: number; readonly end: number },
+): Camera {
+  const fit = fitCamera(width, height, viewWidth, viewHeight, pad);
+  if (fit.k >= HOME_MIN_K) return fit;
+  const k = HOME_MIN_K;
+  const right = direction === "RIGHT";
+  const view = right ? viewHeight : viewWidth;
+  const start = first?.start ?? 0;
+  const size = (first?.end ?? (right ? height : width)) - start;
+  const across =
+    size * k > view - 2 * pad
+      ? pad - start * k
+      : (view - size * k) / 2 - start * k;
+  return right ? { k, x: pad, y: across } : { k, x: across, y: pad };
+}
+
 interface ZoomLimits {
   readonly min: number;
   readonly max: number;

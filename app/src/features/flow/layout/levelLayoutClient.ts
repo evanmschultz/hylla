@@ -9,6 +9,8 @@
  * The graph goes as a PackedLevelGraph whose arrays are transferred, so
  * posting it costs the page no copy, however large the graph.
  */
+
+import type { FlowIndexParts } from "../flowIndex";
 import type {
   LevelLayoutOptions,
   PackedLevelGraph,
@@ -33,6 +35,16 @@ interface LayoutCall {
    * its arrays; the copy costs the page time on a large graph.
    */
   readonly keep?: boolean;
+  /** Build the flow surface's spatial index on the worker too. */
+  readonly index?: boolean;
+}
+
+/** A finished layout, with the index when the call asked for it. */
+interface LaidOut {
+  readonly result: PackedLevelLayoutResult;
+  readonly ms: number;
+  readonly index?: FlowIndexParts;
+  readonly indexMs?: number;
 }
 
 interface LevelLayoutClient {
@@ -45,7 +57,7 @@ interface LevelLayoutClient {
     graph: PackedLevelGraph,
     options?: LevelLayoutOptions,
     call?: LayoutCall,
-  ): Promise<{ result: PackedLevelLayoutResult; ms: number }>;
+  ): Promise<LaidOut>;
   /** Ends the worker and rejects a layout still running. */
   dispose(): void;
 }
@@ -84,7 +96,7 @@ export function createLevelLayoutClient(
   let nextId = 0;
   let pending: {
     id: number;
-    resolve: (value: { result: PackedLevelLayoutResult; ms: number }) => void;
+    resolve: (value: LaidOut) => void;
     reject: (reason: unknown) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
@@ -112,8 +124,12 @@ export function createLevelLayoutClient(
       const reply = event.data;
       if (pending === null || reply.id !== pending.id) return;
       const p = settle();
-      if (reply.ok) p?.resolve({ result: reply.result, ms: reply.ms });
-      else p?.reject(new Error(reply.message));
+      if (reply.ok) {
+        const { result, ms, index, indexMs } = reply;
+        p?.resolve(
+          index === undefined ? { result, ms } : { result, ms, index, indexMs },
+        );
+      } else p?.reject(new Error(reply.message));
     };
     w.onerror = (event) => {
       event.preventDefault?.();
@@ -133,7 +149,7 @@ export function createLevelLayoutClient(
 
   return {
     layout(graph, options = {}, call = {}) {
-      const { signal, keep = false } = call;
+      const { signal, keep = false, index = false } = call;
       // An already aborted call supersedes nothing: the running layout goes on.
       if (signal?.aborted) {
         return Promise.reject(aborted("The flow layout was aborted."));
@@ -150,7 +166,7 @@ export function createLevelLayoutClient(
         signal?.addEventListener("abort", onAbort);
         try {
           ready().postMessage(
-            { id, graph, options },
+            index ? { id, graph, options, index } : { id, graph, options },
             keep ? [] : graphBuffers(graph),
           );
         } catch (error) {

@@ -3,7 +3,10 @@ import {
   BAND_FLOOR_PX,
   type Camera,
   fitCamera,
+  HOME_MIN_K,
+  homeCamera,
   TITLE_PX,
+  titleLines,
   visibleRect,
   zoomAround,
   zoomBand,
@@ -42,12 +45,44 @@ describe("zoomBand", () => {
   });
 });
 
+describe("titleLines", () => {
+  it("gives the title two lines while the box holds two at the floor size", () => {
+    expect(titleLines(0.75, 56)).toBe(2);
+    expect(titleLines(0.5, 56)).toBe(1);
+    expect(titleLines(0.5, 120)).toBe(2);
+  });
+});
+
 describe("the camera", () => {
   it("fits the whole drawing in the view, centred, never past 1", () => {
     const cam = fitCamera(2000, 1000, 1000, 600, 20);
     expect(cam.k).toBeCloseTo(0.48);
     expect(cam.x + 2000 * cam.k).toBeCloseTo(1000 - cam.x);
     expect(fitCamera(100, 50, 1000, 600, 20).k).toBe(1);
+  });
+
+  it("opens fitted while the boxes read there", () => {
+    expect(homeCamera(2000, 1000, 1600, 900, 20, "RIGHT")).toEqual(
+      fitCamera(2000, 1000, 1600, 900, 20),
+    );
+  });
+
+  it("opens at the start of a flow too big to read whole, centred across when it fits", () => {
+    const right = homeCamera(20_000, 600, 1200, 800, 20, "RIGHT");
+    expect(right.k).toBe(HOME_MIN_K);
+    expect(right.x).toBe(20);
+    expect(right.y).toBeCloseTo((800 - 600 * HOME_MIN_K) / 2);
+    const tall = homeCamera(20_000, 90_000, 1200, 800, 20, "RIGHT");
+    expect(tall).toEqual({ k: HOME_MIN_K, x: 20, y: 20 });
+    const first = homeCamera(20_000, 9_000, 1200, 800, 20, "RIGHT", {
+      start: 4_000,
+      end: 4_400,
+    });
+    // The first level's boxes sit centred: their middle at the view's middle.
+    expect(first.y + 4_200 * HOME_MIN_K).toBeCloseTo(400);
+    const down = homeCamera(600, 20_000, 1200, 800, 20, "DOWN");
+    expect(down.y).toBe(20);
+    expect(down.x).toBeCloseTo((1200 - 600 * HOME_MIN_K) / 2);
   });
 
   it("zooms around the pointer: the point under it stays put", () => {

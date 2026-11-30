@@ -211,4 +211,18 @@ describe("levelLayoutClient", () => {
       client.layout(graph(), {}, { signal: controller.signal }),
     ).rejects.toMatchObject({ name: "AbortError" });
   });
+
+  it("asks the worker for the index only when the call does, and resolves with it", async () => {
+    const { client, workers } = setup();
+    const plain = client.layout(graph());
+    expect(workers[0].received[0].index).toBe(undefined);
+    workers[0].reply(workers[0].received[0]);
+    expect((await plain).index).toBe(undefined);
+    const indexed = client.layout(graph(), {}, { index: true });
+    expect(workers[0].received[1].index).toBe(true);
+    workers[0].reply(workers[0].received[1]);
+    const { index, indexMs } = await indexed;
+    expect(index?.levelNodes.length).toBe(2);
+    expect(indexMs).toBeGreaterThanOrEqual(0);
+  });
 });

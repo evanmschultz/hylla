@@ -59,6 +59,39 @@ export interface FlowIndex {
   query: number;
 }
 
+/**
+ * An index without the layout and the box sizes it was built over: what the
+ * layout worker sends back beside a layout, so the page never builds it.
+ */
+export type FlowIndexParts = Omit<
+  FlowIndex,
+  "layout" | "boxWidth" | "boxHeight"
+>;
+
+export function flowIndexParts(index: FlowIndex): FlowIndexParts {
+  const { layout: _layout, boxWidth: _w, boxHeight: _h, ...parts } = index;
+  return parts;
+}
+
+/** The distinct buffers under an index's arrays: a transfer lists each once. */
+export function flowIndexBuffers(parts: FlowIndexParts): ArrayBuffer[] {
+  const buffers = new Set<ArrayBuffer>();
+  for (const value of Object.values(parts)) {
+    if (ArrayBuffer.isView(value)) buffers.add(value.buffer as ArrayBuffer);
+  }
+  return [...buffers];
+}
+
+/** The index again, over the layout and the box sizes it was built from. */
+export function joinFlowIndex(
+  parts: FlowIndexParts,
+  layout: FlowLayout,
+  boxWidth: ArrayLike<number>,
+  boxHeight: ArrayLike<number>,
+): FlowIndex {
+  return { ...parts, layout, boxWidth, boxHeight };
+}
+
 /** What touches a rectangle: indices into the layout, boxes in level then across order. */
 export interface Visible {
   readonly nodes: number[];

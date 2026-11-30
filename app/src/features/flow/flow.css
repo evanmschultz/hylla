@@ -46,8 +46,8 @@
 .flow-line {
   fill: none;
   stroke: var(--muted-foreground);
-  stroke-opacity: 0.6;
-  stroke-width: 1.25px;
+  stroke-opacity: 0.75;
+  stroke-width: 1.5px;
   vector-effect: non-scaling-stroke;
 }
 
@@ -108,7 +108,7 @@
   overflow: hidden;
   color: var(--muted-foreground);
   font-weight: 600;
-  font-size: max(13px, calc(12px / var(--flow-k, 1)));
+  font-size: min(20px, max(13px, calc(12px / var(--flow-k, 1))));
   line-height: 1.2;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -230,10 +230,19 @@
   line-height: 1.25;
 }
 
-/* Title band: the title alone, never under 12 px on screen. */
+/* Title band: the mark and the title, never under 12 px on screen, on as
+   many lines as the box holds. */
 .flow-box[data-band="title"] .flow-box-title {
   -webkit-line-clamp: 1;
   font-size: max(14px, calc(12px / var(--flow-k, 1)));
+}
+
+.flow-box[data-band="title"][data-lines="2"] .flow-box-title {
+  -webkit-line-clamp: 2;
+}
+
+.flow-box[data-band="title"] .flow-box-mark {
+  font-size: max(12px, calc(11px / var(--flow-k, 1)));
 }
 
 /* Mark band: no text; the box itself is the mark, in its tone. */

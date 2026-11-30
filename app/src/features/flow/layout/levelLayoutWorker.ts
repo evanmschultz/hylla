@@ -1,9 +1,16 @@
 /**
  * The flow layout's module worker: it runs levelLayout off the page on a
  * packed graph the page transferred, and transfers the typed arrays of its
- * result back, so neither side copies a large graph. Started by
- * levelLayoutClient.
+ * result back, so neither side copies a large graph. Asked to, it also builds
+ * the flow surface's spatial index, so that build never holds the page.
+ * Started by levelLayoutClient.
  */
+import {
+  buildFlowIndex,
+  type FlowIndexParts,
+  flowIndexBuffers,
+  flowIndexParts,
+} from "../flowIndex";
 import {
   type LevelLayoutOptions,
   levelLayout,
@@ -16,6 +23,8 @@ export interface LayoutRequest {
   readonly id: number;
   readonly graph: PackedLevelGraph;
   readonly options: LevelLayoutOptions;
+  /** Build the surface's spatial index too, over the graph's box sizes. */
+  readonly index?: boolean;
 }
 
 export type LayoutReply =
@@ -24,6 +33,9 @@ export type LayoutReply =
       readonly ok: true;
       readonly result: PackedLevelLayoutResult;
       readonly ms: number;
+      /** The spatial index, when the request asked for it, and its build time. */
+      readonly index?: FlowIndexParts;
+      readonly indexMs?: number;
     }
   | { readonly id: number; readonly ok: false; readonly message: string };
 
@@ -61,8 +73,25 @@ export function answer(request: LayoutRequest): {
   try {
     const result = levelLayout(request.graph, request.options);
     const ms = performance.now() - start;
-    const transfer = resultArrays(result).map((a) => a.buffer as ArrayBuffer);
-    return { reply: { id: request.id, ok: true, result, ms }, transfer };
+    const buffers = new Set(
+      resultArrays(result).map((a) => a.buffer as ArrayBuffer),
+    );
+    if (request.index !== true) {
+      return {
+        reply: { id: request.id, ok: true, result, ms },
+        transfer: [...buffers],
+      };
+    }
+    const indexStart = performance.now();
+    const index = flowIndexParts(
+      buildFlowIndex(result, request.graph.width, request.graph.height),
+    );
+    const indexMs = performance.now() - indexStart;
+    for (const buffer of flowIndexBuffers(index)) buffers.add(buffer);
+    return {
+      reply: { id: request.id, ok: true, result, ms, index, indexMs },
+      transfer: [...buffers],
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { reply: { id: request.id, ok: false, message }, transfer: [] };
