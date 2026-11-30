@@ -67,7 +67,6 @@ interface CosmosSeam {
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
-/** Links away from a selection, by the mode the theme set (`toCosmos.ts`). */
 /** The selection's chain is drawn solid; what is off it nearly vanishes. In a
  * codebase-sized graph a point off the chain dims to 0.1. */
 const LIT_ALPHA = 1;
@@ -75,28 +74,19 @@ const OFF_CHAIN_POINT_ALPHA = 0.1;
 const OFF_CHAIN_LINK_ALPHA = 0.03;
 
 /**
- * The theme's mode and its `--primary` as renderer channels, read the way the
- * graph reads them: the selection is drawn in the theme's accent.
+ * The theme's `--primary` as renderer channels: the selection is drawn in the
+ * theme's accent.
  */
-async function themeSelection(
-  page: Page,
-): Promise<{ mode: "light" | "dark"; primary: number[] }> {
+async function themeSelection(page: Page): Promise<{ primary: number[] }> {
   return page.evaluate(() => {
     const root = document.documentElement;
-    const scheme = root.style.colorScheme;
-    const mode: "light" | "dark" =
-      scheme === "light" || scheme === "dark"
-        ? scheme
-        : root.classList.contains("light")
-          ? "light"
-          : "dark";
     const css = getComputedStyle(root).getPropertyValue("--primary").trim();
     const context = document.createElement("canvas").getContext("2d");
-    if (context === null) return { mode, primary: [] };
+    if (context === null) return { primary: [] };
     context.fillStyle = css;
     context.fillRect(0, 0, 1, 1);
     const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
-    return { mode, primary: [r / 255, g / 255, b / 255] };
+    return { primary: [r / 255, g / 255, b / 255] };
   });
 }
 

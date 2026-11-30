@@ -227,8 +227,7 @@ export interface FrameView {
 }
 
 /**
- * The space box the camera fits to frame a pinned chain: the chain's own
- * bounds, widened around their centre to at least what the canvas shows at the
+ * The space box the camera fits to frame points: their own bounds, widened around their centre to at least what the canvas shows at the
  * zoom ceiling, so a chain of one point or a few close ones never takes the
  * camera past it. `positions` is flat `[x0, y0, x1, y1, …]` in space units.
  * Returns `[minX, minY, maxX, maxY]`.
@@ -260,4 +259,38 @@ export function frameBox(
   if (view.reserveBelow === 1) y1 += tall;
   if (view.reserveBelow === -1) y0 -= tall;
   return [x0, y0, x1, y1];
+}
+
+/** What a fit of ours frames. */
+export interface FitScene {
+  /** Per point; 0 where it is not drawn (folded, or off a pinned chain). */
+  readonly pointSizes: ArrayLike<number>;
+  /** Flat `[x0, y0, x1, y1, …]` in space units. */
+  readonly positions: ArrayLike<number>;
+  /** A pin is on: the drawn points are its chain. */
+  readonly pinned: boolean;
+}
+
+/**
+ * The corners every fit of ours hands the camera, as flat positions: the box
+ * of the drawn points from {@link frameBox}, so no fit lands past the zoom
+ * ceiling. cosmos.gl applies a fit on a later frame, so a ceiling set right
+ * after the fit is read too early; the scale is capped before the fit
+ * instead. Under a pin the drawn points are the chain, and the phone's
+ * covered lower half is kept free; a whole graph keeps the full canvas.
+ * Empty when no drawn point has a position.
+ */
+export function fitTarget(scene: FitScene, view: FrameView): number[] {
+  const drawn: number[] = [];
+  for (let i = 0; i < scene.pointSizes.length; i += 1) {
+    if (!(scene.pointSizes[i] > 0)) continue;
+    const x = scene.positions[i * 2];
+    const y = scene.positions[i * 2 + 1];
+    if (Number.isFinite(x) && Number.isFinite(y)) drawn.push(x, y);
+  }
+  if (drawn.length === 0) return [];
+  return frameBox(drawn, {
+    ...view,
+    reserveBelow: scene.pinned ? view.reserveBelow : 0,
+  });
 }

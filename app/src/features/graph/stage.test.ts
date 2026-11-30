@@ -4,6 +4,7 @@ import {
   clickNode,
   EMPTY_STAGE,
   escapeStep,
+  fitTarget,
   frameBox,
   outsidePick,
   type Stage,
@@ -12,6 +13,7 @@ import {
   stageKey,
   togglePin,
 } from "./stage";
+import { MAX_ZOOM } from "./zoomCeiling";
 
 /**
  * A small chain on screen: A uses B, B uses C and D. E stands alone at B's
@@ -243,6 +245,67 @@ describe("the frame of a pinned chain", () => {
     ]);
     expect(frameBox([0, 0, 400, 300], { ...view, reserveBelow: -1 })).toEqual([
       0, -300, 400, 300,
+    ]);
+  });
+});
+
+describe("fitTarget", () => {
+  const view = {
+    width: 800,
+    height: 600,
+    pxPerUnitAtZoom1: 1,
+    maxZoom: MAX_ZOOM,
+  };
+  const PADDING = 0.12;
+  /** The zoom cosmos.gl 3.3.0 takes for a fit to `box` (its zoom getTransform). */
+  function fitZoom(box: readonly number[], padding = PADDING): number {
+    const [x0, y0, x1, y1] = box;
+    return Math.min(
+      (view.width * (1 - 2 * padding)) / ((x1 - x0) * view.pxPerUnitAtZoom1),
+      (view.height * (1 - 2 * padding)) / ((y1 - y0) * view.pxPerUnitAtZoom1),
+    );
+  }
+  const scene = (positions: number[], sizes?: number[], pinned = false) => ({
+    positions,
+    pointSizes: sizes ?? positions.filter((_, i) => i % 2 === 0).map(() => 5),
+    pinned,
+  });
+
+  it("never fits a one-point graph past the zoom ceiling", () => {
+    const box = fitTarget(scene([100, 200]), view);
+    expect(box).toHaveLength(4);
+    expect(fitZoom(box)).toBeLessThanOrEqual(MAX_ZOOM);
+    expect(fitZoom(box, 0)).toBeLessThanOrEqual(MAX_ZOOM);
+  });
+
+  it("never fits two points 0.001 apart past the zoom ceiling", () => {
+    const box = fitTarget(scene([100, 200, 100.001, 200.001]), view);
+    expect(fitZoom(box)).toBeLessThanOrEqual(MAX_ZOOM);
+  });
+
+  it("leaves the box of a normal graph as its own bounds", () => {
+    expect(fitTarget(scene([0, 0, 1000, 800, 500, 300]), view)).toEqual([
+      0, 0, 1000, 800,
+    ]);
+  });
+
+  it("frames only the drawn points, and nothing when none is drawn", () => {
+    expect(
+      fitTarget(scene([0, 0, 1000, 800, 5000, 5000], [5, 5, 0]), view),
+    ).toEqual([0, 0, 1000, 800]);
+    expect(fitTarget(scene([0, 0, Number.NaN, 1, 1000, 800]), view)).toEqual([
+      0, 0, 1000, 800,
+    ]);
+    expect(fitTarget(scene([0, 0], [0]), view)).toEqual([]);
+  });
+
+  it("frames a pinned chain into the upper half on a phone, never a whole graph", () => {
+    const phone = { ...view, reserveBelow: 1 as const };
+    expect(
+      fitTarget(scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0], true), phone),
+    ).toEqual([0, 0, 1000, 1600]);
+    expect(fitTarget(scene([0, 0, 1000, 800]), phone)).toEqual([
+      0, 0, 1000, 800,
     ]);
   });
 });

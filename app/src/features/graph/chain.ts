@@ -38,6 +38,8 @@ export interface ChainIndex {
   readonly edgeUpper: Int32Array;
   /** Per edge, the point index of its lower end. */
   readonly edgeLower: Int32Array;
+  /** Per point, its container by `contains`; -1 for none. */
+  readonly containerOf: Int32Array;
   /** Node `i`'s upper neighbours are `upTo[upStart[i] .. upStart[i + 1]]`. */
   readonly upStart: Int32Array;
   readonly upTo: Int32Array;
@@ -74,6 +76,7 @@ export function buildChainIndex(graph: HyllaGraph): ChainIndex {
   });
   const edgeUpper = new Int32Array(graph.size);
   const edgeLower = new Int32Array(graph.size);
+  const containerOf = new Int32Array(n).fill(-1);
   let e = 0;
   graph.forEachEdge((_edge, attrs, source, target) => {
     const s = at.get(source) ?? -1;
@@ -81,6 +84,8 @@ export function buildChainIndex(graph: HyllaGraph): ChainIndex {
     const sourceUp = upperIsSource(attrs.edgeFamily);
     edgeUpper[e] = sourceUp ? s : t;
     edgeLower[e] = sourceUp ? t : s;
+    if (attrs.edgeFamily === "contains" && t !== -1 && containerOf[t] === -1)
+      containerOf[t] = s;
     e += 1;
   });
   const up = packed(n, edgeLower, edgeUpper);
@@ -90,6 +95,7 @@ export function buildChainIndex(graph: HyllaGraph): ChainIndex {
     at,
     edgeUpper,
     edgeLower,
+    containerOf,
     upStart: up.start,
     upTo: up.to,
     downStart: down.start,
@@ -158,12 +164,7 @@ export interface Chain {
   readonly down: Uint8Array;
 }
 
-function walk(
-  focus: number,
-  start: Int32Array,
-  to: Int32Array,
-  hidden: Uint8Array | null,
-): Uint8Array {
+function walk(focus: number, start: Int32Array, to: Int32Array): Uint8Array {
   const seen = new Uint8Array(start.length - 1);
   const queue = new Int32Array(start.length - 1);
   let head = 0;
@@ -173,7 +174,7 @@ function walk(
     const v = queue[head++];
     for (let k = start[v]; k < start[v + 1]; k += 1) {
       const w = to[k];
-      if (w === focus || seen[w] === 1 || hidden?.[w] === 1) continue;
+      if (w === focus || seen[w] === 1) continue;
       seen[w] = 1;
       queue[tail++] = w;
     }
@@ -182,19 +183,15 @@ function walk(
 }
 
 /**
- * The whole chain of `focus`. A node marked in `hidden` is never reached, so a
- * folded subtree stays dark and no edge into it is lit. A node on a cycle with
- * the focus is both up and down.
+ * The whole chain of `focus`, folded nodes included: a fold hides a subtree
+ * from the canvas, never from the chain. A node on a cycle with the focus is
+ * both up and down.
  */
-export function walkChain(
-  index: ChainIndex,
-  focus: number,
-  hidden: Uint8Array | null = null,
-): Chain {
+export function walkChain(index: ChainIndex, focus: number): Chain {
   return {
     focus,
-    up: walk(focus, index.upStart, index.upTo, hidden),
-    down: walk(focus, index.downStart, index.downTo, hidden),
+    up: walk(focus, index.upStart, index.upTo),
+    down: walk(focus, index.downStart, index.downTo),
   };
 }
 
@@ -203,6 +200,31 @@ export function chainMembers(chain: Chain): Uint8Array {
   const lit = new Uint8Array(chain.up.length);
   for (let i = 0; i < lit.length; i += 1) lit[i] = chain.up[i] | chain.down[i];
   lit[chain.focus] = 1;
+  return lit;
+}
+
+/**
+ * The points a chain lights on the canvas as drawn: 1 per lit point. A node
+ * marked in `hidden` (folded away) is not drawn, so the visible container
+ * that stands for it, its nearest unhidden ancestor by `contains`, is lit in
+ * its place; the chain beyond it stays lit, so a fold never cuts a chain.
+ */
+export function drawnChainMembers(
+  index: ChainIndex,
+  chain: Chain,
+  hidden: Uint8Array,
+): Uint8Array {
+  const lit = chainMembers(chain);
+  const n = lit.length;
+  for (let i = 0; i < n; i += 1) {
+    if (lit[i] !== 1 || hidden[i] !== 1) continue;
+    lit[i] = 0;
+    let at = index.containerOf[i];
+    // A step bound, so a containment cycle in bad data cannot hold a click.
+    for (let steps = 0; at !== -1 && hidden[at] === 1 && steps < n; steps += 1)
+      at = index.containerOf[at];
+    if (at !== -1 && hidden[at] !== 1) lit[at] = 1;
+  }
   return lit;
 }
 

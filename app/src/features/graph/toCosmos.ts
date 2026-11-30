@@ -42,7 +42,7 @@
  * EDGES only, never nodes, and the count is reported via `linkCount`.
  */
 
-import { chainIndexOf, chainMembers, edgeLit, walkChain } from "./chain";
+import { chainIndexOf, drawnChainMembers, edgeLit, walkChain } from "./chain";
 import {
   FALLBACK_GRAPH_COLORS,
   type GraphColors,
@@ -415,12 +415,13 @@ export function toCosmos(
   const chain =
     chainIndex === null || effectiveSelection === null
       ? null
-      : walkChain(
-          chainIndex,
-          idToIndex.get(effectiveSelection) ?? -1,
-          hiddenMask,
-        );
-  const lit = chain === null ? null : chainMembers(chain);
+      : walkChain(chainIndex, idToIndex.get(effectiveSelection) ?? -1);
+  // The walk goes through folded nodes; each one is lit as its visible
+  // container, so a fold never cuts the chain and a pin keeps that container.
+  const lit =
+    chain === null || chainIndex === null
+      ? null
+      : drawnChainMembers(chainIndex, chain, hiddenMask);
   // A pin hides what is off its chain the way a fold hides a subtree: size 0,
   // index kept, counted.
   let pinnedOutCount = 0;

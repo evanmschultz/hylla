@@ -9,7 +9,7 @@ import { useGraphStore } from "./store";
  * `getState()` assertions — zustand needs no DOM.
  */
 
-/** Minimal slim `GraphNode` fixture (FE2A flat wire). */
+/** Minimal slim `GraphNode` fixture. */
 function node(id: string): GraphNode {
   return {
     id,

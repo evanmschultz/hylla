@@ -20,8 +20,8 @@ import {
 import { ConceptPane } from "./ConceptPane";
 import {
   chainIndexOf,
-  chainMembers,
   dependencyLevels,
+  drawnChainMembers,
   edgeLit,
   oneEdgeAway,
   walkChain,
@@ -29,12 +29,16 @@ import {
 import { isPinnedLabel } from "./labelPin";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
-import { graphRendererConfig, sizeDependentForces } from "./rendererConfig";
+import {
+  graphRendererConfig,
+  linkFade,
+  sizeDependentForces,
+} from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
 import {
   clickBackground,
   clickNode,
-  frameBox,
+  fitTarget,
   type Stage,
   type StageNav,
   type StepItem,
@@ -42,8 +46,12 @@ import {
 } from "./stage";
 import { useGraphStore } from "./store";
 import {
+  type Rgba as ColorRgba,
+  canvasResolver,
   type GraphColors,
+  HUES,
   readRootGraphColors,
+  rootThemeSignature,
   sameGraphColors,
 } from "./themeColors";
 import {
@@ -202,8 +210,12 @@ export interface GraphCanvasProps {
 }
 
 function loadProjection(cosmos: Graph, input: CosmosInput): void {
-  // The renderer was made before this node count was known.
-  cosmos.setConfigPartial(sizeDependentForces({ total: input.total }));
+  // The renderer was made before this node count was known, and a remount
+  // may load a projection with a chain already lit.
+  cosmos.setConfigPartial({
+    ...sizeDependentForces({ total: input.total }),
+    ...linkFade(input.lit !== null),
+  });
   cosmos.setPointPositions(input.pointPositions, true);
   cosmos.setPointColors(input.pointColors);
   cosmos.setPointSizes(input.pointSizes);
@@ -262,10 +274,10 @@ function applyStage(next: Stage): void {
     state.setStage(next);
 }
 
-/** Legend rows shown inline. Matches the palette's separable-colour count, so
- * every named row has its own colour and the remainder shares one grey the
- * "N more kinds" row carries — no colour on the canvas is off the key. */
-const LEGEND_ROWS = 6;
+/** Legend rows shown inline, one per hue of the palette, so every named row has
+ * its own colour and the remainder shares the theme's "other" colour that the
+ * "N more kinds" row carries: no colour on the canvas is off the key. */
+const LEGEND_ROWS = HUES.length;
 /** Clearance between a label and the point it names. */
 const LABEL_OFFSET_PX = 6;
 /** Off-canvas slack, so a label is not cut the instant its point leaves. */
@@ -281,24 +293,50 @@ interface PlacedLabel {
 }
 
 /**
- * The canvas's own resolved background as cosmos.gl RGBA.
- *
- * WHY the 2D context: the theme declares `--background` in oklch and the renderer
- * needs 0–1 channels; the browser's own colour parser is the one thing guaranteed
- * to agree with what the rest of the window paints.
+ * A CSS colour as cosmos.gl RGBA, through the browser's own colour parser:
+ * the theme declares its colours in oklch among other spellings and the
+ * renderer needs 0–1 channels. Null when the colour cannot be read.
  */
-export function resolveCanvasBackground(
-  cssColor: string,
-): [number, number, number, number] | null {
-  const context = document.createElement("canvas").getContext("2d", {
-    willReadFrequently: true,
-  });
-  if (context === null || cssColor.trim() === "") return null;
-  context.fillStyle = "#000000";
-  context.fillStyle = cssColor;
-  context.fillRect(0, 0, 1, 1);
-  const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
-  return [r / 255, g / 255, b / 255, a / 255];
+function resolveCss(css: string): ColorRgba | null {
+  return canvasResolver()?.(css) ?? null;
+}
+
+/**
+ * Frames what is drawn: the whole graph, or under a pin its chain. Every fit
+ * the canvas makes goes through here, so none lands past the zoom ceiling.
+ */
+function fitDrawn(
+  cosmos: Graph,
+  host: HTMLElement,
+  input: CosmosInput,
+  positions: ArrayLike<number>,
+  durationMs: number,
+  padding: number,
+): void {
+  const [ox, oy] = cosmos.spaceToScreenPosition([0, 0]);
+  const [ux] = cosmos.spaceToScreenPosition([1, 0]);
+  const [, uy] = cosmos.spaceToScreenPosition([0, 1]);
+  const pxPerUnitAtZoom1 = Math.abs(ux - ox) / cosmos.getZoomLevel();
+  if (!(pxPerUnitAtZoom1 > 0) || !Number.isFinite(pxPerUnitAtZoom1)) return;
+  const bounds = host.getBoundingClientRect();
+  const box = fitTarget(
+    { pointSizes: input.pointSizes, positions, pinned: input.pinned },
+    {
+      width: bounds.width,
+      height: bounds.height,
+      pxPerUnitAtZoom1,
+      maxZoom: MAX_ZOOM,
+      // At phone width the pinned info box covers the lower half, so a
+      // pinned chain is framed into the upper half.
+      reserveBelow: window.matchMedia(PHONE_QUERY).matches
+        ? uy > oy
+          ? 1
+          : -1
+        : 0,
+    },
+  );
+  if (box.length === 0) return;
+  cosmos.fitViewByPointPositions(box, durationMs, padding, false);
 }
 
 /** `code.function_item` → `function item`: the qualifier is noise in a key a
@@ -384,7 +422,7 @@ export function GraphCanvas({
   // Every colour comes from the theme on the root and is read again when it
   // changes (the observer below).
   const [colors, setColors] = useState<GraphColors>(() =>
-    readRootGraphColors(resolveCanvasBackground),
+    readRootGraphColors(canvasResolver() ?? undefined),
   );
   const colorsRef = useRef(colors);
   colorsRef.current = colors;
@@ -510,13 +548,20 @@ export function GraphCanvas({
       if (cosmos?.isReady) {
         cosmos.stop();
         cosmos.setConfigPartial({ enableSimulation: false });
-        // Both preview inspectors leave the same central chain visible.
-        cosmos.fitView(FIT_DURATION_MS, comparison ? 0.36 : FIT_PADDING);
-        // The fit clamps only to [0.001, Infinity], so a graph of one point or
-        // a few close ones lands far past the ceiling. The fit is immediate
-        // (FIT_DURATION_MS is 0), so the camera is taken back at once.
-        if (cosmos.getZoomLevel() > MAX_ZOOM)
-          cosmos.setZoomLevel(MAX_ZOOM, 0, false);
+        const host = hostRef.current;
+        const currentInput = inputRef.current;
+        // Under a pin this frames the chain, so a layout run after a refetch
+        // never undoes the pin's frame.
+        if (host !== null && currentInput !== null)
+          fitDrawn(
+            cosmos,
+            host,
+            currentInput,
+            cosmos.getPointPositions(),
+            FIT_DURATION_MS,
+            // Both preview inspectors leave the same central chain visible.
+            comparison ? 0.36 : FIT_PADDING,
+          );
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -600,14 +645,14 @@ export function GraphCanvas({
     let cosmos: Graph;
     // The canvas is the largest surface in the window; a renderer default that
     // ignores the theme puts a black rectangle inside a light shell.
-    const background = resolveCanvasBackground(
+    const background = resolveCss(
       window.getComputedStyle(host).backgroundColor,
     );
     try {
       cosmos = new Graph(host, {
         ...(background === null ? {} : { backgroundColor: background }),
         ...graphRendererConfig({ total: inputRef.current?.total ?? 0 }),
-        focusedPointRingColor: colorsRef.current.primary,
+        focusedPointRingColor: colorsRef.current.ring,
         onSimulationEnd: () => {
           settleLayoutRef.current?.();
         },
@@ -720,6 +765,16 @@ export function GraphCanvas({
         const currentInput = inputRef.current;
         if (!currentInput) throw new Error("cosmos projection was unavailable");
         loadProjection(cosmos, currentInput);
+        // The first frame shows the seed cloud framed; the layout's own
+        // settle frames the laid-out graph after.
+        fitDrawn(
+          cosmos,
+          host,
+          currentInput,
+          currentInput.pointPositions,
+          FIT_DURATION_MS,
+          FIT_PADDING,
+        );
         initiallyLoadedInputRef.current = currentInput;
         readyRaf1Ref.current = window.requestAnimationFrame(() => {
           readyRaf1Ref.current = null;
@@ -805,6 +860,7 @@ export function GraphCanvas({
       return;
     }
     initiallyLoadedInputRef.current = null;
+    cosmos.setConfigPartial(linkFade(input.lit !== null));
     updateProjection(cosmos, input);
   }, [input, readyGeneration]);
 
@@ -814,15 +870,21 @@ export function GraphCanvas({
   // and the colour variables into the root's `style` and swaps its light/dark
   // `class`; watching `style` also catches a switch between two themes of the
   // same mode, where only the variables change.
+  // Any other style write on the root (the app zoom per step, the phone's
+  // viewport sizes) leaves the colour variables alone, so it resolves nothing.
   useEffect(() => {
     const host = hostRef.current;
     if (host === null || readyGeneration === 0) return;
+    let signature: string | null = null;
     const syncTheme = (): void => {
-      const next = readRootGraphColors(resolveCanvasBackground);
+      const read = rootThemeSignature();
+      if (read === signature) return;
+      signature = read;
+      const next = readRootGraphColors(canvasResolver() ?? undefined);
       setColors((prev) => (sameGraphColors(prev, next) ? prev : next));
       const cosmos = cosmosRef.current;
       if (!cosmos?.isReady) return;
-      const background = resolveCanvasBackground(
+      const background = resolveCss(
         window.getComputedStyle(host).backgroundColor,
       );
       if (background === null) return;
@@ -838,11 +900,11 @@ export function GraphCanvas({
     return () => observer.disconnect();
   }, [readyGeneration]);
 
-  // The focus ring is the selection colour, so it follows the theme too.
+  // The focus ring is the theme's foreground, so it follows the theme too.
   useEffect(() => {
     const cosmos = cosmosRef.current;
     if (!cosmos?.isReady || readyGeneration === 0) return;
-    cosmos.setConfigPartial({ focusedPointRingColor: colors.primary });
+    cosmos.setConfigPartial({ focusedPointRingColor: colors.ring });
     cosmos.render(undefined, 0);
   }, [colors, readyGeneration]);
 
@@ -910,39 +972,13 @@ export function GraphCanvas({
     )
       return;
     framedPinRef.current = selection;
-    const positions = cosmos.getPointPositions();
-    const chain: number[] = [];
-    for (let index = 0; index < input.total; index += 1) {
-      if (!(input.pointSizes[index] > 0)) continue;
-      const x = positions[index * 2];
-      const y = positions[index * 2 + 1];
-      if (Number.isFinite(x) && Number.isFinite(y)) chain.push(x, y);
-    }
-    if (chain.length === 0) return;
-    const [ox, oy] = cosmos.spaceToScreenPosition([chain[0], chain[1]]);
-    const [ux] = cosmos.spaceToScreenPosition([chain[0] + 1, chain[1]]);
-    const [, uy] = cosmos.spaceToScreenPosition([chain[0], chain[1] + 1]);
-    const pxPerUnitAtZoom1 = Math.abs(ux - ox) / cosmos.getZoomLevel();
-    if (!(pxPerUnitAtZoom1 > 0) || !Number.isFinite(pxPerUnitAtZoom1)) return;
-    const bounds = host.getBoundingClientRect();
-    const box = frameBox(chain, {
-      width: bounds.width,
-      height: bounds.height,
-      pxPerUnitAtZoom1,
-      maxZoom: MAX_ZOOM,
-      // At phone width the pinned info box covers the lower half, so the
-      // chain is framed into the upper half.
-      reserveBelow: window.matchMedia(PHONE_QUERY).matches
-        ? uy > oy
-          ? 1
-          : -1
-        : 0,
-    });
-    cosmos.fitViewByPointPositions(
-      box,
+    fitDrawn(
+      cosmos,
+      host,
+      input,
+      cosmos.getPointPositions(),
       motionMs(FOCUS_DURATION_MS),
       FIT_PADDING,
-      false,
     );
   }, [input, readyGeneration, selection]);
 
@@ -1368,8 +1404,8 @@ export function GraphCanvas({
         const hiddenMask = new Uint8Array(currentInput.total);
         for (let i = 0; i < currentInput.total; i += 1)
           if (!(currentInput.pointSizes[i] > 0)) hiddenMask[i] = 1;
-        const chain = walkChain(chainIndex, selectedIndex, hiddenMask);
-        const onChain = chainMembers(chain);
+        const chain = walkChain(chainIndex, selectedIndex);
+        const onChain = drawnChainMembers(chainIndex, chain, hiddenMask);
         let unrelatedId: string | null = null;
         for (let i = 0; i < currentInput.total && unrelatedId === null; i += 1)
           if (onChain[i] !== 1 && hiddenMask[i] !== 1)
@@ -1392,9 +1428,7 @@ export function GraphCanvas({
           ? visiblePointIndex(currentInput, useGraphStore.getState().selection)
           : undefined;
         const pinChain =
-          pinnedIndex === undefined
-            ? null
-            : walkChain(chainIndex, pinnedIndex, hiddenMask);
+          pinnedIndex === undefined ? null : walkChain(chainIndex, pinnedIndex);
         let incidentLink: LinkStyleSample | null = null;
         let unrelatedLink: LinkStyleSample | null = null;
         let linkIndex = 0;

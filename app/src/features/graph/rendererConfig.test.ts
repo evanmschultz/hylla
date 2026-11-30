@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { graphRendererConfig, sizeDependentForces } from "./rendererConfig";
+import {
+  graphRendererConfig,
+  linkFade,
+  sizeDependentForces,
+} from "./rendererConfig";
 import { SPACE_SIZE } from "./toCosmos";
 
 const STATIC = {
@@ -18,9 +22,7 @@ const STATIC = {
   linkVisibilityMinTransparency: 0.35,
   rescalePositions: false,
   transitionDuration: 0,
-  fitViewOnInit: true,
-  fitViewDelay: 0,
-  fitViewDuration: 0,
+  fitViewOnInit: false,
   enableZoom: true,
   enableDrag: false,
   renderHoveredPointRing: false,
@@ -47,5 +49,18 @@ describe("graphRendererConfig", () => {
   it("switches at 1000 nodes", () => {
     expect(sizeDependentForces({ total: 999 }).simulationDecay).toBe(300);
     expect(sizeDependentForces({ total: 1000 }).simulationDecay).toBe(5000);
+  });
+});
+
+describe("linkFade", () => {
+  it("fades links with their length at rest", () => {
+    expect(linkFade(false)).toEqual({
+      linkVisibilityDistanceRange: [80, 900],
+      linkVisibilityMinTransparency: 0.35,
+    });
+  });
+
+  it("fades no link while a chain is lit", () => {
+    expect(linkFade(true).linkVisibilityMinTransparency).toBe(1);
   });
 });

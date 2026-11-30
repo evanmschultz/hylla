@@ -5,7 +5,13 @@ import {
   mintDevRendererGeneration,
   updateProjection,
 } from "./GraphCanvas";
-import { graphColors, KIND_COLORS, OTHER_KIND_COLOR } from "./themeColors";
+import {
+  FALLBACK_GRAPH_COLORS,
+  graphColors,
+  HUE_FALLBACK,
+  HUES,
+  OTHER_KIND_COLOR,
+} from "./themeColors";
 import {
   type CosmosInput,
   kindPalette,
@@ -36,7 +42,7 @@ function themeOf(mode: "light" | "dark") {
 const LIGHT = themeOf("light");
 const DARK = themeOf("dark");
 
-/** Slim `GraphNode` fixture (FE2A flat wire) — fields the projection reads. */
+/** Slim `GraphNode` fixture — the fields the projection reads. */
 function node(
   id: string,
   opts: { hasChildren?: boolean; enriched?: boolean } = {},
@@ -377,12 +383,54 @@ describe("toCosmos lights the whole chain of a selection", () => {
     );
   });
 
-  it("keeps a folded node off the chain and drops its edges", () => {
+  it("walks through a folded node: what lies past it stays lit, its edges drop", () => {
+    // A is hidden and nothing contains it, so nothing stands in for it.
     const input = toCosmos(toGraphology(chainView(0)), new Set(["A"]), "B");
     expect(input.lit?.[pointIndex(input, "A")]).toBe(0);
-    expect(input.lit?.[pointIndex(input, "D")]).toBe(0);
+    expect(input.lit?.[pointIndex(input, "D")]).toBe(1);
     expect(input.lit?.[pointIndex(input, "C")]).toBe(1);
     expect(input.linkCount).toBe(1);
+  });
+
+  // B uses X, X uses C; the folded container K holds X; E stands alone.
+  const foldedChain = () =>
+    toGraphology(
+      view(
+        [
+          node("B"),
+          node("K", { hasChildren: true }),
+          node("X"),
+          node("C"),
+          node("E"),
+        ],
+        [
+          edge("B", "X", "depends_on"),
+          edge("X", "C", "depends_on"),
+          edge("K", "X"),
+        ],
+      ),
+    );
+
+  it("lights the folded container that stands for a hidden chain member, and what lies past it", () => {
+    const input = toCosmos(foldedChain(), new Set(["X"]), "B");
+    expect(input.lit?.[pointIndex(input, "K")]).toBe(1);
+    expect(input.lit?.[pointIndex(input, "C")]).toBe(1);
+    expect(input.lit?.[pointIndex(input, "X")]).toBe(0);
+    expect(input.lit?.[pointIndex(input, "E")]).toBe(0);
+  });
+
+  it("keeps that container drawn under a pin", () => {
+    const input = toCosmos(
+      foldedChain(),
+      new Set(["X"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect(visiblePointIndex(input, "K")).toBe(pointIndex(input, "K"));
+    expect(visiblePointIndex(input, "C")).toBe(pointIndex(input, "C"));
+    expect(visiblePointIndex(input, "E")).toBeUndefined();
+    expect(input.pinnedOutCount).toBe(1);
   });
 });
 
@@ -616,15 +664,16 @@ describe("toCosmos deterministic seed layout", () => {
       Array.from({ length: 26 }, (_, i) => [`code.kind_${i}`, 26 - i] as const),
     );
     const palette = kindPalette(counts);
+    const fallback = HUES.map((h) => HUE_FALLBACK[h]);
     const named = [...counts.keys()]
-      .slice(0, KIND_COLORS.length)
+      .slice(0, HUES.length)
       .map((kind) => palette.get(kind)?.css);
-    expect(named).toEqual([...KIND_COLORS]);
-    expect(new Set(named).size).toBe(KIND_COLORS.length);
-    for (const kind of [...counts.keys()].slice(KIND_COLORS.length)) {
+    expect(named).toEqual(fallback);
+    expect(new Set(named).size).toBe(HUES.length);
+    for (const kind of [...counts.keys()].slice(HUES.length)) {
       expect(palette.get(kind)?.css).toBe(OTHER_KIND_COLOR);
     }
-    expect(KIND_COLORS).not.toContain(OTHER_KIND_COLOR);
+    expect(fallback).not.toContain(OTHER_KIND_COLOR);
   });
 
   it("(c5) the projection carries a name and a degree per point", () => {

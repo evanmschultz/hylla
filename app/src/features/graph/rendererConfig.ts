@@ -22,6 +22,27 @@ export function sizeDependentForces({
   };
 }
 
+/** How far a link fades with its length on screen, at rest. */
+const LINK_FADE_RANGE: [number, number] = [80, 900];
+const LINK_FADE_MIN_TRANSPARENCY = 0.35;
+
+/**
+ * The link fade for the picture as it stands. At rest, curved links that fade
+ * with their length keep a dense graph readable. While a chain is lit no link
+ * fades, so a long lit link draws as strong as a short one.
+ */
+export function linkFade(
+  lit: boolean,
+): Pick<
+  GraphConfig,
+  "linkVisibilityDistanceRange" | "linkVisibilityMinTransparency"
+> {
+  return {
+    linkVisibilityDistanceRange: LINK_FADE_RANGE,
+    linkVisibilityMinTransparency: lit ? 1 : LINK_FADE_MIN_TRANSPARENCY,
+  };
+}
+
 /**
  * The renderer settings that never depend on component state, with the
  * size-dependent forces for `total`, the node count.
@@ -44,17 +65,15 @@ export function graphRendererConfig({ total }: { total: number }): GraphConfig {
     // reached first. Collision buys legibility and pick determinism at once.
     simulationCollision: 1,
     simulationCollisionPadding: 0.5,
-    // Curved links that fade with their length keep a dense graph readable.
     curvedLinks: true,
-    linkVisibilityDistanceRange: [80, 900],
-    linkVisibilityMinTransparency: 0.35,
+    ...linkFade(false),
     // Seeds are already space-scaled; a rescale would undo the centring
     // the simulation needs to keep the graph on camera.
     rescalePositions: false,
     transitionDuration: 0,
-    fitViewOnInit: true,
-    fitViewDelay: 0,
-    fitViewDuration: 0,
+    // The canvas makes its own first fit, capped at the zoom ceiling: the
+    // library's own fit takes a graph of one point far past it.
+    fitViewOnInit: false,
     enableZoom: true,
     enableDrag: false,
     // Nothing happens on hover: no ring around the point under the pointer,

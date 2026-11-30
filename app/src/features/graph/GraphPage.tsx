@@ -198,25 +198,20 @@ function GraphBody(): React.ReactElement {
           </p>
         </div>
       </div>
-      {/* Panel OVERLAYS the canvas (md+ `absolute right-0`), never a width-
-          consuming flex dock. WHY (DL-29 FC2, live-proven): docking `md:w-80`
-          shrinks the `flex-1` canvas 320px → the renderer re-fits → the just-selected
-          node JUMPS ~half the panel width off the click pixel, so the fold
-          dblclick's 2nd click (and any select-then-dblclick) misses the node
-          → `doubleClickNode` never fires. Overlaying keeps the canvas full-
-          width + node coords STABLE across select, so same-pixel fold works;
-          the canvas stays full-viewport at rest (fills-viewport acceptance).
-          NodeDetailPanel's own `md:static` fills this absolute wrapper; its
-          `<md` `fixed inset-0` overlay escapes the wrapper unchanged.
-          SCROLL OWNERSHIP (DL-29 FC2 fix-round regression): a `md:static` child
-          takes content-driven height, so the panel's own `overflow-y-auto` is
-          DEAD (it never overflows itself) and tall detail (edge lists) fell
-          below the fold under GraphBody's `overflow-hidden`. The wrapper — NOT
-          the panel — carries the md+ scroll: `md:inset-y-0` pins it to the
-          viewport height, `md:overflow-y-auto` scrolls the overflowing panel
-          in place. Single scrollbar (panel height==content → no inner scroll).
-          `<md` unaffected: wrapper is class-less there, panel escapes via
-          `fixed`. */}
+      {/* The panel OVERLAYS the canvas from md up (`absolute right-0`), never a
+          width-consuming dock: a dock would shrink the canvas, the renderer
+          would refit, and the node just clicked would jump from under the
+          pointer, so the second click that pins it would miss. Overlaying keeps
+          the canvas full width and every node where it was across a select.
+          NodeDetailPanel's own `md:static` fills this wrapper; below md its
+          `fixed inset-0` overlay escapes the wrapper unchanged.
+          The wrapper, not the panel, scrolls from md up: a `md:static` child
+          takes the height of its content, so its own `overflow-y-auto` never
+          scrolls, and tall detail (edge lists) would fall below GraphBody's
+          `overflow-hidden`. `md:inset-y-0` pins the wrapper to the viewport
+          height and `md:overflow-y-auto` scrolls the panel in place, with one
+          scrollbar. Below md the wrapper has no classes and the panel escapes
+          through `fixed`. */}
       <div className="md:absolute md:inset-y-0 md:right-0 md:z-30 md:overflow-y-auto">
         <NodeDetailPanel selectedFold={selectedFold} />
       </div>

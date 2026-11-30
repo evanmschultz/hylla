@@ -5,6 +5,7 @@ import {
   chainIndexOf,
   chainMembers,
   dependencyLevels,
+  drawnChainMembers,
   edgeLit,
   oneEdgeAway,
   upperIsSource,
@@ -170,16 +171,62 @@ describe("walkChain", () => {
     );
   });
 
-  it("walks no hidden node and lights no edge with a hidden end", () => {
-    const hidden = new Uint8Array(index.ids.length);
-    hidden[at("C")] = 1;
-    hidden[at("A")] = 1;
-    const chain = walkChain(index, at("B"), hidden);
-    expect(litIds(index.ids, chainMembers(chain))).toEqual(["B"]);
-  });
-
   it("builds the index once per graph", () => {
     expect(chainIndexOf(graph)).toBe(chainIndexOf(graph));
+  });
+});
+
+describe("drawnChainMembers", () => {
+  // B uses X, X uses C; K contains X and is folded, so X is hidden.
+  const folded = buildChainIndex(
+    toGraphology(
+      view(
+        ["B", "K", "X", "C", "E"],
+        [edge("B", "X"), edge("X", "C"), edge("K", "X", "contains")],
+      ),
+    ),
+  );
+  const at = (id: string) => folded.at.get(id) ?? -1;
+  const hiddenX = new Uint8Array(folded.ids.length);
+  hiddenX[at("X")] = 1;
+
+  it("walks through a folded node and lights its container in its place", () => {
+    const chain = walkChain(folded, at("B"));
+    expect(
+      litIds(folded.ids, drawnChainMembers(folded, chain, hiddenX)),
+    ).toEqual(["B", "C", "K"]);
+  });
+
+  it("climbs past folded containers to the nearest drawn one", () => {
+    // R contains M, M contains X; R is folded, so M and X are hidden.
+    const deep = buildChainIndex(
+      toGraphology(
+        view(
+          ["B", "R", "M", "X", "C"],
+          [
+            edge("B", "X"),
+            edge("X", "C"),
+            edge("R", "M", "contains"),
+            edge("M", "X", "contains"),
+          ],
+        ),
+      ),
+    );
+    const hidden = new Uint8Array(deep.ids.length);
+    hidden[deep.at.get("M") ?? -1] = 1;
+    hidden[deep.at.get("X") ?? -1] = 1;
+    const chain = walkChain(deep, deep.at.get("B") ?? -1);
+    expect(litIds(deep.ids, drawnChainMembers(deep, chain, hidden))).toEqual([
+      "B",
+      "C",
+      "R",
+    ]);
+  });
+
+  it("leaves the chain as walked when nothing is folded", () => {
+    const chain = walkChain(folded, at("B"));
+    const none = new Uint8Array(folded.ids.length);
+    expect(drawnChainMembers(folded, chain, none)).toEqual(chainMembers(chain));
   });
 });
 
