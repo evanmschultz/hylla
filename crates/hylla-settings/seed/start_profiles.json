@@ -2,30 +2,10 @@
   {
     "name": "claude-code",
     "declaration": {
-      "before_text": "export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1",
+      "before_text": "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000",
       "components": [
         {
           "component": "claude-program",
-          "optional": false
-        },
-        {
-          "component": "claude-name",
-          "optional": false
-        },
-        {
-          "component": "claude-agent-type",
-          "optional": false
-        },
-        {
-          "component": "claude-model",
-          "optional": true
-        },
-        {
-          "component": "claude-settings",
-          "optional": false
-        },
-        {
-          "component": "claude-permission-mode",
           "optional": false
         },
         {
@@ -33,11 +13,23 @@
           "optional": false
         },
         {
-          "component": "claude-only-board-connection",
+          "component": "claude-channels",
           "optional": false
         },
         {
-          "component": "claude-channels",
+          "component": "claude-name",
+          "optional": false
+        },
+        {
+          "component": "claude-model",
+          "optional": false
+        },
+        {
+          "component": "claude-permission-mode",
+          "optional": false
+        },
+        {
+          "component": "claude-agent-type",
           "optional": false
         },
         {

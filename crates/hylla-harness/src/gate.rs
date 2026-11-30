@@ -23,11 +23,18 @@
 //! projects both policies against the live upstream `tools/list` and asserts the
 //! minted surface is a subset of the base surface, catching any widening a
 //! hand-built [`MintRecord`] might smuggle past the merge gate.
+//!
+//! **The record's digest.** [`persist_mint`] hashes the exact bytes it writes
+//! ([`RecordDigest`]) and [`mint_and_seed`] puts that digest in the start entry,
+//! so the gate can compare the record it reads at start ([`load_mint_checked`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::io::AsyncWriteExt;
 
@@ -69,6 +76,66 @@ pub fn verify_archive_reach(policy: &Policy) -> Result<(), GateError> {
 
 /// Filename of the persisted mint record inside `<rundir>/lagom/`.
 const MINT_FILE: &str = "mint.json";
+
+/// Bytes in a SHA-256 digest.
+const DIGEST_LEN: usize = 32;
+
+/// The SHA-256 of a mint record's bytes exactly as [`persist_mint`] wrote them.
+///
+/// The gate's start entry carries it, written as 64 lowercase hex characters, so the gate can
+/// compare the record it reads at start with the record the mint wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordDigest([u8; DIGEST_LEN]);
+
+impl RecordDigest {
+    /// The digest of `bytes`.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        let mut digest = [0; DIGEST_LEN];
+        digest.copy_from_slice(&Sha256::digest(bytes));
+        Self(digest)
+    }
+}
+
+/// 64 lowercase hex characters: the one form a start entry carries.
+impl fmt::Display for RecordDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// Why a text is not a [`RecordDigest`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum RecordDigestFormError {
+    /// The text is not 64 bytes long.
+    #[error("{0} bytes, not 64")]
+    Length(usize),
+    /// The text holds a character that is not lowercase hex.
+    #[error("not lowercase hex")]
+    NotHex,
+}
+
+impl FromStr for RecordDigest {
+    type Err = RecordDigestFormError;
+
+    /// Accepts only the form [`Display`](fmt::Display) writes, so one digest has one spelling.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.len() != 2 * DIGEST_LEN {
+            return Err(RecordDigestFormError::Length(text.len()));
+        }
+        let nibble = |c: u8| match c {
+            b'0'..=b'9' => Ok(c - b'0'),
+            b'a'..=b'f' => Ok(c - b'a' + 10),
+            _ => Err(RecordDigestFormError::NotHex),
+        };
+        let mut digest = [0; DIGEST_LEN];
+        let (pairs, _) = text.as_bytes().as_chunks::<2>();
+        for (byte, [high, low]) in digest.iter_mut().zip(pairs) {
+            *byte = (nibble(*high)? << 4) | nibble(*low)?;
+        }
+        Ok(Self(digest))
+    }
+}
 
 /// Failures across the mint → persist → refire → verify lifecycle. Typed
 /// variants (never string-matched) per the workspace error policy; callers
@@ -115,6 +182,29 @@ pub enum GateError {
         /// The underlying I/O error.
         #[source]
         source: std::io::Error,
+    },
+
+    /// The record's bytes at this gate start do not hash to the digest its start entry
+    /// carries, so the gate refuses before any upstream starts. The comparison alone cannot
+    /// say which file changed, when, or who changed it.
+    ///
+    /// This check is an alarm at the gate's next start, not a wall. A match is evidence that the
+    /// record agrees with that start entry; it does not authenticate the run or establish that its
+    /// policy was authorized. It does not catch a joint edit of the record and the entry, an entry
+    /// pointed at another run's valid record and digest, an entry that skips the gate, a change to
+    /// the settings store, or a replaced Hylla program. A change made while a gate runs and put
+    /// back before the next start is not seen.
+    #[error(
+        "the record does not match this start entry: record {path}, entry sha256 {want}, \
+         record sha256 {found}"
+    )]
+    RecordMismatch {
+        /// The record path the entry names.
+        path: Utf8PathBuf,
+        /// The digest the start entry carries.
+        want: RecordDigest,
+        /// The digest of the bytes read at this start.
+        found: RecordDigest,
     },
 
     /// A persisted mint record was not valid [`MintRecord`] JSON.
@@ -566,6 +656,8 @@ pub struct MintedGate {
     pub record: MintRecord,
     /// Absolute path the record was persisted to (`<rundir>/lagom/mint.json`).
     pub record_path: Utf8PathBuf,
+    /// The digest of the bytes written to [`Self::record_path`], carried in the seed.
+    pub record_digest: RecordDigest,
     /// The `{"mcpServers": {…}}` seed referencing ONLY [`Self::record_path`].
     pub mcp_seed: Value,
 }
@@ -585,13 +677,23 @@ pub fn mint_gate(
     Ok(mint(run_id, base, overlay, upstream)?)
 }
 
+/// Where [`persist_mint`] wrote a record, and the digest of the bytes it wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedMint {
+    /// `<rundir>/lagom/mint.json`.
+    pub path: Utf8PathBuf,
+    /// The SHA-256 of the exact buffer written to [`Self::path`].
+    pub digest: RecordDigest,
+}
+
 /// Persist a [`MintRecord`] to `<rundir>/lagom/mint.json` (created + fsynced),
-/// returning its path.
+/// returning its path and the digest of the bytes written.
 ///
 /// `run` is a [`SeededRunDir`] by type-state, so `lagom/` provably exists (unit
 /// H2) — this never races a half-created tree. Written pretty for auditability;
 /// the refire roundtrip is byte-identical at the [`ResolvedPolicy`] layer
-/// regardless of on-disk formatting.
+/// regardless of on-disk formatting. The digest is of the one buffer written, never of
+/// a read-back, so it is exactly what the gate must find at start.
 ///
 /// Refuses before any file is created when the record carries environment
 /// VALUES on either upstream leg ([`GateError::EnvValuesNotPersistable`]) or
@@ -607,11 +709,12 @@ pub async fn persist_mint(
     run: &SeededRunDir,
     record: &MintRecord,
     admitted: &AuthorityAdmission,
-) -> Result<Utf8PathBuf, GateError> {
+) -> Result<PersistedMint, GateError> {
     reject_persisted_env(record)?;
     reject_free_form_values(record, admitted)?;
     let path = run.lagom().join(MINT_FILE);
     let bytes = serde_json::to_vec_pretty(record).map_err(GateError::Serialize)?;
+    let digest = RecordDigest::of(&bytes);
     // Publish only complete JSON so a gate never reads a partially written record.
     let staged = run
         .lagom()
@@ -653,19 +756,52 @@ pub async fn persist_mint(
         path: run.lagom(),
         source,
     })?;
-    Ok(path)
+    Ok(PersistedMint { path, digest })
 }
 
 /// Load a [`MintRecord`] persisted by [`persist_mint`] (the refire input).
 pub async fn load_mint(path: impl AsRef<Utf8Path>) -> Result<MintRecord, GateError> {
     let path = path.as_ref();
-    let bytes = tokio::fs::read(path.as_std_path())
+    let bytes = read_record(path).await?;
+    parse_record(path, &bytes)
+}
+
+/// Load a record for a gate start: read it once, compare that buffer's digest with `want`,
+/// then parse the same buffer.
+///
+/// Hashing one read and parsing another would let the file change between the two, so the
+/// bytes compared are the bytes served.
+///
+/// # Errors
+/// [`GateError::Read`], [`GateError::RecordMismatch`] before any parse, [`GateError::Parse`].
+pub async fn load_mint_checked(
+    path: impl AsRef<Utf8Path>,
+    want: RecordDigest,
+) -> Result<MintRecord, GateError> {
+    let path = path.as_ref();
+    let bytes = read_record(path).await?;
+    let found = RecordDigest::of(&bytes);
+    if found != want {
+        return Err(GateError::RecordMismatch {
+            path: path.to_path_buf(),
+            want,
+            found,
+        });
+    }
+    parse_record(path, &bytes)
+}
+
+async fn read_record(path: &Utf8Path) -> Result<Vec<u8>, GateError> {
+    tokio::fs::read(path.as_std_path())
         .await
         .map_err(|source| GateError::Read {
             path: path.to_path_buf(),
             source,
-        })?;
-    serde_json::from_slice(&bytes).map_err(|source| GateError::Parse {
+        })
+}
+
+fn parse_record(path: &Utf8Path, bytes: &[u8]) -> Result<MintRecord, GateError> {
+    serde_json::from_slice(bytes).map_err(|source| GateError::Parse {
         path: path.to_path_buf(),
         source,
     })
@@ -703,7 +839,7 @@ pub fn verify_narrows(
 
 /// Build the `.mcp.json` `mcpServers` seed for a minted spawn: a single entry
 /// keyed by `server_name` launching `program lagom-gate refire --record
-/// <mint.json> -- <upstream>`.
+/// <mint.json> --sha256 <digest> -- <upstream>`.
 ///
 /// **Refire, not a re-mint.** Only a replay of the persisted [`MintRecord`]
 /// reproduces the minted projection byte-for-byte. The trailing
@@ -713,17 +849,19 @@ pub fn verify_narrows(
 /// The result shape (`{"mcpServers": {<name>: {"command", "args"}}}`) is exactly
 /// what [`crate::profile::ConfigSeed::mcp_seed`] carries and the harness adapters
 /// consume — references ONLY `mint_record_path`, never a shared packaging file.
+/// `record_digest` is the digest of the bytes written there, which the gate checks at start.
 pub fn seed_mcp_config(
     server_name: &str,
     program: &GateProgram,
     mint_record_path: &Utf8Path,
+    record_digest: RecordDigest,
     upstream: &UpstreamCommand,
 ) -> Value {
     json!({
         "mcpServers": {
             server_name: {
                 "command": program.path().as_str(),
-                "args": gate_args(mint_record_path, upstream),
+                "args": gate_args(mint_record_path, record_digest, upstream),
             }
         }
     })
@@ -750,16 +888,18 @@ pub async fn mint_and_seed(
     // The exemption's bound is compiled from the SAME overlay this mint resolved,
     // so it is established before the write rather than detected after it.
     let admitted = AuthorityAdmission::from_overlay(overlay);
-    let record_path = persist_mint(run, &record, &admitted).await?;
+    let persisted = persist_mint(run, &record, &admitted).await?;
     let mcp_seed = seed_mcp_config(
         server_name,
         program,
-        &record_path,
+        &persisted.path,
+        persisted.digest,
         &record.resolved.upstream,
     );
     Ok(MintedGate {
         record,
-        record_path,
+        record_path: persisted.path,
+        record_digest: persisted.digest,
         mcp_seed,
     })
 }
@@ -1967,7 +2107,10 @@ mod tests {
     async fn persist_writes_to_rundir_lagom_mint_json() {
         let (_tmp, run) = seeded().await;
         let record = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
-        let path = persist_mint(&run, &record, &no_admission()).await.unwrap();
+        let path = persist_mint(&run, &record, &no_admission())
+            .await
+            .unwrap()
+            .path;
         assert_eq!(path, run.lagom().join("mint.json"));
         assert!(path.is_file(), "mint.json must exist at {path}");
     }
@@ -2021,7 +2164,10 @@ mod tests {
             let path = run.lagom().join(MINT_FILE);
             let clean = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
             assert_eq!(
-                persist_mint(&run, &clean, &no_admission()).await.unwrap(),
+                persist_mint(&run, &clean, &no_admission())
+                    .await
+                    .unwrap()
+                    .path,
                 path,
                 "oracle control: production must write the record where this test reads it"
             );
@@ -2174,7 +2320,10 @@ mod tests {
             let path = run.lagom().join(MINT_FILE);
             let clean = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
             assert_eq!(
-                persist_mint(&run, &clean, &no_admission()).await.unwrap(),
+                persist_mint(&run, &clean, &no_admission())
+                    .await
+                    .unwrap()
+                    .path,
                 path,
                 "oracle control: production must write the record where this test reads it"
             );
@@ -2818,7 +2967,7 @@ mod tests {
             let (_tmp, run) = seeded().await;
             let path = run.lagom().join(MINT_FILE);
             assert_eq!(
-                persist_mint(&run, &minted(), &admitted).await.unwrap(),
+                persist_mint(&run, &minted(), &admitted).await.unwrap().path,
                 path,
                 "oracle control: production must write the record where this test reads it"
             );
@@ -2858,7 +3007,10 @@ mod tests {
         let (_tmp, run) = seeded().await;
         let record =
             mint_gate("r", &sealed_base(), Some(&narrowing_overlay()), upstream()).unwrap();
-        let path = persist_mint(&run, &record, &no_admission()).await.unwrap();
+        let path = persist_mint(&run, &record, &no_admission())
+            .await
+            .unwrap()
+            .path;
 
         let loaded = load_mint(&path).await.unwrap();
         let refired = refire(&loaded);
@@ -2878,7 +3030,10 @@ mod tests {
     async fn refire_is_deterministic_across_retries() {
         let (_tmp, run) = seeded().await;
         let record = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
-        let path = persist_mint(&run, &record, &no_admission()).await.unwrap();
+        let path = persist_mint(&run, &record, &no_admission())
+            .await
+            .unwrap()
+            .path;
         let a = refire(&load_mint(&path).await.unwrap());
         let b = refire(&load_mint(&path).await.unwrap());
         assert_eq!(
@@ -2942,7 +3097,8 @@ mod tests {
     #[test]
     fn seed_references_only_minted_record_and_is_adapter_shaped() {
         let record_path = Utf8Path::new("/runs/run-gate-1/lagom/mint.json");
-        let seed = seed_mcp_config("hylla", &program(), record_path, &upstream());
+        let digest = RecordDigest::of(b"record");
+        let seed = seed_mcp_config("hylla", &program(), record_path, digest, &upstream());
 
         let entry = &seed["mcpServers"]["hylla"];
         assert_eq!(entry["command"], json!(PROGRAM));
@@ -2953,6 +3109,8 @@ mod tests {
                 "refire",
                 "--record",
                 "/runs/run-gate-1/lagom/mint.json",
+                "--sha256",
+                digest.to_string(),
                 "--",
                 "hylla",
                 "serve"
@@ -2994,12 +3152,63 @@ mod tests {
         // Seed points at the persisted record.
         let args = &gate.mcp_seed["mcpServers"]["hylla"]["args"];
         assert_eq!(args[3], json!(gate.record_path.as_str()));
+        assert_eq!(args[5], json!(gate.record_digest.to_string()));
         // Persisted record refires byte-identically to the bundled one.
         let refired = refire(&load_mint(&gate.record_path).await.unwrap());
         assert_eq!(
             serde_json::to_string(&refired).unwrap(),
             serde_json::to_string(&gate.record.resolved).unwrap()
         );
+    }
+
+    /// The digest the seed carries is the SHA-256 of the bytes on disk, hashed here with
+    /// `sha2` directly rather than through [`RecordDigest::of`].
+    ///
+    /// Control: in `persist_mint`, hashing `serde_json::to_vec(record)` instead of the
+    /// pretty buffer it writes turns this red.
+    #[tokio::test]
+    async fn the_seeded_digest_is_the_sha256_of_the_bytes_on_disk() {
+        let (_tmp, run) = seeded().await;
+        let gate = mint_and_seed(
+            &run,
+            "r",
+            &sealed_base(),
+            None,
+            upstream(),
+            "hylla",
+            &program(),
+        )
+        .await
+        .unwrap();
+        let on_disk = std::fs::read(gate.record_path.as_std_path()).unwrap();
+        let hex: String = Sha256::digest(&on_disk)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let args = &gate.mcp_seed["mcpServers"]["hylla"]["args"];
+        assert_eq!(args[4], json!("--sha256"));
+        assert_eq!(args[5], json!(hex));
+        assert_eq!(gate.record_digest.to_string(), hex);
+    }
+
+    /// A digest reads back from the one form it is written in, and no other spelling parses.
+    ///
+    /// Control: dropping the length check in `RecordDigest::from_str` turns the short and long
+    /// cases red.
+    #[test]
+    fn a_record_digest_has_one_spelling() {
+        let digest = RecordDigest::of(b"record");
+        let text = digest.to_string();
+        assert_eq!(text.len(), 64);
+        assert_eq!(text.parse::<RecordDigest>(), Ok(digest));
+        for (bad, want) in [
+            (text[..63].to_owned(), RecordDigestFormError::Length(63)),
+            (format!("{text}0"), RecordDigestFormError::Length(65)),
+            (text.to_uppercase(), RecordDigestFormError::NotHex),
+            (format!("g{}", &text[1..]), RecordDigestFormError::NotHex),
+        ] {
+            assert_eq!(bad.parse::<RecordDigest>(), Err(want), "{bad}");
+        }
     }
 
     #[tokio::test]
@@ -3557,7 +3766,10 @@ mod tests {
         let first = mint_gate("r1", &sealed_base(), None, upstream()).unwrap();
         let second = mint_gate("r2", &sealed_base(), None, upstream()).unwrap();
         persist_mint(&run, &first, &no_admission()).await.unwrap();
-        let path = persist_mint(&run, &second, &no_admission()).await.unwrap();
+        let path = persist_mint(&run, &second, &no_admission())
+            .await
+            .unwrap()
+            .path;
         assert_eq!(load_mint(&path).await.unwrap().run_id, "r2");
         let names: Vec<String> = std::fs::read_dir(run.lagom().as_std_path())
             .unwrap()
@@ -4531,10 +4743,12 @@ mod tests {
     fn seed_carries_the_bound_upstream_argv() {
         let bound = materialize_authority_upstream(&scope_snap(7), &upstream_cmd(), None).unwrap();
         let record = mint_gate("wf-1", &sealed_base(), None, bound).unwrap();
+        let digest = RecordDigest::of(b"record");
         let seed = seed_mcp_config(
             "hylla",
             &program(),
             Utf8Path::new("/runs/r/lagom/mint.json"),
+            digest,
             &record.resolved.upstream,
         );
         assert_eq!(
@@ -4544,6 +4758,8 @@ mod tests {
                 "refire",
                 "--record",
                 "/runs/r/lagom/mint.json",
+                "--sha256",
+                digest.to_string(),
                 "--",
                 "hylla",
                 "serve",

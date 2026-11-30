@@ -3,9 +3,11 @@
 //! and each check reads that daemon's log. For a real take-over, the old daemon
 //! is bound in a copy of this binary with a relaunch line that starts another
 //! copy on its helper test, so the new daemon runs this crate's import entry
-//! with the hook. That old daemon has no hook, so the drop of an old daemon's
-//! kept value at a handover is not checked here. The re-exec of an app-run
-//! import is checked to run no hook.
+//! with the hook. An old daemon served through
+//! [`hylla_sessions::serve::serve_with`] has a hook of its own, so the drop of
+//! its kept value at a handover is checked too. The re-exec of an app-run
+//! import is checked to run no hook. The check of a hook that panics holds
+//! only where panics unwind, as in a test build.
 
 #![cfg(unix)]
 
@@ -22,7 +24,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hylla_sessions::serve::{APP_ARG, ServeHook, app_entry_with, main_from_with};
+use hylla_sessions::serve::{
+    APP_ARG, Kept, ServeHook, Start, app_entry_with, main_from_with, serve_with,
+};
 use hylla_sessions::{Config, Daemon, identify};
 #[cfg(target_os = "macos")]
 use hylla_sessions::{Handover, handover};
@@ -43,6 +47,26 @@ const HOOK_LINE: &str = "hook ran:";
 const PANIC_LINE: &str = "hylla-sessions: the start-up hook panicked";
 /// The entry of the old daemon of a take-over; the socket follows.
 const OLD: &str = "old";
+/// [`OLD`], with a hook that gives it a [`Noisy`] value to keep.
+const OLD_KEPT: &str = "old-kept";
+/// [`OLD`], with a hook that gives it a [`Noisy`] value whose drop blocks.
+const OLD_STUCK: &str = "old-stuck";
+/// The line a [`Noisy`] value writes as its drop starts.
+const KEPT_LINE: &str = "kept value dropping";
+/// The start of the old daemon's line as it starts the new daemon; the new
+/// daemon's pid ends it.
+#[cfg(target_os = "macos")]
+const HANDING_LINE: &str = "hylla-sessions: handing over to pid ";
+/// The start of the old daemon's line once a handover worked.
+#[cfg(target_os = "macos")]
+const HANDED_LINE: &str = "hylla-sessions: handed over to pid ";
+/// The old daemon's line just before it tells the asker a handover worked.
+#[cfg(target_os = "macos")]
+const TELLING_LINE: &str = "hylla-sessions: the handover worked; telling the asker";
+/// The start of the old daemon's line for a kept value's drop past its bound.
+#[cfg(target_os = "macos")]
+const STILL_DROPPING_LINE: &str =
+    "hylla-sessions: what the start-up hook left to keep was still dropping";
 /// The entry of the new daemon of a take-over; the import's arguments follow.
 const TAKEN: &str = "taken";
 /// The start of the line the old daemon writes once it is bound.
@@ -69,7 +93,9 @@ fn a_copy_of_this_binary_runs_a_daemon_here() {
     };
     let entry = args[at + 1].as_str();
     match entry {
-        OLD => old_daemon(Path::new(&args[at + 2])),
+        OLD => old_daemon(Path::new(&args[at + 2]), None),
+        OLD_KEPT => old_daemon(Path::new(&args[at + 2]), Some(false)),
+        OLD_STUCK => old_daemon(Path::new(&args[at + 2]), Some(true)),
         TAKEN => {
             let line: Vec<OsString> = std::iter::once(OsString::from("hylla-sessions"))
                 .chain(args[at + 2..].iter().map(OsString::from))
@@ -101,11 +127,13 @@ fn harness_args(entry: &str) -> [&str; 6] {
     ["--exact", DAEMON_TEST, "--nocapture", "--", ROLE, entry]
 }
 
-/// The old daemon of a take-over, bound on `socket` with no hook. Its
-/// relaunch line starts a copy of this binary as [`TAKEN`], and a handover
-/// appends the import's arguments to it, so the new daemon runs this crate's
-/// import entry with the reporting hook. It serves until a handover ends it.
-fn old_daemon(socket: &Path) -> ! {
+/// The old daemon of a take-over, bound on `socket`. Its relaunch line
+/// starts a copy of this binary as [`TAKEN`], and a handover appends the
+/// import's arguments to it, so the new daemon runs this crate's import entry
+/// with the reporting hook. With `stuck` given, its own hook gives it a
+/// [`Noisy`] value to keep, whose drop blocks when `stuck` is true. It
+/// serves until a handover ends it.
+fn old_daemon(socket: &Path, stuck: Option<bool>) -> ! {
     let mut relaunch: Vec<OsString> =
         vec![std::env::current_exe().expect("this binary's path").into()];
     relaunch.extend(harness_args(TAKEN).map(OsString::from));
@@ -118,10 +146,35 @@ fn old_daemon(socket: &Path) -> ! {
     })
     .unwrap_or_else(|e| panic!("bind the old daemon: {e}"));
     // The check waits on this line; a lost line fails it with the log.
-    let _ = writeln!(io::stderr(), "{OLD_LINE} {}", socket.display());
-    let _ = daemon.serve();
+    // One write, as the daemon's own lines are: two daemons share this stderr.
+    let _ = io::stderr().write_all(format!("{OLD_LINE} {}\n", socket.display()).as_bytes());
+    let hook = stuck.map(|stuck| {
+        ServeHook::new(move |_| {
+            let kept: Kept = Box::new(Noisy { stuck });
+            Some(kept)
+        })
+    });
+    let _ = serve_with(daemon, socket, Start::Serve, hook);
     // A daemon whose serving returns did not hand over.
     std::process::exit(3);
+}
+
+/// Writes [`KEPT_LINE`] as its drop starts; when `stuck`, the drop then never
+/// returns, and only the process's exit ends it.
+struct Noisy {
+    stuck: bool,
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        // The check reads this line; a lost line fails it with the log.
+        let _ = io::stderr().write_all(format!("{KEPT_LINE}\n").as_bytes());
+        if self.stuck {
+            loop {
+                thread::park();
+            }
+        }
+    }
 }
 
 /// The daemon's command line for `entry`: this crate's own (`main`,
@@ -171,7 +224,16 @@ struct Started {
 
 impl Started {
     fn new(entry: &str, socket: &Path) -> Self {
-        let mut child = Command::new(std::env::current_exe().expect("this binary's path"))
+        Self::from_program(
+            &std::env::current_exe().expect("this binary's path"),
+            entry,
+            socket,
+        )
+    }
+
+    /// As [`Started::new`], with `program` a copy of this binary.
+    fn from_program(program: &Path, entry: &str, socket: &Path) -> Self {
+        let mut child = Command::new(program)
             .args(harness_args(entry))
             .arg(socket)
             .stdin(Stdio::null())
@@ -243,6 +305,26 @@ impl Drop for Started {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// A copy of this binary in a folder of its own, with that folder; dropping the folder removes
+/// both. macOS checks the program of a disclaimed start before it runs, and for a program in the
+/// build folder's `deps`, with its many files, that check alone can outlast a handover's bound;
+/// for the same program in a small folder it is short. A take-over starts its new daemon
+/// disclaimed, so both daemons of a take-over run from this copy.
+#[cfg(target_os = "macos")]
+fn this_binary_alone() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix("hb")
+        .tempdir()
+        .expect("a folder for this binary's copy");
+    let exe = std::env::current_exe().expect("this binary's path");
+    let copy = dir
+        .path()
+        .join(exe.file_name().expect("this binary's file name"));
+    // A copy keeps the source's permissions, so it stays executable.
+    std::fs::copy(&exe, &copy).expect("copy this binary into its own folder");
+    (dir, copy)
 }
 
 fn socket_at(dir: &tempfile::TempDir) -> PathBuf {
@@ -386,6 +468,20 @@ impl Watch {
         self.exited.map(std::process::ExitStatus::from_raw)
     }
 
+    /// Whether the watch reports an exit now, without waiting. Any error reads
+    /// as no, so a guard's drop never panics here.
+    fn exited_now(&self) -> bool {
+        let mut out = proc_exit(self.pid, 0);
+        let zero = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let kq = self.kq.as_raw_fd();
+        // SAFETY: no changes and one result slot, a live local.
+        let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut out, 1, &zero) };
+        n == 1 && out.fflags & libc::NOTE_EXIT != 0
+    }
+
     /// The wait status the watch reported within `limit`, if any.
     fn exit_event(&self, limit: Duration) -> Option<libc::c_int> {
         let mut out = proc_exit(self.pid, 0);
@@ -432,33 +528,66 @@ fn proc_exit(pid: u32, flags: u16) -> libc::kevent {
 /// The daemon a take-over started. No child of this check, so it is killed
 /// when the check leaves, unless its watch saw it exit.
 #[cfg(target_os = "macos")]
-struct Successor(Watch);
+struct Successor {
+    pid: u32,
+    /// None only while the watch is taken, or when taking it failed.
+    watch: Option<Watch>,
+}
+
+#[cfg(target_os = "macos")]
+impl Successor {
+    /// Guards `pid` first, so a failed watch still ends it.
+    fn new(pid: u32) -> Self {
+        let mut successor = Self { pid, watch: None };
+        successor.watch = Some(Watch::new(pid));
+        successor
+    }
+}
 
 #[cfg(target_os = "macos")]
 impl Drop for Successor {
     fn drop(&mut self) {
-        let watch = &self.0;
-        let exited = watch.exited.is_some() || watch.exit_event(Duration::ZERO).is_some();
-        if watch.gone_unwatched || exited {
-            // Exited: its pid may already be another process's.
-            return;
+        if let Some(watch) = &self.watch {
+            let exited = watch.exited.is_some() || watch.exited_now();
+            if watch.gone_unwatched || exited {
+                // Exited: its pid may already be another process's.
+                return;
+            }
         }
-        // SAFETY: kill(2) on the pid a take-over named as its new daemon,
-        // which the watch says has not exited.
-        unsafe { libc::kill(watch.pid as libc::pid_t, libc::SIGKILL) };
+        // SAFETY: kill(2) on the pid the old daemon named as its new daemon,
+        // which no watch saw exit.
+        unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
     }
 }
 
-/// Kills the daemon that serves `socket` when it is not `old`: a new daemon
-/// that a failed take-over left serving this check's own socket.
+/// Asks the daemon `old` runs on `socket` to hand over to `exe`, the copy
+/// of this binary it runs from, and returns the new daemon's pid with its
+/// guard. The guard is taken from the old daemon's line that names the new daemon, before the
+/// handover's result is checked, so a new daemon is ended on every path.
 #[cfg(target_os = "macos")]
-fn end_a_left_successor(socket: &Path, old: u32) {
-    if let Ok(identity) = identify(socket, UNANSWERED)
-        && identity.pid != old
-    {
-        // SAFETY: kill(2) on the pid that just answered on this check's socket.
-        unsafe { libc::kill(identity.pid as libc::pid_t, libc::SIGKILL) };
-    }
+fn take_over(old: &Started, exe: &Path, socket: &Path, log: &mut Vec<String>) -> (u32, Successor) {
+    let request = Handover {
+        exe: exe.display().to_string(),
+        timeout_ms: 5000,
+        client_write_timeout_ms: None,
+        open_timeout_ms: None,
+        input_timeout_ms: None,
+    };
+    let handed = handover(socket, &request, STARTED);
+    log.extend(old.log_until(HANDING_LINE));
+    let named: u32 = log
+        .last()
+        .and_then(|l| l.split(HANDING_LINE).nth(1))
+        .and_then(|pid| pid.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no new daemon's pid in the old daemon's log: {log:#?}"));
+    let successor = Successor::new(named);
+    let pid = handed.unwrap_or_else(|e| panic!("the take-over: {e}: {log:#?}"));
+    assert_eq!(
+        pid, named,
+        "the handover named another daemon than its log: {log:#?}"
+    );
+    assert_ne!(pid, old.child.id(), "the old daemon named itself");
+    (pid, successor)
 }
 
 /// A real take-over whose new daemon runs this crate's import entry with a
@@ -468,25 +597,13 @@ fn end_a_left_successor(socket: &Path, old: u32) {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_new_daemon_of_a_take_over_runs_the_hook_once_after_the_take() {
+    let (_bin, exe) = this_binary_alone();
     let dir = socket_dir();
     let socket = socket_at(&dir);
-    let old = Started::new(OLD, &socket);
+    let old = Started::from_program(&exe, OLD, &socket);
     let mut log = old.log_until(OLD_LINE);
     let mut old_exit = Watch::new(old.child.id());
-    let exe = std::env::current_exe().expect("this binary's path");
-    let request = Handover {
-        exe: exe.display().to_string(),
-        timeout_ms: 5000,
-        client_write_timeout_ms: None,
-        open_timeout_ms: None,
-        input_timeout_ms: None,
-    };
-    let pid = handover(&socket, &request, STARTED).unwrap_or_else(|e| {
-        end_a_left_successor(&socket, old.child.id());
-        panic!("the take-over: {e}")
-    });
-    let successor = Successor(Watch::new(pid));
-    assert_ne!(pid, old.child.id(), "the old daemon named itself");
+    let (pid, successor) = take_over(&old, &exe, &socket, &mut log);
     log.extend(old.log_until(HOOK_LINE));
     let identity = identify(&socket, TIMEOUT).expect("served after the take-over");
     assert_eq!(identity.pid, pid);
@@ -517,4 +634,61 @@ fn the_new_daemon_of_a_take_over_runs_the_hook_once_after_the_take() {
         .position(|l| *l == taken)
         .unwrap_or_else(|| panic!("no take-over in the log: {log:#?}"));
     assert!(took < ran[0], "the hook ran before the take: {log:#?}");
+}
+
+/// A real take-over from an old daemon whose hook gave it a value to keep:
+/// the value is dropped before the old daemon tells the asker, and the old
+/// daemon exits with status 0. A value whose drop never returns holds that
+/// exit no longer than the drop's bound, and one line, written before the
+/// asker is told, says so. When the stuck value's drop thread first runs
+/// depends on load, so its own line is only checked to come at most once.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_old_daemon_drops_its_kept_value_before_it_hands_over_and_exits_within_the_bound() {
+    let (_bin, exe) = this_binary_alone();
+    for entry in [OLD_KEPT, OLD_STUCK] {
+        let dir = socket_dir();
+        let socket = socket_at(&dir);
+        let old = Started::from_program(&exe, entry, &socket);
+        let mut log = old.log_until(OLD_LINE);
+        let mut old_exit = Watch::new(old.child.id());
+        let (pid, successor) = take_over(&old, &exe, &socket, &mut log);
+        let status = old_exit
+            .exited_within(hylla_sessions::serve::KEPT_DROP_BOUND + TIMEOUT)
+            .unwrap_or_else(|| panic!("{entry}: the old daemon still ran after handing over"));
+        assert!(status.success(), "{entry}: {status}: {log:#?}");
+        let identity = identify(&socket, TIMEOUT).expect("served after the take-over");
+        assert_eq!(identity.pid, pid, "{entry}");
+        drop(successor);
+        log.extend(old.rest());
+        let at = |start: &str| -> Vec<usize> {
+            log.iter()
+                .enumerate()
+                .filter(|(_, l)| l.starts_with(start))
+                .map(|(at, _)| at)
+                .collect()
+        };
+        let dropped = at(KEPT_LINE);
+        let telling = at(TELLING_LINE);
+        let handed = at(HANDED_LINE);
+        let past = at(STILL_DROPPING_LINE);
+        assert_eq!(telling.len(), 1, "{entry}: {log:#?}");
+        assert_eq!(handed.len(), 1, "{entry}: {log:#?}");
+        assert!(telling[0] < handed[0], "{entry}: {log:#?}");
+        if entry == OLD_STUCK {
+            assert!(dropped.len() <= 1, "{entry}: {log:#?}");
+            assert_eq!(past.len(), 1, "{entry}: {log:#?}");
+            assert!(
+                past[0] < telling[0],
+                "{entry}: the drop's bound was waited for after the asker was told: {log:#?}"
+            );
+        } else {
+            assert_eq!(dropped.len(), 1, "{entry}: {log:#?}");
+            assert!(past.is_empty(), "{entry}: {log:#?}");
+            assert!(
+                dropped[0] < telling[0],
+                "{entry}: the kept value was dropped after the asker was told: {log:#?}"
+            );
+        }
+    }
 }

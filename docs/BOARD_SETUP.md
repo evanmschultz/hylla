@@ -97,7 +97,7 @@ Only the variable NAME is saved. The key stays in `OPENROUTER_API_KEY`.
 
 ## 4. Save the phone push
 
-**ntfy is being removed (DL-549); do not set it up.** Apple push (`apns`) replaces it. An
+**ntfy is being removed; do not set it up.** Apple push (`apns`) replaces it. An
 existing ntfy setup stays on beside Apple push until
 Apple push is proven on your phone; then it is switched off and removed. Declare both with
 `"kind":"ntfy,apns"` — see "Phone alerts for questions" in the README for the `apns` keys.
@@ -163,8 +163,11 @@ claude mcp add --scope local hylla_board -e HYLLA_DATA_DIR="$HOME/Library/Applic
 - These do not wake it: its own writes, and items sent with `notify: false`.
 - A card in a private column, such as Drafts, sends only the one line that says it went in.
 - One live session holds a name. A second serve with that name is refused.
-- The queue's holder must run bound like this. A write as `holds_by` from any other serve is
-  refused as `holder-not-bound`.
+- A holder runs bound under its current name, for example `--board-channel orch`, not an older
+  name such as `orchestrator`. A holder is a name that `holds_by` matches. The
+  shipped `["orch", "orch{n}"]` matches `orch`, `orch1`, `orch2` and so on: `{n}` is a whole
+  number from 1 with no leading zero. A write as a holder from any other serve is refused as
+  `holder-not-bound`.
 - Claude calls `hylla_card_ack` after reading each one, so you see "Received" on the card.
 - `--config` is refused. Every setting is a `settings.db` row.
 - `HYLLA_BOARD__CHANNEL__ENABLED` or `HYLLA_BOARD__CHANNEL__AUTHOR` is refused when `hylla serve` starts.

@@ -3,6 +3,11 @@ install script or test data dir, and stay out of the way of everything else, the
 included. It must be wired in the tracked settings, for the shell and for every file and search
 tool.
 
+For Bash it also runs the launch rules of launch_guard.py: no app brought to the front, no app
+program run from a shell, no graphify git hook, none of the developer's simulators, and worktrees
+changed only through the lane tool. Each
+refusal must name its rule, and ordinary commands that only mention these words must pass.
+
 Paths are judged as the shell and the tools open them, so most cases run against a real data
 directory made here: a glob, a symlink or a search root reaches the files with no name in sight.
 """
@@ -46,6 +51,276 @@ def decide(tool: str, tool_input: dict, cwd: Path = REPO, env: dict | None = Non
 
 def bash(command: str, cwd: Path = REPO, env: dict | None = None) -> str:
     return decide("Bash", {"command": command}, cwd, env)
+
+
+def reason(command: str, guard: Path = GUARD) -> str:
+    """The deny reason for a Bash command, or "" when it is allowed."""
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command},
+                          "cwd": str(REPO)})
+    out = subprocess.run([sys.executable, "-B", str(guard)], input=payload, capture_output=True,
+                         text=True, check=True, cwd=HERE).stdout
+    if not out.strip():
+        return ""
+    return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+LAUNCH_GUARD = HERE / "launch_guard.py"
+OPEN_RULE = "open in the background"
+APP_RULE = "no app program from a shell"
+HOOK_RULE = "no graphify git hook"
+SIM_RULE = "never his simulators"
+LANE_RULE = "only through the lane tool"
+UDID = "0A1B2C3D-4E5F-4071-8293-A4B5C6D7E8F9"
+
+# (command, the rule its refusal must name)
+LAUNCH_DENIED = [
+    ("open -a Safari", OPEN_RULE),
+    ("open x.pdf", OPEN_RULE),
+    ("open https://example.com", OPEN_RULE),
+    ("open .", OPEN_RULE),
+    ("open -R .", OPEN_RULE),
+    ("open -e notes.txt", OPEN_RULE),
+    ("open -b com.apple.TextEdit", OPEN_RULE),
+    # Hidden is not in the background: nothing documents that `-j` keeps focus.
+    ("open -j -a X", OPEN_RULE),
+    # After `--args`, `-g` goes to the app.
+    ("open -a X --args -g", OPEN_RULE),
+    # `-i` takes the next word as its path, so this `-g` is no option.
+    ("open -i -g X.app", OPEN_RULE),
+    # Options are read up to the first file, as getopt reads them.
+    ("open x.pdf -g", OPEN_RULE),
+    ("/usr/bin/open X.app", OPEN_RULE),
+    ("=open -a X", OPEN_RULE),
+    ("cd /tmp && open -a X", OPEN_RULE),
+    ("env FOO=1 open x.pdf", OPEN_RULE),
+    ("timeout 5 open -a X", OPEN_RULE),
+    ("caffeinate -i open -a X", OPEN_RULE),
+    ("nohup open -a X &", OPEN_RULE),
+    ("bash -c 'open -a X'", OPEN_RULE),
+    ("sh -c \"cd /tmp; open x.pdf\"", OPEN_RULE),
+    ("eval open -a X", OPEN_RULE),
+    ("echo $(open -a X)", OPEN_RULE),
+    ("(open -a X)", OPEN_RULE),
+    ("if true; then open -a X; fi", OPEN_RULE),
+    ("find . -name '*.html' -exec open {} \\;", OPEN_RULE),
+    ("ls *.pdf | xargs open", OPEN_RULE),
+    ("bash <<< 'open -a X'", OPEN_RULE),
+    ("bash <<'EOF'\nopen -a X\nEOF", OPEN_RULE),
+    ("cat <<EOF\n$(open -a X)\nEOF", OPEN_RULE),
+    ("P=open; $P -a X", OPEN_RULE),
+    ("'/Applications/Hylla.app/Contents/MacOS/Hylla'", APP_RULE),
+    ("nohup ~/x/Foo.app/Contents/MacOS/foo &", APP_RULE),
+    ("bash -c '/A.app/Contents/MacOS/a'", APP_RULE),
+    ("/Applications/Foo.APP/contents/macos/foo --flag", APP_RULE),
+    ("arch -arm64 /A.app/Contents/MacOS/a", APP_RULE),
+    ("exec /A.app/Contents/MacOS/a", APP_RULE),
+    ("graphify hook install", HOOK_RULE),
+    ("cd x && graphify hook install", HOOK_RULE),
+    ("~/.local/bin/graphify hook install", HOOK_RULE),
+    ("python3 -m graphify hook install", HOOK_RULE),
+    ("uvx graphify hook install", HOOK_RULE),
+    ("pipx run graphify hook install", HOOK_RULE),
+    ("xcrun simctl boot \"iPhone 17 Pro\"", SIM_RULE),
+    ("xcrun simctl erase 'iphone 17e'", SIM_RULE),
+    ("simctl shutdown 'iPhone  17 Pro'", SIM_RULE),
+    ("xcrun simctl rename 'iPhone 17e' mine", SIM_RULE),
+    # A new simulator may not take his simulator's name.
+    ("xcrun simctl create 'iPhone 17 Pro' 'iPhone 17 Pro' rt", SIM_RULE),
+    ("xcrun --sdk iphoneos simctl launch booted id", SIM_RULE),
+    ("simctl install booted a.app", SIM_RULE),
+    ("xcrun simctl boot booted", SIM_RULE),
+    ("xcrun simctl terminate Booted id", SIM_RULE),
+    ("xcrun simctl uninstall booted id", SIM_RULE),
+    ("xcrun simctl openurl booted https://example.com", SIM_RULE),
+    ("xcrun simctl shutdown all", SIM_RULE),
+    ("xcrun simctl erase all", SIM_RULE),
+    ("xcrun simctl delete unavailable", SIM_RULE),
+    ("/Applications/Xcode.app/Contents/Developer/usr/bin/simctl erase booted", SIM_RULE),
+    # The macOS file system finds a program without case: `OPEN` runs /usr/bin/open.
+    ("OPEN -a X", OPEN_RULE),
+    ("Open x.pdf", OPEN_RULE),
+    ("Graphify hook install", HOOK_RULE),
+    ("XCRUN simctl boot booted", SIM_RULE),
+    ("coproc open -a X", OPEN_RULE),
+    ("function f { open -a X; }; f", OPEN_RULE),
+    ("uv run graphify hook install", HOOK_RULE),
+    ("uv tool run graphify hook install", HOOK_RULE),
+    ("uv run --with graphify graphify hook install", HOOK_RULE),
+    ("uvx --from graphify graphify hook install", HOOK_RULE),
+    ("wt switch --create feature", LANE_RULE),
+    ("wt switch pr:12", LANE_RULE),
+    ("wt remove", LANE_RULE),
+    ("wt merge main", LANE_RULE),
+    ("wt step commit", LANE_RULE),
+    ("wt step copy-ignored feature", LANE_RULE),
+    ("wt hook pre-start", LANE_RULE),
+    ("wt hook show", LANE_RULE),
+    ("wt config approvals add", LANE_RULE),
+    ("wt config approvals clear", LANE_RULE),
+    ("wt config shell install", LANE_RULE),
+    ("wt config create --project", LANE_RULE),
+    ("wt config state clear", LANE_RULE),
+    ("wt select", LANE_RULE),
+    # An alias or any subcommand worktrunk adds later is refused until it is read.
+    ("wt my-alias", LANE_RULE),
+    ("wt", LANE_RULE),
+    ("wt -y remove /x/lanes/wt-a", LANE_RULE),
+    # A global option's value is no subcommand: here `list` is the directory.
+    ("wt -C list remove", LANE_RULE),
+    ("wt --config-set list.full=true switch x", LANE_RULE),
+    # `-x` may take `--help` as its value, so this is no help form.
+    ("wt switch -x --help feature", LANE_RULE),
+    ("env WORKTRUNK_VERBOSE=1 wt switch x", LANE_RULE),
+    ("A=1 wt remove", LANE_RULE),
+    ("/opt/homebrew/bin/wt remove", LANE_RULE),
+    ("WT remove", LANE_RULE),
+    ("command wt switch x", LANE_RULE),
+    ("sh -c 'wt switch x'", LANE_RULE),
+    ("bash -c \"cd /x && wt remove\"", LANE_RULE),
+    ("cd /x && wt remove", LANE_RULE),
+    ("true; wt merge", LANE_RULE),
+    ("wt list || wt remove", LANE_RULE),
+    ("echo y | wt remove", LANE_RULE),
+    ("(wt remove)", LANE_RULE),
+    ("echo $(wt switch x)", LANE_RULE),
+    ("echo feature | xargs wt", LANE_RULE),
+    ("echo feature | xargs wt --help", LANE_RULE),
+    ("git worktree add ../x", LANE_RULE),
+    ("git worktree remove ../x", LANE_RULE),
+    ("git worktree move ../x ../y", LANE_RULE),
+    ("git worktree prune", LANE_RULE),
+    ("git worktree lock ../x", LANE_RULE),
+    ("git worktree repair", LANE_RULE),
+    ("git -C /x worktree add y", LANE_RULE),
+    ("git -c core.x=1 --no-pager worktree remove y", LANE_RULE),
+    ("git --git-dir=/x/.git worktree prune", LANE_RULE),
+    ("/usr/bin/git worktree add y", LANE_RULE),
+    ("env A=1 git worktree add y", LANE_RULE),
+    ("sh -c 'git worktree add y'", LANE_RULE),
+    ("cd /x && git worktree remove y", LANE_RULE),
+    ("git worktree list | xargs git worktree remove", LANE_RULE),
+]
+
+# (command, words its refusal must hold): refusals of the launch rules as a whole.
+LAUNCH_RULES = "the launch rules"
+LAUNCH_UNREADABLE = [
+    # A shell that runs what a pipe gives it hides the command.
+    ("echo \"open -a X\" | sh", LAUNCH_RULES),
+    ("printf \"open -a X\" | bash", LAUNCH_RULES),
+    ("cat <<EOF | sh\nopen -a X\nEOF", LAUNCH_RULES),
+    ("echo \"xcrun simctl boot booted\" | zsh", LAUNCH_RULES),
+    ("echo open -a X |& bash -s", LAUNCH_RULES),
+    ("echo open -a X | source /dev/stdin", LAUNCH_RULES),
+    # Text the parser cannot split is refused, not skipped.
+    ("open -a X \"unterminated", LAUNCH_RULES),
+]
+
+LAUNCH_ALLOWED = [
+    "open -g -a X",
+    "open -ga X",
+    "open -gj x.html",
+    "open --background https://example.com",
+    "open -g -i /dev/null X.app",
+    "open -g -a X --args -g",
+    "open",
+    "ls *.pdf | xargs open -g",
+    "rg open",
+    "rg -n 'open -a' docs",
+    "git log --grep open",
+    "echo open -a X",
+    "git commit -m 'open -a X'",
+    "openssl version",
+    "command -v open",
+    "man open",
+    "ls | xargs rg open",
+    "\"$PY\" -c \"open('x')\"",
+    "echo Contents/MacOS/x",
+    "ls /Applications/Hylla.app/Contents/MacOS/",
+    "codesign -dv /Applications/Hylla.app/Contents/MacOS/Hylla",
+    "open -g /Applications/Hylla.app",
+    "graphify hook uninstall",
+    "graphify hook status",
+    "graphify update /x",
+    "rg 'graphify hook install' docs",
+    "xcrun simctl list devices \"iPhone 17 Pro\"",
+    "xcrun simctl list devices | rg Booted",
+    "xcrun -f simctl",
+    "xcrun simctl help boot",
+    "xcrun simctl create mine \"iPhone 17 Pro\" rt",
+    f"xcrun simctl boot {UDID}",
+    f"xcrun simctl install {UDID} a.app",
+    "xcrun simctl io booted screenshot s.png",
+    "xcrun simctl listapps booted",
+    "uv run graphify update /x",
+    # A pipe into a shell that runs a script of its own, or a pipe on a line with no trigger word.
+    "echo open | bash script.sh",
+    "echo hi | sh",
+    "rg open || bash -c 'echo hi'",
+    # A here-document's body is input to its command, not commands of this line.
+    "git commit -F - <<'EOF'\nopen the app in Xcode, it's fine\ngraphify hook install is"
+    " refused\nEOF",
+    "gh pr create --title t --body \"$(cat <<'EOF'\nopen -a X is refused; graphify hook install"
+    " too\nEOF\n)\"",
+    "wt list",
+    "wt list --format json",
+    "wt -C /x/lanes/wt-a list --full",
+    "wt --help",
+    "wt -h",
+    "wt --version",
+    "wt -V",
+    "wt switch --help",
+    "wt step commit -h",
+    "wt config approvals --help",
+    "wt config show",
+    "wt config show --full --format json",
+    "wt config approvals list",
+    "/opt/homebrew/bin/wt list",
+    "env A=1 wt list | rg main",
+    "sh -c 'wt list'",
+    "cd /x && wt list",
+    "git worktree list",
+    "git worktree list --porcelain",
+    "git -C /x worktree list",
+    "git worktree",
+    "git worktree add -h",
+    "git worktree --help",
+    "git help worktree",
+    "command -v wt",
+    "which wt",
+    # Words that only hold `wt` or `worktree` run no worktrunk.
+    "swt switch x",
+    "ls /x/lanes/wt-batch3",
+    "cat .config/wt.toml",
+    "grep wt file",
+    "rg -n 'wt switch' docs",
+    "echo wt remove",
+    "git log --grep 'git worktree add'",
+    "git commit -m 'wt remove is refused'",
+    "/Volumes/HyllaBuild/lane-bin/lane cut --as orch --for b feature",
+]
+
+
+def launch_cases(failures: list[str]) -> None:
+    for command, rule in LAUNCH_DENIED:
+        why = reason(command)
+        if rule not in why:
+            failures.append(f"should DENY by the rule {rule!r}: {command!r} -> {why!r}")
+    for command, words in LAUNCH_UNREADABLE:
+        why = reason(command)
+        if words not in why:
+            failures.append(f"should DENY as unreadable: {command!r} -> {why!r}")
+    for command in LAUNCH_ALLOWED:
+        why = reason(command)
+        if why:
+            failures.append(f"should ALLOW: {command!r} -> {why!r}")
+    # launch_guard.py is a hook of its own too, so the settings can run it by name.
+    if not LAUNCH_GUARD.is_file():
+        failures.append(f"{LAUNCH_GUARD} is missing")
+        return
+    if OPEN_RULE not in reason("open -a X", LAUNCH_GUARD):
+        failures.append("launch_guard.py run alone should DENY: open -a X")
+    if reason("open -g -a X", LAUNCH_GUARD):
+        failures.append("launch_guard.py run alone should ALLOW: open -g -a X")
 
 
 DENIED_BY_NAME = [
@@ -301,6 +576,14 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
         got = through_fail_closed(event, guards)
         if got != "deny":
             failures.append(f"the wired chain for {tool} {guards} should DENY -> {got}")
+        if tool == "Bash":
+            for command, want in [("open -a X", "deny"), ("open -g -a X", "allow")]:
+                event = {"tool_name": "Bash", "tool_input": {"command": command},
+                         "cwd": str(REPO)}
+                got = through_fail_closed(event, guards)
+                if got != want:
+                    failures.append(f"the wired chain for Bash should {want.upper()}: "
+                                    f"{command} -> {got}")
 
 
 def main() -> int:
@@ -311,6 +594,7 @@ def main() -> int:
     for command in ALLOWED_BY_NAME:
         if bash(command) != "allow":
             failures.append(f"should ALLOW: {command}")
+    launch_cases(failures)
     for tool, tool_input, want in [
         ("Read", {"file_path": f"{NAMED_DATA}/app-control.token"}, "deny"),
         ("Write", {"file_path": f"{NAMED_DATA}/app-control.sock", "content": "x"}, "deny"),

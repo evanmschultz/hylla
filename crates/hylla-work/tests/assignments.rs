@@ -154,112 +154,6 @@ fn state(means: QueueStateMeans) -> String {
         .clone()
 }
 
-#[tokio::test]
-async fn matching_assignment_without_trusted_session_is_refused_for_missing_trusted_session() {
-    use hylla_work::{DeclaredJob, JobDecision, JobRefusal};
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let card = card(&work, "job-decision").await;
-    let duty = "fixture-check";
-    let assigned = write_live(&work, set(&card, Some(duty), "b-an1", 0), None).await;
-    let current = work
-        .assignment(&card.id, Some(duty))
-        .await
-        .expect("lookup")
-        .expect("duty exists");
-    assert_eq!(current.version, assigned.version);
-
-    let decision = work
-        .job_decision(
-            &card.id,
-            duty,
-            assigned.version,
-            DeclaredJob::FixtureCheck,
-            None,
-        )
-        .await
-        .expect("storage is readable");
-    assert_eq!(
-        decision,
-        JobDecision::Refused(JobRefusal::MissingTrustedSession)
-    );
-}
-
-#[tokio::test]
-async fn job_decision_distinguishes_wrong_duty_from_missing_assignment() {
-    use hylla_work::{DeclaredJob, JobDecision, JobRefusal};
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let card = card(&work, "duties").await;
-    let other = write(&work, set(&card, Some("review"), "b-an1", 0), None).await;
-    for (duty, expected) in [
-        ("review", JobRefusal::WrongDuty),
-        ("fixture-check", JobRefusal::MissingAssignment),
-    ] {
-        let decision = work
-            .job_decision(
-                &card.id,
-                duty,
-                other.version,
-                DeclaredJob::FixtureCheck,
-                None,
-            )
-            .await
-            .expect("read assignment");
-        assert_eq!(decision, JobDecision::Refused(expected), "{duty}");
-    }
-}
-
-#[tokio::test]
-async fn job_decision_propagates_malformed_assignment() {
-    use hylla_work::DeclaredJob;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let card = card(&work, "malformed").await;
-    let duty = "fixture-check";
-    let row = write(&work, set(&card, Some(duty), "b-an1", 0), None).await;
-    let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("fixture db");
-    let changed = plain
-        .execute(
-            "UPDATE nodes SET content = 'not a record' WHERE node_id = ?1 AND version_end IS NULL",
-            [row.id.as_str()],
-        )
-        .expect("damage assignment content");
-    assert_eq!(changed, 1);
-    let result = work
-        .job_decision(&card.id, duty, row.version, DeclaredJob::FixtureCheck, None)
-        .await;
-    assert!(
-        matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &row.id),
-        "{result:?}"
-    );
-}
-
-#[tokio::test]
-async fn job_decision_propagates_storage_read_failure() {
-    use hylla_work::{DeclaredJob, JobDecision, JobRefusal};
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let card = card(&work, "read-failure").await;
-    let duty = "fixture-check";
-    let row = write(&work, set(&card, Some(duty), "b-an1", 0), None).await;
-    let decide = || work.job_decision(&card.id, duty, row.version, DeclaredJob::FixtureCheck, None);
-    assert_eq!(
-        decide().await.expect("readable fixture"),
-        JobDecision::Refused(JobRefusal::MissingTrustedSession)
-    );
-    let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("fixture db");
-    plain
-        .execute_batch("ALTER TABLE nodes RENAME TO unavailable_nodes")
-        .expect("remove the fixture's read table");
-    let result = decide().await;
-    assert!(matches!(result, Err(WorkError::Storage(_))), "{result:?}");
-}
-
 /// An assignment leaves the card as it was: same version, no thread line, the
 /// same place in its column, where any thread line would have moved it up.
 #[tokio::test]
@@ -512,6 +406,64 @@ async fn what_the_queue_cannot_act_on_is_refused() {
     };
     assert!(try_write(&work, missing, None).await.is_err());
     assert_eq!(work.assignments().await.expect("all"), Vec::new());
+}
+
+/// Under the shipped `holds_by`, `orch` and `orch2` each write a stop and lift it, and
+/// `fable2` is refused, both a stop and a lift, with the words that name the patterns.
+/// Red: in `BoardQueue::holds`, change `self.holds_by.matches(current)` to `false`.
+#[tokio::test]
+async fn every_name_holds_by_matches_stops_and_lifts_and_another_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let held = state(QueueStateMeans::Held);
+    let waiting = state(QueueStateMeans::Waiting);
+    for holder in ["orch", "orch2"] {
+        let on = card(&work, &format!("held-by-{holder}")).await;
+        let stop = AssignmentSet {
+            state: held.clone(),
+            author: Author::new(holder).expect("author"),
+            ..set(&on, None, "b-an1", 1)
+        };
+        let stopped = write(&work, stop.clone(), None).await;
+        let lift = AssignmentSet {
+            state: waiting.clone(),
+            ..stop
+        };
+        let stranger_lift = AssignmentSet {
+            author: Author::new("fable2").expect("author"),
+            ..lift.clone()
+        };
+        let reason = match try_write(&work, stranger_lift, Some(stopped.version)).await {
+            Err(AssignmentError::Work(WorkError::BadAssignment { reason })) => reason,
+            other => panic!("{holder}: {other:?}"),
+        };
+        assert_eq!(
+            reason,
+            format!(
+                "{holder} set this hold; you write as fable2, and only a session whose board \
+                 name matches holds_by (`orch`, `orch{{n}}` (orch, orch1, orch2, …)) can change \
+                 it."
+            )
+        );
+        let lifted = write(&work, lift, Some(stopped.version)).await;
+        assert_eq!(lifted.record.state, waiting, "{holder}");
+    }
+    let on = card(&work, "held-by-a-stranger").await;
+    let stranger = AssignmentSet {
+        state: held,
+        author: Author::new("fable2").expect("author"),
+        ..set(&on, None, "b-an1", 1)
+    };
+    let reason = match try_write(&work, stranger, None).await {
+        Err(AssignmentError::Work(WorkError::BadAssignment { reason })) => reason,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        reason,
+        "you write as fable2; only a session whose board name matches holds_by (`orch`, \
+         `orch{n}` (orch, orch1, orch2, …)) writes a stop here; an assignee stops by its own \
+         report. hylla settings set board.queue changes holds_by."
+    );
 }
 
 /// A blocker's id may be a card, an assignment or a question, and reads back.

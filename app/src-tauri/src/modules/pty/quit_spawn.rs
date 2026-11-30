@@ -4,14 +4,13 @@ use std::{
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
-    process::Child,
 };
 
 pub const PROOF: &str = "quit-daemon.birth";
 pub const ENABLE: &str = "HYLLA_WDIO_QUIT_FIXTURE";
 
-/// The child is still unreaped, so no other instance can have its pid.
-pub fn record(child: &Child, dir: &Path) -> io::Result<()> {
+/// `pid` is a child still unreaped, so no other instance can have its pid.
+pub fn record(pid: u32, dir: &Path) -> io::Result<()> {
     extern "C" {
         static mach_task_self_: libc::mach_port_t;
         fn task_name_for_pid(
@@ -39,12 +38,12 @@ pub fn record(child: &Child, dir: &Path) -> io::Result<()> {
     let mut count = 8;
     // SAFETY: the port and eight-word audit-token buffer are writable for the Mach calls.
     unsafe {
-        if task_name_for_pid(mach_task_self_, child.id() as i32, &mut port) != 0 {
+        if task_name_for_pid(mach_task_self_, pid as i32, &mut port) != 0 {
             return Err(io::Error::other("child task name unavailable"));
         }
         let rc = libc::task_info(port, 15, words.as_mut_ptr().cast(), &mut count);
         mach_port_deallocate(mach_task_self_, port);
-        if rc != 0 || count != 8 || words[5] != child.id() {
+        if rc != 0 || count != 8 || words[5] != pid {
             return Err(io::Error::other("child token unavailable"));
         }
     }

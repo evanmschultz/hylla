@@ -55,8 +55,12 @@ type PieceFn = Arc<dyn Fn(SystemTime) -> BoxFuture<'static, PieceResult> + Send 
 ///
 /// It keeps the line a log writes and the value itself, so a reader that knows the piece can take
 /// the typed value back. The host itself never reads the value.
+///
+/// A note also says whether its line is already written by the rule of [`crate::one_line`], so
+/// a log writer escapes each line once: it escapes a line that is not, and only cuts one that is.
 pub struct PieceNote {
     line: String,
+    line_is_written: bool,
     value: Box<dyn Any + Send + Sync>,
 }
 
@@ -69,14 +73,38 @@ impl PieceNote {
     {
         Self {
             line: value.to_string(),
+            line_is_written: false,
             value: Box::new(value),
         }
     }
 
-    /// The note as one line, for a log.
+    /// A note holding `value`, whose `Display` already writes one line by the rule of
+    /// [`crate::one_line`]: it escapes each part where it joins them. Its line is taken now.
+    /// A part may instead be in the form of a path's `Debug`, which also writes `\"`, `\'` and
+    /// `\xNN`: [`crate::one_line::OneLine::written_cut_at`] keeps those escapes whole too.
+    #[must_use]
+    pub fn written<T>(value: T) -> Self
+    where
+        T: fmt::Display + Send + Sync + 'static,
+    {
+        Self {
+            line_is_written: true,
+            ..Self::new(value)
+        }
+    }
+
+    /// The note's line, for a log. It is one line by the rule of [`crate::one_line`] only when
+    /// [`Self::line_is_written`] says so.
     #[must_use]
     pub fn line(&self) -> &str {
         &self.line
+    }
+
+    /// Whether the line is already written by the rule of [`crate::one_line`], so a log writer
+    /// must not escape it again.
+    #[must_use]
+    pub const fn line_is_written(&self) -> bool {
+        self.line_is_written
     }
 
     /// The value, when it is a `T`.
@@ -95,6 +123,7 @@ impl PieceNote {
             Ok(value) => Ok(*value),
             Err(value) => Err(Self {
                 line: self.line,
+                line_is_written: self.line_is_written,
                 value,
             }),
         }
@@ -135,6 +164,18 @@ impl PieceOutcome {
         Self {
             wake_at,
             note: Some(PieceNote::new(note)),
+        }
+    }
+
+    /// An outcome that wants `wake_at` and carries `note` as [`PieceNote::written`] keeps it.
+    #[must_use]
+    pub fn noted_written<T>(wake_at: Option<SystemTime>, note: T) -> Self
+    where
+        T: fmt::Display + Send + Sync + 'static,
+    {
+        Self {
+            wake_at,
+            note: Some(PieceNote::written(note)),
         }
     }
 }
@@ -384,8 +425,31 @@ impl HostClock for SystemClock {
 /// terminal's descriptor. So the code that opens such a file and the code that starts a process
 /// both hold this lock: a piece that starts a process holds it across the fork. Clones share one
 /// lock. The lock guards no data, so a poisoned lock is still taken.
-#[derive(Debug, Clone, Default)]
-pub struct ForkLock(Arc<Mutex<()>>);
+///
+/// Hold it only from making a descriptor to its close-on-exec mark, or to the fork. Never hold
+/// it across I/O or a call to the daemon. A thread still running after the daemon's hook bound
+/// must not hold it: every terminal open and every hand-over waits on it.
+///
+/// A process that already has such a lock, as the session daemon does, gives it with
+/// [`ForkLock::over`]. [`ForkLock::new`] makes a lock of its own, for a host in a process with
+/// no other.
+#[derive(Debug, Clone)]
+pub struct ForkLock(LockHome);
+
+/// Where a [`ForkLock`]'s mutex lives.
+#[derive(Debug, Clone)]
+enum LockHome {
+    /// A lock of the host's own, shared by its clones.
+    Own(Arc<Mutex<()>>),
+    /// The process's own lock, which every fork in it already holds.
+    Process(&'static Mutex<()>),
+}
+
+impl Default for ForkLock {
+    fn default() -> Self {
+        Self(LockHome::Own(Arc::new(Mutex::new(()))))
+    }
+}
 
 impl ForkLock {
     /// A new lock, shared by its clones only.
@@ -394,15 +458,29 @@ impl ForkLock {
         Self::default()
     }
 
+    /// The process's own lock `lock`: [`Self::hold`] takes that very mutex, so the host's
+    /// pieces and the code that already holds it exclude each other.
+    #[must_use]
+    pub fn over(lock: &'static Mutex<()>) -> Self {
+        Self(LockHome::Process(lock))
+    }
+
     /// Takes the lock, waiting while another holder has it.
     pub fn hold(&self) -> MutexGuard<'_, ()> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.mutex().lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether `other` is the same lock as this one.
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        std::ptr::eq(self.mutex(), other.mutex())
+    }
+
+    fn mutex(&self) -> &Mutex<()> {
+        match &self.0 {
+            LockHome::Own(lock) => lock,
+            LockHome::Process(lock) => lock,
+        }
     }
 }
 
@@ -416,6 +494,38 @@ pub enum CallKind {
     /// [`CoreRegistry::on_tick_noting`].
     Tick,
 }
+
+/// The text of the error a piece's call returned, taken inside that call's own task.
+///
+/// The real host formats the error and drops it in the call's task, so a panic in the error's
+/// `Display` or `Drop` is that call's panic, reported as [`HostReport::Panicked`]. The host's
+/// loop only ever holds this text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceErrorText(String);
+
+impl PieceErrorText {
+    /// The text of `error`'s `Display`. `error` is dropped here, so a panic in its `Display`
+    /// or its `Drop` unwinds in the caller.
+    fn taken(error: PieceError) -> Self {
+        let text = error.to_string();
+        drop(error);
+        Self(text)
+    }
+
+    /// The error's text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PieceErrorText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for PieceErrorText {}
 
 /// Everything the real host has to say, given to its report function.
 #[derive(Debug)]
@@ -454,8 +564,8 @@ pub enum HostReport {
         piece: &'static str,
         /// Which of its functions failed.
         call: CallKind,
-        /// The error the function returned.
-        error: PieceError,
+        /// The text of the error the function returned.
+        error: PieceErrorText,
     },
     /// A call panicked. The other pieces go on.
     Panicked {
@@ -482,6 +592,10 @@ pub enum HostReport {
     /// before this, as usual; a call that ends at the moment of the stop may go unreported, and a
     /// call still running is left and never reported.
     Stopped,
+    /// The host's start gate said no, or the host was told to stop while its gate was asked: the
+    /// host called no function, and its loop has ended. It is that host's only report, with no
+    /// [`HostReport::Started`] or [`HostReport::Stopped`].
+    NotStarted,
 }
 
 /// The function the real host says everything through. The host itself never prints.
@@ -491,9 +605,18 @@ pub enum HostReport {
 /// handle then says so through [`CoreHost::died`] and [`ShutdownOutcome::Died`].
 pub type ReportFn = Box<dyn Fn(HostReport) + Send>;
 
+/// The question the real host asks once, on its loop's own thread, just before its start round:
+/// may it call its pieces? `false` ends the host with [`HostReport::NotStarted`] and no call. A
+/// stop that comes before the answer ends the host the same way, whatever the answer.
+///
+/// The host waits for its answer, so a gate that waits must be bounded. A gate that panics ends
+/// the loop as a panicking report function does.
+pub type StartGate = Box<dyn FnOnce() -> bool + Send>;
+
 /// The least time the real host leaves between two rounds of tick calls, whatever wake times the
 /// calls ask for, so no piece can make the host call it, and every other free tick piece, without
-/// pause. A backward jump of the wall clock past the last round still starts a round at once.
+/// pause. A backward jump of the wall clock past the last round, however small, starts a round at
+/// the host's next wake without waiting for this gap, once every start has settled.
 pub const LEAST_ROUND_GAP: Duration = Duration::from_millis(100);
 
 /// The real host's time limits.
@@ -538,12 +661,13 @@ pub enum ShutdownOutcome {
     /// The host's thread did not end within the bound. It is left to end by itself.
     TimedOut,
     /// The host's loop or its thread ended by a panic. [`CoreHost::died`] gives the message
-    /// when the panic was in the loop's report function or its clock, even in the report of its
-    /// stop.
+    /// when the panic was in the loop's report function, its clock or its start gate, even in the
+    /// report of its stop.
     Died,
 }
 
-/// How the real host's loop ended when a panic, in its report function or its clock, ended it.
+/// How the real host's loop ended when a panic, in its report function, its clock or its start
+/// gate, ended it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopDied {
     /// The panic's message, when it was a string.
@@ -564,27 +688,39 @@ pub struct LoopDied {
 /// [`HostLimits::longest_sleep`]. A wake time a call asks for counts only when it is later than
 /// the time that call was given, and two rounds are at least [`LEAST_ROUND_GAP`] apart, so a
 /// piece cannot make the host call it without pause. When the wall clock jumps back past the last
-/// wake, the host wakes at once, and a running call's limit counts from no later than the time
-/// after the jump. A start once reported overdue stays settled after such a jump.
+/// round, the host's next wake, at most [`HostLimits::longest_sleep`] later, starts a round
+/// without waiting for the least gap, once every start has settled. A running call's limit then
+/// counts from no later than the time after the jump. A start once reported overdue stays settled
+/// after such a jump.
+///
+/// A host started with [`CoreHost::spawn_gated`] asks its [`StartGate`] first, on its own
+/// thread. When the gate says no, or the host is told to stop while the gate is asked, the host
+/// calls no function and ends at once. This lets a caller that let go of a host before it started
+/// keep it from running its pieces. A stop that comes after that check finds the start round
+/// already begun: it is seen at the loop's next look, as for any host.
 ///
 /// Each call runs as its own task. A call past [`HostLimits::piece_limit`] is reported overdue
 /// and the host goes on; it does not stop the call. A piece whose last call is still running is
 /// not called again. At each later wake it is reported overdue again, until it returns. A piece
 /// whose own start is still running gets no tick call until that start returns.
 ///
-/// A panic in the report function or the clock while the loop runs ends the loop, and no call is
-/// made after it. The handle then says so: [`CoreHost::died`] gives the panic's message, and
-/// [`CoreHost::shutdown`] returns [`ShutdownOutcome::Died`]. The panic itself goes to the
-/// process's panic hook.
+/// A panic in the report function, the clock or the start gate while the loop runs ends the loop,
+/// and no call is made after it. The handle then says so: [`CoreHost::died`] gives the panic's
+/// message, and [`CoreHost::shutdown`] returns [`ShutdownOutcome::Died`]. The panic itself goes to
+/// the process's panic hook.
+///
+/// A call's error is formatted and dropped inside the call's own task, so the loop holds only its
+/// text: an error whose `Display` or `Drop` panics is reported as that call's panic.
 ///
 /// A panicking call is reported through its task's join error, and the other pieces go on. This
-/// works only where panics unwind. A build with `panic = "abort"`, as the shipped app's release
-/// profile is, ends the whole process at a panic. Whether release builds unwind is the
-/// developer's open decision.
+/// works only where panics unwind, as every build of the desktop app does. A build with
+/// `panic = "abort"`, as the root workspace's release profile sets, ends the whole process at a
+/// panic.
 ///
 /// Dropping the host tells it to stop and does not wait. [`CoreHost::shutdown`] stops it and
-/// waits within a bound. Either way the host first reports each call whose result is ready, with
-/// its note, then [`HostReport::Stopped`]. A call that ends at the moment of the stop may go
+/// waits within a bound. Either way a host that started first reports each call whose result is
+/// ready, with its note, then [`HostReport::Stopped`]; a host that did not start has already
+/// ended with [`HostReport::NotStarted`]. A call that ends at the moment of the stop may go
 /// unreported. A call still running is left and never reported:
 /// a task is dropped when the runtime shuts down, and work that blocks its thread goes on until it
 /// returns.
@@ -595,10 +731,27 @@ pub struct CoreHost {
     shutdown_limit: Duration,
     fork_lock: ForkLock,
     death: Arc<OnceLock<LoopDied>>,
+    /// The runtime the calls run on, given out by [`Self::handle`].
+    calls: Handle,
 }
 
 impl CoreHost {
-    /// Starts the host over `registry` on a new thread and returns its handle.
+    /// Starts the host over `registry` on a new thread and returns its handle. It has no gate and
+    /// always starts its pieces.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::spawn_gated`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::spawn_gated`].
+    pub fn spawn(registry: CoreRegistry, config: HostConfig) -> io::Result<Self> {
+        Self::launch(registry, config, None)
+    }
+
+    /// Starts the host over `registry` on a new thread and returns its handle. The host's own
+    /// thread asks `gate` just before the start round, and calls nothing when it says no.
     ///
     /// # Errors
     ///
@@ -610,7 +763,20 @@ impl CoreHost {
     /// # Panics
     ///
     /// When the clock panics while `spawn` reads it to check the piece limit.
-    pub fn spawn(registry: CoreRegistry, config: HostConfig) -> io::Result<Self> {
+    pub fn spawn_gated(
+        registry: CoreRegistry,
+        config: HostConfig,
+        gate: StartGate,
+    ) -> io::Result<Self> {
+        Self::launch(registry, config, Some(gate))
+    }
+
+    /// [`Self::spawn`] and [`Self::spawn_gated`], with the gate when there is one.
+    fn launch(
+        registry: CoreRegistry,
+        config: HostConfig,
+        gate: Option<StartGate>,
+    ) -> io::Result<Self> {
         check(&registry, &config)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -626,12 +792,13 @@ impl CoreHost {
         let fork_lock = config.fork_lock.clone();
         let death = Arc::new(OnceLock::new());
         let death_seen = Arc::clone(&death);
-        let host = HostLoop::new(registry, config, runtime.handle().clone());
+        let calls = runtime.handle().clone();
+        let host = HostLoop::new(registry, config, gate, calls.clone());
         let thread = std::thread::Builder::new()
             .name("core-host".to_owned())
             .spawn(move || {
-                // A panic in the report function or the clock ends the loop. It is caught so
-                // the handle can say the loop died and the runtime still shuts down in time.
+                // A panic in the report function, the clock or the gate ends the loop. It is caught
+                // so the handle can say the loop died and the runtime still shuts down in time.
                 let ended = panic::catch_unwind(AssertUnwindSafe(|| {
                     loop_runtime.block_on(host.run(stop_seen));
                 }));
@@ -651,15 +818,37 @@ impl CoreHost {
             shutdown_limit,
             fork_lock,
             death,
+            calls,
         })
     }
 
-    /// How the host's loop died, when a panic in its report function or its clock ended it.
-    /// `None` while the loop runs or after it ended by the stop. A panic in the report of the stop
-    /// itself counts as a death.
+    /// How the host's loop died, when a panic in its report function, its clock or its start gate
+    /// ended it.
+    /// `None` while the loop runs or after it ended by the stop.
     #[must_use]
     pub fn died(&self) -> Option<LoopDied> {
         self.death.get().cloned()
+    }
+
+    /// A handle to the runtime the host's calls run on, so a caller on another thread can spawn
+    /// work there, such as the record jobs of a launch.
+    ///
+    /// A task spawned through it shares the host's two workers with the calls, so a task that
+    /// blocks its thread holds one of them. The host neither reports nor limits such a task.
+    ///
+    /// The runtime runs while the host lives. The host's thread shuts it down once the loop has
+    /// ended, by the stop or by a panic. After [`Self::shutdown`] has returned
+    /// [`ShutdownOutcome::Finished`] or [`ShutdownOutcome::Died`], a spawn through the handle
+    /// returns at once, the task never runs, and its join handle gives a cancelled
+    /// [`JoinError`]. Right after a drop, after [`ShutdownOutcome::TimedOut`], or while
+    /// [`Self::died`] already says the loop died, the runtime may still run, so a task spawned
+    /// then may run or be dropped. A task still running at the shutdown is dropped at its next
+    /// await, as a call is.
+    ///
+    /// A task on this runtime must not call `block_on` on the handle: that panics.
+    #[must_use]
+    pub fn handle(&self) -> Handle {
+        self.calls.clone()
     }
 
     /// The process's fork lock, the one the host was given.
@@ -707,8 +896,11 @@ struct Piece {
     running: Option<Running>,
 }
 
+/// What a call's task gives back: the call's outcome, or the text of its error.
+type CallResult = Result<PieceOutcome, PieceErrorText>;
+
 /// A call that ended: which piece, and its task's outcome.
-type Finished = (CallKind, usize, Result<PieceResult, JoinError>);
+type Finished = (CallKind, usize, Result<CallResult, JoinError>);
 
 type InFlight = FuturesUnordered<BoxFuture<'static, Finished>>;
 
@@ -719,6 +911,8 @@ struct HostLoop {
     limits: HostLimits,
     /// The runtime the calls run on, apart from the loop's own.
     calls: Handle,
+    /// Asked once, just before the start round; `None` for a host with none, and once asked.
+    gate: Option<StartGate>,
     starts: Vec<Piece>,
     ticks: Vec<Piece>,
     in_flight: InFlight,
@@ -728,7 +922,12 @@ struct HostLoop {
 }
 
 impl HostLoop {
-    fn new(registry: CoreRegistry, config: HostConfig, calls: Handle) -> Self {
+    fn new(
+        registry: CoreRegistry,
+        config: HostConfig,
+        gate: Option<StartGate>,
+        calls: Handle,
+    ) -> Self {
         let pieces = |list: Vec<(&'static str, PieceFn)>| -> Vec<Piece> {
             list.into_iter()
                 .map(|(name, f)| Piece {
@@ -743,6 +942,7 @@ impl HostLoop {
             report: config.report,
             limits: config.limits,
             calls,
+            gate,
             starts: pieces(registry.starts),
             ticks: pieces(registry.ticks),
             in_flight: FuturesUnordered::new(),
@@ -752,6 +952,13 @@ impl HostLoop {
     }
 
     async fn run(mut self, mut stop: oneshot::Receiver<()>) {
+        if let Some(gate) = self.gate.take() {
+            // A stop that came while the gate was asked wins over the start round.
+            if !gate() || !matches!(stop.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                (self.report)(HostReport::NotStarted);
+                return;
+            }
+        }
         let began = self.clock.now();
         (self.report)(HostReport::Started { at: began });
         self.last_round = began;
@@ -891,7 +1098,8 @@ impl HostLoop {
     }
 
     /// Starts one call as its own task. The function itself is called inside the task, so a
-    /// function that blocks before it returns its future holds a worker, not the loop.
+    /// function that blocks before it returns its future holds a worker, not the loop. Its error's
+    /// text is taken inside the task too, so a panic there is the call's panic.
     fn call(&mut self, call: CallKind, index: usize, now: SystemTime) {
         let deadline = later(now, self.limits.piece_limit);
         let piece = &mut self.pieces_mut(call)[index];
@@ -901,7 +1109,8 @@ impl HostLoop {
             overdue_seen: false,
         });
         let f = Arc::clone(&piece.f);
-        let task = self.calls.spawn(async move { f(now).await });
+        let run = async move { f(now).await.map_err(PieceErrorText::taken) };
+        let task = self.calls.spawn(run);
         self.in_flight
             .push(Box::pin(async move { (call, index, task.await) }));
     }

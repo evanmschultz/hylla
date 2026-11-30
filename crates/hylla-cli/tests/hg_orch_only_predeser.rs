@@ -366,10 +366,13 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// synthesized board queue declares no state, and settings refuse it as the caller's declaration.
 /// A queue write takes a key and a scope, or else a close handle or a row to repair, a choice the
 /// schema leaves to the handler, so a witness of only the required fields names none of them.
+/// A retry of failed board text takes one card or all, the same kind of choice. A synthesized
+/// name is no session on the board, so taking it off is refused naming it. A serve started by
+/// hand that holds no queue holder's name is refused a launch before the core is asked.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 19] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 22] = [
     ("assignment-invalid", "hylla_error"),
     ("not-approved", "approved_by"),
     ("invalid-declaration", "hylla_error"),
@@ -386,7 +389,10 @@ const WITNESS_DECLARATION_REFUSED: [(&str, &str); 19] = [
     ("invalid-phone-link", "refused"),
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
+    ("launch-not-allowed", "hylla_error"),
+    ("name-not-on-board", "name"),
     ("no-such-terminal", "id"),
+    ("retry-target-invalid", "field"),
     ("unknown-harness-profile", "profile_name"),
     ("workflow-definition-invalid", "field"),
 ];
@@ -617,6 +623,7 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
             | "hylla_card_unarchive"
             | "hylla_card_delete"
             | "hylla_board_purge_archived"
+            | "hylla_board_name_remove"
             | "hylla_card_pin"
             | "hylla_card_edit"
             | "hylla_card_patch"
@@ -874,8 +881,20 @@ fn every_sm_op_refuses_before_deserialization() {
             valid["name"] = json!("summaries");
         }
         if wire_name == "hylla_admin_agent_type_upsert" {
-            // A generated string is not a declared lagom ceiling; `builder` is shipped.
+            // A generated string is not a declared lagom ceiling; `builder` is shipped. Nor
+            // is it a start profile; an empty profile names none.
             valid["agent_type"]["lagom_limit"] = json!("builder");
+            valid["agent_type"]["profile"] = json!("");
+        }
+        if wire_name == "hylla_admin_agent_type_start_line" {
+            // Both keys are optional, but the handler takes exactly one of them. The shipped
+            // builder type's start profile fills only with a value for each required slot.
+            valid["name"] = json!("builder");
+            valid["values"] = json!({
+                "name": "builder-1",
+                "type": "builder",
+                "board_config": "/s/board.json",
+            });
         }
         if wire_name == "hylla_admin_declared_run_get" {
             // Both keys are optional, but the handler takes exactly one of them.

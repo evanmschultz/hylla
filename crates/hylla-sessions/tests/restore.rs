@@ -85,6 +85,9 @@ fn shell(session: &str) -> Open {
         cols: 80,
         rows: 24,
         ring_bytes: 64 * 1024,
+        space: None,
+        name: None,
+        name_max_chars: None,
     }
 }
 
@@ -156,6 +159,9 @@ fn every_session_is_listed_by_name_with_its_shells_pid() {
                 pid: a.attached().pid,
                 ring_bytes: 64 * 1024,
                 argv: vec!["/bin/sh".into()],
+                tab: Some("a".into()),
+                at: Some(0),
+                pane: Some(0),
                 ..Listed::default()
             },
             Listed {
@@ -163,6 +169,9 @@ fn every_session_is_listed_by_name_with_its_shells_pid() {
                 pid: b.attached().pid,
                 ring_bytes: 64 * 1024,
                 argv: vec!["/bin/sh".into()],
+                tab: Some("b".into()),
+                at: Some(1),
+                pane: Some(0),
                 ..Listed::default()
             },
         ]

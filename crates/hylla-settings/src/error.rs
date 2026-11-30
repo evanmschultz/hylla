@@ -801,6 +801,25 @@ pub enum SettingsError {
         field: &'static str,
     },
 
+    /// An agent type's model is not one word a start line can carry as the
+    /// value of its flag: it does not start with an ASCII letter or digit, it
+    /// holds a character outside ASCII letters, digits and `._:/@[]-`, or it is
+    /// longer than 128 bytes. The model is not shown.
+    #[error("agent type model is not usable: it {reason}")]
+    InvalidAgentTypeModel {
+        /// Which part of the rule the model broke.
+        reason: &'static str,
+    },
+
+    /// An agent type names a start profile that no `start_profiles` row
+    /// holds, so no start line could be built for an agent of that type. An
+    /// empty profile names none and is not refused.
+    #[error("agent type profile names start profile {name:?}, which does not exist")]
+    UnknownStartProfile {
+        /// The profile name the type gave.
+        name: String,
+    },
+
     /// A reset of a shipped agent type found the row under the shipped id
     /// renamed by the user. The reset would take that name away, so nothing
     /// is written.
@@ -911,25 +930,6 @@ pub enum SettingsError {
         action: &'static str,
         /// The state the agent is in.
         found: crate::AgentState,
-    },
-
-    /// The record a start's proof names does not admit the bind of its board name: it ended,
-    /// was marked lost or was removed after the claim read it, holds another name, is of
-    /// another type than the proof, or the proof comes from another store. Nothing is bound.
-    #[error(
-        "agent {short_id} cannot be bound to the board name {name}: it is {found}. \
-         Cooperative: this check stops a mistake, not a hostile program of the same Mac user. \
-         The full fix is card \
-         core-a-trusted-core-process-owns-the-started-agents-board-connection-guard-2026-11-23."
-    )]
-    StartBindRefused {
-        /// The board name the bind would have stored.
-        name: String,
-        /// The short id the start's proof names.
-        short_id: String,
-        /// What the record was found to be: `ended`, `lost`, `missing`, `holding another
-        /// name`, `of another type` or `from another store`.
-        found: &'static str,
     },
 
     /// A stored agent record holds a state word this build does not know.
@@ -1132,6 +1132,8 @@ impl SettingsError {
             | Self::InvalidAgentTypeName { .. }
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }
+            | Self::InvalidAgentTypeModel { .. }
+            | Self::UnknownStartProfile { .. }
             | Self::InvalidFreshOrKept { .. }
             | Self::InvalidNamingRule { .. }
             | Self::InvalidDeclaredRunName { .. }
@@ -1181,7 +1183,6 @@ impl SettingsError {
             | Self::StartRowRefused(_)
             // The agent's state, not a value the caller declared.
             | Self::AgentStateRefused { .. }
-            | Self::StartBindRefused { .. }
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }

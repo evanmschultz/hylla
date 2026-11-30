@@ -693,21 +693,19 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
+    use crate::NewAgentRecord;
     use crate::board_claim::testing::store_with_type;
-    use crate::{BoardNameClaimError, NewAgentRecord, claim_living_board_name};
 
-    /// Saves a starting record `short_id` named `name` that stores `host`, with a terminal
-    /// when one is given.
-    async fn save(
-        db: &SettingsDb,
+    /// A starting record `short_id` named `name` that stores `host`, with a terminal when one
+    /// is given.
+    fn new_record(
         type_id: &str,
-        short_id: &str,
+        short_id: &ShortId,
         name: &str,
         host: Option<AgentHostMark>,
         terminal: Option<&str>,
-    ) -> ShortId {
-        let short_id = ShortId::parse(short_id).expect("a short id");
-        db.agent_record_save(&NewAgentRecord {
+    ) -> NewAgentRecord {
+        NewAgentRecord {
             short_id: short_id.clone(),
             name: name.to_owned(),
             type_id: type_id.to_owned(),
@@ -717,10 +715,40 @@ mod tests {
             working_folder: None,
             started_at: OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
             host,
-        })
-        .await
-        .expect("saved");
+        }
+    }
+
+    /// Saves [`new_record`] and answers its short id.
+    async fn save(
+        db: &SettingsDb,
+        type_id: &str,
+        short_id: &str,
+        name: &str,
+        host: Option<AgentHostMark>,
+        terminal: Option<&str>,
+    ) -> ShortId {
+        let short_id = ShortId::parse(short_id).expect("a short id");
+        db.agent_record_save(&new_record(type_id, &short_id, name, host, terminal))
+            .await
+            .expect("saved");
         short_id
+    }
+
+    /// A second record of `name`, under the fresh short id `short_id`, is refused because
+    /// `name` is still held.
+    async fn assert_name_held(db: &SettingsDb, type_id: &str, short_id: &str, name: &str) {
+        let short_id = ShortId::parse(short_id).expect("a short id");
+        match db
+            .agent_record_save(&new_record(type_id, &short_id, name, None, None))
+            .await
+        {
+            Err(SettingsError::AgentRecordTaken {
+                field: "name",
+                value,
+            }) => assert_eq!(value, name),
+            Err(other) => panic!("{name}: expected the name taken, got {other:?}"),
+            Ok(_) => panic!("{name}: a second record of a held name was saved"),
+        }
     }
 
     /// The stored state, `holds_name` and `ended_at` of `short_id`, as stored.
@@ -784,15 +812,14 @@ mod tests {
     }
 
     /// Once its host is gone, a starting and a living record are marked lost: only the state
-    /// moves, the name stays held, so a serve on that name is still refused, and no end time
-    /// is written. An ended record of the same host is untouched, the host's folder and its
+    /// moves, the name stays held, so a second record of that name is still refused, and no end
+    /// time is written. An ended record of the same host is untouched, the host's folder and its
     /// lock file stay, and a second pass marks nothing. Fails when the pass frees the name,
     /// sets an end, or removes the gone host's folder.
     #[tokio::test]
     async fn a_gone_hosts_records_are_marked_lost_and_keep_their_names() {
         let (db, type_id) = store_with_type().await;
         let hosts = tempfile::tempdir().expect("tempdir");
-        let sessions = tempfile::tempdir().expect("tempdir");
         let host = AgentHost::claim(hosts.path()).expect("claim");
         let folder = host_folder(hosts.path(), host.id());
         let first = save(&db, &type_id, "aaaaaa", "builder-1", mark(&host), None).await;
@@ -824,12 +851,7 @@ mod tests {
             folder.join(LOCK_FILE).is_file(),
             "the pass removed the gone host's folder"
         );
-        match claim_living_board_name(&db, sessions.path(), "builder-2", "builder-2").await {
-            Err(BoardNameClaimError::HeldByRecord { short_id, .. }) => {
-                assert_eq!(short_id, second.as_str());
-            }
-            other => panic!("a lost record must keep its name, got {other:?}"),
-        }
+        assert_name_held(&db, &type_id, "dddddd", "builder-2").await;
 
         let again = db
             .agent_records_lost_pass(hosts.path(), None)
@@ -1198,14 +1220,13 @@ mod tests {
     /// lock file replaced before the pass, the new file's lock is free, yet the record does
     /// not move, because the locked file is not the one it stored. With no replacement the
     /// lock is held and nothing moves. Once the child exits its record is marked lost, keeps
-    /// `holds_name = 1` and no end time, and a serve on its name is still refused. Fails when
-    /// the pass compares the locked file with the path rather than the stored identity, or
-    /// trusts the lock of its own process only.
+    /// `holds_name = 1` and no end time, and a second record of its name is still refused.
+    /// Fails when the pass compares the locked file with the path rather than the stored
+    /// identity, or trusts the lock of its own process only.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_host_in_another_live_process_keeps_its_records() {
         let (db, type_id) = store_with_type().await;
         let hosts = tempfile::tempdir().expect("tempdir");
-        let sessions = tempfile::tempdir().expect("tempdir");
 
         let first = Child::start(hosts.path());
         let first_mark = Some(first.mark.clone());
@@ -1239,10 +1260,7 @@ mod tests {
             .expect("pass");
         assert_eq!(pass.marked_lost, vec![kept.clone()], "{pass}");
         assert_eq!(stored(&db, &kept).await, lost());
-        assert!(matches!(
-            claim_living_board_name(&db, sessions.path(), "builder-2", "builder-2").await,
-            Err(BoardNameClaimError::HeldByRecord { .. })
-        ));
+        assert_name_held(&db, &type_id, "cccccc", "builder-2").await;
 
         first.end();
         let pass = db

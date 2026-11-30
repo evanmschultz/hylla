@@ -82,8 +82,11 @@ hylla-recovery = { path = "../../crates/hylla-recovery" }
 # since it serves a unix socket), and on every platform the replay ring and the terminal modes
 # every replay restores.
 hylla-sessions = { path = "../../crates/hylla-sessions" }
+# The core daemon's two entries: the daemon program and the app started as the daemon serve the
+# terminal daemon with the core's host inside it (unix only; elsewhere the crate is empty).
+hylla-core = { path = "../../crates/hylla-core" }
 # `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP
-# server from this binary and a desktop-only install needs no `hylla` on PATH (DL-399).
+# server from this binary and a desktop-only install needs no `hylla` on PATH.
 hylla-cli = { path = "../../crates/hylla-cli" }
 # The notices a desktop sends to the phone go out through the same declared sink and wire format
 # as board questions; already in this graph through hylla-cli.
@@ -104,6 +107,9 @@ tauri-plugin-wdio-webdriver = { version = "=1.5.1", optional = true }
 # The real-app test tier: a WebDriver server inside the running app, which is the
 # only way to reach a real WKWebView on macOS. NEVER enable for a release build.
 wdio = ["dep:tauri-plugin-wdio-webdriver"]
+# The release proof that the daemon program serves on when its core's start panics: the core's
+# start panics when HYLLA_CORE_START_FAULT is "panic". NEVER enable for a build that ships.
+start-fault = ["hylla-core/start-fault"]
 
 [dev-dependencies]
 # WHY: decodes the rendered QR so a test proves it carries exactly the link the panel shows.
@@ -143,7 +149,7 @@ libc = "=0.2.186"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.4"
 # WHY: a promised or temporary dropped file is copied inside AppKit's drop callback, before
-# macOS removes it; the callback takes a block (DL-542). Already in the build through wry.
+# macOS removes it; the callback takes a block. Already in the build through wry.
 block2 = "=0.6.2"
 # NSUserNotification: a notice's click reaches our own delegate, which the notification plugin
 # drops (src/notices/macos.rs). NSProcessInfo: App Nap activity
@@ -186,11 +192,15 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# No `panic` key: this build unwinds, the default. The session daemon it bundles holds every
+# terminal, and a panic in one of the daemon's pieces must end only that piece, never the daemon.
+# Both programs refuse to compile when panics abort, and the xtask test
+# `the_desktop_release_build_unwinds_on_panic` fails when any profile here sets `panic = "abort"`.
+# The root workspace's release profile, which builds the `hylla` program, does abort.
 [profile.release]
 codegen-units = 1
 lto = "fat"
 opt-level = "s"
-panic = "abort"
 strip = true
 
 # WHY: stripping proc-macro dylibs breaks the dlopen rustc does at compile time

@@ -6,10 +6,12 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod address;
+mod agents_running;
 mod archive_purge;
 mod assignment;
 mod attachment;
 mod board;
+pub mod board_embed;
 mod card_duties;
 mod declared;
 mod draft;
@@ -40,16 +42,18 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use address::{
-    AddressError, NOT_HELD_NOTE, NOT_READ_NOTE, Unheld, address, board_locks, names_held, not_held,
+    AddressError, Addressed, NOT_ALIVE_REASON, NOT_HELD_NOTE, NOT_READ_NOTE, SKIPPED_NOTE,
+    SendTerms, address_message, board_locks, names_held, reply_to_asker, send_locks,
+};
+pub use agents_running::{
+    AGENTS_UNREAD_NOTE, AgentHolding, AgentRunning, AgentsDetail, AgentsRunning,
+    AgentsRunningError, NOBODY_RUNNING, PINNED_NOT_LISTED, RowHeld, agents_running,
 };
 pub use archive_purge::{
     ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
     ArchivePurgeResult, AttachmentCleanup, AttachmentCleanupError, AttachmentCleanupResult,
 };
-pub use assignment::{
-    Assignment, AssignmentError, AssignmentRecord, AssignmentSet, DeclaredJob, HolderEnded,
-    JobDecision, JobRefusal, TrustedSession,
-};
+pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet, HolderEnded};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, BoardDeletion, CardPatch, ColumnChange, MoveOutcome,
@@ -2952,6 +2956,8 @@ struct ReceiptProjectionFailure {
 
 /// The work graph over one storage handle.
 pub struct WorkGraph {
+    #[cfg(test)]
+    after_vector_scan: Option<search::ScanPause>,
     storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
     scope: Scope,
@@ -3238,34 +3244,6 @@ impl WorkGraph {
         self.over_held_index(storage, dim).await
     }
 
-    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
-    /// try once and never wait: for saving what a read already holds in
-    /// hand, which a held lock leaves for a later try rather than holding
-    /// the person's wait.
-    ///
-    /// # Errors
-    /// As [`reading_vectors`](Self::reading_vectors).
-    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
-        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = SqliteStorage::open_local_as(path.as_std_path(), StoreRole::Work)
-            .await
-            .map_err(StorageError::from)?;
-        // One attempt with no in-statement wait: the try is the whole point,
-        // so there is nothing here a declaration could tune.
-        let once = WriteContention::new(
-            std::time::Duration::ZERO,
-            NonZeroU32::MIN,
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .map_err(StorageError::from)?;
-        storage
-            .configure_write_contention(once)
-            .await
-            .map_err(StorageError::from)?;
-        self.over_held_index(Arc::new(storage), dim).await
-    }
-
     /// This graph over `storage`, a fresh handle on the same file, carrying
     /// the index the file already holds at `dim`. The schema is not ensured
     /// again: that is a write, and this graph ensured it on open.
@@ -3306,6 +3284,8 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: storage.write_contention(),
             file: Some(storage),
+            #[cfg(test)]
+            after_vector_scan: None,
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
             board: tokio::sync::Mutex::new(None),
@@ -3381,6 +3361,8 @@ impl WorkGraph {
             author_ids: None,
             lock: None,
             file: None,
+            #[cfg(test)]
+            after_vector_scan: None,
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             board: tokio::sync::Mutex::new(None),
@@ -6192,8 +6174,16 @@ impl WorkGraph {
         line: ChangeLine,
         columns: &DeclaredColumns,
     ) -> Result<WorkNode, WorkError> {
-        self.change_card_read_at(expected, change, orders, line, columns, None)
-            .await
+        self.change_card_read_at(
+            expected,
+            change,
+            orders,
+            line,
+            columns,
+            None,
+            (Vec::new(), Vec::new()),
+        )
+        .await
     }
 
     /// [`change_card`](Self::change_card) with the links the card's text
@@ -6220,6 +6210,7 @@ impl WorkGraph {
             line,
             columns,
             None,
+            (Vec::new(), Vec::new()),
         )
         .await
     }
@@ -6250,12 +6241,16 @@ impl WorkGraph {
             line,
             columns,
             None,
+            (Vec::new(), Vec::new()),
         )
         .await
     }
 
     /// [`change_card`](Self::change_card), a move landing with the node of
-    /// the column it moves into as `guard` read it, or as read now.
+    /// the column it moves into as `guard` read it, or as read now, and with
+    /// `queue_parts`, the queue's own rows and riders, in the same write. Its rows land
+    /// after the card's, and its riders after the change line, which anchors the write.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn change_card_read_at(
         &self,
         expected: &WorkNode,
@@ -6264,9 +6259,19 @@ impl WorkGraph {
         line: ChangeLine,
         columns: &DeclaredColumns,
         guard: Option<ColumnGuard>,
+        queue_parts: queue::WriteParts,
     ) -> Result<WorkNode, WorkError> {
-        self.change_card_landing(expected, change, None, orders, line, columns, guard)
-            .await
+        self.change_card_landing(
+            expected,
+            change,
+            None,
+            orders,
+            line,
+            columns,
+            guard,
+            queue_parts,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6279,6 +6284,7 @@ impl WorkGraph {
         line: ChangeLine,
         columns: &DeclaredColumns,
         guard: Option<ColumnGuard>,
+        queue_parts: queue::WriteParts,
     ) -> Result<WorkNode, WorkError> {
         expect_kind(expected, WorkNodeKind::Card)?;
         if expected.column.is_none() {
@@ -6340,6 +6346,8 @@ impl WorkGraph {
             && change.is_empty()
             && orders.is_empty()
             && resolved.riders.is_empty()
+            && queue_parts.0.is_empty()
+            && queue_parts.1.is_empty()
         {
             let now = self.current(expected).await?;
             if now.links == resolved.links {
@@ -6386,9 +6394,12 @@ impl WorkGraph {
             next.uuid = Uuid::new_v4();
             revisions.push((read, next));
         }
+        let (rows, queue_riders) = queue_parts;
+        revisions.extend(rows);
         // The thread line first: a write that creates nodes is anchored on
         // its first rider.
         riders.insert(0, self.change_rider(&expected.id, line)?);
+        riders.extend(queue_riders);
         let moves = moves.filter(|m| !m.is_empty());
         self.land_into(
             revisions,

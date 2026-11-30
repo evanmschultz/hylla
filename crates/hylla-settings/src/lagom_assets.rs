@@ -1328,7 +1328,7 @@ mod tests {
             name: "mine-type".to_owned(),
             constitutions: vec!["shared".to_owned()],
             lagom_limit: "mine".to_owned(),
-            profile: "start-builder".to_owned(),
+            profile: String::new(),
             prompt_parts: vec!["role".to_owned()],
             skills: vec!["build".to_owned()],
             naming_rule: "builder-{n}".to_owned(),
@@ -1336,6 +1336,7 @@ mod tests {
             working_folder_rule: "lanes/wt-{name}".to_owned(),
             when_cut_off: crate::WhenCutOff::Offer,
             fresh_or_kept: crate::AgentTypeFreshOrKept::FollowBoard,
+            model: String::new(),
         };
         let created = db
             .agent_type_upsert(None, &declared.stated())

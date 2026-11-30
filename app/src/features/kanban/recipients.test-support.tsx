@@ -1,4 +1,4 @@
-import type { KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanColumn, KanbanFreeCard } from "@/lib/hylla";
 import { act, render } from "@testing-library/react";
 import { vi } from "vitest";
 import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
@@ -52,7 +52,7 @@ export function client() {
       _card: string,
       _key: string,
       _text: string,
-      _to: string[],
+      _to: string[] | undefined,
       _attachments: string[],
     ) => ({
       node_id: "hylla.work@main/comment/new",
@@ -72,7 +72,7 @@ export function client() {
         card_id: string;
         key: string;
         text: string;
-        to: string[];
+        to?: string[];
         attachments?: string[];
       };
       return comment(r.card_id, r.key, r.text, r.to, r.attachments ?? []);
@@ -88,6 +88,7 @@ export function panel(
     participants?: readonly string[];
     aliases?: Record<string, string>;
     defaults?: readonly string[];
+    columns?: readonly KanbanColumn[];
   } = {},
 ) {
   render(
@@ -97,6 +98,7 @@ export function panel(
       recipientsDefault={known.defaults ?? DEFAULT_TO}
       participants={known.participants}
       aliases={known.aliases}
+      columns={known.columns}
       client={c.client}
       onAnswered={vi.fn()}
       onClose={vi.fn()}

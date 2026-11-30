@@ -65,7 +65,8 @@ fn capture_and_emit_script(capture: &Utf8Path, lines: &[&str]) -> String {
 }
 
 /// Like [`emit_script`] but FIRST copies the run's GENERATED claude MCP config to
-/// `capture` so a test can assert the exact `lagom-gate refire -- <upstream>` argv the
+/// `capture` so a test can assert the exact
+/// `lagom-gate refire --record <mint.json> --sha256 <digest> -- <upstream>` argv the
 /// child was actually handed. The script's cwd is the seeded `workspace/`, so the
 /// adapter's generated config is the sibling `../claude/mcp.json`
 /// (`adapters/claude.rs` writes `<run>/claude/mcp.json`) — copied BEFORE the run
@@ -725,19 +726,7 @@ async fn a_tree_killed_agents_server_run_is_closed_as_killed() {
 
     // What the agent's server wrote before the kill: its open run and a call it never answered.
     for (run_id, agent_id) in [("agent-serve", "agent-a"), ("other-serve", "agent-b")] {
-        audit
-            .start_live_run(&hylla_audit::LiveRunStart {
-                run_id: run_id.to_owned(),
-                workflow_id: None,
-                agent_id: agent_id.to_owned(),
-                run_kind: "mcp-serve".to_owned(),
-                step_key: None,
-                harness: "claude-code/0".to_owned(),
-                model: String::new(),
-                started_ms: 1,
-            })
-            .await
-            .expect("an open server run");
+        open_serve_run(&audit, run_id, agent_id).await;
     }
     audit
         .start_live_tool_call(
@@ -1041,8 +1030,8 @@ async fn empty_inputs_deliver_task_text_with_no_fence() {
 
 /// WFAUTH-2 ACCEPTANCE: the REQUEST's authority reaches the upstream's own argv.
 /// The seeded `.mcp.json` the child is handed launches
-/// `<hylla> lagom-gate refire --record <mint.json> -- hylla serve --artifact-id <req> --branch
-/// <req> --version-pin snapshot:<req>`, so the wrapped `hylla serve` binds its own
+/// `<hylla> lagom-gate refire --record <mint.json> --sha256 <digest> -- hylla serve --artifact-id
+/// <req> --branch <req> --version-pin snapshot:<req>`, so the wrapped `hylla serve` binds its own
 /// server-side [`AuthorityBinding`] instead of serving the UNRESTRICTED surface
 /// (`hylla-cli/src/cmd/serve.rs` binds unrestricted with no tuple). Proven from the
 /// bytes the CHILD read, not from the in-memory seed.
@@ -1078,8 +1067,10 @@ async fn seeded_mcp_config_carries_the_request_authority_argv() {
     assert_eq!(cfg["mcpServers"]["hylla"]["command"], GATE_PROGRAM, "{cfg}");
     assert_eq!(args[..3], ["lagom-gate", "refire", "--record"], "{args:?}");
     assert!(args[3].ends_with("/lagom/mint.json"), "{args:?}");
+    assert_eq!(args[4], "--sha256", "{args:?}");
+    assert_eq!(args[5].len(), 64, "{args:?}");
     assert_eq!(
-        &args[4..],
+        &args[6..],
         [
             "--",
             "hylla",
@@ -1128,8 +1119,9 @@ async fn gdd_route_binds_pair_pins_and_a_fixed_session_identity() {
         .iter()
         .map(|v| v.as_str().expect("argv string").to_string())
         .collect();
+    assert_eq!(args[4], "--sha256", "{args:?}");
     assert_eq!(
-        &args[4..],
+        &args[6..],
         [
             "--",
             "hylla",
@@ -1590,4 +1582,121 @@ fn a_prepared_run_and_its_futures_are_send() {
     }
     is_send::<PreparedAgentRun>();
     let _ = (prepare_is_send, run_is_send);
+}
+
+/// Opens a server run for `agent_id`, as the agent's MCP server does when it starts.
+async fn open_serve_run(audit: &AuditDb, run_id: &str, agent_id: &str) {
+    audit
+        .start_live_run(&hylla_audit::LiveRunStart {
+            run_id: run_id.to_owned(),
+            workflow_id: None,
+            agent_id: agent_id.to_owned(),
+            run_kind: "mcp-serve".to_owned(),
+            step_key: None,
+            harness: "claude-code/0".to_owned(),
+            model: String::new(),
+            started_ms: 1,
+        })
+        .await
+        .expect("an open server run");
+}
+
+/// A clean exit that leaves a helper in the agent's process group. The engine signals nothing
+/// and does not see the group empty, so the fate is unconfirmed. The caller still keeps the
+/// run's output and its audit row says the run completed ("ok"), yet the port answer is
+/// `EndUnknown`, and the agent's open server run stays open: its server may still live. "The
+/// audit says completed" and "the group was seen empty" are two facts here, and only the first
+/// holds. That the engine does not retry an unknown end is held by
+/// `an_unknown_end_is_never_retried` in `hylla-workflow`; that the agent's name stays held at an
+/// unconfirmed fate, by `record_only_leaves_an_unconfirmed_end_as_today` in `hylla-runtime`.
+/// Fails if the engine signals the helper (it then never marks `bye`), calls the group empty,
+/// drops the output, the port answer passes the outcome through, or the server run is closed
+/// as killed.
+#[tokio::test]
+async fn a_helper_left_at_a_clean_exit_keeps_the_output_and_reads_as_an_unknown_end() {
+    let marks = tempfile::tempdir().expect("marks tempdir");
+    let up = marks.path().join("up");
+    let bye = marks.path().join("bye");
+    let (up_q, bye_q) = (
+        sh_quote(up.to_str().expect("utf8")),
+        sh_quote(bye.to_str().expect("utf8")),
+    );
+    // The helper points its output away from the run's pipes, lives 5 s by itself, then
+    // marks `bye` and ends: nothing ever needs to signal it.
+    let script = format!(
+        "{emit}; ( exec >/dev/null 2>&1; : > {up_q}; sleep 5; : > {bye_q} ) & \
+         while test ! -e {up_q}; do sleep 0.01; done",
+        emit = emit_script(&[INIT_LINE, RESULT_OK], None),
+    );
+    let engine = SpawnEngine::new(1).with_exit_settle(Duration::from_millis(200));
+    let (_tmp, _base, audit, spawner) = harness_with_engine(HashMap::new(), engine).await;
+    // `route` names its agent `agent-a`: this is the run its server would have opened.
+    open_serve_run(&audit, "agent-serve", "agent-a").await;
+
+    let prepared = spawner
+        .prepare_route(
+            route(claude_wrapper_profile(&script, 30_000), authority_base()),
+            req("enrichment", "root/helper"),
+        )
+        .await
+        .expect("prepared");
+    let run_id = prepared.run_id().to_owned();
+    let end = prepared.run(CancelToken::new(), None).await;
+
+    // The group was not seen empty.
+    assert_eq!(end.fate, ChildFate::Unconfirmed);
+    // The run completed for the audit, and its output is kept.
+    let out = end.result.as_ref().expect("the leader's run completed");
+    assert_eq!(out.output, json!({ "summary": "ok" }));
+    assert_eq!(out.audit_run_id.as_deref(), Some(run_id.as_str()));
+    let runs = audit.runs_by_workflow("wf-live", None).await.unwrap();
+    assert_eq!(runs.items.len(), 1, "one promoted run");
+    assert_eq!(runs.items[0].run_id, run_id);
+    assert_eq!(
+        runs.items[0].outcome, "ok",
+        "the audit says the run completed"
+    );
+    // The port answer reads the fate, not the audit.
+    match end.into_port_result() {
+        Err(AgentSpawnError::EndUnknown(detail)) => {
+            assert!(detail.contains(&run_id), "names the audit run: {detail}");
+        }
+        other => panic!("expected EndUnknown, got {other:?}"),
+    }
+    // The server may still live, so its run is not written as killed.
+    let serve = audit.run("agent-serve").await.unwrap().expect("row");
+    assert_eq!(serve.outcome, "running", "{serve:?}");
+    assert!(serve.ended_ms.is_none(), "{serve:?}");
+    assert!(up.exists(), "the helper was up before the leader exited");
+    // Nothing signalled the helper: it reaches its own end, which is also the cleanup.
+    wait_until("the helper marks bye by itself", || bye.exists()).await;
+}
+
+/// Control: a clean exit whose group is seen empty closes the agent's open server run as killed,
+/// as before, and leaves another agent's run open. Fails if the fate check also skips the close
+/// when the group is known gone.
+#[tokio::test]
+async fn a_clean_exit_seen_empty_closes_the_agents_server_run_as_killed() {
+    let script = emit_script(&[INIT_LINE, RESULT_OK], None);
+    let (_tmp, _base, audit, spawner) = harness(HashMap::new(), 1).await;
+    open_serve_run(&audit, "agent-serve", "agent-a").await;
+    open_serve_run(&audit, "other-serve", "agent-b").await;
+
+    let prepared = spawner
+        .prepare_route(
+            route(claude_wrapper_profile(&script, 30_000), authority_base()),
+            req("enrichment", "root/seen-empty"),
+        )
+        .await
+        .expect("prepared");
+    let end = prepared.run(CancelToken::new(), None).await;
+
+    assert_eq!(end.fate, ChildFate::LeaderReaped);
+    let out = end.into_port_result().expect("a known end");
+    assert_eq!(out.output, json!({ "summary": "ok" }));
+    let closed = audit.run("agent-serve").await.unwrap().expect("row");
+    assert_eq!(closed.outcome, "killed", "{closed:?}");
+    assert!(closed.ended_ms.is_some(), "{closed:?}");
+    let other = audit.run("other-serve").await.unwrap().expect("row");
+    assert_eq!(other.outcome, "running", "{other:?}");
 }

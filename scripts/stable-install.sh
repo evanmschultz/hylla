@@ -1,29 +1,58 @@
 #!/bin/bash
-# Installs a new stable Hylla on this Mac: waits for the person to quit the running app, backs up
+# Installs a new stable Hylla on this Mac: asks the running app to save and quit and waits for it
+# to go (when the ask cannot be made, it waits for the person to quit the app), backs up
 # its data, swaps in the new app and command-line program, and reopens Hylla in the background.
-# After a passed swap it offers to remove older ways back, so that exactly one is kept.
+# After a passed swap it removes the old app and program. Then it checks, read-only, the live
+# databases the new app opened (LIVE CHECK below). Only when every check passes does it remove the
+# older backups it made, and then this install's own backup, by itself and with no question. So
+# after an install whose live check passed, the backups folder holds no backup of ours but the
+# held ones. When a check fails, every backup stays. When the failed check proved damage in a
+# database, this install's backup is held: no later install removes it, and the terminal says so.
+# A query on a live file that sqlite3 answers with an error, rather than an answer, counts as
+# proven damage. Every install that ends 0 with a held folder of ours in the backups folder says
+# on the terminal how many there are, their size, and the command that removes them.
+# A program-only install, and an install whose clean-up stops, keep this install's backup.
 #
 #   scripts/stable-install.sh <signed Hylla.app> <signed hylla> <log> <post-sign receipt> <team>
+#   scripts/stable-install.sh --recover
 #   scripts/stable-install.sh --clean-only [--offer-unmarked]
 #
-# --clean-only does no install step at all (no quit, no backup, no swap): it only runs the
-# clean-up below. --offer-unmarked is valid only with --clean-only: it also offers older folders
-# that carry no marker, as their own list under their own typed yes.
+# --recover takes no other word. It finishes an install that stopped part way. When the swap did
+# not finish, it puts the old app and program back. When the swap finished and the new app was not
+# seen running, it only tries the reopen again: it restores nothing. It removes no backup.
+# --clean-only is for a person. It does no install step at all (no quit, no backup, no swap): it
+# only runs the clean-up below, and removes only on a typed yes. --offer-unmarked is valid only
+# with --clean-only: it also offers older folders that carry no marker, as their own list under
+# their own typed yes. With no folder of ours at all, --clean-only says so and removes nothing;
+# --offer-unmarked then offers nothing either, since an unmarked folder is offered only when it is
+# older than a kept backup.
 #
 # HYLLA_STABLE_BACKUPS_DIR names the backups folder. Unset or empty means $HOME/HyllaBackups. When
 # set it must be an absolute path to an existing real folder that is not a link; anything else is
 # refused before any step.
 #
 # Exit codes: 0 done; 2 nothing done (bad input, backups folder or install id); 3 the app did not
-# quit or came back; 4 backup failed, or a check of it could not be trusted, old app reopened; 5 the old app could not be kept; 6 the
-# swap failed; 7 another install or clean-up holds the lock (in an install: seen before the wait,
-# or after the quit, when this run changes nothing and does not reopen the app); 8 clean-up only: a removal failed part way; 9 clean-up
-# only: a check refused and nothing was removed; 64 usage. In an install the
-# clean-up never changes the exit code: the install counts as done.
+# quit or came back; 4 backup failed, or a check of it could not be trusted, old app reopened; 5
+# the new parts could not be staged, nothing swapped, old app reopened; 6 the swap failed and the
+# old parts were put back, or an earlier install is unfinished (run --recover), or --recover could
+# not finish, or the release is in place and its stage folders are not as recorded or could not
+# be removed (look by hand); 7 another install or clean-up holds the lock (in an install: seen
+# before the wait, or after the quit, when this run changes nothing and reopens the old app; 8 if
+# that reopen fails); 8 the app was not seen running after the release was put in place (run
+# --recover) or could not be reopened, or, with --clean-only, a removal failed part way; 9
+# --clean-only: a check refused and nothing was removed; 64 usage. In an install the live check,
+# the clean-up and the removal of its own backup never change the exit code: the install counts as
+# done, and the log says so when the clean-up stopped with 8 or 9. An install writes the lines of
+# its clean-up to the log only; --clean-only prints them. A live check that failed or did not run,
+# a clean-up that stopped, and a backup of its own it could not remove, go to the log and to the
+# terminal.
 #
 # SAFETY RULES THIS SCRIPT KEEPS:
-#   - It never signals any process. Only the person quits the app; the session daemon is never
-#     touched. An unknown process state reads as "still running".
+#   - It signals no process but one of its own: the live check arms an alarm in each sqlite3
+#     child it starts, which stops that child when the checks' time runs out. The app quits
+#     itself when this script asks it to, or the person quits it; the session daemon is never
+#     touched. An unknown process state reads as "still
+#     running".
 #   - Nothing is swapped before every database is backed up and its copy passes an integrity
 #     check and, when it has the text index `nodes_fts`, that index's own check.
 #   - On any failure before the swap it changes nothing and reopens the old app.
@@ -31,33 +60,116 @@
 #     sockets are left out. It does copy `remote-link.json` (the key the paired phones use),
 #     because a restore without it would unpair every phone; the backup folder is readable by
 #     the person alone.
-#   - The old app and program are kept beside the backup, so the swap can be undone by hand.
+#   - Each part an install replaces (the app, the program, or both) is held in its stage folder,
+#     .hylla-update-<install id>/old beside the app and .hylla-cli-update-<install id>/old beside
+#     the program, until the new app is seen running. The receipt of the release before it is held
+#     the same way, in .hylla-update-<install id>/old in the state folder. Only then are they
+#     removed. A swap that fails part way puts them back. When the swap finished and the app was
+#     not seen running, they stay held, the log names each held path, --recover restores nothing,
+#     and only a person can put them back, by hand: the old receipt with them.
+#   - The app must be seen not running after the backup and again after the new parts are staged,
+#     just before the swap. An app seen then stops the install with 3 and nothing swapped.
+#   - No backup is removed before the swap passed and the app is seen running. An install that
+#     started a new app removes nothing before the live databases pass their checks. A program-only
+#     install starts no new app and checks no live database: it keeps its own checked backup and
+#     removes only older folders. An older folder goes only after this install's backup, read again
+#     from disk, passes every check. This install's backup goes last, and only after a passed live
+#     check. So at every moment either a checked backup exists or the live databases have passed
+#     their checks.
+#   - A backup whose install's live check proved damage in a database is held: a file beside its
+#     marker says so and names the failed check. No install removes a held folder. Only
+#     --clean-only offers it, in a list of its own under its own typed yes, and its line says it
+#     is held and why.
+#   - The live check only reads. It opens each live database read-only through its write-ahead
+#     log, never immutable or nolock. It never checkpoints, vacuums or sets the journal mode, never
+#     connects to the app's socket, and sends no signal but the alarm it arms in its own sqlite3
+#     child. It reads a database only in WAL mode,
+#     where a reader never holds back a writer.
 #
-# ONE WAY BACK. Each install makes one random install id and two folders that share one stamp:
-# stable-<stamp> (the checked database copies) and prev-<stamp> (the old app and program). When
-# it makes each folder it writes a marker into it: format, kind, stamp, install id, the partner
-# folder's name, for the backup the database copies it makes, and for the old app the sizes of
-# the app's program and of the old command-line program as they were just before the move. A separate completion file is
-# renamed into place only when the folder's work passed: for the backup after every copy passed
-# its check, for the old app after the new app and the new program are both in place. Two
-# complete folders whose markers name each other with one install id are a pair; a shared stamp
-# alone is not. The clean-up keeps one pair (this install's, or in --clean-only the newest),
-# checks it again (every database copy passes its integrity check and, when it has the text index
-# `nodes_fts`, that index's own check; the old app and the old program
-# are there, not empty, executable and of the recorded sizes; neither is ever run), lists
-# everything in the backups folder with its size, and removes older
-# complete pairs, and older folders of its own that an install began and never finished (a valid
-# marker and no completion file; each such line says incomplete, and says that the folder may
-# still hold an old app or database copies: an install that failed at the swap leaves the old app
-# in such a folder), only when the person types
-# exactly "yes" on a terminal. Just before removing it
-# checks every listed object again and removes nothing if anything differs. Folders without a
-# marker are offered only with --clean-only --offer-unmarked, under their own yes.
-# A complete folder whose partner is not a complete folder of the same install is no way back by
-# itself: older than the kept pair it is offered in the same list, and its line says no partner.
-# Nothing else is ever removed: not a link, not a folder with a bad or partial marker, not a
-# folder that is not older than the kept pair (an unfinished one may be an install still at
-# work), not anything else in the backups folder.
+# LIVE CHECK. It runs after a passed swap that started a new app. A program-only install starts no
+# new app, so no new code has opened the data: it checks nothing, keeps this install's backup and
+# says so, and removes only the older folders. The check:
+#   - Waits, at most LIVE_SETTLE_LIMIT_S, for the new app to finish opening its databases. The app
+#     opens and migrates all four before it binds a new control socket in the data folder
+#     (app/src-tauri/src/lib.rs: hylla::init_state, then update_now::install). So the check waits
+#     for a socket there that is not the one seen just before the swap. A new or changed refusal
+#     file there (APP_REFUSAL_NAMES) means the launch was refused.
+#   - Needs one running app process, started after the swap, that runs the new app's program and
+#     holds each of the four live files open (lsof, by device and inode). The process list and the
+#     clock count whole seconds, so the install opens the new app only once the clock reads two
+#     seconds past the moment just before the swap (three seconds of waiting at most).
+#   - Then checks each database, with one time limit for all queries (LIVE_CHECK_LIMIT_S): the file
+#     and its -wal and -shm files are regular files, not links; its journal mode is wal; its schema
+#     version (PRAGMA user_version) is not lower than the backup copy's; PRAGMA integrity_check
+#     says ok; PRAGMA foreign_key_check reports nothing; and every table of the copy is there with
+#     no fewer rows. The tables come from the copy itself. LIVE_SHRINK_ANY names the tables that
+#     shrink by design; LIVE_SHRINK_ON_MIGRATION names those a migration step deletes from, which
+#     may shrink only when the schema version rose. A table of the copy that is gone from the live
+#     file passes only when the schema version rose and one of the two lists names it.
+#   - Needs the same app process running, and no new or changed refusal file, after the checks
+#     and again just before this install's backup is removed.
+# A check that fails, cannot run or times out removes nothing more: not this install's backup,
+# and no older folder not yet removed. One line in the log and on the terminal names the database
+# (or "app"), the check and the kept backup folder. The check proved damage in a database when
+# journal, schema, integrity, foreign keys or rows read a whole answer from the live file that
+# fails or is not what a database gives (a schema version that is not a number, counts that are
+# not one per table, a count that cannot be read), or when a query on the live file (in any of
+# these checks, or the first one, open) made sqlite3 run to its end and exit with an error while
+# the file still opens for reading. Three fails of a whole answer prove nothing, and so hold
+# nothing: a journal mode that reads but is not wal (a setting, not damage; a journal mode that
+# cannot be read still proves damage); and foreign key rows the backup copy reports too, row for
+# row (an old orphan row; only a row the copy does not report proves damage); and a table with
+# fewer rows than the copy that the shrink lists do not let shrink (a person may delete a card
+# between the backup and the check). A table of the copy that is gone from the live file proves
+# damage unless the shrink lists let it go. The same answer from the backup copy proves nothing. A
+# damaged file often makes sqlite3 answer so ("database disk image is malformed") rather than with
+# a whole answer, and the backup may then be the only good copy. Which exits count is said at
+# live_query; sqlite's error text is never read to decide. On proven damage the install writes the
+# held file (HELD_NAME) into its backup, with that line, so no later install removes it, and a
+# BACKUP HELD line on the terminal names the folder, why, and the command that removes it. A
+# failure to write it is said on the terminal and changes nothing else. A result that could not
+# judge holds nothing: an app-level check, a live file that is a link or not a regular file, a
+# query stopped by the time limit or by another signal, sqlite3 that cannot run, a failed query on
+# the backup copy (it says nothing about the live file), and "cannot judge". A second line then
+# says BACKUP NOT HELD, and the next passed install removes that backup as an older folder.
+#
+# ONE BACKUP. Each install makes one random install id and one folder, stable-<stamp>: the checked
+# database copies and the other files of the data folder. Before any copy it writes a marker into
+# the folder: format, kind, stamp, install id, a partner name and the database copies it makes.
+# The partner line is the fixed name prev-<stamp>. It keeps the marker format one format; an
+# install makes no folder of that name. A held file (HELD_NAME) beside the marker means the
+# install's live check proved damage; it names the failed check, and a folder counts as held by the
+# file's name alone, or by its temporary name (HELD_NAME.tmp), so a run killed between the write
+# and the rename still leaves the folder held. A separate completion file is renamed into place
+# only when every database copy passed its checks. A folder with a valid marker is this script's
+# own; with a completion file of the same install id it is complete. Complete covers the databases
+# only: the other files copied beside them (`remote-link.json` among them) are not checked again.
+# The marker kind old-app (with the sizes of the app's program and of the command-line program)
+# is read too. A prev-<stamp> folder that carries it is a copy of an old app, no way back; the
+# clean-up removes it when it is not newer than the kept backup.
+#
+# The clean-up keeps one backup while it runs: in an install this install's, which the install
+# removes after it (LIVE CHECK above); in --clean-only the newest complete one, which stays. It
+# checks it again (a real folder with nothing on another device; our own, complete, of the kept
+# install id; its marker lists exactly the databases an install copies; every database copy passes
+# its integrity check, holds a table and, when it has the text index `nodes_fts`, passes that
+# index's own check), lists everything in the backups folder with its size, and removes:
+#   - older backups of its own, complete or not (a valid marker and no completion file: an install
+#     began it and did not finish it; each such line says incomplete);
+#   - old-app folders of its own that are not newer than the kept backup.
+# An install removes these by itself. --clean-only removes them only when the person types exactly
+# "yes" on a terminal. Just before removing, it checks the backups folder, the kept backup and
+# every listed object again and removes nothing if anything differs. Folders without a marker are
+# never removed by an install: they are offered only with --clean-only --offer-unmarked, under
+# their own yes. A held folder of ours is never removed by an install: its line says "held: its
+# install's live check failed" and why. --clean-only offers the held folders in a list of their own,
+# each with why it is held, under their own typed yes: the yes for the other folders of ours never
+# removes a held one, and the yes for the held ones never removes another.
+# Nothing else is ever removed, by an install or by --clean-only: not the kept backup (but this
+# install's own, after the clean-up, as LIVE CHECK says), not a link,
+# not a folder with a bad or partial marker, not a folder newer than the kept backup (an
+# unfinished one may be an install still at work), not a folder that holds an entry on another
+# device, not anything else in the backups folder.
 #
 # KNOWN LIMITS: other `hylla` programs (the session daemon, `hylla serve`) keep running the old
 # code through the swap. A write they make after a database's copy is not in the backup. A
@@ -70,11 +182,62 @@
 #     times of change. It does not compare the bytes of the files.
 #   - The text index check covers `nodes_fts` only. A copy without it (another board format, or
 #     not a board) is not checked: the install's log says so for each copy, and the clean-up says
-#     so on the line under the kept pair. The vector index is not checked. The check trusts the
+#     so on the line under the kept backup. The vector index is not checked. The check trusts the
 #     sqlite3 first on PATH to compare the index with its rows; this script does not prove that
-#     of it (its tests do, for the sqlite3 they run with). Its cost on a large board is not measured.
+#     of it (its tests do, for the sqlite3 they run with).
+#   - An install checks its backup three times: when it makes it, before the list of the clean-up
+#     and before the first removal. Each time hashes every copy that has a text index twice. The
+#     cost on a large board is not measured. Nor is the cost of the live check, which reads every
+#     page of each live database and counts every table. While it reads, the write-ahead log cannot
+#     start again from its beginning, so it grows by what the programs write meanwhile.
+#   - Once this install's backup is gone, nothing holds the data from before the install. The
+#     session daemon and `hylla serve` still run the old code and write into the migrated files;
+#     nothing here checks what they write. A migration that runs later (on first use, or in the
+#     daemon) is not seen: the check passes on what the new app did at its start.
+#   - The script cannot learn the schema version the new build expects without new product code:
+#     the versions are Rust constants, one of them a chain of steps, and work.db's depends on its
+#     format. So it checks only "not lower than the copy".
+#   - The checks catch a broken file, broken links between rows, a lower version and lost rows.
+#     They do not catch wrong values or rows swapped one for one. The live text index and vector
+#     index are not checked.
+#   - A database the app does not hold open (one a `storage.db_path` moved, or one a build stops
+#     holding) keeps the backup on every install, as does a table name outside [A-Za-z0-9_].
+#   - The process list and the clock count whole seconds. An app the person opens in the wait
+#     before the new app is opened, or a clock that does not move, reads as started before the
+#     swap, and the backup is kept.
+#   - The shrink lists name a table, not a database and a table: a listed name may shrink in every
+#     database that holds a table of that name.
+#   - The app binds its control socket only when settings.db declares terminal-session bounds
+#     (update_io in app/src-tauri/src/lib.rs). Without them it binds none, so the install waits
+#     LIVE_SETTLE_LIMIT_S and keeps its backup.
 #   - The lock is a folder. A run that is killed leaves it behind, and the next run refuses and
 #     names the one command that clears it. The script never clears a lock it did not make.
+#   - A run that is killed while it removes a folder can leave a rest of it without its marker.
+#     That rest reads as unmarked, or as invalid when its completion file is still there. No
+#     install removes it. --clean-only --offer-unmarked offers an unmarked rest; an invalid one
+#     goes only by hand. The kept backup is not touched by this.
+#   - When the clean-up of an install stops (8 or 9 in its log), the older folders and this
+#     install's backup stay until the next passed install. When a live check fails, the older
+#     folders not yet removed stay until the next passed install. When it proved damage, this
+#     install's backup is held: it stays until a person removes it with --clean-only. Held folders
+#     add up, one of the size of the data for each install whose live check proves damage. A
+#     failure that could not judge leaves its backup unheld, so the next passed install removes it.
+#     A query on a live file that sqlite3 ends with an error holds the backup whatever the error
+#     was. So a live file that is busy past the five-second busy timeout ("database is locked")
+#     holds it too, as does a sqlite3 first on PATH that is not sqlite and exits with an error, and
+#     a failure of the line tagging around sqlite3 (pipefail reports its status). Such a hold may be
+#     wrong, on the safe side: a person removes it with --clean-only. A held file that could not be
+#     written leaves its backup unheld, so the next passed install removes it as an older folder.
+#     The backups of --recover, and of any install that does not end 0 after its backup folder
+#     was made, stay until the next passed install: no clean-up runs then.
+#   - A run killed while it removes this install's backup leaves a rest of it. The completion file
+#     goes first and the marker last, so the rest reads as an incomplete folder of ours, which the
+#     next passed install removes after its own checks. Killed between the marker and the empty
+#     folder, it leaves an empty folder without a marker, which reads as unmarked.
+#   - An app opened between the last look before the swap and the move of its bundle is not seen.
+#     Its old process then counts as the new app running, and the held old parts are removed. That
+#     window is a few commands long. The live check does not take that process for the new app: it
+#     does not run the new app's program, so every backup stays.
 set -uo pipefail
 
 INSTALL_SCRIPTS="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 2
@@ -125,9 +288,34 @@ WAIT_LIMIT_S=14400
 # The four databases the app keeps (crates/hylla-config/src/data_dir.rs). All must be there: a
 # backup of fewer is not a backup.
 DBS="hylla.db settings.db audit.db work.db"
+# The live check (LIVE CHECK above). Seconds to wait for the new app to finish opening its
+# databases, and for all the queries of the check together.
+LIVE_SETTLE_LIMIT_S=600
+LIVE_CHECK_LIMIT_S=1800
+# What the new app writes in the data folder: its control socket, bound once its databases are
+# open (SOCKET_FILE in app/src-tauri/src/update_now.rs), and the files a refused launch writes
+# (the *_REFUSAL_FILE names in app/src-tauri/src/lib.rs).
+APP_SOCKET_NAME=app-control.sock
+APP_REFUSAL_NAMES="startup-refusal.txt desktop-settings-refusal.txt instance-refusal.txt log-refusal.txt"
+# Tables whose rows the running programs delete by design, so they may hold fewer rows than the
+# copy: the embedding queue and its pass guard (drained), enrichment leases (released), embeddings
+# and their coverage (made again when nodes change), the addressed-versions cache, the ingest
+# checkpoints, due summaries and snapshots (pruned by ingest), and the audit's run and call rows
+# (its retention clean-up). The tests check that a CREATE TABLE in the crates makes each.
+LIVE_SHRINK_ANY="board_embed_queue board_embed_pass enrichment_claims node_embeddings work_embedding_coverage work_addressed_versions ingest_checkpoints summary_replacements_due snapshots snapshot_versions runs tool_calls contributions workflow_audits model_calls model_call_bodies"
+# Tables a migration step deletes rows from (crates/hylla-settings/src/migrate.rs). They may hold
+# fewer rows only when the live schema version is higher than the copy's.
+LIVE_SHRINK_ON_MIGRATION="settings agent_routes unit_kind_rules unit_language_rules lsp_servers"
 
 MARKER_NAME=.hylla-install-marker
 COMPLETE_NAME=.hylla-install-complete
+# Beside the marker of a backup whose install's live check proved damage in a database (LIVE
+# CHECK above): that backup may hold the only copy of the data from before the damage, so no
+# install removes it.
+HELD_NAME=.hylla-install-held
+HELD_FORMAT=hylla-stable-install-held-1
+# The command a person runs to remove a held folder, as the terminal names it.
+CLEAN_CMD='scripts/stable-install.sh --clean-only'
 LOCK_NAME=.hylla-stable-install.lock
 MARKER_FORMAT=hylla-stable-install-marker-1
 COMPLETE_FORMAT=hylla-stable-install-complete-1
@@ -142,6 +330,10 @@ LINE_RE='^([a-z_]+)=(.*)$'
 
 LOG=
 WHY=
+OWN_B_ID=''
+# Said in an install's clean-up when the live check passed before it.
+INSTALL_REASON=''
+LIVE_SOCKET_BEFORE='' LIVE_REFUSAL_BEFORE='' LIVE_PUBLISH_S=''
 LOCK_PATH=
 LOCK_MINE=0
 # Set by kv_read through printf -v.
@@ -150,10 +342,10 @@ KV_app_bin_bytes='' KV_cli_bytes=''
 
 say() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >> "$LOG"; }
 
-# Prints to the person and, in an install, to the log as well.
+# Says a line of the clean-up: to the log in an install, where no person reads the output and a
+# closed output must not stop the run; to the person otherwise.
 tell() {
-  printf '%s\n' "$*"
-  if test -n "$LOG"; then say "$*"; fi
+  if test -n "$LOG"; then say "$*"; else printf '%s\n' "$*"; fi
 }
 
 # True when the app is running, and also when ps itself fails: an unknown state must never read
@@ -265,6 +457,9 @@ lock_release() {
 
 # marker_write <folder> backup <stamp> <install id> <partner name> <copies>
 # marker_write <folder> old-app <stamp> <install id> <partner name> <app program bytes> <program bytes>
+# The partner name is fixed by the kind and the stamp (prev-<stamp> for a backup). An install
+# writes backup markers only and makes no partner folder. Nothing in this script writes the
+# old-app form; the tests write it to make the old-app folders the clean-up must still remove.
 marker_write() {
   local d="$1"
   if present "$d/$MARKER_NAME" || present "$d/$MARKER_NAME.tmp"; then return 1; fi
@@ -329,8 +524,8 @@ kv_read() {
   if test -n "$line"; then WHY="$what: the last line has no newline"; return 1; fi
 }
 
-# marker_read <folder>: sets MK_KIND MK_STAMP MK_ID MK_PARTNER MK_COPIES MK_APP_BIN_BYTES
-# MK_CLI_BYTES, or WHY and fails.
+# marker_read <folder>: sets MK_KIND MK_STAMP MK_ID MK_COPIES, or WHY and fails. The partner name
+# and an old-app marker's two sizes are checked for their form and not kept.
 marker_read() {
   local k need want have partner c seen
   kv_read "$1/$MARKER_NAME" marker format kind stamp install_id partner copies app_bin_bytes \
@@ -368,8 +563,41 @@ marker_read() {
       WHY="marker: a recorded size is not a number above 0"; return 1
     fi
   fi
-  MK_KIND="$KV_kind" MK_STAMP="$KV_stamp" MK_ID="$KV_install_id" MK_PARTNER="$KV_partner"
-  MK_COPIES="$KV_copies" MK_APP_BIN_BYTES="$KV_app_bin_bytes" MK_CLI_BYTES="$KV_cli_bytes"
+  MK_KIND="$KV_kind" MK_STAMP="$KV_stamp" MK_ID="$KV_install_id" MK_COPIES="$KV_copies"
+}
+
+# held_write <backups folder id> <failed check line>: writes the held file into this install's
+# backup, beside its marker. It works by relative name from inside the backups folder this install
+# checked, into the folder this install made, and follows no link: a name already there, even a
+# link, stops it, and noclobber refuses to open one made meanwhile.
+held_write() {
+  local name="stable-$STAMP" line
+  line="$(printf '%s' "$2" | LC_ALL=C tr -cd ' -~' | head -c 900)"
+  (
+    [[ $STAMP =~ $STAMP_RE ]] && test -n "$OWN_B_ID" && test -n "$1" || exit 1
+    cd -- "$BACKUPS_REAL" && test "$(stat_id .)" = "$1" || exit 1
+    real_dir "./$name" && test "$(stat_id "./$name")" = "$OWN_B_ID" || exit 1
+    test -f "./$name/$MARKER_NAME" && ! test -L "./$name/$MARKER_NAME" || exit 1
+    if present "./$name/$HELD_NAME" || present "./$name/$HELD_NAME.tmp"; then exit 1; fi
+    set -C
+    printf 'format=%s\ncheck=%s\n' "$HELD_FORMAT" "$line" > "./$name/$HELD_NAME.tmp" &&
+      mv -f -- "./$name/$HELD_NAME.tmp" "./$name/$HELD_NAME"
+  )
+}
+
+# held_reason <folder>: sets HR to the failed check its held file names, or to why it cannot be
+# read. Only the file's name makes a folder held; its text is only shown. A folder with only the
+# temporary name (a run killed before the rename) shows that file's text.
+held_reason() {
+  local f="$1/$HELD_NAME"
+  WHY=''
+  if ! present "$f" && present "$f.tmp"; then f="$f.tmp"; fi
+  if kv_read "$f" "held file" format check && test "$KV_format" = "$HELD_FORMAT" &&
+    test -n "$KV_check"; then
+    HR="$KV_check"
+  else
+    HR="its reason cannot be read${WHY:+ ($WHY)}"
+  fi
 }
 
 # complete_read <folder> <install id>
@@ -386,12 +614,11 @@ complete_read() {
 }
 
 # classify_entry <name in the backups folder>: sets C_STATE to own, unmarked, invalid or notmine,
-# and C_KIND C_STAMP C_ID C_PARTNER C_COPIES C_APP_BIN_BYTES C_CLI_BYTES C_COMPLETE and WHY.
+# and C_KIND C_STAMP C_ID C_COPIES C_COMPLETE C_HELD and WHY.
 # Follows no link.
 classify_entry() {
   local name="$1" path="$BACKUPS_REAL/$1" prefix stamp kind f
-  C_STATE=notmine C_KIND='' C_STAMP='' C_ID='' C_PARTNER='' C_COPIES='' C_COMPLETE=0 WHY=''
-  C_APP_BIN_BYTES='' C_CLI_BYTES=''
+  C_STATE=notmine C_KIND='' C_STAMP='' C_ID='' C_COPIES='' C_COMPLETE=0 C_HELD=0 WHY=''
   if test -L "$path"; then WHY="a link, not followed"; return 0; fi
   if ! [[ $name =~ $FOLDER_RE ]]; then return 0; fi
   prefix="${BASH_REMATCH[1]}"
@@ -409,8 +636,9 @@ classify_entry() {
   if test "$prefix" = stable; then kind=backup; else kind=old-app; fi
   if test "$MK_KIND" != "$kind"; then C_STATE=invalid; WHY="marker kind does not match the name"; return 0; fi
   if test "$MK_STAMP" != "$stamp"; then C_STATE=invalid; WHY="marker stamp does not match the name"; return 0; fi
-  C_STATE=own C_KIND="$MK_KIND" C_ID="$MK_ID" C_PARTNER="$MK_PARTNER" C_COPIES="$MK_COPIES"
-  C_APP_BIN_BYTES="$MK_APP_BIN_BYTES" C_CLI_BYTES="$MK_CLI_BYTES"
+  C_STATE=own C_KIND="$MK_KIND" C_ID="$MK_ID" C_COPIES="$MK_COPIES"
+  # The temporary name counts too: a run killed between the write and the rename keeps the hold.
+  if present "$path/$HELD_NAME" || present "$path/$HELD_NAME.tmp"; then C_HELD=1; fi
   if ! present "$path/$COMPLETE_NAME"; then WHY="no completion file"; return 0; fi
   if ! complete_read "$path" "$C_ID"; then C_STATE=invalid; return 0; fi
   C_COMPLETE=1
@@ -432,19 +660,18 @@ idx_of() {
   return 1
 }
 
-# Reads every entry directly in the backups folder once, and marks the complete pairs.
+# Reads every entry directly in the backups folder once.
 scan_backups() {
-  local p name i j had_dot=0 had_null=0
+  local p name had_dot=0 had_null=0
   E_N=0
   E_NAME=()
   E_STATE=()
   E_KIND=()
   E_STAMP=()
   E_ID=()
-  E_PARTNER=()
   E_COMPLETE=()
   E_WHY=()
-  E_PAIRED=()
+  E_HELD=()
   if shopt -q dotglob; then had_dot=1; fi
   if shopt -q nullglob; then had_null=1; fi
   shopt -s dotglob nullglob
@@ -453,77 +680,66 @@ scan_backups() {
     if test "$name" = "$LOCK_NAME"; then continue; fi
     classify_entry "$name"
     E_NAME[E_N]="$name" E_STATE[E_N]="$C_STATE" E_KIND[E_N]="$C_KIND" E_STAMP[E_N]="$C_STAMP"
-    E_ID[E_N]="$C_ID" E_PARTNER[E_N]="$C_PARTNER" E_COMPLETE[E_N]="$C_COMPLETE" E_WHY[E_N]="$WHY"
-    E_PAIRED[E_N]=0
+    E_ID[E_N]="$C_ID" E_COMPLETE[E_N]="$C_COMPLETE" E_WHY[E_N]="$WHY" E_HELD[E_N]="$C_HELD"
     E_N=$((E_N + 1))
   done
   if test "$had_dot" = 0; then shopt -u dotglob; fi
   if test "$had_null" = 0; then shopt -u nullglob; fi
-  i=0
-  while test "$i" -lt "$E_N"; do
-    if test "${E_STATE[i]}" = own && test "${E_COMPLETE[i]}" = 1 && idx_of "${E_PARTNER[i]}"; then
-      j=$IDX
-      if test "${E_STATE[j]}" = own && test "${E_COMPLETE[j]}" = 1 &&
-        test "${E_PARTNER[j]}" = "${E_NAME[i]}" && test "${E_ID[j]}" = "${E_ID[i]}" &&
-        test "${E_STAMP[j]}" = "${E_STAMP[i]}" && test "${E_KIND[j]}" != "${E_KIND[i]}"; then
-        E_PAIRED[i]=1
-      fi
-    fi
-    i=$((i + 1))
-  done
 }
 
-# pick_kept_pair install <stamp> <install id> | pick_kept_pair clean: sets KEPT_B KEPT_P
-# KEPT_STAMP KEPT_ID. An install keeps its own pair; a clean-up keeps the newest complete pair.
-pick_kept_pair() {
-  local i best=-1 count=0
-  KEPT_B='' KEPT_P='' KEPT_STAMP='' KEPT_ID=''
+# Any folder that carries a marker, valid or not: an own folder, or one that may be ours.
+any_folder_of_ours() {
+  local i=0
+  while test "$i" -lt "$E_N"; do
+    case "${E_STATE[i]}" in own | invalid) return 0 ;; esac
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# pick_kept_backup install <stamp> <install id> | pick_kept_backup clean: sets KEPT_B KEPT_STAMP
+# KEPT_ID. An install keeps its own backup; a clean-up keeps the newest complete backup.
+pick_kept_backup() {
+  local i best=-1
+  KEPT_B='' KEPT_STAMP='' KEPT_ID=''
   if test "$1" = install; then
-    if idx_of "stable-$2" && test "${E_STATE[IDX]}" = own && test "${E_PAIRED[IDX]}" = 1 &&
-      test "${E_ID[IDX]}" = "$3"; then
-      KEPT_B="stable-$2" KEPT_P="prev-$2" KEPT_STAMP="$2" KEPT_ID="$3"
+    if idx_of "stable-$2" && test "${E_STATE[IDX]}" = own && test "${E_COMPLETE[IDX]}" = 1 &&
+      test "${E_KIND[IDX]}" = backup && test "${E_ID[IDX]}" = "$3"; then
+      KEPT_B="stable-$2" KEPT_STAMP="$2" KEPT_ID="$3"
       return 0
     fi
-    WHY="this install's pair stable-$2 and prev-$2 is not a complete pair"
+    WHY="this install's backup stable-$2 is not a complete backup of this install"
     return 1
   fi
   i=0
   while test "$i" -lt "$E_N"; do
-    if test "${E_PAIRED[i]}" = 1 && test "${E_KIND[i]}" = backup; then
+    if test "${E_STATE[i]}" = own && test "${E_COMPLETE[i]}" = 1 && test "${E_KIND[i]}" = backup; then
       stamp_num "${E_STAMP[i]}"
       if test "$SN" -gt "$best"; then
-        best=$SN count=1
-        KEPT_B="${E_NAME[i]}" KEPT_P="${E_PARTNER[i]}" KEPT_STAMP="${E_STAMP[i]}" KEPT_ID="${E_ID[i]}"
-      elif test "$SN" -eq "$best"; then
-        count=$((count + 1))
+        best=$SN
+        KEPT_B="${E_NAME[i]}" KEPT_STAMP="${E_STAMP[i]}" KEPT_ID="${E_ID[i]}"
       fi
     fi
     i=$((i + 1))
   done
-  if test "$count" = 0; then WHY="no complete pair in the backups folder, so none can be kept"; return 1; fi
-  if test "$count" != 1; then WHY="two complete pairs share the newest stamp"; return 1; fi
+  if test -z "$KEPT_B"; then WHY="no complete backup in the backups folder, so none can be kept"; return 1; fi
 }
 
 # real_dir <path>: a folder that is not a link.
 real_dir() { ! test -L "$1" && test -d "$1"; }
 
-# kept_file <path> <what> <recorded bytes, or empty> <must be executable 0|1>: a regular file
-# that is not a link, is not empty, has the recorded size when one is given, and carries the
-# execute bit when asked. It is read by its metadata only and never run.
+# kept_file <path> <what>: a regular file that is not a link and is not empty. It is read by its
+# metadata only.
 kept_file() {
   local size
   if test -L "$1" || ! test -f "$1"; then WHY="$2 is missing, a link, or not a regular file"; return 1; fi
   size="$(stat -f %z -- "$1")" || { WHY="$2 cannot be read"; return 1; }
   if ! [[ $size =~ $BYTES_RE ]]; then WHY="$2 is empty"; return 1; fi
-  if test -n "$3" && test "$size" != "$3"; then
-    WHY="$2 has $size bytes, not the $3 the marker records"; return 1
-  fi
-  if test "$4" = 1 && ! test -x "$1"; then WHY="$2 is not executable"; return 1; fi
 }
 
-# kept_half_on_this_volume <name>: the folder is a real folder, and neither it nor anything inside
-# it sits on another device than the backups folder. It reads metadata only.
-kept_half_on_this_volume() {
+# kept_on_this_volume <name>: the folder is a real folder, and neither it nor anything inside it
+# sits on another device than the backups folder. It reads metadata only.
+kept_on_this_volume() {
   local path="$BACKUPS_REAL/$1"
   if ! real_dir "$path"; then WHY="$1 is missing or a link"; return 1; fi
   if ! walk_stat "$path"; then WHY="$1 cannot be walked"; return 1; fi
@@ -585,40 +801,29 @@ text_index_check() {
   return 2
 }
 
-# Reads the kept pair fresh from disk. First, before any database or any file of the old app is
-# opened: both folders are real folders with nothing on another device (the scan that picked the
-# pair has read their marker and completion files by then). Then: both our own and complete, naming each other
-# with the kept install id; the backup's marker lists exactly the databases an install copies, and
-# each of those (taken from this script's list, not the marker's) is a regular file that passes a
-# read-only integrity check, is not empty, holds at least one table, and passes its text index's
-# own check when it has one (text_index_check); the old app a real bundle
-# shape (its Info.plist and its program, not empty, the program executable and of the recorded
-# size) and the old command-line program executable and of the recorded size. Nothing of the old
-# app or program is run.
-kept_pair_validate() {
-  local b="$BACKUPS_REAL/$KEPT_B" p="$BACKUPS_REAL/$KEPT_P" b_id b_partner copies c out d
+# Reads the kept backup fresh from disk. First, before any database is opened: the folder is a
+# real folder with nothing on another device (the scan that picked it has read its marker and
+# completion file by then). Then: it is our own, complete, a backup, of the kept install id; its
+# marker lists exactly the databases an install copies, and each of those (taken from this
+# script's list, not the marker's) is a regular file that passes a read-only integrity check, is
+# not empty, holds at least one table, and passes its text index's own check when it has one
+# (text_index_check). The other files in the folder are not checked.
+kept_backup_validate() {
+  local b="$BACKUPS_REAL/$KEPT_B" copies c out
   KEPT_TI_CHECKED='' KEPT_TI_NONE=''
-  kept_half_on_this_volume "$KEPT_B" || return 1
-  kept_half_on_this_volume "$KEPT_P" || return 1
+  kept_on_this_volume "$KEPT_B" || return 1
   classify_entry "$KEPT_B"
   if test "$C_STATE" != own || test "$C_COMPLETE" != 1 || test "$C_KIND" != backup; then
     WHY="$KEPT_B is not a complete backup of ours${WHY:+ ($WHY)}"; return 1
   fi
-  b_id="$C_ID" b_partner="$C_PARTNER" copies="$C_COPIES"
-  classify_entry "$KEPT_P"
-  if test "$C_STATE" != own || test "$C_COMPLETE" != 1 || test "$C_KIND" != old-app; then
-    WHY="$KEPT_P is not a complete old app of ours${WHY:+ ($WHY)}"; return 1
-  fi
-  if test "$b_partner" != "$KEPT_P" || test "$C_PARTNER" != "$KEPT_B" ||
-    test "$C_ID" != "$b_id" || test "$b_id" != "$KEPT_ID"; then
-    WHY="$KEPT_B and $KEPT_P are not one pair"; return 1
-  fi
+  if test "$C_ID" != "$KEPT_ID"; then WHY="$KEPT_B is not the backup of the kept install"; return 1; fi
+  copies="$C_COPIES"
   if test -z "$copies"; then WHY="$KEPT_B lists no database copies"; return 1; fi
   if ! copies_are_the_set "$copies"; then
     WHY="$KEPT_B lists the copies $copies, not exactly the databases an install copies ($DBS)"; return 1
   fi
   for c in $DBS; do
-    kept_file "$b/$c" "$KEPT_B: copy $c" "" 0 || return 1
+    kept_file "$b/$c" "$KEPT_B: copy $c" || return 1
     out="$(sqlite3 -readonly "$b/$c" 'PRAGMA integrity_check;' 2>/dev/null </dev/null)"
     if test "$out" != ok; then WHY="$KEPT_B: copy $c fails its integrity check"; return 1; fi
     # An empty file, and a database with no table, both pass the integrity check.
@@ -633,13 +838,6 @@ kept_pair_validate() {
       *) WHY="$KEPT_B: copy $c: the text index check is broken, which proves nothing about the copy: $WHY"; return 1 ;;
     esac
   done
-  for d in Hylla.app Hylla.app/Contents Hylla.app/Contents/MacOS; do
-    if ! real_dir "$p/$d"; then WHY="$KEPT_P: $d is missing or a link"; return 1; fi
-  done
-  kept_file "$p/Hylla.app/Contents/Info.plist" "$KEPT_P: Hylla.app/Contents/Info.plist" "" 0 || return 1
-  kept_file "$p/Hylla.app/Contents/MacOS/Hylla" "$KEPT_P: Hylla.app/Contents/MacOS/Hylla" \
-    "$C_APP_BIN_BYTES" 1 || return 1
-  kept_file "$p/hylla" "$KEPT_P: hylla" "$C_CLI_BYTES" 1 || return 1
 }
 
 # marker_hash <folder> [marker]: one hash of the marker and the completion file, for "unchanged".
@@ -654,19 +852,14 @@ marker_hash() {
   printf '%s\n' "${h%% *}"
 }
 
-# Sets KI: for both folders of the kept pair, the device and inode, the marker hash, and the walk's
-# evidence of every entry inside (walk_stat), so a change inside the kept pair after the list is
-# seen as a change inside a candidate is. A half that holds an entry on another device has no
-# identity.
+# Sets KI: the kept backup's device and inode, its marker hash, and the walk's evidence of every
+# entry inside (walk_stat), so a change inside the kept backup after the list is seen as a change
+# inside a candidate is. A backup that holds an entry on another device has no identity.
 kept_identity() {
-  local b="$BACKUPS_REAL/$KEPT_B" p="$BACKUPS_REAL/$KEPT_P" bi bh bf pi ph pf
+  local b="$BACKUPS_REAL/$KEPT_B" bi bh
   bi="$(stat -f '%d %i' -- "$b")" && bh="$(marker_hash "$b")" && walk_stat "$b" || return 1
   test "$W_FOREIGN" = 0 || return 1
-  bf="$W_COUNT $W_BYTES $W_FOREIGN $W_FP"
-  pi="$(stat -f '%d %i' -- "$p")" && ph="$(marker_hash "$p")" && walk_stat "$p" || return 1
-  test "$W_FOREIGN" = 0 || return 1
-  pf="$W_COUNT $W_BYTES $W_FOREIGN $W_FP"
-  KI="$bi $bh $bf $pi $ph $pf"
+  KI="$bi $bh $W_COUNT $W_BYTES $W_FOREIGN $W_FP"
 }
 
 # walk_stat <path>: a walk that follows no link and stays on one volume. Sets W_COUNT (entries),
@@ -698,20 +891,21 @@ human_bytes() {
     if (i == 1) printf "%d bytes\n", b; else printf "%.1f %s\n", b, u[i] }'
 }
 
-# offer_candidate <entry index> <class 1|2> [0|1|2]: records the entry for removal from the walk
-# just made, or says why it is left alone. The third word tells the folders of class 1 apart:
-# 0 a half of a complete pair; 1 an incomplete folder (ours by its marker, no completion file);
-# 2 a complete folder whose partner is not a complete folder of the same install. The list line
-# of 1 and of 2 says which it is. Sets OFFER_CLS.
+# offer_candidate <entry index> <class 1|2|3> [incomplete 0|1] [what] [held 0|1]: records the entry
+# for removal from the walk just made, or says why it is left alone. Class 1 is a folder of ours by
+# its marker; `what` says which (older, or old app copy), and an incomplete one (no completion
+# file) says so. Class 2 is an unmarked folder. Class 3 is a held folder of ours, offered under its
+# own yes, and its line says why it is held. Sets OFFER_CLS.
 offer_candidate() {
-  local i="$1" path="$BACKUPS_REAL/${E_NAME[$1]}" id hash label inc="${3:-0}"
-  if test "$2" != 1; then label="unmarked; origin unproven"
-  elif test "$inc" = 1; then label="mine, older, incomplete"
-  elif test "$inc" = 2; then label="mine, older, no partner"
-  else label="mine, older"; fi
+  local i="$1" path="$BACKUPS_REAL/${E_NAME[$1]}" id hash label inc="${3:-0}" note=''
+  if test "${5:-0}" = 1; then held_reason "$path"; note="held: its install's live check failed: $HR"; fi
+  if test "$2" = 2; then label="unmarked; origin unproven"
+  elif test "$inc" = 1; then label="mine, ${4:-older}, incomplete"
+  else label="mine, ${4:-older}"; fi
+  label="$label${note:+ ($note)}"
   if test "$W_FOREIGN" != 0; then OFFER_CLS="$label; holds a mount, left alone"; return 0; fi
   if ! id="$(stat -f '%d %i' -- "$path")"; then OFFER_CLS="$label; cannot be read, left alone"; return 0; fi
-  if test "$2" != 1; then
+  if test "$2" = 2; then
     hash=none
   elif test "$inc" = 1; then
     if ! hash="$(marker_hash "$path" marker)"; then OFFER_CLS="$label; cannot be read, left alone"; return 0; fi
@@ -719,15 +913,16 @@ offer_candidate() {
     OFFER_CLS="$label; cannot be read, left alone"; return 0
   fi
   L_NAME[L_N]="${E_NAME[i]}" L_CLASS[L_N]="$2" L_DEVINO[L_N]="$id" L_HASH[L_N]="$hash" L_INC[L_N]="$inc"
-  L_FP[L_N]="$W_COUNT $W_BYTES $W_FP" L_SIZE[L_N]="$(human_bytes "$W_BYTES")" L_OK[L_N]=0
+  L_FP[L_N]="$W_COUNT $W_BYTES $W_FP" L_SIZE[L_N]="$(human_bytes "$W_BYTES")" L_OK[L_N]=0 L_NOTE[L_N]="$note"
   L_N=$((L_N + 1))
   if test "$2" = 1; then OFFER_CLS="$label: offered"; else OFFER_CLS="$label: offered under its own yes"; fi
 }
 
-# build_list <offer unmarked 0|1>: the one list. D_LINE holds a line for every entry; L_* holds
-# the candidates with their recorded identity.
+# build_list <offer unmarked 0|1> <install|clean>: the one list. D_LINE holds a line for every
+# entry; L_* holds the candidates with their recorded identity. An install leaves a held folder;
+# --clean-only offers it as class 3.
 build_list() {
-  local offer="$1" i name path size cls walked kept
+  local offer="$1" mode="$2" i name path size cls walked kept inc state what
   L_N=0 D_N=0
   L_NAME=()
   L_CLASS=()
@@ -737,6 +932,7 @@ build_list() {
   L_SIZE=()
   L_OK=()
   L_INC=()
+  L_NOTE=()
   D_LINE=()
   stamp_num "$KEPT_STAMP"
   kept=$SN
@@ -753,50 +949,39 @@ build_list() {
     else
       size="cannot be read"
     fi
-    if test "$name" = "$KEPT_B" || test "$name" = "$KEPT_P"; then
-      cls="kept: the one way back"
+    if test "$name" = "$KEPT_B"; then
+      cls="$KEPT_LABEL"
     else
       case "${E_STATE[i]}" in
         own)
-          if test "${E_COMPLETE[i]}" != 1; then
-            # Ours by its marker, never finished: an install that died left it. One that is not
-            # older than the kept pair may be an install still at work, so it stays.
-            stamp_num "${E_STAMP[i]}"
-            if test "$SN" -ge "$kept"; then
-              cls="incomplete, not older than the kept pair, left alone"
-            elif test "$walked" != 1; then
-              cls="mine, older, incomplete; cannot be read, left alone"
-            else
-              offer_candidate "$i" 1 1
-              cls="$OFFER_CLS"
-            fi
-          elif test "${E_PAIRED[i]}" != 1; then
-            # Complete, but the other half of its install is missing, unfinished or another
-            # install's: it is no way back by itself.
-            stamp_num "${E_STAMP[i]}"
-            if test "$SN" -ge "$kept"; then
-              cls="no partner, not older than the kept pair, left alone"
-            elif test "$walked" != 1; then
-              cls="mine, older, no partner; cannot be read, left alone"
-            else
-              offer_candidate "$i" 1 2
-              cls="$OFFER_CLS"
-            fi
+          # Ours by its marker. Without a completion file an install began it and did not finish it.
+          if test "${E_COMPLETE[i]}" = 1; then inc=0 state=mine; else inc=1 state=incomplete; fi
+          # An older folder serves nothing beside the kept backup. Nor does an old-app folder of
+          # the kept backup's own stamp: an install puts the old app back from its stage folders.
+          # A newer folder stays: an unfinished one may be an install still at work.
+          stamp_num "${E_STAMP[i]}"
+          if test "$SN" -lt "$kept"; then what=older
+          elif test "$SN" -eq "$kept" && test "${E_KIND[i]}" = old-app; then what="old app copy"
+          else what=''; fi
+          if test -z "$what"; then
+            cls="$state, not older than the kept backup, left alone"
+          elif test "$walked" != 1; then
+            if test "$inc" = 1; then cls="mine, $what, incomplete; cannot be read, left alone"
+            else cls="mine, $what; cannot be read, left alone"; fi
+          elif test "${E_HELD[i]}" = 1 && test "$mode" = install; then
+            held_reason "$path"
+            cls="mine, $what (held: its install's live check failed: $HR), left alone"
+          elif test "${E_HELD[i]}" = 1; then
+            offer_candidate "$i" 3 "$inc" "$what" 1
+            cls="$OFFER_CLS"
           else
-            stamp_num "${E_STAMP[i]}"
-            if test "$SN" -ge "$kept"; then
-              cls="mine, not older than the kept pair, left alone"
-            elif test "$walked" != 1; then
-              cls="mine, older; cannot be read, left alone"
-            else
-              offer_candidate "$i" 1
-              cls="$OFFER_CLS"
-            fi
+            offer_candidate "$i" 1 "$inc" "$what"
+            cls="$OFFER_CLS"
           fi ;;
         unmarked)
           stamp_num "${E_STAMP[i]}"
           if test "$SN" -ge "$kept"; then
-            cls="unmarked, not older than the kept pair, left alone"
+            cls="unmarked, not older than the kept backup, left alone"
           elif test "$offer" != 1; then
             cls="unmarked; origin unproven; left alone (only --clean-only --offer-unmarked offers it)"
           elif test "$walked" != 1; then
@@ -836,35 +1021,28 @@ confirm() {
 
 # candidate_unchanged <index>: the recorded object is still exactly what was listed.
 candidate_unchanged() {
-  local i="$1" name="${L_NAME[$1]}" path now id partner kind
+  local i="$1" name="${L_NAME[$1]}" path now
   path="$BACKUPS_REAL/$name"
   if test -L "$path" || ! test -d "$path"; then WHY="$name is no longer a real folder"; return 1; fi
   now="$(stat -f '%d %i' -- "$path")" || { WHY="$name cannot be read"; return 1; }
   if test "$now" != "${L_DEVINO[i]}"; then WHY="$name was swapped for another folder"; return 1; fi
   classify_entry "$name"
-  if test "${L_CLASS[i]}" = 1 && test "${L_INC[i]}" = 1; then
+  # A held folder goes only under the yes for held folders, and a folder held since the list only
+  # under that yes too.
+  if test "${L_CLASS[i]}" = 3 && test "$C_HELD" != 1; then WHY="$name is no longer held"; return 1; fi
+  if test "${L_CLASS[i]}" != 3 && test "$C_HELD" = 1; then WHY="$name is held since the list"; return 1; fi
+  if test "${L_CLASS[i]}" != 2 && test "${L_INC[i]}" = 1; then
     if test "$C_STATE" != own || test "$C_COMPLETE" != 0; then
       WHY="$name is no longer an incomplete folder of ours"; return 1
     fi
     now="$(marker_hash "$path" marker)" || { WHY="$name: its marker cannot be read"; return 1; }
     if test "$now" != "${L_HASH[i]}"; then WHY="$name: its marker changed"; return 1; fi
-  elif test "${L_CLASS[i]}" = 1; then
+  elif test "${L_CLASS[i]}" != 2; then
     if test "$C_STATE" != own || test "$C_COMPLETE" != 1; then
       WHY="$name: its marker is no longer valid and complete${WHY:+ ($WHY)}"; return 1
     fi
     now="$(marker_hash "$path")" || { WHY="$name: its marker cannot be read"; return 1; }
     if test "$now" != "${L_HASH[i]}"; then WHY="$name: its marker changed"; return 1; fi
-    if test "${L_INC[i]}" = 2; then
-      # It was listed as having no partner. A partner that is complete now makes it a pair, and
-      # the words the person said yes to are no longer true.
-      id="$C_ID" partner="$C_PARTNER" kind="$C_KIND"
-      classify_entry "$partner"
-      if test "$C_STATE" = own && test "$C_COMPLETE" = 1 && test "$C_PARTNER" = "$name" &&
-        test "$C_ID" = "$id" && test "$C_KIND" != "$kind"; then
-        WHY="$name now has a complete partner, $partner"; return 1
-      fi
-      WHY=''
-    fi
   elif test "$C_STATE" != unmarked; then
     WHY="$name is no longer unmarked"; return 1
   fi
@@ -876,8 +1054,8 @@ candidate_unchanged() {
   fi
 }
 
-# After the yes and before the first removal: the backups folder, the kept pair and every
-# listed candidate must be exactly as listed.
+# Before the first removal: the backups folder, the kept backup and every listed candidate must
+# be exactly as listed.
 revalidate_all() {
   local i now
   if test -L "$BACKUPS_REAL" || ! test -d "$BACKUPS_REAL"; then
@@ -887,9 +1065,9 @@ revalidate_all() {
   if test "$now" != "$BACKUPS_ID"; then WHY="the backups folder was replaced"; return 1; fi
   now="$(cd -P -- "$BACKUPS_REAL" && pwd -P)" || { WHY="the backups folder cannot be entered"; return 1; }
   if test "$now" != "$BACKUPS_REAL"; then WHY="the backups folder now resolves elsewhere"; return 1; fi
-  if ! kept_pair_validate; then WHY="the kept pair: $WHY"; return 1; fi
+  if ! kept_backup_validate; then WHY="the kept backup: $WHY"; return 1; fi
   if ! kept_identity || test "$KI" != "$KEPT_IDENTITY"; then
-    WHY="the kept pair changed since the list"; return 1
+    WHY="the kept backup changed since the list"; return 1
   fi
   i=0
   while test "$i" -lt "$L_N"; do
@@ -941,51 +1119,97 @@ remove_approved() {
   tell "Removed:$removed"
 }
 
-# clean_up install <offer unmarked 0|1> <stamp> <install id> | clean_up clean <offer unmarked>
-# Returns 0 when it finished (removed what was approved, nothing approved, or nothing to remove),
-# 9 when a check refused and nothing was removed, 8 when a removal failed part way.
+# clean_up install <unused> <stamp> <install id> | clean_up clean <offer unmarked 0|1>
+# An install runs it only after the live check passed, or with no live check after a program-only
+# swap. It removes the folders of ours on the list by itself, but never a held one, and never
+# offers an unmarked one; it leaves its own backup, which the install removes
+# after it. A clean-up removes a list only on a typed yes, and with no folder of ours at all it
+# says so and removes nothing.
+# Returns 0 when it finished (removed what was approved, nothing approved, nothing to remove, or
+# no folder of ours), 9 when a check refused and nothing was removed, 8 when a removal failed part
+# way.
 clean_up() {
-  local mode="$1" offer="$2" i n1=0 n2=0 approved=0
+  local mode="$1" offer="$2" i n1=0 n2=0 n3=0 approved=0
+  if test "$mode" = install; then offer=0; fi
   BACKUPS_ID="$(stat -f '%d %i' -- "$BACKUPS_REAL")" ||
     { tell "NOTHING REMOVED: cannot read the backups folder"; return 9; }
   BACKUPS_DEV="${BACKUPS_ID%% *}"
   scan_backups
-  if ! pick_kept_pair "$mode" "${3:-}" "${4:-}"; then tell "NOTHING REMOVED: $WHY"; return 9; fi
-  if ! kept_pair_validate; then tell "NOTHING REMOVED: the kept pair failed its check: $WHY"; return 9; fi
-  if ! kept_identity; then tell "NOTHING REMOVED: the kept pair cannot be read, or holds a mount"; return 9; fi
+  if ! pick_kept_backup "$mode" "${3:-}" "${4:-}"; then
+    if test "$mode" = clean && ! any_folder_of_ours; then
+      tell "No backup of ours here: nothing kept, nothing removed."
+      return 0
+    fi
+    tell "NOTHING REMOVED: $WHY"
+    return 9
+  fi
+  if ! kept_backup_validate; then tell "NOTHING REMOVED: the kept backup failed its check: $WHY"; return 9; fi
+  if ! kept_identity; then tell "NOTHING REMOVED: the kept backup cannot be read, or holds a mount"; return 9; fi
   KEPT_IDENTITY="$KI"
-  build_list "$offer"
+  if test "$mode" = install; then KEPT_LABEL="kept while the older folders go: this install's backup"
+  else KEPT_LABEL="kept: the one way back"; fi
+  build_list "$offer" "$mode"
   tell "Backups folder: $BACKUPS_REAL"
-  tell "Kept, the one way back: $KEPT_B and $KEPT_P"
+  if test "$mode" = install; then
+    tell "This install's backup, checked: $KEPT_B"
+  else
+    tell "Kept, the one way back: $KEPT_B"
+  fi
   tell "  text index checked in: ${KEPT_TI_CHECKED:-no copy}; no text index (nodes_fts) to check in: ${KEPT_TI_NONE:-no copy}"
   i=0
   while test "$i" -lt "$D_N"; do tell "${D_LINE[i]}"; i=$((i + 1)); done
   i=0
   while test "$i" -lt "$L_N"; do
-    if test "${L_CLASS[i]}" = 1; then n1=$((n1 + 1)); else n2=$((n2 + 1)); fi
+    case "${L_CLASS[i]}" in 1) n1=$((n1 + 1)) ;; 2) n2=$((n2 + 1)) ;; *) n3=$((n3 + 1)) ;; esac
     i=$((i + 1))
   done
-  if test "$n1" = 0 && test "$n2" = 0; then tell "Nothing to remove."; return 0; fi
+  if test "$n1" = 0 && test "$n2" = 0 && test "$n3" = 0; then tell "Nothing to remove."; return 0; fi
   if test "$n1" != 0; then
     tell ""
     tell "Backups folder: $BACKUPS_REAL"
-    tell "Older folders this script made, by their markers:"
+    tell "Folders this script made, by their markers, that the kept backup replaces:"
     i=0
     while test "$i" -lt "$L_N"; do
       if test "${L_CLASS[i]}" = 1 && test "${L_INC[i]}" = 1; then
         tell "  ${L_NAME[i]}  [${L_SIZE[i]}]  incomplete: an install did not finish it; it may still hold an old app or database copies"
-      elif test "${L_CLASS[i]}" = 1 && test "${L_INC[i]}" = 2; then
-        tell "  ${L_NAME[i]}  [${L_SIZE[i]}]  no partner: the other half of this install is missing"
       elif test "${L_CLASS[i]}" = 1; then
         tell "  ${L_NAME[i]}  [${L_SIZE[i]}]"
       fi
       i=$((i + 1))
     done
-    if confirm "Type yes to remove these $n1 folders:"; then
+    if test "$mode" = install; then
+      tell "This install removes these $n1 folders: ${INSTALL_REASON:+$INSTALL_REASON and }its own backup passed every check."
       approved=1
+    elif confirm "Type yes to remove these $n1 folders:"; then
+      approved=1
+    fi
+    if test "$approved" = 1; then
       i=0
       while test "$i" -lt "$L_N"; do
         if test "${L_CLASS[i]}" = 1; then L_OK[i]=1; fi
+        i=$((i + 1))
+      done
+    fi
+  fi
+  # Held folders only in --clean-only (an install never offers one), under their own yes.
+  if test "$n3" != 0; then
+    tell ""
+    tell "Backups folder: $BACKUPS_REAL"
+    tell "Held folders of ours: the live check of the install that made each one proved damage, so each may hold the only good copy of the data from before it:"
+    i=0
+    while test "$i" -lt "$L_N"; do
+      if test "${L_CLASS[i]}" = 3 && test "${L_INC[i]}" = 1; then
+        tell "  ${L_NAME[i]}  [${L_SIZE[i]}]  incomplete; ${L_NOTE[i]}"
+      elif test "${L_CLASS[i]}" = 3; then
+        tell "  ${L_NAME[i]}  [${L_SIZE[i]}]  ${L_NOTE[i]}"
+      fi
+      i=$((i + 1))
+    done
+    if test "$mode" = clean && confirm "Type yes to remove these $n3 held folders:"; then
+      approved=1
+      i=0
+      while test "$i" -lt "$L_N"; do
+        if test "${L_CLASS[i]}" = 3; then L_OK[i]=1; fi
         i=$((i + 1))
       done
     fi
@@ -1092,6 +1316,9 @@ publish_component() {
   mv -- "${3:-$dir/new}" "$live"
 }
 
+# Finishes a published install, or a rollback: the app must be seen running before the stage
+# folders are removed. After a published install they hold the old app and program; after a
+# rollback, the rejected new parts. When the app is not seen, they stay as they are.
 finish_reopen() {
   local pending="$STATE/.install-reopen" record id mode had state
   test -f "$pending" && ! test -L "$pending" || return 6
@@ -1100,10 +1327,11 @@ finish_reopen() {
   [[ $id =~ $ID_RE && $mode =~ ^(app|cli|both)$ && $had =~ ^[01]$ ]] && test "$record" = "$id $mode $had $ids" || return 6
   [[ $ids =~ ^[0-9]+:[0-9]+\ [0-9]+:[0-9]+\ [0-9]+:[0-9]+$ ]] || return 6
   INSTALL_ID=$id; transaction_paths
-  verify_stage_dirs "$ids" remaining && discard_transaction_dirs || return 6
+  verify_stage_dirs "$ids" remaining || return 6
   app_state; state=$?
   if test "$state" = 1 && test "$mode" != cli; then open -g "$APP" && sleep 5 || return 8; fi
   app_observed || return 8
+  verify_stage_dirs "$ids" remaining && discard_transaction_dirs || return 6
   rm -- "$pending" || return 6
 }
 
@@ -1118,8 +1346,463 @@ recover_entry() {
   return 0
 }
 
+# ---- The live check (LIVE CHECK in the header) ----
+
+NL=$'\n'
+# The last line of every live query, so a cut or empty answer is never read as a whole one.
+LIVE_END='live-check-end'
+# The tables of a backup copy whose rows are counted: every table but SQLite's own and those that
+# hold the rows of a virtual table (a text or vector index), read from the copy itself.
+LIVE_TABLES_SQL="SELECT t.name FROM sqlite_master t WHERE t.type = 'table' AND t.name NOT LIKE 'sqlite\_%' ESCAPE '\' AND coalesce(t.sql, '') NOT LIKE 'CREATE VIRTUAL%' AND NOT EXISTS (SELECT 1 FROM sqlite_master v WHERE v.type = 'table' AND v.sql LIKE 'CREATE VIRTUAL%' AND t.name LIKE replace(v.name, '_', '\_') || '\_%' ESCAPE '\') ORDER BY 1;"
+
+# A line a person must see after an install: to the log and to the terminal.
+live_tell() {
+  say "$*"
+  printf '%s\n' "$*" >&2
+}
+
+clock_s() { date +%s; }
+
+# The running processes as "pid elapsed-time program" lines. LC_ALL=C keeps the time's form.
+app_proc_lines() { LC_ALL=C ps -axo pid=,etime=,comm=; }
+
+stat_id() { stat -f '%d:%i' -- "$1"; }
+
+# The new app's control socket as it is now: its device and inode, or a word when it is no socket.
+socket_mark() {
+  local f="$DATA/$APP_SOCKET_NAME"
+  if test -S "$f" && ! test -L "$f"; then stat_id "$f" || printf 'unreadable\n'
+  elif present "$f"; then printf 'other\n'
+  else printf 'absent\n'; fi
+}
+
+# refusal_mark <name>: a refusal file as it is now: absent, or its device, inode, size and times.
+refusal_mark() {
+  local f="$DATA/$1"
+  if present "$f"; then stat -f '%d:%i:%z:%Fm:%Fc' -- "$f" || printf 'unreadable\n'
+  else printf 'absent\n'; fi
+}
+
+# Every refusal file as it is now, one "name=mark" line each.
+refusal_marks() {
+  local n
+  for n in $APP_REFUSAL_NAMES; do printf '%s=%s\n' "$n" "$(refusal_mark "$n")"; done
+}
+
+# Prints the name of the first refusal file that is not as it was just before the swap.
+refusal_changed() {
+  local n
+  for n in $APP_REFUSAL_NAMES; do
+    case "$NL$LIVE_REFUSAL_BEFORE$NL" in
+      *"$NL$n=$(refusal_mark "$n")$NL"*) ;;
+      *) printf '%s\n' "$n"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Waits, at most LIVE_SETTLE_LIMIT_S, until the new app has opened and migrated its databases: it
+# binds a new control socket only after that, and writes the refusal file when its launch fails.
+# The socket is only looked at, never connected to.
+live_settle() {
+  local waited=0 r
+  LF_CHECK=start
+  while :; do
+    if r="$(refusal_changed)"; then
+      LF_WHY="the new app wrote $DATA/$r: its launch was refused"; return 1
+    fi
+    case "$(socket_mark)" in
+      absent | other | unreadable | "$LIVE_SOCKET_BEFORE") ;;
+      *) return 0 ;;
+    esac
+    if test "$waited" -ge "$LIVE_SETTLE_LIMIT_S"; then
+      LF_WHY="timed out after ${LIVE_SETTLE_LIMIT_S}s: the new app did not finish opening its databases"; return 1
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+# etime_s <elapsed time from ps>: sets ES to it in seconds. Its form is [[days-]hours:]minutes:seconds.
+etime_s() {
+  [[ $1 =~ ^(([0-9]+)-)?(([0-9]+):)?([0-9]+):([0-9]+)$ ]] || return 1
+  ES=$((10#${BASH_REMATCH[2]:-0} * 86400 + 10#${BASH_REMATCH[4]:-0} * 3600 + 10#${BASH_REMATCH[5]} * 60 + 10#${BASH_REMATCH[6]}))
+}
+
+# Sets LIVE_PID to the one running app process, and fails unless it started after the swap. The
+# clock and the elapsed time count whole seconds, so a process counts as started after the swap
+# only from two seconds past the moment read just before it.
+live_app_new() {
+  local out now pid et prog n=0
+  LF_CHECK=process LF_WHY='' LIVE_PID=''
+  out="$(app_proc_lines)" && test -n "$out" || { LF_WHY="the process list cannot be read"; return 1; }
+  now="$(clock_s)"
+  if ! [[ $now =~ ^[0-9]+$ ]] || ! [[ ${LIVE_PUBLISH_S:-} =~ ^[0-9]+$ ]]; then LF_WHY="the clock cannot be read"; return 1; fi
+  while read -r pid et prog; do
+    test "$prog" = "$APP_BIN" || continue
+    n=$((n + 1))
+    if ! [[ $pid =~ ^[0-9]+$ ]] || ! etime_s "$et"; then LF_WHY="the app's process line cannot be read"; return 1; fi
+    LIVE_PID=$pid
+  done <<< "$out"
+  if test "$n" != 1; then LF_WHY="cannot judge: $n app processes run, not one"; return 1; fi
+  if test $((now - ES)) -lt $((LIVE_PUBLISH_S + 2)); then
+    LF_WHY="cannot judge: the running app (pid $LIVE_PID) started before the swap, so it may be the old app"; return 1
+  fi
+}
+
+# live_app_same <pid>: the app process that opened the databases still runs, is still the one,
+# and has written no refusal file since the swap.
+live_app_same() {
+  local r
+  if r="$(refusal_changed)"; then
+    LF_DB=app LF_CHECK=refusal LF_DAMAGE='' LF_WHY="the app wrote $DATA/$r after it opened the databases"
+    return 1
+  fi
+  if ! live_app_new || test "$LIVE_PID" != "$1"; then
+    LF_DB=app LF_CHECK=process LF_DAMAGE=''
+    LF_WHY="the app that opened the databases (pid $1) is no longer the one running${LF_WHY:+ ($LF_WHY)}"
+    return 1
+  fi
+}
+
+# live_files_held <pid>: sets LIVE_HELD to " device:inode ..." for every file the process holds
+# open, from lsof's field lines (p, then f, D and i per file). lsof only reads; it sends no signal.
+live_files_held() {
+  local out line d='' i=''
+  LIVE_HELD=' '
+  out="$(lsof -n -P -a -p "$1" -FDi 2>/dev/null)" && test -n "$out" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      f*)
+        if test -n "$d" && test -n "$i"; then LIVE_HELD="$LIVE_HELD$d:$i "; fi
+        d='' i='' ;;
+      D0x*) if [[ ${line#D0x} =~ ^[0-9a-fA-F]{1,15}$ ]]; then d=$((16#${line#D0x})); fi ;;
+      i*) if [[ ${line#i} =~ ^[0-9]+$ ]]; then i="${line#i}"; fi ;;
+    esac
+  done <<< "$out"
+  if test -n "$d" && test -n "$i"; then LIVE_HELD="$LIVE_HELD$d:$i "; fi
+}
+
+# Sets LIVE_SQLITE to the sqlite3 first on PATH, as one absolute path that can run.
+live_sqlite_resolve() {
+  local p
+  p="$(command -v sqlite3)" || return 1
+  case "$p" in /*) ;; *) return 1 ;; esac
+  test -f "$p" && test -x "$p" || return 1
+  LIVE_SQLITE="$p"
+}
+
+# live_sql <database> <sql>: sqlite3 on one file, read-only, stopped by an alarm when the checks'
+# time (LIVE_DEADLINE) runs out. Sets LS_OUT and LS_ERR apart (each line is tagged on its way out)
+# and LS_RC: 142 when the time ran out, 127 when sqlite3 could not run. A read-only connection
+# never checkpoints, truncates or removes the write-ahead log, and in WAL mode a reader never
+# blocks a writer: it only marks what it reads in the -shm file, as every reader does. Never
+# immutable or nolock: they skip the log and the locks and can read a torn file. The busy timeout
+# covers a writer that holds the log's index for a moment.
+live_sql() {
+  local left all line
+  LS_OUT='' LS_ERR='' LS_RC=0
+  left=$((LIVE_DEADLINE - SECONDS))
+  if test "$left" -le 0; then LS_RC=142; return 0; fi
+  all="$( { { /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' "$left" "$LIVE_SQLITE" -init /dev/null -batch -bail -readonly -cmd '.timeout 5000' "$1" "$2" </dev/null |
+    /usr/bin/sed 's/^/o/'; } 2>&1 1>&3 | /usr/bin/sed 's/^/e/'; } 3>&1 )"
+  LS_RC=$?
+  if test -z "$all"; then return 0; fi
+  while IFS= read -r line; do
+    case "$line" in
+      o*) LS_OUT="$LS_OUT${line#o}$NL" ;;
+      *) LS_ERR="$LS_ERR${line#e}$NL" ;;
+    esac
+  done <<< "$all"
+  LS_OUT="${LS_OUT%"$NL"}"
+}
+
+# live_query <database> <sql>: one bounded read-only query. Sets LQ to its answer without the end
+# line. Only exit 0, no error text and the end line last count as an answer. Sets LF_WHY, and
+# LQ_ERRORED=1 only when sqlite3 ran to its end and exited with an error: an exit status from 1 to
+# 125 (sqlite3 exits 1 on an error under -bail). 142 is the alarm's SIGALRM or no time left, 127
+# is sqlite3 that could not be started, and any other status above 128 is a kill by another
+# signal: none of them is an answer of sqlite3.
+live_query() {
+  LQ_ERRORED=''
+  live_sql "$1" "$2 SELECT '$LIVE_END';"
+  case "$LS_RC" in
+    0) ;;
+    142) LF_WHY="the query timed out (all checks together may take ${LIVE_CHECK_LIMIT_S}s)"; return 1 ;;
+    127) LF_WHY="sqlite3 could not run"; return 1 ;;
+    [1-9] | [1-9][0-9] | 1[01][0-9] | 12[0-5])
+      LQ_ERRORED=1 LF_WHY="sqlite3 answered with an error (exit $LS_RC)${LS_ERR:+: ${LS_ERR%%"$NL"*}}"; return 1 ;;
+    *) LF_WHY="the query failed (exit $LS_RC)${LS_ERR:+: ${LS_ERR%%"$NL"*}}"; return 1 ;;
+  esac
+  if test -n "$LS_ERR"; then LF_WHY="sqlite3 wrote an error: ${LS_ERR%%"$NL"*}"; return 1; fi
+  case "$LS_OUT" in
+    "$LIVE_END") LQ='' ;;
+    *"$NL$LIVE_END") LQ="${LS_OUT%"$NL$LIVE_END"}" ;;
+    *) LF_WHY="the query gave no whole answer"; return 1 ;;
+  esac
+}
+
+# live_query_live <live file> <sql>: live_query on a live database file. A query that sqlite3 ended
+# with an error (LQ_ERRORED), on a file that still opens for reading, proves damage: LF_DAMAGE=1.
+live_query_live() {
+  live_query "$1" "$2" && return 0
+  if test "$LQ_ERRORED" = 1 && { : < "$1"; } 2>/dev/null; then LF_DAMAGE=1; fi
+  return 1
+}
+
+# live_open_ok <file>: a regular file, not a link, and so are its -wal and -shm files when there.
+live_open_ok() {
+  local s
+  if test -L "$1" || ! test -f "$1"; then LF_WHY="it is missing, a link, or not a regular file"; return 1; fi
+  for s in wal shm; do
+    if test -L "$1-$s" || { present "$1-$s" && ! test -f "$1-$s"; }; then
+      LF_WHY="its -$s file is a link or not a regular file"; return 1
+    fi
+  done
+}
+
+# live_may_shrink <table> <copy's schema version>: the table may hold fewer rows than the copy.
+live_may_shrink() {
+  case " $LIVE_SHRINK_ANY " in *" $1 "*) return 0 ;; esac
+  case " $LIVE_SHRINK_ON_MIGRATION " in *" $1 "*) test "$LV" -gt "$2" && return 0 ;; esac
+  return 1
+}
+
+# live_rows <live file> <copy> <copy's schema version>: every table of the copy is in the live
+# file with no fewer rows, but for the tables live_may_shrink names. Each side's counts come from
+# one statement, so from one snapshot. Every table of the copy is judged: a gone table proves
+# damage unless live_may_shrink names it; a table with fewer rows fails the check and proves
+# nothing, since a person may delete rows between the backup and the check.
+live_rows() {
+  local live="$1" copy="$2" cv="$3" tables have t sql='' n=0 i line cn ln
+  local -a names copy_n live_n
+  live_query "$copy" "$LIVE_TABLES_SQL" || { LF_WHY="the backup copy's tables cannot be listed: $LF_WHY"; return 1; }
+  tables=$LQ
+  if test -z "$tables"; then LF_WHY="the backup copy lists no table"; return 1; fi
+  live_query_live "$live" "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1;" || return 1
+  have="$NL$LQ$NL"
+  while IFS= read -r t; do
+    if ! [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      LF_WHY="the table name $(printf '%q' "$t") cannot be counted safely"; return 1
+    fi
+    case "$have" in
+      *"$NL$t$NL"*) ;;
+      *)
+        if test "$LV" -gt "$cv" && live_may_shrink "$t" "$cv"; then continue; fi
+        LF_DAMAGE=1 LF_WHY="table $t is gone"; return 1 ;;
+    esac
+    names[n]=$t
+    n=$((n + 1))
+    sql="$sql${sql:+ UNION ALL }SELECT '$t', count(*) FROM \"$t\""
+  done <<< "$tables"
+  if test "$n" = 0; then return 0; fi
+  live_query "$copy" "$sql;" || { LF_WHY="the backup copy's rows cannot be counted: $LF_WHY"; return 1; }
+  i=0
+  while IFS= read -r line; do copy_n[i]=$line; i=$((i + 1)); done <<< "$LQ"
+  test "$i" = "$n" || { LF_WHY="the backup copy's counts are not one per table"; return 1; }
+  live_query_live "$live" "$sql;" || return 1
+  i=0
+  while IFS= read -r line; do live_n[i]=$line; i=$((i + 1)); done <<< "$LQ"
+  test "$i" = "$n" || { LF_DAMAGE=1 LF_WHY="the counts are not one per table"; return 1; }
+  i=0
+  while test "$i" -lt "$n"; do
+    t="${names[i]}" cn="${copy_n[i]}" ln="${live_n[i]}"
+    if ! [[ $ln =~ ^$t\|[0-9]+$ ]]; then LF_DAMAGE=1 LF_WHY="the count of table $t cannot be read"; return 1; fi
+    if ! [[ $cn =~ ^$t\|[0-9]+$ ]]; then
+      LF_WHY="the backup copy's count of table $t cannot be read"; return 1
+    fi
+    cn="${cn##*|}" ln="${ln##*|}"
+    if test "$ln" -lt "$cn" && ! live_may_shrink "$t" "$cv"; then
+      LF_WHY="table $t has $ln rows, the backup copy has $cn"; return 1
+    fi
+    i=$((i + 1))
+  done
+}
+
+# live_check_db <name> <live file> <backup copy>: the checks on one live database, in order. Sets
+# LV to its schema version, and LF_CHECK and LF_WHY at the first failure. LF_DAMAGE=1 only where a
+# check read a whole answer from the live file that proves damage, or sqlite3 answered a query on
+# the live file with an error (live_query_live). A whole answer from the live file that is not what
+# a database gives proves damage too: a schema version that is not a number, counts that are not
+# one per table, a count that cannot be read, an empty journal mode, and a table gone that the
+# shrink lists do not let go (live_rows). These fail the check and leave it empty: a journal mode
+# that reads but is not wal, which is a setting; foreign key rows that the backup copy reports
+# too, row for row, or whose copy's rows cannot be listed; and a table with fewer rows than the
+# copy that the shrink lists do not let shrink, since a person may delete rows (live_rows). Only a
+# foreign key row the copy does not report proves damage. The same fault in an answer from the backup copy, a query stopped by the time limit or a
+# signal, sqlite3 that could not run, a failed query on the backup copy, or no whole answer, leaves
+# it empty too: none of them says anything about the live file.
+live_check_db() {
+  local live="$2" copy="$3" cv why n lk ck line new
+  LF_CHECK=open LV=''
+  live_open_ok "$live" || return 1
+  # Reading the journal mode changes nothing.
+  live_query_live "$live" 'PRAGMA journal_mode;' || return 1
+  LF_CHECK=journal
+  if test -z "$LQ"; then LF_DAMAGE=1 LF_WHY="the journal mode cannot be read"; return 1; fi
+  if test "$LQ" != wal; then
+    LF_WHY="the journal mode is $LQ, not wal, so a long read would hold back the programs that write it"; return 1
+  fi
+  LF_CHECK=schema
+  live_query_live "$live" 'PRAGMA user_version;' || return 1
+  LV=$LQ
+  if ! [[ $LV =~ ^[0-9]{1,18}$ ]]; then LF_DAMAGE=1 LF_WHY="the schema version is not a number"; return 1; fi
+  live_query "$copy" 'PRAGMA user_version;' || { LF_WHY="the backup copy: $LF_WHY"; return 1; }
+  cv=$LQ
+  if ! [[ $cv =~ ^[0-9]{1,18}$ ]]; then LF_WHY="the backup copy's schema version is not a number"; return 1; fi
+  if test "$LV" -lt "$cv"; then LF_DAMAGE=1 LF_WHY="schema version $LV is lower than the backup's $cv"; return 1; fi
+  LF_CHECK=integrity
+  live_query_live "$live" 'PRAGMA integrity_check;' || return 1
+  if test "$LQ" != ok; then LF_DAMAGE=1 LF_WHY="it reports: ${LQ%%"$NL"*}"; return 1; fi
+  LF_CHECK="foreign keys"
+  live_query_live "$live" 'PRAGMA foreign_key_check;' || return 1
+  if test -n "$LQ"; then
+    lk=$LQ
+    n=$(printf '%s\n' "$lk" | wc -l)
+    why="${n//[!0-9]/} rows break a foreign key"
+    live_query "$copy" 'PRAGMA foreign_key_check;' || { LF_WHY="$why; the backup copy's cannot be listed: $LF_WHY"; return 1; }
+    ck="$NL$LQ$NL" new=0
+    while IFS= read -r line; do
+      case "$ck" in *"$NL$line$NL"*) ;; *) new=$((new + 1)) ;; esac
+    done <<< "$lk"
+    if test "$new" = 0; then LF_WHY="$why; the backup copy has the same rows"; return 1; fi
+    LF_DAMAGE=1 LF_WHY="$why; $new of them are not in the backup copy"
+    return 1
+  fi
+  LF_CHECK=rows
+  live_rows "$live" "$copy" "$cv"
+}
+
+# The whole live check after a passed swap: the new app has finished opening the databases, it
+# started after the swap, runs the new program and holds each live file, every database passes
+# live_check_db against this install's copy, and the same app still runs. Sets LF_DB, LF_CHECK,
+# LF_WHY and LF_DAMAGE at the first failure, and LIVE_PASSED and LIVE_APP_PID on a pass.
+live_checks_all() {
+  local n f id
+  LF_DB=app LF_CHECK='' LF_WHY='' LF_DAMAGE='' LIVE_PASSED='' LIVE_APP_PID=''
+  live_settle || return 1
+  live_app_new || return 1
+  LIVE_APP_PID=$LIVE_PID
+  LF_CHECK=held
+  if ! live_files_held "$LIVE_APP_PID"; then LF_WHY="cannot judge: lsof cannot list the files of the app (pid $LIVE_APP_PID)"; return 1; fi
+  LF_CHECK=program
+  id="$(stat_id "$APP_BIN")" || { LF_WHY="cannot judge: $APP_BIN cannot be read"; return 1; }
+  case "$LIVE_HELD" in
+    *" $id "*) ;;
+    *) LF_WHY="cannot judge: the app (pid $LIVE_APP_PID) does not run the new program $APP_BIN"; return 1 ;;
+  esac
+  LF_CHECK=sqlite3
+  if ! live_sqlite_resolve; then LF_WHY="no sqlite3 that can run is on PATH"; return 1; fi
+  LIVE_DEADLINE=$((SECONDS + LIVE_CHECK_LIMIT_S))
+  for n in $DBS; do
+    f="$DATA/$n"
+    LF_DB=$n LF_CHECK=open
+    live_open_ok "$f" || return 1
+    LF_CHECK=held
+    id="$(stat_id "$f")" || { LF_WHY="it cannot be read"; return 1; }
+    case "$LIVE_HELD" in
+      *" $id "*) ;;
+      *) LF_WHY="cannot judge: the new app (pid $LIVE_APP_PID) does not hold this file open"; return 1 ;;
+    esac
+    live_check_db "$n" "$f" "$B/$n" || return 1
+    LIVE_PASSED="${LIVE_PASSED:+$LIVE_PASSED, }$n v$LV"
+  done
+  live_app_same "$LIVE_APP_PID"
+}
+
+# Removes this install's own backup, after the live databases passed their checks and the older
+# folders are gone. Just before, it proves the folder is still the one this install made. The
+# completion file goes first and the marker last: a run killed or failing part way leaves an
+# incomplete folder of ours, which the next passed install removes. Returns 9 when a check refused
+# and nothing was removed, 8 when the removal failed and the folder may be partly removed.
+own_backup_remove() {
+  local name="stable-$STAMP" now
+  if ! [[ $STAMP =~ $STAMP_RE ]] || ! [[ $INSTALL_ID =~ $ID_RE ]] || test -z "$BACKUPS_REAL" || test -z "$OWN_B_ID"; then
+    WHY="the stamp, the install id or the backups folder is not known"; return 9
+  fi
+  classify_entry "$name"
+  if test "$C_STATE" != own || test "$C_COMPLETE" != 1 || test "$C_KIND" != backup || test "$C_ID" != "$INSTALL_ID"; then
+    WHY="$name is no longer this install's complete backup${WHY:+ ($WHY)}"; return 9
+  fi
+  kept_on_this_volume "$name" || return 9
+  cd -- "$BACKUPS_REAL" || { WHY="cannot enter the backups folder"; return 9; }
+  now="$(stat -f '%d %i' .)" && test "$now" = "$BACKUPS_ID" || { WHY="the backups folder changed"; return 9; }
+  now="$(stat_id "./$name")" && test "$now" = "$OWN_B_ID" || { WHY="$name is not the folder this install made"; return 9; }
+  rm -- "./$name/$COMPLETE_NAME" || { WHY="its completion file cannot be removed"; return 9; }
+  find -P -x "./$name" -mindepth 1 -maxdepth 1 ! -name "$MARKER_NAME" -exec rm -rf -x -- {} + || return 8
+  rm -- "./$name/$MARKER_NAME" && rmdir -- "./$name" && ! present "./$name" || return 8
+}
+
+# The process list and the clock count whole seconds, so an app opened before the clock reads two
+# seconds past the moment just before the swap cannot be told from one opened before the swap.
+# The new app is opened only after that, three seconds of waiting at most. The wait comes after
+# the swap, never before it: an app opened during the wait runs the new program.
+live_wait_past_swap() {
+  local n=0 now
+  while test "$n" -lt 3; do
+    now="$(clock_s)" && [[ $now =~ ^[0-9]+$ ]] || return 0
+    test "$now" -lt $((LIVE_PUBLISH_S + 2)) || return 0
+    sleep 1
+    n=$((n + 1))
+  done
+}
+
+# live_damage_proven: the failed check proved damage in a database. A database check proves it
+# when it read a whole answer that fails, or when sqlite3 answered a query on the live file with an
+# error, in any check from the first query (open) on. An app-level check, a live file that is a link
+# or not a regular file, a query stopped by the time limit or a signal, sqlite3 that cannot run, a
+# failed query on the backup copy, and a "cannot judge" result prove nothing about the data.
+live_damage_proven() {
+  test "${LF_DAMAGE:-}" = 1 || return 1
+  case " $DBS " in *" $LF_DB "*) ;; *) return 1 ;; esac
+  case "$LF_CHECK" in open | journal | schema | integrity | "foreign keys" | rows) return 0 ;; esac
+  return 1
+}
+
+# live_failed <backups folder id>: the live check failed. Says so, and keeps this install's
+# backup. Only proven damage (live_damage_proven: a whole answer that fails, or sqlite3 answering a
+# query on the live file with an error) holds it, so that no later install removes it; a result
+# that could not judge leaves it for the next passed install to remove.
+live_failed() {
+  live_tell "LIVE CHECK FAILED: $LF_DB: $LF_CHECK: $LF_WHY. The backup is kept: $B"
+  if ! live_damage_proven; then
+    live_tell "BACKUP NOT HELD: the check could not judge the data, so the next passed install removes this backup: $B"
+  elif ! held_write "$1" "$LF_DB: $LF_CHECK: $LF_WHY"; then
+    live_tell "HELD FILE NOT WRITTEN: $B/$HELD_NAME could not be written, so the next passed install may remove this backup"
+  else
+    live_tell "BACKUP HELD: $B ($LF_DB: $LF_CHECK: $LF_WHY). Only you remove it: $CLEAN_CMD"
+  fi
+}
+
+# held_summary: when the backups folder holds a held folder of ours, one line in the log and on the
+# terminal says how many, their size together, and the command that removes them. A person sees
+# the held folders add up at every install, not only in the one that made each.
+held_summary() {
+  local i=0 n=0 bytes=0 unread=0 extra=''
+  scan_backups
+  while test "$i" -lt "$E_N"; do
+    if test "${E_STATE[i]}" = own && test "${E_HELD[i]}" = 1; then
+      n=$((n + 1))
+      if walk_stat "$BACKUPS_REAL/${E_NAME[i]}"; then bytes=$((bytes + W_BYTES)); else unread=$((unread + 1)); fi
+    fi
+    i=$((i + 1))
+  done
+  test "$n" = 0 && return 0
+  if test "$unread" != 0; then extra=" (the size of $unread cannot be read)"; fi
+  live_tell "HELD BACKUPS: $n in $BACKUPS_REAL, $(human_bytes "$bytes") together$extra. Only you remove them: $CLEAN_CMD"
+}
+
+# install_clean_up: the clean-up of the older folders an install runs. Sets CLEAN_RC.
+install_clean_up() {
+  CLEAN_RC=0
+  clean_up install 0 "$STAMP" "$INSTALL_ID" || CLEAN_RC=$?
+  if test "$CLEAN_RC" != 0; then
+    live_tell "CLEAN-UP STOPPED (code $CLEAN_RC): the install is done and its backup $B is kept. Older folders remain in $BACKUPS_REAL; the lines above say why"
+  fi
+}
+
 install_main() {
-  local release_team=${5:?expected signing team} swap_ok=0 plan=both cli_change=1 mac_change=1
+  local release_team=${5:?expected signing team} plan=both cli_change=1 mac_change=1
   local incoming src ios cli_hash mac_hash bundle_hash old_cli_src old_mac_src installed old_receipt='' prior verified
   incoming=$(receipt_parts "$4") && verify_incoming "$4" "$2" "$1" || { echo 'Invalid incoming release' >&2; exit 2; }
   read -r src ios cli_hash mac_hash bundle_hash <<< "$incoming"
@@ -1213,9 +1896,17 @@ install_main() {
   else test -z "$old_receipt" || { reopen || exit 8; exit 2; }; fi
   test "$(receipt_parts "$4")" = "$incoming" && verify_incoming "$4" "$NEW_CLI" "$NEW_APP" || { reopen || exit 8; exit 2; }
   STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+  # A folder without a whole stamp in its name is one no later run reads as this script's own.
+  if ! [[ $STAMP =~ $STAMP_RE ]]; then
+    say "ABORT: cannot make a backup stamp; old app reopened, nothing changed"
+    reopen
+    exit 4
+  fi
   B="$BACKUPS/stable-$STAMP"
-  PREV="$BACKUPS/prev-$STAMP"
   mkdir -m 700 -- "$B" || { say "ABORT: cannot make backup folder"; reopen; exit 4; }
+  # Its device and inode, so this install removes only the folder it made.
+  OWN_B_ID="$(stat_id "$B")" || OWN_B_ID=''
+  # The partner word is the fixed name the marker format asks for; no such folder is made.
   if ! marker_write "$B" backup "$STAMP" "$INSTALL_ID" "prev-$STAMP" "${DBS// /,}"; then
     say "ABORT: cannot write the backup marker; old app reopened, nothing changed"
     reopen
@@ -1258,6 +1949,7 @@ install_main() {
       --exclude '*.token' --exclude '*.sock' --exclude '*.socket' \
       --exclude "/$MARKER_NAME" --exclude "/$MARKER_NAME.tmp" \
       --exclude "/$COMPLETE_NAME" --exclude "/$COMPLETE_NAME.tmp" \
+      --exclude "/$HELD_NAME" --exclude "/$HELD_NAME.tmp" \
       "$DATA/" "$B/" || { say "BACKUP FAILED: rsync"; ok=0; }
   fi
   if test "$ok" != 1; then
@@ -1278,29 +1970,8 @@ install_main() {
     say "ABORT: the app was opened again during the backup; nothing swapped (backup kept)"
     exit 3
   fi
-  mkdir -m 700 -- "$PREV" || { say "ABORT: cannot make prev folder"; reopen; exit 5; }
-  # Recorded before the move, so the kept old app can later be told from an empty or cut one. The
-  # old program may be a link: cp below copies what it points at, so that file's size is recorded.
-  if ! { app_bin_bytes="$(stat -f %z -- "$APP_BIN")" && cli_bytes="$(stat -L -f %z -- "$CLI")"; }; then
-    say "ABORT: cannot read the size of the old app's program or of the old program; nothing swapped"
-    reopen
-    exit 5
-  fi
-  if ! marker_write "$PREV" old-app "$STAMP" "$INSTALL_ID" "stable-$STAMP" "$app_bin_bytes" "$cli_bytes"; then
-    say "ABORT: cannot write the prev marker; nothing swapped"
-    reopen
-    exit 5
-  fi
-  # Putting the old app back is a rename only on one volume; across volumes it is a copy that
-  # can fail when the disk is full.
-  if test "$(stat -f %d "$PREV")" != "$(stat -f %d "${APP%/*}")"; then
-    say "ABORT: the backup folder is on another volume than /Applications; nothing swapped"
-    reopen
-    exit 5
-  fi
-  cp -p "$CLI" "$PREV/hylla" && ditto "$APP" "$PREV/Hylla.app" || { reopen; exit 5; }
   local had=0 stage_app=$APP stage_cli=$CLI
-  if present "$installed"; then cp -p "$installed" "$PREV/installed-release.json" || { reopen; exit 5; }; had=1; fi
+  if present "$installed"; then had=1; fi
   transaction_paths
   mkdir -m 700 -- "$TX_RECORD" "$TX_APP" "$TX_CLI" || { reopen; exit 5; }
   if test "$plan" != cli; then stage_app="$TX_APP/new.app"; ditto "$NEW_APP" "$stage_app" || { discard_transaction_dirs; reopen; exit 5; }; fi
@@ -1311,30 +1982,79 @@ install_main() {
   printf '{"format":1,"hylla_source_commit":"%s","mac_source_commit":"%s","hylla_sha256":"%s","mac_program_sha256":"%s","mac_bundle_sha256":"%s","ios_build_number":"%s"}\n' "$old_cli_src" "$old_mac_src" "$cli_hash" "$mac_hash" "$bundle_hash" "$ios" > "$TX_RECORD/new" || { discard_transaction_dirs; reopen; exit 5; }
   local aid cid rid
   aid=$(stage_id "$TX_APP") && cid=$(stage_id "$TX_CLI") && rid=$(stage_id "$TX_RECORD") || { reopen; exit 5; }
+  # Staging takes time. An app opened meanwhile must not have its bundle moved, and must not be
+  # taken for the new app after the swap.
+  if test "$plan" != cli && app_runs; then
+    say "ABORT: the app was opened again while the new parts were staged; nothing swapped (backup kept)"
+    discard_transaction_dirs
+    exit 3
+  fi
   printf '%s %s %s %s %s %s\n' "$INSTALL_ID" "$plan" "$had" "$aid" "$cid" "$rid" > "$TX_RECORD/journal" && ln "$TX_RECORD/journal" "$JOURNAL" || { discard_transaction_dirs; reopen; exit 5; }
-  if { test "$plan" = cli || publish_component "$TX_APP" "$APP" "$stage_app"; } &&
+  # What the live check compares with: the control socket and the refusal file before the new app
+  # can start, and the moment of the swap.
+  LIVE_SOCKET_BEFORE="$(socket_mark)"
+  LIVE_REFUSAL_BEFORE="$(refusal_marks)"
+  LIVE_PUBLISH_S="$(clock_s)"
+  if ! { { test "$plan" = cli || publish_component "$TX_APP" "$APP" "$stage_app"; } &&
      { test "$plan" = app || publish_component "$TX_CLI" "$CLI"; } &&
      verify_incoming "$4" "$CLI" "$APP" && publish_component "$TX_RECORD" "$installed" &&
-     publish_complete "$PREV" "$INSTALL_ID" && mv -- "$JOURNAL" "$STATE/.install-reopen"; then
-    swap_ok=1
-  else
+     mv -- "$JOURNAL" "$STATE/.install-reopen"; }; then
     say 'Publication incomplete; restoring the prior release'
     recover_transaction && reopen
     exit 6
   fi
-  local reopen_rc=0
+  local reopen_rc=0 own_rc=0
+  test "$plan" = cli || live_wait_past_swap
   finish_reopen || reopen_rc=$?
-  if test "$reopen_rc" = 0; then
-    say "SWAP PASS: new app running; old kept in $PREV"
-    say 'Rollback pairs retained; use --clean-only to review and remove older pairs'
-  else
-    say 'Release published; run --recover to finish reopening'
+  if test "$reopen_rc" != 0; then
+    local held=''
+    test "$plan" = cli || held="the old app in $TX_APP/old"
+    test "$plan" = app || held="${held:+$held, }the old program in $TX_CLI/old"
+    test "$had" = 0 || held="$held, the prior receipt in $TX_RECORD/old"
+    if test "$reopen_rc" = 6; then
+      say "Release published; the pending record or the stage folders are not as recorded, or their removal failed (code 6). Look by hand. What this install replaced was held here, and may be partly removed: $held"
+    else
+      say "Release published; the reopen did not finish (code $reopen_rc). What this install replaced is still held: $held. Run --recover: it tries the reopen again and restores nothing"
+    fi
     exit "$reopen_rc"
   fi
+  say "SWAP PASS: new app running; the old app and program are removed"
+  # A program-only install starts no new app, so nothing has opened the data with the new code:
+  # the older folders may go, this install's backup stays.
+  if test "$plan" = cli; then
+    live_tell "LIVE CHECK not run: no new app was started; the backup is kept: $B"
+    install_clean_up
+    return 0
+  fi
+  # Nothing is removed until the live databases the new app opened pass their checks. On a
+  # failure every folder stays, this install's backup is held when the check proved damage, and the
+  # install still ends 0.
+  if ! live_checks_all; then
+    live_failed "$backup_id"
+    return 0
+  fi
+  say "LIVE CHECK PASSED: $LIVE_PASSED; integrity, foreign keys, schema version, rows"
+  INSTALL_REASON="the live databases passed their checks"
+  # The clean-up reads this install's backup again from disk and removes no older folder unless
+  # it passes every check. This install's backup goes only after the older folders.
+  install_clean_up
+  if test "$CLEAN_RC" != 0; then return 0; fi
+  if ! live_app_same "$LIVE_APP_PID"; then
+    live_failed "$backup_id"
+    return 0
+  fi
+  own_backup_remove || own_rc=$?
+  case "$own_rc" in
+    0) say "Removed this install's backup: $B; the live databases passed their checks" ;;
+    9) live_tell "BACKUP KEPT: $WHY. The backup is kept: $B" ;;
+    *) live_tell "BACKUP REMOVAL FAILED: $B may be partly removed. What is left with its marker reads as an incomplete backup of ours, which the next passed install removes" ;;
+  esac
+  return 0
 }
 
 usage() {
   echo "usage: $0 <new Hylla.app> <new hylla program> <log file> <release receipt> <expected team>" >&2
+  echo "       $0 --recover" >&2
   echo "       $0 --clean-only [--offer-unmarked]" >&2
 }
 
@@ -1359,7 +2079,9 @@ main() {
     usage
     exit 64
   fi
-  install_main "$1" "$2" "$3" "$4" "$5"
+  install_main "$1" "$2" "$3" "$4" "$5" || return $?
+  # The install is done: what the summary says never changes the exit code.
+  held_summary || :
 }
 
 # Sourcing (the tests do) defines the functions and runs nothing.

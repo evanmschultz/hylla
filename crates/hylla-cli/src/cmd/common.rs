@@ -436,6 +436,11 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_catchup()
         .await
         .with_context(|| format!("seed the board catch-up bounds into {path}"))?;
+    // Insert-if-absent: the board embedding worker reads its limits and never
+    // writes them, so it does not start without this row.
+    db.seed_default_board_embed()
+        .await
+        .with_context(|| format!("seed the board embedding worker's limits into {path}"))?;
     db.seed_default_board_delivery()
         .await
         .with_context(|| format!("seed the board delivery exclusions into {path}"))?;
@@ -1416,6 +1421,25 @@ mod tests {
         // A second open of each root, by any binary, leaves it as it was.
         assert_eq!(served_link(dir.path(), "io.hylla.app").await, stable);
         assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, None);
+    }
+
+    /// The board embedding worker only reads its limits, so the one settings
+    /// path every CLI host takes must leave them declared on a fresh root.
+    #[tokio::test]
+    async fn a_fresh_root_holds_the_board_embedding_workers_limits() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app-dev"))
+            .expect("utf8 tempdir path");
+
+        let db = open_settings_db(&HostEnv::with_data_dir(&root))
+            .await
+            .expect("open settings");
+
+        assert_eq!(
+            db.board_embed().await.expect("read"),
+            Some(hylla_settings::shipped_board_embed().expect("shipped"))
+        );
     }
 
     /// A component row sits above the shipped definition and below env: the row

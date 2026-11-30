@@ -1,6 +1,6 @@
 //! `hylla_settings_request` asks for several settings changes as one request,
 //! and every settings change made over MCP waits for the person's yes in the
-//! app (DL-483 item 3, DL-631 item 2), on the desktop and the phone alike.
+//! app, on the desktop and the phone alike.
 //!
 //! A call to a settings tool ([`needs_approval`](crate::tools::settings_request::needs_approval)) never reaches `settings.db`.
 //! The call runs, with every check its tool makes, against a private copy of
@@ -19,8 +19,8 @@
 //! Several calls asked together are ONE request: one decision, one write.
 //!
 //! The board's own columns are changed through `hylla_board_column_change`,
-//! which takes the id of the person's yes to a question naming the change
-//! (DL-574 item 6). It stays its own path: removing a column must hold the
+//! which takes the id of the person's yes to a question naming the change.
+//! It stays its own path: removing a column must hold the
 //! column's cards in `work.db` while its declaration leaves `settings.db`,
 //! which a write of `settings.db` rows alone cannot.
 
@@ -41,10 +41,16 @@ pub const REQUEST_TOOL: &str = "hylla_settings_request";
 
 /// Mutating tools filed under Settings that change nothing a person set, each
 /// with why. Every other mutating Settings tool needs approval.
-pub const NOT_A_SETTING: &[(&str, &str)] = &[(
-    "hylla_terminal_close",
-    "ends a terminal's processes; it stores nothing",
-)];
+pub const NOT_A_SETTING: &[(&str, &str)] = &[
+    (
+        "hylla_terminal_close",
+        "ends a terminal's processes; it stores nothing",
+    ),
+    (
+        "hylla_agent_launch",
+        "starts an agent in a new tab; it changes no setting",
+    ),
+];
 
 /// What every gated tool's description says, so an agent knows before it
 /// calls that the call asks rather than applies.

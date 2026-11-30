@@ -403,7 +403,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_queue_set",
-        summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again.",
+        summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under a name the current holds_by matches may ask; the person still decides. holds_by is one name, or a list of name patterns such as orch{n}, where {n} stands for a whole number from 1 with no leading zero. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -700,7 +700,13 @@ pub const REGISTRY: &[ToolSpec] = &[
                   when_cut_off is bring_back or offer; left out on create means \
                   bring_back, and an update must give it. \
                   fresh_or_kept is fresh, kept or follow_board; left out on create \
-                  means follow_board, and an update must give it.",
+                  means follow_board, and an update must give it. \
+                  model is the model an agent of the type runs on, such as \
+                  claude-fable-5-2, and fills --model on its start line; empty names \
+                  none, a claude-code type needs one to start, and a model that starts \
+                  with a sign, holds anything but ASCII letters, digits and ._:/@[]-, or is \
+                  over 128 bytes is refused. Left out on create means \
+                  empty, and an update must give it.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -727,6 +733,19 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Orch-only: deletes one agent type by its id.",
         category: ToolCategory::Settings,
         mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_start_line",
+        summary: "Orch-only, reads only: fills the start profile of one agent type, named by \
+                  its id or its name, with the example values given, and shows the start line \
+                  word by word, each word with the saved component it came from, or before for \
+                  the text before the program. line joins the words by single spaces for \
+                  reading; it is not quoted shell text. type and type_id come from the type \
+                  read; values given for them are ignored. Starts nothing and writes nothing.",
+        category: ToolCategory::Settings,
+        mutating: false,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -825,6 +844,24 @@ pub const REGISTRY: &[ToolSpec] = &[
                   everything running in it are hung up, as when its window closes, and whatever \
                   ignores the hang-up (a nohup job) is killed after the declared grace; unsaved \
                   work in it is lost.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Launching an agent in a new tab. `Sm`: a bound or card-pinned serve never launches. The
+    // tool itself also decides who among the rest may ask, before the core is asked.
+    ToolSpec {
+        wire_name: "hylla_agent_launch",
+        summary: "Launches an agent of the named type in a new tab of the desktop, under a free \
+                  board name, in an absolute folder, and tells it the prompt first. Only a \
+                  serve that holds by its live lock a name the board queue's holds_by matches may call \
+                  it. launch-unknown means it may have started: hylla_terminal_list shows a terminal \
+                  named for it if it did. Never launch again under a new name. It may pick a \
+                  start profile and a model, and nothing else: a board launch may pick a profile \
+                  and a model only, and a change to a word, a component or a variable stays with \
+                  a person, through hylla launch or its launch screen. The core checks both and \
+                  the whole line, and refuses one that does not fit with the reason.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -945,6 +982,24 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // The board text the embed worker failed, and putting it back in its
+    // queue. `Sm` like the board read: the board is the orchestrator's.
+    ToolSpec {
+        wire_name: "hylla_board_embed_failed",
+        summary: "Orch-only: lists board text the embed worker failed to embed after all its tries, so a search by meaning cannot find it. Each piece gives card_key, kind (card, comment, or entry for a question, answer or outcome), node_id, reason (the class of its last failure), tries and failed_at_ms. Oldest failure first. card_key keeps one card's pieces. limit is 50 when omitted and at most 200. A piece on a card in a private or undeclared column, or a card a pending decision moves into one, or whose card is gone, is neither listed nor counted. The worker tries each failed piece once more by itself after its declared wait, a day as shipped; hylla_board_embed_retry puts pieces back now.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_embed_retry",
+        summary: "Orch-only: puts failed board text back in the embed worker's queue with no tries counted, so the worker embeds it on a coming turn. Give card_key for one card's failed pieces, or all true for every one; not both. Only the pieces hylla_board_embed_failed would list go back: a card in a private or undeclared column stays as it is. Returns put_back, how many pieces went back. This call embeds nothing itself.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_settings_board_search_get",
         summary: "Orch-only: reads whether board embeddings are on, which model makes them, its \
@@ -963,8 +1018,8 @@ pub const REGISTRY: &[ToolSpec] = &[
                   the board's vector index is made when the person approves, before the setting \
                   is applied, and a model gone by then applies nothing. Off by default. \
                   embed_comments also embeds comments for vector and mixed search; omitted, it \
-                  keeps the stored value (off when none is stored). The next such search \
-                  embeds any comment not embedded yet.",
+                  keeps the stored value (off when none is stored). The board's embed worker \
+                  embeds any comment not embedded yet; a search embeds only its query.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1017,7 +1072,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // for its own card.
     ToolSpec {
         wire_name: "hylla_card_move",
-        summary: "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask.",
+        summary: "Moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A serve that holds a corpus authority, or that is pinned to one card, cannot call it. A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask. A move to Done, or another releasing column, by a serve with a board channel finishes that serve's own started duties on the card in the same write, frees the work that waited on them, and lists them in finished. It finishes nothing when the board's queue cannot be read or its names do not agree, or when the serve's name is one the queue holds and the serve is not the holder's own. When the serve has unfinished duties on the card, one that was never started, is on hold, or still waits on a blocker refuses the move, and so does an author other than the serve's own name. A move by anyone else stops the duties on the card, and the work that waited on them is freed.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1136,8 +1191,30 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_board_name_remove",
+        summary: "Orch-only: takes one session's name off the board. It is then offered to no picker, and a new message to it is refused: as an unknown name, or, on a card the session wrote on or while the name is a declared default recipient, as a session not running now, unless Hylla cannot read who runs: then it is stored and the writer is told. Refused while a living session or an agent Hylla started holds it, for a name not on the board, for an alias, for a name aliases stand for, and for the person's name. What the session wrote keeps its text.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Who runs now. `Sm`: a spawn bound to an authority tuple is refused it, as it is
+    // `hylla_board_get` and `hylla_board_queue`. Which unpinned sessions reach it is their limit's
+    // choice: the shipped board-agent, builder, planner, researcher and orchestrator limits keep
+    // it, so its summary does not say orch-only. A serve cannot read its caller's limit, so it
+    // gives no caller the terminal or a row's assignment id, state and rank: the queue's holders
+    // read rows with hylla_board_queue.
+    ToolSpec {
+        wire_name: "hylla_board_agents",
+        summary: "Lists the agents running now, sorted by name, and writes nothing. An agent is listed while a running program holds its board name's lock, under any name it goes by. A record alone, an agent that ran and runs no more, and a name that never ran here are not listed, and no one is shown as gone. An agent pinned to a card takes no lock, so it is never listed; it is reached on its card, as pinned says. Each entry gives the name, the agent record that holds it (short_id, type_name, state) when one does, and the queue row it is on now (card_key, card_title, duty), as the queue's read of the next work answers it for that name. A row on a card you may not see is not named. No caller gets terminal, or a row's assignment_id, state or rank, here: withheld names those four, which are null in every entry. The queue's holders read rows with hylla_board_queue, and your own row is whole in the read of your next work. The person's command line gives every field. When a lock cannot be read, unread says the list may be short. A serve pinned to a card is refused.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_assignment_set",
-        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
+        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only a name the queue's holds_by matches lifts it, by a later write, and any other writer is refused. A write as a name holds_by matches needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1757,6 +1834,7 @@ mod tests {
             "hylla_admin_agent_type_get",
             "hylla_admin_agent_type_list",
             "hylla_admin_agent_type_delete",
+            "hylla_admin_agent_type_start_line",
             "hylla_admin_declared_run_upsert",
             "hylla_admin_declared_run_get",
             "hylla_admin_declared_run_list",
@@ -1767,8 +1845,11 @@ mod tests {
             "hylla_admin_phone_link_network_check_set",
             "hylla_terminal_list",
             "hylla_terminal_close",
+            "hylla_agent_launch",
             "hylla_board_get",
             "hylla_board_search",
+            "hylla_board_embed_failed",
+            "hylla_board_embed_retry",
             "hylla_settings_board_search_get",
             "hylla_settings_board_search_set",
             "hylla_settings_board_catchup_get",
@@ -1790,6 +1871,8 @@ mod tests {
             "hylla_card_attach",
             "hylla_card_delete",
             "hylla_board_purge_archived",
+            "hylla_board_name_remove",
+            "hylla_board_agents",
             "hylla_assignment_set",
             "hylla_board_holes",
             "hylla_board_queue",
@@ -1953,6 +2036,7 @@ mod tests {
             ("hylla_admin_agent_type_get", Sm),
             ("hylla_admin_agent_type_list", Sm),
             ("hylla_admin_agent_type_delete", Sm),
+            ("hylla_admin_agent_type_start_line", Sm),
             ("hylla_admin_declared_run_upsert", Sm),
             ("hylla_admin_declared_run_get", Sm),
             ("hylla_admin_declared_run_list", Sm),
@@ -1963,6 +2047,7 @@ mod tests {
             ("hylla_admin_phone_link_network_check_set", Sm),
             ("hylla_terminal_list", Sm),
             ("hylla_terminal_close", Sm),
+            ("hylla_agent_launch", Sm),
             ("hylla_card_get", O),
             ("hylla_board_entry_get", O),
             ("hylla_card_children", O),
@@ -1977,6 +2062,8 @@ mod tests {
             ("hylla_assignment_report", Wc),
             ("hylla_board_get", Sm),
             ("hylla_board_search", Sm),
+            ("hylla_board_embed_failed", Sm),
+            ("hylla_board_embed_retry", Sm),
             ("hylla_settings_board_search_get", Sm),
             ("hylla_settings_board_search_set", Sm),
             ("hylla_settings_board_catchup_get", Sm),
@@ -2002,6 +2089,8 @@ mod tests {
             ("hylla_card_attach", Sm),
             ("hylla_card_delete", Sm),
             ("hylla_board_purge_archived", Sm),
+            ("hylla_board_name_remove", Sm),
+            ("hylla_board_agents", Sm),
             ("hylla_question_ask", Sm),
             ("hylla_board_batch", Sm),
             ("hylla_card_batch", Wc),
@@ -2249,9 +2338,9 @@ mod tests {
         let description = tool.description.as_deref().unwrap_or_default().to_owned();
         let summary = find("hylla_assignment_set").expect("listed").summary;
         for ruled in [
-            "an approval is such a hold, and only the queue's holds_by lifts it",
+            "an approval is such a hold, and only a name the queue's holds_by matches lifts it",
             "any other writer is refused",
-            "A write as holds_by needs a serve started with --board-channel",
+            "A write as a name holds_by matches needs a serve started with --board-channel",
             "A question blocker means only wait until answered",
             "approves nothing and lifts no hold",
         ] {
@@ -2261,7 +2350,9 @@ mod tests {
         // The orchestrator's ceiling replaces the description its session reads.
         let ceiling = include_str!("../../hylla-settings/seed/lagom_policies.json");
         assert!(
-            ceiling.contains("A write as holds_by needs a serve started with --board-channel"),
+            ceiling.contains(
+                "A write as a name holds_by matches needs a serve started with --board-channel"
+            ),
             "the shipped ceiling says who may write as the holder"
         );
     }

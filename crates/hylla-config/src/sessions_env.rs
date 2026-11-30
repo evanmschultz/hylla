@@ -16,6 +16,22 @@ pub const LLVM_PROFILE_FILE: &str = "LLVM_PROFILE_FILE";
 /// on the real binary.
 pub const SESSIONS_TEST_FAULT_VAR: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
 
+/// The variable that makes the core's start panic, in a build with the `start-fault` feature: the
+/// proof that a release daemon serves on when its core's start panics. A build that ships is made
+/// without the feature, so it holds neither this name nor its reader.
+#[cfg(feature = "start-fault")]
+pub const CORE_START_FAULT_VAR: &str = "HYLLA_CORE_START_FAULT";
+
+/// The value of [`CORE_START_FAULT_VAR`] that makes the start panic.
+#[cfg(feature = "start-fault")]
+pub const CORE_START_FAULT_PANIC: &str = "panic";
+
+/// Whether the core's start is declared to panic. Any other value, or none, declares nothing.
+#[cfg(feature = "start-fault")]
+pub fn core_start_fault_panics() -> bool {
+    std::env::var_os(CORE_START_FAULT_VAR).is_some_and(|value| value == CORE_START_FAULT_PANIC)
+}
+
 /// The coverage profile path, verbatim, when one is declared.
 pub fn llvm_profile_file() -> Option<OsString> {
     std::env::var_os(LLVM_PROFILE_FILE)
@@ -55,6 +71,21 @@ mod tests {
             sessions_test_faults(),
             Some(OsString::from("slow-reap,exit-at-start"))
         );
+    }
+
+    /// It fails when anything but the one declared value makes the core's start panic.
+    #[cfg(feature = "start-fault")]
+    #[test]
+    fn the_core_s_start_panics_only_on_the_declared_value() {
+        let _guard = crate::lock_env();
+        let restore = RestoreVar::unset(CORE_START_FAULT_VAR);
+        assert!(!core_start_fault_panics());
+
+        restore.overwrite("1");
+        assert!(!core_start_fault_panics());
+
+        restore.overwrite(CORE_START_FAULT_PANIC);
+        assert!(core_start_fault_panics());
     }
 
     #[test]

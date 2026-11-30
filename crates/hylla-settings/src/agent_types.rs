@@ -5,9 +5,14 @@
 //! id ([`shipped`]). Whatever names a type stores the id, so a rename breaks
 //! nothing.
 //!
-//! The lagom limit is checked in the same transaction as the write, so a type
-//! never names a ceiling that does not exist. A naming rule must parse, so
-//! every stored type can name an agent. A refusal writes nothing.
+//! The lagom limit and the start profile are checked in the same transaction
+//! as the write, so a type never names a ceiling or a start profile that does
+//! not exist. An empty profile names none: a type no launcher starts needs
+//! none. An update that keeps the profile its row already holds is not
+//! refused, so removing a start profile never locks the types that name it. A
+//! naming rule must parse, so every stored type can name an agent. A model must
+//! be one word that no program reads as a flag, so it can fill the `{model}`
+//! slot of a start line. A refusal writes nothing.
 
 use serde_json::Value as Json;
 use time::OffsetDateTime;
@@ -15,6 +20,7 @@ use time::OffsetDateTime;
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::lagom_assets::lagom_asset_declared_on;
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
+use crate::start_rows::start_profile_declared_on;
 use crate::util::{self, Listing, list_drained};
 use crate::{LagomAsset, NamingRule, SealDriverError, SettingsDb, SettingsError};
 
@@ -127,7 +133,9 @@ pub struct AgentTypeDeclaration {
     pub constitutions: Vec<String>,
     /// The name of a lagom ceiling. It must be declared when the row is written.
     pub lagom_limit: String,
-    /// The name of a start profile.
+    /// The name of the start profile an agent of this type starts with, or
+    /// empty for a type no launcher starts. A write refuses a name no start
+    /// profile has, unless an update keeps the name its row already holds.
     pub profile: String,
     /// First-prompt part names, in the order given.
     pub prompt_parts: Vec<String>,
@@ -144,11 +152,16 @@ pub struct AgentTypeDeclaration {
     pub when_cut_off: WhenCutOff,
     /// What Hylla does with an agent of this type once its work is done.
     pub fresh_or_kept: AgentTypeFreshOrKept,
+    /// The model an agent of this type runs on, such as `claude-fable-5-2`. It fills the
+    /// `{model}` slot of the type's start line when the caller gives no model. Empty names
+    /// none. A write refuses one that starts with a sign, holds anything but ASCII letters,
+    /// digits and `._:/@[]-`, or is over 128 bytes.
+    pub model: String,
 }
 
-/// A declaration as a write takes it. `when_cut_off` and `fresh_or_kept` may
-/// be left out (`None`): a create then stores the field's default, and an
-/// update is refused, since an update replaces every field.
+/// A declaration as a write takes it. `when_cut_off`, `fresh_or_kept` and
+/// `model` may be left out (`None`): a create then stores the field's default,
+/// and an update is refused, since an update replaces every field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTypeWrite {
     /// As [`AgentTypeDeclaration::name`].
@@ -173,6 +186,9 @@ pub struct AgentTypeWrite {
     pub when_cut_off: Option<WhenCutOff>,
     /// As [`AgentTypeDeclaration::fresh_or_kept`]; `None` when left out.
     pub fresh_or_kept: Option<AgentTypeFreshOrKept>,
+    /// As [`AgentTypeDeclaration::model`]; `None` when left out. A create that leaves it
+    /// out stores none.
+    pub model: Option<String>,
 }
 
 impl AgentTypeDeclaration {
@@ -192,6 +208,7 @@ impl AgentTypeDeclaration {
             working_folder_rule: d.working_folder_rule,
             when_cut_off: Some(d.when_cut_off),
             fresh_or_kept: Some(d.fresh_or_kept),
+            model: Some(d.model),
         }
     }
 }
@@ -208,6 +225,7 @@ impl AgentTypeWrite {
         Ok(AgentTypeDeclaration {
             when_cut_off: given(w.when_cut_off, update, "when_cut_off")?,
             fresh_or_kept: given(w.fresh_or_kept, update, "fresh_or_kept")?,
+            model: given(w.model, update, "model")?,
             name: w.name,
             constitutions: w.constitutions,
             lagom_limit: w.lagom_limit,
@@ -248,43 +266,67 @@ pub struct AgentTypeRow {
     pub updated_at: OffsetDateTime,
 }
 
+/// One agent type, found by its id or by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTypeKey<'a> {
+    /// The id Hylla made at create.
+    Id(&'a str),
+    /// The name a person finds the type by.
+    Name(&'a str),
+}
+
+impl AgentTypeKey<'_> {
+    /// The column the key matches and the value it matches there.
+    fn column(self) -> (&'static str, String) {
+        match self {
+            Self::Id(id) => ("uuid", id.to_owned()),
+            Self::Name(name) => ("name", name.to_owned()),
+        }
+    }
+}
+
 /// The `SELECT` column list, in the order [`row_to_agent_type`] reads.
 const COLUMNS: &str = "uuid, name, constitutions, lagom_limit, profile, prompt_parts, skills, \
-     naming_rule, start_folder_rule, working_folder_rule, when_cut_off, fresh_or_kept, \
+     naming_rule, start_folder_rule, working_folder_rule, when_cut_off, fresh_or_kept, model, \
      created_at, updated_at";
 
-/// Binds [`declared_params`] as `?1..?11` and the time as `?12`. The caller
+/// Binds [`declared_params`] as `?1..?12` and the time as `?13`. The caller
 /// appends `RETURNING` [`COLUMNS`].
 const INSERT_SQL: &str = "INSERT INTO agent_types (
         name, constitutions, lagom_limit, profile, prompt_parts, skills,
         naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
-        fresh_or_kept, created_at, updated_at
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)";
+        fresh_or_kept, model, created_at, updated_at
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)";
 
-/// Binds [`declared_params`] as `?1..?11`, the time as `?12` and the id as `?13`.
+/// Binds [`declared_params`] as `?1..?12`, the time as `?13` and the id as `?14`.
 /// The caller appends `RETURNING` [`COLUMNS`]; no row comes back when no type
 /// has the id.
 const UPDATE_SQL: &str = "UPDATE agent_types SET
         name = ?1, constitutions = ?2, lagom_limit = ?3, profile = ?4,
         prompt_parts = ?5, skills = ?6, naming_rule = ?7,
         start_folder_rule = ?8, working_folder_rule = ?9, when_cut_off = ?10,
-        fresh_or_kept = ?11, updated_at = ?12
-     WHERE uuid = ?13";
+        fresh_or_kept = ?11, model = ?12, updated_at = ?13
+     WHERE uuid = ?14";
 
 impl SettingsDb {
     /// Creates a type when `id` is `None`, and makes its id. Otherwise replaces
     /// the declaration of the type `id` names, keeping its id and `created_at`.
     /// A create that leaves out `when_cut_off` stores [`WhenCutOff::default`],
-    /// and one that leaves out `fresh_or_kept` stores
-    /// [`AgentTypeFreshOrKept::default`].
+    /// one that leaves out `fresh_or_kept` stores
+    /// [`AgentTypeFreshOrKept::default`], and one that leaves out `model` stores
+    /// none.
     ///
     /// # Errors
     /// [`SettingsError::InvalidAgentTypeName`] for a blank or padded name;
     /// [`SettingsError::InvalidNamingRule`] when `naming_rule` does not parse;
     /// [`SettingsError::AgentTypeFieldRequired`] for an update that leaves out
-    /// `when_cut_off` or `fresh_or_kept`, since an update replaces every field;
+    /// `when_cut_off`, `fresh_or_kept` or `model`, since an update replaces every
+    /// field; [`SettingsError::InvalidAgentTypeModel`] for a model that is no
+    /// model name (see [`AgentTypeDeclaration::model`]);
     /// [`SettingsError::UnknownLagomAsset`] when `lagom_limit` names no declared
-    /// ceiling; [`SettingsError::AgentTypeNameTaken`] when another type has the
+    /// ceiling; [`SettingsError::UnknownStartProfile`] when `profile` is not
+    /// empty, names no start profile, and is not the one the row holds;
+    /// [`SettingsError::AgentTypeNameTaken`] when another type has the
     /// name; [`SettingsError::AgentTypeNotFound`] when no type has `id`; JSON,
     /// timestamp, contention or driver failures. A refusal writes nothing.
     pub async fn agent_type_upsert(
@@ -295,6 +337,7 @@ impl SettingsDb {
         check_name(&declaration.name)?;
         check_naming_rule(&declaration.naming_rule)?;
         let declaration = declaration.declaration(id.is_some())?;
+        check_model(&declaration.model)?;
         let now = util::now_rfc3339()?;
         let id = id.map(str::to_owned);
         self.conn()
@@ -308,7 +351,7 @@ impl SettingsDb {
                         name: declaration.lagom_limit.clone(),
                     });
                 }
-                // The profile is stored, not checked: ticket B4 (start lines) adds the check.
+                check_start_profile(&tx, id.as_deref(), &declaration.profile)?;
                 // The prompt parts are stored, not checked: ticket B8 adds the check.
                 // The constitutions are stored, not checked: the constitutions sync adds the check.
                 // The skills are stored, not checked: the folders contract adds the check.
@@ -421,6 +464,21 @@ impl SettingsDb {
     }
 }
 
+/// The type `key` finds, read in the caller's transaction; a miss is `None`.
+pub(crate) fn agent_type_on(
+    tx: &Transaction,
+    key: AgentTypeKey<'_>,
+) -> Result<Option<AgentTypeRow>, SettingsError> {
+    let (column, value) = key.column();
+    let mut rows = tx
+        .query(
+            &format!("SELECT {COLUMNS} FROM agent_types WHERE {column} = ?1"),
+            [Value::Text(value)],
+        )
+        .seal()?;
+    rows.next().map(|row| row_to_agent_type(&row)).transpose()
+}
+
 /// Refuses a name that is blank, or not identical to its trimmed form: a
 /// padded name would be an entry nobody finds by the name they wrote.
 fn check_name(name: &str) -> Result<(), SettingsError> {
@@ -433,6 +491,86 @@ fn check_name(name: &str) -> Result<(), SettingsError> {
         });
     }
     Ok(())
+}
+
+/// Refuses a profile that is not empty and names no start profile, read in the
+/// writer's transaction. An update of the type `id` that keeps the profile its
+/// row holds passes, so a removed start profile does not lock the type.
+fn check_start_profile(
+    tx: &Transaction,
+    id: Option<&str>,
+    profile: &str,
+) -> Result<(), SettingsError> {
+    if profile.is_empty() || start_profile_declared_on(tx, profile)? {
+        return Ok(());
+    }
+    let kept = match id {
+        Some(id) => stored_profile(tx, id)?.as_deref() == Some(profile),
+        None => false,
+    };
+    if kept {
+        return Ok(());
+    }
+    Err(SettingsError::UnknownStartProfile {
+        name: profile.to_owned(),
+    })
+}
+
+/// The profile the type `id` holds, read in the caller's transaction; `None`
+/// when no type has `id`.
+fn stored_profile(tx: &Transaction, id: &str) -> Result<Option<String>, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT profile FROM agent_types WHERE uuid = ?1",
+            [Value::Text(id.to_owned())],
+        )
+        .seal()?;
+    match rows.next() {
+        Some(row) => Ok(Some(row.get::<String>(0).seal()?)),
+        None => Ok(None),
+    }
+}
+
+/// The most bytes a model name holds.
+const MODEL_NAME_LIMIT: usize = 128;
+
+/// The signs a model name may hold beside ASCII letters and digits.
+const MODEL_NAME_SIGNS: &str = "._:/@[]-";
+
+/// Refuses a model a start line cannot carry as the one value of its flag. A
+/// model name starts with an ASCII letter or digit, so the program never reads
+/// it as a flag; it holds only ASCII letters, digits and `._:/@[]-`, so it
+/// stays one word as a person types the line; and it is at most 128 bytes. An
+/// empty model names none.
+fn check_model(model: &str) -> Result<(), SettingsError> {
+    match model_fault(model) {
+        Some(reason) => Err(SettingsError::InvalidAgentTypeModel { reason }),
+        None => Ok(()),
+    }
+}
+
+/// Which part of the model rule [`check_model`] states `model` breaks; `None` when it keeps
+/// it. A start profile's default model and a launch's own model keep the same rule.
+pub(crate) fn model_fault(model: &str) -> Option<&'static str> {
+    if model.is_empty() {
+        return None;
+    }
+    if model.starts_with('-') {
+        return Some("starts with a dash");
+    }
+    if !model.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return Some("does not start with a letter or a digit");
+    }
+    if !model
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || MODEL_NAME_SIGNS.contains(c))
+    {
+        return Some("holds a character that is no ASCII letter, digit or one of ._:/@[]-");
+    }
+    if model.len() > MODEL_NAME_LIMIT {
+        return Some("is longer than 128 bytes");
+    }
+    None
 }
 
 /// Refuses a naming rule that does not parse, so every stored rule can name
@@ -474,7 +612,22 @@ pub(crate) fn agent_types_naming_ceiling(
     .collect()
 }
 
-/// The declared columns as `?1..?11`, in the order of [`INSERT_SQL`].
+/// The name of every agent type whose start profile is `name`, ascending, read in the
+/// caller's transaction.
+pub(crate) fn agent_types_naming_profile(
+    tx: &Transaction,
+    name: &str,
+) -> Result<Vec<String>, SettingsError> {
+    tx.query(
+        "SELECT name FROM agent_types WHERE profile = ?1 ORDER BY name",
+        [Value::Text(name.to_owned())],
+    )
+    .seal()?
+    .map(|row| row.get::<String>(0).seal())
+    .collect()
+}
+
+/// The declared columns as `?1..?12`, in the order of [`INSERT_SQL`].
 fn declared_params(d: &AgentTypeDeclaration) -> Result<Vec<Value>, SettingsError> {
     Ok(vec![
         Value::Text(d.name.clone()),
@@ -488,6 +641,7 @@ fn declared_params(d: &AgentTypeDeclaration) -> Result<Vec<Value>, SettingsError
         Value::Text(d.working_folder_rule.clone()),
         Value::Text(d.when_cut_off.as_str().to_owned()),
         Value::Text(d.fresh_or_kept.as_str().to_owned()),
+        Value::Text(d.model.clone()),
     ])
 }
 
@@ -505,8 +659,9 @@ fn row_to_agent_type(row: &Row) -> Result<AgentTypeRow, SettingsError> {
     let working_folder_rule: String = row.get(9).seal()?;
     let when_cut_off: String = row.get(10).seal()?;
     let fresh_or_kept: String = row.get(11).seal()?;
-    let created_at: String = row.get(12).seal()?;
-    let updated_at: String = row.get(13).seal()?;
+    let model: String = row.get(12).seal()?;
+    let created_at: String = row.get(13).seal()?;
+    let updated_at: String = row.get(14).seal()?;
     Ok(AgentTypeRow {
         declaration: AgentTypeDeclaration {
             constitutions: names(&constitutions, "constitutions", &id)?,
@@ -520,6 +675,7 @@ fn row_to_agent_type(row: &Row) -> Result<AgentTypeRow, SettingsError> {
             working_folder_rule,
             when_cut_off: WhenCutOff::parse(&when_cut_off, &id)?,
             fresh_or_kept: AgentTypeFreshOrKept::parse(&fresh_or_kept, &id)?,
+            model,
         },
         created_at: util::parse_rfc3339(&created_at)?,
         updated_at: util::parse_rfc3339(&updated_at)?,
@@ -551,7 +707,17 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::{NamingRuleError, readable_name_from_stored};
+    use crate::{NamingRuleError, ProfileName, readable_name_from_stored};
+
+    /// An in-memory store holding the shipped start profiles, so the profile
+    /// [`every_field`] names exists.
+    async fn opened() -> SettingsDb {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_start_rows()
+            .await
+            .expect("seed the start rows");
+        db
+    }
 
     /// A declaration whose every field holds a distinct value, so a read that
     /// crossed two fields shows.
@@ -560,7 +726,7 @@ mod tests {
             name: name.to_owned(),
             constitutions: vec!["shared".to_owned(), "build-rules".to_owned()],
             lagom_limit: "builder".to_owned(),
-            profile: "start-builder".to_owned(),
+            profile: "claude-code".to_owned(),
             prompt_parts: vec!["role".to_owned(), "card".to_owned()],
             skills: vec!["build".to_owned(), "test".to_owned()],
             naming_rule: "builder-{n}".to_owned(),
@@ -568,6 +734,7 @@ mod tests {
             working_folder_rule: "lanes/wt-{name}".to_owned(),
             when_cut_off: WhenCutOff::Offer,
             fresh_or_kept: AgentTypeFreshOrKept::Kept,
+            model: "claude-opus-5-5".to_owned(),
         }
     }
 
@@ -576,7 +743,7 @@ mod tests {
     /// nothing; the same update giving it is the control.
     #[tokio::test]
     async fn fresh_or_kept_defaults_to_follow_the_board_and_an_update_must_give_it() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let mut declared = every_field("plain-type").stated();
         declared.fresh_or_kept = None;
         let created = db.agent_type_upsert(None, &declared).await.expect("create");
@@ -628,7 +795,7 @@ mod tests {
     /// and an update from offer to bring back is kept.
     #[tokio::test]
     async fn when_cut_off_defaults_to_bring_back_and_an_update_is_kept() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let mut declared = every_field("default-type").stated();
         declared.when_cut_off = None;
         let created = db.agent_type_upsert(None, &declared).await.expect("create");
@@ -664,7 +831,7 @@ mod tests {
     /// causes the refusal.
     #[tokio::test]
     async fn an_update_that_leaves_out_when_cut_off_is_refused_and_writes_nothing() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let offered = every_field("offer-type");
         let created = db
             .agent_type_upsert(None, &offered.stated())
@@ -709,7 +876,7 @@ mod tests {
     /// rename keeps the id and `created_at`; a delete leaves nothing to read.
     #[tokio::test]
     async fn an_agent_type_with_every_field_round_trips() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let declared = every_field("builder-type");
         let created = db
             .agent_type_upsert(None, &declared.stated())
@@ -770,7 +937,7 @@ mod tests {
     /// shipped ceiling is the control, so the name alone causes the refusal.
     #[tokio::test]
     async fn an_unknown_lagom_limit_is_refused_and_writes_nothing() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let mut declared = every_field("researcher-type");
         declared.lagom_limit = "no-such-ceiling".to_owned();
         let err = db
@@ -807,13 +974,148 @@ mod tests {
         assert_eq!(db.agent_type_list(None).await.expect("list").items.len(), 1);
     }
 
-    /// The profile, prompt parts, constitutions and skills are stored, not
-    /// checked: names that match nothing are accepted as written.
+    /// A profile that names no start profile is refused as the caller's own
+    /// declaration, names the profile, and writes nothing, at a create and at
+    /// an update. The controls: the same entry naming the shipped
+    /// `claude-code` profile is saved, and so is an empty profile; on a store
+    /// with no start rows, `claude-code` is refused too, so the store decides.
+    #[tokio::test]
+    async fn an_unknown_start_profile_is_refused_and_writes_nothing() {
+        let db = opened().await;
+        let mut declared = every_field("profile-type");
+        declared.profile = "no-such-profile".to_owned();
+        let err = db
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect_err("an unknown start profile must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::UnknownStartProfile { name } if name == "no-such-profile"
+            ),
+            "{err:?}"
+        );
+        assert!(err.is_declaration_refusal(), "{err:?}");
+        assert!(err.to_string().contains("no-such-profile"), "{err}");
+        assert!(
+            db.agent_type_list(None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused entry wrote a row"
+        );
+
+        declared.profile = "claude-code".to_owned();
+        let created = db
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("control: a shipped start profile exists");
+        assert_eq!(created.declaration.profile, "claude-code");
+
+        let mut unknown = declared.clone();
+        unknown.profile = "no-such-profile".to_owned();
+        let err = db
+            .agent_type_upsert(Some(&created.id), &unknown.stated())
+            .await
+            .expect_err("an update to an unknown start profile must refuse");
+        assert!(
+            matches!(&err, SettingsError::UnknownStartProfile { .. }),
+            "{err:?}"
+        );
+        assert_eq!(
+            db.agent_type_get(&created.id).await.expect("get"),
+            Some(created.clone()),
+            "a refused update wrote"
+        );
+
+        let mut empty = declared;
+        empty.profile = String::new();
+        let updated = db
+            .agent_type_upsert(Some(&created.id), &empty.stated())
+            .await
+            .expect("control: an empty profile names none");
+        assert_eq!(updated.declaration.profile, "");
+
+        let bare = SettingsDb::open_in_memory().await.expect("open");
+        let err = bare
+            .agent_type_upsert(None, &every_field("bare-type").stated())
+            .await
+            .expect_err("a store without the start rows has no claude-code profile");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::UnknownStartProfile { name } if name == "claude-code"
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A type whose start profile was removed after it was saved can still be
+    /// edited while it keeps that profile, so the removal does not lock it.
+    /// The controls: a move to another profile no start profile has is still
+    /// refused, and so is a new type naming the removed profile.
+    #[tokio::test]
+    async fn an_edit_that_keeps_a_removed_start_profile_is_saved() {
+        let db = opened().await;
+        let declared = every_field("kept-profile-type");
+        let created = db
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("create naming claude-code");
+        let claude_code = ProfileName::parse("claude-code").expect("a profile name");
+        let removed = db
+            .start_profile_delete(&claude_code)
+            .await
+            .expect("delete the start profile");
+        assert!(removed, "the start profile was stored");
+
+        let mut edited = declared;
+        edited.skills = vec!["research-and-debate".to_owned()];
+        let updated = db
+            .agent_type_upsert(Some(&created.id), &edited.stated())
+            .await
+            .expect("an edit that keeps the stored profile is saved");
+        assert_eq!(updated.declaration, edited);
+
+        let mut moved = edited;
+        moved.profile = "no-such-profile".to_owned();
+        let err = db
+            .agent_type_upsert(Some(&created.id), &moved.stated())
+            .await
+            .expect_err("a move to an unknown start profile must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::UnknownStartProfile { name } if name == "no-such-profile"
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            db.agent_type_get(&created.id).await.expect("get"),
+            Some(updated),
+            "a refused update wrote"
+        );
+
+        let err = db
+            .agent_type_upsert(None, &every_field("new-type").stated())
+            .await
+            .expect_err("a create naming the removed profile must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::UnknownStartProfile { name } if name == "claude-code"
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// The prompt parts, constitutions and skills are stored, not checked:
+    /// names that match nothing are accepted as written.
     #[tokio::test]
     async fn unchecked_names_are_stored_as_written() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let mut declared = every_field("loose-type");
-        declared.profile = "no-such-profile".to_owned();
         declared.prompt_parts = vec!["no-such-part".to_owned()];
         declared.constitutions = vec!["no-such-constitution".to_owned()];
         declared.skills = vec!["no-such-skill".to_owned()];
@@ -829,7 +1131,7 @@ mod tests {
     /// its own name is the control for the taken-name rule.
     #[tokio::test]
     async fn a_taken_name_a_blank_name_and_an_unknown_id_are_refused() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let first = db
             .agent_type_upsert(None, &every_field("builder-type").stated())
             .await
@@ -899,7 +1201,7 @@ mod tests {
     /// naming the field and the slot, and nothing is written.
     #[tokio::test]
     async fn agent_name_save_a_type_with_an_unknown_slot_is_refused_and_writes_nothing() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let mut declared = every_field("slot-type");
         declared.naming_rule = "{type}-{count}".to_owned();
         let err = db
@@ -931,7 +1233,7 @@ mod tests {
     /// A good rule is saved as written, and the stored rule names an agent.
     #[tokio::test]
     async fn agent_name_save_a_type_with_a_good_rule_is_saved() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let mut declared = every_field("good-type");
         declared.naming_rule = "{type}-{n}".to_owned();
         let created = db
@@ -958,7 +1260,7 @@ mod tests {
     /// stays as it was.
     #[tokio::test]
     async fn agent_name_save_an_update_to_a_bad_rule_is_refused_and_the_row_stays() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = opened().await;
         let created = db
             .agent_type_upsert(None, &every_field("kept-rule-type").stated())
             .await
@@ -984,6 +1286,107 @@ mod tests {
             Some(created),
             "a refused update wrote"
         );
+    }
+
+    /// A model that starts with a dash is refused at the write as the caller's own
+    /// declaration, naming the field and not the model, and writes nothing; so is one
+    /// that starts with another sign, holds a space or a sign outside the rule, or is
+    /// longer than 128 bytes. The controls: the same type with a plain model is stored and
+    /// read back, and an update to an empty model is stored.
+    ///
+    /// Red: in `model_fault`, change `if model.starts_with('-') {` to `if false {`.
+    #[tokio::test]
+    async fn a_model_starting_with_a_dash_is_refused_at_the_write() {
+        let db = opened().await;
+        let long = "m".repeat(129);
+        for bad in [
+            "--model",
+            "-x",
+            ".hidden",
+            "claude opus",
+            "claude\tfable",
+            "claude;opus",
+            long.as_str(),
+        ] {
+            let mut declared = every_field("dash-type");
+            declared.model = bad.to_owned();
+            let err = db
+                .agent_type_upsert(None, &declared.stated())
+                .await
+                .expect_err("a model that is no plain word must refuse");
+            assert!(
+                matches!(&err, SettingsError::InvalidAgentTypeModel { .. }),
+                "{bad:?}: {err:?}"
+            );
+            assert!(err.is_declaration_refusal(), "{err:?}");
+            assert!(err.to_string().contains("model"), "{err}");
+            assert!(!err.to_string().contains(bad), "{err}");
+        }
+        assert!(
+            db.agent_type_list(None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused entry wrote a row"
+        );
+
+        let declared = every_field("dash-type");
+        let created = db
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("control: a plain model is stored");
+        let read = db
+            .agent_type_get(&created.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(read.declaration.model, "claude-opus-5-5");
+        let mut none = declared;
+        none.model = String::new();
+        let updated = db
+            .agent_type_upsert(Some(&created.id), &none.stated())
+            .await
+            .expect("control: an empty model names none");
+        assert_eq!(updated.declaration.model, "");
+    }
+
+    /// A create that leaves out `model` stores none; an update that leaves it out is refused
+    /// naming the field and writes nothing. The same update giving the model is the control.
+    ///
+    /// Red: in `AgentTypeWrite::declaration`, change
+    /// `model: given(w.model, update, "model")?,` to `model: w.model.unwrap_or_default(),`.
+    #[tokio::test]
+    async fn a_model_left_out_is_none_on_a_create_and_refused_on_an_update() {
+        let db = opened().await;
+        let mut declared = every_field("unnamed-model").stated();
+        declared.model = None;
+        let created = db.agent_type_upsert(None, &declared).await.expect("create");
+        assert_eq!(created.declaration.model, "");
+
+        let err = db
+            .agent_type_upsert(Some(&created.id), &declared)
+            .await
+            .expect_err("an update without model must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::AgentTypeFieldRequired { field: "model" }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            db.agent_type_get(&created.id).await.expect("get"),
+            Some(created.clone()),
+            "a refused update wrote"
+        );
+
+        declared.model = Some("claude-fable-5-2".to_owned());
+        let updated = db
+            .agent_type_upsert(Some(&created.id), &declared)
+            .await
+            .expect("control: the same update giving the model");
+        assert_eq!(updated.declaration.model, "claude-fable-5-2");
     }
 
     /// A database opened fresh has the table, empty.

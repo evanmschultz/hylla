@@ -1,5 +1,5 @@
 //! Gate: the normative docs (the constitution's §1, §4 and §10 detail files and
-//! the plan) state the founding ingest model as DL-348 rules it,
+//! the plan) state the founding ingest model as the developer ruled it,
 //! credit where it comes from, and carry none of the wording it superseded.
 //!
 //! WHY: the constitution summarizes rulings, and a summary loses clauses silently
@@ -184,7 +184,7 @@ const REQUIRED: &[Clause] = &[
     ),
 ];
 
-/// Wording DL-348 superseded. Its return is a regression, whatever surrounds it.
+/// Wording the founding ruling superseded. Its return is a regression, whatever surrounds it.
 const FORBIDDEN: &[Clause] = &[
     c(
         ARCH,
@@ -258,14 +258,14 @@ pub fn check(workspace_root: &Path) -> Result<()> {
         return Ok(());
     }
     eprintln!(
-        "\x1b[31mdoc-foundation: the docs have drifted from DL-348 ({} problem(s)):\x1b[0m",
+        "\x1b[31mdoc-foundation: the docs have drifted from the founding ingest model ({} problem(s)):\x1b[0m",
         problems.len()
     );
     for p in &problems {
         eprintln!("  {p}");
     }
     bail!(
-        "normative docs disagree with DL-348 — correct the doc, never the clause list, unless a newer DL supersedes it"
+        "normative docs disagree with the founding ingest model — correct the doc, never the clause list, unless a newer ruling of the developer supersedes it"
     )
 }
 

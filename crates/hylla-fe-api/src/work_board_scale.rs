@@ -1309,7 +1309,8 @@ fn print_marks(old: usize, folder: bool, samples: &[f64]) {
 }
 
 /// The mark a reader polls looks at a lock only for a session within the
-/// window that no record holds, so sessions bound long ago add no lock look.
+/// window or one a record holds, and for each default, so sessions bound long
+/// ago with no record add no lock look.
 /// This prints the poll's median time with and without a lock folder, before
 /// and after many old sessions are bound; it judges no time. What holds by
 /// design is checked: old sessions change neither the mark nor whom the

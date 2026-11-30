@@ -186,13 +186,15 @@ fn tsc_check(root: &Path) -> Result<String, String> {
     }
 }
 
+/// The interpreter the lint steps run, found as they find it.
 fn python_check(root: &Path) -> Result<String, String> {
-    let pin = &crate::ci_job::PYTHON;
-    match version_of(root, "python3", &["--version"]) {
-        Some(v) if crate::ci_job::probe(root, &pin.probe) => Ok(v),
-        Some(v) => Err(format!("python3 reports `{v}`; {}", pin.hint)),
-        None => Err(pin.hint.to_owned()),
-    }
+    crate::pinned_python::pinned(root).map(|found| {
+        format!(
+            "CPython {} at {}",
+            crate::ci_job::PYTHON_PIN,
+            found.program.display()
+        )
+    })
 }
 
 fn on_path(names: &[&str], hint: &str) -> Result<String, String> {
@@ -247,7 +249,7 @@ pub fn checks(root: &Path) -> Vec<Check> {
         req("node (app/package.json engines)", node_check(root)),
         req("pnpm (app/package.json packageManager)", pnpm_check(root)),
         req("TypeScript 7 (`tsc --version`)", tsc_check(root)),
-        req("python3, the pinned guard-suite Python", python_check(root)),
+        req("the pinned guard-suite CPython", python_check(root)),
         req(
             "rust-analyzer",
             version_of(root, "rust-analyzer", &["--version"])

@@ -54,9 +54,9 @@ use xtask::heavy_queue::fixture_runner::{
     CHECK_CARGO_CONFIG, FixtureJob, FixtureRunner, Layout, Tool, check_digest, is_uncertain,
     sha256_file,
 };
-use xtask::heavy_queue::identity::{Credential, Issuer};
+use xtask::heavy_queue::identity::Issuer;
 use xtask::heavy_queue::lock_slots::{LockSlots, Probe};
-use xtask::heavy_queue::protocol::{self, Client, Op, Reply};
+use xtask::heavy_queue::protocol::{self, Client, Op, Reply, Requester};
 use xtask::heavy_queue::request::{Facts, JobEnv, JobsCap, Request};
 use xtask::heavy_queue::service::{
     self, FactsReader, Hold, Parts, Runner, Service, Slots, TakeError,
@@ -178,20 +178,16 @@ fn reviewed_digests() -> (String, String) {
     )
 }
 
-/// The service config under the owned folder `base`, with `tables` as its holder and notice
-/// tables, the pinned rustc in its `fixture_rustc` key and the reviewed digests beside it.
-fn service_config(base: &Path, tables: &str) -> Config {
+/// The service config under the owned folder `base`, with the pinned rustc in its
+/// `fixture_rustc` key and the reviewed digests beside it. No lane is named: each is known by
+/// its own folder.
+fn service_config(base: &Path) -> Config {
     let (rustc_sha256, cargo_sha256) = reviewed_digests();
-    config_with_digests(base, tables, &rustc_sha256, &cargo_sha256)
+    config_with_digests(base, &rustc_sha256, &cargo_sha256)
 }
 
 /// [`service_config`] with the given digests in its `fixture_*_sha256` keys.
-fn config_with_digests(
-    base: &Path,
-    tables: &str,
-    rustc_sha256: &str,
-    cargo_sha256: &str,
-) -> Config {
+fn config_with_digests(base: &Path, rustc_sha256: &str, cargo_sha256: &str) -> Config {
     let rustc = pinned_rustc();
     let rustc = rustc.to_str().expect("the pinned rustc path is UTF-8");
     assert!(
@@ -211,8 +207,8 @@ fn config_with_digests(
          fixture_rustc = \"{rustc}\"\n\
          fixture_rustc_sha256 = \"{rustc_sha256}\"\n\
          fixture_cargo_sha256 = \"{cargo_sha256}\"\n\
-         ci_jobs = [\"lint\"]\n\n\
-         {tables}",
+         ci_jobs = [\"lint\"]\n\
+         lane_notice_card = \"lanes-card\"\n",
         base = base.display(),
     );
     Config::parse(&text).unwrap()
@@ -307,7 +303,7 @@ impl Prepared {
     /// returned so it lives as long as the fixture.
     fn alone() -> (Self, TempDir) {
         let (state, base) = state_folder();
-        let config = service_config(&base, "[holders]\n\n[notices]\n");
+        let config = service_config(&base);
         (Self::with_body(&config, GOOD_BODY), state)
     }
 
@@ -459,6 +455,11 @@ impl FactsReader for LaneFacts {
             .clone()
             .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
             .ok_or_else(|| "the checkout does not resolve".to_string());
+        // The harness's lanes are canonical worktree paths, so each resolves to itself.
+        let bound = checkout
+            .clone()
+            .filter(|c| self.worktrees.contains(c))
+            .ok_or_else(|| "is named by no worktree admin folder of this repository".into());
         Facts {
             main_checkout: self.main.clone(),
             checkout,
@@ -466,19 +467,19 @@ impl FactsReader for LaneFacts {
             gate_marked: false,
             build_folder,
             build_folder_is_dir,
+            // No Tauri crate is read, so a Tauri run is denied.
+            tauri_crates: Vec::new(),
             config_jobs: Ok(JobsCap {
                 jobs: 6,
                 from: PathBuf::from(".hylla/cargo-build.toml"),
             }),
             unreadable: Vec::new(),
+            identity_unreadable: false,
             service_env,
             job,
-            // The harness configures canonical lane paths, so each resolves to itself.
-            bound: config
-                .holders
-                .get(&request.holder)
-                .cloned()
-                .ok_or_else(|| "is not in the config's [holders]".to_string()),
+            // No playwright program is read, so a playwright run is denied.
+            playwright: Err("not read".into()),
+            bound,
             holder_unproven: None,
             // The fixture runner starts only its dependency-free fixture job.
             dependency_inputs: Ok(()),
@@ -493,7 +494,6 @@ struct Fixture {
     slots: Arc<RecordedSlots>,
     config: Config,
     lanes: BTreeMap<String, PathBuf>,
-    creds: BTreeMap<String, Credential>,
     prepared: Prepared,
     /// The service state, with the run output and the lock root; `None` once kept on disk by
     /// [`Fixture::keep_folders`].
@@ -514,23 +514,14 @@ impl Fixture {
         fs::create_dir_all(&locks).unwrap();
         let issuer = Arc::new(TestIssuer::new());
         let mut lanes = BTreeMap::new();
-        let mut creds = BTreeMap::new();
-        let mut holder_lines = String::new();
-        let mut notice_tables = String::new();
+        // A lane's folder name is its holder.
         for holder in ["ada", "bo"] {
-            let lane = base.join("lanes").join(format!("wt-{holder}"));
+            let lane = base.join("lanes").join(holder);
             fs::create_dir_all(&lane).unwrap();
-            fs::create_dir_all(disk.join(format!("hylla-build-wt-{holder}"))).unwrap();
-            holder_lines.push_str(&format!("{holder} = \"{}\"\n", lane.display()));
-            notice_tables.push_str(&format!(
-                "[notices.{holder}]\nsession = \"{holder}-session\"\ncard = \"lane-{holder}\"\n\n"
-            ));
+            fs::create_dir_all(disk.join(format!("hylla-build-{holder}"))).unwrap();
             lanes.insert(holder.to_string(), lane);
-            let session = format!("{holder}-requester");
-            creds.insert(holder.to_string(), issuer.issue(&session, holder).unwrap());
         }
-        let tables = format!("[holders]\n{holder_lines}\n{notice_tables}");
-        let config = service_config(&base, &tables);
+        let config = service_config(&base);
         assert_eq!(config.disk, disk);
         let prepared = Prepared::with_body(&config, body);
         let socket = config.state_dir.join(service::SOCKET_FILE);
@@ -567,7 +558,6 @@ impl Fixture {
             slots,
             config,
             lanes,
-            creds,
             prepared,
             state: Some(state),
         }
@@ -591,8 +581,6 @@ impl Fixture {
 
     fn submit(&self, holder: &str, key: &str) -> RunId {
         let op = Op::Submit {
-            credential: self.creds[holder].clone(),
-            holder: holder.into(),
             key: key.into(),
             checkout: self.lanes[holder].clone(),
             argv: CHECK.iter().map(|a| a.to_string()).collect(),
@@ -606,7 +594,12 @@ impl Fixture {
 
     fn wait(&self, holder: &str, id: RunId) -> Reply {
         self.client()
-            .wait(&self.creds[holder], id, Some(BUILD_LIMIT_SECS), |_| {})
+            .wait(
+                &Requester::Checkout(self.lanes[holder].clone()),
+                id,
+                Some(BUILD_LIMIT_SECS),
+                |_| {},
+            )
             .unwrap()
     }
 
@@ -867,8 +860,7 @@ fn a_wrong_reviewed_digest_in_the_config_makes_no_job() {
         (rustc_sha256.as_str(), wrong.as_str(), cargo.as_str()),
     ] {
         let (_state, base) = state_folder();
-        let tables = "[holders]\n\n[notices]\n";
-        let config = config_with_digests(&base, tables, rustc_digest, cargo_digest);
+        let config = config_with_digests(&base, rustc_digest, cargo_digest);
         let tmp = tempfile::Builder::new().prefix("hqfx").tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let run = root.join("a").join("run");

@@ -2454,6 +2454,7 @@ async fn a_refused_call_asks_nothing_and_a_call_that_changes_nothing_needs_no_ye
     for tool in [
         "hylla_card_create",
         "hylla_terminal_close",
+        "hylla_agent_launch",
         "hylla_settings_request",
     ] {
         let smuggled = serve.call(

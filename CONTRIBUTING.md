@@ -16,7 +16,7 @@ doesn't fit the roadmap.
 ## Ground rules
 
 - **One PR = one logical change.** Only change what's needed; no drive-by refactors.
-- **Writing style: ASD-STE100, about 80% (DL-623 item 3, DL-672).** Short sentences, one idea
+- **Writing style: ASD-STE100, about 80%.** Short sentences, one idea
   each, common words, active voice. Formal compliance is not claimed.
 - **Core-subsystem changes must add an invariant-locking test.** The most common way a PR breaks
   Hylla is a local fix with global blast radius — storage `apply()`/versioning, GDD region
@@ -25,7 +25,7 @@ doesn't fit the roadmap.
 - **No behavioral mocks.** Storage paths test against real embedded SQLite; parsing against real
   bage; fixtures are real data. Fakes only as real-data providers or observation-only spies.
 - **Docstrings are mandatory and dense.** Every public item gets rustdoc (TSDoc in `app/`):
-  short sentences in our about-80% ASD-STE100 style (DL-672), why > what, zero filler. Missing or
+  short sentences in our about-80% ASD-STE100 style, why > what, zero filler. Missing or
   padded docstrings both fail review.
 - **DEPENDENCIES ARE THE MAINTAINER'S. A contributor never adds, updates, downgrades or removes
   one.**
@@ -73,7 +73,7 @@ doesn't fit the roadmap.
 - Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest and the storage contract
   suite are blocking. **The 70% coverage floor is NOT one of them locally**: with `cargo-llvm-cov`
   absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The weekly
-  `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured DL-111
+  `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured
   regression tripwire: its command may be red until the result is diagnosed and either fixed
   or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a
   permanent veto on required capability.
@@ -102,7 +102,7 @@ exec "$tracked" "$@"
 - Do not set `core.hooksPath` instead: git reads one hooks dir, so pointing it at `.githooks/`
   turns off every other hook in the clone.
 - The shim fails loud when the tracked hook is missing, so a commit is never silently unchecked.
-- There is no pre-push hook to install. Push after the local gate passes (`docs/constitution/gate.md` §2.1).
+- There is no pre-push hook to install. Push after the local gate passes (`docs/constitution/gate.md`, "Pre-push gate recipe").
 - A clone set up before the pre-push hook was retired may still hold its shim at
   `<git common dir>/hooks/pre-push`, which starts `# hylla-xtask-pre-push-shim`. It runs the
   deleted `.githooks/pre-push`, so every plain `git push` fails. Its own advice,
@@ -112,8 +112,9 @@ exec "$tracked" "$@"
 
 ## Run CI locally
 
-Every hosted CI job is a `cargo xtask ci-job <job>` entry point, and the workflow calls that same
-command, so a local green is the CI result without spending runner minutes. Run it before you push.
+Hosted CI runs only the format check and the dependency scans, and holds no merge. Every check is a
+`cargo xtask ci-job <job>` entry point, and the local gate is what a merge waits for. Run it before
+you push.
 
 - `cargo xtask doctor` — prints `OK` or `MISSING` for each tool the local CI needs, each miss with
   its install command, and a closing `DOCTOR_RESULT:` line. It exits non-zero only when a
@@ -122,7 +123,7 @@ command, so a local green is the CI result without spending runner minutes. Run 
   declares them, TypeScript 7, the pinned `python3` (3.14.10), rust-analyzer, gopls and
   basedpyright.
   OPTIONAL items are cargo-llvm-cov (weekly coverage), and Docker plus act (only Linux-only
-  changes need them, and `ci-job pre-push` stops and says so when they are missing).
+  changes need them).
 - `cargo xtask ci-job list` — the jobs: `lint`, `frontend-static`, `test`, `tauri-suites`, and
   `coverage` (weekly, by name only).
 - `cargo xtask ci-job all` — every per-push job. Prints PASS/FAIL per job, ends with a
@@ -131,20 +132,8 @@ command, so a local green is the CI result without spending runner minutes. Run 
   changes against `<rev>` (default: the upstream merge-base, or `origin/main`), on your working
   tree. `tauri-suites` is skipped only when every changed path is on the short list of paths known
   not to affect it (`TAURI_UNAFFECTED` in `xtask/src/ci_job.rs`); anything else runs it.
-- `cargo xtask ci-job pre-push` reads git's pre-push ref list on stdin; no git hook runs it. It
-  checks out exactly the commit being pushed, installs the frontend dependencies there, and runs
-  `ci-job changed` from that checkout.
-  Untracked, ignored and uncommitted files never reach it, so they cannot make a push look green.
-  - The checkout is ONE reused git worktree, `hylla-prepush/checkout` under the declared scratch
-    root (otherwise the system temp dir). Each push moves it with `git checkout --force` and
-    `git clean -ffdx`, so only the files that changed are rewritten and only the crates they
-    touch rebuild. It builds into its own `hylla-prepush/target*`, never your target dir.
-  - A second push while one is running takes a temporary worktree instead, removed afterwards,
-    and rebuilds everything.
-  - A push leases `hylla-prepush/` while it runs. `python3 -B .claude/tools/reap.py sweep`
-    deletes it once it is idle, and the next push rebuilds it.
 - Linux-only changes also run the Linux jobs (`lint`, `test`, `frontend-static`) in
-  [act](https://nektos.github.io/act/) from `ci-job pre-push`: any change under `.github/`, any path with a
+  [act](https://nektos.github.io/act/): any change under `.github/`, any path with a
   `linux` directory component, and any file containing `target_os = "linux"`. The exact act
   arguments are `act_args` in `xtask/src/act.rs`: the host's own container architecture
   (`XTASK_ACT_ARCH` overrides it), and a container that mirrors a hosted runner — non-root user
@@ -156,10 +145,8 @@ command, so a local green is the CI result without spending runner minutes. Run 
 - act runs share one Linux build cache (the `hylla-lin-target` Docker volume), so they run one
   at a time on a host, under a lock file in the declared scratch root (`CASCADE_SCRATCH_ROOT`,
   checked by `.claude/tools/reap.py root`). With no declared root, the act jobs fail and say so.
-  - Only `ci-job pre-push`'s reused checkout keeps its build of our crates there, and only while
-    a push holds it: cargo then rebuilds only what the push changed.
-  - A job from any other checkout, your working tree included, removes our crates' builds first,
-    every job. Cargo cannot see an edit made while a job runs, so an old build could pass it.
+  - A job removes our crates' builds first, every job. Cargo cannot see an edit made while a
+    job runs, so an old build could pass it.
   - `XTASK_ACT_LOCK_WAIT_SECS` sets how long a run waits for another run to finish. Not set, a
     run that finds the lock taken fails at once.
   - Tooling variables are named `XTASK_…`, never `HYLLA_…`: Hylla reads every `HYLLA_…` variable
@@ -174,10 +161,8 @@ command, so a local green is the CI result without spending runner minutes. Run 
   command.
 - The lint job fails if two tracked paths differ only by letter case: a case-insensitive checkout
   (the macOS and Windows default) keeps only one of them.
-- `tauri-suites` needs macOS. On another OS it prints a SKIP that names why, and hosted CI still
-  runs it.
-- Hosted CI runs every job on every push, so a check skipped locally still fails the pull request,
-  just later.
+- `tauri-suites` needs macOS. On another OS it prints a SKIP that names why.
+- Hosted CI builds nothing and runs no test, so a check skipped locally runs nowhere else.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 
@@ -261,7 +246,7 @@ that fails when it did not.
 
 - Today, when a node's dependency changes, the node gets a new summary even if its own bytes did
   not change, and so does everything above it, up to the artifact. This costs model calls.
-- This is interim until the summary checker design (DL-666 item 5, DL-667, DL-668) is ruled and
+- This is interim until the summary checker design is ruled and
   built. A declared checker will judge whether a summary is still valid. It returns a verdict, a
   confidence and evidence. A summary is reused only on a confident "still valid".
 - We want help with the checker's design: how to test it for false "still valid" verdicts.

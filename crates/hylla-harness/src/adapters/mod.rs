@@ -821,6 +821,7 @@ pub(crate) mod support {
             cwd,
             timeout_ms: profile.timeout_ms,
             transcript: run.transcript(),
+            output: crate::spawn::TranscriptOptions::default(),
         }
     }
 

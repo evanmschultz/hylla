@@ -847,7 +847,7 @@ fn generated_files_carry_no_source_or_rule_id_while_the_document_does() {
     )
     .unwrap()
     .into_std_path_buf();
-    // The oracle can tell: every rule carries a source, and the full renderers print it.
+    // The oracle can tell: every rule carries a source, and the full renderers print each id.
     let rules = doc
         .constitutions
         .iter()
@@ -856,9 +856,8 @@ fn generated_files_carry_no_source_or_rule_id_while_the_document_does() {
     for r in rules {
         assert!(!r.source.trim().is_empty(), "{}", r.id);
     }
-    assert!(shared_md(&doc).contains("Source:"));
     assert!(shared_md(&doc).contains("(rule shared-a)"));
-    assert!(skill_md(&doc.skills[2]).contains("Source:"));
+    assert!(skill_md(&doc.skills[2]).contains("(rule "));
 
     let mut generated = files_under(&home.join(".claude/skills"));
     generated.push((

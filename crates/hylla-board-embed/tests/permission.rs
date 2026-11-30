@@ -4,7 +4,7 @@ mod support;
 
 use hylla_board_embed::{PieceNow, Turn};
 use pretty_assertions::assert_eq;
-use support::{Rig, node};
+use support::{Rig, node, settings};
 
 #[tokio::test]
 async fn a_piece_made_private_or_deleted_after_selection_never_reaches_the_model() {
@@ -24,15 +24,10 @@ async fn a_piece_made_private_or_deleted_after_selection_never_reaches_the_model
 
     assert_eq!(rig.model.texts(), vec![vec!["open".to_owned()]]);
     assert_eq!(rig.published(), vec![vec!["open".to_owned()]]);
-    assert_eq!(
-        rig.store.row().defers,
-        vec![(node("private"), 120_000), (node("deleted"), 120_000)]
-    );
+    assert_eq!(rig.store.row().defers, vec![(node("private"), 120_000)]);
+    assert_eq!(rig.store.row().gone, vec![node("deleted")]);
     assert_eq!(rig.store.row().failures, vec![]);
-    assert_eq!(
-        rig.tries(),
-        vec![("private".to_owned(), 0), ("deleted".to_owned(), 0)]
-    );
+    assert_eq!(rig.tries(), vec![("private".to_owned(), 0)]);
     assert_eq!(
         turn,
         Turn::Published {
@@ -194,7 +189,7 @@ async fn the_loop_sleeps_between_model_calls_while_the_revision_after_the_call_f
 }
 
 #[tokio::test]
-async fn pieces_read_as_gone_are_deferred_so_the_pieces_behind_them_are_reached() {
+async fn pieces_read_as_gone_lose_their_queue_rows() {
     let rig = Rig::new();
     let gone: Vec<String> = (0..10).map(|n| format!("gone{n}")).collect();
     for (n, name) in (1..).zip(&gone) {
@@ -206,17 +201,176 @@ async fn pieces_read_as_gone_are_deferred_so_the_pieces_behind_them_are_reached(
     let mut worker = rig.worker("w1");
 
     let first = worker.turn().await;
-    worker.turn().await;
-    worker.turn().await;
+    let second = worker.turn().await;
+    let third = worker.turn().await;
 
     assert_eq!(first, Turn::NothingSent { held: 0, gone: 10 });
+    assert!(
+        matches!(second, Turn::Published { embedded: 2, .. }),
+        "{second:?}"
+    );
+    assert_eq!(third, Turn::Idle { wait_ms: 10_000 });
     assert_eq!(
         rig.published(),
         vec![vec!["behind1".to_owned(), "behind2".to_owned()]]
     );
-    let deferred: Vec<_> = gone.iter().map(|name| (node(name), 120_000)).collect();
-    assert_eq!(rig.store.row().defers, deferred);
+    let removed: Vec<_> = gone.iter().map(|name| node(name)).collect();
+    assert_eq!(rig.store.row().gone, removed);
+    assert_eq!(rig.store.row().queue.len(), 0, "no gone row is left");
+    assert_eq!(rig.store.row().defers, vec![]);
     assert_eq!(rig.store.row().failures, vec![]);
+}
+
+#[tokio::test]
+async fn a_page_sets_its_pieces_aside_in_one_store_call() {
+    let rig = Rig::new();
+    for (n, name) in (1..).zip(["a", "b", "c"]) {
+        rig.piece(name, n);
+        rig.pieces.change(
+            name,
+            PieceNow::Held {
+                reason: "private column".to_owned(),
+            },
+        );
+    }
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(turn, Turn::NothingSent { held: 3, gone: 0 });
+    let calls = rig.log.store_calls();
+    assert_eq!(
+        calls.iter().filter(|call| *call == "set_aside").count(),
+        1,
+        "{calls:?}"
+    );
+    assert_eq!(
+        rig.store.row().defers,
+        vec![
+            (node("a"), 120_000),
+            (node("b"), 120_000),
+            (node("c"), 120_000)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_page_with_nothing_to_set_aside_makes_no_set_aside_call() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+
+    rig.worker("w1").turn().await;
+
+    assert_eq!(rig.published(), vec![vec!["a".to_owned()]]);
+    let calls = rig.log.store_calls();
+    assert!(!calls.iter().any(|call| call == "set_aside"), "{calls:?}");
+}
+
+fn parked() -> PieceNow {
+    PieceNow::Parked {
+        reason: "comments are not embedded".to_owned(),
+    }
+}
+
+fn piece_reads(rig: &Rig) -> usize {
+    rig.log
+        .entries()
+        .iter()
+        .filter(|entry| *entry == "pieces.read")
+        .count()
+}
+
+#[tokio::test]
+async fn a_parked_piece_is_not_read_again_until_the_switch_turns_on() {
+    let rig = Rig::new();
+    rig.piece("c", 1);
+    rig.pieces.change("c", parked());
+    rig.pieces.row().parked_lifted = false;
+    let mut worker = rig.worker("w1");
+
+    let first = worker.turn().await;
+    rig.timer.advance(10 * settings().held_wait_ms);
+    let mut later = Vec::new();
+    for _ in 0..3 {
+        later.push(worker.turn().await);
+    }
+
+    assert_eq!(first, Turn::NothingSent { held: 1, gone: 0 });
+    assert_eq!(piece_reads(&rig), 1, "read once: {later:?}");
+    assert!(
+        later
+            .iter()
+            .all(|turn| !matches!(turn, Turn::NothingSent { .. } | Turn::Published { .. })),
+        "{later:?}"
+    );
+    assert_eq!(later.last(), Some(&Turn::Idle { wait_ms: 10_000 }));
+    assert_eq!(rig.store.row().parked, vec![node("c")]);
+    assert_eq!(rig.store.row().defers, vec![]);
+    let calls = rig.log.store_calls();
+    assert!(!calls.iter().any(|call| call == "unpark"), "{calls:?}");
+
+    rig.pieces.row().parked_lifted = true;
+    rig.pieces.change(
+        "c",
+        PieceNow::Allowed {
+            text: "c".to_owned(),
+            fingerprint: support::fingerprint(1),
+        },
+    );
+    let woken = worker.turn().await;
+
+    assert_eq!(rig.store.row().unparks, 1);
+    assert!(
+        matches!(woken, Turn::Published { embedded: 1, .. }),
+        "{woken:?}"
+    );
+    assert_eq!(rig.published(), vec![vec!["c".to_owned()]]);
+}
+
+#[tokio::test]
+async fn a_piece_parked_right_before_the_send_is_parked_and_not_sent() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    rig.pieces.row().parked_lifted = false;
+    let mut fired = false;
+    rig.pieces.row().on_read = Some(Box::new(move |read, row| {
+        if !fired && *read == node("b") {
+            fired = true;
+            row.pieces.insert(node("a"), parked());
+            row.revision += 1;
+        }
+    }));
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(rig.model.texts(), vec![vec!["b".to_owned()]]);
+    assert_eq!(rig.published(), vec![vec!["b".to_owned()]]);
+    assert_eq!(rig.store.row().parked, vec![node("a")]);
+    assert_eq!(rig.store.row().defers, vec![]);
+    let a = rig.store.row().queue[0].clone();
+    assert_eq!((a.node_id, a.next_try_ms), (node("a"), support::PARKED));
+    assert!(
+        matches!(
+            turn,
+            Turn::Published {
+                embedded: 1,
+                held: 1,
+                ..
+            }
+        ),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn with_the_switch_on_and_nothing_parked_a_turn_wakes_nothing() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+
+    assert_eq!(rig.store.row().unparks, 0, "no write");
 }
 
 #[tokio::test]

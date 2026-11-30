@@ -1425,7 +1425,7 @@ fn declared_run(name: &str) -> Value {
 fn agent_type(name: &str) -> Value {
     json!({
         "name": name, "constitutions": ["shared"], "lagom_limit": "builder",
-        "profile": "start-builder", "prompt_parts": ["role"], "skills": ["build"],
+        "profile": "", "prompt_parts": ["role"], "skills": ["build"],
         "naming_rule": "builder-{n}", "start_folder_rule": "copy the ignored files",
         "working_folder_rule": "lanes/wt-{name}",
     })

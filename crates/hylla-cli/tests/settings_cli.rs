@@ -957,7 +957,26 @@ async fn the_board_aliases_are_read_set_and_reset() {
 fn an_unknown_key_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let stderr = refused(dir.path(), "notfy", "{}");
-    assert!(stderr.contains("not a settings row"), "{stderr}");
+    assert!(stderr.contains("`notfy` is not a settings row"), "{stderr}");
+}
+
+/// A key that names no row and holds key-like text is refused by `get` and by `set` without
+/// the text being shown: the fixed label `<key>` stands for it.
+///
+/// Red: in `classify` in `crates/hylla-cli/src/cmd/settings.rs`, in the last `bail!`, change
+/// `settings_key_shown(key),` to `key,`.
+#[test]
+fn an_unknown_key_that_holds_key_like_text_is_refused_and_never_shown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+    for args in [
+        vec!["get", typed.as_str()],
+        vec!["set", typed.as_str(), "{}"],
+    ] {
+        let said = failed_output(dir.path(), &args);
+        assert!(!said.contains(&typed), "{said}");
+        assert!(said.contains("`<key>` is not a settings row"), "{said}");
+    }
 }
 
 /// The language-server session bounds are read, set field by field and reset
@@ -1169,4 +1188,701 @@ async fn the_session_pool_is_set_by_field_and_a_row_missing_one_is_repaired() {
             query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
         })
     );
+}
+
+/// What `hylla settings` with `args` wrote to both streams, after it failed.
+fn failed_output(data_dir: &Path, args: &[&str]) -> String {
+    let out = hylla(data_dir)
+        .arg("settings")
+        .args(args)
+        .output()
+        .expect("run hylla settings");
+    assert!(!out.status.success(), "{args:?} must fail");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// What a `set` that succeeds says to a person.
+fn said_by_set(data_dir: &Path, key: &str, value: &str) -> String {
+    let out = try_settings_set(data_dir, key, value);
+    assert!(
+        out.status.success(),
+        "{key}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A start component's key whose name part holds key-like text, made up for this test.
+fn key_like_component_key() -> (String, String) {
+    let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+    (format!("start_components/{typed}"), typed)
+}
+
+/// A refused `set` of a start component never shows key-like text typed in the key's name
+/// part: a fixed label stands for the key. A refused set of a real component names its key.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm's start
+/// component branch, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_set_of_a_start_component_never_shows_key_like_text_in_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let (key, typed) = key_like_component_key();
+    let value = json!({ "words": [[{ "text": "claude" }]] }).to_string();
+    let said = failed_output(data, &["set", key.as_str(), value.as_str()]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("refused `start_components/<name>`"), "{said}");
+
+    let real = "start_components/claude-program";
+    let breaks = json!({ "words": [[{ "text": "-oops" }]] }).to_string();
+    let said = failed_output(data, &["set", real, breaks.as_str()]);
+    assert!(
+        said.contains("refused `start_components/claude-program`"),
+        "{said}"
+    );
+}
+
+/// A failed `get` of a start component never shows key-like text typed in the key's name
+/// part. A failed get of a well-named component that does not exist names its key.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Get` arm, change
+/// `format!("read \`{}\`", settings_key_shown(&key))` to `format!("read \`{key}\`")`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_get_of_a_start_component_never_shows_key_like_text_in_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let (key, typed) = key_like_component_key();
+    let said = failed_output(data, &["get", key.as_str()]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("read `start_components/<name>`"), "{said}");
+
+    let said = failed_output(data, &["get", "start_components/no-such-component"]);
+    assert!(
+        said.contains("read `start_components/no-such-component`"),
+        "{said}"
+    );
+}
+
+/// A `set` of a start component from a file that cannot be read never shows key-like text
+/// typed in the key's name part.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, where the
+/// file is read, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
+#[test]
+fn a_set_from_an_unreadable_file_never_shows_key_like_text_in_a_start_component_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (key, typed) = key_like_component_key();
+    let missing = dir.path().join("no-such-file.json");
+    let missing = missing.to_str().expect("utf8");
+    let said = failed_output(dir.path(), &["set", key.as_str(), "--file", missing]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("for `start_components/<name>`"), "{said}");
+}
+
+/// A start component is read and set by its key: `set` stores the words through the store's
+/// own checks and `get` prints them back whole, in the shape `set` takes. A set says whether
+/// it made the component, replaced it, or changed nothing. A set that would
+/// break a start profile that names the component is refused, names that profile, and writes
+/// nothing.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, change
+/// `if let Some(name) = key.strip_prefix(START_COMPONENT_KEY_PREFIX) {` to
+/// `if let Some(name) = key.strip_prefix("no such prefix/") {`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_component_is_set_and_read_back_by_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let key = "start_components/claude-program";
+    let wrapped = json!({ "words": [[{ "text": "ful" }], [{ "text": "claude" }]] });
+    let value = wrapped.to_string();
+    let set = json_out(data, &["set", key, value.as_str()]);
+    assert_eq!(set["stored"], wrapped, "{set}");
+    assert_eq!(set["made"], json!(false), "{set}");
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], wrapped, "{got}");
+
+    let own = "start_components/my-program";
+    let set = json_out(data, &["set", own, value.as_str()]);
+    assert_eq!(set["made"], json!(true), "{set}");
+    let got = json_out(data, &["get", own]);
+    assert_eq!(got["row"], wrapped, "{got}");
+    let said = said_by_set(data, own, value.as_str());
+    assert!(
+        said.starts_with("no change to start_components/my-program: "),
+        "{said}"
+    );
+    let other = json!({ "words": [[{ "text": "claude" }]] });
+    let said = said_by_set(data, own, &other.to_string());
+    assert!(
+        said.starts_with("replaced start_components/my-program: "),
+        "{said}"
+    );
+    let line = format!("  words: {} -> {}", wrapped["words"], other["words"]);
+    assert!(said.lines().any(|l| l == line), "{said}");
+    let set = json_out(data, &["set", own, value.as_str()]);
+    assert_eq!(set["previous"], other, "{set}");
+    assert_eq!(
+        set["changes"],
+        json!([{ "field": "words", "old": other["words"], "new": wrapped["words"] }]),
+        "{set}"
+    );
+
+    let breaks = json!({ "words": [[{ "text": "-oops" }]] }).to_string();
+    let stderr = refused(data, key, &breaks);
+    assert!(stderr.contains("\"claude-code\""), "{stderr}");
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], wrapped, "a refusal wrote nothing: {got}");
+}
+
+/// A start profile's key whose name part holds key-like text, made up for this test.
+fn key_like_profile_key() -> (String, String) {
+    let typed = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+    (format!("start_profiles/{typed}"), typed)
+}
+
+/// A refused `set` of a start profile never shows key-like text typed in the key's name part:
+/// a fixed label stands for the key. A refused set of a real profile names its key.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm's start
+/// profile branch, change `let shown = settings_key_shown(&key);` to `let shown = &key;`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_set_of_a_start_profile_never_shows_key_like_text_in_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let (key, typed) = key_like_profile_key();
+    let place = json!({ "component": "claude-program", "optional": false });
+    let declared = json!({ "before_text": "", "components": [&place] });
+    let value = declared.to_string();
+    let said = failed_output(data, &["set", key.as_str(), value.as_str()]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("refused `start_profiles/<name>`"), "{said}");
+
+    let real = "start_profiles/claude-code";
+    let declared = json!({ "before_text": "export A=1", "components": [&place] });
+    let shell = declared.to_string();
+    let said = failed_output(data, &["set", real, shell.as_str()]);
+    assert!(
+        said.contains("refused `start_profiles/claude-code`"),
+        "{said}"
+    );
+}
+
+/// A failed `get` of a start profile never shows key-like text typed in the key's name part.
+/// A failed get of a well-named profile that does not exist names its key.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Get` arm's start
+/// profile branch, change `format!("read \`{}\`", settings_key_shown(&key))` to
+/// `format!("read \`{key}\`")`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_get_of_a_start_profile_never_shows_key_like_text_in_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let (key, typed) = key_like_profile_key();
+    let said = failed_output(data, &["get", key.as_str()]);
+    assert!(!said.contains(&typed), "{said}");
+    assert!(said.contains("read `start_profiles/<name>`"), "{said}");
+
+    let said = failed_output(data, &["get", "start_profiles/no-such-profile"]);
+    assert!(
+        said.contains("read `start_profiles/no-such-profile`"),
+        "{said}"
+    );
+}
+
+/// A start profile is set and read by its key: `set` makes it through the store's own
+/// checks and says so, `get` prints it back whole, in the shape `set` takes. A set the store refuses
+/// exits non-zero and writes nothing.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Set` arm, change
+/// `if let Some(name) = key.strip_prefix(START_PROFILE_KEY_PREFIX) {` to
+/// `if let Some(name) = key.strip_prefix("no such prefix/") {`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_profile_is_set_and_read_back_by_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let shipped = json_out(data, &["get", "start_profiles/claude-code"]);
+    let mut declaration = shipped["row"].clone();
+    declaration["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-other");
+    let key = "start_profiles/claude-other";
+    let value = declaration.to_string();
+    let said = said_by_set(data, key, value.as_str());
+    assert!(
+        said.starts_with("made start_profiles/claude-other: "),
+        "{said}"
+    );
+    let set = json_out(data, &["set", key, value.as_str()]);
+    assert_eq!(set["stored"], declaration, "{set}");
+    assert_eq!(set["made"], json!(false), "{set}");
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], declaration, "{got}");
+
+    let mut missing = declaration.clone();
+    missing["components"][0]["component"] = json!("no-such-component");
+    let stderr = refused(data, key, &missing.to_string());
+    assert!(stderr.contains("\"no-such-component\""), "{stderr}");
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], declaration, "a refusal wrote nothing: {got}");
+}
+
+/// A set that replaces a stored start profile names each field it changes, with the stored
+/// value and then the new one, read before the write; a field one side lacks shows as unset.
+/// The JSON form carries the replaced row and the same changes.
+///
+/// Red: in `start_row_report` in `crates/hylla-cli/src/cmd/settings.rs`, change
+/// `|previous| field_changes(previous, &set.stored)` to `|_| Vec::new()`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_that_replaces_a_start_profile_shows_each_changed_field_old_then_new() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let shipped = json_out(data, &["get", "start_profiles/claude-code"]);
+    let mut first = shipped["row"].clone();
+    first["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-500000");
+    let key = "start_profiles/claude-other";
+    let said = said_by_set(data, key, &first.to_string());
+    assert!(
+        said.starts_with("made start_profiles/claude-other: "),
+        "{said}"
+    );
+
+    let mut second = first.clone();
+    second["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-733000");
+    let said = said_by_set(data, key, &second.to_string());
+    assert!(
+        said.starts_with("replaced start_profiles/claude-other: "),
+        "{said}"
+    );
+    let line = "  before_text: \"CLAUDE_CONFIG_DIR=$HOME/.claude-500000\" -> \
+                \"CLAUDE_CONFIG_DIR=$HOME/.claude-733000\"";
+    assert!(said.lines().any(|l| l == line), "{said}");
+    assert!(
+        !said.contains("components:"),
+        "an unchanged field is not shown: {said}"
+    );
+
+    let mut third = second.clone();
+    third["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-300000");
+    let set = json_out(data, &["set", key, &third.to_string()]);
+    assert_eq!(set["made"], json!(false), "{set}");
+    assert_eq!(set["stored"], third, "{set}");
+    assert_eq!(set["previous"], second, "{set}");
+    assert_eq!(
+        set["changes"],
+        json!([{
+            "field": "before_text",
+            "old": "CLAUDE_CONFIG_DIR=$HOME/.claude-733000",
+            "new": "CLAUDE_CONFIG_DIR=$HOME/.claude-300000",
+        }]),
+        "{set}"
+    );
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], third, "{got}");
+
+    let mut fourth = third.clone();
+    fourth["model"] = json!("claude-opus-5-5");
+    let said = said_by_set(data, key, &fourth.to_string());
+    assert!(
+        said.lines()
+            .any(|l| l == "  model: unset -> \"claude-opus-5-5\""),
+        "a field the stored row lacks shows as unset: {said}"
+    );
+}
+
+/// A set whose row equals the stored start profile says "no change" and names the key; its
+/// JSON form has no changes and the replaced row equal to the stored one.
+///
+/// Red: in `SettingsReport::human` in `crates/hylla-cli/src/cmd/settings.rs`, change
+/// `} if changes.is_empty() => format!("no change to {key}: {stored}"),` to
+/// `} if false => format!("no change to {key}: {stored}"),`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_of_an_equal_start_profile_says_no_change_and_names_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let key = "start_profiles/claude-code";
+    let shipped = json_out(data, &["get", key])["row"].clone();
+    let said = said_by_set(data, key, &shipped.to_string());
+    assert!(
+        said.starts_with("no change to start_profiles/claude-code: "),
+        "{said}"
+    );
+    assert!(!said.contains(" -> "), "{said}");
+    let set = json_out(data, &["set", key, &shipped.to_string()]);
+    assert_eq!(set["made"], json!(false), "{set}");
+    assert_eq!(set["changes"], json!([]), "{set}");
+    assert_eq!(set["previous"], set["stored"], "{set}");
+}
+
+/// A settings.db under `data` with the shipped start rows, and with `types` the shipped agent
+/// types, whose start profile is `claude-code`. Returns the id of the type `researcher` then.
+async fn seeded(data: &Path, types: bool) -> Option<String> {
+    let db = SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db");
+    db.seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    if !types {
+        return None;
+    }
+    db.seed_default_agent_types()
+        .await
+        .expect("the shipped agent types");
+    let researcher = db
+        .agent_type_get_by_name("researcher")
+        .await
+        .expect("read the type")
+        .expect("the shipped type");
+    Some(researcher.id)
+}
+
+/// Writes `sql` straight into settings.db, for the rows of a project no command here makes.
+fn raw(data: &Path, sql: &str) {
+    let conn = rusqlite::Connection::open(settings_db(data)).expect("open settings.db");
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .expect("a busy timeout");
+    conn.execute_batch(sql).expect("a raw write");
+}
+
+/// A project component `name` of `project`, as a launch's save writes one.
+fn project_component(data: &Path, project: &str, name: &str) {
+    raw(
+        data,
+        &format!(
+            r#"INSERT INTO project_start_components (project, name, words, created_at, updated_at)
+               VALUES ('{project}', '{name}', '[[{{"text":"--verbose"}}]]',
+                   '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"#
+        ),
+    );
+}
+
+/// A project profile `name` of `project` that names the shipped program component.
+fn project_profile(data: &Path, project: &str, name: &str) {
+    raw(
+        data,
+        &format!(
+            r#"INSERT INTO project_start_profiles (project, name, before_text, components,
+                   created_at, updated_at)
+               VALUES ('{project}', '{name}', '',
+                   '[{{"component":"claude-program","optional":false}}]',
+                   '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"#
+        ),
+    );
+}
+
+/// The agent type `type_id` starts with `profile` in `project`.
+fn project_type_profile(data: &Path, project: &str, type_id: &str, profile: &str) {
+    raw(
+        data,
+        &format!(
+            "INSERT INTO project_type_profiles (project, agent_type, profile, updated_at)
+             VALUES ('{project}', '{type_id}', '{profile}', '2026-01-01T00:00:00Z')"
+        ),
+    );
+}
+
+/// A folder that is the root of a git repository, and the key its project's start rows are
+/// held by, as a launch started there finds it.
+fn repository(dir: &Path) -> (std::path::PathBuf, String) {
+    let root = dir.join("repo");
+    std::fs::create_dir_all(root.join(".git")).expect("a .git folder");
+    let key = hylla_runtime::start_scope(root.to_str().expect("utf8"))
+        .project_key()
+        .expect("the folder is in a project")
+        .to_owned();
+    (root, key)
+}
+
+/// `hylla --json settings <args>` run in the folder `here`, which must succeed.
+fn json_in(data_dir: &Path, here: &Path, args: &[&str]) -> Value {
+    let out = hylla(data_dir)
+        .current_dir(here)
+        .arg("--json")
+        .arg("settings")
+        .args(args)
+        .output()
+        .expect("run hylla settings");
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json report")
+}
+
+/// What `hylla settings <args>` run in the folder `here` wrote to both streams, after it
+/// failed.
+fn failed_in(data_dir: &Path, here: &Path, args: &[&str]) -> String {
+    let out = hylla(data_dir)
+        .current_dir(here)
+        .arg("settings")
+        .args(args)
+        .output()
+        .expect("run hylla settings");
+    assert!(!out.status.success(), "{args:?} must fail");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The keys of the rows a `list` report holds.
+fn listed_keys(report: &Value) -> Vec<String> {
+    report["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|r| r["key"].as_str().expect("a key").to_owned())
+        .collect()
+}
+
+/// A start component and a start profile the user made are deleted by their keys, and a get
+/// then says each is not there. A second delete finds nothing and says so. `list` shows the
+/// user's start rows, the shipped ones among them.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Delete` arm, change
+/// `db.start_profile_remove(project.as_deref(), name).await` to
+/// `Ok::<_, hylla_settings::StartRowDeleteError>(true)`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_row_you_made_is_deleted_and_a_get_then_says_it_is_not_there() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    seeded(data, false).await;
+    let shipped = json_out(data, &["get", "start_profiles/claude-code"]);
+    let profile = shipped["row"].to_string();
+    settings_set(data, "start_profiles/mine", &profile);
+    let words = json!({ "words": [[{ "text": "--verbose" }]] }).to_string();
+    settings_set(data, "start_components/my-words", &words);
+    let listed = listed_keys(&json_out(data, &["list"]));
+    for key in [
+        "start_components/my-words",
+        "start_components/claude-program",
+        "start_profiles/mine",
+        "start_profiles/claude-code",
+    ] {
+        assert!(listed.iter().any(|k| k == key), "{key}: {listed:?}");
+    }
+
+    let deleted = json_out(data, &["delete", "start_profiles/mine"]);
+    assert_eq!(deleted["removed"], json!(true), "{deleted}");
+    assert_eq!(deleted["project"], Value::Null, "{deleted}");
+    let said = failed_output(data, &["get", "start_profiles/mine"]);
+    assert!(said.contains("no start profile named \"mine\""), "{said}");
+
+    let deleted = json_out(data, &["delete", "start_components/my-words"]);
+    assert_eq!(deleted["removed"], json!(true), "{deleted}");
+    let said = failed_output(data, &["get", "start_components/my-words"]);
+    assert!(
+        said.contains("no start component named \"my-words\""),
+        "{said}"
+    );
+
+    let again = json_out(data, &["delete", "start_profiles/mine"]);
+    assert_eq!(again["removed"], json!(false), "{again}");
+    let said = failed_output(data, &["delete", "notify"]);
+    assert!(said.contains("is no start row"), "{said}");
+}
+
+/// Each refused delete names who holds the row and writes nothing: a profile an agent type
+/// starts with, a profile a project's choice of a type's profile names, a component a profile
+/// names, a row Hylla ships, and a project's profile a type starts with in that project when the
+/// user's rows hold none of that name.
+///
+/// Red: in `start_profile_remove` in `crates/hylla-settings/src/start_rows/by_key.rs`, in the
+/// `None` arm, delete the line `refuse_named(name.clone(), types, project_types)?;`.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_refused_delete_names_who_holds_the_row_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let researcher = seeded(data, true).await.expect("the researcher's id");
+    let folder = tempfile::tempdir().expect("tempdir");
+    let (repo, project) = repository(folder.path());
+
+    let shipped = json_out(data, &["get", "start_profiles/claude-code"]);
+    let said = failed_output(data, &["delete", "start_profiles/claude-code"]);
+    assert!(
+        said.contains("refused to delete `start_profiles/claude-code`"),
+        "{said}"
+    );
+    assert!(said.contains("\"builder\""), "{said}");
+    assert!(said.contains("\"researcher\""), "{said}");
+    let got = json_out(data, &["get", "start_profiles/claude-code"]);
+    assert_eq!(got["row"], shipped["row"], "a refusal wrote: {got}");
+
+    let program = json!({ "words": [[{ "text": "claude" }]] });
+    settings_set(data, "start_components/my-program", &program.to_string());
+    let mut mine = shipped["row"].clone();
+    mine["components"][0]["component"] = json!("my-program");
+    settings_set(data, "start_profiles/mine", &mine.to_string());
+    let said = failed_output(data, &["delete", "start_components/my-program"]);
+    assert!(said.contains("\"mine\""), "{said}");
+    let got = json_out(data, &["get", "start_components/my-program"]);
+    assert_eq!(got["row"], program, "a refusal wrote: {got}");
+
+    project_type_profile(data, "/gone/project", &researcher, "mine");
+    let said = failed_output(data, &["delete", "start_profiles/mine"]);
+    assert!(said.contains("\"researcher\""), "{said}");
+    assert!(said.contains("/gone/project"), "{said}");
+    let got = json_out(data, &["get", "start_profiles/mine"]);
+    assert_eq!(got["row"], mine, "a refusal wrote: {got}");
+
+    let codex = json_out(data, &["get", "start_profiles/codex"]);
+    let said = failed_output(data, &["delete", "start_profiles/codex"]);
+    assert!(said.contains("Hylla ships"), "{said}");
+    assert!(
+        said.contains("hylla settings reset start_profiles/codex"),
+        "{said}"
+    );
+    let got = json_out(data, &["get", "start_profiles/codex"]);
+    assert_eq!(got["row"], codex["row"], "a refusal wrote: {got}");
+
+    project_profile(data, &project, "project-only");
+    project_type_profile(data, &project, &researcher, "project-only");
+    let said = failed_in(
+        data,
+        &repo,
+        &["delete", "start_profiles/project-only", "--project"],
+    );
+    assert!(said.contains("\"researcher\""), "{said}");
+    let kept = json_in(data, &repo, &["list", "--project"]);
+    assert!(
+        listed_keys(&kept).contains(&"start_profiles/project-only".to_owned()),
+        "a refusal wrote: {kept}"
+    );
+}
+
+/// A project's row is deleted with --project, in a folder of that project, and the user's row
+/// of the same name stays. `list --project` names the project and shows its rows.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/settings.rs`, in the `Delete` arm, change
+/// `Some(folder_project()?)` to `None`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_row_is_deleted_with_project_and_the_users_row_of_that_name_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    seeded(data, false).await;
+    let folder = tempfile::tempdir().expect("tempdir");
+    let (repo, project) = repository(folder.path());
+    let shipped = json_out(data, &["get", "start_profiles/claude-code"]);
+    settings_set(data, "start_profiles/mine", &shipped["row"].to_string());
+    project_profile(data, &project, "mine");
+
+    let listed = json_in(data, &repo, &["list", "--project"]);
+    assert_eq!(listed["project"], json!(project), "{listed}");
+    assert_eq!(listed_keys(&listed), ["start_profiles/mine"], "{listed}");
+
+    let deleted = json_in(data, &repo, &["delete", "start_profiles/mine", "--project"]);
+    assert_eq!(deleted["removed"], json!(true), "{deleted}");
+    assert_eq!(deleted["project"], json!(project), "{deleted}");
+    let listed = json_in(data, &repo, &["list", "--project"]);
+    assert!(listed_keys(&listed).is_empty(), "{listed}");
+    let got = json_out(data, &["get", "start_profiles/mine"]);
+    assert_eq!(got["row"], shipped["row"], "the user's row stays: {got}");
+}
+
+/// `forget` removes every start row of one project and says how many, leaves another
+/// project's rows alone, and refuses a key that holds none. `list` names each project that
+/// keeps start rows, so a gone project's key can be found.
+///
+/// Red: in `project_start_rows_forget_kept` in
+/// `crates/hylla-settings/src/start_rows/by_key.rs`, change `forgotten.rows() == 0` to
+/// `false`.
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_removes_only_that_projects_rows_and_refuses_a_key_that_holds_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    seeded(data, false).await;
+    let folder = tempfile::tempdir().expect("tempdir");
+    let (repo, project) = repository(folder.path());
+    for key in [project.as_str(), "/gone/project"] {
+        project_component(data, key, "words");
+        project_profile(data, key, "mine");
+    }
+    let listed = json_out(data, &["list"]);
+    let projects = listed["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["key"] == json!("start_row_projects"))
+        .expect("the projects listed");
+    let keys = &field(projects, "start_row_projects")["value"];
+    assert!(
+        keys.as_array()
+            .expect("keys")
+            .contains(&json!("/gone/project")),
+        "{keys}"
+    );
+
+    let forgot = json_out(data, &["forget", "--project-key", "/gone/project"]);
+    assert_eq!(forgot["removed"], json!(2), "{forgot}");
+    assert_eq!(forgot["components"], json!(1), "{forgot}");
+    assert_eq!(forgot["profiles"], json!(1), "{forgot}");
+    let kept = json_in(data, &repo, &["list", "--project"]);
+    assert_eq!(
+        listed_keys(&kept),
+        ["start_components/words", "start_profiles/mine"],
+        "{kept}"
+    );
+
+    let said = failed_output(data, &["forget", "--project-key", "/gone/project"]);
+    assert!(said.contains("keeps no start rows"), "{said}");
+    let said = failed_output(data, &["forget"]);
+    assert!(said.contains("--project"), "{said}");
+
+    let forgot = json_in(data, &repo, &["forget", "--project"]);
+    assert_eq!(forgot["removed"], json!(2), "{forgot}");
+    assert_eq!(forgot["project"], json!(project), "{forgot}");
+    let kept = json_in(data, &repo, &["list", "--project"]);
+    assert!(listed_keys(&kept).is_empty(), "{kept}");
 }

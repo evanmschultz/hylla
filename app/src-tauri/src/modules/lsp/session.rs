@@ -175,8 +175,15 @@ pub struct LspSession {
 }
 
 impl LspSession {
+    // A frame is built before its first byte is written, and nothing after that
+    // panics, so a poisoned pipe still holds whole frames. Recovering keeps
+    // `kill`, and so `Drop`, from panicking.
+    fn lock_stdin(&self) -> MutexGuard<'_, Option<ChildStdin>> {
+        self.stdin.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn write_message(&self, payload: &str) -> Result<(), String> {
-        let mut guard = self.stdin.lock().unwrap();
+        let mut guard = self.lock_stdin();
         let stdin = guard.as_mut().ok_or("lsp session stdin closed")?;
         stdin
             .write_all(&encode_frame(payload))
@@ -188,7 +195,7 @@ impl LspSession {
     // only the leader leaves them burning CPU. Unix: signal the process
     // group while the leader is held. Windows: the Job Object covers the tree.
     pub fn kill(&self) {
-        *self.stdin.lock().unwrap() = None;
+        *self.lock_stdin() = None;
         self.leader.kill();
     }
 }
@@ -653,6 +660,29 @@ mod tests {
             Duration::from_secs(2),
             "grandchild survived group kill",
         );
+    }
+
+    /// A panic while the stdin lock is held leaves `kill` and `Drop` working.
+    /// Catches: an unwrap left on the stdin lock, which panics in `Drop` and,
+    /// during an unwind, aborts the process.
+    #[test]
+    fn kill_and_drop_survive_a_poisoned_stdin_lock() {
+        let mut cmd = Command::new("/bin/cat");
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null());
+        let child = Arc::new(SharedChild::spawn(&mut cmd).expect("spawn"));
+        let stdin = child.take_stdin();
+        let session = dummy_session(child, stdin);
+
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = session.stdin.lock().expect("a fresh lock");
+            panic!("a panic while the stdin lock is held");
+        }));
+        assert!(poisoned.is_err() && session.stdin.is_poisoned());
+
+        session.kill();
+        assert!(session.write_message("{}").is_err());
+        session.leader.wait().expect("wait");
+        drop(session);
     }
 
     /// After `kill`, writes fail instead of reaching a dead server.

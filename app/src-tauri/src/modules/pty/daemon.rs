@@ -5,7 +5,6 @@
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
@@ -15,6 +14,7 @@ use std::time::{Duration, Instant};
 #[path = "quit_spawn.rs"]
 mod quit_spawn;
 
+use hylla_sessions::launch::{DaemonChild, DaemonCommand};
 use hylla_sessions::{Client, ClientError, Listed, Open};
 use hylla_settings::{TerminalSessionBounds, TERMINAL_SESSIONS_KEY};
 use portable_pty::CommandBuilder;
@@ -778,7 +778,7 @@ impl Link {
     /// An ordinary child, never a process-group leader: the daemon makes its
     /// own session at startup, which a group leader cannot, and a daemon that
     /// stays in this app's session dies with it.
-    fn start(&self) -> Result<Child, String> {
+    fn start(&self) -> Result<DaemonChild, String> {
         if !self.program.is_file() {
             return Err(format!(
                 "the session daemon's own program {} is missing from this install, so no \
@@ -792,7 +792,7 @@ impl Link {
             .open(&self.log)
             .map_err(|e| format!("the session daemon's log {}: {e}", self.log.display()))?;
         let b = &self.bounds;
-        let child = Command::new(&self.program)
+        let child = DaemonCommand::new(&self.program)
             .arg("serve")
             .arg("--socket")
             .arg(&self.socket)
@@ -802,9 +802,7 @@ impl Link {
             ])
             .args(["--open-timeout-ms", &b.open_timeout_ms.to_string()])
             .args(["--input-timeout-ms", &b.input_timeout_ms.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
+            .place(log, 2)
             .spawn()
             .map_err(|e| {
                 format!(
@@ -812,10 +810,17 @@ impl Link {
                     self.program.display()
                 )
             })?;
+        if let Some(why) = child.not_disclaimed() {
+            log::warn!(
+                "terminal sessions: daemon pid {} and the programs in its terminals answer to \
+                 this app: {why}",
+                child.id()
+            );
+        }
         #[cfg(all(feature = "wdio", target_os = "macos"))]
         if std::env::var_os(quit_spawn::ENABLE).as_deref() == Some(std::ffi::OsStr::new("1")) {
             if let Err(error) =
-                quit_spawn::record(&child, self.socket.parent().expect("socket directory"))
+                quit_spawn::record(child.id(), self.socket.parent().expect("socket directory"))
             {
                 log::error!("quit fixture cannot bind the daemon at launch: {error}");
             }
@@ -961,7 +966,7 @@ enum Answering {
 
 /// The daemon is this app's child until the app exits; reaping it keeps a
 /// daemon that dies meanwhile from lingering as a zombie.
-fn reap_later(mut child: Child) {
+fn reap_later(mut child: DaemonChild) {
     let pid = child.id();
     let spawned = thread::Builder::new()
         .name(format!("hylla-sessions-reap-{pid}"))
@@ -1029,6 +1034,9 @@ pub(crate) fn open_request(
         cols,
         rows,
         ring_bytes,
+        space: None,
+        name: None,
+        name_max_chars: None,
     })
 }
 
@@ -1037,6 +1045,8 @@ mod tests {
     use std::num::NonZeroU64;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+
+    use std::process::{Command, Stdio};
 
     use super::*;
     use hylla_sessions::proto::{self, Tag};
@@ -1111,6 +1121,9 @@ mod tests {
             cols: 80,
             rows: 24,
             ring_bytes: 64 * 1024,
+            space: None,
+            name: None,
+            name_max_chars: None,
         }
     }
 
@@ -1535,6 +1548,9 @@ mod tests {
             cols: 80,
             rows: 24,
             ring_bytes: 64 * 1024,
+            space: None,
+            name: None,
+            name_max_chars: None,
         };
         proto::write_json(&mut opener, Tag::Open, &open).expect("open");
         let (tag, body) = proto::read_frame(&mut opener)

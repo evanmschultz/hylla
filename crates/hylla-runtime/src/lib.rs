@@ -29,10 +29,37 @@ pub mod agent_end;
 
 /// Agent start: one agent program started headless for one prompt, recorded, and ended.
 mod agent_start;
+pub use agent_start::{
+    AdmissionAnswer, AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, TakenBy,
+    board_admission, draw_agent,
+};
 
 /// Board connection: an agent's MCP entry to the board, minted from its agent type's lagom limit.
 pub mod board_connection;
+pub use board_connection::{
+    FolderLeft, MintSaved, MintSavedError, RecordLeft, SavedConnection, mint_saved,
+};
 pub mod command_run;
+
+/// Launch: one agent program started in this terminal under one saved record that holds its name
+/// and short id, bound living while it runs and ended when it exits.
+#[cfg(unix)]
+pub mod launch;
+#[cfg(unix)]
+pub use launch::{
+    AGENT_NAME_VAR, AGENT_TYPE_VAR, BOARD_SERVER, ChildEnd, ChildSpec, LaunchAsk, LaunchCalls,
+    LaunchError, LaunchFault, LaunchPreview, LaunchStep, LaunchType, LaunchWho, Launched,
+    PreviewProgram, PromptFileError, PromptFileFault, PromptFrom, RecordState, Starting,
+    StopSignal, TerminalSignals, child_spec, launch_agent, launch_preview, launch_types, save_call,
+    start_scope,
+};
+
+/// Launch rows: the start profiles and start components a launch in one folder may pick from.
+#[cfg(unix)]
+pub mod launch_rows;
+#[cfg(unix)]
+pub use launch_rows::{LaunchRows, RowComponent, RowProfile, launch_rows};
+pub mod one_line;
 
 /// Core host: the functions the core calls at its start and on each tick, the real host that calls them, and a host for tests.
 pub mod core_host;

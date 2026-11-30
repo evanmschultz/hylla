@@ -198,7 +198,7 @@ policy)
   mkdir "$run/lagom"
   printf '{"resolved":{"upstream":{"command":"%s","args":["serve","--board-channel","%s"],"env":[]}}}\n' \
     "$0" "$channel" > "$run/lagom/mint.json"
-  printf '{"mcpServers":{"%s":{"command":"%s","args":["lagom-gate","refire","--record","%s/lagom/mint.json","--","%s","serve","--board-channel","%s"],"env":{"HYLLA_DATA_DIR":"%s"}}}}\n' \
+  printf '{"mcpServers":{"%s":{"command":"%s","args":["lagom-gate","refire","--record","%s/lagom/mint.json","--sha256","0000000000000000000000000000000000000000000000000000000000000000","--","%s","serve","--board-channel","%s"],"env":{"HYLLA_DATA_DIR":"%s"}}}}\n' \
     "$server" "$0" "$run" "$0" "$channel" "$HYLLA_DATA_DIR"
   ;;
 lagom-gate)

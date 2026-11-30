@@ -1,4 +1,5 @@
-//! `hylla policy mint` over the shipped orchestrator ceiling, driven through the real binary.
+//! `hylla policy mint` over the shipped orchestrator ceiling with corpus reads added, driven
+//! through the real binary.
 //!
 //! Two tiers, both always run. The first mints, then reads the persisted record back and
 //! checks what lagom will enforce. The second is the proof by execution: it launches the
@@ -27,17 +28,21 @@ const FOREIGN_BRANCH: &str = "feature-x";
 const CARD: &str = "kc-card";
 const CLIENT_NAME: &str = "orchestrator-policy-test";
 
-/// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
-/// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 38] = [
+/// Every tool [`CEILING`] keeps: the shipped orchestrator's board tools and [`ADDED`]. The corpus
+/// reads carry the full authority triple; the board tools and skill list touch no corpus.
+const KEPT: [&str; 47] = [
     "hylla_assignment_report",
     "hylla_assignment_set",
+    "hylla_board_agents",
     "hylla_board_available",
     "hylla_board_column_change",
     "hylla_board_columns",
+    "hylla_board_embed_failed",
+    "hylla_board_embed_retry",
     "hylla_board_entry_get",
     "hylla_board_get",
     "hylla_board_holes",
+    "hylla_board_name_remove",
     "hylla_board_next",
     "hylla_board_pending",
     "hylla_board_queue",
@@ -47,8 +52,11 @@ const KEPT: [&str; 38] = [
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_children",
+    "hylla_card_comment",
+    "hylla_card_create",
     "hylla_card_delete",
     "hylla_card_edit",
+    "hylla_card_get",
     "hylla_card_history",
     "hylla_card_move",
     "hylla_card_outline",
@@ -64,20 +72,26 @@ const KEPT: [&str; 38] = [
     "hylla_imports_find",
     "hylla_node_full",
     "hylla_query",
+    "hylla_question_answer",
+    "hylla_question_ask",
     "hylla_search",
     "hylla_shortest_path",
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 28] = [
+const UNPINNED: [&str; 37] = [
     "hylla_assignment_report",
     "hylla_assignment_set",
+    "hylla_board_agents",
     "hylla_board_available",
     "hylla_board_column_change",
     "hylla_board_columns",
+    "hylla_board_embed_failed",
+    "hylla_board_embed_retry",
     "hylla_board_entry_get",
     "hylla_board_get",
     "hylla_board_holes",
+    "hylla_board_name_remove",
     "hylla_board_next",
     "hylla_board_pending",
     "hylla_board_queue",
@@ -87,8 +101,11 @@ const UNPINNED: [&str; 28] = [
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_children",
+    "hylla_card_comment",
+    "hylla_card_create",
     "hylla_card_delete",
     "hylla_card_edit",
+    "hylla_card_get",
     "hylla_card_history",
     "hylla_card_move",
     "hylla_card_outline",
@@ -97,19 +114,26 @@ const UNPINNED: [&str; 28] = [
     "hylla_card_reparent",
     "hylla_card_style",
     "hylla_card_unarchive",
+    "hylla_question_answer",
+    "hylla_question_ask",
     "hylla_skill_list",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 18] = [
+const ORCHESTRATOR_ONLY: [&str; 25] = [
     "hylla_assignment_set",
+    "hylla_board_agents",
     "hylla_board_column_change",
     "hylla_board_columns",
+    "hylla_board_embed_failed",
+    "hylla_board_embed_retry",
     "hylla_board_get",
     "hylla_board_holes",
+    "hylla_board_name_remove",
     "hylla_board_queue",
     "hylla_board_search",
     "hylla_card_archive",
     "hylla_card_attach",
+    "hylla_card_create",
     "hylla_card_delete",
     "hylla_card_edit",
     "hylla_card_history",
@@ -119,11 +143,31 @@ const ORCHESTRATOR_ONLY: [&str; 18] = [
     "hylla_card_reparent",
     "hylla_card_style",
     "hylla_card_unarchive",
+    "hylla_question_answer",
+    "hylla_question_ask",
+];
+/// The reads [`CEILING`] adds to the shipped orchestrator ceiling. The shipped one keeps no corpus
+/// read, so a launched orch's board connection binds no corpus; a mint here pins them.
+const ADDED: [&str; 11] = [
+    "hylla_concept_group",
+    "hylla_god_nodes",
+    "hylla_graph_nav",
+    "hylla_graph_stats",
+    "hylla_imports_find",
+    "hylla_node_full",
+    "hylla_query",
+    "hylla_search",
+    "hylla_shortest_path",
+    "hylla_skill_list",
+    "hylla_skill_run",
 ];
 const PINNED_ARGS: [&str; 3] = ["artifact_id", "branch", "version_pin"];
 
-/// The shipped ceiling this file mints over, by the name routes and `--ceiling` use.
-const CEILING: &str = "orchestrator";
+/// The ceiling this file mints over, by the name `--ceiling` uses: the shipped orchestrator
+/// ceiling and [`ADDED`], declared by [`Fixture::new`].
+const CEILING: &str = "orchestrator-with-corpus";
+/// The shipped ceiling [`CEILING`] is made from.
+const SHIPPED_CEILING: &str = "orchestrator";
 /// The shipped ceiling whose one tool, `hylla_submit_concepts`, is pair-shaped: it takes
 /// `artifact_id` and `branch` and no snapshot argument.
 const PAIR_CEILING: &str = "concept";
@@ -198,6 +242,11 @@ impl Fixture {
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let state = dir.path().join("state");
         std::fs::create_dir_all(&state).expect("state dir");
+        settings_rows::settings_set(
+            &state,
+            &format!("lagom.policy.{CEILING}"),
+            &corpus_ceiling().to_string(),
+        );
         let work = WorkGraph::open_at(
             &Utf8PathBuf::from_path_buf(state.join("work.db")).expect("utf8"),
             &cascade,
@@ -255,6 +304,8 @@ impl Fixture {
                 "@LATEST",
                 "--serve",
                 mint.serve,
+                "--card-scope",
+                "free",
                 "--session",
                 mint.session,
             ]);
@@ -269,18 +320,11 @@ impl Fixture {
         entry_of(&self.mint(session))
     }
 
-    /// Declares, through `hylla settings set`, a sealed ceiling identical to the orchestrator's
-    /// minus its orchestrator-only tools, and returns its name.
+    /// Declares, through `hylla settings set`, a sealed ceiling identical to [`CEILING`] minus
+    /// its orchestrator-only tools, and returns its name.
     fn reads_only_ceiling(&self) -> String {
         const NAME: &str = "orchestrator-reads-only";
-        let shipped = hylla_settings::shipped_lagom_policies()
-            .expect("shipped ceilings")
-            .into_iter()
-            .find(|p| p.name == CEILING)
-            .expect("the orchestrator ceiling ships")
-            .policy;
-        let mut document = serde_json::to_value(&shipped).expect("policy serializes");
-        document["lagom_policy"] = json!(1);
+        let mut document = corpus_ceiling();
         for tool in ORCHESTRATOR_ONLY {
             let presence = &mut document["tools"][tool]["presence"];
             assert_eq!(*presence, "keep", "the shipped ceiling keeps {tool}");
@@ -299,6 +343,24 @@ impl Fixture {
         );
         NAME.to_owned()
     }
+}
+
+/// The document of [`CEILING`]: the shipped orchestrator ceiling with [`ADDED`] kept, search
+/// reinforcement pinned off.
+fn corpus_ceiling() -> Value {
+    let shipped = hylla_settings::shipped_lagom_policies()
+        .expect("shipped ceilings")
+        .into_iter()
+        .find(|p| p.name == SHIPPED_CEILING)
+        .expect("the orchestrator ceiling ships")
+        .policy;
+    let mut document = serde_json::to_value(&shipped).expect("policy serializes");
+    document["lagom_policy"] = json!(1);
+    for tool in ADDED {
+        document["tools"][tool] = json!({"presence": "keep"});
+    }
+    document["tools"]["hylla_search"]["args"] = json!({"reinforce": {"pin": false}});
+    document
 }
 
 /// One `hylla policy mint` invocation's variable inputs.
@@ -352,7 +414,9 @@ fn record_path(entry: &Value) -> PathBuf {
 
 /// The mint persists a record the gate can refire, pinning the one branch and a concrete
 /// snapshot on every kept corpus read, dropping everything else, and serving unbound. The
-/// entry launches this `hylla` binary by absolute path: no separate `lagom` is named.
+/// entry launches this `hylla` binary by absolute path: no separate `lagom` is named. The search
+/// reinforcement pin is [`corpus_ceiling`]'s own, so it shows that a mint carries a ceiling's
+/// argument pin; no shipped ceiling holds that pin.
 #[tokio::test(flavor = "multi_thread")]
 async fn mint_pins_every_kept_read_to_one_branch_and_drops_writes() {
     let fixture = Fixture::new().await;
@@ -424,7 +488,7 @@ async fn the_mint_probes_its_server_in_the_session_workspace() {
         .args(["policy", "mint", "--ceiling", CEILING])
         .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
         .args(["--version-pin", "@LATEST", "--serve", "unbound"])
-        .args(["--session", SESSION])
+        .args(["--card-scope", "free", "--session", SESSION])
         .current_dir(fixture.dir.path())
         .output()
         .expect("run hylla policy mint");
@@ -902,7 +966,7 @@ async fn minted_entry_serves_the_board_and_confines_the_session_to_one_branch() 
             json!({"artifact_id": ARTIFACT, "branch": BRANCH, "message": "m", "repo_path": "/tmp"}),
         ),
         (
-            "hylla_card_comment",
+            "hylla_card_outcome",
             json!({"card_id": CARD, "agent_id": "orch", "body": "b"}),
         ),
     ] {
@@ -949,7 +1013,7 @@ async fn minted_entry_serves_the_board_and_confines_the_session_to_one_branch() 
             "the server saw the pinned branch: {args}"
         );
     }
-    for refused in ["hylla_graph_edit", "hylla_gdd_commit", "hylla_card_comment"] {
+    for refused in ["hylla_graph_edit", "hylla_gdd_commit", "hylla_card_outcome"] {
         assert!(
             rows(refused).is_empty(),
             "{refused} never reached the server"

@@ -9,13 +9,15 @@
 //! run's state. An ended notice's body is built from the
 //! run's number, holder, state, exit code and that shown reason, never read from the notices file.
 //! A notice shown to a principal with a grant names the session and card stored with it, which are
-//! its run's submitting session and its grant's card; any other notice names the session and card
-//! of its holder's current assignment.
+//! its run's submitting session and its grant's card. A notice of an operator's run names the
+//! operator's current assignment. A lane's notice names the session and card this service stored
+//! when it wrote it: the owner of the lane's branch at that moment, or an operator's session; one
+//! an older service wrote names the lane's folder on `lane_notice_card`.
 
 use super::{
     ADMISSION_FAILED, ALL_SLOTS_LOST, CANCELLED, CANCELLED_BY_OPERATOR, CANCELLED_QUEUED,
-    DISPATCH_REFUSED, DROPPED, END_UNRECORDED, LOST_START, OVER_BOUND, SCHEDULER_DOWN,
-    SPAWN_NOT_ATTEMPTED, START_FAILED,
+    DISPATCH_REFUSED, DROPPED, END_UNRECORDED, LOST_START, OVER_BOUND, QUIT_DRAINING, QUIT_FORCED,
+    SCHEDULER_DOWN, SPAWN_NOT_ATTEMPTED, START_FAILED,
     lost_slots::{CLAIMS_UNREAD, OTHERS_PAST_LIMIT, OTHERS_PAST_LIMIT_HELD},
 };
 use crate::heavy_queue::command_runner;
@@ -23,7 +25,7 @@ use crate::heavy_queue::config::Config;
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::identity::Principal;
 use crate::heavy_queue::operator_job;
-use crate::heavy_queue::outbox::{EndShown, EventId, EventKind, Record, body_of};
+use crate::heavy_queue::outbox::{EndShown, EventKind, Record, body_of};
 use crate::heavy_queue::protocol::RunRow;
 use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 
@@ -31,7 +33,7 @@ use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 pub(super) const DETAIL: &str = "the operator's audit log has the detail";
 
 /// Every reason the service stores that is a whole fixed text.
-const FIXED: [&str; 42] = [
+const FIXED: [&str; 44] = [
     ADMISSION_FAILED,
     ALL_SLOTS_LOST,
     CLAIMS_UNREAD,
@@ -44,6 +46,8 @@ const FIXED: [&str; 42] = [
     END_UNRECORDED,
     LOST_START,
     OVER_BOUND,
+    QUIT_DRAINING,
+    QUIT_FORCED,
     SCHEDULER_DOWN,
     SPAWN_NOT_ATTEMPTED,
     START_FAILED,
@@ -154,7 +158,7 @@ pub(super) fn tell_ends(store: &Store, principal: &Principal, records: &mut [Rec
         let Some(epoch) = meta.epoch.as_deref() else {
             continue;
         };
-        let same = EventId::of(epoch, meta.id, EventKind::Ended) == event.id;
+        let same = event.id.is_of(epoch, meta.id, EventKind::Ended);
         let ours = meta.holder == principal.holder
             && meta.owned_by(&principal.session_id, principal.grant.as_ref());
         if !(same && ours && meta.state.is_finished()) {
@@ -170,22 +174,24 @@ pub(super) fn tell_ends(store: &Store, principal: &Principal, records: &mut [Rec
     }
 }
 
-/// Gives each notice in `records` the session and card of `principal`'s holder's assignment in
-/// `config`, or empty ones when it has none, in place of what the notices file stored: an older
-/// service's file is not checked. A principal with a grant is handed only notices of runs
-/// submitted under a grant of the same authority, which this service addressed to the run's
-/// submitting session on the grant's card, so their stored address stands.
+/// Gives the notices in `records` of an operator's runs the operator's assignment in `config`,
+/// and a notice an older service wrote, which the outbox shows with an empty session and card
+/// since that file is not checked, the assignment of `principal`'s holder ([`Config::assignment`]).
+/// A lane's notice this service wrote keeps the address it was stored with: the owner the lane's
+/// branch had when the notice was written, or an operator's session. A principal with a grant is
+/// handed only notices of runs submitted under a grant of the same authority, which this service
+/// addressed to the run's submitting session on the grant's card, so their stored address stands.
 pub(super) fn address(config: &Config, principal: &Principal, records: &mut [Record]) {
     if principal.grant.is_some() {
         return;
     }
+    let operator = config.operators.contains_key(&principal.holder);
     let assignment = config.assignment(&principal.holder);
     for record in records {
         let event = &mut record.event;
-        (event.session, event.card) = match assignment {
-            Some(assignment) => (assignment.session.clone(), assignment.card.clone()),
-            None => (String::new(), String::new()),
-        };
+        if operator || event.session.is_empty() {
+            (event.session, event.card) = (assignment.session.clone(), assignment.card.clone());
+        }
     }
 }
 

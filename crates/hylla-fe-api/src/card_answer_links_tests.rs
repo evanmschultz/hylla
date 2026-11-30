@@ -1081,17 +1081,18 @@ async fn the_persons_delete_reaches_the_queue_and_says_when_it_could_not() {
     s.runner.caught_up().await;
 }
 
-/// An answer and a decision left unpicked go to whoever asked, so each
-/// answers with an asker nobody holds now. A picked name whose lock cannot be
-/// read counts as held and adds nothing to the answer. Each is stored by name
-/// as before. The lock read
-/// answers only on macOS.
+/// An answer and a decision left unpicked go to whoever asked and the running
+/// defaults: an asker not running now is still sent the answer, which is
+/// stored by name, and the sender is told. A picked name that is running adds
+/// nothing to the answer; a picked name that is not, other than the asker,
+/// refuses it. The lock read answers only on macOS.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn names_held_an_answer_names_an_asker_nobody_holds() {
     let s = scene().await;
     std::fs::create_dir_all(&s.sessions).expect("lock folder");
     std::fs::write(s.sessions.join("planner.lock"), b"").expect("a free lock");
+    let builder = hylla_settings::claim_board_name(&s.sessions, "builder").expect("held");
     s.settings
         .board_recipients_set(&hylla_settings::BoardRecipients {
             default: vec!["planner".to_owned(), "builder".to_owned()],
@@ -1163,6 +1164,31 @@ async fn names_held_an_answer_names_an_asker_nobody_holds() {
             .get("not_held")
             .is_none(),
         "{held:?}"
+    );
+
+    drop(builder);
+    let (card, question) = s.board_question("gone").await;
+    let refused = s
+        .runner
+        .answer_request(CardAnswerRequest {
+            card_id: card,
+            question_id: question,
+            text: "Yes.".to_owned(),
+            to: Some(vec!["planner".to_owned(), "builder".to_owned()]),
+            attachments: Vec::new(),
+            decision: None,
+            links: Vec::new(),
+        })
+        .await
+        .expect_err("builder is picked and not running");
+    assert!(
+        matches!(
+            &refused,
+            crate::card_answer::CardAnswerError::Recipients(
+                crate::card_write::RecipientError::NotAlive { names }
+            ) if *names == ["builder"]
+        ),
+        "the asker is not refused, the other name is: {refused:?}"
     );
     s.runner.caught_up().await;
 }

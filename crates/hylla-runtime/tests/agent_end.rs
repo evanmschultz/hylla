@@ -207,7 +207,7 @@ async fn with_type(db: &SettingsDb) -> String {
         name: "builder".to_owned(),
         constitutions: Vec::new(),
         lagom_limit: "builder".to_owned(),
-        profile: "start-builder".to_owned(),
+        profile: String::new(),
         prompt_parts: Vec::new(),
         skills: Vec::new(),
         naming_rule: "{type}-{n}".to_owned(),
@@ -215,6 +215,7 @@ async fn with_type(db: &SettingsDb) -> String {
         working_folder_rule: "a lent checkout".to_owned(),
         when_cut_off: WhenCutOff::Offer,
         fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
     };
     db.agent_type_upsert(None, &declared.stated())
         .await

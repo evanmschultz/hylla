@@ -13,6 +13,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -230,6 +231,62 @@ pub fn put_raw_row(data_dir: &Path, key: &str, value: &str) {
         [key, value],
     )
     .expect("put the raw row");
+}
+
+/// Open vectors of card `key` in `work.db`, or 0 before the file or its
+/// index exists.
+pub fn open_card_vectors(data_dir: &Path, key: &str) -> i64 {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(data_dir.join("work.db"), flags) else {
+        return 0;
+    };
+    conn.query_row(
+        "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
+        [format!("hylla.work@main/card/{key}")],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// Holds one serve open, with [`KEY_VAR`] set to [`DUMMY_TOKEN`] and the rest
+/// of this process's environment passed on, until its board embed worker has
+/// stored a vector for card `key`: a search embeds only its query, so the
+/// board's texts get their vectors from a running serve.
+pub fn card_embedded_by_a_serve(data_dir: &Path, key: &str) {
+    let mut child = settings_rows::hylla(data_dir)
+        .arg("serve")
+        .env(KEY_VAR, DUMMY_TOKEN)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hylla serve");
+    let mut stdin = child.stdin.take().expect("stdin");
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "serve-embed-test", "version": "0.1.0"}}})
+    )
+    .expect("initialize");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let embedded = loop {
+        if open_card_vectors(data_dir, key) > 0 {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for serve");
+    assert!(
+        embedded,
+        "the serve's board embed worker stored no vector for {key}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// One call on its own session; returns the response and the session.

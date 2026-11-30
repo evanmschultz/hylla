@@ -38,7 +38,7 @@ use crate::board_names::alias_names_in;
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
-use crate::{SealDriverError, SettingsDb, SettingsError, ShortId};
+use crate::{KeptCall, SealDriverError, SettingsDb, SettingsError, ShortId};
 
 /// SQLite's primary result code for a constraint a row broke.
 const SQLITE_CONSTRAINT: i32 = 19;
@@ -126,48 +126,6 @@ pub struct AgentRecord {
     pub holds_name: bool,
 }
 
-/// The proof that this process saved a starting record: its short id, name and type id, and
-/// the store that saved it. Only [`crate::SettingsDb::agent_record_save_start`] makes one, and
-/// it cannot be cloned. A board name claim takes it by value
-/// ([`crate::claim_living_own_start`]), so one save admits one claim: on the store that
-/// issued it, of the name that record holds, while the record is starting or living.
-///
-/// Cooperative: this check stops a mistake, not a hostile program of the same Mac user. The
-/// full fix is card
-/// core-a-trusted-core-process-owns-the-started-agents-board-connection-guard-2026-11-23.
-#[derive(Debug)]
-pub struct SavedStart {
-    short_id: ShortId,
-    name: String,
-    type_id: String,
-    store: crate::StoreToken,
-}
-
-impl SavedStart {
-    /// The saved record's short id.
-    #[must_use]
-    pub fn short_id(&self) -> &ShortId {
-        &self.short_id
-    }
-
-    /// The name the saved record holds.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The id of the saved record's agent type.
-    #[must_use]
-    pub fn type_id(&self) -> &str {
-        &self.type_id
-    }
-
-    /// Whether `db` is the store that issued this proof, or a clone of it.
-    pub(crate) fn issued_by(&self, db: &SettingsDb) -> bool {
-        self.store == db.store
-    }
-}
-
 /// The `SELECT` column list, in the order
 /// [`crate::agent_records::row_to_agent_record`] reads.
 const COLUMNS: &str = "short_id, name, type_id, terminal, start_folder, \
@@ -203,24 +161,9 @@ impl SettingsDb {
         &self,
         agent: &NewAgentRecord,
     ) -> Result<AgentRecord, SettingsError> {
-        self.agent_record_save_start(agent)
-            .await
-            .map(|(record, _)| record)
-    }
-
-    /// [`Self::agent_record_save`], answering also the [`crate::SavedStart`] that proves this
-    /// save to a board name claim.
-    ///
-    /// # Errors
-    /// As [`Self::agent_record_save`].
-    pub async fn agent_record_save_start(
-        &self,
-        agent: &NewAgentRecord,
-    ) -> Result<(AgentRecord, SavedStart), SettingsError> {
         check_new(agent)?;
         let started_at = utc_rfc3339(agent.started_at)?;
         let agent = agent.clone();
-        let store = self.store;
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
@@ -241,13 +184,7 @@ impl SettingsDb {
                 };
                 let written = row_to_agent_record(&row)?;
                 commit_with_lock_retry(tx)?;
-                let start = SavedStart {
-                    short_id: written.agent.short_id.clone(),
-                    name: written.agent.name.clone(),
-                    type_id: written.agent.type_id.clone(),
-                    store,
-                };
-                Ok((written, start))
+                Ok(written)
             })
             .await
     }
@@ -328,6 +265,99 @@ impl SettingsDb {
             Ok(())
         })
         .await
+    }
+
+    /// Saves `kept`, the call a launch of the starting agent `short_id` asked for and the
+    /// layout its place changes counted against, on its record, so a later start of the same
+    /// agent asks the same. An empty call clears it.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`;
+    /// [`crate::SettingsError::AgentStateRefused`] with the state found when the agent is not
+    /// starting, and the row is unchanged; contention or driver failures.
+    pub async fn agent_record_set_launch_call(
+        &self,
+        short_id: &ShortId,
+        kept: &KeptCall,
+    ) -> Result<(), SettingsError> {
+        let stored = if kept.call.is_empty() {
+            Value::Null
+        } else {
+            Value::Text(serde_json::to_string(kept)?)
+        };
+        self.agent_record_put_launch_call(short_id, stored).await
+    }
+
+    /// Stores `text` as it stands as the launch call of the starting agent `short_id`, so a
+    /// test can hold a call this build does not read.
+    ///
+    /// # Errors
+    /// As [`Self::agent_record_set_launch_call`].
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn agent_record_set_launch_call_text(
+        &self,
+        short_id: &ShortId,
+        text: &str,
+    ) -> Result<(), SettingsError> {
+        self.agent_record_put_launch_call(short_id, Value::Text(text.to_owned()))
+            .await
+    }
+
+    /// Writes `stored` into the launch call of the starting agent `short_id`.
+    async fn agent_record_put_launch_call(
+        &self,
+        short_id: &ShortId,
+        stored: Value,
+    ) -> Result<(), SettingsError> {
+        let sql = "UPDATE agent_records SET launch_call = ?3 WHERE short_id = ?1 AND state = ?2 \
+                   RETURNING short_id"
+            .to_owned();
+        let params = vec![
+            Value::Text(short_id.as_str().to_owned()),
+            Value::Text(AgentState::Starting.as_str().to_owned()),
+            stored,
+        ];
+        self.agent_record_guarded(short_id, sql, params, "given its launch call", |_| Ok(()))
+            .await
+    }
+
+    /// The call the launch of the agent `short_id` asked for, as its record keeps it, with its
+    /// layout; an empty call when it asked for nothing of its own, or when no agent has
+    /// `short_id`.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::CorruptRow`] for a stored call that does not read, its text not
+    /// shown; driver failures.
+    pub async fn agent_record_launch_call(
+        &self,
+        short_id: &ShortId,
+    ) -> Result<KeptCall, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT launch_call FROM agent_records WHERE short_id = ?1",
+                [Value::Text(short_id.as_str().to_owned())],
+            )
+            .await
+            .seal()?;
+        let Some(row) = rows.next() else {
+            return Ok(KeptCall::default());
+        };
+        let stored: Option<String> = row.get(0).seal()?;
+        let Some(stored) = stored else {
+            return Ok(KeptCall::default());
+        };
+        serde_json::from_str(&stored).map_err(|e| {
+            SettingsError::CorruptRow(format!(
+                "agent_records.launch_call of agent {:?} does not read: {:?} error at line {}, \
+                 column {}",
+                short_id.as_str(),
+                e.classify(),
+                e.line(),
+                e.column()
+            ))
+        })
     }
 
     /// The agent with `short_id`; a miss is `Ok(None)`.
@@ -663,51 +693,6 @@ fn state_of(tx: &Transaction, short_id: &str) -> Result<Option<AgentState>, Sett
     }
 }
 
-/// The agent with `short_id`, read in the writer's transaction `tx`; `None` when no agent has
-/// it.
-///
-/// # Errors
-/// As [`crate::SettingsDb::agent_record_get`].
-pub(crate) fn agent_record_in(
-    tx: &Transaction,
-    short_id: &str,
-) -> Result<Option<AgentRecord>, SettingsError> {
-    let mut rows = tx
-        .query(
-            &format!("SELECT {COLUMNS} FROM agent_records WHERE short_id = ?1"),
-            [Value::Text(short_id.to_owned())],
-        )
-        .seal()?;
-    rows.next().map(|row| row_to_agent_record(&row)).transpose()
-}
-
-/// Why `record`, the one a start's proof names, does not admit that start's claim or bind of
-/// a name whose spellings are `spellings`; `None` when it does. The proof names the record's
-/// `name` and `type_id`. The claim and the bind both ask this, so a record that changed
-/// between them is judged by one rule.
-pub(crate) fn start_refusal(
-    record: Option<&AgentRecord>,
-    name: &str,
-    type_id: &str,
-    spellings: &[String],
-) -> Option<&'static str> {
-    let Some(record) = record else {
-        return Some("missing");
-    };
-    match record.state {
-        AgentState::Starting | AgentState::Living if record.holds_name => {}
-        AgentState::Lost => return Some("lost"),
-        _ => return Some("ended"),
-    }
-    if record.agent.name != name || !spellings.contains(&record.agent.name) {
-        return Some("holding another name");
-    }
-    if record.agent.type_id != type_id {
-        return Some("of another type");
-    }
-    None
-}
-
 /// `at` in UTC, in the RFC 3339 form every time column holds, so stored
 /// times order as text.
 fn utc_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError> {
@@ -804,7 +789,7 @@ mod tests {
             name: "builder".to_owned(),
             constitutions: Vec::new(),
             lagom_limit: "builder".to_owned(),
-            profile: "start-builder".to_owned(),
+            profile: String::new(),
             prompt_parts: Vec::new(),
             skills: Vec::new(),
             naming_rule: "{type}-{n}".to_owned(),
@@ -812,6 +797,7 @@ mod tests {
             working_folder_rule: "a lent checkout".to_owned(),
             when_cut_off: WhenCutOff::Offer,
             fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+            model: String::new(),
         };
         let created = db
             .agent_type_upsert(None, &declared.stated())
@@ -931,6 +917,97 @@ mod tests {
             db.agent_record_get(&id("zzzzzz")).await.expect("miss"),
             None
         );
+    }
+
+    /// A starting record keeps the launch call saved on it, with its layout, and gives it back
+    /// whole; an empty call clears it; a record that is no longer starting refuses a new call
+    /// and keeps its own; an unknown short id gives an empty call.
+    ///
+    /// Red: in `agent_record_set_launch_call`, drop `AND state = ?2` from the update, and the
+    /// living record takes the new call.
+    #[tokio::test]
+    async fn agent_record_keeps_the_launch_call_of_a_starting_record() {
+        use crate::{CallLayout, LaunchCall, PlaceStamp};
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("abcdef", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        let (store, short_id) = (&db, &agent.short_id);
+        let read = move || async move {
+            store
+                .agent_record_launch_call(short_id)
+                .await
+                .expect("read")
+        };
+        assert_eq!(read().await, KeptCall::default());
+        let kept = KeptCall {
+            call: LaunchCall {
+                profile: Some("codex".to_owned()),
+                model: Some("claude-opus-5-5".to_owned()),
+                uses: vec!["2=claude-model".to_owned()],
+                ..LaunchCall::default()
+            },
+            layout: Some(CallLayout(vec![PlaceStamp {
+                component: "claude-program".to_owned(),
+                updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            }])),
+        };
+        db.agent_record_set_launch_call(&agent.short_id, &kept)
+            .await
+            .expect("a starting record takes its call");
+        assert_eq!(read().await, kept);
+        db.agent_record_set_launch_call(&agent.short_id, &KeptCall::default())
+            .await
+            .expect("an empty call clears it");
+        assert_eq!(read().await, KeptCall::default());
+        db.agent_record_set_launch_call(&agent.short_id, &kept)
+            .await
+            .expect("saved again");
+        db.agent_record_mark_living(&agent.short_id)
+            .await
+            .expect("living");
+        let other = KeptCall {
+            call: LaunchCall {
+                model: Some("other".to_owned()),
+                ..LaunchCall::default()
+            },
+            layout: None,
+        };
+        let refused = db
+            .agent_record_set_launch_call(&agent.short_id, &other)
+            .await
+            .expect_err("a living record keeps its call");
+        assert_state_refused(&refused, AgentState::Living);
+        assert_eq!(read().await, kept);
+        assert_eq!(
+            db.agent_record_launch_call(&id("zzzzzz"))
+                .await
+                .expect("a miss"),
+            KeptCall::default()
+        );
+    }
+
+    /// A stored call this build does not read, such as one with a field a later build added,
+    /// is a corrupt row that shows none of the stored text.
+    ///
+    /// Red: in `KeptCall`, drop `#[serde(deny_unknown_fields)]`, and the call reads as empty.
+    #[tokio::test]
+    async fn agent_record_a_launch_call_this_build_cannot_read_is_a_corrupt_row() {
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("abcdef", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        db.agent_record_set_launch_call_text(
+            &agent.short_id,
+            r#"{"call":{},"from_a_later_build":"hidden-word"}"#,
+        )
+        .await
+        .expect("the text is stored");
+        let err = db
+            .agent_record_launch_call(&agent.short_id)
+            .await
+            .expect_err("the call does not read");
+        assert!(matches!(err, SettingsError::CorruptRow(_)), "{err}");
+        assert!(!err.to_string().contains("hidden-word"), "{err}");
+        assert!(!err.to_string().contains("from_a_later_build"), "{err}");
     }
 
     /// A name a starting or living agent holds is refused and both tables are
@@ -1130,6 +1207,36 @@ mod tests {
             .await
             .expect_err("the removed start's id stays given");
         assert_taken(&err, "short_id");
+    }
+
+    /// A failed start's removal deletes only the record it names: another
+    /// starting record stays, and keeps its name.
+    ///
+    /// Red: in `agent_record_remove_failed_start`, change
+    /// `WHERE short_id = ?1 AND state = ?2` to
+    /// `WHERE (short_id = ?1 OR 1) AND state = ?2`.
+    #[tokio::test]
+    async fn agent_record_remove_failed_start_leaves_another_starting_record() {
+        let (db, type_id) = db_with_type().await;
+        let failed = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&failed).await.expect("save");
+        let other = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
+        db.agent_record_save(&other).await.expect("save");
+        db.agent_record_remove_failed_start(&failed.short_id)
+            .await
+            .expect("removed");
+        let kept = db
+            .agent_record_get(&other.short_id)
+            .await
+            .expect("get")
+            .expect("the other record is kept");
+        assert_eq!(kept.state, AgentState::Starting);
+        let holder = db
+            .agent_record_holding_name("builder-2")
+            .await
+            .expect("get")
+            .expect("the other record still holds its name");
+        assert_eq!(holder.agent.short_id, other.short_id);
     }
 
     /// A removal of a living agent, an ended agent or an unknown id is

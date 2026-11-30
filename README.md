@@ -2,6 +2,10 @@
 
 **A deterministic graph-context provider for coding agents.**
 
+> Like evolution, perfection is the enemy of the "good enough".
+
+Hylla is not perfect yet. We are sorry for the rough edges. We ship what is good enough to use, and we keep making it better.
+
 Hylla parses code, documents and configuration into a versioned knowledge graph, lets an agent
 submit grounded bottom-up summaries, and serves search, graph navigation and reusable graph pulls
 (**skills**) over MCP.
@@ -14,7 +18,7 @@ prose by hand. **The agent reasons; Hylla informs.**
 
 > **Status:** in active development toward `v0.1.0`, with a Rust core. There is no published
 > release or registry package yet — build from source (below). You bring your own agent harness
-> and your own embedding endpoint. Claude Code is the only harness the MVP supports. Anything this README labels **designed** is not a working
+> and your own embedding endpoint. Claude Code is the only harness we test today; Codex support is planned for the MVP. Anything this README labels **designed** is not a working
 > control yet. Licensed under Apache-2.0. Expect `0.x` churn.
 
 ## Why Hylla
@@ -311,10 +315,8 @@ hylla settings set notify '{"enabled":true,"kind":"apns","apns_topic":"io.hylla.
 
 - Names only. The key, its id and your team id stay in your environment. They never reach
   `settings.db` or git.
-- A variable name may not start with `HYLLA_`. That prefix is Hylla's own config, and the
-  refusal names the field and the name to use instead.
-  - Named yours `HYLLA_APNS_KEY_ID` and `HYLLA_APNS_KEY_PATH`? Rename them to `APNS_KEY_ID` and
-    `APNS_KEY_PATH`, and declare those names, as in the command above.
+- A variable name may start with `HYLLA_`. Only `HYLLA_DATA_DIR`, which Hylla sets itself, is
+  refused. Declare your names as they are.
 - Export them in your shell's startup file, such as `~/.zshrc`.
   - The desktop app, opened from Finder or the Dock, does not get your shell's variables.
   - So when it lacks one, it asks a new terminal's shell for the three declared names, and no
@@ -551,8 +553,9 @@ the scientific literature.
 CLI: a name, one `argv` list, working directory, config directory, MCP seed, output mode (`json`,
 `jsonl` or `text`), timeout, and API settings. Seed profiles exist for Claude Code and Codex
 (subscription) and omp (API key via OpenRouter); omp and Codex pass `--model={model}`, filled from
-the agent route that uses the profile. **Claude Code is the only supported harness for MVP; the
-Codex and omp seeds are unproven examples, not support.** Edit or replace them. On upgrade, a seeded row you never
+the agent route that uses the profile. **Claude Code is the only harness we test today. Codex
+support is planned for the MVP and is not proven yet; the omp seed is an unproven example. Any other
+harness is your choice, and we do not promise it works.** Edit or replace them. On upgrade, a seeded row you never
 edited takes the new seed; a row you edited is kept and reported.
 **Store environment-variable names, never secret values** — a declared value is refused. `argv` is
 stored exactly as you write it, so a secret typed into `argv` is stored in plain text.
@@ -679,11 +682,11 @@ are exercised locally against the real workflow files, not by pushing and watchi
 ```sh
 gh extension install nektos/gh-act     # once; the invocation is `gh act`, not `act`
 gh act --list -W .github/workflows/ci.yml   # lists the jobs; needs no running daemon
-gh act -j lint -W .github/workflows/ci.yml  # runs one job; needs the container runtime up
+gh act -j fmt -W .github/workflows/ci.yml   # runs one job; needs the container runtime up
 ```
 
-Hosted CI runs three jobs and is strictly weaker than `cargo xtask ci`, so a green hosted run proves
-nothing about the tiers it does not run. Running the workflow locally is how a workflow change gets
+Hosted CI runs two light jobs, `format` and `dependencies`, and holds no merge. It builds nothing
+and runs no test, so a green hosted run proves nothing about the tiers it does not run. Running the workflow locally is how a workflow change gets
 reviewed before it lands. Where `act` substitutes its own service for a hosted one, or cannot reach a
 path at all, that limit is stated where it matters: a local run is not evidence that hosted CI
 passes, and a hosted pass is not evidence the local run does.

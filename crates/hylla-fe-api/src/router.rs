@@ -517,7 +517,6 @@ impl From<crate::name_holds::NameHoldError> for SettingsHttpError {
             NameHoldError::Claim(
                 BoardNameClaimError::Taken { .. }
                 | BoardNameClaimError::HeldByRecord { .. }
-                | BoardNameClaimError::OwnRecordRefused { .. }
                 | BoardNameClaimError::IdentityChanged { .. }
                 | BoardNameClaimError::NamesChanging { .. },
             ) => SettingsHttpError::Conflict(e.to_string()),
@@ -2348,10 +2347,15 @@ impl IntoResponse for SettingsHttpError {
                     // no route accepts yet: the caller's to fix.
                     | SettingsError::RouteNeedsProfile { .. }
                     | SettingsError::RouteMaxTurnsNotAccepted { .. }
-                    // An agent type name that is blank or padded, or an
-                    // update that left out a field: the caller's to fix.
+                    // An agent type name that is blank or padded, a model
+                    // that is no plain word, or an update that left out a
+                    // field: the caller's to fix. None shows the value.
                     | SettingsError::InvalidAgentTypeName { .. }
+                    | SettingsError::InvalidAgentTypeModel { .. }
                     | SettingsError::AgentTypeFieldRequired { .. }
+                    // An agent type that names a start profile that does not
+                    // exist: the caller's to fix. It names only the profile.
+                    | SettingsError::UnknownStartProfile { .. }
                     // A fresh-or-kept spelling that is none of its field's
                     // values: the caller's to fix. It names only the field.
                     | SettingsError::InvalidFreshOrKept { .. }
@@ -2437,7 +2441,6 @@ impl IntoResponse for SettingsHttpError {
                     // An agent in another state than the write expects: the
                     // state refuses it.
                     | SettingsError::AgentStateRefused { .. }
-                    | SettingsError::StartBindRefused { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
                     | SettingsError::ConceptAnalogyPolicyChanged { .. }
@@ -6915,6 +6918,21 @@ mod tests {
         std::path::PathBuf,
         Vec<String>,
     ) {
+        hosted_card_routes_in(None).await
+    }
+
+    /// [`hosted_card_routes`], whose sends are checked by the board-name
+    /// locks in `sessions` when it names a folder.
+    async fn hosted_card_routes_in(
+        sessions: Option<std::path::PathBuf>,
+    ) -> (
+        Router,
+        SettingsDb,
+        WorkGraph,
+        tempfile::TempDir,
+        std::path::PathBuf,
+        Vec<String>,
+    ) {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         settings
             .seed_default_harness_profiles()
@@ -6945,20 +6963,161 @@ mod tests {
         let work = WorkGraph::from_storage(store.clone())
             .await
             .expect("work schema");
-        let hosted = router(
-            RouterState::new(
-                api,
-                settings.clone(),
-                WorkGraph::from_storage(store).await.expect("work schema"),
-            )
-            .await
-            .expect("state")
-            .with_open_folders(
-                crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders"),
-            )
-            .with_board_person(hylla_work::Author::new("evan").expect("person")),
-        );
+        let state = RouterState::new(
+            api,
+            settings.clone(),
+            WorkGraph::from_storage(store).await.expect("work schema"),
+        )
+        .await
+        .expect("state")
+        .with_open_folders(
+            crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders"),
+        )
+        .with_board_person(hylla_work::Author::new("evan").expect("person"));
+        let hosted = router(match sessions {
+            Some(dir) => state.with_board_sessions(dir),
+            None => state,
+        });
         (hosted, settings, work, root, open, to)
+    }
+
+    /// Through the route the desktop's HTTP transport sends to: a card that
+    /// names no one goes to the declared defaults that run, and the sender is
+    /// told the default it left out because it ran and runs no more; the same
+    /// ended name picked by hand is refused, and nothing is stored. The lock
+    /// read answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn card_create_route_skips_an_ended_default_no_one_picked_and_refuses_it_picked() {
+        let sessions = tempfile::tempdir().expect("lock folder");
+        let (hosted, settings, work, _root, _open, _to) =
+            hosted_card_routes_in(Some(sessions.path().to_path_buf())).await;
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["valv".to_owned(), "lagom".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        drop(hylla_settings::claim_board_name(sessions.path(), "lagom").expect("lagom ran"));
+        let _valv = hylla_settings::claim_board_name(sessions.path(), "valv").expect("valv runs");
+
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-unpicked", "title": "For whoever runs", "column": "todo",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert_eq!(
+            made["not_held"],
+            serde_json::json!({"names": ["lagom"], "note": hylla_work::SKIPPED_NOTE}),
+            "{made}"
+        );
+        let card = crate::work_board::kanban_card(&work, made["card_id"].as_str().expect("id"))
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        assert_eq!(card.to, ["valv"]);
+
+        // The control: the same ended name, picked, is refused.
+        let (status, refused) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-picked", "title": "For lagom", "column": "todo",
+                "to": ["valv", "lagom"],
+            }),
+        )
+        .await;
+        let not_alive = crate::card_write::RecipientError::NotAlive {
+            names: vec!["lagom".to_owned()],
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(
+            (&refused["error"], &refused["detail"]),
+            (
+                &serde_json::json!(crate::card_write::recipient_refusal(&not_alive).error),
+                &serde_json::json!(not_alive.to_string()),
+            ),
+            "{refused}"
+        );
+        assert!(
+            crate::work_board::kanban_card(&work, "hylla.work@main/card/k-picked")
+                .await
+                .expect("read")
+                .free_card
+                .is_none(),
+            "nothing is stored"
+        );
+    }
+
+    /// Through the route the desktop's HTTP transport sends to: a comment that
+    /// names no one goes to the declared defaults that run, and the sender is
+    /// told the default it left out because it ran and runs no more; the same
+    /// ended name picked by hand is refused. The lock read answers only on
+    /// macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn card_comment_route_skips_an_ended_default_no_one_picked_and_refuses_it_picked() {
+        let sessions = tempfile::tempdir().expect("lock folder");
+        let (hosted, settings, _work, _root, _open, _to) =
+            hosted_card_routes_in(Some(sessions.path().to_path_buf())).await;
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["valv".to_owned(), "lagom".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        drop(hylla_settings::claim_board_name(sessions.path(), "lagom").expect("lagom ran"));
+        let _valv = hylla_settings::claim_board_name(sessions.path(), "valv").expect("valv runs");
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-talk", "title": "Talk here", "column": "todo", "to": ["valv"],
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let card_id = made["card_id"].as_str().expect("id");
+
+        let (status, said) = post_json(
+            &hosted,
+            "/card_comment",
+            serde_json::json!({"card_id": card_id, "key": "c-unpicked", "text": "Anyone?"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(
+            said["not_held"],
+            serde_json::json!({"names": ["lagom"], "note": hylla_work::SKIPPED_NOTE}),
+            "{said}"
+        );
+
+        // The control: the same ended name, picked, is refused.
+        let (status, refused) = post_json(
+            &hosted,
+            "/card_comment",
+            serde_json::json!({
+                "card_id": card_id, "key": "c-picked", "text": "Lagom?", "to": ["lagom"],
+            }),
+        )
+        .await;
+        let not_alive = crate::card_write::RecipientError::NotAlive {
+            names: vec!["lagom".to_owned()],
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(
+            (&refused["error"], &refused["detail"]),
+            (
+                &serde_json::json!(crate::card_write::recipient_refusal(&not_alive).error),
+                &serde_json::json!(not_alive.to_string()),
+            ),
+            "{refused}"
+        );
     }
 
     async fn post_json(

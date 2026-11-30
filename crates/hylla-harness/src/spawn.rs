@@ -9,7 +9,7 @@
 //!   harness sees no parent MCP servers / credentials / PATH it wasn't handed.
 //!   This crate itself reads no `std::env`; `hylla-config` is the sole env
 //!   authority and the caller injects the resolved map.
-//! - **Tree-kill.** The child is made leader of a fresh process group
+//! - **Tree-kill on timeout and cancel.** The child is made leader of a fresh process group
 //!   (`process_group(0)` → pgid == child pid). On timeout OR cooperative
 //!   cancellation the ENTIRE group is signalled `SIGTERM`, then `SIGKILL` after a
 //!   short grace — so orphaned descendants (a background `sleep`, an MCP server
@@ -23,22 +23,37 @@
 //!   [`SpawnError::ReapTimeout`]. A `#[cfg(target_os = "linux")]` test exercises
 //!   this exact escape via a real `setsid` descendant — the runtime kill/reap of
 //!   the escaped group is a documented Linux follow-up.) Signalling is the direct
-//!   `killpg(2)` syscall (via `libc`) — portable across macOS + Linux, unlike the
-//!   prior `kill(1)` negative-pgid shell-out which Linux util-linux misparsed,
-//!   silently failing the group signal and leaking descendants (see
+//!   `killpg(2)` syscall (via `libc`), the same on macOS and Linux (see
 //!   [`signal_group`]).
+//! - **No signal at a normal exit.** Once `child.wait()` has reaped the leader, its pid
+//!   and its group id may be reused, so the engine sends nothing. It reads whether the
+//!   group is empty with the null signal (`killpg(pgid, 0)`, which delivers nothing):
+//!   once right away, then again after both pipes reached their end, until
+//!   [`EXIT_SETTLE_TIMEOUT`]. Only `ESRCH` counts as
+//!   empty. It reports what it saw in [`ChildEnd`] and
+//!   [`ChildFate`], and leaves a helper the harness left running
+//!   alone. Seen on macOS: a group with a live member reads ok, a group whose only member is
+//!   an unreaped zombie reads `EPERM`, an unused group reads `ESRCH`. Linux is not
+//!   verified. The timeout and cancel arms above are unchanged by this rule.
 //! - **Verbatim transcript.** Every byte the child writes to stdout is teed to
 //!   `transcript.ndjson` EXACTLY as received (no line-normalization, no loss) for
 //!   the audit trail, while the same stream is line-split and fed to a
-//!   [`LineParser`] that folds it into normalized [`RunEvent`]s.
+//!   [`LineParser`] that folds it into normalized [`RunEvent`]s. Two options in
+//!   [`crate::spawn::TranscriptOptions`], both off by default, also write the child's
+//!   stderr into the transcript and cap the bytes the transcript keeps; the engine
+//!   still reads both pipes to their end, so a capped child never blocks on a full pipe.
+//!   A failed transcript write is the same: nothing more is written, both pipes are still
+//!   read to their end, and the run returns that error.
 //!
 //! Concurrency across concurrent runs is bounded by a [`Semaphore`]; the permit
-//! is held for the full spawn→reap lifetime so at most `max_concurrency` children
-//! run at once (drive many via a `JoinSet`; see the concurrency test).
+//! is held from the spawn until the run returns, so at most `max_concurrency` runs
+//! are in flight at once (drive many via a `JoinSet`; see the concurrency test). A helper
+//! left running at a normal exit, or a child forgotten after its wait failed, can outlive
+//! its run's permit: the bound counts runs, not every process they leave.
 
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
@@ -46,7 +61,7 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::outcome::{CapturedStderr, OutcomeStatus, RunEvent, RunOutcome, Usage};
@@ -59,12 +74,21 @@ use crate::rundir::SeededRunDir;
 /// cleanly before the group is force-killed.
 const KILL_GRACE: Duration = Duration::from_millis(300);
 
-/// Upper bound on the post-teardown stdout drain. Once the process group has
-/// been torn down (SIGKILL swept every member), all stdout write ends are closed
-/// and the drain reaches EOF near-instantly; this only backstops a descendant
-/// wedged in an uninterruptible state so it can never hang a run forever —
-/// fail-loud ([`SpawnError::DrainTimeout`]) over an unbounded await.
+/// Upper bound on each pipe drain after the race ends. After a tree kill every write end
+/// in the group is closed and the drain reaches EOF near-instantly. After a normal exit
+/// nothing was signalled, so a helper left in the group that still holds a pipe keeps it
+/// open until this bound. Either way the run fails loud ([`SpawnError::DrainTimeout`])
+/// rather than awaiting without end.
 const POST_KILL_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Upper bound on the wait, after a normal exit and after both drains reached their end,
+/// for the leader's group to be seen empty. At the bound the run returns its outcome with
+/// the group not proven empty; nothing is signalled. [`SpawnEngine::with_exit_settle`]
+/// changes it.
+const EXIT_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How often the settle wait reads the group again.
+const EXIT_SETTLE_POLL: Duration = Duration::from_millis(20);
 
 /// Upper bound on the post-signal reap wait. After [`tree_kill`] SIGKILLs
 /// the group the leader should be reapable near-instantly; this backstops a leader
@@ -88,16 +112,17 @@ const STDERR_TAIL_LIMIT: usize = 64 * 1024;
 /// `JoinHandle` drop only DETACHES the task — it keeps running. For the drain
 /// task (owns stdout + the transcript file) that means every non-explicit exit
 /// path (a `?` early-return, an external drop of the owning future) leaks it
-/// silently. This guard makes abort-on-exit the DEFAULT for every path;
-/// `abort()` is idempotent so it composes with the existing explicit
-/// abort+join calls on the elapsed/error legs (harmless double-abort).
+/// silently. This guard makes abort-on-exit the DEFAULT for every path. A leg that
+/// must know the task has ended calls [`Self::stop`], which also waits for it.
 struct AbortOnDropJoinHandle<T>(tokio::task::JoinHandle<T>);
 
 impl<T> AbortOnDropJoinHandle<T> {
-    /// Delegates to the inner handle; idempotent (safe to call again in
-    /// [`Drop::drop`] or after an explicit abort elsewhere).
-    fn abort(&self) {
+    /// Abort the task and wait until it has stopped, so it writes nothing after the
+    /// run returns.
+    async fn stop(&mut self) {
         self.0.abort();
+        // An aborted task: its JoinError is expected and holds nothing to keep.
+        let _ = (&mut self.0).await;
     }
 }
 
@@ -191,6 +216,47 @@ pub struct SpawnRequest {
     /// Transcript sink — child stdout is appended here verbatim. Normally the
     /// seeded run dir's [`SeededRunDir::transcript`] (exists + fsynced).
     pub transcript: Utf8PathBuf,
+    /// What else goes into the transcript and how much of it is kept. The default
+    /// writes stdout only, with no cap.
+    pub output: TranscriptOptions,
+}
+
+/// Two options on what the transcript receives. Both are off by default, and then
+/// the transcript holds every stdout byte and nothing else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TranscriptOptions {
+    /// Write the child's stderr into the transcript too, verbatim, as it arrives.
+    ///
+    /// Each stream keeps its own byte order. Between the streams the transcript
+    /// holds the chunks in the order their drains reached the write lock after
+    /// reading them; the lock is first come, first served. A chunk of one stream is
+    /// never split by the other: every chunk is written whole under that lock.
+    /// The parser still sees stdout only, and [`RunOutcome::stderr`] is filled as
+    /// when this is off.
+    pub stderr_into_transcript: bool,
+    /// Keep at most this many bytes of child output in the transcript. With
+    /// [`Self::stderr_into_transcript`] on, both streams count against it together.
+    ///
+    /// Past the cap the engine keeps reading both pipes to their end and drops what
+    /// does not fit, so the child never blocks because the file is full. A chunk that
+    /// crosses the cap is cut at the cap, so a cut run adds exactly this many bytes
+    /// to the transcript. The parser still receives every stdout line: the cap limits the file,
+    /// not the parse. `None` keeps every byte.
+    pub byte_cap: Option<u64>,
+}
+
+/// What the transcript received during one run: the counts a caller records.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TranscriptCapture {
+    /// Bytes of child output this run handed to the transcript. When [`Self::cut`]
+    /// is true this equals the cap. After an I/O error, or a last flush that did not
+    /// return within its bound, it can exceed what reached the file.
+    pub bytes_written: u64,
+    /// Bytes the child wrote to the captured streams (stdout, and stderr when
+    /// [`TranscriptOptions::stderr_into_transcript`] is on), kept or not.
+    pub bytes_seen: u64,
+    /// The byte cap dropped at least one byte.
+    pub cut: bool,
 }
 
 impl std::fmt::Debug for SpawnRequest {
@@ -207,6 +273,7 @@ impl std::fmt::Debug for SpawnRequest {
             .field("cwd", &self.cwd)
             .field("timeout_ms", &self.timeout_ms)
             .field("transcript", &self.transcript)
+            .field("output", &self.output)
             .finish()
     }
 }
@@ -236,6 +303,7 @@ impl SpawnRequest {
             cwd: profile.cwd.clone().unwrap_or_else(|| dir.workspace()),
             timeout_ms: profile.timeout_ms,
             transcript: dir.transcript(),
+            output: TranscriptOptions::default(),
         }
     }
 }
@@ -262,19 +330,20 @@ pub enum SpawnError {
         #[source]
         source: std::io::Error,
     },
-    /// Reading child stdout or writing the transcript failed mid-run.
+    /// Reading a child pipe or writing the transcript failed mid-run, or the wait on the
+    /// child returned an error (the child is then forgotten, never signalled).
     #[error("transcript/stdout io error: {source}")]
     Io {
         #[source]
         source: std::io::Error,
     },
-    /// The stdout drain did not finish within [`POST_KILL_DRAIN_TIMEOUT`] after
-    /// the process group was torn down — a descendant held the pipe open past
-    /// its own SIGKILL (uninterruptible state, OR a `setsid`/`setpgid` descendant
-    /// that escaped `killpg` into a new group and kept a write end open; see the
-    /// module docstring). Surfaced fail-loud rather than hanging the run
-    /// indefinitely.
-    #[error("stdout drain did not complete within the post-kill timeout")]
+    /// A pipe drain did not finish within [`POST_KILL_DRAIN_TIMEOUT`] after the race
+    /// ended: a process still held a write end open. After a tree kill that is a descendant
+    /// wedged past its own SIGKILL, or a `setsid`/`setpgid` descendant that escaped
+    /// `killpg` into a new group (see the module docstring). After a normal exit it can
+    /// also be a helper left in the group, which nothing signalled. Surfaced fail-loud
+    /// rather than hanging the run indefinitely.
+    #[error("a pipe drain did not complete within the drain timeout")]
     DrainTimeout,
     /// The child was not reaped within [`POST_SIGNAL_REAP_TIMEOUT`] after its
     /// process group was tree-killed — the leader is wedged past its own SIGKILL
@@ -297,20 +366,52 @@ pub enum SpawnError {
 /// A run can fail after its child was reaped (a drain timeout, a drain or transcript io
 /// error), so the result alone cannot say whether a process was left behind. This says it.
 ///
-/// [`LeaderReaped`](Self::LeaderReaped) says nothing about descendants of the leader. A
-/// group signal that was sent is never counted as proof of delivery or of any process's end.
+/// After a normal exit, [`LeaderReaped`](Self::LeaderReaped) means the leader was reaped
+/// AND its group was then seen empty; [`ChildEnd`] reports those two facts apart. Neither
+/// says anything about a descendant that left the group. A group signal that was sent is
+/// never counted as proof of delivery or of any process's end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildFate {
     /// No child process was created: an empty argv, a zero timeout, a cancel that won
     /// while the run still waited for a permit (its outcome still reads `Cancelled`), a
     /// transcript that could not be opened, or a program that could not be started.
     NeverSpawned,
-    /// `child.wait()` returned a status for the leader, on a plain exit or in the bounded
-    /// reap after a timeout or cancel. A later error in the result does not change this.
+    /// After a normal exit: `child.wait()` returned a status for the leader and the
+    /// leader's group was then seen empty. After a timeout or cancel: the bounded reap
+    /// returned a status for the leader. A later error in the result does not change this.
     LeaderReaped,
-    /// A child was spawned and its end is not proven: its wait returned an io error, or
-    /// the bounded reap ran out or failed.
+    /// A child was spawned and its end is not proven: its wait returned an io error (the
+    /// child is then forgotten, see [`SpawnEngine::forgotten_children`]); after a normal
+    /// exit the leader was reaped but its group was not seen empty; or the bounded reap ran
+    /// out or failed. [`ChildEnd`] says which.
     Unconfirmed,
+}
+
+/// What the engine saw of the leader's process group after the race ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GroupSeen {
+    /// The group was not read: no child was spawned, its wait failed, or the run took the
+    /// timeout or cancel arm, which signals the group and reads nothing after.
+    #[default]
+    NotRead,
+    /// After a normal exit, the null signal to the group's id answered `ESRCH`: no process
+    /// was in the group then. It says nothing about a descendant that left the group.
+    Empty,
+    /// After a normal exit, no reading proved the group empty: each answered success,
+    /// `EPERM` or another error, until the settle bound passed or the run returned early
+    /// with an error. A helper may still live, or the id may name a newer group that is not
+    /// ours. Nothing was signalled.
+    NotProvenEmpty,
+}
+
+/// The two facts of a run's end, reported apart: whether the leader was reaped, and what
+/// was seen of its group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChildEnd {
+    /// A wait, plain or bounded, returned a status for the leader.
+    pub leader_reaped: bool,
+    /// What the engine saw of the leader's group.
+    pub group: GroupSeen,
 }
 
 /// A run's result together with what became of its child.
@@ -322,9 +423,21 @@ pub struct TracedRun {
     pub fate: ChildFate,
 }
 
+/// A traced run together with what its transcript received.
+#[derive(Debug)]
+pub struct CapturedRun {
+    /// Exactly what [`SpawnEngine::run_traced`] returns for the same run.
+    pub traced: TracedRun,
+    /// Whether the leader was reaped and what was seen of its group, whatever the result.
+    pub end: ChildEnd,
+    /// The transcript's counts as the run returns, whatever the result. All zero when
+    /// the transcript was never opened.
+    pub capture: TranscriptCapture,
+}
+
 /// Bounded headless spawn engine.
 ///
-/// Holds a shared [`Semaphore`] capping concurrent live children at
+/// Holds a shared [`Semaphore`] capping concurrent runs at
 /// `max_concurrency`. Cheap to [`Clone`] (the semaphore is `Arc`-shared) so one
 /// engine can be handed to many concurrently-driven runs.
 #[derive(Debug, Clone)]
@@ -332,6 +445,41 @@ pub struct SpawnEngine {
     permits: Arc<Semaphore>,
     /// Runs waiting for a permit. Shared across clones, like the semaphore.
     queued: Arc<AtomicUsize>,
+    /// Children forgotten after their wait failed. Shared across clones, like the semaphore.
+    forgotten: Arc<AtomicUsize>,
+    /// The wait for a normal exit's group to be seen empty: [`EXIT_SETTLE_TIMEOUT`] unless
+    /// changed by [`Self::with_exit_settle`].
+    exit_settle: Duration,
+    /// The group reading: [`read_group`], unless a test scripts it.
+    read_group: GroupReader,
+    /// What the transcript sink writes to: [`plain_file`], unless a test scripts it.
+    transcript_writer: TranscriptWrap,
+    /// The wait for the transcript's last flush after a run: [`POST_KILL_DRAIN_TIMEOUT`],
+    /// unless a test shortens it.
+    settle_bound: Duration,
+}
+
+/// Reads whether a process group is empty. A seam, so a test can script the reading.
+type GroupReader = fn(i32) -> GroupSeen;
+
+/// What the transcript sink writes to.
+type TranscriptWriter = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
+
+/// Turns the open transcript file into the sink's writer. A seam, so a test can put a
+/// writer that fails or stalls in the file's place.
+type TranscriptWrap = fn(tokio::fs::File) -> TranscriptWriter;
+
+/// The writer of a real run: the open file itself.
+fn plain_file(file: tokio::fs::File) -> TranscriptWriter {
+    Box::new(file)
+}
+
+/// What a run writes as it goes, so every return path carries it without naming it.
+struct RunTrack {
+    fate: ChildFate,
+    end: ChildEnd,
+    /// The transcript sink, once the file is open, so the caller can read its counts.
+    sink: Option<Arc<TranscriptSink>>,
 }
 
 /// Counts one run as queued for as long as it waits for a permit. A guard,
@@ -361,7 +509,45 @@ impl SpawnEngine {
         Self {
             permits: Arc::new(Semaphore::new(max_concurrency)),
             queued: Arc::new(AtomicUsize::new(0)),
+            forgotten: Arc::new(AtomicUsize::new(0)),
+            exit_settle: EXIT_SETTLE_TIMEOUT,
+            read_group,
+            transcript_writer: plain_file,
+            settle_bound: POST_KILL_DRAIN_TIMEOUT,
         }
+    }
+
+    /// This engine with `bound` in place of [`EXIT_SETTLE_TIMEOUT`]: how long a run waits,
+    /// after a normal exit and after both drains reached their end, for the leader's group to
+    /// be seen empty. At the bound the run returns with the group not proven empty. A bound
+    /// over [`POST_KILL_DRAIN_TIMEOUT`] is cut to it, so no caller sets a longer hold. Clones
+    /// made after this call keep the new bound.
+    #[must_use]
+    pub fn with_exit_settle(mut self, bound: Duration) -> Self {
+        self.exit_settle = bound.min(POST_KILL_DRAIN_TIMEOUT);
+        self
+    }
+
+    /// This engine with `read` in place of the real group reading.
+    #[cfg(test)]
+    fn with_group_reader(mut self, read: GroupReader) -> Self {
+        self.read_group = read;
+        self
+    }
+
+    /// This engine with `wrap` in place of the plain transcript file.
+    #[cfg(test)]
+    fn with_transcript_writer(mut self, wrap: TranscriptWrap) -> Self {
+        self.transcript_writer = wrap;
+        self
+    }
+
+    /// This engine with `bound` in place of [`POST_KILL_DRAIN_TIMEOUT`] for the wait on the
+    /// transcript's last flush.
+    #[cfg(test)]
+    fn with_settle_bound(mut self, bound: Duration) -> Self {
+        self.settle_bound = bound;
+        self
     }
 
     /// How many runs are waiting for a permit right now: called, not
@@ -373,21 +559,33 @@ impl SpawnEngine {
         self.queued.load(Ordering::SeqCst)
     }
 
+    /// How many children this engine and its clones forgot because their wait returned an
+    /// error. A forgotten child is never signalled or waited on again, so it may still live,
+    /// and its struct is held for good. Each one is also reported by one warning line on
+    /// stderr when it happens. This count is reporting only: it is not a memory or resource
+    /// bound, and no run is ever refused or held because of it.
+    pub fn forgotten_children(&self) -> usize {
+        self.forgotten.load(Ordering::SeqCst)
+    }
+
     /// Drive `req` to a terminal [`RunOutcome`].
     ///
-    /// Acquires a concurrency permit (held for the full spawn→reap lifetime),
+    /// Acquires a concurrency permit (held until the run returns),
     /// spawns the child in a fresh process group with a cleared environment,
     /// tees stdout to the transcript while folding it through `parser`, and
     /// races process exit against the deadline and `cancel`:
     ///
     /// - clean exit → [`OutcomeStatus::Success`] (code 0) / [`Failed`] (nonzero)
-    ///   / [`Killed`] (died by a signal we did not send);
+    ///   / [`Killed`] (died by a signal we did not send); nothing is signalled;
     /// - deadline expiry → group tree-killed → [`TimedOut`];
     /// - `cancel` fired → group tree-killed → [`Cancelled`].
     ///
-    /// In every terminal path the child and all its descendants are reaped
-    /// before returning (no leaked processes), and the full transcript/event
-    /// stream captured up to that point is returned.
+    /// On the deadline and cancel arms the leader is reaped, within a bound, before this
+    /// returns. On a clean exit the leader is reaped, but a helper it left in its group may
+    /// still live when this returns `Ok`, and this result cannot tell. [`Self::run_traced`]
+    /// gives the fate, which says whether the group was seen empty; [`Self::run_captured`]
+    /// also reports the reap and the group apart. The full transcript/event stream captured
+    /// up to that point is returned.
     ///
     /// [`Failed`]: OutcomeStatus::Failed
     /// [`Killed`]: OutcomeStatus::Killed
@@ -415,22 +613,52 @@ impl SpawnEngine {
         cancel: CancellationToken,
         spawned: Option<oneshot::Sender<()>>,
     ) -> TracedRun {
-        let mut fate = ChildFate::NeverSpawned;
-        let result = self
-            .run_inner(req, parser, cancel, spawned, &mut fate)
-            .await;
-        TracedRun { result, fate }
+        self.run_captured(req, parser, cancel, spawned).await.traced
     }
 
-    /// The run itself. It writes the child's fate through `fate` at the points where the
-    /// fate changes, so every return path carries the right fate without naming it.
+    /// Drive `req` exactly as [`Self::run_traced`] does, and also say what the
+    /// transcript received (the bytes kept, the bytes seen, and whether the cap cut it) and
+    /// how the child ended: whether its leader was reaped and what was seen of its group.
+    pub async fn run_captured(
+        &self,
+        req: SpawnRequest,
+        parser: Box<dyn LineParser>,
+        cancel: CancellationToken,
+        spawned: Option<oneshot::Sender<()>>,
+    ) -> CapturedRun {
+        let mut track = RunTrack {
+            fate: ChildFate::NeverSpawned,
+            end: ChildEnd::default(),
+            sink: None,
+        };
+        let result = self
+            .run_inner(req, parser, cancel, spawned, &mut track)
+            .await;
+        let capture = match track.sink.as_deref() {
+            Some(sink) => sink.settle(self.settle_bound).await,
+            None => TranscriptCapture::default(),
+        };
+        CapturedRun {
+            traced: TracedRun {
+                result,
+                fate: track.fate,
+            },
+            end: track.end,
+            capture,
+        }
+    }
+
+    /// The run itself. It writes the child's fate and end through `track` at the points
+    /// where they change, so every return path carries them without naming them. It hands
+    /// the transcript sink out through `track` once the file is open, so the caller can read
+    /// its counts on every return path.
     async fn run_inner(
         &self,
         req: SpawnRequest,
         parser: Box<dyn LineParser>,
         cancel: CancellationToken,
         spawned: Option<oneshot::Sender<()>>,
-        fate: &mut ChildFate,
+        track: &mut RunTrack,
     ) -> Result<RunOutcome, SpawnError> {
         if req.argv.is_empty() {
             return Err(SpawnError::EmptyArgv);
@@ -443,9 +671,9 @@ impl SpawnEngine {
         // still queued reports a truthful (non-zero) duration.
         let started = Instant::now();
 
-        // Held for the whole lifetime → caps concurrent live children. `_permit`
-        // dropped on return releases the slot. Race acquisition against `cancel`:
-        // a request cancelled WHILE QUEUED (all permits busy) must return without
+        // Held for the whole run, so it caps concurrent runs (not every process a run
+        // leaves). `_permit` dropped on return releases the slot. Race acquisition against
+        // `cancel`: a request cancelled WHILE QUEUED (all permits busy) must return without
         // ever spawning a process — biased so a fired token wins a free permit.
         // Semaphore is never closed, so the acquire itself cannot error.
         let queue_slot = QueueSlot::enter(&self.queued);
@@ -475,6 +703,11 @@ impl SpawnEngine {
             .open(req.transcript.as_std_path())
             .await
             .map_err(|source| SpawnError::Io { source })?;
+        let sink = Arc::new(TranscriptSink::boxed(
+            (self.transcript_writer)(transcript),
+            req.output.byte_cap,
+        ));
+        track.sink = Some(Arc::clone(&sink));
 
         let mut child = build_command(&req)
             .spawn()
@@ -482,7 +715,7 @@ impl SpawnEngine {
                 program: req.argv[0].clone(),
                 source,
             })?;
-        *fate = ChildFate::Unconfirmed;
+        track.fate = ChildFate::Unconfirmed;
         if let Some(tx) = spawned {
             // A dropped receiver is not an error of the run.
             let _ = tx.send(());
@@ -501,21 +734,26 @@ impl SpawnEngine {
             .expect("child stderr is piped in build_command");
 
         // Drain runs concurrently with the deadline/cancel race so a chatty child
-        // can't fill the pipe and deadlock us. It owns stdout + the transcript
-        // file + the parser, returning the folded events at EOF. Wrapped in an
-        // abort-on-drop guard: a bare `JoinHandle` merely DETACHES on drop, so
-        // the `child.wait()` `?` early-return below (or any external drop of
+        // can't fill the pipe and deadlock us. It owns stdout + the parser and
+        // writes through the transcript sink, returning the folded events at EOF.
+        // Wrapped in an abort-on-drop guard: a bare `JoinHandle` merely DETACHES on drop, so
+        // the wait-error early return below (or any external drop of
         // this run future) would otherwise leak the task holding stdout +
-        // the transcript file open. Explicit abort+join on the elapsed legs
-        // stays — `abort()` is idempotent, so this composes safely with them.
-        let mut drain =
-            AbortOnDropJoinHandle(tokio::spawn(drain_stdout(stdout, transcript, parser)));
+        // the transcript file open. A leg that runs out stops it and waits for it,
+        // so it writes nothing after the run returns.
+        let mut drain = AbortOnDropJoinHandle(tokio::spawn(drain_stdout(
+            stdout,
+            Arc::clone(&sink),
+            parser,
+        )));
         // Same reason stdout is drained concurrently: a child that fills the
-        // stderr pipe while we wait on exit would deadlock. Separate task, and
-        // its bytes never touch the transcript.
-        let mut errdrain = AbortOnDropJoinHandle(tokio::spawn(drain_stderr(stderr)));
+        // stderr pipe while we wait on exit would deadlock. Separate task; its
+        // bytes reach the transcript only when the request asks for it.
+        let wants_stderr = req.output.stderr_into_transcript;
+        let err_sink = wants_stderr.then(|| Arc::clone(&sink));
+        let mut errdrain = AbortOnDropJoinHandle(tokio::spawn(drain_stderr(stderr, err_sink)));
 
-        let reason = {
+        let raced = {
             let deadline = tokio::time::sleep(Duration::from_millis(req.timeout_ms));
             tokio::pin!(deadline);
             tokio::select! {
@@ -523,101 +761,123 @@ impl SpawnEngine {
                 // simultaneously-firing deadline (avoids a spurious TimedOut for a
                 // process that finished on the deadline boundary).
                 biased;
-                status = child.wait() => {
-                    let status = status.map_err(|source| SpawnError::Io { source })?;
-                    *fate = ChildFate::LeaderReaped;
-                    TermReason::Exited(status)
-                }
-                _ = cancel.cancelled() => TermReason::Cancelled,
-                _ = &mut deadline => TermReason::TimedOut,
+                status = child.wait() => status.map(TermReason::Exited),
+                _ = cancel.cancelled() => Ok(TermReason::Cancelled),
+                _ = &mut deadline => Ok(TermReason::TimedOut),
+            }
+        };
+        let reason = match raced {
+            Ok(reason) => reason,
+            Err(source) => {
+                // A stopgap. A failed wait proves nothing about the child, and its pid may no
+                // longer be ours. Dropping the child would kill by that pid (`kill_on_drop`),
+                // so it is forgotten: no signal, no further wait, one warning line.
+                let pid = child.id();
+                let mut warn = |line: String| eprintln!("{line}");
+                return Err(on_wait_error(
+                    child,
+                    pid,
+                    source,
+                    &self.forgotten,
+                    &mut warn,
+                ));
             }
         };
 
-        // Tear the process GROUP down on every terminal path — the leader exiting
-        // does NOT reap descendants it forked (a background MCP server, a `sleep &`).
-        // Left alive they leak AND can hold the stdout pipe open, hanging the drain.
         let status = match reason {
             TermReason::Exited(status) => {
-                // Leader already reaped by `child.wait()` in the select. SIGKILL the
-                // group with NO grace (the leader is gone — nothing left to flush)
-                // to sweep any orphaned descendant. An already-empty group ⇒ ESRCH ⇒
-                // harmless no-op, so a clean run with no forks pays no grace delay.
-                if let Some(pgid) = pgid {
-                    signal_group(pgid, libc::SIGKILL);
+                // The leader is reaped, so its pid and its group id may be reused from here
+                // on. Nothing is signalled: the group is only read, and the reading is
+                // reported. An empty group costs this one read and no wait.
+                track.end.leader_reaped = true;
+                track.end.group = pgid.map_or(GroupSeen::NotProvenEmpty, self.read_group);
+                if track.end.group == GroupSeen::Empty {
+                    track.fate = ChildFate::LeaderReaped;
                 }
                 status
             }
             TermReason::TimedOut | TermReason::Cancelled => {
+                // The leader is not reaped yet: tear its whole group down, so the
+                // descendants it forked (a background MCP server, a `sleep &`) die with it
+                // rather than leak or hold the stdout pipe open.
                 if let Some(pgid) = pgid {
                     tree_kill(pgid).await;
                 }
                 // Reap the (now-killed) child so it isn't left a zombie — BOUNDED
                 // because a leader wedged past SIGKILL must not hang the run
-                // forever. On elapse abort+join the drain (it may be blocked on a
-                // still-open pipe) so it can never outlive this call, then fail
+                // forever. On elapse stop both drains (one may be blocked on a
+                // still-open pipe) so neither can outlive this call, then fail
                 // loud with the teardown disposition.
                 match bounded_reap(
                     &mut child,
                     POST_SIGNAL_REAP_TIMEOUT,
                     reason.disposition(),
-                    fate,
+                    &mut track.fate,
                 )
                 .await
                 {
-                    Ok(status) => status,
+                    Ok(status) => {
+                        track.end.leader_reaped = true;
+                        status
+                    }
                     Err(e) => {
-                        drain.abort();
-                        // Aborted task: JoinError(Cancelled) expected, nothing to
-                        // salvage — awaited only to guarantee it has stopped.
-                        let _ = (&mut drain).await;
+                        drain.stop().await;
+                        errdrain.stop().await;
                         return Err(e);
                     }
                 }
             }
         };
 
-        // The group is now down, so every stdout write end is closed and the drain
-        // reaches EOF promptly. Bound it anyway (fail-loud over an unbounded await):
-        // a descendant wedged past its SIGKILL — OR a `setsid` descendant that
-        // escaped `killpg` and kept a write end open (see module docstring) — must
-        // not hang the run forever. Bound via `&mut drain` so on elapse we still
-        // hold the handle to abort+join it (a dropped `JoinHandle` merely detaches,
-        // leaking the task); the transcript bytes are already durably written, so
-        // the abort loses nothing. JoinError only on panic/abort; surface as io.
+        // After a tree kill every write end in the group is closed, so the drain reaches
+        // EOF promptly. After a normal exit a helper left in the group may still hold one.
+        // Bound it either way (fail-loud over an unbounded await): a descendant wedged past
+        // its SIGKILL, a `setsid` descendant that escaped `killpg` (see module docstring),
+        // or a helper left running must not hang the run forever. Bound via `&mut drain` so
+        // on elapse we still hold the handle to stop it (a dropped `JoinHandle` merely
+        // detaches, leaking the task). JoinError only on panic/abort; surface as io.
         let (events, drain_err) =
             match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut drain).await {
-                Ok(joined) => joined.map_err(|e| SpawnError::Io {
-                    source: std::io::Error::other(e),
-                })?,
+                Ok(Ok(drained)) => drained,
+                Ok(Err(e)) => {
+                    errdrain.stop().await;
+                    return Err(SpawnError::Io {
+                        source: std::io::Error::other(e),
+                    });
+                }
                 Err(_elapsed) => {
-                    drain.abort();
-                    // Aborted task: awaited only to guarantee it has stopped.
-                    let _ = (&mut drain).await;
+                    drain.stop().await;
+                    errdrain.stop().await;
                     return Err(SpawnError::DrainTimeout);
                 }
             };
-        if let Some(source) = drain_err {
-            return Err(SpawnError::Io { source });
-        }
 
-        // Bounded for the same reason as the stdout drain — the group is down,
-        // so EOF is prompt, and an escapee holding the write end must not hang
-        // the run. Surfaced fail-loud rather than yielding a silently empty
-        // diagnostic, which is the defect this capture exists to fix.
+        // Bounded for the same reason as the stdout drain: a process still holding the
+        // write end must not hang the run. A drain that runs out fails the run, so a
+        // caller never reads an empty stderr as the child's whole diagnostic. An error the
+        // stdout drain met waits for this drain too, so stderr is still read to its end.
         let (stderr, stderr_err) =
             match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut errdrain).await {
                 Ok(joined) => joined.map_err(|e| SpawnError::Io {
                     source: std::io::Error::other(e),
                 })?,
                 Err(_elapsed) => {
-                    errdrain.abort();
-                    // Aborted task: awaited only to guarantee it has stopped.
-                    let _ = (&mut errdrain).await;
+                    errdrain.stop().await;
                     return Err(SpawnError::DrainTimeout);
                 }
             };
-        if let Some(source) = stderr_err {
+        if let Some(source) = drain_err.or(stderr_err) {
             return Err(SpawnError::Io { source });
+        }
+
+        if matches!(reason, TermReason::Exited(_)) && track.end.group != GroupSeen::Empty {
+            // Both pipes reached their end. Read the group again until it is seen empty or
+            // the settle bound passes. At the bound the outcome is still returned, with the
+            // group not proven empty; nothing is signalled.
+            track.end.group = self.settle_group(pgid, &cancel).await;
+            if track.end.group == GroupSeen::Empty {
+                track.fate = ChildFate::LeaderReaped;
+            }
         }
 
         let outcome_status = match reason {
@@ -648,6 +908,30 @@ impl SpawnEngine {
             stderr,
         })
     }
+
+    /// Read the leader's group until it is seen empty, the settle bound passes, or `cancel`
+    /// fires. It only reads; it never signals. A missing group id is never read and is not
+    /// proven empty, and neither is a group still not empty when the wait ends.
+    async fn settle_group(&self, pgid: Option<i32>, cancel: &CancellationToken) -> GroupSeen {
+        let Some(pgid) = pgid else {
+            return GroupSeen::NotProvenEmpty;
+        };
+        let start = tokio::time::Instant::now();
+        loop {
+            if (self.read_group)(pgid) == GroupSeen::Empty {
+                return GroupSeen::Empty;
+            }
+            let left = self.exit_settle.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return GroupSeen::NotProvenEmpty;
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return GroupSeen::NotProvenEmpty,
+                _ = tokio::time::sleep(EXIT_SETTLE_POLL.min(left)) => {}
+            }
+        }
+    }
 }
 
 /// Why a run stopped racing — internal, before mapping to [`OutcomeStatus`].
@@ -663,9 +947,8 @@ enum TermReason {
 impl TermReason {
     /// Teardown-disposition label carried in [`SpawnError::ReapTimeout`] so an
     /// operator can tell WHICH race arm forced the (then-wedged) teardown. Only
-    /// TimedOut/Cancelled reach the bounded reap; `Exited` never times out there
-    /// (already reaped by `child.wait()` in the select), so its label is
-    /// diagnostic-only.
+    /// TimedOut/Cancelled reach the bounded reap; `Exited` has a label only so the
+    /// match is total.
     fn disposition(&self) -> &'static str {
         match self {
             TermReason::Exited(_) => "exited",
@@ -707,7 +990,8 @@ async fn bounded_reap(
 ///
 /// stderr is PIPED, not nulled: a non-zero exit is an `Ok` [`RunOutcome`], so
 /// discarding it would leave a failed agent reporting an exit code and nothing
-/// else. It is drained into [`RunOutcome::stderr`], never the transcript.
+/// else. It is drained into [`RunOutcome::stderr`], and into the transcript only
+/// when [`TranscriptOptions::stderr_into_transcript`] is on.
 fn build_command(req: &SpawnRequest) -> Command {
     let mut cmd = Command::new(&req.argv[0]);
     cmd.args(&req.argv[1..])
@@ -717,7 +1001,9 @@ fn build_command(req: &SpawnRequest) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // Reap on drop as a backstop, though every run() path reaps explicitly.
+        // Kill on drop: a run future dropped while it holds an unreaped child kills the
+        // leader by pid. A child whose wait failed is forgotten, never dropped, so this
+        // never fires for it.
         .kill_on_drop(true);
     // pgid 0 ⇒ the child becomes leader of a new group whose id == its pid, so a
     // single killpg tears down the harness AND anything it forked.
@@ -726,30 +1012,142 @@ fn build_command(req: &SpawnRequest) -> Command {
     cmd
 }
 
+/// The transcript file, shared by the stdout drain and, when
+/// [`TranscriptOptions::stderr_into_transcript`] is on, the stderr drain.
+///
+/// Every chunk is written whole while one lock is held, so a chunk of one stream
+/// is never split by the other. The lock is fair (first come, first served), so
+/// between the streams the file keeps the order in which the drains reached the
+/// lock after reading their chunks. The counts change only under the lock; they are atomics so
+/// a caller can read them without it, even after a drain was aborted.
+///
+/// The first write or flush that fails is returned to the drain that met it, once. After
+/// it the sink writes and flushes nothing: it only counts what it is given, so both drains
+/// go on reading their pipes to the end.
+struct TranscriptSink {
+    file: Mutex<TranscriptWriter>,
+    /// [`TranscriptOptions::byte_cap`].
+    cap: Option<u64>,
+    written: AtomicU64,
+    seen: AtomicU64,
+    cut: AtomicBool,
+    /// A write or a flush failed. It changes only under the lock.
+    failed: AtomicBool,
+}
+
+impl TranscriptSink {
+    #[cfg(test)]
+    fn new(file: impl tokio::io::AsyncWrite + Send + Unpin + 'static, cap: Option<u64>) -> Self {
+        Self::boxed(Box::new(file), cap)
+    }
+
+    fn boxed(file: TranscriptWriter, cap: Option<u64>) -> Self {
+        Self {
+            file: Mutex::new(file),
+            cap,
+            written: AtomicU64::new(0),
+            seen: AtomicU64::new(0),
+            cut: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+        }
+    }
+
+    /// Count `chunk` as seen and write as much of it as the cap leaves room for.
+    /// Past the cap, or after a failed write or flush, nothing is written and the call
+    /// returns at once, so the drain that called it goes on reading its pipe.
+    async fn write_chunk(&self, chunk: &[u8]) -> std::io::Result<()> {
+        let mut file = self.file.lock().await;
+        self.seen.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+        if self.failed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let keep = match self.cap {
+            None => chunk.len(),
+            Some(cap) => {
+                let room = cap.saturating_sub(self.written.load(Ordering::SeqCst));
+                usize::try_from(room).map_or(chunk.len(), |room| room.min(chunk.len()))
+            }
+        };
+        if keep < chunk.len() {
+            self.cut.store(true, Ordering::SeqCst);
+        }
+        if keep > 0 {
+            if let Err(e) = file.write_all(&chunk[..keep]).await {
+                self.failed.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
+            self.written.fetch_add(keep as u64, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// Wait until every write so far has reached the file. After a failed write or flush
+    /// it does nothing.
+    async fn flush(&self) -> std::io::Result<()> {
+        let mut file = self.file.lock().await;
+        if self.failed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let flushed = file.flush().await;
+        if flushed.is_err() {
+            self.failed.store(true, Ordering::SeqCst);
+        }
+        flushed
+    }
+
+    /// Wait, for at most `bound`, for every write already handed to the file, then read
+    /// the counts. The run has stopped both drains by then, so the counts match the file
+    /// unless a write failed or the flush did not return within `bound`. One leg differs:
+    /// when the wait on the child failed, the drains are only aborted, not waited for, so
+    /// one may still be ending and the counts may trail it. The counts need no lock, so a
+    /// flush or a lock that never returns cannot hold them back.
+    async fn settle(&self, bound: Duration) -> TranscriptCapture {
+        // A flush error was already returned by the drain that met it, and a flush that
+        // ran out changes nothing the caller reads here.
+        let _ = tokio::time::timeout(bound, self.flush()).await;
+        self.capture()
+    }
+
+    fn capture(&self) -> TranscriptCapture {
+        TranscriptCapture {
+            bytes_written: self.written.load(Ordering::SeqCst),
+            bytes_seen: self.seen.load(Ordering::SeqCst),
+            cut: self.cut.load(Ordering::SeqCst),
+        }
+    }
+}
+
 /// Tee child stdout to the transcript VERBATIM while folding complete lines
 /// through `parser`. Returns the folded events plus any I/O error (returned
 /// alongside, not via `Result`, so a mid-stream failure still yields the events
-/// captured up to that point). Bytes hit the transcript exactly as received;
-/// only the parser's view is line-split (and newline-trimmed) — the transcript
-/// keeps every original byte, including blank lines and the final newline.
+/// captured up to that point). Bytes hit the transcript exactly as received, up to
+/// the sink's cap; only the parser's view is line-split (and newline-trimmed) — the
+/// transcript keeps every original byte, including blank lines and the final
+/// newline. The parser gets every line, cap or no cap. A failed transcript write does
+/// not end the read: the pipe is read to its end, so the child never blocks on it, and
+/// the first error is returned.
 async fn drain_stdout(
     mut stdout: tokio::process::ChildStdout,
-    mut transcript: tokio::fs::File,
+    transcript: Arc<TranscriptSink>,
     mut parser: Box<dyn LineParser>,
 ) -> (Vec<RunEvent>, Option<std::io::Error>) {
     let mut events = Vec::new();
     let mut line: Vec<u8> = Vec::new();
     let mut buf = vec![0u8; READ_CHUNK];
+    let mut write_err: Option<std::io::Error> = None;
 
-    let io_err = loop {
+    let read_err = loop {
         let n = match stdout.read(&mut buf).await {
             Ok(0) => break None,
             Ok(n) => n,
             Err(e) => break Some(e),
         };
         let chunk = &buf[..n];
-        if let Err(e) = transcript.write_all(chunk).await {
-            break Some(e);
+        // The sink writes nothing after its first error, so the read goes on.
+        if let Err(e) = transcript.write_chunk(chunk).await
+            && write_err.is_none()
+        {
+            write_err = Some(e);
         }
         for &b in chunk {
             line.push(b);
@@ -768,21 +1166,27 @@ async fn drain_stdout(
 
     // Durably flush the audit trail. A flush error is reported like any other.
     let flush_err = transcript.flush().await.err();
-    (events, io_err.or(flush_err))
+    (events, write_err.or(read_err).or(flush_err))
 }
 
 /// Drain child stderr into a BOUNDED tail, counting whatever the bound drops.
 /// Returns the capture plus any I/O error alongside (not via `Result`) so a
-/// mid-stream failure still yields the bytes read so far. Never touches the
-/// transcript: stdout is the audit stream, stderr is the diagnostic.
+/// mid-stream failure still yields the bytes read so far. With no `transcript` it
+/// never touches the file: stdout is the audit stream, stderr is the diagnostic.
+/// With one (the request asked for stderr in the transcript) each chunk is also
+/// written there, after the tail took it, so the tail is filled exactly as without.
+/// A failed transcript write does not end the read: the pipe is read to its end, so the
+/// child never blocks on it, and the first error is returned.
 async fn drain_stderr(
     mut stderr: tokio::process::ChildStderr,
+    transcript: Option<Arc<TranscriptSink>>,
 ) -> (CapturedStderr, Option<std::io::Error>) {
     let mut tail: Vec<u8> = Vec::new();
     let mut truncated_bytes: u64 = 0;
     let mut buf = vec![0u8; READ_CHUNK];
+    let mut write_err: Option<std::io::Error> = None;
 
-    let io_err = loop {
+    let read_err = loop {
         let n = match stderr.read(&mut buf).await {
             Ok(0) => break None,
             Ok(n) => n,
@@ -794,6 +1198,17 @@ async fn drain_stderr(
             tail.drain(..drop_n);
             truncated_bytes += drop_n as u64;
         }
+        // The sink writes nothing after its first error, so the read goes on.
+        if let Some(sink) = &transcript
+            && let Err(e) = sink.write_chunk(&buf[..n]).await
+            && write_err.is_none()
+        {
+            write_err = Some(e);
+        }
+    };
+    let flush_err = match &transcript {
+        Some(sink) => sink.flush().await.err(),
+        None => None,
     };
 
     (
@@ -803,7 +1218,7 @@ async fn drain_stderr(
             text: String::from_utf8_lossy(&tail).into_owned(),
             truncated_bytes,
         },
-        io_err,
+        write_err.or(read_err).or(flush_err),
     )
 }
 
@@ -839,29 +1254,22 @@ async fn tree_kill(_pgid: i32) {}
 
 /// Send `sig` to the process group `pgid` via the direct `killpg(2)` syscall.
 ///
-/// Replaces a prior `kill(1)` shell-out (`kill -SIG -pgid`): the negative-pgid
-/// group form is NOT portable — macOS `/bin/kill` accepts it, but Linux
-/// util-linux `kill` misparses the leading-dash pgid as an option cluster (needs
-/// `--`), so the group signal SILENTLY FAILED there and forked descendants
-/// orphaned to PID 1 and survived, hanging the run (an orphan-reap defect).
-/// `killpg` is identical on macOS + Linux, atomic (no pgid-reuse race against a
-/// spawned subprocess), and needs no PATH/`sh`.
+/// The direct call is the same on macOS and Linux and needs no PATH or `sh`; the
+/// `kill(1)` group form is not portable (Linux util-linux reads a leading-dash pgid as
+/// options).
 ///
-/// Two errno are benign terminal states for this best-effort teardown, both
-/// meaning "the group is already dead / not ours to touch" — no-op'd, never
-/// fail-loud:
-/// - `ESRCH`: the group is empty/vanished (every member reaped). The intended
-///   end state on the clean-exit fast path and after a full reap.
-/// - `EPERM`: the group holds ONLY zombies — dead-but-unreaped members. macOS
-///   returns `EPERM` (NOT `ESRCH`) here, and it is the NORMAL post-`SIGTERM`
-///   state on the tree-kill path: `tree_kill` `SIGTERM`s the group, then
-///   `SIGKILL`s it while the leader is still an unreaped zombie (our
-///   `child.wait()` reaps it only AFTER `tree_kill` returns). `EPERM` can ALSO
-///   mean the pgid was recycled into a foreign group we may not signal. Both
-///   are non-actionable — the group is already down or was never ours — so
-///   emitting a fail-loud line per teardown would be pure noise that masks a
-///   real signal. (Verified empirically on macOS: `killpg` on a zombie-only
-///   group ⇒ `EPERM`; after reap ⇒ `ESRCH`.)
+/// The engine calls this only on the timeout and cancel arms, before their bounded reap,
+/// while it still holds the leader as its own child. Whether nothing else can reap that
+/// leader first is not proven here. After a reap the engine signals nothing by number: a
+/// group id read then may name a newer group.
+///
+/// Two errno are tolerated without a line, since neither can be acted on:
+/// - `ESRCH`: no process is in the group.
+/// - `EPERM`: on macOS, the group holds ONLY zombies, which is the normal state on the
+///   tree-kill path: `tree_kill` sends `SIGKILL` while the leader is still an unreaped
+///   zombie (our `child.wait()` reaps it only AFTER `tree_kill` returns). `EPERM` can
+///   also mean a group we may not signal. Seen on macOS: a zombie-only group gives
+///   `EPERM`; after the reap, `ESRCH`. Linux is not verified.
 ///
 /// Any OTHER errno is a genuine surprise (e.g. `EINVAL` = a bad signal constant,
 /// which would be a programming bug) and fails loud on stderr — never swallowed.
@@ -890,6 +1298,72 @@ fn signal_group(pgid: i32, sig: libc::c_int) {
             _ => eprintln!("hylla-harness: killpg({pgid}, {sig}) failed: {errno}"),
         }
     }
+}
+
+/// Read whether the process group `pgid` is empty, by the null signal: `killpg(pgid, 0)`
+/// delivers nothing and only checks that the group exists and may be signalled.
+///
+/// Only `ESRCH` reads as [`GroupSeen::Empty`]. Success (a member lives), `EPERM` (on
+/// macOS, a group whose only member is an unreaped zombie, or a group that is not ours) and
+/// any other error read as [`GroupSeen::NotProvenEmpty`]. Seen on macOS; Linux is not
+/// verified.
+#[cfg(unix)]
+fn read_group(pgid: i32) -> GroupSeen {
+    read_group_with(pgid, |pgid| {
+        // SAFETY: signal 0 delivers nothing; `killpg` only checks the group, reads no
+        // caller memory and returns an `int` status only.
+        if unsafe { libc::killpg(pgid, 0) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    })
+}
+
+/// Non-unix fallback: no process groups, so no group is ever proven empty.
+#[cfg(not(unix))]
+fn read_group(_pgid: i32) -> GroupSeen {
+    GroupSeen::NotProvenEmpty
+}
+
+/// The rule of [`read_group`], with the null signal passed in so a test can script its
+/// answer. A group id that is not positive is never read: `killpg(0, _)` names the
+/// caller's own group.
+#[cfg(unix)]
+fn read_group_with(pgid: i32, null_signal: impl FnOnce(i32) -> std::io::Result<()>) -> GroupSeen {
+    if pgid <= 0 {
+        return GroupSeen::NotProvenEmpty;
+    }
+    match null_signal(pgid) {
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => GroupSeen::Empty,
+        _ => GroupSeen::NotProvenEmpty,
+    }
+}
+
+/// Forget `child` without dropping it, count it on `forgotten`, report it once through
+/// `warn`, and return the run's error, which carries `source`.
+///
+/// Used only when the wait in the race returned an error. Such a child may be unreaped,
+/// or its pid may already name another process. A tokio `Child` that is dropped before a
+/// wait returned `Ok` is killed by pid when `kill_on_drop` is set, and its pid is queued
+/// for a later reap, so it is never dropped. It is not signalled and not waited on again.
+/// The cost is the child's struct, held for good, and what it holds. The count is
+/// reporting, not a memory or resource bound.
+fn on_wait_error<T>(
+    child: T,
+    pid: Option<u32>,
+    source: std::io::Error,
+    forgotten: &AtomicUsize,
+    warn: &mut dyn FnMut(String),
+) -> SpawnError {
+    std::mem::forget(child);
+    let total = forgotten.fetch_add(1, Ordering::SeqCst) + 1;
+    let pid = pid.map_or_else(|| "(no pid)".to_owned(), |pid| pid.to_string());
+    warn(format!(
+        "hylla-harness: the wait on child {pid} failed ({source}); it is forgotten, not \
+         signalled, and may still live ({total} forgotten by this engine)"
+    ));
+    SpawnError::Io { source }
 }
 
 /// Map a self-terminated child's exit status + parsed event stream to an
@@ -992,8 +1466,7 @@ mod tests {
     /// `killpg` returns `ESRCH` (one of the two tolerated errno — the other is
     /// `EPERM` for an all-zombie/foreign group; see [`signal_group`]). A huge
     /// pgid can never name a live group, so this drives the ESRCH branch (an
-    /// unexpected errno would eprintln, but must never panic) — the clean-exit
-    /// fast path relies on this returning cleanly.
+    /// unexpected errno would eprintln, but must never panic).
     #[test]
     fn signal_group_on_dead_group_is_a_noop() {
         // i32::MAX is not a real pgid ⇒ killpg ⇒ ESRCH ⇒ tolerated ⇒ returns.
@@ -1029,6 +1502,7 @@ mod tests {
             cwd: dir.workspace(),
             timeout_ms,
             transcript: dir.transcript(),
+            output: TranscriptOptions::default(),
         }
     }
 
@@ -1049,6 +1523,7 @@ mod tests {
             cwd: Utf8PathBuf::from("/work/run"),
             timeout_ms: 120_000,
             transcript: Utf8PathBuf::from("/work/run/transcript.jsonl"),
+            output: TranscriptOptions::default(),
         };
 
         for rendered in [format!("{r:?}"), format!("{r:#?}")] {
@@ -1327,38 +1802,6 @@ mod tests {
             return;
         }
         panic!("the grandchild never started in three attempts (deadlines 1 s, 4 s, 16 s)");
-    }
-
-    #[tokio::test]
-    async fn clean_exit_reaps_forked_descendants() {
-        // F2 regression: the leader forks a long-lived `sleep`, echoes its PID,
-        // then exits 0 WITHOUT waiting. Pre-fix the Exited branch never killed the
-        // group, so the sleeper leaked (falsifying the "all descendants reaped"
-        // docstring). Post-fix the group is SIGKILLed on clean exit too.
-        let (_tmp, dir) = seeded("h3-cleanexit-orphan").await;
-        let pids = tempfile::tempdir().expect("pid tempdir");
-        let gc_file = pids.path().join("grandchild");
-        // The leader exits only once the grandchild has written its own pid, so
-        // the orphan provably exists when the leader's exit is reported.
-        let script = format!(
-            "sh -c \"{gc} && exec sleep 600\" & while test ! -e '{f}'; do sleep 0.01; done; exit 0",
-            gc = report_pid("\\$$", &gc_file),
-            f = gc_file.display(),
-        );
-        let r = req(&dir, vec!["sh", "-c", &script], 60_000);
-
-        let result = SpawnEngine::new(1)
-            .run(r, Box::new(RawLineParser), CancellationToken::new())
-            .await;
-        // Armed before any assertion: a run that failed to kill the orphan
-        // must not leave it running after the test.
-        let grandchild = read_pid(&gc_file);
-        let _guard = KillOnPanic(vec![grandchild]);
-        let out = result.expect("run");
-        assert_eq!(out.status, OutcomeStatus::Success);
-        // SIGKILL delivery and the reparented reap are async: wait for the
-        // exact pid to go, bounded only by the loud rendezvous deadline.
-        wait_pid_gone(grandchild, "orphaned grandchild after clean exit").await;
     }
 
     /// Cancelling a RUNNING child tree-kills it. The cancel fires only after the
@@ -2119,5 +2562,992 @@ mod tests {
         // env_clear ⇒ HYLLA_LEAK unset in the child ⇒ empty expansion.
         assert_eq!(bytes, b"[]", "child must not inherit parent env");
         assert_eq!(out.status, OutcomeStatus::Success);
+    }
+
+    /// A request running `script` under `sh` with the given transcript options. The
+    /// deadline only turns a hang (a child blocked on a full pipe) into a loud
+    /// `TimedOut`; no assertion depends on how fast the host is.
+    fn opts_req(dir: &SeededRunDir, script: &str, output: TranscriptOptions) -> SpawnRequest {
+        let mut r = req(dir, vec!["sh", "-c", script], 60_000);
+        r.output = output;
+        r
+    }
+
+    /// Run `r` through `run_captured`; return the outcome, the counts and the file.
+    async fn run_capturing(
+        dir: &SeededRunDir,
+        r: SpawnRequest,
+    ) -> (RunOutcome, TranscriptCapture, Vec<u8>) {
+        let captured = SpawnEngine::new(1)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+        let out = captured.traced.result.expect("run");
+        let bytes = tokio::fs::read(dir.transcript().as_std_path())
+            .await
+            .expect("read transcript");
+        (out, captured.capture, bytes)
+    }
+
+    #[tokio::test]
+    async fn both_options_off_keep_stderr_out_of_the_transcript() {
+        let (_tmp, dir) = seeded("eo-off").await;
+        let r = opts_req(
+            &dir,
+            "printf 'out\\n'; printf 'err\\n' >&2",
+            TranscriptOptions::default(),
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(bytes, b"out\n");
+        assert_eq!(out.stderr.text, "err\n");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 4,
+                cut: false,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn stderr_option_writes_both_streams_into_the_transcript_in_their_own_order() {
+        let (_tmp, dir) = seeded("eo-stderr").await;
+        let script = "i=0; while [ $i -lt 200 ]; do \
+                      printf 'o%d\\n' $i; printf 'e%d\\n' $i >&2; i=$((i+1)); done";
+        let r = opts_req(
+            &dir,
+            script,
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: None,
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        let text = String::from_utf8(bytes.clone()).expect("utf8 transcript");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 400, "every line of both streams: {text}");
+        let expect_o: Vec<String> = (0..200).map(|i| format!("o{i}")).collect();
+        let expect_e: Vec<String> = (0..200).map(|i| format!("e{i}")).collect();
+        let got_o: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|l| l.starts_with('o'))
+            .collect();
+        let got_e: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|l| l.starts_with('e'))
+            .collect();
+        assert_eq!(got_o, expect_o, "stdout keeps its own order");
+        assert_eq!(got_e, expect_e, "stderr keeps its own order");
+
+        // The tail is filled as when the option is off; the parser sees stdout only.
+        let tail: String = expect_e.iter().map(|l| format!("{l}\n")).collect();
+        assert_eq!(out.stderr.text, tail);
+        assert_eq!(out.stderr.truncated_bytes, 0);
+        let parsed: Vec<RunEvent> = expect_o
+            .iter()
+            .map(|l| RunEvent::Raw {
+                value: serde_json::json!({ "line": l }),
+            })
+            .collect();
+        assert_eq!(out.events, parsed);
+
+        let len = bytes.len() as u64;
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: len,
+                bytes_seen: len,
+                cut: false,
+            }
+        );
+    }
+
+    /// A child writes 1 MiB to each stream against a small cap. It can only exit
+    /// by itself if the engine went on reading both pipes past the cap: a pipe
+    /// holds far less than 1 MiB, so a stopped reader leaves it blocked until the
+    /// deadline, which reads as `TimedOut`.
+    #[tokio::test]
+    async fn cap_cuts_the_file_and_the_child_is_drained_to_its_end() {
+        let (_tmp, dir) = seeded("eo-cap").await;
+        let mib: u64 = 1024 * 1024;
+        let cap: u64 = 1000;
+        let script = format!("yes a | head -c {mib}; yes b | head -c {mib} >&2");
+        let r = opts_req(
+            &dir,
+            &script,
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: Some(cap),
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(
+            out.status,
+            OutcomeStatus::Success,
+            "the child exited by itself"
+        );
+        assert_eq!(bytes.len() as u64, cap, "a cut file holds exactly the cap");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: cap,
+                bytes_seen: 2 * mib,
+                cut: true,
+            }
+        );
+        // The tail still holds the end of stderr, as with no cap.
+        assert!(out.stderr.text.ends_with("b\n"), "{:?}", out.stderr.text);
+        assert_eq!(
+            out.stderr.truncated_bytes + out.stderr.text.len() as u64,
+            mib
+        );
+    }
+
+    #[tokio::test]
+    async fn cap_not_reached_is_not_cut() {
+        let (_tmp, dir) = seeded("eo-cap-room").await;
+        let r = opts_req(
+            &dir,
+            "printf 'hello\\n'; printf 'x\\n' >&2",
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: Some(1_000_000),
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(bytes.len(), 8, "{bytes:?}");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 8,
+                bytes_seen: 8,
+                cut: false,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_crossing_the_cap_is_cut_at_the_cap() {
+        let (_tmp, dir) = seeded("eo-cross").await;
+        let r = opts_req(
+            &dir,
+            "printf 'abcdefghij'",
+            TranscriptOptions {
+                stderr_into_transcript: false,
+                byte_cap: Some(4),
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(bytes, b"abcd");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 10,
+                cut: true,
+            }
+        );
+    }
+
+    /// The same rule at the sink, with chunk edges fixed by the test rather than by
+    /// how the pipe was read: the second chunk crosses the cap and is cut there, and
+    /// a chunk past the cap writes nothing.
+    #[tokio::test]
+    async fn sink_cuts_the_crossing_chunk_at_the_cap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("t");
+        let file = tokio::fs::File::create(&path).await.expect("create");
+        let sink = TranscriptSink::new(file, Some(5));
+        sink.write_chunk(b"abc").await.expect("write");
+        sink.write_chunk(b"defg").await.expect("write");
+        sink.write_chunk(b"hi").await.expect("write");
+        sink.flush().await.expect("flush");
+
+        assert_eq!(tokio::fs::read(&path).await.expect("read"), b"abcde");
+        assert_eq!(
+            sink.capture(),
+            TranscriptCapture {
+                bytes_written: 5,
+                bytes_seen: 9,
+                cut: true,
+            }
+        );
+    }
+
+    /// Output that fills the cap exactly is not cut; the next byte is.
+    #[tokio::test]
+    async fn sink_filled_to_the_cap_exactly_is_not_cut() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("t");
+        let file = tokio::fs::File::create(&path).await.expect("create");
+        let sink = TranscriptSink::new(file, Some(4));
+        sink.write_chunk(b"ab").await.expect("write");
+        sink.write_chunk(b"cd").await.expect("write");
+        sink.flush().await.expect("flush");
+
+        assert_eq!(tokio::fs::read(&path).await.expect("read"), b"abcd");
+        assert_eq!(
+            sink.capture(),
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 4,
+                cut: false,
+            }
+        );
+
+        sink.write_chunk(b"e").await.expect("write");
+        sink.flush().await.expect("flush");
+        assert_eq!(tokio::fs::read(&path).await.expect("read"), b"abcd");
+        assert_eq!(
+            sink.capture(),
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 5,
+                cut: true,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn parser_gets_every_stdout_line_when_the_file_is_cut() {
+        let (_tmp, dir) = seeded("eo-parse").await;
+        let script = "i=0; while [ $i -lt 1000 ]; do echo \"line $i\"; i=$((i+1)); done";
+        let r = opts_req(
+            &dir,
+            script,
+            TranscriptOptions {
+                stderr_into_transcript: false,
+                byte_cap: Some(16),
+            },
+        );
+        let (out, capture, bytes) = run_capturing(&dir, r).await;
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(bytes, b"line 0\nline 1\nli");
+        assert!(capture.cut);
+        assert_eq!(capture.bytes_written, 16);
+        let parsed: Vec<RunEvent> = (0..1000)
+            .map(|i| RunEvent::Raw {
+                value: serde_json::json!({ "line": format!("line {i}") }),
+            })
+            .collect();
+        assert_eq!(out.events, parsed);
+    }
+
+    /// The null-signal reading's rule, on the seam: only `ESRCH` reads as empty; success,
+    /// `EPERM`, another errno and an error with no errno do not; a group id that is not
+    /// positive is never read. Then the real call: our own group holds this process, and no
+    /// group has the id `i32::MAX`. Fails if any answer but `ESRCH` reads as empty, or a
+    /// non-positive id reaches the call.
+    #[test]
+    fn only_esrch_reads_as_an_empty_group() {
+        fn answer(code: i32) -> impl FnOnce(i32) -> std::io::Result<()> {
+            move |_| Err(std::io::Error::from_raw_os_error(code))
+        }
+        let not_proven = GroupSeen::NotProvenEmpty;
+        assert_eq!(
+            read_group_with(42, |_| Ok(())),
+            not_proven,
+            "a member lives"
+        );
+        assert_eq!(
+            read_group_with(42, answer(libc::EPERM)),
+            not_proven,
+            "EPERM"
+        );
+        assert_eq!(
+            read_group_with(42, answer(libc::EINVAL)),
+            not_proven,
+            "EINVAL"
+        );
+        let no_errno = |_: i32| Err::<(), _>(std::io::Error::other("no errno"));
+        assert_eq!(read_group_with(42, no_errno), not_proven, "no errno");
+        assert_eq!(read_group_with(42, answer(libc::ESRCH)), GroupSeen::Empty);
+        for pgid in [0, -1, i32::MIN] {
+            let read = read_group_with(pgid, |_| panic!("group id {pgid} must never be read"));
+            assert_eq!(read, not_proven, "group id {pgid}");
+        }
+
+        // SAFETY: `getpgrp` is a pure FFI status read, no memory hazard.
+        let own = unsafe { libc::getpgrp() };
+        assert_eq!(
+            read_group(own),
+            not_proven,
+            "our own group holds this process"
+        );
+        assert_eq!(
+            read_group(i32::MAX),
+            GroupSeen::Empty,
+            "no group has this id"
+        );
+    }
+
+    /// How many times [`counted_real_read`] ran. Only the control test reads it.
+    static CONTROL_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The real group reading, counted.
+    fn counted_real_read(pgid: i32) -> GroupSeen {
+        CONTROL_READS.fetch_add(1, Ordering::SeqCst);
+        read_group(pgid)
+    }
+
+    /// The control: a child that leaves no descendant. The leader is reaped, the group reads
+    /// empty at the first read, and the run pays no settle wait. Fails if the engine reads
+    /// the group more than once here, or reports the end or the fate otherwise.
+    #[tokio::test]
+    async fn a_clean_exit_with_no_descendant_is_seen_empty_at_one_read() {
+        let (_tmp, dir) = seeded("b1-control").await;
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 10_000);
+        let captured = SpawnEngine::new(1)
+            .with_group_reader(counted_real_read)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::LeaderReaped);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::Empty,
+            }
+        );
+        assert_eq!(
+            CONTROL_READS.load(Ordering::SeqCst),
+            1,
+            "one read, no settle"
+        );
+    }
+
+    /// Shell text for a leader that starts a helper in its own group and exits 0 once the
+    /// helper is up. The helper points its stdout and stderr away from the run's pipes,
+    /// marks `up`, lives `secs` by itself, then marks `bye` and ends. It ends on its
+    /// own, so nothing ever needs to signal it.
+    fn leader_leaving_a_helper(up: &std::path::Path, bye: &std::path::Path, secs: u32) -> String {
+        format!(
+            "( exec >/dev/null 2>&1; : > '{up}'; sleep {secs}; : > '{bye}' ) & \
+             while test ! -e '{up}'; do sleep 0.01; done; exit 0",
+            up = up.display(),
+            bye = bye.display(),
+        )
+    }
+
+    /// A clean exit that leaves a living helper in the group: the run returns `Ok` at the
+    /// settle bound, says the leader was reaped and the group was not proven empty, and the
+    /// helper lives to its own end. Fails if the engine signals the group after the reap (the
+    /// helper then dies before it marks `bye`), reads the group as empty, or waits for the
+    /// helper to end.
+    #[tokio::test]
+    async fn a_clean_exit_leaves_a_living_helper_alone_and_reports_it() {
+        let (_tmp, dir) = seeded("b1-helper").await;
+        let marks = tempfile::tempdir().expect("marks tempdir");
+        let (up, bye) = (marks.path().join("up"), marks.path().join("bye"));
+        let script = leader_leaving_a_helper(&up, &bye, 5);
+        let r = req(&dir, vec!["sh", "-c", &script], 60_000);
+        let captured = SpawnEngine::new(1)
+            .with_exit_settle(Duration::from_millis(200))
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::Unconfirmed);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::NotProvenEmpty,
+            }
+        );
+        assert!(up.exists(), "the helper was up before the leader exited");
+        assert!(
+            !bye.exists(),
+            "the run returned while the helper still lived"
+        );
+        // Nothing signalled the helper: it reaches its own end, which is also the cleanup.
+        wait_until("the helper marks bye by itself", || bye.exists()).await;
+    }
+
+    /// When [`never_empty_timed`] read the group. Only the bound test reads it.
+    static BOUND_READS: std::sync::Mutex<Vec<std::time::Instant>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Scripted: the group never reads empty. Each read's time is kept.
+    fn never_empty_timed(_pgid: i32) -> GroupSeen {
+        BOUND_READS
+            .lock()
+            .expect("bound reads lock")
+            .push(std::time::Instant::now());
+        GroupSeen::NotProvenEmpty
+    }
+
+    /// The settle bound ends the wait: with the reading scripted to "not proven" for good,
+    /// a clean run returns once the injected bound has passed, with the group not proven
+    /// empty. Fails if the settle never runs (the reads span less than the bound), if the
+    /// injected bound is ignored for the 2 s default or a longer one, or if such a group is
+    /// called empty.
+    #[tokio::test]
+    async fn the_settle_bound_ends_the_wait() {
+        let (_tmp, dir) = seeded("b1-bound").await;
+        let bound = Duration::from_millis(150);
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 10_000);
+        let engine = SpawnEngine::new(1)
+            .with_exit_settle(bound)
+            .with_group_reader(never_empty_timed);
+        let started = Instant::now();
+        let captured = tokio::time::timeout(
+            RENDEZVOUS_DEADLINE,
+            engine.run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None),
+        )
+        .await
+        .expect("the settle wait has a bound");
+
+        let took = started.elapsed();
+        assert!(took >= bound, "returned before the bound: {took:?}");
+        assert!(
+            took < EXIT_SETTLE_TIMEOUT,
+            "the injected bound did not end the wait: {took:?}"
+        );
+        let reads = BOUND_READS.lock().expect("bound reads lock").clone();
+        assert!(
+            reads.len() >= 2,
+            "the settle never read the group: {reads:?}"
+        );
+        let span = reads[reads.len() - 1].duration_since(reads[0]);
+        assert!(span >= bound, "the reads ended before the bound: {span:?}");
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::Unconfirmed);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::NotProvenEmpty,
+            }
+        );
+    }
+
+    /// How many times [`never_empty_counted`] ran. Only the cancel test reads it.
+    static CANCEL_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Scripted: the group never reads empty. Each read is counted.
+    fn never_empty_counted(_pgid: i32) -> GroupSeen {
+        CANCEL_READS.fetch_add(1, Ordering::SeqCst);
+        GroupSeen::NotProvenEmpty
+    }
+
+    /// A cancel during the settle wait ends it at once, with the group not proven empty, and
+    /// a bound over the drain bound is cut to it. Fails if the settle ignores `cancel` (the
+    /// run then waits out the whole bound) or calls such a group empty.
+    #[tokio::test]
+    async fn a_cancel_ends_the_settle_wait() {
+        let clamped = SpawnEngine::new(1).with_exit_settle(Duration::MAX);
+        assert_eq!(
+            clamped.exit_settle, POST_KILL_DRAIN_TIMEOUT,
+            "the bound is cut"
+        );
+        let (_tmp, dir) = seeded("b1-settle-cancel").await;
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 60_000);
+        let engine = SpawnEngine::new(1)
+            .with_exit_settle(POST_KILL_DRAIN_TIMEOUT)
+            .with_group_reader(never_empty_counted);
+        let cancel = CancellationToken::new();
+        let firer = cancel.clone();
+        // The first read is on the exit arm; a second one means the settle wait has begun.
+        let fire = tokio::spawn(async move {
+            let settling = || CANCEL_READS.load(Ordering::SeqCst) >= 2;
+            wait_until("the settle reads the group", settling).await;
+            firer.cancel();
+        });
+        let started = Instant::now();
+        let captured = engine
+            .run_captured(r, Box::new(RawLineParser), cancel, None)
+            .await;
+        fire.await.expect("the cancel task");
+
+        let took = started.elapsed();
+        assert!(
+            took < POST_KILL_DRAIN_TIMEOUT,
+            "the cancel did not end the wait: {took:?}"
+        );
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::Unconfirmed);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::NotProvenEmpty,
+            }
+        );
+    }
+
+    /// How many times [`empty_on_the_fourth_read`] ran. Only one test reads it.
+    static SETTLE_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Scripted: the group reads not empty three times, then empty.
+    fn empty_on_the_fourth_read(_pgid: i32) -> GroupSeen {
+        if SETTLE_READS.fetch_add(1, Ordering::SeqCst) < 3 {
+            GroupSeen::NotProvenEmpty
+        } else {
+            GroupSeen::Empty
+        }
+    }
+
+    /// A group first seen empty during the settle wait, inside the bound, proves the end:
+    /// the run returns at that read. Fails if the wait stops reading early, reads on after
+    /// an empty reading, or leaves the fate unconfirmed.
+    #[tokio::test]
+    async fn a_group_seen_empty_during_the_settle_proves_the_end() {
+        let (_tmp, dir) = seeded("b1-settle-empty").await;
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 10_000);
+        let captured = SpawnEngine::new(1)
+            .with_exit_settle(RENDEZVOUS_DEADLINE)
+            .with_group_reader(empty_on_the_fourth_read)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(captured.traced.fate, ChildFate::LeaderReaped);
+        assert_eq!(
+            captured.end,
+            ChildEnd {
+                leader_reaped: true,
+                group: GroupSeen::Empty,
+            }
+        );
+        assert_eq!(
+            SETTLE_READS.load(Ordering::SeqCst),
+            4,
+            "three reads, then empty"
+        );
+    }
+
+    /// Sets its flag when dropped, so a test can tell a forgotten value from a dropped one.
+    struct DropFlag(Arc<AtomicBool>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A wait error on the exit arm: the child is forgotten, never dropped (so
+    /// `kill_on_drop` cannot kill by its pid) and never signalled; the engine's count rises
+    /// by one, shared with its clones; one warning line names the pid and the error; the run's
+    /// error is `Io` carrying that error. Fails if the child is dropped, the count is not
+    /// kept, the warning is missing, or the error is another.
+    #[test]
+    fn a_wait_error_forgets_the_child_counts_it_and_warns() {
+        let engine = SpawnEngine::new(1);
+        let mut lines: Vec<String> = Vec::new();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let said = "the wait failed here";
+
+        let err = on_wait_error(
+            DropFlag(Arc::clone(&dropped)),
+            Some(4242),
+            std::io::Error::other(said),
+            &engine.forgotten,
+            &mut |line: String| lines.push(line),
+        );
+        let carried = matches!(&err, SpawnError::Io { source } if source.to_string() == said);
+        assert!(carried, "{err:?}");
+        assert!(!dropped.load(Ordering::SeqCst), "the child was dropped");
+        assert_eq!(engine.forgotten_children(), 1);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("4242"), "{lines:?}");
+        assert!(lines[0].contains("the wait failed here"), "{lines:?}");
+
+        let clone = engine.clone();
+        let _ = on_wait_error(
+            DropFlag(Arc::new(AtomicBool::new(false))),
+            None,
+            std::io::Error::other("the wait failed again"),
+            &clone.forgotten,
+            &mut |line: String| lines.push(line),
+        );
+        assert_eq!(engine.forgotten_children(), 2, "clones share the count");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+    }
+
+    const WRITE_REFUSED: &str = "the transcript write was refused";
+    const FLUSH_REFUSED: &str = "the transcript flush was refused";
+
+    /// What a scripted transcript writer does with a flush.
+    enum FlushDoes {
+        Works,
+        Fails,
+        /// Never returns. The caller's bound is what ends the wait.
+        Stalls,
+        /// The first flush works; every later one never returns.
+        StallsAfterFirst,
+    }
+
+    /// A transcript writer in the file's place: it keeps nothing, counts the writes it
+    /// was asked for, and fails or stalls as scripted.
+    struct ScriptedWriter {
+        write_fails: bool,
+        on_flush: FlushDoes,
+        writes: Arc<AtomicUsize>,
+        flushes: AtomicUsize,
+    }
+
+    impl tokio::io::AsyncWrite for ScriptedWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            std::task::Poll::Ready(if self.write_fails {
+                Err(std::io::Error::other(WRITE_REFUSED))
+            } else {
+                Ok(buf.len())
+            })
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            match self.on_flush {
+                FlushDoes::Works => std::task::Poll::Ready(Ok(())),
+                FlushDoes::Fails => {
+                    std::task::Poll::Ready(Err(std::io::Error::other(FLUSH_REFUSED)))
+                }
+                FlushDoes::Stalls => std::task::Poll::Pending,
+                FlushDoes::StallsAfterFirst => {
+                    if self.flushes.fetch_add(1, Ordering::SeqCst) == 0 {
+                        std::task::Poll::Ready(Ok(()))
+                    } else {
+                        std::task::Poll::Pending
+                    }
+                }
+            }
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    fn scripted(write_fails: bool, on_flush: FlushDoes) -> ScriptedWriter {
+        ScriptedWriter {
+            write_fails,
+            on_flush,
+            writes: Arc::new(AtomicUsize::new(0)),
+            flushes: AtomicUsize::new(0),
+        }
+    }
+
+    /// Every write is taken. The first flush works; every later one never returns.
+    fn stall_later_flushes(_file: tokio::fs::File) -> TranscriptWriter {
+        Box::new(scripted(false, FlushDoes::StallsAfterFirst))
+    }
+
+    /// Every write fails; a flush works.
+    fn refuse_writes(_file: tokio::fs::File) -> TranscriptWriter {
+        Box::new(scripted(true, FlushDoes::Works))
+    }
+
+    /// Every write is taken; every flush fails.
+    fn refuse_flushes(_file: tokio::fs::File) -> TranscriptWriter {
+        Box::new(scripted(false, FlushDoes::Fails))
+    }
+
+    /// Run `r` through `run_captured` with `wrap` in place of the transcript file.
+    async fn run_with_writer(r: SpawnRequest, wrap: TranscriptWrap) -> CapturedRun {
+        SpawnEngine::new(1)
+            .with_transcript_writer(wrap)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await
+    }
+
+    /// The text of the io error a run returned. Fails loud on any other result.
+    fn io_error_text(result: &Result<RunOutcome, SpawnError>) -> String {
+        match result {
+            Err(SpawnError::Io { source }) => source.to_string(),
+            other => panic!("expected an io error, got {other:?}"),
+        }
+    }
+
+    /// More than a pipe holds, so the child cannot write it all unless its pipe is read on.
+    const FLOOD_BYTES: u64 = 1024 * 1024;
+
+    /// A transcript write fails while the child writes only to stderr, with stderr in the
+    /// transcript. The run returns that error, and the child was read to its end and exited
+    /// by itself. Fails if the stderr drain stops at the failed write: the pipe then closes,
+    /// the child dies early on its next write and fewer bytes are seen.
+    #[tokio::test]
+    async fn a_failed_transcript_write_still_drains_a_child_that_writes_stderr() {
+        let (_tmp, dir) = seeded("eo-write-fails-stderr").await;
+        let r = opts_req(
+            &dir,
+            &format!("head -c {FLOOD_BYTES} /dev/zero >&2"),
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: None,
+            },
+        );
+        let captured = run_with_writer(r, refuse_writes).await;
+
+        assert_eq!(io_error_text(&captured.traced.result), WRITE_REFUSED);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 0,
+                bytes_seen: FLOOD_BYTES,
+                cut: false,
+            }
+        );
+        assert!(captured.end.leader_reaped, "{:?}", captured.end);
+        assert_ne!(
+            captured.end.group,
+            GroupSeen::NotRead,
+            "the deadline arm ran"
+        );
+    }
+
+    /// The same for stdout: a failed transcript write does not stop the stdout drain.
+    #[tokio::test]
+    async fn a_failed_transcript_write_still_drains_a_child_that_writes_stdout() {
+        let (_tmp, dir) = seeded("eo-write-fails-stdout").await;
+        let r = opts_req(
+            &dir,
+            &format!("head -c {FLOOD_BYTES} /dev/zero"),
+            TranscriptOptions::default(),
+        );
+        let captured = run_with_writer(r, refuse_writes).await;
+
+        assert_eq!(io_error_text(&captured.traced.result), WRITE_REFUSED);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 0,
+                bytes_seen: FLOOD_BYTES,
+                cut: false,
+            }
+        );
+        assert!(captured.end.leader_reaped, "{:?}", captured.end);
+        assert_ne!(
+            captured.end.group,
+            GroupSeen::NotRead,
+            "the deadline arm ran"
+        );
+    }
+
+    /// The stdout drain meets the failed write, and a helper the leader left running then
+    /// writes to stderr, with stderr in the transcript. The helper starts only after the
+    /// leader's stdout is whole, so the stdout drain is the one that meets the error. The
+    /// run returns that error only after stderr was read to its end. Fails if the error from
+    /// the stdout drain cuts the stderr drain short: fewer bytes are seen.
+    #[tokio::test]
+    async fn a_failed_write_met_on_stdout_still_drains_stderr_to_its_end() {
+        let (_tmp, dir) = seeded("eo-write-fails-stdout-then-stderr").await;
+        let r = opts_req(
+            &dir,
+            &format!("head -c {FLOOD_BYTES} /dev/zero; head -c {FLOOD_BYTES} /dev/zero >&2 &"),
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: None,
+            },
+        );
+        let captured = run_with_writer(r, refuse_writes).await;
+
+        assert_eq!(io_error_text(&captured.traced.result), WRITE_REFUSED);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 0,
+                bytes_seen: 2 * FLOOD_BYTES,
+                cut: false,
+            }
+        );
+        assert!(captured.end.leader_reaped, "{:?}", captured.end);
+    }
+
+    /// A transcript flush that fails is the run's error, and the counts still say what
+    /// was handed to the writer.
+    #[tokio::test]
+    async fn a_failed_transcript_flush_is_the_runs_error() {
+        let (_tmp, dir) = seeded("eo-flush-fails").await;
+        let r = opts_req(&dir, "printf 'out\\n'", TranscriptOptions::default());
+        let captured = run_with_writer(r, refuse_flushes).await;
+
+        assert_eq!(io_error_text(&captured.traced.result), FLUSH_REFUSED);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 4,
+                cut: false,
+            }
+        );
+    }
+
+    /// The sink returns its first failed write once. After it the sink asks the writer for
+    /// nothing, neither a write nor a flush, and still counts what it is given.
+    #[tokio::test]
+    async fn sink_writes_nothing_after_its_first_failed_write() {
+        let writer = scripted(true, FlushDoes::Fails);
+        let writes = Arc::clone(&writer.writes);
+        let sink = TranscriptSink::new(writer, None);
+
+        let err = sink.write_chunk(b"abc").await.expect_err("the write fails");
+        assert_eq!(err.to_string(), WRITE_REFUSED);
+        sink.write_chunk(b"de")
+            .await
+            .expect("a later chunk is dropped");
+        sink.flush().await.expect("no flush is asked for");
+
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            sink.capture(),
+            TranscriptCapture {
+                bytes_written: 0,
+                bytes_seen: 5,
+                cut: false,
+            }
+        );
+    }
+
+    /// The bound a settle test passes. Small, since the bound is the thing under test.
+    const SETTLE_BOUND: Duration = Duration::from_millis(20);
+
+    /// The last flush never returns: the settle ends at its bound and still gives the
+    /// counts. Fails, at the rendezvous deadline, if the settle waits for the flush.
+    #[tokio::test]
+    async fn settle_ends_at_its_bound_when_the_flush_never_returns() {
+        let sink = TranscriptSink::new(scripted(false, FlushDoes::Stalls), None);
+        sink.write_chunk(b"abc").await.expect("write");
+
+        let capture = tokio::time::timeout(RENDEZVOUS_DEADLINE, sink.settle(SETTLE_BOUND))
+            .await
+            .expect("the settle ended at its bound");
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 3,
+                bytes_seen: 3,
+                cut: false,
+            }
+        );
+    }
+
+    /// The same when the writer's lock is never free.
+    #[tokio::test]
+    async fn settle_ends_at_its_bound_when_the_lock_is_held() {
+        let sink = TranscriptSink::new(scripted(false, FlushDoes::Works), None);
+        sink.write_chunk(b"abc").await.expect("write");
+        let held = sink.file.lock().await;
+
+        let capture = tokio::time::timeout(RENDEZVOUS_DEADLINE, sink.settle(SETTLE_BOUND))
+            .await
+            .expect("the settle ended at its bound");
+        drop(held);
+        assert_eq!(
+            capture,
+            TranscriptCapture {
+                bytes_written: 3,
+                bytes_seen: 3,
+                cut: false,
+            }
+        );
+    }
+
+    /// The flush after the run never returns: the run still ends, at the engine's settle
+    /// bound, with its outcome and its counts. Fails, at the rendezvous deadline, if
+    /// `run_captured` waits for that flush without a bound.
+    #[tokio::test]
+    async fn a_run_ends_at_the_settle_bound_when_its_last_flush_never_returns() {
+        let (_tmp, dir) = seeded("eo-settle-stalls").await;
+        let r = opts_req(&dir, "printf 'out\\n'", TranscriptOptions::default());
+        let engine = SpawnEngine::new(1)
+            .with_transcript_writer(stall_later_flushes)
+            .with_settle_bound(SETTLE_BOUND);
+        let run = engine.run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None);
+        let captured = tokio::time::timeout(RENDEZVOUS_DEADLINE, run)
+            .await
+            .expect("the run ended at its settle bound");
+
+        let out = captured.traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: 4,
+                bytes_seen: 4,
+                cut: false,
+            }
+        );
+    }
+
+    /// A deadline with stderr in the transcript: the run reads `TimedOut`, the leader is
+    /// reaped, and the file, the counts, the parser and the stderr capture agree on what
+    /// the child wrote before it was killed. The child writes one line to each stream as it
+    /// starts, so each stream has at least one; no assertion depends on how many more.
+    #[tokio::test]
+    async fn a_timeout_with_stderr_in_the_transcript_keeps_what_both_streams_wrote() {
+        let (_tmp, dir) = seeded("eo-timeout-stderr").await;
+        let script = "while :; do printf 'o\\n'; printf 'e\\n' >&2; sleep 0.05; done";
+        let mut r = opts_req(
+            &dir,
+            script,
+            TranscriptOptions {
+                stderr_into_transcript: true,
+                byte_cap: None,
+            },
+        );
+        r.timeout_ms = 500;
+        let captured = SpawnEngine::new(1)
+            .run_captured(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+        let out = captured.traced.result.expect("run");
+        let bytes = tokio::fs::read(dir.transcript().as_std_path())
+            .await
+            .expect("read transcript");
+
+        assert_eq!(out.status, OutcomeStatus::TimedOut);
+        assert_eq!(captured.traced.fate, ChildFate::LeaderReaped);
+        assert_eq!(
+            captured.capture,
+            TranscriptCapture {
+                bytes_written: bytes.len() as u64,
+                bytes_seen: bytes.len() as u64,
+                cut: false,
+            }
+        );
+        let text = String::from_utf8(bytes).expect("utf8");
+        let out_lines = text.lines().filter(|line| *line == "o").count();
+        let err_lines = text.lines().filter(|line| *line == "e").count();
+        assert_eq!(out_lines + err_lines, text.lines().count(), "{text:?}");
+        assert!(
+            out_lines >= 1 && err_lines >= 1,
+            "a stream wrote nothing: {text:?}"
+        );
+        assert_eq!(
+            out.events.len(),
+            out_lines,
+            "the parser got every stdout line"
+        );
+        assert_eq!(out.stderr.text, "e\n".repeat(err_lines));
+        assert_eq!(out.stderr.truncated_bytes, 0);
     }
 }

@@ -26,6 +26,26 @@ use session::Session;
 
 type Sessions = Arc<RwLock<HashMap<u32, Arc<Session>>>>;
 
+/// The terminal map, read or written even after a panic elsewhere poisoned
+/// its lock. Each write changes the map in one step, so a poisoned map still
+/// holds only whole sessions.
+trait SessionMap {
+    fn read_map(&self) -> std::sync::RwLockReadGuard<'_, HashMap<u32, Arc<Session>>>;
+    fn write_map(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<u32, Arc<Session>>>;
+}
+
+impl SessionMap for RwLock<HashMap<u32, Arc<Session>>> {
+    fn read_map(&self) -> std::sync::RwLockReadGuard<'_, HashMap<u32, Arc<Session>>> {
+        self.read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write_map(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<u32, Arc<Session>>> {
+        self.write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// Process-wide: the LAN server is started without a handle to Tauri's
 /// managed state, and one desktop owns every PTY this process spawns.
 static LIVE: LazyLock<Sessions> = LazyLock::new(Sessions::default);
@@ -54,7 +74,7 @@ impl Default for PtyState {
 
 impl PtyState {
     pub(super) fn take(&self, id: u32) -> Option<Arc<Session>> {
-        self.sessions.write().unwrap().remove(&id)
+        self.sessions.write_map().remove(&id)
     }
 }
 
@@ -340,11 +360,11 @@ pub(crate) async fn open<R: tauri::Runtime>(
         shell_pid: session.shell_pid,
         replaces,
     };
-    state.sessions.write().unwrap().insert(id, session);
+    state.sessions.write_map().insert(id, session);
     if let Some(old) = replaces {
         // Before any list hears of it, so none shows the tab it filled as
         // ended. A terminal gone since takes its word with it.
-        let held: Vec<u32> = state.sessions.read().unwrap().keys().copied().collect();
+        let held: Vec<u32> = state.sessions.read_map().keys().copied().collect();
         let mut map = replaced();
         map.retain(|id, _| held.contains(id));
         map.insert(id, old);
@@ -355,8 +375,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
     // its pane to close it instead.
     let exited = state
         .sessions
-        .read()
-        .unwrap()
+        .read_map()
         .get(&id)
         .map(|s| s.exited.load(Ordering::Acquire) && session::lock_sink(&s.sink).ended.is_none())
         .unwrap_or(false);
@@ -395,8 +414,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
 /// told of it.
 fn hold_opened(sessions: &Sessions, id: u32, hold: HoldFirst) {
     let running = sessions
-        .read()
-        .unwrap()
+        .read_map()
         .get(&id)
         .is_some_and(|s| !s.exited.load(Ordering::Acquire));
     if running {
@@ -424,7 +442,7 @@ pub fn pty_write(
 }
 
 fn write_by_id(sessions: &Sessions, id: u32, bytes: &[u8]) -> Result<(), String> {
-    let session = sessions.read().unwrap().get(&id).cloned().ok_or_else(|| {
+    let session = sessions.read_map().get(&id).cloned().ok_or_else(|| {
         log::warn!("pty_write: unknown id={id}");
         "no session".to_string()
     })?;
@@ -462,7 +480,11 @@ fn write_input(session: &Session, bytes: &[u8], typed: bool) -> std::io::Result<
     }
     // Bind to a local so the MutexGuard temporary drops before `session` —
     // see rustc note on tail-expression temporary drop order.
-    let result = session.writer.lock().unwrap().write_all(bytes);
+    let result = session
+        .writer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .write_all(bytes);
     result
 }
 
@@ -516,7 +538,7 @@ fn adopt_from(
             continue;
         };
         next_id.fetch_max(id.saturating_add(1), Ordering::Relaxed);
-        if sessions.read().unwrap().contains_key(&id) {
+        if sessions.read_map().contains_key(&id) {
             continue;
         }
         // Gone between the listing and now: nothing left to restore.
@@ -549,7 +571,7 @@ fn adopt_from(
                 ring_bytes: listed.ring_bytes,
             })?,
         };
-        sessions.write().unwrap().insert(id, session);
+        sessions.write_map().insert(id, session);
         // Control is the terminal's, kept by the daemon: a launch starts from
         // it rather than handing every terminal back to this computer.
         if let Some(owner) = &listed.owner {
@@ -572,8 +594,7 @@ pub(crate) struct RemoteSessionInfo {
 /// time and never while that terminal reports a signal.
 pub(crate) fn tell_agents(mut tell: impl FnMut(AgentNowSignal)) {
     let live: Vec<(u32, Arc<Session>)> = LIVE
-        .read()
-        .unwrap()
+        .read_map()
         .iter()
         .map(|(&id, s)| (id, s.clone()))
         .collect();
@@ -593,7 +614,7 @@ pub(crate) fn desktop_sessions() -> Vec<RemoteSessionInfo> {
 fn desktop_sessions_in(map: &Sessions) -> Vec<RemoteSessionInfo> {
     let mut out: Vec<RemoteSessionInfo> = Vec::new();
     let mut unshared = 0usize;
-    for (&id, session) in map.read().unwrap().iter() {
+    for (&id, session) in map.read_map().iter() {
         if session.fanout.is_none() {
             unshared += 1;
             continue;
@@ -800,7 +821,7 @@ pub(crate) fn remote_attach(id: u32) -> Option<RemoteAttach> {
 }
 
 fn remote_attach_in(sessions: &Sessions, id: u32) -> Option<RemoteAttach> {
-    let session = sessions.read().unwrap().get(&id).cloned()?;
+    let session = sessions.read_map().get(&id).cloned()?;
     let (replay, subscriber) = session.fanout.as_ref()?.attach();
     let size = size_of(&session)?;
     Some(RemoteAttach {
@@ -825,7 +846,7 @@ fn gone(cmd: &str, id: u32) -> String {
 /// attach path, which keeps the typing floor and the sanitizing. A terminal
 /// no longer live is said to be gone, since ids never repeat.
 pub(crate) fn unattached(cmd: &str, id: u32) -> String {
-    if LIVE.read().unwrap().contains_key(&id) {
+    if LIVE.read_map().contains_key(&id) {
         format!("{cmd}: terminal {id} is not attached on this link; a phone reaches a terminal by attaching it")
     } else {
         log::warn!("{cmd}: unknown id={id}");
@@ -843,7 +864,7 @@ pub(crate) fn remote_close<R: tauri::Runtime>(
     state: &PtyState,
     id: u32,
 ) -> Result<(), String> {
-    let Some(s) = state.sessions.read().unwrap().get(&id).cloned() else {
+    let Some(s) = state.sessions.read_map().get(&id).cloned() else {
         log::debug!("pty_close: unknown id={id}");
         return Ok(());
     };
@@ -864,7 +885,7 @@ pub fn pty_resize(
 }
 
 fn resize_desktop(sessions: &Sessions, id: u32, cols: u16, rows: u16) -> Result<(), String> {
-    let session = sessions.read().unwrap().get(&id).cloned().ok_or_else(|| {
+    let session = sessions.read_map().get(&id).cloned().ok_or_else(|| {
         log::warn!("pty_resize: unknown id={id}");
         "no session".to_string()
     })?;
@@ -878,14 +899,14 @@ fn resize_desktop(sessions: &Sessions, id: u32, cols: u16, rows: u16) -> Result<
 
 /// The live size of any session, desktop or phone.
 pub(crate) fn live_size(id: u32) -> Option<(u16, u16)> {
-    let session = LIVE.read().unwrap().get(&id).cloned()?;
+    let session = LIVE.read_map().get(&id).cloned()?;
     size_of(&session)
 }
 
 /// Resizes whichever session `id` is, for the one path that decides who a
 /// shared terminal's size belongs to. An id no longer live has nothing to size.
 pub(crate) fn resize_live(id: u32, cols: u16, rows: u16) -> Result<(), String> {
-    let Some(session) = LIVE.read().unwrap().get(&id).cloned() else {
+    let Some(session) = LIVE.read_map().get(&id).cloned() else {
         return Ok(());
     };
     resize(&session, id, cols, rows)
@@ -921,8 +942,7 @@ fn resize_in(turn: &session::Sizing<'_>, id: u32, cols: u16, rows: u16) -> Resul
 /// to hear it, it is forgotten here as soon as it ends.
 fn end(sessions: &Sessions, id: u32) -> Result<(), String> {
     let session = sessions
-        .read()
-        .unwrap()
+        .read_map()
         .get(&id)
         .cloned()
         .ok_or_else(|| gone("pty_end", id))?;
@@ -940,7 +960,10 @@ fn dismiss(sessions: &Sessions, id: u32, session: &Session) -> Result<(), String
     };
     session.kill()?;
     if unheard {
-        if let Some(s) = sessions.write().unwrap().remove(&id) {
+        // Out of the map before the close, so a close that panics or waits
+        // on the daemon holds no other terminal command.
+        let removed = sessions.write_map().remove(&id);
+        if let Some(s) = removed {
             close_session(id, s);
         }
     }
@@ -966,7 +989,7 @@ pub fn pty_close<R: tauri::Runtime>(
     state: tauri::State<PtyState>,
     id: u32,
 ) -> Result<(), String> {
-    let session = state.sessions.write().unwrap().remove(&id);
+    let session = state.sessions.write_map().remove(&id);
     if let Some(s) = session {
         close_session(id, s);
         tell_closed(&app, id);
@@ -981,7 +1004,7 @@ pub fn pty_close<R: tauri::Runtime>(
 /// tab keeps it as ended and no launch brings it back. A page bound to it
 /// has already heard the exit and closes its pane.
 fn close_exited<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
-    let session = LIVE.write().unwrap().remove(&id);
+    let session = LIVE.write_map().remove(&id);
     if let Some(s) = session {
         log::info!("pty {id}: its shell ended, so the terminal is closed");
         close_session(id, s);
@@ -990,6 +1013,8 @@ fn close_exited<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
 }
 
 fn close_session(id: u32, s: Arc<Session>) {
+    #[cfg(all(test, unix))]
+    test_support::panic_if_told(id);
     if let Err(e) = s.kill() {
         // Non-fatal: the child may already have exited on its own (e.g. the
         // user ran `exit`). Log so this isn't invisible during debugging.
@@ -1013,7 +1038,7 @@ fn close_session(id: u32, s: Arc<Session>) {
 
 #[tauri::command]
 pub fn pty_has_foreground_process(state: tauri::State<PtyState>, id: u32) -> Result<bool, String> {
-    let sessions = state.sessions.read().unwrap();
+    let sessions = state.sessions.read_map();
     let session = sessions.get(&id).ok_or_else(|| {
         log::warn!("pty_has_foreground_process: unknown session id={id}");
         "no session".to_string()
@@ -1030,7 +1055,7 @@ pub fn pty_has_foreground_process(state: tauri::State<PtyState>, id: u32) -> Res
 // pty_has_foreground_process, which counts background children too.
 #[tauri::command]
 pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<bool, String> {
-    let sessions = state.sessions.read().unwrap();
+    let sessions = state.sessions.read_map();
     let session = sessions.get(&id).ok_or_else(|| {
         log::warn!("pty_has_foreground_job: unknown session id={id}");
         "no session".to_string()
@@ -1043,7 +1068,7 @@ pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<
 /// receives the shell's folder reports. `None` when it cannot be read.
 #[tauri::command]
 pub fn pty_cwd(state: tauri::State<PtyState>, id: u32) -> Result<Option<String>, String> {
-    let sessions = state.sessions.read().unwrap();
+    let sessions = state.sessions.read_map();
     let session = sessions.get(&id).ok_or_else(|| {
         log::warn!("pty_cwd: unknown session id={id}");
         "no session".to_string()
@@ -1093,8 +1118,7 @@ pub(crate) fn terminal_sessions() -> Result<Vec<TerminalSession>, String> {
     {
         let computer = ids::computer()?;
         let mut out: Vec<TerminalSession> = LIVE
-            .read()
-            .unwrap()
+            .read_map()
             .iter()
             .map(|(&id, s)| TerminalSession {
                 id,
@@ -1228,7 +1252,7 @@ pub(crate) fn rename<R: tauri::Runtime>(
 /// name for that number.
 #[cfg(unix)]
 fn daemon_session(sessions: &Sessions, id: u32) -> Result<(&'static daemon::Link, String), String> {
-    let live = sessions.read().unwrap().get(&id).cloned();
+    let live = sessions.read_map().get(&id).cloned();
     match live.as_deref().and_then(Session::held) {
         Some((link, name)) => Ok((link, name.to_owned())),
         None => Ok((daemon::link()?, daemon::session_name(id))),
@@ -1310,8 +1334,7 @@ fn reset_in(sessions: &Sessions, id: u32) -> Result<(), String> {
     #[cfg(not(unix))]
     {
         let session = sessions
-            .read()
-            .unwrap()
+            .read_map()
             .get(&id)
             .cloned()
             .ok_or_else(|| gone("pty_reset_modes", id))?;
@@ -1390,7 +1413,7 @@ pub fn pty_idle(state: tauri::State<PtyState>) -> bool {
 }
 
 fn idle(sessions: &Sessions) -> bool {
-    let live: Vec<Arc<Session>> = sessions.read().unwrap().values().cloned().collect();
+    let live: Vec<Arc<Session>> = sessions.read_map().values().cloned().collect();
     !live.iter().any(|s| foreground_job(s))
 }
 
@@ -1541,8 +1564,7 @@ fn retake_lost(
     adopt: impl Fn(session::Adoptee) -> Result<Arc<Session>, String>,
 ) -> Result<(), String> {
     let lost: Vec<(u32, Arc<Session>)> = sessions
-        .read()
-        .unwrap()
+        .read_map()
         .iter()
         .filter(|(_, s)| session::is_lost(s))
         .map(|(&id, s)| (id, s.clone()))
@@ -1562,7 +1584,7 @@ fn retake_lost(
     for (id, s, runs) in answered {
         if runs {
             // Let go of here, so the adoption below takes it in afresh.
-            sessions.write().unwrap().remove(&id);
+            sessions.write_map().remove(&id);
             let_go.push((id, s));
         } else {
             session::lock_sink(&s.sink).ended =
@@ -1573,7 +1595,7 @@ fn retake_lost(
         return Ok(());
     }
     let taken = adopt_from(link, sessions, next_id, adopt);
-    let mut map = sessions.write().unwrap();
+    let mut map = sessions.write_map();
     for (id, s) in let_go {
         map.entry(id).or_insert(s);
     }
@@ -1593,7 +1615,7 @@ fn closed_and_ended() -> Result<(Vec<u32>, ShellsEnded), String> {
 
 /// Every session this process holds, ended or not, left bound as it is.
 fn held_ids(sessions: &Sessions) -> Vec<u32> {
-    let mut ids: Vec<u32> = sessions.read().unwrap().keys().copied().collect();
+    let mut ids: Vec<u32> = sessions.read_map().keys().copied().collect();
     ids.sort_unstable();
     ids
 }
@@ -1660,8 +1682,7 @@ fn closed_ids(link: &daemon::Link) -> Result<Vec<u32>, String> {
 
 fn detach_all(sessions: &Sessions) -> Vec<u32> {
     let live: Vec<(u32, Arc<Session>)> = sessions
-        .read()
-        .unwrap()
+        .read_map()
         .iter()
         .map(|(&id, s)| (id, s.clone()))
         .collect();
@@ -1737,8 +1758,7 @@ fn reattach(
     on_exit: Channel<i32>,
 ) -> Result<Reattached, String> {
     let session = sessions
-        .read()
-        .unwrap()
+        .read_map()
         .get(&id)
         .cloned()
         .ok_or_else(|| format!("pty_reattach: no session {id}"))?;
@@ -1822,7 +1842,7 @@ fn kept_on_quit(s: &Session) -> bool {
 }
 
 fn quit(sessions: &Sessions) -> usize {
-    let drained: Vec<(u32, Arc<Session>)> = sessions.write().unwrap().drain().collect();
+    let drained: Vec<(u32, Arc<Session>)> = sessions.write_map().drain().collect();
     let mut ended = 0;
     for (id, s) in drained {
         if kept_on_quit(&s) {
@@ -2093,6 +2113,33 @@ pub(crate) mod test_support {
     /// The desktop window resizing its terminal, as `pty_resize` does.
     pub(crate) fn desktop_resize(id: u32, cols: u16, rows: u16) -> Result<(), String> {
         resize_desktop(&LIVE, id, cols, rows)
+    }
+
+    thread_local! {
+        static CLOSE_PANICS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// While held, closing terminal `id` on this thread panics, as a close
+    /// that fails inside the terminal's own code would.
+    pub(crate) struct ClosePanics;
+
+    impl Drop for ClosePanics {
+        fn drop(&mut self) {
+            CLOSE_PANICS.with(|told| told.set(None));
+        }
+    }
+
+    pub(crate) fn close_panics(id: u32) -> ClosePanics {
+        CLOSE_PANICS.with(|told| told.set(Some(id)));
+        ClosePanics
+    }
+
+    /// Called first in every close: panics only for the terminal that
+    /// `close_panics` named on this thread.
+    pub(super) fn panic_if_told(id: u32) {
+        if CLOSE_PANICS.with(std::cell::Cell::get) == Some(id) {
+            panic!("pty {id}: this test's close panics");
+        }
     }
 }
 
@@ -4382,6 +4429,7 @@ mod tests {
                             resumed: false,
                             sizes: Vec::new(),
                             input_timeout_ms: None,
+                            space: None,
                         };
                         proto::write_json(&mut stream, Tag::Attached, &attached).unwrap();
                         proto::write_replay(&mut stream, b"").unwrap();
@@ -4961,6 +5009,85 @@ mod tests {
             );
             taker.close().expect("end the shell");
             wait_for("the daemon to forget it", || names(link).is_empty());
+        }
+
+        /// A person closes a terminal that ended with no page, and the close
+        /// panics. The map is let go of before the close, so the panic
+        /// poisons nothing: the closed terminal is gone from the map, and the
+        /// next terminal is typed into and closed as before.
+        #[test]
+        fn a_close_that_panics_leaves_the_terminal_map_whole_and_free() {
+            let _fresh = crate::modules::remote::testing::fresh();
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            drop(open_in(link, &map, 93, data, exit));
+            type_into(&map, 93, "echo re$((4+3))dy\n");
+            wait_for("the prompt", || has(&page, "re7dy"));
+            assert_eq!(detach_all(&map), vec![93]);
+            type_into(&map, 93, "exit 8\n");
+            wait_for("the session to be held as ended", || {
+                map.read().unwrap().get(&93).is_some_and(|s| {
+                    session::lock_sink(&s.sink).ended == Some(session::Gone::Exit(8))
+                })
+            });
+
+            let closed = {
+                let _panics = test_support::close_panics(93);
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| end(&map, 93)))
+            };
+            assert!(closed.is_err(), "the close did not panic");
+            assert!(
+                !map.is_poisoned(),
+                "the terminal map was held through the close"
+            );
+            assert!(
+                !map.read().unwrap().contains_key(&93),
+                "the closed terminal is still held"
+            );
+
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            drop(open_in(link, &map, 94, data, exit));
+            type_into(&map, 94, "echo af$((5+5))ter\n");
+            wait_for("the next prompt", || has(&page, "af10ter"));
+            assert_eq!(held_ids(&map), vec![94]);
+            assert_eq!(detach_all(&map), vec![94]);
+            end(&map, 94).expect("end the next terminal");
+            wait_for("this app to forget it", || {
+                !map.read().unwrap().contains_key(&94)
+            });
+            wait_for("the daemon to forget both", || names(link).is_empty());
+        }
+
+        /// A panic elsewhere while the terminal map is written leaves its lock
+        /// poisoned; every command that reads or writes the map still answers.
+        #[test]
+        fn a_poisoned_terminal_map_still_answers_every_command() {
+            let map = Sessions::default();
+            let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _held = map.write_map();
+                panic!("a panic while the terminal map is written");
+            }));
+            assert!(poisoned.is_err() && map.is_poisoned());
+            let state = PtyState {
+                sessions: map.clone(),
+                next_id: Arc::new(AtomicU32::new(1)),
+                adopted: Arc::default(),
+            };
+            assert!(state.take(7).is_none());
+            assert!(write_by_id(&map, 7, b"x").is_err());
+            assert!(resize_desktop(&map, 7, 80, 24).is_err());
+            assert!(remote_attach_in(&map, 7).is_none());
+            assert!(end(&map, 7).is_err());
+            let (data, exit) = quiet();
+            assert!(reattach(&map, 7, data, exit).is_err());
+            assert!(held_ids(&map).is_empty());
+            assert!(detach_all(&map).is_empty());
+            assert!(desktop_sessions_in(&map).is_empty());
+            assert!(idle(&map));
+            assert_eq!(quit(&map), 0);
         }
     }
 }

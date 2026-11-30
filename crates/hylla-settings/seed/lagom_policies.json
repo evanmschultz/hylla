@@ -7,6 +7,7 @@
       "default_presence": "drop",
       "tools": {
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_available": { "presence": "keep" },
         "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
@@ -32,12 +33,13 @@
   },
   {
     "name": "builder",
-    "note": "A hand-launched builder session: reads cards and the board, comments, creates, moves and attaches, no corpus. Mint it with --board-channel and --card-scope free.",
+    "note": "A hand-launched builder session: reads cards and the board, comments, creates, moves, attaches and asks questions, no corpus. Mint it with --board-channel and --card-scope free.",
     "policy": {
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_available": { "presence": "keep" },
         "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
@@ -55,7 +57,8 @@
         "hylla_card_get": { "presence": "keep" },
         "hylla_card_history": { "presence": "keep" },
         "hylla_card_move": { "presence": "keep" },
-        "hylla_card_outline": { "presence": "keep" }
+        "hylla_card_outline": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" }
       }
     }
   },
@@ -157,7 +160,7 @@
   },
   {
     "name": "orchestrator",
-    "note": "A hand-launched orchestrator: board reads and moves plus corpus reads, each pinned to one artifact, branch and snapshot. Mint it with `hylla policy mint --serve unbound`.",
+    "note": "A hand-launched orch session: the whole board, its queue and its columns, no corpus. Its corpus reads come with the corpus connection. Mint it with --board-channel, --card-scope free and --serve unbound.",
     "policy": {
       "lagom_policy": 1,
       "default_presence": "drop",
@@ -192,6 +195,9 @@
             "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on. Each card carries its 3 best-scoring reasons, with more_reasons counting the rest; all_reasons true returns every reason."
           }
         },
+        "hylla_board_embed_failed": { "presence": "keep" },
+        "hylla_board_embed_retry": { "presence": "keep" },
+        "hylla_board_name_remove": { "presence": "keep" },
         "hylla_board_pending": { "presence": "keep" },
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {
@@ -218,10 +224,7 @@
             "override": "A card's child cards by key, title and column, never their text; paged with limit and cursor."
           }
         },
-        "hylla_card_comment": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
+        "hylla_card_comment": { "presence": "keep" },
         "hylla_card_delete": {
           "presence": "keep",
           "description": {
@@ -231,13 +234,10 @@
         "hylla_card_edit": {
           "presence": "keep",
           "description": {
-            "override": "Changes a board card's title or text; the earlier text stays in its history. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit: only the author names editors, and an editor cannot name more. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns. links that leave out a link to a card whose work is still open are refused as link-drop-open: drop such a link by its key with hylla_card_patch links_remove."
+            "override": "Changes a board card's title or text; the earlier text stays in its history. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit: only the author names editors, and an editor cannot name more. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open are refused as link-drop-open: drop such a link by its key with hylla_card_patch links_remove."
           }
         },
-        "hylla_card_get": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
+        "hylla_card_get": { "presence": "keep" },
         "hylla_card_outline": {
           "presence": "keep",
           "description": {
@@ -277,7 +277,7 @@
         "hylla_assignment_set": {
           "presence": "keep",
           "description": {
-            "override": "Writes who answers for and who does one duty on a card, its queue place, declared state and blockers. The row alone touches nothing of the card; a write that hands work over adds one addressed line, which raises the card in its column as any comment does. An unknown assignee or a stale version is refused. An approval is a hold, and only the queue's holds_by lifts it; a question blocker means only wait until answered. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped. The queue's holder alone also writes by close_handle, from hidden_rows in hylla_board_holes, to finish a row out of sight, and by repair_row to finish a row that cannot be read; each takes author and a state that finishes it and no other argument. A repair can blank a row only a newer build can read: its old bytes stay closed, and no tool restores them."
+            "override": "Writes who answers for and who does one duty on a card, its queue place, declared state and blockers. The row alone touches nothing of the card; a write that hands work over adds one addressed line, which raises the card in its column as any comment does. An unknown assignee or a stale version is refused. An approval is a hold, and only a name the queue's holds_by matches lifts it; a question blocker means only wait until answered. A write as a name holds_by matches needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped. The queue's holder alone also writes by close_handle, from hidden_rows in hylla_board_holes, to finish a row out of sight, and by repair_row to finish a row that cannot be read; each takes author and a state that finishes it and no other argument. A repair can blank a row only a newer build can read: its old bytes stay closed, and no tool restores them."
           }
         },
         "hylla_board_holes": {
@@ -293,6 +293,7 @@
           }
         },
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_available": { "presence": "keep" },
         "hylla_board_next": { "presence": "keep" },
         "hylla_card_style": {
@@ -307,89 +308,9 @@
             "override": "Returns an archived board card to the board."
           }
         },
-        "hylla_concept_group": {
-          "presence": "keep",
-          "description": {
-            "override": "Lists concept groups with their member nodes (read-only)."
-          }
-        },
-        "hylla_gdd_commit": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
-        "hylla_god_nodes": {
-          "presence": "keep",
-          "description": {
-            "override": "Ranks nodes by total edge degree (read-only)."
-          }
-        },
-        "hylla_graph_edit": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
-        "hylla_graph_nav": {
-          "presence": "keep",
-          "description": {
-            "override": "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
-          }
-        },
-        "hylla_graph_stats": {
-          "presence": "keep",
-          "description": {
-            "override": "Exhaustive node/edge counts by kind and confidence tier (read-only)."
-          }
-        },
-        "hylla_imports_find": {
-          "presence": "keep",
-          "description": {
-            "override": "Reverse-lookup: artifacts importing a given import path (read-only)."
-          }
-        },
-        "hylla_ingest": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
-        "hylla_node_full": {
-          "presence": "keep",
-          "description": {
-            "override": "Full detail for a single node (read-only)."
-          }
-        },
-        "hylla_query": {
-          "presence": "keep",
-          "description": {
-            "override": "One query mixing keyword, vector and graph parts under declared weights (read-only)."
-          }
-        },
-        "hylla_search": {
-          "presence": "keep",
-          "description": {
-            "override": "Ranked keyword search by default, or vector nearest-neighbour when `mode` is supplied; without activation reinforcement."
-          },
-          "args": {
-            "reinforce": {
-              "pin": false
-            }
-          }
-        },
-        "hylla_shortest_path": {
-          "presence": "keep",
-          "description": {
-            "override": "Fewest-hops directed path between two nodes (read-only)."
-          }
-        },
-        "hylla_skill_list": {
-          "presence": "keep",
-          "description": {
-            "override": "Lists the skills available to this session (read-only)."
-          }
-        },
-        "hylla_skill_run": {
-          "presence": "keep",
-          "description": {
-            "override": "Runs a named .hylla/skills/ skill (read-only provider, never a verdict)."
-          }
-        },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_question_answer": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" },
         "hylla_workflow_run": {
           "presence": "drop",
           "description": "passthrough"
@@ -405,6 +326,7 @@
       "default_presence": "drop",
       "tools": {
         "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
         "hylla_board_available": { "presence": "keep" },
         "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
@@ -432,98 +354,28 @@
   },
   {
     "name": "researcher",
-    "note": "Read-only exploration: search, navigation, analytics and skills. Search reinforcement is pinned off.",
+    "note": "A hand-launched researcher session: board reads, comments, new cards and questions, no corpus. Its corpus reads come with the corpus connection. Mint it with --board-channel and --card-scope free.",
     "policy": {
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
-        "hylla_concept_group": {
-          "presence": "keep",
-          "description": {
-            "override": "Lists corpus concept groups with their member nodes (read-only)."
-          }
-        },
-        "hylla_god_nodes": {
-          "presence": "keep",
-          "description": {
-            "override": "Ranks nodes by total edge degree (read-only)."
-          }
-        },
-        "hylla_graph_edit": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
-        "hylla_graph_nav": {
-          "presence": "keep",
-          "description": {
-            "override": "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
-          }
-        },
-        "hylla_graph_stats": {
-          "presence": "keep",
-          "description": {
-            "override": "Exhaustive node/edge counts by kind and confidence tier (read-only)."
-          }
-        },
-        "hylla_imports_find": {
-          "presence": "keep",
-          "description": {
-            "override": "Reverse-lookup: artifacts importing a given import path (read-only)."
-          }
-        },
-        "hylla_ingest": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
-        "hylla_node_full": {
-          "presence": "keep",
-          "description": {
-            "override": "Full detail for a single node (read-only)."
-          }
-        },
-        "hylla_query": {
-          "presence": "keep",
-          "description": {
-            "override": "One query mixing keyword, vector and graph parts under declared weights (read-only)."
-          }
-        },
-        "hylla_search": {
-          "presence": "keep",
-          "description": {
-            "override": "Ranked keyword search by default, or vector nearest-neighbour when `mode` is supplied; without activation reinforcement."
-          },
-          "args": {
-            "reinforce": {
-              "pin": false
-            }
-          }
-        },
-        "hylla_shortest_path": {
-          "presence": "keep",
-          "description": {
-            "override": "Fewest-hops directed path between two nodes (read-only)."
-          }
-        },
-        "hylla_skill_list": {
-          "presence": "keep",
-          "description": {
-            "override": "Lists the skills available to this spawn (read-only)."
-          }
-        },
-        "hylla_skill_run": {
-          "presence": "keep",
-          "description": {
-            "override": "Runs a named .hylla/skills/ skill (read-only provider, never a verdict)."
-          }
-        },
-        "hylla_submit_concepts": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
-        "hylla_submit_summary": {
-          "presence": "drop",
-          "description": "passthrough"
-        }
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_agents": { "presence": "keep" },
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_outline": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" }
       }
     }
   },

@@ -2,8 +2,16 @@
 //!
 //! The record is JSON through serde derives, in a shape fixed by its schema version. A reader
 //! checks the version first and refuses one it does not know, so a newer record is never read as
-//! an older one. Every field must be present; an optional one is written and read as `null`.
-//! Extra fields are ignored. No read error quotes the record, since serde's own messages may.
+//! an older one. A record that carries the folder's hold or its switch is written with version
+//! 3, whatever version it was read as, so a reader that does not know the hold refuses it instead
+//! of reading it without its hold. A refused record is held, never ignored: this code's owner holds
+//! the folder the record's bytes name, and refuses every ask while a refused record names no folder
+//! that can be read, until a person sets it aside or it reads again. A build whose owner does not
+//! hold what it refuses frees such a folder. Every field must be present; an optional one is
+//! written and read as `null`. Two fields are the exception, the folder's hold and the switch that
+//! keeps it held until released: a record written before them lacks both, so each reads as its
+//! safe default, and each is left out of the JSON while it holds that default. Extra fields are
+//! ignored. No read error quotes the record, since serde's own messages may.
 
 use std::path::{Path, PathBuf};
 
@@ -11,8 +19,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The schema version written for new runs. Version 1 records have no request key.
-pub const COMMAND_RUN_SCHEMA_VERSION: u64 = 2;
+/// The schema version written for new runs. Version 1 records have no request key. Any record
+/// may lack the folder's hold and its switch; each then reads as its safe default.
+pub const COMMAND_RUN_SCHEMA_VERSION: u64 = 3;
 
 /// Where a command run stands. It is stored as an object: its name, and for Failed its code
 /// (`null` for a signal or a process that never started).
@@ -39,6 +48,141 @@ pub enum CommandRunState {
     /// It was Asked or Running when the core started: its process died with the host that
     /// owned it. Final.
     Lost,
+}
+
+/// The line the record of a freed or released folder carries: freeing a folder proves nothing
+/// about it.
+pub const FOLDER_FREED_NOTE: &str =
+    "Hylla does not prove that no process of this run still uses this folder.";
+
+/// Whether a run holds its folder, so that no other run may be asked there, and why.
+///
+/// A run holds its folder while it is live. When it ends cleanly it frees the folder at once,
+/// and the record says so. When it ends in a way that may leave a process of it working in the
+/// folder, or its asker asked to keep the folder, the folder stays held, across every restart,
+/// until a person or orch releases it. A release is the only way a held folder is freed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case")]
+pub enum FolderHold {
+    /// The run holds its folder.
+    Held {
+        /// Why it holds it.
+        why: HeldWhy,
+    },
+    /// The run ended cleanly and freed its folder at once.
+    Freed {
+        /// How it ended cleanly.
+        why: FreedWhy,
+        /// The plain line that freeing proves nothing: [`FOLDER_FREED_NOTE`] when the owner
+        /// wrote it.
+        note: String,
+    },
+    /// The folder was held after the run ended, and someone released it. The run's state does
+    /// not change.
+    Released {
+        /// Why the folder was held.
+        was: HeldWhy,
+        /// Who released it.
+        by: String,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+        /// The plain line that releasing proves nothing: [`FOLDER_FREED_NOTE`] when the owner
+        /// wrote it.
+        note: String,
+    },
+}
+
+/// Why a run holds its folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldWhy {
+    /// The run is Asked or Running.
+    Live,
+    /// The run ended in a way that may leave a process of it working in the folder: it was
+    /// marked Lost, it timed out, it was stopped, or it failed with no exit code.
+    MayStillRun,
+    /// The run ended cleanly, and its asker asked that the folder stay held until released.
+    UntilReleased,
+    /// The record was written before records stored their hold, so it is held: the safe side.
+    NotRecorded,
+}
+
+/// How a run that freed its folder ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreedWhy {
+    /// Its process ended by itself with an exit code: it passed or failed with a code.
+    ExitCode,
+    /// Its process never started.
+    NeverStarted,
+}
+
+impl Default for FolderHold {
+    /// A record written before records stored their hold: held.
+    fn default() -> Self {
+        Self::Held {
+            why: HeldWhy::NotRecorded,
+        }
+    }
+}
+
+impl FolderHold {
+    /// The hold of a run in `state`, reached by a start or an end of its process, or by the
+    /// start-up pass. `hold_until_released` is the run's own switch.
+    ///
+    /// A clean end is an end with an exit code (Passed, Failed with a code): it frees the folder
+    /// unless the switch is on. Every other final state keeps the folder held, since a process of
+    /// the run may still work there: Lost, TimedOut, Stopped, and Failed with no code, which is
+    /// also how an engine error ends a run. A run whose process never started takes
+    /// [`Self::never_started`] instead.
+    #[must_use]
+    pub fn for_state(state: CommandRunState, hold_until_released: bool) -> Self {
+        let held = |why| Self::Held { why };
+        match state {
+            CommandRunState::Asked | CommandRunState::Running => held(HeldWhy::Live),
+            CommandRunState::Passed | CommandRunState::Failed { code: Some(_) } => {
+                if hold_until_released {
+                    held(HeldWhy::UntilReleased)
+                } else {
+                    Self::freed(FreedWhy::ExitCode)
+                }
+            }
+            CommandRunState::Failed { code: None }
+            | CommandRunState::TimedOut
+            | CommandRunState::Stopped
+            | CommandRunState::Lost => held(HeldWhy::MayStillRun),
+        }
+    }
+
+    /// The hold of a run whose process never started: freed, unless the switch is on.
+    #[must_use]
+    pub fn never_started(hold_until_released: bool) -> Self {
+        if hold_until_released {
+            Self::Held {
+                why: HeldWhy::UntilReleased,
+            }
+        } else {
+            Self::freed(FreedWhy::NeverStarted)
+        }
+    }
+
+    /// Whether the run holds its folder.
+    #[must_use]
+    pub const fn is_held(&self) -> bool {
+        matches!(self, Self::Held { .. })
+    }
+
+    fn freed(why: FreedWhy) -> Self {
+        Self::Freed {
+            why,
+            note: FOLDER_FREED_NOTE.to_owned(),
+        }
+    }
+
+    /// Whether this is the default an old record reads as, so the JSON leaves it out.
+    fn is_not_recorded(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl CommandRunState {
@@ -112,6 +256,15 @@ pub struct CommandRunRecord {
     /// stands in for a new run.
     #[serde(deserialize_with = "present_or_null")]
     pub depends_on: Option<String>,
+    /// Whether the run holds its folder, and why. A record written before this field reads as
+    /// held ([`HeldWhy::NotRecorded`]): the safe side, since nothing then says how it ended.
+    #[serde(default, skip_serializing_if = "FolderHold::is_not_recorded")]
+    pub folder_hold: FolderHold,
+    /// Whether the asker asked that the folder stay held after any end, a clean one too, until
+    /// released. A record written before this field reads as `false`, which frees nothing: its
+    /// hold reads as held, and a live one is marked Lost, which holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_until_released: bool,
 }
 
 /// Why a record could not be written.
@@ -149,7 +302,10 @@ pub enum RecordReadError {
     #[error("the record is not a JSON object")]
     NotAnObject,
     /// The record's schema version is one this code does not read.
-    #[error("the record has schema version {found}, and this reader knows versions 1 and 2")]
+    #[error(
+        "the record has schema version {found}, and this reader knows versions 1 to {}",
+        COMMAND_RUN_SCHEMA_VERSION
+    )]
     UnknownSchemaVersion {
         /// The version the record names.
         found: u64,
@@ -178,7 +334,10 @@ struct SchemaVersion {
 }
 
 impl CommandRunRecord {
-    /// The record as stored JSON.
+    /// The record as stored JSON. A record that carries the folder's hold or its switch is
+    /// written with [`COMMAND_RUN_SCHEMA_VERSION`], so a reader that does not know the hold
+    /// refuses it rather than read it without its hold. A refused record is held, not ignored:
+    /// this code's owner holds the folder it names (see [`crate::command_run::owner`]).
     ///
     /// # Errors
     /// [`RecordEncodeError::PathNotText`] when the folder or the output path is not UTF-8.
@@ -189,20 +348,24 @@ impl CommandRunRecord {
             path_text(path, "output_path")?;
         }
         let mut value = serde_json::to_value(self).map_err(RecordEncodeError::Json)?;
-        if self.schema_version == 1
-            && let Value::Object(fields) = &mut value
-        {
-            fields.remove("request_key");
+        let carries_hold = !self.folder_hold.is_not_recorded() || self.hold_until_released;
+        if let Value::Object(fields) = &mut value {
+            if carries_hold {
+                fields.insert("schema_version".into(), COMMAND_RUN_SCHEMA_VERSION.into());
+            } else if self.schema_version == 1 {
+                fields.remove("request_key");
+            }
         }
         Ok(value)
     }
 
-    /// Reads a stored record. Every field must be present; an optional one may be `null`.
+    /// Reads a stored record. Every field must be present but the folder's hold and its switch,
+    /// which read as their safe defaults; an optional one may be `null`.
     ///
     /// # Errors
-    /// [`RecordReadError::NotAnObject`]; [`RecordReadError::UnknownSchemaVersion`] for any
-    /// version other than 1 or 2; [`RecordReadError::Shape`] for a missing version or any other missing,
-    /// mistyped or unknown value.
+    /// [`RecordReadError::NotAnObject`]; [`RecordReadError::UnknownSchemaVersion`] for version 0
+    /// or any version above [`COMMAND_RUN_SCHEMA_VERSION`]; [`RecordReadError::Shape`] for a
+    /// missing version or any other missing, mistyped or unknown value.
     pub fn from_json(value: &Value) -> Result<Self, RecordReadError> {
         if !value.is_object() {
             return Err(RecordReadError::NotAnObject);
@@ -218,7 +381,8 @@ impl CommandRunRecord {
             }
             return Self::deserialize(legacy).map_err(|_| RecordReadError::Shape);
         }
-        if found != COMMAND_RUN_SCHEMA_VERSION {
+        // Version 2 reads as version 3 does: a missing hold and switch read as their defaults.
+        if !(2..=COMMAND_RUN_SCHEMA_VERSION).contains(&found) {
             return Err(RecordReadError::UnknownSchemaVersion { found });
         }
         // Serde's tagged enum also reads a list such as `["passed"]`; only an object is a state.
@@ -298,6 +462,8 @@ mod tests {
             output_bytes: 4_096,
             output_bytes_cut: 12,
             depends_on: None,
+            folder_hold: FolderHold::default(),
+            hold_until_released: false,
         }
     }
 
@@ -402,13 +568,13 @@ mod tests {
     #[test]
     fn an_unknown_schema_version_is_refused() {
         let mut value = parse(STORED_V1);
-        value["schema_version"] = json!(3);
+        value["schema_version"] = json!(4);
         // A newer record may have other fields; the version is still what is named.
         value.as_object_mut().expect("an object").remove("asker");
-        let refused = CommandRunRecord::from_json(&value).expect_err("version 3 is unknown");
+        let refused = CommandRunRecord::from_json(&value).expect_err("version 4 is unknown");
         assert!(matches!(
             refused,
-            RecordReadError::UnknownSchemaVersion { found: 3 }
+            RecordReadError::UnknownSchemaVersion { found: 4 }
         ));
     }
 
@@ -493,6 +659,102 @@ mod tests {
         value["state"]["note"] = json!("extra");
         let record = CommandRunRecord::from_json(&value).expect("extra fields are ignored");
         assert_eq!(record, stored_v1());
+    }
+
+    #[test]
+    fn a_record_without_a_hold_reads_as_held_and_writes_no_hold() {
+        for version in [2, 3] {
+            let mut value = parse(STORED_V1);
+            value["schema_version"] = json!(version);
+            value["request_key"] = Value::Null;
+            let record = CommandRunRecord::from_json(&value).expect("a record from before holds");
+            assert_eq!(record.schema_version, version);
+            assert_eq!(
+                record.folder_hold,
+                FolderHold::Held {
+                    why: HeldWhy::NotRecorded
+                }
+            );
+            assert!(record.folder_hold.is_held());
+            assert!(!record.hold_until_released);
+            let written = record.to_json().expect("encodes");
+            let obj = written.as_object().expect("an object");
+            assert!(!obj.contains_key("folder_hold"));
+            assert!(!obj.contains_key("hold_until_released"));
+        }
+    }
+
+    #[test]
+    fn every_hold_and_the_switch_read_back_at_the_current_version() {
+        let holds = [
+            FolderHold::Held { why: HeldWhy::Live },
+            FolderHold::Held {
+                why: HeldWhy::MayStillRun,
+            },
+            FolderHold::Held {
+                why: HeldWhy::UntilReleased,
+            },
+            FolderHold::never_started(false),
+            FolderHold::for_state(CommandRunState::Passed, false),
+            FolderHold::Released {
+                was: HeldWhy::MayStillRun,
+                by: "orch".to_owned(),
+                at_ms: 9_000,
+                note: FOLDER_FREED_NOTE.to_owned(),
+            },
+        ];
+        for (version, hold) in [1, 2, COMMAND_RUN_SCHEMA_VERSION]
+            .into_iter()
+            .flat_map(|version| holds.clone().map(|hold| (version, hold)))
+        {
+            let record = CommandRunRecord {
+                schema_version: version,
+                folder_hold: hold.clone(),
+                hold_until_released: true,
+                ..stored_v1()
+            };
+            let written = record.to_json().expect("encodes");
+            assert_eq!(written["hold_until_released"], json!(true));
+            // A record from before that now carries a hold is written at the current version.
+            assert_eq!(written["schema_version"], COMMAND_RUN_SCHEMA_VERSION);
+            let back = CommandRunRecord::from_json(&written).expect("reads back");
+            let current = CommandRunRecord {
+                schema_version: COMMAND_RUN_SCHEMA_VERSION,
+                ..record
+            };
+            assert_eq!(back, current, "{version} {hold:?}");
+        }
+    }
+
+    #[test]
+    fn a_hold_alone_or_the_switch_alone_writes_the_current_version() {
+        let held = FolderHold::Held {
+            why: HeldWhy::MayStillRun,
+        };
+        for (folder_hold, hold_until_released) in [(held, false), (FolderHold::default(), true)] {
+            let record = CommandRunRecord {
+                schema_version: 2,
+                folder_hold,
+                hold_until_released,
+                ..stored_v1()
+            };
+            let written = record.to_json().expect("encodes");
+            assert_eq!(written["schema_version"], COMMAND_RUN_SCHEMA_VERSION);
+        }
+    }
+
+    #[test]
+    fn a_freed_hold_carries_the_plain_line() {
+        let written = CommandRunRecord {
+            folder_hold: FolderHold::for_state(CommandRunState::Failed { code: Some(1) }, false),
+            ..stored_v1()
+        }
+        .to_json()
+        .expect("encodes");
+        assert_eq!(
+            written["folder_hold"],
+            json!({ "name": "freed", "why": "exit_code", "note": FOLDER_FREED_NOTE })
+        );
     }
 
     #[test]

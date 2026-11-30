@@ -37,9 +37,9 @@
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
 //!   exact-pins deny a dependency requirement that admits more than one version, in the
 //!              Cargo tree AND the package.json tree
-//!   doc-counts the crate table (docs/constitution/crates.md) must match the workspace (DL-203)
+//!   doc-counts the crate table (docs/constitution/crates.md) must match the workspace
 //!   doc-foundation
-//!              the constitution's detail files and the plan state DL-348's ingest model and
+//!              the constitution's detail files and the plan state the ingest model and
 //!              its credit, minus superseded text
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
@@ -47,11 +47,11 @@
 //!              NETWORK-BOUND, so it is deliberately not part of `ci`.
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
 //!              Needs the declared language servers on PATH, so it is not part of `ci`.
-//!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
-//!   ci-job     <job|all|changed|pre-push|release-check|list>: local check groups (ci_job.rs);
-//!              `changed` runs the groups the gate map selects for the change set; `pre-push`
-//!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
-//!              groups on this host
+//!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
+//!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
+//!              `changed` runs the groups the gate map selects for the change set;
+//!              `nightly` runs `real-app` and `timing` on HEAD whatever changed;
+//!              `release-check` runs all per-push groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
 //!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
 //!              report the units in deps/, .fingerprint/ and build/ no build used for 24 hours
@@ -61,17 +61,17 @@
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
 //!              data and backups folders (board_db_report.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
-//!              [--event <e>]]: the one change map (DL-440, DL-676) — which gate tiers and hosted
-//!              CI jobs the change set since the merge-base can affect, every skip named;
+//!              [--event <e>]]: the one change map — which gate tiers and ci-job
+//!              jobs the change set since the merge-base can affect, every skip named;
 //!              `--path` asks about named paths instead; `--shell` prints the assignments the
-//!              gate recipe evaluates; `--github-output` prints the `changes` job's outputs;
+//!              gate recipe evaluates; `--github-output` prints the job selection as key=value;
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
-//!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
+//!              the recipe records such a pass (gate_stamp.rs)
 //!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
 //!              | real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> -- <nextest>
-//!              | note --run <dir> | load <label>: one recipe step under DL-600's load-flake
+//!              | note --run <dir> | load <label>: one recipe step under the load-flake
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
@@ -81,22 +81,26 @@
 //!              `prune [--dry-run]` removes the payloads and stamps no live commit reaches
 //!              (gate_run.rs)
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
-//!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
-//!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
+//!              skills from .hylla/constitutions.json; `install` writes only on a typed `yes`, and
+//!              `hook` loads the role HYLLA_AGENT_TYPE names (XTASK_ROLE only when absent)
+//!   gate-proof [--docs-only] <commit>: one line on whether the commit may land: a changed-job
+//!              receipt for its exact tree on a base it holds, or with `--docs-only` only docs or
+//!              rules paths changed; exit 0 lands, 1 does not; the receipt path refuses while
+//!              the gate's e2e job holds its mark (gate_proof.rs)
 //!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
 //!              under the first free of the builders' two turn locks in the folder
 //!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
 //!              missing or wrong; among holders that never remove a lock they do not hold,
 //!              releases only the lock it took
 //!              (heavy_run.rs)
+//!   nightly-timer <install [--holder <operator>]|remove|status>: the launchd timer that hands
+//!              `heavy run-job nightly` to the run service every other night (nightly_timer.rs)
 //! ```
 
 mod advisory_ignores;
 mod board_db_report;
 mod cargo_delta;
 mod case_guard;
-#[cfg(test)]
-mod ci_budget_script;
 mod ci_job;
 mod constitution;
 mod coverage;
@@ -112,15 +116,18 @@ mod foundation;
 mod gate_checkout;
 mod gate_flakes;
 mod gate_map;
+mod gate_proof;
 mod gate_run;
 mod gate_stamp;
 mod incremental_cap;
+mod job_log;
 mod job_times;
 mod licences;
+mod nightly_timer;
 mod no_fonts;
 mod object_prune;
 mod owned_pins;
-mod prepush;
+mod pinned_python;
 mod reclaim;
 mod scratch;
 mod size;
@@ -202,6 +209,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("nightly-timer") => nightly_timer::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("object-prune") => object_prune::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("board-db-report") => {
             board_db_report::run(&std::env::args().skip(2).collect::<Vec<_>>())
@@ -222,6 +233,11 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        // The verdict is the exit code, so it leaves through `exit`, not `Result`.
+        Some("gate-proof") => std::process::exit(gate_proof::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?),
         // The run's own exit code is the program's, so it leaves through `exit`, not `Result`.
         Some("heavy-run") => std::process::exit(xtask::heavy_run::run(
             &workspace_root()?,
@@ -234,7 +250,7 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
-                 |ci-job <job|all|changed|pre-push|release-check|list>\
+                 |ci-job <job|all|changed|release-check|list>\
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
@@ -245,7 +261,9 @@ fn main() -> Result<()> {
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
-                 |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status>",
+                 |gate-proof [--docs-only] <commit>\
+                 |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
+                 |nightly-timer <install [--holder <operator>]|remove|status>>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -263,7 +281,7 @@ fn ci_steps() -> Vec<CiStep> {
         ("env-guard", env_guard::check),
         ("test-doubles-guard", test_doubles_guard::check),
         ("exact-pins", exact_pins::check),
-        // Every ignore's reason, then cargo-shear over every graph (DL-401 item 2).
+        // Every ignore's reason, then cargo-shear over every graph.
         ("unused-deps", dep_hygiene::unused),
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
@@ -457,9 +475,8 @@ fn workspace_root() -> Result<PathBuf> {
 }
 
 /// The nearest ancestor of `start` (itself included) whose `Cargo.toml` declares `[workspace]`
-/// and holds the `xtask/` this gate belongs to. `git` runs a pre-push hook from the root of the
-/// pushing working tree, and `cargo xtask` may run from any subdirectory, so the walk is what
-/// makes both land on the same root.
+/// and holds the `xtask/` this gate belongs to. `cargo xtask` may run from any subdirectory, so
+/// the walk finds the same root from each of them.
 ///
 /// It stops at the repository, so a tree carrying no workspace of its own is never answered with
 /// an unrelated one above it. An absent manifest is an ordinary negative; one that exists and
@@ -530,7 +547,7 @@ mod ci_tests {
         );
     }
 
-    /// DL-401 item 2: an unused dependency fails a gate. The step reads manifests and source
+    /// An unused dependency fails a gate. The step reads manifests and source
     /// only, so it runs with the other manifest guards, before anything builds.
     #[test]
     fn ci_runs_the_unused_dependency_check_before_the_build() {
@@ -577,6 +594,63 @@ mod ci_tests {
 
 #[cfg(test)]
 mod env_namespace_tests {
+    // “The xtask role is supposed to be hylla agent type ... No xtask naming.”
+    // The hook's read is allowed, not a writable key or another product setting.
+    fn hook_read(file: &std::ffi::OsStr, line: &str) -> bool {
+        file == "constitution.rs"
+            && line.trim()
+                == "let (selector, value) = match std::env::var_os(\"HYLLA_AGENT_TYPE\") {"
+    }
+
+    // The real-app job hands its own child commands three test settings of the product: the app
+    // binary the real-app tests drive, their screenshot folder, and the policy test's app binary.
+    // Only these three constants in ci_job.rs are allowed. xtask reads one of them,
+    // HYLLA_REALAPP_SHOT_DIR, so a caller's choice of screenshot folder reaches the suites; the
+    // other two it only sets.
+    const REAL_APP_CHILD_SETTINGS: [&str; 3] = [
+        "const REALAPP_BIN: &str = \"HYLLA_REALAPP_BIN\";",
+        "const REALAPP_SHOT_DIR: &str = \"HYLLA_REALAPP_SHOT_DIR\";",
+        "const POLICY_APP_BIN: &str = \"HYLLA_POLICY_APP_BIN\";",
+    ];
+
+    fn real_app_child_setting(file: &std::ffi::OsStr, line: &str) -> bool {
+        file == "ci_job.rs" && REAL_APP_CHILD_SETTINGS.contains(&line.trim())
+    }
+
+    #[test]
+    fn the_real_app_exception_is_three_constants_in_one_file() {
+        let job = std::ffi::OsStr::new("ci_job.rs");
+        for line in REAL_APP_CHILD_SETTINGS {
+            assert!(real_app_child_setting(job, line));
+            assert!(!real_app_child_setting(
+                std::ffi::OsStr::new("other.rs"),
+                line
+            ));
+            assert!(!real_app_child_setting(
+                job,
+                &line.replace("_BIN", "_OTHER").replace("_DIR", "_OTHER")
+            ));
+        }
+        assert!(!real_app_child_setting(
+            job,
+            "cmd.env(\"HYLLA_REALAPP_BIN\", bin);"
+        ));
+        assert!(!real_app_child_setting(
+            job,
+            "const HOME: &str = \"HYLLA_HOME\";"
+        ));
+    }
+
+    #[test]
+    fn the_hook_exception_is_one_read_of_one_key() {
+        let read = "let (selector, value) = match std::env::var_os(\"HYLLA_AGENT_TYPE\") {";
+        let hook = std::ffi::OsStr::new("constitution.rs");
+        assert!(hook_read(hook, read));
+        assert!(!hook_read(std::ffi::OsStr::new("other.rs"), read));
+        assert!(!hook_read(hook, &read.replace("AGENT_TYPE", "OTHER")));
+        assert!(!hook_read(hook, "cmd.env(\"HYLLA_AGENT_TYPE\", role);"));
+    }
+
     /// The product reads every `HYLLA_`-prefixed variable as configuration, and suites that pin
     /// a declared route refuse to run while one is set. A tooling knob under that prefix, set
     /// for a push, is inherited by every test the push spawns and fails them. Ranging over the
@@ -600,7 +674,9 @@ mod env_namespace_tests {
                 let opens_a_literal = line
                     .match_indices(&needle)
                     .any(|(at, _)| !line[..at].ends_with('\\'));
-                if opens_a_literal {
+                let file = path.file_name().unwrap();
+                if opens_a_literal && !hook_read(file, line) && !real_app_child_setting(file, line)
+                {
                     found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
                 }
             }

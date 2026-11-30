@@ -14,11 +14,10 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,14 +28,27 @@ use crate::daemon::{
     start_reader, start_waiter,
 };
 use crate::exits::Watcher;
+use crate::launch::{DaemonChild, DaemonCommand};
 use crate::modes::Modes;
 use crate::proto::{self, Exited, Handover, HandoverResult, PROTOCOL, ProtoError, Tag};
 use crate::ring::Ring;
 
 /// The layout of what the old daemon sends. The new daemon names every
-/// version it can read and the old one picks one it can write, so a pair
-/// that share none roll back rather than half-read each other.
-pub const HANDOVER_VERSION: u32 = 1;
+/// version it can read and the old one writes only this one, so a pair that
+/// share none roll back rather than half-read each other. Version 2 carries
+/// each session's project and places; version 1 carries neither. A daemon
+/// that reads only version 1 is therefore never sent a record: the handover
+/// rolls back and every session stays with the daemon that has it.
+pub const HANDOVER_VERSION: u32 = 2;
+
+/// Every version this daemon reads. A version 1 record, from the build before
+/// places, carries none: its sessions are placed as they arrive, each a tab of
+/// its own, by the number each session id ends in.
+pub const HANDOVER_READS: [u32; 2] = [HANDOVER_VERSION, 1];
+
+/// A test fault: the old daemon writes version 1, as the build before places
+/// did, so the new daemon's reading of it is tested on the real binary.
+const WRITES_VERSION_1: &str = "old-writes-version-1";
 
 /// Descriptors per message: well under the kernel's per-message cap (about
 /// 250 on macOS and Linux), so no batch is ever cut short.
@@ -67,6 +79,14 @@ pub(crate) fn fault(point: &str) -> bool {
 pub(crate) fn fault(_point: &str) -> bool {
     false
 }
+
+/// The test fault that panics the giving daemon while it carries its
+/// sessions. It fires in the first handover only, so the next one in the
+/// same daemon shows whether the panic left the daemon able to hand over.
+const PANIC_ONCE: &str = "old-panics-once-while-carrying";
+
+/// Set once [`PANIC_ONCE`] has fired in this process.
+static PANICKED_ONCE: AtomicBool = AtomicBool::new(false);
 
 /// Ends this process as a crash would, for a fault that stands for a death.
 /// The kernel may let the calling thread run on for a moment after a signal
@@ -208,25 +228,55 @@ fn failed(reason: impl Into<String>) -> HandoverResult {
     }
 }
 
-/// The old daemon's side, run on the connection that asked for it.
+/// The old daemon's side, run on the connection that asked for it. A panic
+/// in the give is a failed handover: the asker hears that it panicked, and the
+/// daemon serves on and may hand over again. The catch holds only in a build whose
+/// panics unwind.
 pub(crate) fn give(core: &Arc<Core>, request: &Handover) -> HandoverResult {
     if core.handing_over.swap(true, Ordering::AcqRel) {
         return failed("another handover is already running");
     }
-    let result = match give_to_new(core, request) {
-        Ok(pid) => HandoverResult {
-            new_pid: Some(pid),
-            failed: None,
-        },
+    let mut turn = Turn { core, kept: false };
+    // Unwind safe: a panic drops the give's `Handing` unkept, which starts
+    // again all it stopped, and every lock of the core is taken whether or
+    // not a panic poisoned it.
+    let given = panic::catch_unwind(AssertUnwindSafe(|| give_to_new(core, request)))
+        // The asker hears fixed words: a panic's message may hold what no other
+        // process should read. The message itself is in this daemon's log, where
+        // the panic hook wrote it.
+        .unwrap_or_else(|_| Err("the handover panicked".to_owned()));
+    match given {
+        Ok(pid) => {
+            // This daemon exits now; the claim stays so no other handover
+            // starts meanwhile.
+            turn.kept = true;
+            HandoverResult {
+                new_pid: Some(pid),
+                failed: None,
+            }
+        }
         Err(reason) => {
             log!("hylla-sessions: handover failed, every session stays here: {reason}");
             failed(reason)
         }
-    };
-    if result.failed.is_some() {
-        core.handing_over.store(false, Ordering::Release);
     }
-    result
+}
+
+/// One handover's claim on [`Core::handing_over`]. Dropped unkept, on a
+/// failure or a panic alike, it lets the next handover run; a claim left in
+/// place would refuse every later one, and no update could take the
+/// terminals over again.
+struct Turn<'a> {
+    core: &'a Core,
+    kept: bool,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.core.handing_over.store(false, Ordering::Release);
+        }
+    }
 }
 
 fn give_to_new(core: &Arc<Core>, request: &Handover) -> Result<u32, String> {
@@ -293,7 +343,7 @@ struct Handing<'a> {
     /// every session it holds, so it must never see it while this daemon
     /// still serves them.
     channel: ManuallyDrop<UnixStream>,
-    child: Child,
+    child: DaemonChild,
     paused: Paused,
     kept: bool,
 }
@@ -376,10 +426,16 @@ fn run_give(
     let Step::Ready { versions, pid, .. } = ready else {
         return Err(unexpected("ready", &ready));
     };
-    if !versions.contains(&HANDOVER_VERSION) {
+    let writes_version_1 = fault(WRITES_VERSION_1);
+    let version = if writes_version_1 {
+        1
+    } else {
+        HANDOVER_VERSION
+    };
+    if !versions.contains(&version) {
         let reason = format!(
             "the new terminal service reads handover versions {versions:?}; this one writes \
-             only {HANDOVER_VERSION}"
+             only {version}"
         );
         send(
             channel,
@@ -425,7 +481,7 @@ fn run_give(
     send(
         channel,
         &Step::Watch {
-            version: HANDOVER_VERSION,
+            version,
             pids: running,
         },
         deadline,
@@ -477,6 +533,11 @@ fn run_give(
     let mut rings = Vec::with_capacity(sessions.len());
     for (name, session) in &sessions {
         let mut sink = lock(&session.sink);
+        if fault(PANIC_ONCE) && !PANICKED_ONCE.swap(true, Ordering::AcqRel) {
+            // Every terminal is paused and every client told to move, and the
+            // panic poisons this session's lock: the rollback must undo it all.
+            panic!("a test fault panicked the handover while it carried {name}");
+        }
         let bytes = sink.ring.contents().to_vec();
         carried.push(Carried {
             name: name.clone(),
@@ -494,7 +555,13 @@ fn run_give(
                 .flatten(),
             closed: session.closed.load(Ordering::Acquire),
             moved: moved.get(name).copied(),
-            about: lock(&session.about).clone(),
+            about: {
+                let mut about = lock(&session.about).clone();
+                if writes_version_1 {
+                    about.unplace();
+                }
+                about
+            },
             output_ms: session.output_ms.load(Ordering::Relaxed),
             sizes: sink.ring.sizes(),
         });
@@ -579,6 +646,9 @@ fn run_give(
             String::from(e)
         )
     })?;
+    // The new daemon reads every terminal from here, and a rollback would
+    // kill it and lose what it read: nothing after this send may fail or
+    // panic.
     if fault("old-dies-after-released") {
         die();
     }
@@ -601,12 +671,13 @@ fn unexpected(wanted: &str, got: &Step) -> String {
 }
 
 /// Starts `relaunch import` with the child end of a fresh socket pair on
-/// [`CHANNEL_FD`], an empty environment, and this daemon's stderr.
+/// [`CHANNEL_FD`], an empty environment, and this daemon's stderr, through
+/// the one daemon start, so on macOS it answers for itself.
 fn spawn_new(
     relaunch: &[std::ffi::OsString],
     timeout_ms: u64,
     [client_write, open, input]: [u64; 3],
-) -> io::Result<(UnixStream, Child)> {
+) -> io::Result<(UnixStream, DaemonChild)> {
     let (program, prefix) = relaunch
         .split_first()
         .ok_or_else(|| io::Error::other("no program to start"))?;
@@ -617,9 +688,8 @@ fn spawn_new(
         crate::pty::close_on_exec(&theirs)?;
         (ours, theirs)
     };
-    let theirs_fd = theirs.as_raw_fd();
-    let mut cmd = Command::new(program);
-    cmd.args(prefix)
+    let mut cmd = DaemonCommand::new(program)
+        .args(prefix)
         .arg("import")
         .args(["--channel-fd", &CHANNEL_FD.to_string()])
         .args(["--timeout-ms", &timeout_ms.to_string()])
@@ -627,36 +697,28 @@ fn spawn_new(
         .args(["--open-timeout-ms", &open.to_string()])
         .args(["--input-timeout-ms", &input.to_string()])
         .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
+        .place(theirs, CHANNEL_FD);
     // An instrumented build's successor writes its coverage where this one
     // does, never into its working directory.
     if let Some(profile) = hylla_config::sessions_env::llvm_profile_file() {
-        cmd.env(hylla_config::sessions_env::LLVM_PROFILE_FILE, profile);
+        cmd = cmd.env(hylla_config::sessions_env::LLVM_PROFILE_FILE, profile);
     }
     #[cfg(debug_assertions)]
     if let Some(point) = hylla_config::sessions_env::sessions_test_faults() {
-        cmd.env(FAULT_ENV, point);
+        cmd = cmd.env(FAULT_ENV, point);
     }
-    // SAFETY: runs in the forked child before exec and calls only dup2 and
-    // fcntl, both async-signal-safe.
-    unsafe {
-        cmd.pre_exec(move || {
-            if theirs_fd == CHANNEL_FD {
-                let flags = libc::fcntl(CHANNEL_FD, libc::F_GETFD);
-                if flags == -1
-                    || libc::fcntl(CHANNEL_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) == -1
-                {
-                    return Err(io::Error::last_os_error());
-                }
-            } else if libc::dup2(theirs_fd, CHANNEL_FD) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+    // A debug build that holds a test's lifetime channel hands it on.
+    #[cfg(debug_assertions)]
+    if crate::fixture::adopted() {
+        cmd = cmd.place(crate::fixture::lifetime()?, crate::fixture::LIFETIME_FD);
     }
     let child = cmd.spawn()?;
-    drop(theirs);
+    if let Some(why) = child.not_disclaimed() {
+        log!(
+            "hylla-sessions: pid {} and the programs in its terminals answer to this daemon's responsible process: {why}",
+            child.id()
+        );
+    }
     Ok((ours, child))
 }
 
@@ -690,7 +752,11 @@ fn write(
 
 /// The next step, within `deadline`. With `child`, a new daemon that exits
 /// is reported as that, not as a silent channel.
-fn read_step(channel: &UnixStream, deadline: Instant, child: &mut Child) -> Result<Step, String> {
+fn read_step(
+    channel: &UnixStream,
+    deadline: Instant,
+    child: &mut DaemonChild,
+) -> Result<Step, String> {
     match read_step_raw(channel, deadline) {
         Ok(step) => Ok(step),
         Err(e) => {
@@ -920,8 +986,11 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     }
     let versions = if fault("unknown-version") {
         vec![HANDOVER_VERSION + 1000]
+    } else if fault("reads-only-version-1") {
+        // Stands in for the build before places, which reads nothing newer.
+        vec![1]
     } else {
-        vec![HANDOVER_VERSION]
+        HANDOVER_READS.to_vec()
     };
     let watcher = match Watcher::new() {
         Ok(w) => w,
@@ -957,7 +1026,7 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     let Step::Watch { version, pids } = watch else {
         return Err(fail(unexpected("watch", &watch)));
     };
-    if version != HANDOVER_VERSION {
+    if !HANDOVER_READS.contains(&version) {
         return Err(fail(format!("asked to read handover version {version}")));
     }
     if fault("slow-watch") {
@@ -1105,6 +1174,9 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         lock(&core.sessions).insert(carried.name.clone(), session.clone());
         built.push((carried.name, session, output));
     }
+    // Before any client is served: a version 1 record placed nothing, and a session its
+    // old daemon still kept hidden has no place yet. Every one is listed at once here.
+    crate::daemon::settle_places(&core.sessions);
     if fault("slow-before-restored") {
         // Long enough for an old daemon that dies after the descriptors to
         // be gone before this one next touches the channel.
@@ -1252,16 +1324,117 @@ fn read_ring(channel: &UnixStream, len: u64, deadline: Instant) -> Result<Vec<u8
 mod tests {
     use super::*;
 
+    /// It fails when a session an older daemon hands over, which says
+    /// nothing of a space, no longer reads, or when a space is lost on the
+    /// way to the new daemon.
+    #[test]
+    fn a_carried_session_reads_with_or_without_its_space() {
+        let older = br#"{"name":"s","pid":7,"ring_cap":1024,"truncated":false,"written":0,"ring_len":0,"exited":null,"status":null,"closed":false,"moved":null,"about":{"name":"main","argv":["/bin/sh"]}}"#;
+        let carried: Carried = serde_json::from_slice(older).expect("an older session reads");
+        assert_eq!(carried.about.name.as_deref(), Some("main"));
+        assert_eq!(carried.about.space, None);
+
+        let mut spaced = carried;
+        spaced.about.space = Some("work".into());
+        let sent = serde_json::to_vec(&spaced).expect("a session writes");
+        let read: Carried = serde_json::from_slice(&sent).expect("it reads back");
+        assert_eq!(read.about.space.as_deref(), Some("work"));
+        assert_eq!(read.about.name.as_deref(), Some("main"));
+    }
+
+    /// It fails when this daemon stops reading version 1, the record the build before places
+    /// writes, or writes a version a daemon reading only version 1 would take.
+    #[test]
+    fn this_daemon_writes_version_2_and_reads_2_and_1() {
+        assert_eq!(HANDOVER_VERSION, 2);
+        assert_eq!(HANDOVER_READS, [2, 1]);
+    }
+
+    /// It fails when a version 1 record, which carries no places, no longer reads, or when its
+    /// sessions are not each placed as a tab of their own in the order of the number their id
+    /// ends in, whatever order they came in.
+    #[test]
+    fn a_version_1_record_reads_and_its_sessions_are_placed_by_their_ids_number() {
+        let record = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","pid":7,"ring_cap":1024,"truncated":false,"written":0,"ring_len":0,"front":[],"exited":null,"status":null,"closed":false,"moved":null,"about":{{"name":null,"owner":null,"argv":["/bin/sh"],"started_ms":1700000000000,"space":null}},"output_ms":0,"sizes":[{{"at":0,"cols":80,"rows":24}}]}}"#
+            )
+        };
+        let mut carried: Vec<Carried> = ["desktop-10", "desktop-2", "phone-1", "desktop-3"]
+            .into_iter()
+            .map(|name| serde_json::from_str(&record(name)).expect("a version 1 record reads"))
+            .collect();
+        assert!(carried.iter().all(|c| c.about.place().is_none()));
+        let mut seats: Vec<(&str, &mut About)> = carried
+            .iter_mut()
+            .map(|Carried { name, about, .. }| (name.as_str(), about))
+            .collect();
+        crate::place::settle(&mut seats);
+        type Placed<'a> = (&'a str, Option<&'a str>, Option<u64>, Option<u64>);
+        let placed: Vec<Placed<'_>> = carried
+            .iter()
+            .map(|c| {
+                (
+                    c.name.as_str(),
+                    c.about.tab.as_deref(),
+                    c.about.at,
+                    c.about.pane,
+                )
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("desktop-10", Some("desktop-10"), Some(2), Some(0)),
+                ("desktop-2", Some("desktop-2"), Some(0), Some(0)),
+                ("phone-1", Some("phone-1"), Some(3), Some(0)),
+                ("desktop-3", Some("desktop-3"), Some(1), Some(0)),
+            ]
+        );
+    }
+
+    /// It fails when a version 2 record loses a session's project or places on the way to the
+    /// new daemon, or writes them under other keys.
+    #[test]
+    fn a_version_2_record_round_trips_the_project_and_places() {
+        let older = br#"{"name":"s","pid":7,"ring_cap":1024,"truncated":false,"written":0,"ring_len":0,"exited":null,"status":null,"closed":false,"moved":null,"about":{"name":"main","argv":["/bin/sh"]}}"#;
+        let mut carried: Carried = serde_json::from_slice(older).expect("a session reads");
+        carried.about.project = Some("hylla".into());
+        carried.about.space = Some("work".into());
+        carried.about.set_place(crate::place::Place {
+            tab: "desktop-2".into(),
+            at: 3,
+            pane: 1,
+        });
+        let sent = serde_json::to_string(&carried).expect("a session writes");
+        for key in [
+            r#""project":"hylla""#,
+            r#""tab":"desktop-2""#,
+            r#""at":3"#,
+            r#""pane":1"#,
+        ] {
+            assert!(sent.contains(key), "{sent}");
+        }
+        let read: Carried = serde_json::from_str(&sent).expect("it reads back");
+        assert_eq!(read.about.project.as_deref(), Some("hylla"));
+        assert_eq!(read.about.place(), carried.about.place());
+        let mut unplaced = read.about;
+        unplaced.unplace();
+        assert_eq!(
+            (unplaced.project.as_deref(), unplaced.place()),
+            (None, None),
+            "a version 1 record carries no project and no place"
+        );
+    }
+
     /// A new daemon that closes its channel yet goes on running must not
     /// hold the old one, every terminal paused, until the whole handover
     /// deadline: the old daemon cannot serve anyone while it waits.
     #[test]
     fn a_closed_channel_ends_the_wait_while_the_child_lives() {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair");
-        let mut child = Command::new("/bin/sleep")
+        let mut child = DaemonCommand::new("/bin/sleep")
             .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .spawn()
             .expect("a child that keeps running");
         drop(theirs);

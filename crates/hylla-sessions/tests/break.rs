@@ -4,10 +4,8 @@
 
 #![cfg(unix)]
 
-mod common;
-
 use std::io::Write;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -91,6 +89,9 @@ fn shell(session: &str) -> Open {
         cols: 80,
         rows: 24,
         ring_bytes: 1024 * 1024,
+        space: None,
+        name: None,
+        name_max_chars: None,
     }
 }
 
@@ -475,48 +476,6 @@ fn running_out_of_descriptors_does_not_kill_the_daemon_or_its_shells() {
     thread::sleep(Duration::from_millis(300));
     keep.send(b"echo still-$((8+1))\n").expect("send");
     read_until(&mut keep, "still-9");
-}
-
-/// Two daemons launched together on a socket a dead daemon left: exactly one
-/// may serve, or sessions split across a daemon nobody can reach.
-#[test]
-fn two_daemons_racing_for_a_stale_socket_leave_exactly_one_serving() {
-    let dir = socket_dir();
-    for round in 0..20 {
-        let socket = dir.path().join(format!("r{round}.sock"));
-        drop(UnixListener::bind(&socket).expect("leave a stale socket"));
-        let spawn = || {
-            Command::new(BIN)
-                .args(["serve", "--socket"])
-                .arg(&socket)
-                .args(TIMEOUTS)
-                .stdin(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("spawn")
-        };
-        let mut racers = [spawn(), spawn()];
-        let settled = racers.each_mut().map(common::settle);
-        // Only a real hang reaches this deadline: every daemon serves or exits.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let served: Vec<_> = settled
-            .iter()
-            .map(|rx| rx.recv_timeout(deadline.saturating_duration_since(Instant::now())))
-            .collect();
-        // Before any assertion, so a failed round leaves no daemon running.
-        for mut c in racers {
-            if c.try_wait().expect("try_wait").is_none() {
-                c.kill().expect("kill");
-            }
-            c.wait().expect("reap");
-        }
-        let served: Vec<(bool, String)> = served
-            .into_iter()
-            .map(|r| r.unwrap_or_else(|e| panic!("round {round}: a daemon never settled: {e}")))
-            .collect();
-        let bound = served.iter().filter(|(serving, _)| *serving).count();
-        assert_eq!(bound, 1, "round {round}: {bound} daemons bound: {served:?}");
-    }
 }
 
 /// A background job keeps the PTY open after the shell exits; the client must

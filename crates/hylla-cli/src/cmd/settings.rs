@@ -1,5 +1,5 @@
-//! `hylla settings {set,get,list,reset,review}`: the operator door onto `settings.db`
-//! rows, so no host needs a config file.
+//! `hylla settings {set,get,list,reset,review,delete,forget}`: the operator door onto
+//! `settings.db` rows, so no host needs a config file.
 //!
 //! Every write validates BEFORE it lands, through the resolver that later reads
 //! the row, and a refusal writes nothing. Read verbs never create
@@ -22,8 +22,9 @@ use hylla_settings::{
     BOARD_SETTLED_KEY, BoardAliases, BoardFreshOrKept, BoardQueue, BoardRecipients, BoardSessions,
     BoardSettled, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
     LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
-    PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference,
-    VIEW_AND_TYPE, model_setting_key, provider_setting_key, shipped_attachment_limits,
+    PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, START_COMPONENT_KEY_PREFIX,
+    START_PROFILE_KEY_PREFIX, SettingsDb, ShippedDifference, StartRowSet, VIEW_AND_TYPE,
+    model_setting_key, provider_setting_key, settings_key_shown, shipped_attachment_limits,
     shipped_board_aliases, shipped_board_fresh_or_kept, shipped_board_queue,
     shipped_board_recipients, shipped_board_sessions, shipped_board_settled,
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
@@ -56,14 +57,24 @@ pub enum SettingsAction {
     /// `board.settled`, `board.queue`,
     /// `phone_link`, `concepts.analogy_policy`, `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
-    /// it whole.
+    /// it whole. `start_components/<name>` makes a start component or replaces
+    /// its words whole, after every start profile that names it is checked
+    /// with them. `start_profiles/<name>` makes a start profile or replaces it
+    /// whole, after its line is checked. Each says "made", "no change" when the row equals
+    /// the stored one, or "replaced" with each field that changed: its stored value, then
+    /// its new value, or that the stored row did not read.
+    /// In `board.queue`, `holds_by` is one board name or a list of name
+    /// patterns (`["orch", "orch{n}"]`); a build from before lists cannot
+    /// read a stored list, and a reset replaces the whole row, so to keep the
+    /// other fields change only `holds_by` in the row `get` prints.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
         /// `board.aliases`, `board.sessions`, `board.fresh_or_kept`, `board.settled`,
         /// `board.queue`, `lsp.session_bounds`,
         /// `lsp.session_pool`, `phone_link`, `concepts.analogy_policy`,
-        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
-        /// `deny_set.<name>`.
+        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>`,
+        /// `deny_set.<name>`, `start_components/<name>` or
+        /// `start_profiles/<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         #[arg(required_unless_present = "file")]
@@ -79,14 +90,22 @@ pub enum SettingsAction {
         expected: Option<String>,
     },
     /// Shows each field's resolved value and where it came from;
-    /// `concepts.analogy_policy` shows its whole row, as --expected takes it.
+    /// `concepts.analogy_policy` shows its whole row, as --expected takes it,
+    /// `start_components/<name>` its stored words and `start_profiles/<name>`
+    /// its stored before text and places, each as `set` takes them.
     Get {
         /// The row key.
         key: String,
     },
-    /// Shows every component, model and provider row, and every lagom policy
-    /// and deny set by name, resolved.
-    List,
+    /// Shows every component, model and provider row, every lagom policy
+    /// and deny set by name, resolved, every start component and start profile
+    /// of your own rows, and the key of each project that keeps start rows.
+    List {
+        /// Show only the start rows the project this folder is in keeps (its
+        /// git repository, across every worktree), naming the project.
+        #[arg(long)]
+        project: bool,
+    },
     /// Deletes a row, or one field of it. A lagom policy or deny set returns to
     /// its shipped definition, and so does a `<set>/<key>` row `review` lists.
     Reset {
@@ -103,6 +122,38 @@ pub enum SettingsAction {
     /// Lists every row Hylla ships a default for that holds something else:
     /// your edit, then the new default.
     Review,
+    /// Deletes a start component or start profile you made:
+    /// `start_components/<name>` or `start_profiles/<name>`. A profile an agent
+    /// type starts with, a component a profile names, and a row Hylla ships are
+    /// refused, and nothing is written; `reset` undoes your edits to a shipped
+    /// row.
+    Delete {
+        /// `start_components/<name>` or `start_profiles/<name>`.
+        key: String,
+        /// Delete the row the project this folder is in keeps (its git
+        /// repository, across every worktree), not your own row. Your own row of
+        /// that name then stands for the project again.
+        #[arg(long)]
+        project: bool,
+    },
+    /// Removes every start row one project keeps: its start components, its
+    /// start profiles and its choice of each agent type's start profile. Your
+    /// own rows stand for it again. It asks nothing first, and it refuses a
+    /// project that keeps none.
+    #[command(group(
+        clap::ArgGroup::new("which")
+            .required(true)
+            .args(["project", "project_key"])
+    ))]
+    Forget {
+        /// The project this folder is in.
+        #[arg(long)]
+        project: bool,
+        /// The project by its key, as `hylla settings list` names it, for a
+        /// project whose folder is gone.
+        #[arg(long, value_name = "KEY")]
+        project_key: Option<String>,
+    },
     /// Moves an old desktop-settings.toml into settings.db, once.
     // Spelled out, not taken from the doc comment: clap joins a paragraph
     // into one line, and every line of this help stays within 80 characters.
@@ -141,6 +192,60 @@ pub struct RowEntry {
     pub fields: Vec<FieldEntry>,
 }
 
+/// One top-level field a set of a start row changed.
+#[derive(Debug, Serialize)]
+pub struct FieldChange {
+    /// The field's name.
+    pub field: String,
+    /// Its value in the row the set replaced; `null` when that row had no such field.
+    pub old: Option<Json>,
+    /// Its value in the stored row; `null` when the stored row has no such field.
+    pub new: Option<Json>,
+}
+
+/// The report of a start row set: what it stored and, field by field, what it replaced.
+fn start_row_report(key: String, set: StartRowSet) -> SettingsReport {
+    let changes = set
+        .previous
+        .as_ref()
+        .map_or_else(Vec::new, |previous| field_changes(previous, &set.stored));
+    SettingsReport::SetStartRow {
+        key,
+        stored: set.stored,
+        made: set.made,
+        previous: set.previous,
+        changes,
+    }
+}
+
+/// Each top-level field whose value differs between `old` and `new`, in `old`'s field
+/// order and then `new`'s. A row that is no JSON object counts as one field, `row`.
+fn field_changes(old: &Json, new: &Json) -> Vec<FieldChange> {
+    let (Json::Object(old_fields), Json::Object(new_fields)) = (old, new) else {
+        return (old != new)
+            .then(|| FieldChange {
+                field: "row".to_owned(),
+                old: Some(old.clone()),
+                new: Some(new.clone()),
+            })
+            .into_iter()
+            .collect();
+    };
+    let added = new_fields.keys().filter(|k| !old_fields.contains_key(*k));
+    old_fields
+        .keys()
+        .chain(added)
+        .filter_map(|field| {
+            let (old, new) = (old_fields.get(field), new_fields.get(field));
+            (old != new).then(|| FieldChange {
+                field: field.clone(),
+                old: old.cloned(),
+                new: new.cloned(),
+            })
+        })
+        .collect()
+}
+
 /// `hylla settings`'s typed result.
 #[derive(Debug, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -152,10 +257,28 @@ pub enum SettingsReport {
         /// The stored row.
         stored: Json,
     },
+    /// `set` of a start component or a start profile: the row as stored, whether the set
+    /// made it, and what it replaced.
+    #[serde(rename = "set")]
+    SetStartRow {
+        /// Row key.
+        key: String,
+        /// The stored row.
+        stored: Json,
+        /// Whether the set made the row; `false` when it replaced one of that name.
+        made: bool,
+        /// The row the set replaced, as it was stored; `null` when the set made the row, or
+        /// when the row it replaced did not read.
+        previous: Option<Json>,
+        /// Each top-level field whose value differs between [`Self::SetStartRow::previous`]
+        /// and the stored row. Empty when the set made the row, changed nothing, or replaced a
+        /// row that did not read.
+        changes: Vec<FieldChange>,
+    },
     /// `get`.
     Get(RowEntry),
-    /// `get` of a row written whole against the row its writer read: the row
-    /// exactly as `--expected` takes it, so it can be copied there.
+    /// `get` of a row written whole: the row exactly as `set` takes it, and as
+    /// `--expected` takes it for a row written against the row its writer read.
     #[serde(rename = "get")]
     GetWhole {
         /// Row key.
@@ -188,6 +311,37 @@ pub enum SettingsReport {
     Review {
         /// Every row that differs from its shipped default.
         rows: Vec<ShippedDifference>,
+    },
+    /// `list --project`: the start rows one project keeps.
+    #[serde(rename = "list")]
+    ListProject {
+        /// The project's key: the real path of its repository's common git
+        /// folder, else of its root folder.
+        project: String,
+        /// Every start component, then every start profile, the project keeps.
+        rows: Vec<RowEntry>,
+    },
+    /// `delete`.
+    Delete {
+        /// Row key.
+        key: String,
+        /// The project whose row it was; `null` for your own rows.
+        project: Option<String>,
+        /// Whether anything was there to remove.
+        removed: bool,
+    },
+    /// `forget`: how many start rows of each kind the project kept.
+    Forget {
+        /// The project's key.
+        project: String,
+        /// Start components removed.
+        components: u64,
+        /// Start profiles removed.
+        profiles: u64,
+        /// Choices of an agent type's start profile removed.
+        type_profiles: u64,
+        /// Every row removed.
+        removed: u64,
     },
     /// `import-toml`: every value moved, and where the old file went.
     Imported {
@@ -257,6 +411,41 @@ impl SettingsReport {
         };
         match self {
             Self::Set { key, stored } => format!("saved {key}: {stored}"),
+            Self::SetStartRow {
+                key, stored, made, ..
+            } if *made => format!("made {key}: {stored}"),
+            Self::SetStartRow {
+                key,
+                stored,
+                previous: None,
+                ..
+            } => format!("replaced {key}: {stored}\n  the stored row did not read"),
+            Self::SetStartRow {
+                key,
+                stored,
+                changes,
+                ..
+            } if changes.is_empty() => format!("no change to {key}: {stored}"),
+            Self::SetStartRow {
+                key,
+                stored,
+                changes,
+                ..
+            } => {
+                let mut out = format!("replaced {key}: {stored}");
+                for change in changes {
+                    let old = change
+                        .old
+                        .as_ref()
+                        .map_or_else(|| "unset".to_owned(), Json::to_string);
+                    let new = change
+                        .new
+                        .as_ref()
+                        .map_or_else(|| "unset".to_owned(), Json::to_string);
+                    out.push_str(&format!("\n  {}: {old} -> {new}", change.field));
+                }
+                out
+            }
             Self::SetPhoneLink { key, changed, .. } if changed.is_empty() => {
                 format!("saved {key}: nothing changed")
             }
@@ -287,6 +476,39 @@ impl SettingsReport {
                 }
             }
             Self::ResetToShipped { id } => format!("{id} now holds the shipped default"),
+            Self::ListProject { project, rows } if rows.is_empty() => {
+                format!("the project {project} keeps no start rows")
+            }
+            Self::ListProject { project, rows } => format!(
+                "start rows of the project {project}:\n{}",
+                rows.iter().map(row).collect::<Vec<_>>().join("\n")
+            ),
+            Self::Delete {
+                key,
+                project,
+                removed,
+            } => {
+                let of = project.as_ref().map_or_else(
+                    || "your own rows".to_owned(),
+                    |project| format!("the project {project}"),
+                );
+                if *removed {
+                    format!("deleted {key} of {of}")
+                } else {
+                    format!("{key} was not set in {of}; nothing was removed")
+                }
+            }
+            Self::Forget {
+                project,
+                components,
+                profiles,
+                type_profiles,
+                removed,
+            } => format!(
+                "forgot the project {project}: removed {removed} start row(s): \
+                 {components} component(s), {profiles} profile(s), \
+                 {type_profiles} agent type choice(s)"
+            ),
             Self::Review { rows } if rows.is_empty() => {
                 "every setting matches the shipped defaults".to_owned()
             }
@@ -454,12 +676,14 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     }
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
-        "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
+        "`{}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
          {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
          {BOARD_FRESH_OR_KEPT_KEY}, {BOARD_SETTLED_KEY}, {BOARD_QUEUE_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
-         lagom.policy.<name> or deny_set.<name>",
+         lagom.policy.<name>, deny_set.<name>, start_components/<name> or \
+         start_profiles/<name>",
+        settings_key_shown(key),
         components.join(", ")
     )
 }
@@ -621,9 +845,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
         } => {
             let value = match (value, file) {
                 (Some(value), None) => value,
-                (None, Some(file)) => std::fs::read_to_string(&file)
-                    .with_context(|| format!("read {file} for `{key}`; nothing was written"))?,
-                _ => bail!("give `{key}` a JSON value or --file, one of them; nothing was written"),
+                (None, Some(file)) => std::fs::read_to_string(&file).with_context(|| {
+                    let shown = settings_key_shown(&key);
+                    format!("read {file} for `{shown}`; nothing was written")
+                })?,
+                _ => bail!(
+                    "give `{}` a JSON value or --file, one of them; nothing was written",
+                    settings_key_shown(&key)
+                ),
             };
             let expected = analogy_expected(&key, expected, "written")?;
             if let Some(row) = SessionRow::of(&key) {
@@ -698,6 +927,28 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if let Some(name) = key.strip_prefix(START_COMPONENT_KEY_PREFIX) {
+                let db = common::open_settings_db(env).await?;
+                let set = db
+                    .start_component_set_declaration(name, &value)
+                    .await
+                    .with_context(|| {
+                        let shown = settings_key_shown(&key);
+                        format!("refused `{shown}`; nothing was written")
+                    })?;
+                return Ok(start_row_report(key, set));
+            }
+            if let Some(name) = key.strip_prefix(START_PROFILE_KEY_PREFIX) {
+                let db = common::open_settings_db(env).await?;
+                let set = db
+                    .start_profile_set_declaration(name, &value)
+                    .await
+                    .with_context(|| {
+                        let shown = settings_key_shown(&key);
+                        format!("refused `{shown}`; nothing was written")
+                    })?;
+                return Ok(start_row_report(key, set));
+            }
             if let Some(expected) = expected {
                 let row: Json = serde_json::from_str(&value)
                     .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
@@ -721,12 +972,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
-            let patch: Json = serde_json::from_str(&value)
-                .with_context(|| format!("`{key}`: the value is not JSON"))?;
+            let patch: Json = serde_json::from_str(&value).with_context(|| {
+                format!("`{}`: the value is not JSON", settings_key_shown(&key))
+            })?;
             let db = common::open_settings_db(env).await?;
-            let stored = set(&db, &key, &patch)
-                .await
-                .with_context(|| format!("refused `{key}`; nothing was written"))?;
+            let stored = set(&db, &key, &patch).await.with_context(|| {
+                let shown = settings_key_shown(&key);
+                format!("refused `{shown}`; nothing was written")
+            })?;
             Ok(SettingsReport::Set { key, stored })
         }
         SettingsAction::Get { key } => {
@@ -760,6 +1013,24 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             if key == CONCEPT_ANALOGY_POLICY_KEY {
                 return get_concept_analogy_policy_row(env).await;
             }
+            if let Some(name) = key.strip_prefix(START_COMPONENT_KEY_PREFIX) {
+                let db = common::settings_for_read(env).await?;
+                let row = db
+                    .start_component_declaration(name)
+                    .await
+                    .with_context(|| format!("read `{}`", settings_key_shown(&key)))?;
+                let source = Some(format!("settings:{key}"));
+                return Ok(SettingsReport::GetWhole { key, row, source });
+            }
+            if let Some(name) = key.strip_prefix(START_PROFILE_KEY_PREFIX) {
+                let db = common::settings_for_read(env).await?;
+                let row = db
+                    .start_profile_declaration(name)
+                    .await
+                    .with_context(|| format!("read `{}`", settings_key_shown(&key)))?;
+                let source = Some(format!("settings:{key}"));
+                return Ok(SettingsReport::GetWhole { key, row, source });
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 let db = common::settings_for_read(env).await?;
                 return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
@@ -767,7 +1038,13 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             let cascade = common::build_cascade_with_settings(env).await?;
             Ok(SettingsReport::Get(get(&cascade, &key)?))
         }
-        SettingsAction::List => {
+        SettingsAction::List { project: true } => {
+            let project = folder_project()?;
+            let db = common::settings_for_read(env).await?;
+            let rows = start_rows(&db, Some(&project)).await?;
+            Ok(SettingsReport::ListProject { project, rows })
+        }
+        SettingsAction::List { project: false } => {
             let cascade = common::build_cascade_with_settings(env).await?;
             let mut rows = list(&cascade)?;
             rows.push(get_attachment_limits(env).await?);
@@ -783,7 +1060,63 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             }
             let db = common::settings_for_read(env).await?;
             rows.extend(list_assets(&db).await?);
+            rows.extend(start_rows(&db, None).await?);
+            rows.push(start_row_projects(&db).await?);
             Ok(SettingsReport::List { rows })
+        }
+        SettingsAction::Delete { key, project } => {
+            let shown = settings_key_shown(&key).to_owned();
+            let (component, name) = match (
+                key.strip_prefix(START_COMPONENT_KEY_PREFIX),
+                key.strip_prefix(START_PROFILE_KEY_PREFIX),
+            ) {
+                (Some(name), _) => (true, name),
+                (None, Some(name)) => (false, name),
+                (None, None) => bail!(
+                    "`{shown}` is no start row; delete takes start_components/<name> or \
+                     start_profiles/<name>, and `hylla settings reset` takes every other row; \
+                     nothing was removed"
+                ),
+            };
+            let project = if project {
+                Some(folder_project()?)
+            } else {
+                None
+            };
+            let db = common::open_settings_db(env).await?;
+            let removed = if component {
+                db.start_component_remove(project.as_deref(), name).await
+            } else {
+                db.start_profile_remove(project.as_deref(), name).await
+            }
+            .with_context(|| format!("refused to delete `{shown}`; nothing was written"))?;
+            Ok(SettingsReport::Delete {
+                key: shown,
+                project,
+                removed,
+            })
+        }
+        SettingsAction::Forget {
+            project: _,
+            project_key,
+        } => {
+            // The argument group lets exactly one of --project and --project-key through.
+            let project = match project_key {
+                Some(key) => key,
+                None => folder_project()?,
+            };
+            let db = common::open_settings_db(env).await?;
+            let forgotten = db
+                .project_start_rows_forget_kept(&project)
+                .await
+                .context("refused to forget the project's start rows; nothing was written")?;
+            Ok(SettingsReport::Forget {
+                project,
+                components: forgotten.components,
+                profiles: forgotten.profiles,
+                type_profiles: forgotten.type_profiles,
+                removed: forgotten.rows(),
+            })
         }
         SettingsAction::ImportToml { file } => import::run(env, &file).await,
         SettingsAction::Review => {
@@ -967,6 +1300,56 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             })
         }
     }
+}
+
+/// The key of the project this folder is in, as a launch started here finds it.
+fn folder_project() -> anyhow::Result<String> {
+    let here = std::env::current_dir().context("read this folder")?;
+    let here = here
+        .to_str()
+        .context("this folder's path is not UTF-8, so it is in no project")?;
+    hylla_runtime::start_scope(here)
+        .project_key()
+        .map(str::to_owned)
+        .context("this folder is in no project: it is not there, or its project's key is not UTF-8")
+}
+
+/// The start components and start profiles of your own rows, or of the project `project`,
+/// each as one row whose one field is its declaration, as `get` prints it.
+async fn start_rows(db: &SettingsDb, project: Option<&str>) -> anyhow::Result<Vec<RowEntry>> {
+    let declared = db
+        .start_rows_declared(project)
+        .await
+        .context("read the start rows")?;
+    Ok(declared
+        .into_iter()
+        .map(|row| RowEntry {
+            fields: vec![FieldEntry {
+                key: row.key.clone(),
+                value: Some(row.declaration),
+                source: Some(format!("settings:{}", row.key)),
+            }],
+            key: row.key,
+        })
+        .collect())
+}
+
+/// The key of every project that keeps start rows of its own, as `forget --project-key`
+/// takes it.
+async fn start_row_projects(db: &SettingsDb) -> anyhow::Result<RowEntry> {
+    let projects = db
+        .start_row_projects(None)
+        .await
+        .context("read the projects that keep start rows")?;
+    let key = "start_row_projects";
+    Ok(RowEntry {
+        key: key.to_owned(),
+        fields: vec![FieldEntry {
+            key: key.to_owned(),
+            value: Some(Json::from(projects.items)),
+            source: None,
+        }],
+    })
 }
 
 /// Validates `row` for `key` and returns what to store.
@@ -1523,11 +1906,11 @@ async fn get_board_settled(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
     })
 }
 
-/// The queue accepts only a complete declaration that its own reader accepts.
+/// The queue accepts only a complete declaration that its own reader accepts and
+/// that [`BoardQueue::check_set`] takes, the same rule the agent's door runs.
 async fn set_board_queue(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
     let queue: BoardQueue = serde_json::from_str(value).map_err(|e| invalid(BOARD_QUEUE_KEY, e))?;
-    queue.check()?;
-    queue.check_names(&db.board_names().await?)?;
+    queue.check_set(&db.board_names().await?)?;
     db.setting_set(BOARD_QUEUE_KEY, &serde_json::to_value(&queue)?)
         .await?;
     let stored = db
@@ -1768,6 +2151,29 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A set that replaced a stored row that did not read says so, and lists no field.
+    ///
+    /// Red: in `SettingsReport::human`, drop the `previous: None` arm of `SetStartRow`.
+    #[test]
+    fn a_replace_of_a_row_that_did_not_read_says_so() {
+        let stored = json!({ "words": [[{ "text": "claude" }]] });
+        let report = start_row_report(
+            "start_components/tool".to_owned(),
+            StartRowSet {
+                stored: stored.clone(),
+                made: false,
+                previous: None,
+            },
+        );
+        assert_eq!(
+            report.human(),
+            format!("replaced start_components/tool: {stored}\n  the stored row did not read")
+        );
+        let shown = serde_json::to_value(&report).expect("JSON");
+        assert_eq!(shown["previous"], Json::Null, "{shown}");
+        assert_eq!(shown["made"], json!(false), "{shown}");
+    }
+
     #[test]
     fn classification_distinguishes_unknown_and_special_rows() {
         let unknown = classify("notfy").err().expect("unknown row").to_string();
@@ -1815,6 +2221,48 @@ mod tests {
             .await
             .expect("corrupt");
         assert!(db.board_queue().await.is_err());
+    }
+
+    /// The person's door refuses each `holds_by` the agent's door refuses, with the same
+    /// words, and writes nothing; a bare string is one name at both doors.
+    /// Red: in `set_board_queue`, change `queue.check_set(&db.board_names().await?)?;` to
+    /// `queue.check()?;`.
+    #[tokio::test]
+    async fn board_queue_set_refuses_each_holds_by_the_agents_door_refuses() {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.seed_default_board_queue().await.expect("seed");
+        let before = db.board_queue().await.expect("read");
+        let shipped = json!(shipped_board_queue().expect("seed"));
+        let key = format!("sk-ant-{}", "a".repeat(24));
+        for (holds_by, words) in [
+            (json!([]), "holds_by is empty"),
+            (
+                json!(["orch", "{type}"]),
+                "holds_by entry 2 is not a name pattern",
+            ),
+            (json!("orch{n}"), "is one name, and a name holds no slot"),
+            (json!(["orch{n}", "orch{n}"]), "twice"),
+            (json!(["orch", "queue"]), "matches writes_as \"queue\""),
+            (
+                json!(["orch", key.clone()]),
+                "holds_by entry 2 looks like a key",
+            ),
+        ] {
+            let mut value = shipped.clone();
+            value["holds_by"] = holds_by.clone();
+            let refused = set_board_queue(&db, &value.to_string())
+                .await
+                .expect_err(words);
+            assert!(refused.to_string().contains(words), "{words}: {refused}");
+            assert!(!refused.to_string().contains(&key), "{refused}");
+            assert_eq!(db.board_queue().await.expect("read"), before, "{holds_by}");
+        }
+        let mut one = shipped;
+        one["holds_by"] = json!("orch");
+        let stored = set_board_queue(&db, &one.to_string())
+            .await
+            .expect("one name");
+        assert_eq!(stored["holds_by"], json!("orch"));
     }
 
     /// The person's own route refuses a holder and writer that aliases make one

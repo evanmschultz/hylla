@@ -5,19 +5,23 @@
 //! Local runs do not establish hosted-platform coverage.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 #[cfg(test)]
 use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use xtask::tauri_crates::sibling_target_dir;
 
+use crate::gate_flakes::RERUNS;
+use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, prepush,
-    test_doubles_guard, tree_leaks,
+    foundation, gate_checkout, gate_map, incremental_cap, job_log, job_times, licences,
+    pinned_python, test_doubles_guard, tree_leaks,
 };
+
+mod reruns;
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
 /// so `every_shipped_lockfile_is_scanned` fails when a tracked one is absent.
@@ -36,7 +40,7 @@ pub const DENY_MANIFESTS: &[&str] = &[
 ];
 /// The vitest projects `frontend-unit` runs.
 pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
-/// The packages the hosted `test` job runs, as `gate-plan --github-output` writes them: names
+/// The packages the `test` job runs, as [`gate_map::test_packages`] names them: names
 /// separated by spaces, or `--workspace`. Unset or empty runs the whole workspace, so a missing
 /// selection never narrows a run.
 pub const TEST_PACKAGES_ENV: &str = "XTASK_CI_TEST_PACKAGES";
@@ -57,6 +61,8 @@ pub enum Probe {
     Reports(&'static str, &'static [&'static str], &'static str),
     /// A file relative to the workspace root.
     File(&'static str),
+    /// The CPython of [`PYTHON_PIN`], as [`pinned_python`] finds it.
+    PinnedPython,
 }
 
 pub struct Tool {
@@ -105,11 +111,27 @@ const CARGO_SHEAR: Tool = Tool {
            cargo install --locked cargo-shear --version =1.14.1",
 };
 
-/// The retained guard suites need one interpreter version for reproducible local checks.
+/// The one CPython version the retained guard suites run under, for reproducible local checks.
+/// xtask finds that interpreter itself ([`pinned_python`]); nothing has to put it first on PATH.
+/// [`PYTHON_PIN`] as a literal, so the tool's words below are built from the same one place.
+macro_rules! python_pin {
+    () => {
+        "3.14.10"
+    };
+}
+
+pub const PYTHON_PIN: &str = python_pin!();
+
 pub const PYTHON: Tool = Tool {
-    what: "python3 3.14.10",
-    probe: Probe::Reports("python3", &["--version"], "Python 3.14.10"),
-    hint: "install CPython 3.14.10 and put it first on PATH as python3",
+    what: concat!("CPython ", python_pin!()),
+    probe: Probe::PinnedPython,
+    hint: concat!(
+        "install CPython ",
+        python_pin!(),
+        " (the python.org installer, or Homebrew's python@ formula of that minor version when it is at ",
+        python_pin!(),
+        "); xtask looks for it on PATH and then in the installers' own places"
+    ),
 };
 
 const NODE: Tool = Tool {
@@ -124,13 +146,7 @@ const MOBILE_VITEST: Tool = Tool {
     hint: "cd mobile && pnpm install --frozen-lockfile",
 };
 
-/// The crates the Tauri suites build, each with the `CARGO_TARGET_DIR` suffix that keeps it off
-/// the workspace's artifacts. Both are excluded from the workspace, so every `--workspace` tool
-/// is blind to them and whatever reaches them has to name them here.
-pub const TAURI_MANIFESTS: &[(&str, &str)] = &[
-    ("mobile/src-tauri/Cargo.toml", "-mobile"),
-    ("app/src-tauri/Cargo.toml", "-tauri"),
-];
+pub use xtask::tauri_crates::TAURI_MANIFESTS;
 
 /// Each [`TAURI_MANIFESTS`] entry's formatting check, in the same order, behind the rustfmt proof.
 /// A task takes only the root, so each manifest needs its own; the length is the manifests' own,
@@ -139,6 +155,82 @@ const TAURI_FMT: [fn(&Path) -> Result<()>; TAURI_MANIFESTS.len()] = [
     |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[0].0),
     |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[1].0),
 ];
+
+/// The label of a workspace-excluded manifest's formatting check.
+fn manifest_fmt_label(manifest: &str) -> String {
+    format!("cargo fmt --manifest-path {manifest} -- --check")
+}
+
+/// Every cargo workspace's manifest, each with its own lock file: the root, then each
+/// [`TAURI_MANIFESTS`] entry in its order. The length is the Tauri manifests' own plus the root,
+/// so adding a manifest without its entry here does not compile.
+const WORKSPACE_MANIFESTS: [&str; 1 + TAURI_MANIFESTS.len()] =
+    ["Cargo.toml", TAURI_MANIFESTS[0].0, TAURI_MANIFESTS[1].0];
+
+/// Each [`WORKSPACE_MANIFESTS`] entry's locked read, in the same order. A task takes only the
+/// root, so each manifest needs its own.
+const LOCKED_READS: [fn(&Path) -> Result<()>; WORKSPACE_MANIFESTS.len()] = [
+    |root| locked_read(root, WORKSPACE_MANIFESTS[0]),
+    |root| locked_read(root, WORKSPACE_MANIFESTS[1]),
+    |root| locked_read(root, WORKSPACE_MANIFESTS[2]),
+];
+
+/// `cargo metadata`'s arguments for a locked read of `manifest`'s lock file. The read resolves the
+/// whole graph, so it needs each package's manifest: without `--offline` cargo fetches a missing
+/// one, and `--locked` still fails a lock file that is out of step.
+fn locked_read_args(manifest: &str) -> [&str; 6] {
+    [
+        "metadata",
+        "--locked",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        manifest,
+    ]
+}
+
+/// Reads `manifest`'s lock file the way every `--locked` build will, its JSON discarded: a lock
+/// file out of step with its manifest fails here in seconds, not in the first job that builds.
+fn locked_read(root: &Path, manifest: &str) -> Result<()> {
+    let args = locked_read_args(manifest);
+    let status = Command::new("cargo")
+        .args(args)
+        .current_dir(root)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .with_context(|| format!("failed to spawn `cargo {}`", args.join(" ")))?;
+    if !status.success() {
+        bail!("`cargo {}` exited with {status}", args.join(" "));
+    }
+    Ok(())
+}
+
+/// The name the first steps carry in a run's summary and gate log.
+const FIRST_STEPS: &str = "format-and-locks";
+
+/// The formatting check and the locked read of every cargo workspace. Each takes seconds and
+/// nothing that builds is worth starting while one is red, so `lint` runs them first and every
+/// multi-job run runs them before its first job ([`run_jobs_reusing_with`]). The formatting
+/// checks are tasks behind the rustfmt proof (fmt_gate). Each is independent, so a red format
+/// check does not hide a red lock read; any red one still ends the run before a job starts.
+fn first_steps() -> Vec<Step> {
+    let fmt = std::iter::once(task("cargo fmt --all -- --check", fmt_gate::check)).chain(
+        TAURI_MANIFESTS
+            .iter()
+            .zip(TAURI_FMT)
+            .map(|((manifest, _), f)| task(&manifest_fmt_label(manifest), f)),
+    );
+    let reads = WORKSPACE_MANIFESTS
+        .iter()
+        .zip(LOCKED_READS)
+        .map(|(manifest, f)| {
+            task(
+                &format!("cargo {}", locked_read_args(manifest).join(" ")),
+                f,
+            )
+        });
+    fmt.chain(reads).map(independent).collect()
+}
 
 /// What both e2e jobs run on. The ingest that seeds the devserver is language-server first, so
 /// the seed needs rust-analyzer.
@@ -306,18 +398,17 @@ pub const JOBS: &[Job] = &[
             },
         ],
     },
-    // The browser tier (DL-676 item 3) against the real devserver, which `app/playwright.config.ts`
+    // The browser tier against the real devserver, which `app/playwright.config.ts`
     // builds, seeds with `fixtures/e2e-seed` through the real ingest and starts. A pull request
-    // runs one WebKit project (DL-716 item 3); the whole matrix is `e2e-full`, below.
+    // runs one WebKit project; the whole matrix is `e2e-full`, below.
     Job {
         name: E2E,
         host: Host::Any,
         per_push: true,
         tools: E2E_TOOLS,
     },
-    // By name only: every other night (DL-741), on dispatch, and called by the release before it
-    // publishes. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per
-    // batch (DL-683).
+    // By name only. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once
+    // per batch.
     Job {
         name: E2E_FULL,
         host: Host::Any,
@@ -337,7 +428,36 @@ pub const JOBS: &[Job] = &[
             },
         ],
     },
-    // By name only: a merge into main runs it, and a local run would only build.
+    // By name only, and each night in `ci-job nightly`: the whole real-app tier, whatever changed.
+    // The gate recipe runs it when its map selects the tier.
+    Job {
+        name: REAL_APP,
+        host: Host::MacOs,
+        per_push: false,
+        tools: &[
+            NEXTEST,
+            NODE,
+            Tool {
+                what: "app/node_modules/.bin/tsc",
+                probe: Probe::File("app/node_modules/.bin/tsc"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+            Tool {
+                what: "app/node_modules/.bin/vite",
+                probe: Probe::File("app/node_modules/.bin/vite"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+        ],
+    },
+    // By name only, and each night in `ci-job nightly`: the timing group, which every gate round
+    // leaves out (`gate_map::OFF_GATE_GROUP`).
+    Job {
+        name: TIMING,
+        host: Host::Any,
+        per_push: false,
+        tools: &[NEXTEST],
+    },
+    // By name only: it only builds; no hosted job runs it.
     Job {
         name: CACHE_WARM,
         host: Host::Any,
@@ -348,10 +468,31 @@ pub const JOBS: &[Job] = &[
 
 /// The build-only job on main.
 pub const CACHE_WARM: &str = "cache-warm";
-/// The hosted browser tier on a pull request: one WebKit project (DL-716 item 3).
+/// The whole real-app tier: [`gate_map::REAL_APP_FILTER`], whatever changed.
+pub const REAL_APP: &str = "real-app";
+/// The root workspace's `timing` test group, the board cost and speed tests and the `hylla`
+/// program's three measures, which every gate round leaves out. The `deadline` group runs in it.
+pub const TIMING: &str = gate_map::OFF_GATE_GROUP;
+/// The mode that runs [`NIGHTLY_JOBS`] on the checkout's head.
+const NIGHTLY: &str = "nightly";
+/// What `ci-job nightly` runs, every job whatever the others' verdicts: the whole real-app tier
+/// and the timing group, the two that no gate round runs in full.
+const NIGHTLY_JOBS: [&str; 2] = [REAL_APP, TIMING];
+/// The jobs that start and close test apps or seed big boards in the gate's checkout. Run by name
+/// there, each holds the checkout ([`gate_checkout::hold_checkout`]), as `all`, `changed`,
+/// `release-check` and `nightly` do for their whole run, so no two of them meet on one app id or one build folder.
+const CHECKOUT_JOBS: [&str; 5] = [REAL_APP, TIMING, E2E, E2E_FULL, "tauri-suites"];
+/// The product test settings the real-app job sets on its own child commands, and no other job
+/// sets: the app binary the suites drive, their screenshot folder (also read as the caller's
+/// choice), and the app binary the policy proof serves the board gate from. A setting under the
+/// product's prefix in xtask's own environment would reach every test it starts, so only these
+/// three lines name one (`env_namespace_tests` in `xtask/src/main.rs`).
+const REALAPP_BIN: &str = "HYLLA_REALAPP_BIN";
+const REALAPP_SHOT_DIR: &str = "HYLLA_REALAPP_SHOT_DIR";
+const POLICY_APP_BIN: &str = "HYLLA_POLICY_APP_BIN";
+/// The per-push browser job: one WebKit project.
 pub const E2E: &str = "e2e";
-/// The whole browser matrix: every other night (DL-741), on dispatch, and before a release
-/// publishes (DL-716 item 3).
+/// The whole browser matrix, run by name.
 pub const E2E_FULL: &str = "e2e-full";
 /// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright
 /// refuses an exact name no project carries ("Project(s) … not found"), while a wildcard runs
@@ -379,7 +520,7 @@ const E2E_SETUP_CONFIGS: [&str; 2] = [
 /// The configs retry a failed test once when `CI` is set, and Playwright exits 0 when the retry
 /// passes, so a hosted run would turn a flake silently green. With this flag the run still names
 /// the test "flaky" and exits 1 (measured on 1.61.1: exit 0 without it, 1 with it). A flake is
-/// named, carded and fixed, never passed (DL-600). The retry stays: it is what tells a flake from
+/// named, carded and fixed, never passed. The retry stays: it is what tells a flake from
 /// a test that fails every time.
 const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
 
@@ -545,7 +686,7 @@ fn frontend_unit_steps(
         if let Some((key, value)) = gate_checkout::vitest_workers_env(root) {
             step = with_env(step, key, value);
         }
-        Some(in_dir(step, dir))
+        Some(reported(in_dir(step, dir), reruns::Reported::Vitest))
     });
     std::iter::once(task("vitest projects", vitest_projects_check))
         .chain(vitest)
@@ -553,7 +694,7 @@ fn frontend_unit_steps(
         .collect()
 }
 
-/// The script the hosted e2e job mirrors without the pnpm indirection.
+/// The script the e2e jobs mirror without the pnpm indirection.
 const E2E_SCRIPT: &str = "test:e2e";
 /// Where the Playwright config lists the binaries it builds before any server starts.
 const E2E_BINS: &str = "app/tests/e2e-bins.ts";
@@ -702,11 +843,10 @@ fn e2e_bins_problems(src: &str) -> Vec<String> {
     out
 }
 
-/// The hosted e2e jobs and the warm build against what the app declares: the full job against
+/// The e2e jobs and the warm build against what the app declares: the full job against
 /// `pnpm test:e2e`'s script, the pull request's project against the Playwright config, and the
 /// warm build against the config's builds. In `ci-job lint`, because a change to
-/// any of these files is front end, which runs no xtask test locally or on the pull request
-/// (DL-440).
+/// any of these files is front end, which runs no xtask test.
 pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let script = std::fs::read_to_string(root.join("app/package.json"))
@@ -881,7 +1021,10 @@ enum Action {
         cwd: PathBuf,
         target_dir: Option<PathBuf>,
         /// Set on the child alone, so a step's tool flags never leak into the next step.
-        env: Vec<(&'static str, &'static str)>,
+        env: Vec<(&'static str, String)>,
+        /// Run by the CPython of [`PYTHON_PIN`] in place of `program`, with that interpreter's
+        /// folder first on the child's PATH ([`pinned_python`]).
+        pinned_python: bool,
     },
     Task(fn(&Path) -> Result<()>),
 }
@@ -892,6 +1035,9 @@ struct Step {
     /// Whether the steps after it still run when it fails. A step that only reports on state
     /// another step cannot change hides the rest of the job by stopping it.
     independent: bool,
+    /// The report a failed run of it is read from, so a test that only timed out is rerun
+    /// alone ([`reruns`]). `None` judges it by its exit code alone.
+    report: Option<reruns::Reported>,
 }
 
 fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
@@ -904,9 +1050,20 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
             cwd: root.to_path_buf(),
             target_dir: None,
             env: Vec::new(),
+            pinned_python: false,
         },
         independent: false,
+        report: None,
     }
+}
+
+/// `step` run by the pinned CPython in place of the first `python3` on PATH. Its label keeps the
+/// word it was written with, so a log reads as the command does.
+fn with_pinned_python(mut step: Step) -> Step {
+    if let Action::Cmd { pinned_python, .. } = &mut step.action {
+        *pinned_python = true;
+    }
+    step
 }
 
 /// `nextest run`, then the checkout's profile ([`gate_checkout::nextest_profile`]: the gate's
@@ -920,10 +1077,11 @@ fn nextest_run<'a>(root: &Path, rest: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// `step` with `key=value` in its child's environment, shown in its label so a log says what ran.
-fn with_env(mut step: Step, key: &'static str, value: &'static str) -> Step {
+fn with_env(mut step: Step, key: &'static str, value: impl Into<String>) -> Step {
     if let Action::Cmd { env, .. } = &mut step.action {
-        env.push((key, value));
+        let value = value.into();
         step.label = format!("{key}=\"{value}\" {}", step.label);
+        env.push((key, value));
     }
     step
 }
@@ -942,11 +1100,18 @@ fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
         label: label.to_owned(),
         action: Action::Task(f),
         independent: false,
+        report: None,
     }
 }
 
 fn independent(mut step: Step) -> Step {
     step.independent = true;
+    step
+}
+
+/// `step`, its failed run read from the report `kind` writes.
+fn reported(mut step: Step, kind: reruns::Reported) -> Step {
+    step.report = Some(kind);
     step
 }
 
@@ -969,12 +1134,6 @@ fn with_sibling_target(mut step: Step, suffix: &str) -> Step {
     step
 }
 
-/// The Tauri crate's build folder beside the declared `CARGO_TARGET_DIR` `base`.
-fn sibling_target_dir(mut base: OsString, suffix: &str) -> PathBuf {
-    base.push(suffix);
-    PathBuf::from(base)
-}
-
 /// The build folders whose incremental state a ci-job run caps: the checkout's own, and with a
 /// declared `CARGO_TARGET_DIR` each Tauri crate's sibling. Undeclared, the Tauri crates build in
 /// their own `target/`, which is no build folder of the machine's.
@@ -995,7 +1154,10 @@ fn capped_target_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 fn foundation_locked(root: &Path) -> Result<()> {
-    foundation::check(root, &["--locked".to_owned()])
+    let checked = foundation::check(root, &["--locked".to_owned()]);
+    // Its nextest run writes the JUnit report too, and nobody reads it here.
+    reruns::remove_nextest_junit(root);
+    checked
 }
 
 fn bans_files(root: &Path) -> Result<()> {
@@ -1004,9 +1166,10 @@ fn bans_files(root: &Path) -> Result<()> {
 
 /// Lint's whole-workspace clippy. The local gate runs `lint` without it
 /// ([`LINT_NO_CLIPPY`]) and runs the same clippy as its own `clippy` tier only when the change
-/// reaches a workspace package (DL-440); hosted CI runs it always.
+/// reaches a workspace package; `ci-job lint` run by name keeps it.
 const WORKSPACE_CLIPPY: &[&str] = &[
     "clippy",
+    "--locked",
     "--all-targets",
     "--all-features",
     "--workspace",
@@ -1045,12 +1208,9 @@ fn is_workspace_build(s: &Step) -> bool {
                 .any(|build| args.iter().map(String::as_str).eq(build.iter().copied())))
 }
 
-/// The lint steps that format, build or run suites, after the manifest-only guards.
+/// The lint steps that build or run suites, after the manifest-only guards.
 fn lint_build_steps(root: &Path) -> Vec<Step> {
     vec![
-        // A Task, not a `cargo fmt` command: exit status alone cannot tell a clean tree from a
-        // rustfmt that never ran, and both are exit 0 (fmt_gate).
-        task("cargo fmt --all -- --check", fmt_gate::check),
         cmd(root, "cargo", WORKSPACE_CLIPPY),
         with_env(
             cmd(root, "cargo", WORKSPACE_DOC),
@@ -1058,24 +1218,83 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             RUSTDOC_FLAGS,
         ),
         // A retained refusal needs a reached suite to prove it still fires.
-        cmd(
-            root,
-            "python3",
-            &["-B", ".claude/hooks/secret_guard_test.py"],
-        ),
+        secret_guard_suite(root),
     ]
     .into_iter()
     .chain(
         HOOK_GUARD_SUITES
             .iter()
-            .map(|suite| cmd(root, "python3", &["-B", suite])),
+            .map(|suite| with_pinned_python(cmd(root, "python3", &["-B", suite]))),
     )
     .collect()
 }
 
+/// The secret guard's suite, the one hook suite a merge run leaves out when none of
+/// [`SECRET_GUARD_INPUTS`] changed.
+fn secret_guard_suite(root: &Path) -> Step {
+    with_pinned_python(cmd(root, "python3", &["-B", SECRET_GUARD_SUITE]))
+}
+
+const SECRET_GUARD_SUITE: &str = ".claude/hooks/secret_guard_test.py";
+
+/// Every path whose change can change what [`SECRET_GUARD_SUITE`] finds: the suite, the guard and
+/// the parser it imports, which read nothing but the event on their input
+/// (`.claude/hooks/secret_guard_inputs_test.py`, run by every lint, holds that); the code that
+/// decides the skip and holds [`PYTHON_PIN`]; the gate map, which lists the changed paths the skip
+/// reads; and the code that finds the pinned interpreter.
+const SECRET_GUARD_INPUTS: [&str; 6] = [
+    SECRET_GUARD_SUITE,
+    ".claude/hooks/secret_guard.py",
+    ".claude/hooks/shell_words.py",
+    "xtask/src/ci_job.rs",
+    "xtask/src/gate_map.rs",
+    "xtask/src/pinned_python.rs",
+];
+
+/// Whether `plan` can change what [`SECRET_GUARD_SUITE`] finds: a path of
+/// [`SECRET_GUARD_INPUTS`] changed, or the plan runs everything.
+fn secret_guard_inputs_changed(plan: &gate_map::Plan) -> bool {
+    plan.everything.is_some()
+        || plan
+            .routes
+            .iter()
+            .any(|(path, _)| SECRET_GUARD_INPUTS.contains(&path.as_str()))
+}
+
+/// The steps of `job` a merge run leaves out, each label with why; the summary names each one
+/// NOT SELECTED. A run with no selection leaves out none.
+fn steps_not_selected(job: &Job, mapped: Option<&Mapped>) -> Vec<(String, String)> {
+    match mapped {
+        Some(m) if job.name == "lint" && !m.secret_guard_inputs => vec![(
+            secret_guard_suite(Path::new("/")).label,
+            format!(
+                "none of its inputs changed: {}",
+                SECRET_GUARD_INPUTS.join(", ")
+            ),
+        )],
+        _ => Vec::new(),
+    }
+}
+
+/// Each step the planned `jobs` leave out, named `<job>: <step>`, with why.
+fn not_selected_step_lines<'a>(
+    jobs: impl IntoIterator<Item = &'a Job>,
+    mapped: Option<&Mapped>,
+) -> Vec<(String, String)> {
+    jobs.into_iter()
+        .flat_map(|j| {
+            steps_not_selected(j, mapped)
+                .into_iter()
+                .map(move |(label, why)| (format!("{}: {label}", j.name), why))
+        })
+        .collect()
+}
+
 /// Each retained guard needs its refusal checked.
-const HOOK_GUARD_SUITES: [&str; 4] = [
+const HOOK_GUARD_SUITES: [&str; 5] = [
     ".claude/hooks/fail_closed_test.py",
+    // What lets a merge run leave the secret guard's suite out; it runs in every lint.
+    ".claude/hooks/secret_guard_inputs_test.py",
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     // A parser defect affects every guard that imports it.
@@ -1098,6 +1317,7 @@ pub(crate) fn frontend_static_commands() -> serde_json::Value {
                 cwd,
                 target_dir,
                 env,
+                pinned_python: _,
             } => Some(serde_json::json!({
                 "program": program, "args": args, "cwd": cwd,
                 "target_dir": target_dir, "env": env,
@@ -1118,6 +1338,9 @@ struct Mapped<'a> {
     /// [`gate_map::reaches_workspace_builds`]: false drops [`WORKSPACE_CLIPPY`] and
     /// [`WORKSPACE_DOC`] from `lint`, as [`LINT_NO_CLIPPY`] does.
     workspace_builds: bool,
+    /// [`secret_guard_inputs_changed`]: false drops [`SECRET_GUARD_SUITE`] from `lint`
+    /// ([`steps_not_selected`]).
+    secret_guard_inputs: bool,
 }
 
 impl Mapped<'_> {
@@ -1142,6 +1365,7 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
         app: &plan.app,
         mobile: &plan.mobile,
         workspace_builds: gate_map::reaches_workspace_builds(plan),
+        secret_guard_inputs: secret_guard_inputs_changed(plan),
     }
 }
 
@@ -1150,7 +1374,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
     let mapped_packages = mapped.map(|m| m.packages);
     match job.name {
         "lint" => {
-            let mut out = vec![
+            let mut out = first_steps();
+            out.extend([
                 task("e2e parity", e2e_parity),
                 // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
                 // ignore no date governs is the one nobody re-reads.
@@ -1177,8 +1402,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // The gate map sends a constitution edit here, not to the test tiers, so its digest
                 // and budget are checked wherever it can change.
                 task("constitution check", crate::constitution::check),
-            ];
-            // Unused and duplicate dependencies (DL-401), every graph. Independent: each reads
+            ]);
+            // Unused and duplicate dependencies, every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build
             // checks after it.
             out.push(independent(task("bans files", bans_files)));
@@ -1202,6 +1427,11 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 );
                 out.retain(|s| !is_workspace_build(s));
             }
+            let left_out = steps_not_selected(job, mapped);
+            for (label, why) in &left_out {
+                println!("lint: {label} is not selected: {why}");
+            }
+            out.retain(|s| !left_out.iter().any(|(label, _)| *label == s.label));
             out
         }
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
@@ -1271,8 +1501,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 osv.extend_from_slice(&["--lockfile", l]);
             }
             let mut out = vec![cmd(root, "osv-scanner", &osv)];
-            // `--config` and `--manifest-path` are cargo-deny's own options, so both precede
-            // `check`; after it they parse as the WHICH positional and the run dies on usage.
+            // `--locked`, `--manifest-path` and `--config` are cargo-deny's own options, so they
+            // precede `check`; after it they parse as the WHICH positional and the run dies on usage.
             // Bans are named out: duplicates are judged per graph by `lint` (dep_hygiene), and
             // deny.toml carries no `[bans]`, whose defaults would warn on every duplicate here.
             for m in DENY_MANIFESTS {
@@ -1281,6 +1511,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                     "cargo",
                     &[
                         "deny",
+                        "--locked",
                         "--manifest-path",
                         m,
                         "--config",
@@ -1324,10 +1555,10 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
-        // fmt, clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
+        // Clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
         // which cannot see a workspace-excluded manifest, so deleting a Tauri crate's composition
         // call leaves a dead `run()` and a green suite. They ride this job because this job
-        // already builds both trees.
+        // already builds both trees. Formatting is also in the first steps ([`first_steps`]).
         "tauri-suites" => {
             // The pty daemon tests build `hylla-sessions` from the root workspace with
             // `--frozen`, so the root lock's crates must already be here; the Tauri manifests
@@ -1337,12 +1568,10 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 "cargo",
                 &["fetch", "--locked", "--manifest-path", "Cargo.toml"],
             )];
+            // A run alone needs its own formatting checks; a multi-job run has already passed
+            // them in its first steps and drops them here.
             for ((manifest, suffix), fmt) in TAURI_MANIFESTS.iter().zip(TAURI_FMT) {
-                let fmt = task(
-                    &format!("cargo fmt --manifest-path {manifest} -- --check"),
-                    fmt,
-                );
-                out.push(fmt);
+                out.push(task(&manifest_fmt_label(manifest), fmt));
                 let lint = &[
                     "clippy",
                     "--locked",
@@ -1377,6 +1606,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             out.push(task("tree leaks", tree_leaks::check));
             out
         }
+        REAL_APP => real_app_steps(root, &RealAppPlaces::from_env(root)),
+        TIMING => timing_steps(root),
         "coverage" => {
             let floor = COVERAGE_FLOOR.to_string();
             // One step by tool constraint: llvm-cov rejects `--no-report` with `--no-run`. Its
@@ -1620,7 +1851,7 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
                 if let Some(p) = partition {
                     a.extend_from_slice(&["--partition", p.as_str()]);
                 }
-                let step = cmd(root, "cargo", &a);
+                let step = reported(cmd(root, "cargo", &a), reruns::Reported::Nextest);
                 if every { independent(step) } else { step }
             })
             .collect()
@@ -1641,7 +1872,10 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
             names.iter().any(|n| n == foundation::PACKAGE),
         ),
     };
+    // Every run leaves out the timing group (`gate_map::OFF_GATE_GROUP`); `ci-job timing` runs it
+    // by name.
     if scope.is_none() {
+        let filter = gate_map::gate_filterset::<&str>(&[]);
         out.push(cmd(root, "cargo", &TEST_BUILD));
         out.extend(nextest_runs(&nextest_run(
             root,
@@ -1651,13 +1885,16 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
                 "--workspace",
                 "--exclude",
                 foundation::PACKAGE,
+                "-E",
+                &filter,
                 "--no-fail-fast",
             ],
         )));
-    } else if let Some(filter) = gate_map::package_filterset(&packages) {
+    } else if gate_map::package_filterset(&packages).is_some() {
         // The build is the whole workspace's, as the cache-warm job makes it, so a pull request
         // reuses main's cached units; the filterset runs only the selected packages. A small
         // selection can leave a partition no test, which `--no-tests=warn` already allows.
+        let filter = gate_map::gate_filterset(&packages);
         out.push(cmd(root, "cargo", &TEST_BUILD));
         out.extend(nextest_runs(&nextest_run(
             root,
@@ -1680,13 +1917,247 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
     out
 }
 
+/// The timing job: the one group every other test run leaves out, by name. The build is the test
+/// job's own. nextest's own refusal of a filter that selects no test stays armed, so a group whose
+/// members are gone fails the job.
+fn timing_steps(root: &Path) -> Vec<Step> {
+    let group = format!("group(={})", gate_map::OFF_GATE_GROUP);
+    vec![
+        cmd(root, "cargo", &TEST_BUILD),
+        reported(
+            cmd(
+                root,
+                "cargo",
+                &nextest_run(
+                    root,
+                    &[
+                        "--locked",
+                        "--all-features",
+                        "--workspace",
+                        "-E",
+                        &group,
+                        "--no-fail-fast",
+                    ],
+                ),
+            ),
+            reruns::Reported::Nextest,
+        ),
+        task("tree leaks", tree_leaks::check),
+    ]
+}
+
+/// Where the real-app job builds, keeps what a failed run left, and writes its load flakes.
+#[derive(Clone, Debug, Default)]
+struct RealAppPlaces {
+    /// The workspace's build folder. The Tauri crate builds in its `-tauri` sibling.
+    target: Option<PathBuf>,
+    /// `CASCADE_SCRATCH_ROOT`: where `gate-flakes` keeps a failed run's evidence.
+    scratch: Option<PathBuf>,
+    /// [`REALAPP_SHOT_DIR`], the screenshot folder, when the caller names one.
+    shots: Option<PathBuf>,
+    /// `GATE_FLAKES`, a gate round's own load-flake ledger, when the recipe names one.
+    flakes: Option<PathBuf>,
+}
+
+impl RealAppPlaces {
+    fn from_env(root: &Path) -> Self {
+        let var = |key: &str| {
+            std::env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        Self {
+            target: gate_checkout::target_dir(
+                root,
+                std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+            ),
+            scratch: var("CASCADE_SCRATCH_ROOT"),
+            shots: var(REALAPP_SHOT_DIR),
+            flakes: var("GATE_FLAKES"),
+        }
+    }
+}
+
+/// How many of its own flake ledgers, `<build folder>/gate-flakes/real-app-<secs>-<pid>`, the
+/// real-app job keeps when no gate round names one. Each run starts by removing older ones.
+const KEEP_REAL_APP_LEDGERS: usize = 10;
+
+/// The start time and process of a folder name the real-app job gives its own flake ledger,
+/// `real-app-<secs>-<pid>`, or `None` for any other name.
+fn real_app_ledger_name(name: &str) -> Option<(u64, u32)> {
+    let (secs, pid) = name
+        .strip_prefix(REAL_APP)?
+        .strip_prefix('-')?
+        .split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !(digits(secs) && digits(pid)) {
+        return None;
+    }
+    Some((secs.parse().ok()?, pid.parse().ok()?))
+}
+
+/// Removes all but the newest `keep` of the real-app job's own ledger folders directly in `dir`.
+/// Only a folder whose name has that exact shape goes; a missing `dir` holds none.
+fn prune_real_app_ledgers(dir: &Path, keep: usize) -> Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+    let mut ledgers: Vec<((u64, u32), PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| Some((real_app_ledger_name(e.file_name().to_str()?)?, e.path())))
+        .collect();
+    ledgers.sort();
+    let extra = ledgers.len().saturating_sub(keep);
+    for (_, old) in &ledgers[..extra] {
+        std::fs::remove_dir_all(old).with_context(|| format!("removing {}", old.display()))?;
+    }
+    Ok(())
+}
+
+/// The step the real-app job runs when it has no build folder or no scratch root: it fails.
+fn real_app_refused(_: &Path) -> Result<()> {
+    bail!(
+        "ci-job {REAL_APP} needs a build folder (CARGO_TARGET_DIR, or the checkout's \
+         .hylla/cargo-build.toml) and CASCADE_SCRATCH_ROOT, where gate-flakes keeps a failed \
+         run's evidence"
+    )
+}
+
+/// The real-app tier, whole: [`gate_map::REAL_APP_FILTER`] whatever changed, no plan narrows it.
+/// The screenshot folder first; then the front end, which the app binary embeds (`tsc` and
+/// `vite build`, what `pnpm build` runs, from `app/node_modules/.bin`); then the WebDriver build's
+/// suites through `gate-flakes real-app`, which re-runs only a test that timed out; then the app
+/// host's board-gate proof; then the leak check. The Tauri crate builds in the build folder's
+/// `-tauri` sibling. The suites and the proof are independent, so a red one hides no other
+/// verdict. With no ledger of a gate round's, the job writes its own and prints its note.
+fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
+    let (Some(target), Some(scratch)) = (&places.target, &places.scratch) else {
+        return vec![task("real-app places", real_app_refused)];
+    };
+    let tauri = sibling_target_dir(target.clone().into_os_string(), "-tauri");
+    let app_bin = tauri.join("debug/hylla-app").to_string_lossy().into_owned();
+    let shots = places.shots.clone().unwrap_or_else(|| {
+        scratch
+            .join("hylla-evidence-exit-failure")
+            .join(target.file_name().unwrap_or_default())
+    });
+    let shots = shots.to_string_lossy().into_owned();
+    let own_ledger = places.flakes.is_none();
+    let flakes = places.flakes.clone().unwrap_or_else(|| {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let ledgers = target.join("gate-flakes");
+        if let Err(e) = prune_real_app_ledgers(&ledgers, KEEP_REAL_APP_LEDGERS) {
+            eprintln!("warning: ci-job {REAL_APP}: old flake ledgers stay: {e:#}");
+        }
+        ledgers.join(format!("{REAL_APP}-{secs}-{}", std::process::id()))
+    });
+    let flakes = flakes.to_string_lossy().into_owned();
+    let scratch = scratch.to_string_lossy().into_owned();
+    let xtask = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("xtask"));
+    let app = root.join("app");
+    let bin = app.join("node_modules/.bin");
+    let mut suites = cmd(
+        root,
+        &xtask,
+        &[
+            "gate-flakes",
+            "real-app",
+            "--run",
+            &flakes,
+            "--keep-in",
+            &scratch,
+            "--filter",
+            gate_map::REAL_APP_FILTER,
+            "--junit",
+            "app/src-tauri/target/nextest/gate-flakes/junit.xml",
+            "--",
+            "cargo",
+            "nextest",
+            "run",
+            "--manifest-path",
+            "app/src-tauri/Cargo.toml",
+            "--features",
+            "wdio,tauri/custom-protocol",
+            "--run-ignored",
+            "only",
+            "--no-fail-fast",
+        ],
+    );
+    suites = with_env(suites, REALAPP_SHOT_DIR, shots.clone());
+    suites = with_env(suites, REALAPP_BIN, app_bin.clone());
+    let mut policy = with_env(
+        cmd(
+            root,
+            "cargo",
+            &nextest_run(
+                root,
+                &[
+                    "--locked",
+                    "-p",
+                    "hylla-cli",
+                    "--test",
+                    "policy_mint_board",
+                    "--run-ignored",
+                    "only",
+                    "-E",
+                    "test(=the_app_host_serves_the_board_gate_and_channel)",
+                    "--no-fail-fast",
+                ],
+            ),
+        ),
+        POLICY_APP_BIN,
+        app_bin,
+    );
+    for (step, dir) in [(&mut suites, tauri), (&mut policy, target.clone())] {
+        if let Action::Cmd { target_dir, .. } = &mut step.action {
+            *target_dir = Some(dir);
+        }
+    }
+    let mut out = vec![
+        cmd(root, "mkdir", &["-p", &shots]),
+        in_dir(cmd(root, bin.join("tsc"), &[]), app.clone()),
+        in_dir(cmd(root, bin.join("vite"), &["build"]), app),
+        independent(suites),
+        independent(policy),
+    ];
+    if own_ledger {
+        out.push(independent(cmd(
+            root,
+            &xtask,
+            &["gate-flakes", "note", "--run", &flakes],
+        )));
+    }
+    out.push(task("tree leaks", tree_leaks::check));
+    out
+}
+
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     // Cargo never trims its incremental state. Every run that builds bounds it at its start, and
     // again at its end so the state the run added is bounded before the next run.
     let builds = !matches!(args.first().map(String::as_str), None | Some("list"));
     let trim = || incremental_cap::apply(&capped_target_dirs(root));
+    // Held around the trims too, so no run trims a build folder another run builds in.
+    let _held = match checkout_holder(args) {
+        Some(what) => gate_checkout::hold_checkout(root, &what)?,
+        None => None,
+    };
     trimmed_around(builds, trim, || dispatch(root, args))
+}
+
+/// The name a run holds the gate's checkout under ([`gate_checkout::hold_checkout`]), or `None`
+/// for a run that holds nothing: `all`, `changed`, `release-check` and `nightly`, which run
+/// jobs of [`CHECKOUT_JOBS`] in this process, and a job of [`CHECKOUT_JOBS`] run by name.
+fn checkout_holder(args: &[String]) -> Option<String> {
+    let first = args.first()?.as_str();
+    (["all", "changed", "release-check", NIGHTLY].contains(&first)
+        || CHECKOUT_JOBS.contains(&first))
+    .then(|| format!("ci-job {first}"))
 }
 
 /// Runs `body`, calling `trim` before and after it when `on`, on a pass and on a failure alike.
@@ -1708,20 +2179,25 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("all") => run_jobs(
             root,
+            "all",
+            &first_steps(),
             &per_push_jobs(),
             &[],
             keep_going_flag("all", &args[1..])?,
         ),
         Some("changed") => changed(root, &args[1..]),
+        // One job, so no first steps before it: lint's own first steps are the same ones.
         Some(LINT_NO_CLIPPY) => run_jobs_keeping(
             root,
+            LINT_NO_CLIPPY,
+            &[],
             &[job("lint").expect("lint is registered")],
             &[],
             &|s| !is_workspace_build(s),
             false,
         ),
-        Some("pre-push") => prepush::run(root),
         Some("release-check") => release_check(root, keep_going_flag("release-check", &args[1..])?),
+        Some(NIGHTLY) => nightly(root, &args[1..]),
         Some("list") => {
             for j in JOBS {
                 println!(
@@ -1734,7 +2210,8 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             Ok(())
         }
         Some(name) => match job(name) {
-            Some(j) => run_jobs(root, &[j], &[], false),
+            // One job by name runs only its own steps; lint's begin with the first steps.
+            Some(j) => run_jobs(root, j.name, &[], &[j], &[], false),
             None => bail!("unknown ci-job '{name}'.\n{}", usage()),
         },
         None => bail!("{}", usage()),
@@ -1745,15 +2222,20 @@ fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
         "usage: cargo xtask ci-job <{}|all [{KEEP_GOING}]\
-         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|lint-no-clippy|pre-push\
-         |release-check [{KEEP_GOING}]|list>",
+         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|lint-no-clippy\
+         |release-check [{KEEP_GOING}]|{NIGHTLY}|list>",
         names.join("|")
     )
 }
 
-/// Runs every job of a multi-job run past a failed one, so one run reports every red. Without it
-/// the run stops at the first failed job.
+/// Runs every job of a multi-job run past a failed one, so one run reports every red, except past
+/// a failed [`QUICK_JOBS`] job. Without it the run stops at the first failed job.
 const KEEP_GOING: &str = "--keep-going";
+
+/// The quick checks, first in [`JOBS`] order. They come before anything that tests the product,
+/// and a red one means the commit cannot land, so a red one ends the run, [`KEEP_GOING`] too:
+/// the rest of the run would be wasted.
+const QUICK_JOBS: [&str; 3] = ["deps-security", "lint", "frontend-static"];
 
 /// Whether `args`, the arguments after `mode`, ask for [`KEEP_GOING`]; anything else is refused.
 fn keep_going_flag(mode: &str, args: &[String]) -> Result<bool> {
@@ -1797,26 +2279,43 @@ pub(crate) struct RealPass(());
 
 /// Runs `jobs` in [`JOBS`] order: prerequisites for every runnable job first, then each job's
 /// steps, a job stopping at its first failed step as a hosted job does. The run stops at the first
-/// failed job and names the rest NOT RUN; `keep_going` runs them all so one run reports every red.
+/// failed job and names the rest NOT RUN; `keep_going` runs the rest past a red so one run reports
+/// every red, except past a red [`QUICK_JOBS`] job.
 /// The summary's `CI_JOB_RESULT` token is the verdict.
+/// `mode` names the run in the gate log ([`job_log`]). `first` runs before every job
+/// ([`run_jobs_reusing_with`]).
 fn run_jobs(
     root: &Path,
+    mode: &str,
+    first: &[Step],
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep_going: bool,
 ) -> Result<()> {
-    run_jobs_keeping(root, jobs, not_selected, &|_| true, keep_going)
+    run_jobs_keeping(root, mode, first, jobs, not_selected, &|_| true, keep_going)
 }
 
-/// [`run_jobs`], running only the steps `keep` admits.
+/// [`run_jobs`], running only the job steps `keep` admits.
 fn run_jobs_keeping(
     root: &Path,
+    mode: &str,
+    first: &[Step],
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
     keep_going: bool,
 ) -> Result<()> {
-    run_jobs_results(root, jobs, not_selected, keep, None, keep_going).map(|_| ())
+    run_jobs_results(
+        root,
+        mode,
+        first,
+        jobs,
+        not_selected,
+        keep,
+        None,
+        keep_going,
+    )
+    .map(|_| ())
 }
 
 /// Keeps process substitution outside planning, internal checks and completion evidence.
@@ -1825,16 +2324,22 @@ struct CommandRunner<'a> {
     output: &'a mut dyn FnMut(&mut Command) -> std::io::Result<std::process::Output>,
 }
 
+/// Runs the jobs with real commands, each job's line going to the gate log as run `mode`.
+#[allow(clippy::too_many_arguments)]
 fn run_jobs_results(
     root: &Path,
+    mode: &str,
+    first: &[Step],
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
     mapped: Option<&Mapped>,
     keep_going: bool,
 ) -> Result<Vec<(String, Verdict)>> {
-    run_jobs_results_with(
+    let round = job_log::Round::open(root, mode);
+    run_jobs_reusing_with(
         root,
+        first,
         jobs,
         not_selected,
         keep,
@@ -1843,29 +2348,10 @@ fn run_jobs_results(
             status: &mut Command::status,
             output: &mut Command::output,
         },
-        keep_going,
-    )
-}
-
-fn run_jobs_results_with(
-    root: &Path,
-    jobs: &[&'static Job],
-    not_selected: &[(&'static Job, String)],
-    keep: &dyn Fn(&Step) -> bool,
-    mapped: Option<&Mapped>,
-    runner: &mut CommandRunner<'_>,
-    keep_going: bool,
-) -> Result<Vec<(String, Verdict)>> {
-    run_jobs_reusing_with(
-        root,
-        jobs,
-        not_selected,
-        keep,
-        mapped,
-        runner,
         None,
         None,
         keep_going,
+        round.as_ref(),
     )
 }
 
@@ -1899,12 +2385,14 @@ impl RecipeReuse {
         if job != "frontend-static" {
             return false;
         }
+        // A step the pinned CPython runs names no program the recipe could compare.
         let Action::Cmd {
             program,
             args,
             cwd,
             target_dir,
             env,
+            pinned_python: false,
         } = &step.action
         else {
             return false;
@@ -1950,9 +2438,57 @@ impl RecipeReuse {
     }
 }
 
+/// Runs `first`, then `jobs`, and prints the summary. A red first step ends the run there,
+/// `keep_going` or not: every planned job is NOT RUN, so nothing that builds starts. A job step
+/// with a first step's label already passed in this run and does not run again.
 #[allow(clippy::too_many_arguments)]
 fn run_jobs_reusing_with(
     root: &Path,
+    first: &[Step],
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
+    mapped: Option<&Mapped>,
+    runner: &mut CommandRunner<'_>,
+    reuse: Option<&mut RecipeReuse>,
+    ledger: Option<&mut crate::gate_stamp::JobLedger>,
+    keep_going: bool,
+    log: Option<&job_log::Round>,
+) -> Result<Vec<(String, Verdict)>> {
+    let run = run_jobs_summarised(
+        root,
+        first,
+        jobs,
+        not_selected,
+        keep,
+        mapped,
+        runner,
+        reuse,
+        ledger,
+        keep_going,
+        log,
+    )?;
+    report(&run.results, &run.left_out, &run.reruns, &run.times)?;
+    Ok(run
+        .results
+        .into_iter()
+        .map(|(name, verdict)| (name.to_owned(), verdict))
+        .collect())
+}
+
+/// What a run's summary is made of ([`summary_lines`]).
+struct RunSummary {
+    results: Vec<(&'static str, Verdict)>,
+    left_out: Vec<(String, String)>,
+    reruns: JobReruns,
+    times: job_times::Times,
+}
+
+/// [`run_jobs_reusing_with`] up to its summary, which it returns unprinted.
+#[allow(clippy::too_many_arguments)]
+fn run_jobs_summarised(
+    root: &Path,
+    first: &[Step],
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
@@ -1961,7 +2497,8 @@ fn run_jobs_reusing_with(
     mut reuse: Option<&mut RecipeReuse>,
     ledger: Option<&mut crate::gate_stamp::JobLedger>,
     keep_going: bool,
-) -> Result<Vec<(String, Verdict)>> {
+    log: Option<&job_log::Round>,
+) -> Result<RunSummary> {
     // The run service's marker is read once, here; the e2e job's step runner judges it.
     let job_marker = gate_checkout::job_marker();
     let mut plan: Vec<(&'static Job, Option<String>)> =
@@ -2001,14 +2538,42 @@ fn run_jobs_reusing_with(
 
     let started = std::time::Instant::now();
     let (mut job_took, mut step_took) = (Vec::new(), Vec::new());
-    let mut run_one = |j: &'static Job| {
+    let mut logged: BTreeSet<&'static str> = BTreeSet::new();
+    let mut first_verdict = None;
+    if !first.is_empty() {
+        println!("\n\x1b[1m■ ci-job {FIRST_STEPS}\x1b[0m");
+        let start = std::time::Instant::now();
+        let ran = run_steps_with(
+            root,
+            FIRST_STEPS,
+            first,
+            None,
+            runner,
+            &mut step_took,
+            &mut Vec::new(),
+        );
+        let took = start.elapsed();
+        job_took.push((FIRST_STEPS, took));
+        let verdict = match ran {
+            Ok(()) => Verdict::Pass,
+            Err(e) => Verdict::Fail(format!("{e:#}")),
+        };
+        if let Some(log) = log {
+            log_job(log, FIRST_STEPS, &verdict, Some(took), std::iter::empty());
+            logged.insert(FIRST_STEPS);
+        }
+        first_verdict = Some(verdict);
+    }
+    let first_red = matches!(first_verdict, Some(Verdict::Fail(_)));
+    let left_out = not_selected_step_lines(plan.iter().map(|(j, _)| *j), mapped);
+    let mut run_one = |j: &'static Job, mine: &mut Vec<Rerun>| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
         let kept: Vec<Step> = match mapped {
             Some(m) => steps_with_packages(j, root, Some(m)),
             None => steps(j, root),
         }
         .into_iter()
-        .filter(|s| keep(s))
+        .filter(|s| keep(s) && !first.iter().any(|f| f.label == s.label))
         .collect();
         if kept.is_empty() {
             return Verdict::Fail(
@@ -2023,6 +2588,23 @@ fn run_jobs_reusing_with(
                     .is_some_and(|r| r.covers(root, j.name, step))
             })
             .collect();
+        // The tests the tier-stamp runs this job leans on reran, named as this job's own.
+        let mut leaned: BTreeSet<String> = BTreeSet::new();
+        for step in reuse.as_deref().into_iter().flat_map(|r| &r.reused) {
+            if step["job"] != j.name {
+                continue;
+            }
+            match crate::gate_stamp::stamp_reruns(&step["source_pass"]) {
+                Ok(flakes) => {
+                    for r in flakes {
+                        if leaned.insert(r.test.clone()) {
+                            mine.push(r);
+                        }
+                    }
+                }
+                Err(e) => return Verdict::Fail(format!("{e:#}")),
+            }
+        }
         // This run executed nothing, so it is not this run's pass: it names the tier-stamp run
         // and the ledger records nothing for it.
         if uncovered.is_empty()
@@ -2051,27 +2633,80 @@ fn run_jobs_reusing_with(
             &uncovered,
             &mut *runner,
             &mut step_took,
+            mine,
         )
     };
-    let mut results = job_verdicts_recording(plan, keep_going, ledger, |j| {
-        let start = std::time::Instant::now();
-        let verdict = run_one(j);
-        job_took.push((j.name, start.elapsed()));
-        verdict
-    });
+    let (mut results, reruns) = if first_red {
+        let why = format!("{FIRST_STEPS} failed first; nothing runs after it, {KEEP_GOING} too");
+        let not_run = plan
+            .iter()
+            .map(|(j, _)| (j.name, Verdict::NotRun(why.clone())));
+        (not_run.collect(), Vec::new())
+    } else {
+        job_verdicts_recording(plan, keep_going, ledger, |j| {
+            let start = std::time::Instant::now();
+            let mut mine = Vec::new();
+            let verdict = run_one(j, &mut mine);
+            let took = start.elapsed();
+            job_took.push((j.name, took));
+            // Written the moment the job ends, so a run killed later keeps this job's line.
+            if let Some(log) = log {
+                log_job(log, j.name, &verdict, Some(took), mine.iter());
+                logged.insert(j.name);
+            }
+            (verdict, mine)
+        })
+    };
+    if let Some(verdict) = first_verdict {
+        results.insert(0, (FIRST_STEPS, verdict));
+    }
     for (j, why) in not_selected {
         results.push((j.name, Verdict::NotSelected(why.clone())));
+    }
+    // Reused, skipped, not-run and not-selected jobs ran nothing here, so they have no time.
+    if let Some(log) = log {
+        for (name, verdict) in results.iter().filter(|(n, _)| !logged.contains(n)) {
+            let theirs = reruns.iter().filter(|(j, _)| j == name).map(|(_, r)| r);
+            log_job(log, name, verdict, None, theirs);
+        }
     }
     let times = job_times::Times {
         jobs: job_took,
         steps: step_took,
         total: started.elapsed(),
     };
-    report(&results, &times)?;
-    Ok(results
-        .into_iter()
-        .map(|(name, verdict)| (name.to_owned(), verdict))
-        .collect())
+    Ok(RunSummary {
+        results,
+        left_out,
+        reruns,
+        times,
+    })
+}
+
+/// Appends job `name`'s line to the gate log. The verdict is only read.
+fn log_job<'a>(
+    log: &job_log::Round,
+    name: &str,
+    verdict: &Verdict,
+    took: Option<std::time::Duration>,
+    reruns: impl Iterator<Item = &'a Rerun>,
+) {
+    let (result, pass, why) = match verdict {
+        Verdict::Pass => ("pass", true, None),
+        Verdict::Reused(w) => ("reused", true, Some(w.as_str())),
+        Verdict::Fail(w) => ("fail", false, Some(w.as_str())),
+        Verdict::Skip(w) => ("skip", false, Some(w.as_str())),
+        Verdict::NotSelected(w) => ("not-selected", false, Some(w.as_str())),
+        Verdict::NotRun(w) => ("not-run", false, Some(w.as_str())),
+    };
+    log.job(&job_log::JobLine {
+        job: name,
+        result,
+        pass,
+        secs: took.map(|d| d.as_secs_f64()),
+        rerun_tests: reruns.map(|r| r.test.clone()).collect(),
+        why,
+    });
 }
 
 /// The build folder and the run service's marker job `name` takes: only the e2e job holds a mark
@@ -2085,7 +2720,11 @@ fn e2e_inputs<'a>(
 ) -> (Option<PathBuf>, Option<&'a Path>) {
     if name == E2E {
         (
-            gate_checkout::target_dir(root, cargo_target_dir),
+            if gate_checkout::is_gate(root) {
+                gate_checkout::gate_target(root)
+            } else {
+                gate_checkout::target_dir(root, cargo_target_dir)
+            },
             job_marker,
         )
     } else {
@@ -2098,7 +2737,9 @@ fn e2e_inputs<'a>(
 /// pass and on failure alike, so other sessions start no heavy run while it runs. The e2e job
 /// fails before its first step when `job_marker` (the run service's marker) is named but no mark
 /// can be written, when its mark has no home, is not `job_marker` when that is named, or cannot
-/// be made fresh. Each step's time goes into `took`.
+/// be made fresh. Each step's time goes into `took`, and each test a step passed only by its
+/// reruns into `reruns`.
+#[allow(clippy::too_many_arguments)]
 fn run_job_steps(
     root: &Path,
     name: &str,
@@ -2107,8 +2748,9 @@ fn run_job_steps(
     steps: &[Step],
     runner: &mut CommandRunner<'_>,
     took: &mut Vec<job_times::StepTime>,
+    reruns: &mut Vec<Rerun>,
 ) -> Verdict {
-    let _e2e_running = if name == E2E {
+    let e2e_running_guard = if name == E2E {
         match gate_checkout::e2e_running(root, target_dir, job_marker) {
             Ok(mark) => mark,
             Err(e) => return Verdict::Fail(format!("{e:#}")),
@@ -2116,14 +2758,17 @@ fn run_job_steps(
     } else {
         None
     };
-    match run_steps_with(root, name, steps, runner, took) {
+    let child_target = e2e_running_guard.as_ref().and(target_dir);
+    match run_steps_with(root, name, steps, child_target, runner, took, reruns) {
         Ok(()) => Verdict::Pass,
         Err(e) => Verdict::Fail(format!("{e:#}")),
     }
 }
 
 /// Each planned job's verdict, in plan order: a host skip is SKIP and `run` judges the rest.
-/// After the first failed job every later one is NOT RUN, unless `keep_going`.
+/// After the first failed job every later one is NOT RUN, unless `keep_going`; after a failed
+/// [`QUICK_JOBS`] job every later one is NOT RUN, `keep_going` too. Only a real FAIL ends the run:
+/// a skipped or reused quick job ends nothing.
 fn job_verdicts(
     plan: Vec<(&'static Job, Option<String>)>,
     keep_going: bool,
@@ -2131,7 +2776,18 @@ fn job_verdicts(
 ) -> Vec<(&'static str, Verdict)> {
     let mut results = Vec::new();
     let mut first_failed: Option<&'static str> = None;
+    let mut quick_failed: Option<&'static str> = None;
     for (j, skip) in plan {
+        if let Some(failed) = quick_failed {
+            results.push((
+                j.name,
+                Verdict::NotRun(format!(
+                    "{failed} failed, and it is a quick check: nothing runs after it, \
+                     {KEEP_GOING} too"
+                )),
+            ));
+            continue;
+        }
         if let Some(failed) = first_failed.filter(|_| !keep_going) {
             results.push((
                 j.name,
@@ -2146,78 +2802,135 @@ fn job_verdicts(
             }
             None => run(j),
         };
-        if first_failed.is_none() && matches!(verdict, Verdict::Fail(_)) {
-            first_failed = Some(j.name);
+        if matches!(verdict, Verdict::Fail(_)) {
+            first_failed.get_or_insert(j.name);
+            if keep_going && QUICK_JOBS.contains(&j.name) {
+                quick_failed = Some(j.name);
+            }
         }
         results.push((j.name, verdict));
     }
     results
 }
 
+/// Each test a job passed only by its reruns, with the job.
+type JobReruns = Vec<(&'static str, Rerun)>;
+
 /// [`job_verdicts`] with the per-job ledger: a job it holds a pass for on this exact key is
-/// REUSED, not run, and a job that really PASSES is recorded at once, so a later red loses
-/// nothing. A failed, skipped or not-run job records nothing.
+/// REUSED, not run, and a job that really PASSES is recorded at once, with the tests it passed
+/// only by their reruns, so a later red loses nothing. A failed, skipped or not-run job records
+/// nothing. `run` gives each job's verdict and those tests. Every such test comes back with its
+/// job, a reused pass's own among them, so the summary and its token name each one.
 fn job_verdicts_recording(
     plan: Vec<(&'static Job, Option<String>)>,
     keep_going: bool,
     mut ledger: Option<&mut crate::gate_stamp::JobLedger>,
-    mut run: impl FnMut(&'static Job) -> Verdict,
-) -> Vec<(&'static str, Verdict)> {
-    job_verdicts(plan, keep_going, |j| {
+    mut run: impl FnMut(&'static Job) -> (Verdict, Vec<Rerun>),
+) -> (Vec<(&'static str, Verdict)>, JobReruns) {
+    let mut named: JobReruns = Vec::new();
+    let results = job_verdicts(plan, keep_going, |j| {
         let Some(ledger) = ledger.as_deref_mut() else {
-            return run(j);
+            let (verdict, reruns) = run(j);
+            named.extend(reruns.into_iter().map(|r| (j.name, r)));
+            return verdict;
         };
         if let Some(pass) = ledger.reuse(j.name) {
-            let from = format!(
+            let mut from = format!(
                 "passed by run {} at {} on this tree",
                 pass.run,
                 crate::gate_stamp::utc(pass.at)
             );
+            if !pass.reruns.is_empty() {
+                let tests: Vec<&str> = pass.reruns.iter().map(|r| r.test.as_str()).collect();
+                from.push_str(&format!(
+                    ", with {} RERUN PASS x{RERUNS}: {}",
+                    tests.len(),
+                    tests.join(", ")
+                ));
+            }
             println!("\n\x1b[1m■ ci-job {}: REUSED — {from}\x1b[0m", j.name);
+            named.extend(pass.reruns.iter().map(|r| (j.name, r.clone())));
             return Verdict::Reused(from);
         }
-        let verdict = run(j);
+        let (verdict, reruns) = run(j);
         if matches!(verdict, Verdict::Pass)
-            && let Err(e) = ledger.record(j.name, RealPass(()))
+            && let Err(e) = ledger.record(j.name, RealPass(()), &reruns)
         {
             eprintln!("job-pass: {} passed but is not recorded: {e:#}", j.name);
         }
+        named.extend(reruns.into_iter().map(|r| (j.name, r)));
         verdict
-    })
+    });
+    (results, named)
 }
 
 /// Prints the summary, its wall times and its `CI_JOB_RESULT` token; any failed job is an error.
-fn report(results: &[(&str, Verdict)], times: &job_times::Times) -> Result<()> {
+fn report(
+    results: &[(&str, Verdict)],
+    left_out: &[(String, String)],
+    reruns: &[(&str, Rerun)],
+    times: &job_times::Times,
+) -> Result<()> {
     println!("\nci-job summary:");
+    for line in summary_lines(results, left_out, reruns, times) {
+        println!("{line}");
+    }
+    let count = |f: fn(&Verdict) -> bool| results.iter().filter(|(_, v)| f(v)).count();
+    let failed = count(|v| matches!(v, Verdict::Fail(_)));
+    let not_run = count(|v| matches!(v, Verdict::NotRun(_)));
+    if failed > 0 {
+        bail!("{failed} ci-job(s) failed");
+    }
+    if not_run > 0 {
+        bail!("{not_run} ci-job(s) not run");
+    }
+    Ok(())
+}
+
+/// The summary's lines: each job's, each step a selection left out ([`steps_not_selected`]),
+/// each test a job passed only by its reruns, the wall times, then the `CI_JOB_RESULT` token. A
+/// pass that leaned on a rerun says so in its token.
+fn summary_lines(
+    results: &[(&str, Verdict)],
+    left_out: &[(String, String)],
+    reruns: &[(&str, Rerun)],
+    times: &job_times::Times,
+) -> Vec<String> {
     let count = |f: fn(&Verdict) -> bool| results.iter().filter(|(_, v)| f(v)).count();
     let failed = count(|v| matches!(v, Verdict::Fail(_)));
     let skipped = count(|v| matches!(v, Verdict::Skip(_)));
     let not_run = count(|v| matches!(v, Verdict::NotRun(_)));
-    for (name, v) in results {
-        println!("{}", summary_line(name, v, times));
-    }
-    for line in times.tail() {
-        println!("{line}");
-    }
-    if failed > 0 {
-        if not_run > 0 {
-            println!("CI_JOB_RESULT: FAIL ({failed} failed, {not_run} NOT RUN)");
-        } else {
-            println!("CI_JOB_RESULT: FAIL ({failed} failed)");
+    let mut out: Vec<String> = results
+        .iter()
+        .map(|(name, v)| summary_line(name, v, times))
+        .collect();
+    out.extend(
+        left_out
+            .iter()
+            .map(|(name, why)| job_times::job_line("NOT SELECTED", "", name, Some(why))),
+    );
+    out.extend(
+        reruns
+            .iter()
+            .map(|(job, r)| format!("  RERUN PASS x{RERUNS}: {} ({job})", r.test)),
+    );
+    out.extend(times.tail());
+    let rerun_note = format!("{} RERUN PASS x{RERUNS}, named above", reruns.len());
+    out.push(match (failed, not_run, skipped, reruns.len()) {
+        (0, 0, 0, 0) => "CI_JOB_RESULT: PASS".to_owned(),
+        (0, 0, 0, _) => format!("CI_JOB_RESULT: PASS ({rerun_note})"),
+        (0, 0, s, 0) => {
+            format!("CI_JOB_RESULT: PASS ({s} SKIPPED — named above; not a pass for those)")
         }
-        bail!("{failed} ci-job(s) failed");
-    }
-    if not_run > 0 {
+        (0, 0, s, _) => format!(
+            "CI_JOB_RESULT: PASS ({s} SKIPPED — named above; not a pass for those; {rerun_note})"
+        ),
         // Only a failed job stops a run, so this is unreachable; it stays loud, never a pass.
-        println!("CI_JOB_RESULT: FAIL ({not_run} NOT RUN)");
-        bail!("{not_run} ci-job(s) not run");
-    }
-    if skipped > 0 {
-        println!("CI_JOB_RESULT: PASS ({skipped} SKIPPED — named above; not a pass for those)");
-    } else {
-        println!("CI_JOB_RESULT: PASS");
-    }
-    Ok(())
+        (0, n, _, _) => format!("CI_JOB_RESULT: FAIL ({n} NOT RUN)"),
+        (f, 0, _, _) => format!("CI_JOB_RESULT: FAIL ({f} failed)"),
+        (f, n, _, _) => format!("CI_JOB_RESULT: FAIL ({f} failed, {n} NOT RUN)"),
+    });
+    out
 }
 
 /// A job's summary line: a job that ran shows its time, a reused one `reused`, the rest none.
@@ -2240,30 +2953,41 @@ fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
         root,
         "test",
         steps,
+        None,
         &mut CommandRunner {
             status: &mut Command::status,
             output: &mut Command::output,
         },
         &mut Vec::new(),
+        &mut Vec::new(),
     )
 }
 
+/// Runs `steps` one after another. Each test a step passed only by its reruns goes into
+/// `reruns`, whatever the later steps do.
 fn run_steps_with(
     root: &Path,
     job: &str,
     steps: &[Step],
+    child_target: Option<&Path>,
     runner: &mut CommandRunner<'_>,
     took: &mut Vec<job_times::StepTime>,
+    reruns: &mut Vec<Rerun>,
 ) -> Result<()> {
     let mut failed: Vec<&str> = Vec::new();
     for step in steps {
         println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
-        let ran = job_times::timed(took, job, &step.label, || run_step(root, step, runner));
-        if let Err(e) = ran {
-            eprintln!("\x1b[31m{e:#}\x1b[0m");
-            failed.push(&step.label);
-            if !step.independent {
-                break;
+        let ran = job_times::timed(took, job, &step.label, || {
+            run_step(root, step, child_target, runner)
+        });
+        match ran {
+            Ok(passed) => reruns.extend(passed),
+            Err(e) => {
+                eprintln!("\x1b[31m{e:#}\x1b[0m");
+                failed.push(&step.label);
+                if !step.independent {
+                    break;
+                }
             }
         }
     }
@@ -2273,41 +2997,56 @@ fn run_steps_with(
     }
 }
 
-fn run_step(root: &Path, step: &Step, runner: &mut CommandRunner<'_>) -> Result<()> {
-    match &step.action {
-        Action::Task(f) => f(root).with_context(|| format!("step failed: {}", step.label)),
-        Action::Cmd {
-            program,
-            args,
-            cwd,
-            target_dir,
-            env,
-        } => {
-            let mut c = Command::new(program);
-            c.args(args).current_dir(cwd).envs(env.iter().copied());
-            if let Some(dir) = target_dir {
-                println!("  CARGO_TARGET_DIR={}", dir.display());
-                c.env("CARGO_TARGET_DIR", dir);
-            }
-            let status = (runner.status)(&mut c)
-                .with_context(|| format!("failed to spawn `{}`", step.label))?;
-            if !status.success() {
-                bail!("step failed: `{}` exited with {status}", step.label);
-            }
-            Ok(())
+/// Runs one step. A step with no build folder of its own builds in `child_target`, and so do
+/// its test list and its reruns. A failed reported step passes only when every test that failed
+/// in it timed out and then passed alone twice ([`reruns`]); those tests come back, for the
+/// summary and the receipt to name.
+fn run_step(
+    root: &Path,
+    step: &Step,
+    child_target: Option<&Path>,
+    runner: &mut CommandRunner<'_>,
+) -> Result<Vec<Rerun>> {
+    let args = match &step.action {
+        Action::Task(f) => {
+            return f(root)
+                .map(|()| Vec::new())
+                .with_context(|| format!("step failed: {}", step.label));
         }
+        Action::Cmd { args, .. } => args,
+    };
+    if let Some(dir) = reruns::target_dir(step, child_target) {
+        println!("  CARGO_TARGET_DIR={}", dir.display());
     }
-}
-
-pub(crate) fn probe(root: &Path, p: &Probe) -> bool {
-    probe_with(
-        root,
-        p,
-        &mut CommandRunner {
-            status: &mut Command::status,
-            output: &mut Command::output,
-        },
-    )
+    let mut c = reruns::command(step, args, child_target)?;
+    let reports = match step.report {
+        Some(kind) => {
+            let r = reruns::Reports::open(root, kind).with_context(|| {
+                format!("step failed: `{}`: no place for its report", step.label)
+            })?;
+            r.prepare(&mut c, "first")?;
+            Some((kind, r))
+        }
+        None => None,
+    };
+    let status =
+        (runner.status)(&mut c).with_context(|| format!("failed to spawn `{}`", step.label))?;
+    if status.success() {
+        return Ok(Vec::new());
+    }
+    let failed = format!("step failed: `{}` exited with {status}", step.label);
+    let Some((kind, reports)) = &reports else {
+        bail!("{failed}");
+    };
+    match reruns::settle_timeouts(root, step, child_target, *kind, status, reports, runner) {
+        Ok(passed) => {
+            for r in &passed {
+                println!("RERUN PASS x{RERUNS}: {}", r.test);
+            }
+            Ok(passed)
+        }
+        Err(why) => bail!("{failed}\n  {}", why.join("\n  ")),
+    }
 }
 
 fn probe_with(root: &Path, p: &Probe, runner: &mut CommandRunner<'_>) -> bool {
@@ -2335,6 +3074,19 @@ fn probe_with(root: &Path, p: &Probe, runner: &mut CommandRunner<'_>) -> bool {
                     .starts_with(prefix)
         }),
         Probe::File(rel) => root.join(rel).is_file(),
+        // Asked through the runner, in the folder the lint steps run in.
+        Probe::PinnedPython => {
+            let path = std::env::var_os("PATH");
+            pinned_python::find(
+                PYTHON_PIN,
+                path.as_deref(),
+                &pinned_python::known_places(PYTHON_PIN),
+                &mut |candidate| {
+                    pinned_python::ask_with(candidate, root, PYTHON_PIN, &mut *runner.output)
+                },
+            )
+            .is_ok()
+        }
     }
 }
 
@@ -2574,8 +3326,10 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     if no_reuse {
         println!("ci-job changed: {NO_REUSE}: every selected job runs");
     }
+    let round = job_log::Round::open(root, "changed");
     let results = run_jobs_reusing_with(
         root,
+        &first_steps(),
         &run,
         &skip,
         &|_| true,
@@ -2587,6 +3341,7 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         Some(&mut reuse),
         Some(&mut ledger),
         keep_going,
+        round.as_ref(),
     )?;
     let jobs: Vec<_> = run.iter().map(|j| j.name).collect();
     let path = complete_changed_reusing(root, &before, &reuse, Some(&ledger), &jobs, &results)?;
@@ -2616,7 +3371,23 @@ fn complete_changed_reusing(
         jobs,
         &reuse.reused,
         &passed_by,
+        &receipt_reruns(&passed_by),
     )
+}
+
+/// Every test the receipt's jobs passed only by their reruns, named with its job, from the run
+/// that passed each job ([`crate::gate_stamp::JobLedger::passed_by`]).
+fn receipt_reruns(passed_by: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    passed_by
+        .iter()
+        .flat_map(|p| {
+            p["reruns"].as_array().into_iter().flatten().map(|r| {
+                serde_json::json!({
+                    "job": p["job"], "suite": r["suite"], "test": r["test"], "passes": r["passes"],
+                })
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2656,9 +3427,117 @@ fn require_selected_passes(jobs: &[&str], results: &[(String, Verdict)]) -> Resu
     Ok(())
 }
 
+/// [`NIGHTLY_JOBS`] on the checkout as it stands, every one whatever the others' verdicts; it
+/// switches no branch, and `run` holds the gate's checkout for the whole run
+/// ([`checkout_holder`]). It names exactly what it tests ([`nightly_head`]), and its
+/// `NIGHTLY_RESULT` token is the verdict, printed on every end, so a reader of the run's output
+/// never finds none. On a clean tree with an `origin/main`, each job's pass is recorded against
+/// the tree and that base ([`crate::gate_stamp::JobLedger`]), and a later run on the same pair
+/// reuses it.
+fn nightly(root: &Path, args: &[String]) -> Result<()> {
+    let failed = |e: anyhow::Error| {
+        println!("ci-job {NIGHTLY}: {e:#}");
+        println!("NIGHTLY_RESULT: FAIL");
+        e
+    };
+    if let Some(other) = args.first() {
+        return Err(failed(anyhow::anyhow!(
+            "ci-job {NIGHTLY}: unexpected argument '{other}'"
+        )));
+    }
+    println!("{}", nightly_head(root).map_err(failed)?);
+    let mut ledger = match nightly_ledger(root) {
+        Ok(ledger) => Some(ledger),
+        Err(why) => {
+            println!("ci-job {NIGHTLY}: no pass is recorded or reused: {why:#}");
+            None
+        }
+    };
+    let result = run_nightly_jobs(
+        root,
+        &|_| true,
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+        ledger.as_mut(),
+    );
+    println!(
+        "NIGHTLY_RESULT: {}",
+        if result.is_ok() { "PASS" } else { "FAIL" }
+    );
+    result.map(|_| ())
+}
+
+/// The nightly's own pass ledger. With none, a run reuses and records nothing and still runs
+/// every job, so any failure here leaves the run without one rather than ending it.
+fn nightly_ledger(root: &Path) -> Result<crate::gate_stamp::JobLedger> {
+    let before = crate::gate_stamp::completion_identity(root)?;
+    let scope = serde_json::json!({
+        "mode": NIGHTLY,
+        "recipe_producer": crate::gate_stamp::recipe_producer(root)?,
+    });
+    crate::gate_stamp::job_ledger(root, &before, &scope, true)
+}
+
+/// Runs every job of [`NIGHTLY_JOBS`], each whatever the verdict of the one before.
+fn run_nightly_jobs(
+    root: &Path,
+    keep: &dyn Fn(&Step) -> bool,
+    runner: &mut CommandRunner<'_>,
+    ledger: Option<&mut crate::gate_stamp::JobLedger>,
+) -> Result<Vec<(String, Verdict)>> {
+    let jobs: Vec<&'static Job> = NIGHTLY_JOBS
+        .iter()
+        .map(|name| job(name).expect("a nightly job is registered"))
+        .collect();
+    let round = job_log::Round::open(root, NIGHTLY);
+    run_jobs_reusing_with(
+        root,
+        &[],
+        &jobs,
+        &[],
+        keep,
+        None,
+        runner,
+        None,
+        ledger,
+        true,
+        round.as_ref(),
+    )
+}
+
+/// The line that names exactly what a nightly run tests: the commit, the branch or `detached`,
+/// whether the tree is clean, and how many files differ from `origin/main` (`git diff
+/// --name-only origin/main HEAD`), `unknown` when `origin/main` cannot be read. The checkout is
+/// the gate's, which holds batch branches too, and the nightly tests it as it stands.
+fn nightly_head(root: &Path) -> Result<String> {
+    let head = git(root, &["rev-parse", "HEAD"])?.context("ci-job nightly: no HEAD")?;
+    let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?
+        .unwrap_or_else(|| "detached".to_owned());
+    let status = git(root, &["status", "--porcelain"])?
+        .context("ci-job nightly: `git status --porcelain` failed")?;
+    let tree = if status.is_empty() { "clean" } else { "dirty" };
+    let differ = git(root, &["diff", "--name-only", "origin/main", "HEAD"])?.map_or_else(
+        || "unknown".to_owned(),
+        |names| names.lines().filter(|l| !l.is_empty()).count().to_string(),
+    );
+    Ok(format!(
+        "NIGHTLY_HEAD: {head}; branch: {branch}; tree: {tree}; files differing from origin/main: \
+         {differ}"
+    ))
+}
+
 /// Every per-push check on the local host; no hosted-platform proof is implied.
 fn release_check(root: &Path, keep_going: bool) -> Result<()> {
-    let result = run_jobs(root, &per_push_jobs(), &[], keep_going);
+    let result = run_jobs(
+        root,
+        "release-check",
+        &first_steps(),
+        &per_push_jobs(),
+        &[],
+        keep_going,
+    );
     println!(
         "RELEASE_CHECK_RESULT: {}",
         if result.is_ok() { "PASS" } else { "FAIL" }
@@ -2669,9 +3548,9 @@ fn release_check(root: &Path, keep_going: bool) -> Result<()> {
 type Partition = (Vec<&'static Job>, Vec<(&'static Job, String)>);
 
 /// The per-push jobs the gate map's plan runs, and the rest with why. A per-push job the map does
-/// not select ([`gate_map::NOT_MAPPED`]) always runs, as it does on a pull request.
+/// not select ([`gate_map::NOT_MAPPED`]) always runs.
 fn partition(plan: &gate_map::Plan) -> Partition {
-    let hosted = gate_map::hosted_selection(plan);
+    let hosted = gate_map::job_selection(plan);
     let mut run = Vec::new();
     let mut skip = Vec::new();
     for j in per_push_jobs() {
@@ -2689,6 +3568,154 @@ pub(crate) mod tests {
 
     fn root() -> PathBuf {
         crate::workspace_root().expect("the test binary runs inside the workspace")
+    }
+
+    /// A temp repository on `main` that holds what the frontend-static probes look for.
+    #[cfg(unix)]
+    fn log_fixture() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for project in ["app", "mobile"] {
+            std::fs::create_dir_all(root.join(project)).unwrap();
+            std::fs::write(root.join(project).join("package.json"), "{}").unwrap();
+        }
+        let bin = root.join("app/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["tsc", "biome"] {
+            std::fs::write(bin.join(name), "external command boundary\n").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "app/node_modules/\n/.hylla/\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "fixture"]);
+        d
+    }
+
+    /// Every gate log line under `root`, parsed.
+    #[cfg(unix)]
+    fn gate_log_lines(root: &Path) -> Vec<serde_json::Value> {
+        let Ok(read) = std::fs::read_dir(root.join(job_log::LOG_DIR)) else {
+            return Vec::new();
+        };
+        let mut files: Vec<_> = read.map(|e| e.unwrap().path()).collect();
+        files.sort();
+        files
+            .iter()
+            .flat_map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .map(|l| serde_json::from_str(l).unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_appends_one_line_per_job() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let d = log_fixture();
+        let root = d.path();
+        let round = job_log::Round::open(root, "changed").expect("a temp root is logged");
+        let mut status = |_: &mut Command| Ok(std::process::ExitStatus::from_raw(0));
+        let mut output = |_: &mut Command| panic!("no output probe");
+        let lint = job("lint").unwrap();
+        let result = run_jobs_reusing_with(
+            root,
+            &[],
+            &[job("frontend-static").unwrap()],
+            &[(lint, "not in the plan".to_owned())],
+            &|_| false,
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+            None,
+            false,
+            Some(&round),
+        );
+        assert!(result.is_err(), "a job with no admitted step fails");
+        let lines = gate_log_lines(root);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let (ran, unselected) = (&lines[0], &lines[1]);
+        assert_eq!(ran["job"], "frontend-static");
+        assert_eq!(ran["result"], "fail");
+        assert_eq!(ran["pass"], false);
+        assert!(ran["secs"].is_number(), "{ran}");
+        assert!(
+            ran["why"]
+                .as_str()
+                .unwrap()
+                .starts_with("no admitted steps"),
+            "{ran}"
+        );
+        assert_eq!(unselected["job"], "lint");
+        assert_eq!(unselected["result"], "not-selected");
+        assert_eq!(unselected["secs"], serde_json::Value::Null);
+        assert_eq!(unselected["why"], "not in the plan");
+        for line in &lines {
+            assert_eq!(line["round"], lines[0]["round"]);
+            assert_eq!(line["mode"], "changed");
+            assert_eq!(line["clean"], true);
+            assert_eq!(line["rerun"], false);
+            let head = line["head"].as_str().unwrap();
+            assert!(line["round"].as_str().unwrap().starts_with(head), "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_log_keeps_the_verdict() {
+        let d = log_fixture();
+        let root = d.path();
+        std::fs::create_dir_all(root.join(".hylla/logs")).unwrap();
+        std::fs::write(root.join(job_log::LOG_DIR), "a plain file\n").unwrap();
+        let round = job_log::Round::open(root, "all").expect("a temp root is logged");
+        let lint = job("lint").unwrap();
+        let mut status = |_: &mut Command| panic!("nothing runs");
+        let mut output = |_: &mut Command| panic!("nothing runs");
+        let results = run_jobs_reusing_with(
+            root,
+            &[],
+            &[],
+            &[(lint, "not in the plan".to_owned())],
+            &|_| true,
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+            None,
+            false,
+            Some(&round),
+        )
+        .expect("a not-selected job is no failure");
+        assert_eq!(results.len(), 1);
+        assert!(
+            matches!(&results[0], (name, Verdict::NotSelected(why)) if name == "lint" && why == "not in the plan")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(job_log::LOG_DIR)).unwrap(),
+            "a plain file\n"
+        );
     }
 
     #[test]
@@ -2806,10 +3833,11 @@ pub(crate) mod tests {
     }
 
     /// The first failed job stops the run: every later job is NOT RUN, never PASS or SKIP, the
-    /// verdict is a failure and no selected job counts as passed. `--keep-going` runs them all.
+    /// verdict is a failure and no selected job counts as passed. `--keep-going` runs them all
+    /// past a red job that is not a quick check.
     #[test]
     fn a_failed_job_stops_the_run_unless_keep_going() {
-        let names = ["deps-security", "lint", TEST, "tauri-suites"];
+        let names = ["deps-security", TEST, E2E, "tauri-suites"];
         let plan = || -> Vec<(&'static Job, Option<String>)> {
             names
                 .iter()
@@ -2820,7 +3848,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let judge = |j: &'static Job| match j.name {
-            "deps-security" => Verdict::Fail("an open advisory".into()),
+            TEST => Verdict::Fail("a red test".into()),
             _ => Verdict::Pass,
         };
 
@@ -2829,23 +3857,23 @@ pub(crate) mod tests {
             ran.push(j.name);
             judge(j)
         });
-        assert_eq!(ran, ["deps-security"]);
+        assert_eq!(ran, ["deps-security", TEST]);
         let got: Vec<_> = stopped.iter().map(|(n, v)| (*n, word(v))).collect();
         assert_eq!(
             got,
             [
-                ("deps-security", "FAIL"),
-                ("lint", "NOT RUN"),
-                (TEST, "NOT RUN"),
+                ("deps-security", "PASS"),
+                (TEST, "FAIL"),
+                (E2E, "NOT RUN"),
                 ("tauri-suites", "NOT RUN"),
             ]
         );
-        let Verdict::NotRun(why) = &stopped[1].1 else {
-            panic!("lint was not marked NOT RUN");
+        let Verdict::NotRun(why) = &stopped[2].1 else {
+            panic!("e2e was not marked NOT RUN");
         };
-        assert_eq!(why, "deps-security failed first; --keep-going runs it");
+        assert_eq!(why, "test failed first; --keep-going runs it");
         assert_eq!(
-            report(&stopped, &Default::default())
+            report(&stopped, &[], &[], &Default::default())
                 .unwrap_err()
                 .to_string(),
             "1 ci-job(s) failed"
@@ -2855,10 +3883,10 @@ pub(crate) mod tests {
             .map(|(n, v)| (n.to_owned(), v))
             .collect();
         assert_eq!(
-            require_selected_passes(&names[1..], &owned)
+            require_selected_passes(&names[2..], &owned)
                 .unwrap_err()
                 .to_string(),
-            "ci-job changed: selected job lint did not PASS; no completion receipt"
+            "ci-job changed: selected job e2e did not PASS; no completion receipt"
         );
 
         let mut ran = Vec::new();
@@ -2866,20 +3894,20 @@ pub(crate) mod tests {
             ran.push(j.name);
             judge(j)
         });
-        assert_eq!(ran, ["deps-security", "lint", TEST]);
+        assert_eq!(ran, ["deps-security", TEST, E2E]);
         let got: Vec<_> = kept.iter().map(|(n, v)| (*n, word(v))).collect();
         assert_eq!(
             got,
             [
-                ("deps-security", "FAIL"),
-                ("lint", "PASS"),
-                (TEST, "PASS"),
+                ("deps-security", "PASS"),
+                (TEST, "FAIL"),
+                (E2E, "PASS"),
                 ("tauri-suites", "SKIP"),
             ]
         );
         let times = Default::default();
         assert_eq!(
-            report(&kept, &times).unwrap_err().to_string(),
+            report(&kept, &[], &[], &times).unwrap_err().to_string(),
             "1 ci-job(s) failed"
         );
 
@@ -2889,9 +3917,82 @@ pub(crate) mod tests {
             ran.push(j.name);
             Verdict::Pass
         });
-        assert_eq!(ran, ["deps-security", "lint", TEST]);
+        assert_eq!(ran, ["deps-security", TEST, E2E]);
         assert!(clean.iter().all(|(_, v)| !matches!(v, Verdict::NotRun(_))));
-        assert!(report(&clean, &times).is_ok());
+        assert!(report(&clean, &[], &[], &times).is_ok());
+    }
+
+    /// A red quick check ends the run, `--keep-going` too: every later job is NOT RUN and says
+    /// why. Without `--keep-going` the run stops there as at any red, with the usual reason.
+    #[test]
+    fn a_red_quick_job_ends_the_run_even_under_keep_going() {
+        let names = ["deps-security", "lint", "frontend-static", TEST];
+        for quick in QUICK_JOBS {
+            let plan = || -> Vec<(&'static Job, Option<String>)> {
+                names.iter().map(|n| (job(n).unwrap(), None)).collect()
+            };
+            let judge = |j: &'static Job| {
+                if j.name == quick {
+                    Verdict::Fail("red".into())
+                } else {
+                    Verdict::Pass
+                }
+            };
+            let at = names.iter().position(|n| *n == quick).unwrap();
+            for keep_going in [true, false] {
+                let mut ran = Vec::new();
+                let got = job_verdicts(plan(), keep_going, |j| {
+                    ran.push(j.name);
+                    judge(j)
+                });
+                assert_eq!(ran, names[..=at], "{quick}, keep_going {keep_going}");
+                assert_eq!(word(&got[at].1), "FAIL");
+                let why = if keep_going {
+                    format!(
+                        "{quick} failed, and it is a quick check: nothing runs after it, \
+                         --keep-going too"
+                    )
+                } else {
+                    format!("{quick} failed first; --keep-going runs it")
+                };
+                for (n, v) in &got[at + 1..] {
+                    let Verdict::NotRun(w) = v else {
+                        panic!("{n} ran after red {quick}, keep_going {keep_going}");
+                    };
+                    assert_eq!(*w, why);
+                }
+            }
+        }
+    }
+
+    /// Only a real FAIL of a quick check ends the run: a host-skipped quick job ends nothing.
+    #[test]
+    fn a_skipped_quick_job_ends_nothing_under_keep_going() {
+        let plan = vec![
+            (job("lint").unwrap(), Some("needs macOS".to_owned())),
+            (job(TEST).unwrap(), None),
+        ];
+        let mut ran = Vec::new();
+        let got = job_verdicts(plan, true, |j| {
+            ran.push(j.name);
+            Verdict::Fail("red".into())
+        });
+        assert_eq!(ran, [TEST]);
+        assert_eq!(
+            got.iter().map(|(n, v)| (*n, word(v))).collect::<Vec<_>>(),
+            [("lint", "SKIP"), (TEST, "FAIL")]
+        );
+    }
+
+    /// Every quick check is a job, and the quick checks come first in [`JOBS`] order, so a red
+    /// one ends the run before any job that tests the product starts.
+    #[test]
+    fn the_quick_jobs_are_jobs_and_come_first() {
+        for n in QUICK_JOBS {
+            assert!(job(n).is_some(), "{n} is no job");
+        }
+        let first: Vec<&str> = JOBS[..QUICK_JOBS.len()].iter().map(|j| j.name).collect();
+        assert_eq!(first, QUICK_JOBS);
     }
 
     /// Each summary line starts with its verdict word; a job that ran shows its time, a reused
@@ -2915,6 +4016,161 @@ pub(crate) mod tests {
             line("e2e", Verdict::NotSelected("no app change".into())),
             "  NOT SELECTED            e2e — no app change"
         );
+    }
+
+    /// A pass that leaned on a rerun names each such test under its job, and its token says so;
+    /// with no rerun the lines are exactly today's, and a red run keeps its red token.
+    #[test]
+    fn a_pass_by_rerun_is_named_in_the_summary_and_its_token() {
+        let times = job_times::Times::default();
+        let results = [(TEST, Verdict::Pass), ("lint", Verdict::Pass)];
+        let mut today: Vec<String> = results
+            .iter()
+            .map(|(n, v)| summary_line(n, v, &times))
+            .collect();
+        today.extend(times.tail());
+        today.push("CI_JOB_RESULT: PASS".to_owned());
+        assert_eq!(summary_lines(&results, &[], &[], &times), today);
+        let rerun = Rerun {
+            suite: "nextest".to_owned(),
+            test: "hylla-ingest::reingest_parity slow".to_owned(),
+        };
+        let lines = summary_lines(&results, &[], &[(TEST, rerun.clone())], &times);
+        assert!(
+            lines
+                .contains(&"  RERUN PASS x2: hylla-ingest::reingest_parity slow (test)".to_owned()),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.last().unwrap(),
+            "CI_JOB_RESULT: PASS (1 RERUN PASS x2, named above)"
+        );
+        let red = [(TEST, Verdict::Fail("x".into()))];
+        assert_eq!(
+            summary_lines(&red, &[], &[("lint", rerun)], &times)
+                .last()
+                .unwrap(),
+            "CI_JOB_RESULT: FAIL (1 failed)"
+        );
+    }
+
+    /// A job passed only by a rerun is recorded with that test. A later run that reuses the pass
+    /// names it in its REUSED line, and the receipt names it under its job; a job with no rerun
+    /// names none.
+    #[test]
+    fn a_reused_pass_still_names_the_tests_it_passed_only_by_their_reruns() {
+        let d = tempfile::tempdir().unwrap();
+        let rerun = Rerun {
+            suite: "nextest".to_owned(),
+            test: "hylla-ingest::reingest_parity slow".to_owned(),
+        };
+        let mut first = ledger(d.path(), ('a', 'b', "t"), true, false);
+        first
+            .record(TEST, RealPass(()), std::slice::from_ref(&rerun))
+            .unwrap()
+            .unwrap();
+        first.record("lint", RealPass(()), &[]).unwrap().unwrap();
+        let by = first.passed_by(&[TEST, "lint"], &[]).unwrap();
+        let named = serde_json::json!({
+            "job": TEST, "suite": "nextest", "test": rerun.test, "passes": 2,
+        });
+        assert_eq!(by[1]["reruns"], serde_json::json!([]));
+        assert_eq!(receipt_reruns(&by), std::slice::from_ref(&named));
+        let mut second = ledger(d.path(), ('a', 'b', "t"), true, false);
+        let (verdicts, reruns) = job_verdicts_recording(
+            vec![(job(TEST).unwrap(), None)],
+            false,
+            Some(&mut second),
+            |j| panic!("{} ran, and its pass is recorded", j.name),
+        );
+        assert_eq!(reruns, [(TEST, rerun.clone())]);
+        let lines = summary_lines(&verdicts, &[], &reruns, &job_times::Times::default());
+        assert!(
+            lines.contains(&format!("  RERUN PASS x2: {} ({TEST})", rerun.test)),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.last().unwrap(),
+            "CI_JOB_RESULT: PASS (1 RERUN PASS x2, named above)"
+        );
+        let Verdict::Reused(from) = &verdicts[0].1 else {
+            panic!("{} was not reused", TEST);
+        };
+        assert!(
+            from.ends_with(", with 1 RERUN PASS x2: hylla-ingest::reingest_parity slow"),
+            "{from}"
+        );
+        assert_eq!(
+            receipt_reruns(&second.passed_by(&[TEST], &[]).unwrap()),
+            [named]
+        );
+    }
+
+    /// A job that passed by a rerun comes back with that test under its name, and the ledger
+    /// records it with the pass; with no ledger it still comes back. A failed job records nothing.
+    #[test]
+    fn a_job_passed_by_a_rerun_is_named_and_recorded_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let rerun = Rerun {
+            suite: "nextest".to_owned(),
+            test: "hylla-ingest::reingest_parity slow".to_owned(),
+        };
+        let plan = || vec![(job("lint").unwrap(), None), (job(TEST).unwrap(), None)];
+        let run = |j: &'static Job| match j.name {
+            TEST => (Verdict::Pass, vec![rerun.clone()]),
+            _ => (Verdict::Pass, Vec::new()),
+        };
+        let mut first = ledger(d.path(), ('a', 'b', "t"), true, false);
+        let (_, named) = job_verdicts_recording(plan(), false, Some(&mut first), run);
+        assert_eq!(named, [(TEST, rerun.clone())]);
+        let mut second = ledger(d.path(), ('a', 'b', "t"), true, false);
+        assert_eq!(
+            second.reuse(TEST).unwrap().reruns,
+            std::slice::from_ref(&rerun)
+        );
+        assert!(second.reuse("lint").unwrap().reruns.is_empty());
+        let (_, named) = job_verdicts_recording(plan(), false, None, run);
+        assert_eq!(named, [(TEST, rerun.clone())]);
+        let mut red = ledger(d.path(), ('c', 'b', "t"), true, false);
+        let (_, named) = job_verdicts_recording(plan(), true, Some(&mut red), |j| match j.name {
+            TEST => (Verdict::Fail("x".into()), vec![rerun.clone()]),
+            _ => (Verdict::Pass, Vec::new()),
+        });
+        assert_eq!(
+            named,
+            [(TEST, rerun)],
+            "a red job still names what it reran"
+        );
+        assert!(!recorded(d.path(), 'c', 'b').contains(&TEST.to_owned()));
+    }
+
+    /// Only the gate's profile writes the JUnit report a rerun reads, so a plain run leaves no
+    /// report file in a checkout. Outside the gate's checkout a failed step finds no report and
+    /// fails as it did before.
+    #[test]
+    fn only_the_gate_profile_writes_the_junit_report_a_rerun_reads() {
+        let config = read_toml(&root().join(".config/nextest.toml")).unwrap();
+        let profiles = config["profile"].as_table().unwrap();
+        assert_eq!(
+            profiles["gate"]["junit"]["path"].as_str(),
+            Some("junit.xml")
+        );
+        for (name, p) in profiles.iter().filter(|(n, _)| *n != "gate") {
+            assert!(
+                p.get("junit").is_none(),
+                "{name} declares its own JUnit report"
+            );
+        }
+        for gate in [true, false] {
+            let checkout = gate_checkout::tests::checkout(gate);
+            let profile = if gate { "gate" } else { "default" };
+            assert_eq!(
+                reruns::nextest_junit(checkout.path()),
+                checkout
+                    .path()
+                    .join(format!("target/nextest/{profile}/junit.xml"))
+            );
+        }
     }
 
     /// A ledger in `dir` keyed by a tree and base of one repeated hex digit each. `moved` makes
@@ -2974,13 +4230,14 @@ pub(crate) mod tests {
             })
             .collect();
         let mut ran = Vec::new();
-        let verdicts = job_verdicts_recording(plan, keep_going, Some(ledger), |j| {
+        let (verdicts, _) = job_verdicts_recording(plan, keep_going, Some(ledger), |j| {
             ran.push(j.name);
-            if red.contains(&j.name) {
+            let verdict = if red.contains(&j.name) {
                 Verdict::Fail("red".into())
             } else {
                 Verdict::Pass
-            }
+            };
+            (verdict, Vec::new())
         });
         (ran, verdicts)
     }
@@ -3021,7 +4278,7 @@ pub(crate) mod tests {
         };
         assert!(from.contains(&first_run) && from.contains("UTC"), "{from}");
         assert!(
-            report(&got, &Default::default()).is_ok(),
+            report(&got, &[], &[], &Default::default()).is_ok(),
             "a reused job is a pass"
         );
         let reused: Vec<_> = second
@@ -3078,6 +4335,27 @@ pub(crate) mod tests {
         let (ran, _) = run_recording(&mut l, &jobs, true, &[]);
         assert_eq!(ran, [TEST], "only the job that failed runs again");
         assert_eq!(recorded(d.path(), 'a', 'b'), ["lint", E2E, TEST]);
+    }
+
+    /// A quick check reused from the ledger ends nothing under `--keep-going`, though it would be
+    /// red if it ran: only a real FAIL ends the run.
+    #[test]
+    fn a_reused_quick_job_ends_nothing_under_keep_going() {
+        let d = tempfile::tempdir().unwrap();
+        let key = ('a', 'b', "t");
+        let jobs = ["lint", TEST];
+        run_recording(
+            &mut ledger(d.path(), key, true, false),
+            &jobs,
+            false,
+            &[TEST],
+        );
+        assert_eq!(recorded(d.path(), 'a', 'b'), ["lint"]);
+
+        let mut l = ledger(d.path(), key, true, false);
+        let (ran, got) = run_recording(&mut l, &jobs, true, &["lint", TEST]);
+        assert_eq!(ran, [TEST]);
+        assert_eq!(words(&got), [("lint", "REUSED"), (TEST, "FAIL")]);
     }
 
     /// Another tree, base or fingerprint is another key and reuses nothing; `--no-reuse` runs
@@ -3202,7 +4480,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pass_without_required_pdfium_is_not_reused_once_it_is_required() {
         let d = tempfile::tempdir().unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let plan = gate_map::plan(&pkgs, &[]);
         let open = |required: Option<&str>| {
             let var = |key: &str| {
@@ -3275,7 +4553,7 @@ pub(crate) mod tests {
 
         let mut l = open(&before);
         let path = l
-            .record("lint", RealPass(()))
+            .record("lint", RealPass(()), &[])
             .unwrap()
             .expect("a clean pass");
         assert_eq!(
@@ -3288,12 +4566,12 @@ pub(crate) mod tests {
             )
         );
         std::fs::write(root.join("a.txt"), "dirty").unwrap();
-        assert_eq!(l.record(TEST, RealPass(())).unwrap(), None);
+        assert_eq!(l.record(TEST, RealPass(()), &[]).unwrap(), None);
         git(&["checkout", "--", "a.txt"]);
         let mut again = open(&before);
         assert!(again.reuse("lint").is_some());
         assert!(again.reuse(TEST).is_none(), "a dirty pass was recorded");
-        again.record(TEST, RealPass(())).unwrap().unwrap();
+        again.record(TEST, RealPass(()), &[]).unwrap().unwrap();
 
         let reuse = RecipeReuse {
             scope: serde_json::json!({"merge_base": before["base"]}),
@@ -3551,7 +4829,7 @@ pub(crate) mod tests {
         std::fs::write(root.join("README.md"), "changed receipt fixture\n").unwrap();
         git(&["commit", "-qam", "changed fixture"]);
         let before = crate::gate_stamp::completion_identity(root).unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
         assert_eq!(files, vec!["README.md"]);
         let decisions = gate_map::local_decisions(&plan, &Default::default(), None);
@@ -3728,7 +5006,7 @@ pub(crate) mod tests {
         git(&["config", "core.excludesFile", "/dev/null"]);
         std::fs::write(root.join(".git/info/exclude"), "app/node_modules/\n").unwrap();
         let before = crate::gate_stamp::completion_identity(root).unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
         assert_eq!(files, ["app/src/App.tsx"]);
         let (selected, _) = partition(&plan);
@@ -3764,6 +5042,7 @@ pub(crate) mod tests {
             };
             let result = run_jobs_reusing_with(
                 root,
+                &[],
                 &jobs,
                 &[],
                 &|step| matches!(&step.action, Action::Cmd { .. }),
@@ -3775,6 +5054,7 @@ pub(crate) mod tests {
                 Some(&mut reuse),
                 None,
                 false,
+                None,
             );
             (result, dispatched)
         };
@@ -3854,6 +5134,7 @@ pub(crate) mod tests {
         };
         let results = run_jobs_reusing_with(
             root,
+            &[],
             &jobs,
             &[],
             &|step| matches!(&step.action, Action::Cmd { .. }),
@@ -3865,6 +5146,7 @@ pub(crate) mod tests {
             Some(&mut reuse),
             Some(&mut ledger),
             false,
+            None,
         )
         .unwrap();
         let Verdict::Reused(from) = &results[0].1 else {
@@ -3908,6 +5190,7 @@ pub(crate) mod tests {
         };
         let results = run_jobs_reusing_with(
             root,
+            &[],
             &jobs,
             &[],
             &|step| {
@@ -3919,6 +5202,7 @@ pub(crate) mod tests {
             Some(&mut reuse),
             None,
             false,
+            None,
         )
         .unwrap();
         assert_eq!(reuse.reused.len(), expected.len());
@@ -3935,6 +5219,7 @@ pub(crate) mod tests {
         // Missing output must still fail the real internal asset check after reuse.
         let failed = run_jobs_reusing_with(
             root,
+            &[],
             &jobs,
             &[],
             &|step| step.label != "licence lists current",
@@ -3943,6 +5228,7 @@ pub(crate) mod tests {
             Some(&mut reuse),
             None,
             false,
+            None,
         );
         assert!(
             failed.is_err(),
@@ -3952,6 +5238,7 @@ pub(crate) mod tests {
         assert!(
             run_jobs_reusing_with(
                 root,
+                &[],
                 &jobs,
                 &[],
                 &|_| false,
@@ -3960,6 +5247,7 @@ pub(crate) mod tests {
                 Some(&mut reuse),
                 None,
                 false,
+                None,
             )
             .is_err(),
             "empty filtering passed"
@@ -4036,7 +5324,7 @@ pub(crate) mod tests {
             );
             if !foundation_runs {
                 assert_eq!(packages, "hylla-build-clean xtask");
-                let filter = gate_map::package_filterset(&["hylla-build-clean", "xtask"]).unwrap();
+                let filter = gate_map::gate_filterset(&["hylla-build-clean", "xtask"]);
                 assert!(labels.iter().any(|s| s.contains(&format!("-E {filter}"))));
                 assert!(
                     !labels
@@ -4100,17 +5388,221 @@ pub(crate) mod tests {
     }
 
     /// A front-end change no workspace crate reads runs every lint guard, since each reads the
-    /// whole tree, and drops only lint's workspace clippy and rustdoc check.
+    /// whole tree, and drops only lint's workspace clippy and rustdoc check and the secret guard's
+    /// suite, whose inputs it leaves alone.
     #[test]
     fn changed_lint_drops_only_the_workspace_builds_for_a_front_end_change() {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let suite = secret_guard_suite(&root()).label;
         let want: Vec<String> = steps(job("lint").unwrap(), &root())
             .into_iter()
-            .filter(|s| !is_workspace_build(s))
+            .filter(|s| !is_workspace_build(s) && s.label != suite)
             .map(|s| s.label)
             .collect();
         assert_eq!(changed_lint_labels(&pkgs, &FRONT_END_CHANGE), want);
         assert!(selected_jobs(&pkgs, &FRONT_END_CHANGE).contains(&"lint"));
+    }
+
+    /// The secret guard's suite as lint runs it, and the lint labels a merge run keeps for
+    /// `files`.
+    fn secret_guard_selection(files: &[&str]) -> (String, Vec<String>) {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        (
+            secret_guard_suite(&root()).label,
+            changed_lint_labels(&pkgs, files),
+        )
+    }
+
+    /// A merge run whose change touches none of the secret guard's inputs leaves its suite out,
+    /// and only that suite: every other hook suite still runs.
+    #[test]
+    fn changed_lint_leaves_the_secret_guard_suite_out_when_none_of_its_inputs_changed() {
+        let (suite, labels) = secret_guard_selection(&FRONT_END_CHANGE);
+        assert_eq!(suite, "python3 -B .claude/hooks/secret_guard_test.py");
+        assert!(!labels.contains(&suite), "{labels:?}");
+        for other in HOOK_GUARD_SUITES {
+            let want = format!("python3 -B {other}");
+            assert!(labels.contains(&want), "{other} left out: {labels:?}");
+        }
+        let (_, labels) = secret_guard_selection(&[".claude/hooks/signal_guard.py"]);
+        assert!(!labels.contains(&suite), "{labels:?}");
+    }
+
+    /// A change to any one input runs the suite: the suite, the guard, the parser, the selection
+    /// code with the Python pin, the gate map and the pinned interpreter's finder.
+    #[test]
+    fn changed_lint_runs_the_secret_guard_suite_when_any_one_input_changed() {
+        for input in SECRET_GUARD_INPUTS {
+            let (suite, labels) = secret_guard_selection(&[input]);
+            assert!(labels.contains(&suite), "{input}: {labels:?}");
+            let (_, labels) = secret_guard_selection(&[FRONT_END_CHANGE[0], input]);
+            assert!(
+                labels.contains(&suite),
+                "{input} beside a front-end file: {labels:?}"
+            );
+        }
+    }
+
+    /// The code that decides the skip, and holds the Python pin, is itself an input: a change to
+    /// the judge runs the judged.
+    #[test]
+    fn changed_lint_runs_the_secret_guard_suite_when_the_selection_code_changed() {
+        assert!(SECRET_GUARD_INPUTS.contains(&"xtask/src/ci_job.rs"));
+        assert!(
+            std::fs::read_to_string(root().join("xtask/src/ci_job.rs"))
+                .unwrap()
+                .contains(&format!("\"{PYTHON_PIN}\"")),
+            "the pin moved out of ci_job.rs, so the inputs no longer cover it"
+        );
+        let (suite, labels) = secret_guard_selection(&["xtask/src/ci_job.rs"]);
+        assert!(labels.contains(&suite), "{labels:?}");
+    }
+
+    /// A plain `ci-job lint`, release-check and the nightly have no selection, and `changed` with
+    /// no base plans everything: each runs the suite.
+    #[test]
+    fn the_secret_guard_suite_runs_with_no_base() {
+        let lint = job("lint").unwrap();
+        let suite = secret_guard_suite(&root()).label;
+        assert!(steps(lint, &root()).iter().any(|s| s.label == suite));
+        assert!(steps_not_selected(lint, None).is_empty());
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let (_, files, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        assert!(files.is_empty());
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let selection = mapped(&packages, &plan);
+        assert!(selection.secret_guard_inputs);
+        assert!(
+            steps_with_packages(lint, &root(), Some(&selection))
+                .iter()
+                .any(|s| s.label == suite)
+        );
+    }
+
+    /// A left-out step is named NOT SELECTED with its reason under its job, and the token does
+    /// not change.
+    #[test]
+    fn a_left_out_step_is_named_not_selected_in_the_summary() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let files: Vec<String> = FRONT_END_CHANGE.iter().map(|s| s.to_string()).collect();
+        let plan = gate_map::plan(&pkgs, &files);
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let selection = mapped(&packages, &plan);
+        let jobs = [job("lint").unwrap(), job(TEST).unwrap()];
+        let left_out = not_selected_step_lines(jobs, Some(&selection));
+        assert_eq!(
+            left_out,
+            [(
+                "lint: python3 -B .claude/hooks/secret_guard_test.py".to_owned(),
+                format!(
+                    "none of its inputs changed: {}",
+                    SECRET_GUARD_INPUTS.join(", ")
+                )
+            )]
+        );
+        assert!(not_selected_step_lines(jobs, None).is_empty());
+        let times = job_times::Times::default();
+        let results = [("lint", Verdict::Pass)];
+        let lines = summary_lines(&results, &left_out, &[], &times);
+        assert_eq!(
+            lines[1],
+            "  NOT SELECTED            lint: python3 -B .claude/hooks/secret_guard_test.py — \
+             none of its inputs changed: .claude/hooks/secret_guard_test.py, \
+             .claude/hooks/secret_guard.py, .claude/hooks/shell_words.py, xtask/src/ci_job.rs, \
+             xtask/src/gate_map.rs, xtask/src/pinned_python.rs"
+        );
+        assert_eq!(lines.last().unwrap(), "CI_JOB_RESULT: PASS");
+    }
+
+    /// A merge run of a front-end change never sends the secret guard's suite to the runner, and
+    /// its summary names the suite NOT SELECTED. Another hook suite is sent: the control that the
+    /// suites the pinned CPython runs reach the runner at all, so this needs that interpreter.
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_run_never_sends_the_left_out_secret_guard_suite_and_names_it_in_the_summary() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let root = root();
+        let pkgs = gate_map::Packages::load(&root).unwrap();
+        let files: Vec<String> = FRONT_END_CHANGE.iter().map(|s| s.to_string()).collect();
+        let plan = gate_map::plan(&pkgs, &files);
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let selection = mapped(&packages, &plan);
+        let mut dispatched = Vec::new();
+        let mut status = |c: &mut Command| {
+            dispatched.push(command_words(c));
+            Ok(std::process::ExitStatus::from_raw(0))
+        };
+        // Each probe that reads a report gets the one it looks for; any other is an interpreter
+        // asked for its version, which answers the pin.
+        let mut output = |c: &mut Command| {
+            let words = command_words(c);
+            let report = match words.get(1).map(String::as_str) {
+                Some("fmt") => "rustfmt 1".to_owned(),
+                Some("clippy") => "clippy 1".to_owned(),
+                Some("shear") => "Version: 1.14.1".to_owned(),
+                _ => format!("{PYTHON_PIN}\n{}", words[0]),
+            };
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: report.into_bytes(),
+                stderr: Vec::new(),
+            })
+        };
+        let run = run_jobs_summarised(
+            &root,
+            &[],
+            &[job("lint").unwrap()],
+            &[],
+            &|s| matches!(s.action, Action::Cmd { .. }),
+            Some(&selection),
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let verdicts: Vec<(&str, &str)> = run.results.iter().map(|(n, v)| (*n, word(v))).collect();
+        assert_eq!(verdicts, [("lint", "PASS")]);
+        let sent = |suite: &str| {
+            dispatched
+                .iter()
+                .any(|w| w.last().map(String::as_str) == Some(suite))
+        };
+        assert!(!sent(SECRET_GUARD_SUITE), "{dispatched:?}");
+        assert!(sent(".claude/hooks/fail_closed_test.py"), "{dispatched:?}");
+        let want = job_times::job_line(
+            "NOT SELECTED",
+            "",
+            &format!("lint: {}", secret_guard_suite(&root).label),
+            Some(&format!(
+                "none of its inputs changed: {}",
+                SECRET_GUARD_INPUTS.join(", ")
+            )),
+        );
+        let lines = summary_lines(&run.results, &run.left_out, &run.reruns, &run.times);
+        assert!(lines.contains(&want), "{lines:?}");
+    }
+
+    /// The hook files the input audit allows are the hook files the skip watches.
+    #[test]
+    fn the_input_audit_names_the_hook_inputs_the_skip_watches() {
+        let audit =
+            std::fs::read_to_string(root().join(".claude/hooks/secret_guard_inputs_test.py"))
+                .unwrap();
+        let line = audit
+            .lines()
+            .find(|l| l.starts_with("INPUTS = ("))
+            .expect("the audit names its INPUTS on one line");
+        let named: BTreeSet<&str> = line.split('"').skip(1).step_by(2).collect();
+        let watched: BTreeSet<&str> = SECRET_GUARD_INPUTS
+            .iter()
+            .filter_map(|p| p.strip_prefix(".claude/hooks/"))
+            .collect();
+        assert_eq!(named, watched);
     }
 
     /// The desktop crate's link contract runs the `desktop-link` specs under vitest, and
@@ -4242,8 +5734,8 @@ pub(crate) mod tests {
         "all",
         "changed",
         LINT_NO_CLIPPY,
-        "pre-push",
         "release-check",
+        NIGHTLY,
         "list",
     ];
 
@@ -4264,7 +5756,7 @@ pub(crate) mod tests {
         test_job_steps(&root(), Some(scope), None, Some(gate_map::TEST_PARTITIONS))
     }
 
-    /// `cargo nextest run` and `root`'s profile, as a step's label starts (DL-771).
+    /// `cargo nextest run` and `root`'s profile, as a step's label starts.
     fn nextest_run_label(root: &Path) -> String {
         ["cargo", "nextest", "run"]
             .iter()
@@ -4318,14 +5810,16 @@ pub(crate) mod tests {
     }
 
     /// Every step of every job that runs nextest takes the checkout's profile: `gate` in the
-    /// gate's marked checkout, nothing (the capped `default`) in any other (DL-771). A new call
+    /// gate's marked checkout, nothing (the capped `default`) in any other. A new call
     /// site that builds its own arguments fails here in the marked checkout.
     #[test]
     fn every_nextest_run_takes_the_checkouts_profile() {
         for gate in [true, false] {
             let checkout = gate_checkout::tests::checkout(gate);
             let (mut runs, mut covered) = (0, 0);
-            for job in JOBS {
+            // The real-app job's steps follow the caller's places; its proof is checked below on
+            // places of the test's own.
+            for job in JOBS.iter().filter(|j| j.name != REAL_APP) {
                 for step in steps(job, checkout.path()) {
                     match nextest_call(&step) {
                         NextestCall::Run { profile } => {
@@ -4355,16 +5849,28 @@ pub(crate) mod tests {
                     }
                 }
             }
-            // `test` runs one, `tauri-suites` one per Tauri crate; `coverage` runs one under
-            // llvm-cov.
-            assert_eq!(runs, 1 + TAURI_MANIFESTS.len(), "gate {gate}");
+            // `test` runs one, `timing` one, `tauri-suites` one per Tauri crate; `coverage`
+            // runs one under llvm-cov.
+            assert_eq!(runs, 2 + TAURI_MANIFESTS.len(), "gate {gate}");
+            let places = real_app_test_places(checkout.path());
+            let proof: Vec<NextestCall> = real_app_steps(checkout.path(), &places)
+                .iter()
+                .map(nextest_call)
+                .filter(|c| matches!(c, NextestCall::Run { .. }))
+                .collect();
+            let want: Vec<String> = if gate {
+                vec!["--profile".to_owned(), "gate".to_owned()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(proof, [NextestCall::Run { profile: want }], "gate {gate}");
             assert_eq!(covered, 1, "gate {gate}");
         }
     }
 
     /// The gate's checkout runs every vitest project on every core through the environment;
     /// any other keeps the config's cap, whatever the shard. No run passes `--maxWorkers`: a
-    /// project's own config outranks it (DL-771).
+    /// project's own config outranks it.
     #[test]
     fn frontend_unit_takes_every_core_only_in_the_gate_checkout() {
         for gate in [true, false] {
@@ -4385,7 +5891,7 @@ pub(crate) mod tests {
                     let workers = env
                         .iter()
                         .find(|(k, _)| *k == gate_checkout::VITEST_WORKERS_ENV)
-                        .copied();
+                        .map(|(k, v)| (*k, v.as_str()));
                     assert_eq!(
                         workers,
                         gate.then_some((
@@ -4444,6 +5950,7 @@ pub(crate) mod tests {
                     output: &mut output,
                 },
                 &mut Vec::new(),
+                &mut Vec::new(),
             );
             assert_eq!(seen, [name == E2E], "{name} fails {fails}");
             assert_eq!(matches!(verdict, Verdict::Fail(_)), fails, "{name}");
@@ -4478,6 +5985,7 @@ pub(crate) mod tests {
                 status: &mut status,
                 output: &mut output,
             },
+            &mut Vec::new(),
             &mut Vec::new(),
         );
         let Verdict::Fail(text) = verdict else {
@@ -4525,6 +6033,7 @@ pub(crate) mod tests {
                     output: &mut output,
                 },
                 &mut Vec::new(),
+                &mut Vec::new(),
             );
             if runs {
                 assert!(matches!(verdict, Verdict::Pass), "{}", word(&verdict));
@@ -4542,6 +6051,106 @@ pub(crate) mod tests {
                 assert!(seen.is_empty(), "no step runs under another marker");
             }
             assert!(!mark.exists(), "the mark outlived the job");
+        }
+    }
+
+    #[test]
+    fn gate_e2e_children_take_the_checkout_target() {
+        let gate = gate_checkout::tests::checkout(true);
+        let root = gate.path();
+        let config = root.join(".hylla/cargo-build.toml");
+        let competing = root.join("sibling");
+        let expected = root.join("configured");
+        let inputs = || e2e_inputs(E2E, root, Some(competing.as_os_str()), None);
+        for text in [None, Some("[build]\ntarget-dir = '  '")] {
+            if let Some(text) = text {
+                std::fs::write(&config, text).unwrap();
+            }
+            let (target, marker) = inputs();
+            let verdict = run_job_steps(
+                root,
+                E2E,
+                target.as_deref(),
+                marker,
+                &[cmd(root, "observe", &[])],
+                &mut CommandRunner {
+                    status: &mut |_| panic!("no child without a configured target"),
+                    output: &mut |_| panic!("no output probe"),
+                },
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            assert!(
+                matches!(verdict, Verdict::Fail(text) if text.contains("cargo-build.toml") && text.contains("target-dir"))
+            );
+        }
+        std::fs::write(config, "[build]\ntarget-dir = 'configured'").unwrap();
+        let other_volume = tempfile::tempdir().unwrap();
+        let other_target = other_volume.path().join("build");
+        let configured_mark = root.join(gate_checkout::E2E_RUNNING_FILE);
+        let other_mark = other_volume.path().join(gate_checkout::E2E_RUNNING_FILE);
+        let (target, marker) = e2e_inputs(E2E, root, Some(other_target.as_os_str()), None);
+        let mut observed = false;
+        let verdict = run_job_steps(
+            root,
+            E2E,
+            target.as_deref(),
+            marker,
+            &[cmd(root, "observe", &[])],
+            &mut CommandRunner {
+                status: &mut |_| {
+                    assert!(configured_mark.is_file());
+                    assert!(!other_mark.exists());
+                    observed = true;
+                    Ok(std::process::ExitStatus::default())
+                },
+                output: &mut |_| panic!("no output probe"),
+            },
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        assert!(matches!(verdict, Verdict::Pass) && observed);
+        assert!(!configured_mark.exists());
+        let spec = "app/tests/e2e/zoom.spec.ts";
+        std::fs::create_dir_all(root.join("app/tests/e2e")).unwrap();
+        std::fs::write(root.join(spec), "").unwrap();
+        let mapped = gate_map::E2eSpecs::Specs([spec.to_owned()].into());
+        for mut steps in [
+            e2e_steps(root, None, E2eScope::PullRequest),
+            e2e_mapped_steps(root, None, &mapped).0,
+        ] {
+            steps.retain(|s| matches!(s.action, Action::Cmd { .. }));
+            let mut configs = Vec::new();
+            let mut status = |c: &mut Command| {
+                assert_eq!(
+                    c.get_envs()
+                        .find(|(key, _)| *key == "CARGO_TARGET_DIR")
+                        .and_then(|(_, value)| value),
+                    Some(expected.as_os_str())
+                );
+                if Path::new(c.get_program()).ends_with("playwright") {
+                    configs.push(c.get_args().nth(2).unwrap().to_string_lossy().into_owned());
+                }
+                Ok(std::process::ExitStatus::default())
+            };
+            let (target, marker) = inputs();
+            let verdict = run_job_steps(
+                root,
+                E2E,
+                target.as_deref(),
+                marker,
+                &steps,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut |_| panic!("no output probe"),
+                },
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            assert!(matches!(verdict, Verdict::Pass));
+            for config in [E2E_CONFIGS[0], E2E_SETUP_CONFIGS[0], E2E_SETUP_CONFIGS[1]] {
+                assert!(configs.iter().any(|seen| seen == config), "{configs:?}");
+            }
         }
     }
 
@@ -4599,6 +6208,7 @@ pub(crate) mod tests {
                     output: &mut output,
                 },
                 &mut Vec::new(),
+                &mut Vec::new(),
             );
             if runs {
                 assert!(matches!(verdict, Verdict::Pass), "{}", word(&verdict));
@@ -4627,7 +6237,7 @@ pub(crate) mod tests {
                 format!("cargo {}", TEST_BUILD.join(" ")),
                 format!(
                     "{} --locked --all-features --workspace --exclude \
-                     hylla-foundation --no-fail-fast",
+                     hylla-foundation -E not group(=timing) --no-fail-fast",
                     nextest_run_label(&root())
                 ),
                 "foundation known-red ratchet".to_owned(),
@@ -4657,7 +6267,10 @@ pub(crate) mod tests {
             ("--workspace", None),
             (
                 "mapeq hylla-search hylla-foundation",
-                Some("-E package(=mapeq) | package(=hylla-search) --no-tests=warn"),
+                Some(
+                    "-E (package(=mapeq) | package(=hylla-search)) & not group(=timing) \
+                     --no-tests=warn",
+                ),
             ),
         ] {
             let unsplit = test_labels(Some(scope));
@@ -4735,11 +6348,13 @@ pub(crate) mod tests {
             &root(),
             TEST,
             &steps,
+            None,
             &mut CommandRunner {
                 status: &mut Command::status,
                 output: &mut Command::output,
             },
             &mut took,
+            &mut Vec::new(),
         )
         .unwrap_err()
         .to_string();
@@ -4856,7 +6471,8 @@ pub(crate) mod tests {
                 format!("cargo {}", TEST_BUILD.join(" ")),
                 format!(
                     "{} --locked --all-features --workspace \
-                     -E package(=mapeq) | package(=hylla-search) --no-tests=warn --no-fail-fast",
+                     -E (package(=mapeq) | package(=hylla-search)) & not group(=timing) \
+                     --no-tests=warn --no-fail-fast",
                     nextest_run_label(&root())
                 ),
                 "tree leaks".to_owned(),
@@ -4869,8 +6485,9 @@ pub(crate) mod tests {
         // ratchet.
         let l = test_labels(Some("mapeq hylla-foundation"));
         assert!(
-            l.iter()
-                .any(|s| s.ends_with("-E package(=mapeq) --no-tests=warn --no-fail-fast")),
+            l.iter().any(|s| s.ends_with(
+                "-E (package(=mapeq)) & not group(=timing) --no-tests=warn --no-fail-fast"
+            )),
             "{l:?}"
         );
         assert!(
@@ -4959,7 +6576,49 @@ pub(crate) mod tests {
         assert_eq!(read, [["build", "-p", "x"]]);
     }
 
-    /// DL-676 item 3, DL-716 item 3: the full e2e job runs every config whole, every project,
+    /// The desktop app's release build unwinds on panic, so the session daemon it bundles outlives
+    /// a panic in one of its pieces. Its programs refuse to compile when panics abort, but no gate
+    /// job builds the app in release, so this test reads the manifest. It checks every profile
+    /// there, so a custom profile that inherits `release` is held too. It runs in the `test` job,
+    /// which a change to that manifest selects.
+    #[test]
+    fn the_desktop_release_build_unwinds_on_panic() {
+        let path = root().join("app/src-tauri/Cargo.toml");
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            aborting_profiles(&src),
+            Vec::<String>::new(),
+            "{}: these profiles set `panic = \"abort\"`, which ends the session daemon and \
+             every terminal at the first panic",
+            path.display()
+        );
+        let base = "[profile.release]\nstrip = true\n";
+        for (set, want) in [
+            ("panic = 'abort'\n", vec!["release"]),
+            ("panic   =\t\"abort\"\n", vec!["release"]),
+            ("# panic = \"abort\"\n", vec![]),
+            ("panic = \"unwind\"\n", vec![]),
+        ] {
+            assert_eq!(aborting_profiles(&format!("{base}{set}")), want, "{set:?}");
+        }
+        let custom = "[profile.dist]\ninherits = \"release\"\npanic = \"abort\"\n";
+        assert_eq!(aborting_profiles(custom), ["dist"]);
+    }
+
+    /// The names of the profiles in the manifest `src` that set `panic = "abort"`.
+    fn aborting_profiles(src: &str) -> Vec<String> {
+        let doc: toml::Table = src.parse().expect("the manifest parses");
+        let Some(profiles) = doc.get("profile").and_then(toml::Value::as_table) else {
+            return Vec::new();
+        };
+        profiles
+            .iter()
+            .filter(|(_, p)| p.get("panic").and_then(toml::Value::as_str) == Some("abort"))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The full e2e job runs every config whole, every project,
     /// with nothing narrowing the matrix, and one red run cannot hide another run.
     #[test]
     fn the_e2e_job_runs_the_whole_matrix_of_every_config() {
@@ -5117,7 +6776,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The full e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
+    /// The full e2e job is `pnpm test:e2e` run by xtask, so the two must name
     /// the same configs in the same order, with nothing narrowing the script's runs either: a
     /// config added to the script and not to [`E2E_CONFIGS`] would run locally and never on CI.
     #[test]
@@ -5466,7 +7125,7 @@ pub(crate) mod tests {
         assert_eq!(run("app/tests/e2e/backend.ts"), labels(E2E));
     }
 
-    /// The whole matrix still has a home (DL-716 item 3): `e2e-full`, registered to its own
+    /// The whole matrix still has a home: `e2e-full`, registered to its own
     /// workflow, off the push path, running exactly what `pnpm test:e2e` runs, split six ways.
     #[test]
     fn e2e_full_is_registered_off_the_push_path() {
@@ -5484,7 +7143,7 @@ pub(crate) mod tests {
     }
 
     /// The local gate's lint drops exactly lint's whole-workspace clippy and rustdoc check, which
-    /// it runs over the reached packages instead; hosted CI's lint keeps both.
+    /// it runs over the reached packages instead; `ci-job lint` keeps both.
     #[test]
     fn lint_no_clippy_drops_only_the_workspace_clippy_and_doc() {
         let all = steps(job("lint").unwrap(), &root());
@@ -5496,7 +7155,8 @@ pub(crate) mod tests {
         assert_eq!(
             dropped,
             [
-                "cargo clippy --all-targets --all-features --workspace -- -D warnings".to_owned(),
+                "cargo clippy --locked --all-targets --all-features --workspace -- -D warnings"
+                    .to_owned(),
                 format!(
                     "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo doc --locked --workspace \
                      --all-features --no-deps"
@@ -5504,7 +7164,7 @@ pub(crate) mod tests {
             ]
             .iter()
             .collect::<Vec<_>>(),
-            "the hosted lint job must keep its workspace clippy and its workspace rustdoc check"
+            "ci-job lint must keep its workspace clippy and its workspace rustdoc check"
         );
         let kept = all.iter().filter(|s| !is_workspace_build(s)).count();
         assert_eq!(kept + 2, all.len());
@@ -5601,7 +7261,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// DL-440, DL-675 item 2: a docs-only change runs no job at all; the security scans run
+    /// A docs-only change runs no job at all; the security scans run
     /// daily, whatever changed.
     #[test]
     fn a_docs_only_change_selects_no_job() {
@@ -5625,12 +7285,445 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Places of the test's own for the real-app job, inside `root`.
+    fn real_app_test_places(root: &Path) -> RealAppPlaces {
+        RealAppPlaces {
+            target: Some(root.join("volume/hylla-build-gate")),
+            scratch: Some(root.join("volume")),
+            shots: None,
+            flakes: None,
+        }
+    }
+
+    /// Every nextest run a gate round's test job makes leaves the timing group out: the whole
+    /// workspace, a hosted shard, the partitions `ci-job changed` runs, and a mapped scope.
+    #[test]
+    fn a_gate_test_run_leaves_the_timing_group_out() {
+        let off = format!("not group(={})", gate_map::OFF_GATE_GROUP);
+        let mut runs = 0;
+        for steps in [
+            test_steps(&root(), None, TestRuns::Whole),
+            test_steps(&root(), None, TestRuns::Shard(2, TEST_SHARDS)),
+            test_steps(&root(), None, TestRuns::Every(gate_map::TEST_PARTITIONS)),
+            changed_test_steps("mapeq hylla-search"),
+            changed_test_steps("--workspace"),
+        ] {
+            for s in steps {
+                if matches!(nextest_call(&s), NextestCall::Run { .. }) {
+                    runs += 1;
+                    assert!(s.label.contains(&off), "{}", s.label);
+                }
+            }
+        }
+        assert!(runs >= 4, "{runs} runs");
+    }
+
+    /// The timing job runs that one group by name, the build the test job makes first and the
+    /// leak check last. It is never part of a push, and it keeps nextest's refusal of a filter that
+    /// selects nothing.
+    #[test]
+    fn the_timing_job_runs_only_that_group_by_name() {
+        let j = job(TIMING).expect("the timing job is registered");
+        assert!(!j.per_push);
+        let s = steps(j, &root());
+        assert_eq!(s[0].label, format!("cargo {}", TEST_BUILD.join(" ")));
+        let runs: Vec<&Step> = s
+            .iter()
+            .filter(|s| matches!(nextest_call(s), NextestCall::Run { .. }))
+            .collect();
+        assert_eq!(
+            runs.len(),
+            1,
+            "{:?}",
+            s.iter().map(|s| &s.label).collect::<Vec<_>>()
+        );
+        let Action::Cmd { args, .. } = &runs[0].action else {
+            panic!("the run is a command");
+        };
+        let at = args.iter().position(|a| a == "-E").expect("a filterset");
+        assert_eq!(
+            args[at + 1],
+            format!("group(={})", gate_map::OFF_GATE_GROUP)
+        );
+        assert!(
+            !args.iter().any(|a| a.starts_with("--no-tests")),
+            "{args:?}"
+        );
+        assert_eq!(runs[0].report, Some(reruns::Reported::Nextest));
+        assert!(!per_push_jobs().iter().any(|j| j.name == TIMING));
+    }
+
+    /// `nightly` is a mode, not a job: it runs the real-app and timing jobs, each by name only,
+    /// and the usage names it.
+    #[test]
+    fn nightly_is_a_mode_that_runs_the_real_app_and_timing_jobs_by_name() {
+        assert!(MODES.contains(&NIGHTLY));
+        assert!(job(NIGHTLY).is_none());
+        assert_eq!(NIGHTLY_JOBS, [REAL_APP, TIMING]);
+        for name in NIGHTLY_JOBS {
+            let j = job(name).unwrap_or_else(|| panic!("{name} is registered"));
+            assert!(!j.per_push, "{name} runs by name only");
+            assert!(
+                CHECKOUT_JOBS.contains(&name),
+                "{name} holds the gate's checkout"
+            );
+        }
+        assert!(usage().contains(&format!("|{NIGHTLY}|")), "{}", usage());
+        assert_eq!(job(REAL_APP).unwrap().host, Host::MacOs);
+    }
+
+    /// The runs that hold the gate's checkout: `all`, `changed`, `release-check`, `nightly` and
+    /// each job of `CHECKOUT_JOBS` by name. Every other run holds nothing.
+    #[test]
+    fn only_the_runs_that_share_test_apps_or_build_folders_hold_the_gates_checkout() {
+        let holder = |words: &[&str]| {
+            checkout_holder(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>())
+        };
+        for name in [
+            "all",
+            "changed",
+            "release-check",
+            NIGHTLY,
+            REAL_APP,
+            TIMING,
+            E2E,
+            E2E_FULL,
+            "tauri-suites",
+        ] {
+            assert_eq!(
+                holder(&[name, KEEP_GOING]),
+                Some(format!("ci-job {name}")),
+                "{name}"
+            );
+        }
+        for other in [&["lint"][..], &["test"], &["list"], &["pre-push"], &[]] {
+            assert_eq!(holder(other), None, "{other:?}");
+        }
+    }
+
+    /// The run service's config refuses exactly the runs that hold the gate's checkout, so no
+    /// lane runs one through the heavy queue beside a gate round.
+    #[test]
+    fn the_heavy_queue_config_refuses_every_checkout_job() {
+        let refused = xtask::heavy_queue::config::EXCLUDED_CI_JOBS;
+        let names = JOBS
+            .iter()
+            .map(|job| job.name)
+            .chain(["all", "changed", "release-check"]);
+        for name in names.chain([NIGHTLY]).chain(CHECKOUT_JOBS).chain(refused) {
+            let holds = checkout_holder(&[name.to_string()]).is_some();
+            assert_eq!(
+                refused.contains(&name),
+                holds,
+                "{name}: refused {refused:?}"
+            );
+        }
+    }
+
+    /// A red real-app job does not stop the nightly: the timing job still runs its group after it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_red_real_app_job_still_lets_the_nightly_run_the_timing_job() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bin = root.join("app/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in ["tsc", "vite"] {
+            std::fs::write(bin.join(tool), "").unwrap();
+        }
+        let mut ran: Vec<(bool, String)> = Vec::new();
+        let mut status = |command: &mut Command| {
+            let line = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            // Every command of the real-app job fails; the timing job's pass.
+            let real_app = ["mkdir", "tsc", "vite", "gate-flakes", "policy_mint_board"]
+                .iter()
+                .any(|word| line.contains(word));
+            ran.push((real_app, line));
+            Ok(std::process::ExitStatus::from_raw(if real_app {
+                256
+            } else {
+                0
+            }))
+        };
+        let result = run_nightly_jobs(
+            root,
+            &|s| matches!(s.action, Action::Cmd { .. }) || s.label == "real-app places",
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut |_| panic!("no nightly job has an output probe"),
+            },
+            None,
+        );
+        assert!(result.is_err(), "a red real-app job is a red nightly");
+        let group = format!("-E group(={TIMING})");
+        let timing = ran
+            .iter()
+            .position(|(_, line)| line.contains(&group))
+            .unwrap_or_else(|| panic!("the timing job never ran its group: {ran:?}"));
+        assert!(
+            ran[..timing].iter().all(|(real_app, line)| *real_app
+                || line.ends_with("nextest --version")
+                || line.contains("--no-run")),
+            "{ran:?}"
+        );
+    }
+
+    /// The real-app job keeps the newest ten of its own flake ledgers and removes only folders of
+    /// that exact name shape, directly in `gate-flakes`.
+    #[test]
+    fn the_real_app_job_keeps_its_newest_ten_own_ledgers() {
+        let dir = tempfile::tempdir().unwrap();
+        let flakes = dir.path().join("gate-flakes");
+        for n in 0..12u64 {
+            std::fs::create_dir_all(flakes.join(format!("{REAL_APP}-{}-7", 1_000 + n))).unwrap();
+        }
+        let others = [
+            "real-app-x-1",
+            "real-app-5",
+            "real-app-1-2-3",
+            "round",
+            "real-app--1",
+        ];
+        for name in others {
+            std::fs::create_dir_all(flakes.join(name)).unwrap();
+        }
+        std::fs::write(flakes.join("real-app-1-1"), "a file").unwrap();
+        std::fs::create_dir_all(flakes.join("round/real-app-1-1")).unwrap();
+        prune_real_app_ledgers(&flakes, KEEP_REAL_APP_LEDGERS).unwrap();
+        for n in 0..12u64 {
+            assert_eq!(
+                flakes.join(format!("{REAL_APP}-{}-7", 1_000 + n)).is_dir(),
+                n >= 2,
+                "{n}"
+            );
+        }
+        for name in others {
+            assert!(flakes.join(name).is_dir(), "{name}");
+        }
+        assert!(flakes.join("real-app-1-1").is_file());
+        assert!(flakes.join("round/real-app-1-1").is_dir());
+        assert_eq!(real_app_ledger_name("real-app-17-42"), Some((17, 42)));
+        prune_real_app_ledgers(&dir.path().join("none"), 1).unwrap();
+    }
+
+    /// The real-app job runs the whole real-app filter through `gate-flakes`, whatever changed: its
+    /// steps take no plan. The front end is built first from `app/node_modules/.bin`, the Tauri
+    /// crate builds in the build folder's `-tauri` sibling, the app host's proof runs beside the
+    /// suites, and the leak check is last.
+    #[test]
+    fn the_real_app_job_runs_the_whole_filter_whatever_changed() {
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path();
+        let places = real_app_test_places(root);
+        let target = places.target.clone().unwrap();
+        let tauri = sibling_target_dir(target.clone().into_os_string(), "-tauri");
+        let s = real_app_steps(root, &places);
+        let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
+        let shots = root.join("volume/hylla-evidence-exit-failure/hylla-build-gate");
+        assert_eq!(
+            labels[0],
+            format!("mkdir -p {}", shots.display()),
+            "{labels:?}"
+        );
+        let bin = root.join("app/node_modules/.bin");
+        assert_eq!(
+            labels[1],
+            format!("{} ", bin.join("tsc").display()),
+            "{labels:?}"
+        );
+        assert_eq!(
+            labels[2],
+            format!("{} build", bin.join("vite").display()),
+            "{labels:?}"
+        );
+        let suites: Vec<&Step> = s
+            .iter()
+            .filter(|s| s.label.contains(" gate-flakes real-app "))
+            .collect();
+        assert_eq!(suites.len(), 1, "{labels:?}");
+        let suite = suites[0];
+        assert!(
+            suite
+                .label
+                .contains(&format!("--filter {} ", gate_map::REAL_APP_FILTER)),
+            "{}",
+            suite.label
+        );
+        assert!(
+            suite
+                .label
+                .contains(&format!("--keep-in {} ", root.join("volume").display()))
+        );
+        assert!(
+            suite
+                .label
+                .contains("--features wdio,tauri/custom-protocol --run-ignored only")
+        );
+        let Action::Cmd {
+            target_dir, env, ..
+        } = &suite.action
+        else {
+            panic!("the suites run a command");
+        };
+        assert_eq!(target_dir.as_deref(), Some(tauri.as_path()));
+        let app_bin = tauri.join("debug/hylla-app").to_string_lossy().into_owned();
+        assert!(env.contains(&(REALAPP_BIN, app_bin.clone())), "{env:?}");
+        assert!(
+            env.contains(&(REALAPP_SHOT_DIR, shots.to_string_lossy().into_owned())),
+            "{env:?}"
+        );
+        let policy: Vec<&Step> = s
+            .iter()
+            .filter(|s| {
+                s.label
+                    .contains("--test policy_mint_board --run-ignored only")
+            })
+            .collect();
+        assert_eq!(policy.len(), 1, "{labels:?}");
+        assert!(
+            policy[0]
+                .label
+                .contains("test(=the_app_host_serves_the_board_gate_and_channel)")
+        );
+        let Action::Cmd {
+            target_dir, env, ..
+        } = &policy[0].action
+        else {
+            panic!("the proof runs a command");
+        };
+        assert_eq!(target_dir.as_deref(), Some(target.as_path()));
+        assert!(env.contains(&(POLICY_APP_BIN, app_bin)), "{env:?}");
+        assert!(suite.independent && policy[0].independent);
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains(" gate-flakes note --run ")),
+            "{labels:?}"
+        );
+        assert_eq!(labels.last(), Some(&"tree leaks"));
+        // A gate round's own ledger: the job writes into it and leaves the note to the round.
+        let round = RealAppPlaces {
+            flakes: Some(root.join("round-flakes")),
+            ..places
+        };
+        let l: Vec<String> = real_app_steps(root, &round)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert!(
+            l.iter()
+                .any(|l| l.contains(&format!("--run {} ", root.join("round-flakes").display())))
+        );
+        assert!(!l.iter().any(|l| l.contains(" gate-flakes note ")), "{l:?}");
+    }
+
+    /// Without a build folder or a scratch root the real-app job runs only its refusal, which
+    /// names both.
+    #[test]
+    fn the_real_app_job_refuses_without_its_places() {
+        let root = root();
+        for places in [
+            RealAppPlaces::default(),
+            RealAppPlaces {
+                scratch: None,
+                ..real_app_test_places(&root)
+            },
+            RealAppPlaces {
+                target: None,
+                ..real_app_test_places(&root)
+            },
+        ] {
+            let s = real_app_steps(&root, &places);
+            assert_eq!(s.len(), 1, "{places:?}");
+            assert!(
+                matches!(s[0].action, Action::Task(f) if std::ptr::fn_addr_eq(
+                    f,
+                    real_app_refused as fn(&Path) -> Result<()>
+                ))
+            );
+        }
+        let e = real_app_refused(&root).unwrap_err().to_string();
+        assert!(
+            e.contains("CARGO_TARGET_DIR") && e.contains("CASCADE_SCRATCH_ROOT"),
+            "{e}"
+        );
+    }
+
+    /// The nightly names exactly what it tests: the commit, the branch or detached, a clean or
+    /// dirty tree, and how many files differ from `origin/main`, unknown with none. Outside a
+    /// repository it fails.
+    #[test]
+    fn the_nightly_names_exactly_what_it_tested() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let line = |head: &str, branch: &str, tree: &str, differ: &str| {
+            format!(
+                "NIGHTLY_HEAD: {head}; branch: {branch}; tree: {tree}; files differing from \
+                 origin/main: {differ}"
+            )
+        };
+        assert!(nightly_head(root).is_err(), "no repository, no head");
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let one = git(&["rev-parse", "HEAD"]);
+        let branch = git(&["symbolic-ref", "--short", "HEAD"]);
+        assert_eq!(
+            nightly_head(root).unwrap(),
+            line(&one, &branch, "clean", "unknown")
+        );
+        git(&["update-ref", "refs/remotes/origin/main", &one]);
+        assert_eq!(
+            nightly_head(root).unwrap(),
+            line(&one, &branch, "clean", "0")
+        );
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        std::fs::write(root.join("b.txt"), "b").unwrap();
+        assert_eq!(
+            nightly_head(root).unwrap(),
+            line(&one, &branch, "dirty", "0")
+        );
+        git(&["add", "a.txt", "b.txt"]);
+        git(&["commit", "-q", "-m", "two"]);
+        let two = git(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            nightly_head(root).unwrap(),
+            line(&two, &branch, "clean", "2")
+        );
+        git(&["checkout", "-q", "--detach"]);
+        assert_eq!(
+            nightly_head(root).unwrap(),
+            line(&two, "detached", "clean", "2")
+        );
+    }
+
     /// Every job that runs a suite ends with the leak check, so a suite that wrote into the tree
     /// turns its job red. Checked by behaviour, so a step swapped for another function is as red
     /// as one deleted.
     #[test]
     fn every_suite_job_ends_with_the_tree_leak_check() {
-        for name in ["test", "tauri-suites", "coverage", E2E, E2E_FULL] {
+        for name in ["test", "tauri-suites", "coverage", E2E, E2E_FULL, TIMING] {
             let s = steps(job(name).unwrap(), &root());
             let last = s.last().unwrap_or_else(|| panic!("{name} runs nothing"));
             assert_eq!(
@@ -5650,25 +7743,388 @@ pub(crate) mod tests {
     #[test]
     fn lint_keeps_native_build_checks_with_retained_guard_suites() {
         let steps = lint_build_steps(&root());
-        assert_eq!(steps.len(), 4 + HOOK_GUARD_SUITES.len());
-        assert_eq!(steps[0].label, "cargo fmt --all -- --check");
-        let Action::Task(check) = &steps[0].action else {
-            panic!("formatting must use the native rustfmt proof");
+        assert_eq!(steps.len(), 3 + HOOK_GUARD_SUITES.len());
+        assert_eq!(
+            steps[0].label,
+            format!("cargo {}", WORKSPACE_CLIPPY.join(" "))
+        );
+        assert_eq!(
+            steps[1].label,
+            format!(
+                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
+                WORKSPACE_DOC.join(" ")
+            )
+        );
+    }
+
+    /// Every cargo workspace's formatting and lock file are checked before anything else lint
+    /// runs: the root's formatting by `--all`, each workspace-excluded crate's by its manifest, and
+    /// each lock file by a locked read of its manifest. All six run, and a red one fails lint.
+    #[test]
+    fn lint_checks_every_workspaces_format_and_lock_file_first() {
+        let read = "cargo metadata --locked --format-version 1 --manifest-path";
+        let first = first_steps();
+        let labels: Vec<&str> = first.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "cargo fmt --all -- --check".to_owned(),
+                manifest_fmt_label("mobile/src-tauri/Cargo.toml"),
+                manifest_fmt_label("app/src-tauri/Cargo.toml"),
+                format!("{read} Cargo.toml"),
+                format!("{read} mobile/src-tauri/Cargo.toml"),
+                format!("{read} app/src-tauri/Cargo.toml"),
+            ]
+        );
+        for m in workspace_excluded() {
+            assert!(
+                labels.contains(&manifest_fmt_label(&m).as_str()),
+                "{m}: {labels:?}"
+            );
+            assert!(
+                labels.contains(&format!("{read} {m}").as_str()),
+                "{m}: {labels:?}"
+            );
+        }
+        let lint = steps(job("lint").unwrap(), &root());
+        let lint_first: Vec<&str> = lint
+            .iter()
+            .map(|s| s.label.as_str())
+            .take(first.len())
+            .collect();
+        assert_eq!(lint_first, labels);
+        for step in &lint[..first.len()] {
+            assert!(
+                matches!(step.action, Action::Task(_)),
+                "{}: a check behind its own proof",
+                step.label
+            );
+            assert!(
+                step.independent,
+                "{}: a red one must not hide the others",
+                step.label
+            );
+        }
+        let Action::Task(check) = &lint[0].action else {
+            unreachable!("checked above");
         };
         assert!(std::ptr::fn_addr_eq(
             *check,
             fmt_gate::check as fn(&Path) -> Result<()>
         ));
+    }
+
+    /// The program and arguments a fake runner was handed.
+    #[cfg(unix)]
+    fn command_words(c: &Command) -> Vec<String> {
+        std::iter::once(c.get_program())
+            .chain(c.get_args())
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The words of a first step that runs nothing real: a fake runner judges it by them.
+    #[cfg(unix)]
+    const FIRST_STAND_IN: [&str; 4] = ["cargo", "fmt", "--check", "stand-in"];
+
+    #[cfg(unix)]
+    fn first_stand_in(root: &Path) -> Step {
+        cmd(root, FIRST_STAND_IN[0], &FIRST_STAND_IN[1..])
+    }
+
+    /// The first steps run before every planned job, whatever the plan holds: two jobs, or one
+    /// late job selected in a multi-job run (a single job by name gets no first steps). A job step
+    /// a first step already ran does not run again.
+    #[cfg(unix)]
+    #[test]
+    fn the_first_steps_run_before_every_job_of_a_multi_job_run_even_when_one_late_job_is_selected()
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let stand_in: Vec<String> = FIRST_STAND_IN.iter().map(|w| (*w).to_owned()).collect();
+        let test_build: Vec<String> = std::iter::once("cargo")
+            .chain(TEST_BUILD)
+            .map(str::to_owned)
+            .collect();
+        for plan in [vec!["deps-security", CACHE_WARM], vec![CACHE_WARM]] {
+            let jobs: Vec<&'static Job> = plan.iter().map(|n| job(n).unwrap()).collect();
+            let first = [first_stand_in(root), cmd(root, "cargo", &TEST_BUILD)];
+            let mut dispatched = Vec::new();
+            let mut status = |c: &mut Command| {
+                let words = command_words(c);
+                if words.last().map(String::as_str) != Some("--version") {
+                    dispatched.push(words);
+                }
+                Ok(std::process::ExitStatus::from_raw(0))
+            };
+            let results = run_jobs_reusing_with(
+                root,
+                &first,
+                &jobs,
+                &[],
+                &|s| matches!(s.action, Action::Cmd { .. }),
+                None,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut |_| panic!("no output probe"),
+                },
+                None,
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+            assert_eq!(dispatched[0], stand_in, "{plan:?}: {dispatched:?}");
+            assert_eq!(dispatched[1], test_build, "{plan:?}: {dispatched:?}");
+            assert_eq!(
+                dispatched.iter().filter(|w| **w == test_build).count(),
+                1,
+                "{plan:?}: a first step ran twice: {dispatched:?}"
+            );
+            let got: Vec<(&str, &str)> =
+                results.iter().map(|(n, v)| (n.as_str(), word(v))).collect();
+            let mut want = vec![(FIRST_STEPS, "PASS")];
+            want.extend(plan.iter().map(|n| (*n, "PASS")));
+            assert_eq!(got, want);
+        }
+    }
+
+    /// What [`run_with_red`] returns: the run's result, and every command it dispatched.
+    #[cfg(unix)]
+    type RedRun = (Result<Vec<(String, Verdict)>>, Vec<Vec<String>>);
+
+    /// The fake runner of the tests below: it runs `jobs` (`deps-security` and `cache-warm` when
+    /// `None`), `red` exits 1, every other command passes, and each command but a tool's
+    /// version probe is recorded.
+    #[cfg(unix)]
+    fn run_with_red(
+        root: &Path,
+        jobs: Option<&[&'static Job]>,
+        red: &dyn Fn(&[String]) -> bool,
+        keep_going: bool,
+    ) -> RedRun {
+        use std::os::unix::process::ExitStatusExt as _;
+        let round = job_log::Round::open(root, "changed").expect("a temp root is logged");
+        let both = [job("deps-security").unwrap(), job(CACHE_WARM).unwrap()];
+        let jobs = jobs.unwrap_or(&both);
+        let mut dispatched = Vec::new();
+        let mut status = |c: &mut Command| {
+            let words = command_words(c);
+            if words.last().map(String::as_str) == Some("--version") {
+                return Ok(std::process::ExitStatus::from_raw(0));
+            }
+            let code = if red(words.as_slice()) { 1 << 8 } else { 0 };
+            dispatched.push(words);
+            Ok(std::process::ExitStatus::from_raw(code))
+        };
+        let result = run_jobs_reusing_with(
+            root,
+            &[first_stand_in(root)],
+            jobs,
+            &[],
+            &|s| matches!(s.action, Action::Cmd { .. }),
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut |_| panic!("no output probe"),
+            },
+            None,
+            None,
+            keep_going,
+            Some(&round),
+        );
+        (result, dispatched)
+    }
+
+    /// Each gate log line's job and result word.
+    #[cfg(unix)]
+    fn logged_results(root: &Path) -> Vec<(String, String)> {
+        gate_log_lines(root)
+            .iter()
+            .map(|l| {
+                let field = |k: &str| l[k].as_str().unwrap().to_owned();
+                (field("job"), field("result"))
+            })
+            .collect()
+    }
+
+    /// A red first step ends the run at once, `--keep-going` included: no job starts, every
+    /// planned job is NOT RUN, and the run fails. Every first step runs, a red one included.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_first_step_ends_the_run_even_under_keep_going() {
+        let d = log_fixture();
+        let (result, dispatched) =
+            run_with_red(d.path(), None, &|w| w.iter().any(|a| a == "stand-in"), true);
+        let Err(e) = result else {
+            panic!("a red first step passed the run");
+        };
+        assert_eq!(e.to_string(), "1 ci-job(s) failed");
         assert_eq!(
-            steps[1].label,
-            format!("cargo {}", WORKSPACE_CLIPPY.join(" "))
+            dispatched.len(),
+            1,
+            "only the first step ran: {dispatched:?}"
+        );
+        let s = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            logged_results(d.path()),
+            [
+                s(FIRST_STEPS, "fail"),
+                s("deps-security", "not-run"),
+                s(CACHE_WARM, "not-run"),
+            ]
+        );
+        let why = gate_log_lines(d.path())[1]["why"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            why.starts_with(FIRST_STEPS) && why.contains(KEEP_GOING),
+            "{why}"
+        );
+    }
+
+    /// A red first step does not hide the first steps after it: all six run, and every job is
+    /// NOT RUN.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_first_step_does_not_hide_the_next_one_and_still_ends_the_run() {
+        let d = log_fixture();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static FIRST_RAN: AtomicUsize = AtomicUsize::new(0);
+        assert_eq!(first_steps().len(), 6);
+        let ran = std::cell::RefCell::new(0usize);
+        let jobs = [job("deps-security").unwrap(), job(CACHE_WARM).unwrap()];
+        let count: fn(&Path) -> Result<()> = |_| {
+            FIRST_RAN.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let red: fn(&Path) -> Result<()> = |_| {
+            FIRST_RAN.fetch_add(1, Ordering::SeqCst);
+            bail!("red")
+        };
+        let stands: Vec<Step> = (0..6)
+            .map(|i| {
+                independent(task(
+                    &format!("first {i}"),
+                    if i == 0 { red } else { count },
+                ))
+            })
+            .collect();
+        let round = job_log::Round::open(d.path(), "changed").expect("a temp root is logged");
+        let mut status = |c: &mut Command| -> std::io::Result<std::process::ExitStatus> {
+            use std::os::unix::process::ExitStatusExt as _;
+            if command_words(c).last().map(String::as_str) == Some("--version") {
+                return Ok(std::process::ExitStatus::from_raw(0));
+            }
+            *ran.borrow_mut() += 1;
+            panic!("no job may run after a red first step")
+        };
+        let result = run_jobs_reusing_with(
+            d.path(),
+            &stands,
+            &jobs,
+            &[],
+            &|s| matches!(s.action, Action::Cmd { .. }),
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut |_| panic!("no output probe"),
+            },
+            None,
+            None,
+            true,
+            Some(&round),
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            FIRST_RAN.load(Ordering::SeqCst),
+            6,
+            "all six first steps ran"
+        );
+        assert_eq!(*ran.borrow(), 0);
+        let s = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            logged_results(d.path()),
+            [
+                s(FIRST_STEPS, "fail"),
+                s("deps-security", "not-run"),
+                s(CACHE_WARM, "not-run"),
+            ]
+        );
+    }
+
+    /// The control: past green first steps, a red job that is not a quick check still lets the
+    /// jobs after it run under `--keep-going`. The timing job's first command, the test build, is
+    /// red once; the cache-warm job after it runs the same command green and passes.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_job_after_green_first_steps_still_lets_the_next_job_run_under_keep_going() {
+        let d = log_fixture();
+        let test_build: Vec<String> = std::iter::once("cargo")
+            .chain(TEST_BUILD)
+            .map(str::to_owned)
+            .collect();
+        let red_once = std::cell::Cell::new(true);
+        let (result, dispatched) = run_with_red(
+            d.path(),
+            Some(&[job(TIMING).unwrap(), job(CACHE_WARM).unwrap()][..]),
+            &|w| w == test_build.as_slice() && red_once.replace(false),
+            true,
+        );
+        let Err(e) = result else {
+            panic!("a red job passed the run");
+        };
+        assert_eq!(e.to_string(), "1 ci-job(s) failed");
+        let warm = steps(job(CACHE_WARM).unwrap(), d.path()).len();
+        assert!(dispatched.len() > warm + 1, "{dispatched:?}");
+        let s = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            logged_results(d.path()),
+            [
+                s(FIRST_STEPS, "pass"),
+                s(TIMING, "fail"),
+                s(CACHE_WARM, "pass")
+            ]
+        );
+    }
+
+    /// Past green first steps, a red quick check ends the run under `--keep-going`: no command
+    /// of the job after it runs, the gate log shows it NOT RUN, and its reason names the quick
+    /// check.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_quick_job_ends_the_run_under_keep_going_and_the_gate_log_shows_it() {
+        let d = log_fixture();
+        let (result, dispatched) = run_with_red(
+            d.path(),
+            None,
+            &|w| w.first().is_some_and(|p| p == "osv-scanner"),
+            true,
+        );
+        let Err(e) = result else {
+            panic!("a red job passed the run");
+        };
+        assert_eq!(e.to_string(), "1 ci-job(s) failed");
+        let test_build: Vec<String> = std::iter::once("cargo")
+            .chain(TEST_BUILD)
+            .map(str::to_owned)
+            .collect();
+        assert!(!dispatched.contains(&test_build), "{dispatched:?}");
+        let s = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            logged_results(d.path()),
+            [
+                s(FIRST_STEPS, "pass"),
+                s("deps-security", "fail"),
+                s(CACHE_WARM, "not-run"),
+            ]
         );
         assert_eq!(
-            steps[2].label,
-            format!(
-                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
-                WORKSPACE_DOC.join(" ")
-            )
+            gate_log_lines(d.path())[2]["why"].as_str().unwrap(),
+            "deps-security failed, and it is a quick check: nothing runs after it, \
+             --keep-going too"
         );
     }
 
@@ -5681,6 +8137,7 @@ pub(crate) mod tests {
             ".claude/hooks/app_control_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".claude/hooks/shell_words_test.py",
+            ".claude/hooks/secret_guard_inputs_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
@@ -5713,7 +8170,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every vitest run's words; the gate's worker count is in its environment (DL-771).
+    /// Every vitest run's words; the gate's worker count is in its environment.
     fn vitest_run_words() -> String {
         "vitest run --allowOnly=false".to_owned()
     }
@@ -5749,7 +8206,7 @@ pub(crate) mod tests {
     }
 
     /// Every vitest project caps a run outside the gate from its own config, and takes its count
-    /// from `gate_checkout::VITEST_WORKERS_ENV`, the gate's one way past the cap (DL-771).
+    /// from `gate_checkout::VITEST_WORKERS_ENV`, the gate's one way past the cap.
     #[test]
     fn every_vitest_project_caps_its_workers_outside_the_gate() {
         let cap = format!(
@@ -5771,7 +8228,7 @@ pub(crate) mod tests {
     }
 
     /// The projects that pair with one real peer run their files one at a time by their own rule:
-    /// a worker count cannot do it, since each one changes with the gate's environment (DL-771).
+    /// a worker count cannot do it, since each one changes with the gate's environment.
     #[test]
     fn the_real_peer_vitest_projects_run_their_files_one_at_a_time() {
         let text = vitest_config("app");
@@ -5860,6 +8317,7 @@ pub(crate) mod tests {
         assert_eq!(vitest_runs(&steps), [(root.join("app"), want)]);
         let env: Vec<_> = gate_checkout::vitest_workers_env(&root)
             .into_iter()
+            .map(|(k, v)| (k, v.to_owned()))
             .collect();
         for s in &steps {
             if let Action::Cmd {
@@ -6145,23 +8603,71 @@ pub(crate) mod tests {
         for m in DENY_MANIFESTS {
             assert!(
                 l.iter().any(|s| s.contains(&format!(
-                    "deny --manifest-path {m} --config deny.toml check advisories licenses sources"
+                    "deny --locked --manifest-path {m} --config deny.toml check advisories licenses \
+                     sources"
                 ))),
                 "{m}: {l:?}"
             );
         }
     }
 
-    /// DL-401: a dropped graph is a set of unused or duplicated crates no gate sees. The checks
+    /// Whether a cargo argument list asserts the lock file: `--locked` or `--frozen` among cargo's
+    /// or the subcommand's own options, never after `--`, where it is the tool's argument.
+    fn runs_locked(args: &[String]) -> bool {
+        args.iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--locked" || a == "--frozen")
+    }
+
+    /// A cargo call free to resolve the graph may rewrite the Cargo.lock a lane committed, and
+    /// the job then judges a graph nobody checked in. Covers every cargo step of the three jobs a
+    /// lane runs before its ready call, and the argument lists `cargo xtask unused-deps` and
+    /// `cargo xtask duplicate-deps` spawn in process, which `lint` also runs.
+    #[test]
+    fn every_cargo_call_of_a_lane_job_runs_locked() {
+        let mut unlocked = Vec::new();
+        for name in ["lint", "frontend-static", "tauri-suites"] {
+            for s in steps(job(name).unwrap(), &root()) {
+                if let Action::Cmd { program, args, .. } = &s.action
+                    && program.as_os_str() == "cargo"
+                    && !runs_locked(args)
+                {
+                    unlocked.push(format!("{name}: {}", s.label));
+                }
+            }
+        }
+        for args in dep_hygiene::unused_args()
+            .into_iter()
+            .chain(dep_hygiene::duplicate_args())
+        {
+            if !runs_locked(&args) {
+                unlocked.push(format!("dep hygiene: cargo {}", args.join(" ")));
+            }
+        }
+        assert!(
+            unlocked.is_empty(),
+            "cargo calls without --locked: {unlocked:#?}"
+        );
+        let tool = ["clippy", "--", "--locked"].map(str::to_owned);
+        assert!(
+            !runs_locked(&tool),
+            "a flag after `--` is the tool's, not cargo's"
+        );
+    }
+
+    /// A dropped graph is a set of unused or duplicated crates no gate sees. The checks
     /// read manifests and source only, so they run before the build steps and do not stop them.
     #[test]
     fn lint_checks_unused_and_duplicate_deps_and_ignore_reasons_in_every_graph() {
         let s = steps(job("lint").unwrap(), &root());
         let l: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
-        let fmt = l.iter().position(|x| x.starts_with("cargo fmt")).unwrap();
+        let build = l
+            .iter()
+            .position(|x| x.starts_with("cargo clippy"))
+            .unwrap();
         for m in DENY_MANIFESTS {
             let deny = format!(
-                "cargo deny --manifest-path {m} --config {} check bans",
+                "cargo deny --locked --manifest-path {m} --config {} check bans",
                 dep_hygiene::bans_file(m)
             );
             let dir = m.strip_suffix("Cargo.toml").unwrap().trim_end_matches('/');
@@ -6176,13 +8682,13 @@ pub(crate) mod tests {
                         x.starts_with(&want)
                     }
                 });
-                assert!(at.is_some_and(|i| i < fmt), "{want}: {l:?}");
+                assert!(at.is_some_and(|i| i < build), "{want}: {l:?}");
                 assert!(s[at.unwrap()].independent, "{want}");
             }
         }
         for label in ["bans files", "unused-dep ignore reasons"] {
             let at = l.iter().position(|x| *x == label);
-            assert!(at.is_some_and(|i| i < fmt), "{label}: {l:?}");
+            assert!(at.is_some_and(|i| i < build), "{label}: {l:?}");
             assert!(s[at.unwrap()].independent, "{label}");
         }
         let tools: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
@@ -6202,12 +8708,9 @@ pub(crate) mod tests {
 
     #[test]
     fn only_retained_guard_suites_require_the_pinned_python_interpreter() {
-        let Probe::Reports("python3", args, want) = PYTHON.probe else {
-            panic!("the Python probe must read python3's version");
-        };
-        assert_eq!(args, ["--version"]);
-        let version = want.strip_prefix("Python ").unwrap();
-        assert!(PYTHON.hint.contains(version), "{}", PYTHON.hint);
+        assert!(matches!(PYTHON.probe, Probe::PinnedPython));
+        assert!(PYTHON.what.contains(PYTHON_PIN), "{}", PYTHON.what);
+        assert!(PYTHON.hint.contains(PYTHON_PIN), "{}", PYTHON.hint);
         let python_jobs: Vec<_> = JOBS
             .iter()
             .filter(|job| {
@@ -6215,15 +8718,36 @@ pub(crate) mod tests {
                     Probe::OnPath(names) => names.contains(&"python3"),
                     Probe::Runs(program, _) | Probe::Reports(program, _, _) => program == "python3",
                     Probe::File(_) => false,
+                    Probe::PinnedPython => true,
                 })
             })
             .map(|job| job.name)
             .collect();
         assert_eq!(python_jobs, ["lint"]);
-        assert!(job("lint").unwrap().tools.iter().any(|tool| {
-            tool.what == PYTHON.what
-                && matches!(tool.probe, Probe::Reports("python3", _, prefix) if prefix == want)
-        }));
+        assert!(
+            job("lint").unwrap().tools.iter().any(|tool| {
+                tool.what == PYTHON.what && matches!(tool.probe, Probe::PinnedPython)
+            })
+        );
+        // Every Python step of lint is run by the pinned interpreter, and no other step is.
+        let pinned: Vec<String> = steps(job("lint").unwrap(), &root())
+            .into_iter()
+            .filter(|s| {
+                matches!(
+                    s.action,
+                    Action::Cmd {
+                        pinned_python: true,
+                        ..
+                    }
+                )
+            })
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(pinned.len(), 1 + HOOK_GUARD_SUITES.len(), "{pinned:?}");
+        assert!(
+            pinned.iter().all(|l| l.starts_with("python3 -B ")),
+            "{pinned:?}"
+        );
         assert!(job(TEST).unwrap().tools.iter().any(|tool| {
             matches!(tool.probe, Probe::OnPath(names)
                 if names == ["basedpyright-langserver", "pyright-langserver"])

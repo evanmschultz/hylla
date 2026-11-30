@@ -5,16 +5,44 @@
       "name": "builder",
       "constitutions": [],
       "lagom_limit": "builder",
-      "profile": "",
+      "profile": "claude-code",
       "prompt_parts": [],
       "skills": [],
       "naming_rule": "{type}{n}",
       "start_folder_rule": "",
       "working_folder_rule": "",
       "when_cut_off": "bring_back",
-      "fresh_or_kept": "follow_board"
+      "fresh_or_kept": "follow_board",
+      "model": "claude-opus-5-5"
     },
-    "previously_shipped": []
+    "previously_shipped": [
+      {
+        "name": "builder",
+        "constitutions": [],
+        "lagom_limit": "builder",
+        "profile": "claude-code",
+        "prompt_parts": [],
+        "skills": [],
+        "naming_rule": "{type}{n}",
+        "start_folder_rule": "",
+        "working_folder_rule": "",
+        "when_cut_off": "bring_back",
+        "fresh_or_kept": "follow_board"
+      },
+      {
+        "name": "builder",
+        "constitutions": [],
+        "lagom_limit": "builder",
+        "profile": "",
+        "prompt_parts": [],
+        "skills": [],
+        "naming_rule": "{type}{n}",
+        "start_folder_rule": "",
+        "working_folder_rule": "",
+        "when_cut_off": "bring_back",
+        "fresh_or_kept": "follow_board"
+      }
+    ]
   },
   {
     "id": "a8d47e02-5c1f-4b39-8e6a-71f3c09b2d5e",
@@ -22,16 +50,44 @@
       "name": "researcher",
       "constitutions": [],
       "lagom_limit": "researcher",
-      "profile": "",
+      "profile": "claude-code",
       "prompt_parts": [],
       "skills": [],
       "naming_rule": "{type}{n}",
       "start_folder_rule": "",
       "working_folder_rule": "",
       "when_cut_off": "bring_back",
-      "fresh_or_kept": "follow_board"
+      "fresh_or_kept": "follow_board",
+      "model": "claude-opus-5-5"
     },
-    "previously_shipped": []
+    "previously_shipped": [
+      {
+        "name": "researcher",
+        "constitutions": [],
+        "lagom_limit": "researcher",
+        "profile": "claude-code",
+        "prompt_parts": [],
+        "skills": [],
+        "naming_rule": "{type}{n}",
+        "start_folder_rule": "",
+        "working_folder_rule": "",
+        "when_cut_off": "bring_back",
+        "fresh_or_kept": "follow_board"
+      },
+      {
+        "name": "researcher",
+        "constitutions": [],
+        "lagom_limit": "researcher",
+        "profile": "",
+        "prompt_parts": [],
+        "skills": [],
+        "naming_rule": "{type}{n}",
+        "start_folder_rule": "",
+        "working_folder_rule": "",
+        "when_cut_off": "bring_back",
+        "fresh_or_kept": "follow_board"
+      }
+    ]
   },
   {
     "id": "c2e95b7d-1a60-4f8c-b4d3-9e0a6f27c18b",
@@ -39,14 +95,65 @@
       "name": "orch",
       "constitutions": [],
       "lagom_limit": "orchestrator",
-      "profile": "",
+      "profile": "claude-code",
       "prompt_parts": [],
       "skills": [],
-      "naming_rule": "{type}",
+      "naming_rule": "{type}{n}",
       "start_folder_rule": "",
       "working_folder_rule": "",
       "when_cut_off": "bring_back",
-      "fresh_or_kept": "follow_board"
+      "fresh_or_kept": "follow_board",
+      "model": "claude-fable-5-2"
+    },
+    "previously_shipped": [
+      {
+        "name": "orch",
+        "constitutions": [],
+        "lagom_limit": "orchestrator",
+        "profile": "",
+        "prompt_parts": [],
+        "skills": [],
+        "naming_rule": "{type}",
+        "start_folder_rule": "",
+        "working_folder_rule": "",
+        "when_cut_off": "bring_back",
+        "fresh_or_kept": "follow_board"
+      }
+    ]
+  },
+  {
+    "id": "5b1e9c47-2d8a-4f63-a0e5-8c7d3b6f2a19",
+    "declaration": {
+      "name": "planner",
+      "constitutions": [],
+      "lagom_limit": "planner",
+      "profile": "claude-code",
+      "prompt_parts": [],
+      "skills": [],
+      "naming_rule": "{type}{n}",
+      "start_folder_rule": "",
+      "working_folder_rule": "",
+      "when_cut_off": "bring_back",
+      "fresh_or_kept": "follow_board",
+      "model": "claude-opus-5-5"
+    },
+    "previously_shipped": []
+  },
+  {
+    "id": "e7a3d580-6b2c-4e91-9f4d-1a8c5e0b7d36",
+    "declaration": {
+      "name": "verifier",
+      "constitutions": [],
+      "lagom_limit": "board-agent",
+      "profile": "claude-code",
+      "prompt_parts": [],
+      "skills": [],
+      "naming_rule": "{type}{n}",
+      "start_folder_rule": "",
+      "working_folder_rule": "",
+      "when_cut_off": "bring_back",
+      "fresh_or_kept": "follow_board",
+      "model": "claude-opus-5-5"
     },
     "previously_shipped": []
   }

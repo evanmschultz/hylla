@@ -1,7 +1,7 @@
-# Who must approve a change before it can merge.
+# Who owns each part of the tree.
 #
-# The main-branch ruleset requires a code owner's review, so nothing below
-# merges without the named owner's approval. The last matching line wins.
+# GitHub asks the named owner for review on a pull request that touches a path below. The
+# main-branch ruleset requires a pull request, not an approval. The last matching line wins.
 
 # Everything has one owner: the sole maintainer.
 *                           @evanmschultz

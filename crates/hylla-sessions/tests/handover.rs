@@ -7,13 +7,19 @@
 
 #![cfg(target_os = "macos")]
 
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::net::Shutdown;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,9 +32,28 @@ use hylla_sessions::{
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
 const FAULT_ENV: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
+/// The test fault that tells a daemon this test placed a lifetime channel.
+const LIFETIME: &str = "fixture-lifetime";
+/// The descriptor a daemon finds its end of the lifetime channel on.
+const LIFETIME_FD: RawFd = 4;
 
+/// Held by every spawn in this file, from making a lifetime channel to the
+/// spawn of the daemon it is placed in. Each end is marked close-on-exec only
+/// after it is made, and a child another test forked in between would keep a
+/// channel open after its daemons ended.
+static SPAWNING: Mutex<()> = Mutex::new(());
+
+fn spawning() -> MutexGuard<'static, ()> {
+    SPAWNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A daemon this test started, tied to the test by its lifetime channel: the
+/// daemon, and every daemon a handover starts from it, holds the other end
+/// and exits by itself once this end closes.
 struct Daemon {
     child: Child,
+    /// The test's end. Nothing else holds it, and nothing is written on it.
+    lifetime: UnixStream,
 }
 
 impl Daemon {
@@ -61,16 +86,39 @@ impl Daemon {
             ])
             .stdin(Stdio::null())
             .stderr(stderr);
-        if let Some(fault) = fault {
-            cmd.env(FAULT_ENV, fault);
-        }
-        let child = cmd.spawn().expect("spawn hylla-sessions");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let faults = fault.map_or_else(|| LIFETIME.to_owned(), |f| format!("{LIFETIME},{f}"));
+        cmd.env(FAULT_ENV, faults);
+        let (child, lifetime) = spawn_with_lifetime(&mut cmd);
+        // Built first, so a failure below still ends the daemon.
+        let daemon = Self { child, lifetime };
+        daemon.ready_within(STARTING, "the daemon never took its lifetime channel");
+        let deadline = Instant::now() + STARTING;
         while UnixStream::connect(socket).is_err() {
             assert!(Instant::now() < deadline, "never listened on {socket:?}");
             thread::sleep(Duration::from_millis(10));
         }
-        Self { child }
+        daemon
+    }
+
+    /// Waits for the byte a daemon that this one started writes once it holds
+    /// the lifetime channel too.
+    fn took_by_successor(&self) {
+        self.ready_within(EXITING, "no new daemon took the lifetime channel");
+    }
+
+    /// Reads one ready byte within `limit`. Only a daemon that took the
+    /// channel writes the byte 1. A failed exec can write its error code on
+    /// the channel instead, when std's error pipe landed on the channel's
+    /// descriptor, and that code never starts with the byte 1.
+    fn ready_within(&self, limit: Duration, why: &str) {
+        // Refused only once every holder of the other end has gone; the read
+        // below then ends at once.
+        let _ = self.lifetime.set_read_timeout(Some(limit));
+        let mut ready = [0u8; 1];
+        if let Err(e) = (&self.lifetime).read_exact(&mut ready) {
+            panic!("{why}: {e}");
+        }
+        assert_eq!(ready, [1], "{why}: it wrote {ready:?}");
     }
 
     fn pid(&self) -> u32 {
@@ -101,24 +149,143 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        // Exited and reaped: its pid, and any children's parent pid, may
-        // already be another process's.
+        // First, even for a daemon already reaped: a new daemon a handover
+        // started from it may outlive it, and ends only when this end closes.
+        // A short step, set while the other end may still be open: macOS
+        // refuses a timeout on a socket whose peer has gone. Every error is
+        // ignored, because a panic here, while a failed test unwinds, would
+        // abort.
+        let _ = self
+            .lifetime
+            .set_read_timeout(Some(Duration::from_millis(100)));
+        let _ = self.lifetime.shutdown(Shutdown::Write);
+        if !drained(&self.lifetime, EXITING) {
+            let line = format!(
+                "a daemon of pid {}'s fixture still held its lifetime channel after {EXITING:?}\n",
+                self.pid()
+            );
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+        }
+        // Exited and reaped: its pid may already be another process's.
         if matches!(self.child.try_wait(), Ok(Some(_))) {
             return;
         }
-        // A new daemon a failed test left mid-handover outlives its parent.
-        for pid in imports_of(self.pid()) {
-            // SAFETY: kill(2) on a child this test's daemon started.
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-        }
-        // Already gone is fine; a kill that fails otherwise leaves nothing to do.
+        // Its own handle. Already gone is fine; a kill that fails otherwise
+        // leaves nothing to do.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
+/// Reads `stream` until the end of the file, within `limit`. The end comes
+/// once every process that held the other end has closed it.
+fn drained(stream: &UnixStream, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    let mut reader = stream;
+    let mut buf = [0u8; 64];
+    while Instant::now() < deadline {
+        match reader.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Spawns `cmd` with one end of a new lifetime channel on [`LIFETIME_FD`],
+/// and hands back the child and the other end. This process keeps no copy of
+/// the daemon's end.
+fn spawn_with_lifetime(cmd: &mut Command) -> (Child, UnixStream) {
+    let _spawning = spawning();
+    let (ours, theirs) = UnixStream::pair().expect("the lifetime channel");
+    close_on_exec(&ours);
+    close_on_exec(&theirs);
+    let theirs_fd = theirs.as_raw_fd();
+    // SAFETY: runs in the forked child before exec and calls only dup2 and
+    // fcntl, both async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            if theirs_fd == LIFETIME_FD {
+                let flags = libc::fcntl(LIFETIME_FD, libc::F_GETFD);
+                if flags == -1
+                    || libc::fcntl(LIFETIME_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else if libc::dup2(theirs_fd, LIFETIME_FD) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().expect("spawn hylla-sessions");
+    drop(theirs);
+    (child, ours)
+}
+
+fn close_on_exec(fd: &impl AsRawFd) {
+    // SAFETY: fcntl on a descriptor this function borrows.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+    // SAFETY: as above.
+    let set = flags != -1
+        && unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, flags | libc::FD_CLOEXEC) } != -1;
+    assert!(set, "close-on-exec: {}", std::io::Error::last_os_error());
+}
+
+/// Runs a program that only lists or counts, spawned under [`SPAWNING`] so it
+/// inherits no lifetime channel, and hands back what it printed.
+fn listing(cmd: &mut Command) -> std::io::Result<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = {
+        let _spawning = spawning();
+        cmd.spawn()?
+    };
+    child.wait_with_output()
+}
+
+/// A process this test started and no fixture may end. It ends only through
+/// its own handle, when it drops.
+struct Owned(Child);
+
+impl Owned {
+    /// A process that does nothing for a minute, to show a fixture's end
+    /// leaves every other process alone.
+    fn control() -> Self {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _spawning = spawning();
+        Self(cmd.spawn().expect("the control process"))
+    }
+
+    fn still_runs(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // Its own handle. Already gone is fine.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// How long a daemon that handed over has to finish its own exit.
 const EXITING: Duration = Duration::from_secs(10);
+
+/// How long a new daemon has to take its lifetime channel and listen.
+const STARTING: Duration = Duration::from_secs(10);
 
 /// A daemon that handed over ends by its own `exit(0)`. A kill instead, or
 /// one landing while it exits, cuts off what it writes on its way out.
@@ -132,15 +299,17 @@ fn exited_by_itself(pid: u32, status: Option<std::process::ExitStatus>) {
     );
 }
 
-/// A daemon a handover started. No child of this test, so its exit status
-/// comes from kqueue, which tells any process that may signal it; the watch
-/// is taken at once, while the daemon still runs, or the status is lost.
+/// A daemon a handover started, watched only. No child of this test, so its
+/// exit status comes from kqueue, which tells any process that may signal it;
+/// the watch is taken at once, while the daemon still runs, or the status is
+/// lost. Nothing here ends it: the fixture of the daemon it came from does,
+/// through the lifetime channel.
 struct Adopted {
     pid: u32,
     kq: OwnedFd,
     /// Its wait status once seen; from then on the pid may be another's.
     exited: Option<libc::c_int>,
-    /// Gone before the watch was taken: no status, and nothing to end.
+    /// Gone before the watch was taken: no status.
     gone_unwatched: bool,
 }
 
@@ -243,19 +412,6 @@ fn proc_exit(pid: u32, flags: u16) -> libc::kevent {
     }
 }
 
-impl Drop for Adopted {
-    fn drop(&mut self) {
-        let exited = self.exited.is_some() || self.exit_event(Duration::ZERO).is_some();
-        if self.gone_unwatched || exited {
-            // Exited: its pid may already be another process's.
-            return;
-        }
-        // SAFETY: kill(2) on the pid a handover reported as its new daemon,
-        // which the watch says has not exited.
-        unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
-    }
-}
-
 fn socket_dir() -> tempfile::TempDir {
     // Short: a unix socket path is capped near 104 bytes on macOS.
     tempfile::Builder::new()
@@ -273,6 +429,9 @@ fn shell(session: &str) -> Open {
         cols: 80,
         rows: 24,
         ring_bytes: 256 * 1024,
+        space: None,
+        name: None,
+        name_max_chars: None,
     }
 }
 
@@ -519,10 +678,9 @@ fn counter(socket: &Path, name: &str) -> Watching {
 }
 
 fn ptmx_count(pid: u32) -> usize {
-    let out = Command::new("/usr/sbin/lsof")
-        .args(["-n", "-P", "-p", &pid.to_string()])
-        .output()
-        .expect("lsof");
+    let mut cmd = Command::new("/usr/sbin/lsof");
+    cmd.args(["-n", "-P", "-p", &pid.to_string()]);
+    let out = listing(&mut cmd).expect("lsof");
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter(|l| l.contains("/dev/ptmx"))
@@ -615,10 +773,9 @@ fn exit_of(client: &mut Client) -> hylla_sessions::Exited {
 /// The children of `pid` whose command line holds `import`: a new daemon
 /// that outlived its handover.
 fn imports_of(pid: u32) -> Vec<u32> {
-    let out = Command::new("/usr/bin/pgrep")
-        .args(["-P", &pid.to_string(), "-f", "import"])
-        .output()
-        .expect("pgrep");
+    let mut cmd = Command::new("/usr/bin/pgrep");
+    cmd.args(["-P", &pid.to_string(), "-f", "import"]);
+    let out = listing(&mut cmd).expect("pgrep");
     String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
         .filter_map(|p| p.parse().ok())
@@ -943,6 +1100,7 @@ fn every_failed_handover_leaves_the_old_daemon_serving_with_nothing_lost() {
     for fault in [
         "exit-at-start",
         "unknown-version",
+        "reads-only-version-1",
         "hang-after-ready",
         "cut-fds",
         "exit-after-restored",
@@ -1011,6 +1169,71 @@ fn every_failed_handover_leaves_the_old_daemon_serving_with_nothing_lost() {
     }
 }
 
+/// A downgrade: the new daemon reads only version 1, as the build before places
+/// does, and this daemon writes only version 2. No record is sent: the handover
+/// rolls back, says why, and every session stays here in its place. It fails
+/// when such a daemon takes the sessions, when the asker is not told the
+/// versions, or when a session or a place is lost.
+#[test]
+fn a_handover_to_a_version_1_reader_rolls_back_and_every_session_keeps_its_place() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let old = Daemon::start(&socket, Some("reads-only-version-1"));
+    for name in ["b", "a"] {
+        drop(Client::open(&socket, &shell(name), TIMEOUT).expect("open"));
+    }
+    let before = list(&socket, TIMEOUT).expect("list");
+    match hand_over(&socket, 10_000) {
+        Err(ClientError::HandoverFailed(why)) => {
+            assert!(why.contains("[1]") && why.contains("only 2"), "{why}");
+        }
+        other => panic!("a daemon that reads only version 1 took the sessions: {other:?}"),
+    }
+    assert_eq!(identify(&socket, TIMEOUT).expect("identify").pid, old.pid());
+    assert!(
+        imports_of(old.pid()).is_empty(),
+        "a new daemon was left running"
+    );
+    let after = list(&socket, TIMEOUT).expect("list");
+    assert_eq!(carried(after.clone()), carried(before));
+    let places: Vec<(&str, Option<u64>)> =
+        after.iter().map(|l| (l.session.as_str(), l.at)).collect();
+    assert_eq!(places, [("b", Some(0)), ("a", Some(1))]);
+}
+
+/// An update from the build before places: its record, version 1, carries
+/// none. The new daemon takes every session and places each as a tab of its
+/// own, by the number its id ends in, which is the order the app numbered them
+/// in. It fails when a session of a version 1 record is lost or listed without
+/// a place, or when its places are not whole.
+#[test]
+fn an_update_from_the_build_before_places_places_every_session_by_its_ids_number() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, Some("old-writes-version-1"));
+    for name in ["desktop-10", "desktop-2", "desktop-3"] {
+        drop(Client::open(&socket, &shell(name), TIMEOUT).expect("open"));
+    }
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    type Row = (String, Option<String>, Option<u64>, Option<u64>);
+    let rows: Vec<Row> = list(&socket, TIMEOUT)
+        .expect("list")
+        .into_iter()
+        .map(|l| (l.session, l.tab, l.at, l.pane))
+        .collect();
+    let row = |name: &str, at: u64| (name.to_owned(), Some(name.to_owned()), Some(at), Some(0));
+    assert_eq!(
+        rows,
+        [
+            row("desktop-2", 0),
+            row("desktop-3", 1),
+            row("desktop-10", 2)
+        ]
+    );
+}
+
 /// While a handover runs, the socket's lock is held throughout, so a third
 /// daemon started then refuses rather than splitting the sessions.
 #[test]
@@ -1027,8 +1250,8 @@ fn a_daemon_started_during_a_handover_refuses_to_serve() {
         assert!(Instant::now() < deadline, "the new daemon never started");
         thread::sleep(Duration::from_millis(5));
     }
-    let third = Command::new(BIN)
-        .args(["serve", "--socket"])
+    let mut cmd = Command::new(BIN);
+    cmd.args(["serve", "--socket"])
         .arg(&socket)
         .args([
             "--client-write-timeout-ms",
@@ -1038,9 +1261,19 @@ fn a_daemon_started_during_a_handover_refuses_to_serve() {
             "--input-timeout-ms",
             "2000",
         ])
+        .env(FAULT_ENV, LIFETIME)
         .stdin(Stdio::null())
-        .output()
-        .expect("a third daemon");
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (mut third, _lifetime) = spawn_with_lifetime(&mut cmd);
+    // Bounded, so a third daemon that serves fails the test; its channel then
+    // closes as the test unwinds, and it ends by itself.
+    let deadline = Instant::now() + EXITING;
+    while third.try_wait().expect("try_wait").is_none() {
+        assert!(Instant::now() < deadline, "a third daemon served");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let third = third.wait_with_output().expect("a third daemon");
     assert!(!third.status.success());
     let said = String::from_utf8_lossy(&third.stderr);
     assert!(said.contains("already serving"), "{said}");
@@ -1267,7 +1500,7 @@ fn an_old_daemon_that_dies_before_the_terminals_moved_leaves_no_daemon_behind() 
         .expect("the old daemon died");
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
     let new_pid = new_daemon_in(&log);
-    let new = Adopted::new(new_pid);
+    let _new = Adopted::new(new_pid);
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive(new_pid) || alive(shell_pid) {
         assert!(
@@ -1278,8 +1511,6 @@ fn an_old_daemon_that_dies_before_the_terminals_moved_leaves_no_daemon_behind() 
         );
         thread::sleep(Duration::from_millis(10));
     }
-    // Gone by itself; its pid may already be someone else's.
-    std::mem::forget(new);
     let _next = Daemon::start(&socket, None);
     Client::open(&socket, &shell("fresh"), TIMEOUT).expect("a fresh daemon serves");
 }
@@ -1405,6 +1636,77 @@ fn a_failed_handover_leaves_the_daemon_free_to_hand_over_next_time() {
     let new_pid = hand_over(&socket, 10_000).expect("a handover after a failed one");
     let _new = Adopted::new(new_pid);
     old.handed_over();
+    assert!(alive(pid));
+}
+
+/// A handover that panics in the old daemon while it carries the sessions,
+/// with every terminal paused and every client told to move, rolls back as a
+/// failed one does: the asker hears the panic, the old daemon lists every
+/// session, a moved client's terminal echoes a line, and the next handover in
+/// the same daemon, with no fault, carries every session. It fails when the
+/// panic leaves the handover marked as running, so the next one is refused,
+/// when it leaves a terminal paused or a moved client unserved, or when it
+/// ends the old daemon. A release build reads no test fault.
+#[test]
+fn a_handover_that_panics_rolls_back_and_the_next_one_carries_every_session() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, Some("old-panics-once-while-carrying"));
+    let count = counter(&socket, "count");
+    let (mut typing, pid) = prompt(&socket, "typing");
+    let before = list(&socket, TIMEOUT).expect("list");
+    let ticks_before = last_tick(&count.text());
+
+    match hand_over(&socket, 10_000) {
+        Err(ClientError::HandoverFailed(why)) => {
+            // Fixed words: the panic's own message names a session, and no asker reads it.
+            assert_eq!(why, "the handover panicked");
+        }
+        other => panic!("the handover that panics: {other:?}"),
+    }
+    assert!(
+        old.gone_within(Duration::from_millis(200)).is_none(),
+        "the old daemon exited after the panic"
+    );
+    let serving = identify(&socket, TIMEOUT).expect("identify").pid;
+    assert_eq!(serving, old.pid(), "another daemon serves after the panic");
+    assert!(
+        imports_of(old.pid()).is_empty(),
+        "a new daemon was left running after the panic"
+    );
+    assert_eq!(
+        carried(list(&socket, TIMEOUT).expect("list after the panic")),
+        carried(before.clone())
+    );
+    typing
+        .writer
+        .send(b"echo back$((3+4))here\n")
+        .expect("send after the panic");
+    typing.wait_for("the echo after the panic", |t| t.contains("back7here"));
+    count.wait_for("ticks after the panic", |t| {
+        last_tick(t) > ticks_before + 100
+    });
+    assert_unbroken(&count.text());
+
+    let new_pid = hand_over(&socket, 10_000).expect("the handover after the one that panicked");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    assert_eq!(
+        carried(list(&socket, TIMEOUT).expect("list in the new daemon")),
+        carried(before.clone())
+    );
+    typing
+        .writer
+        .send(b"echo new$((5+6))one\n")
+        .expect("send to the new daemon");
+    typing.wait_for("the echo in the new daemon", |t| t.contains("new11one"));
+    let at = last_tick(&count.text());
+    count.wait_for("ticks in the new daemon", |t| last_tick(t) > at + 50);
+    assert_unbroken(&count.text());
+    assert!(count.ended().is_none(), "{:?}", count.ended());
+    for listed in before {
+        assert!(alive(listed.pid), "{} died", listed.session);
+    }
     assert!(alive(pid));
 }
 
@@ -1622,6 +1924,281 @@ fn a_stopped_shell_does_not_stall_a_handover() {
     assert_eq!(exit_code(&stopped), Some(9));
 }
 
+/// A handover that counts the sessions after a new session is in but before
+/// its opener is attached refuses that opener with the moving words, and the
+/// session stays listed, with its space, in the daemon that serves on. It
+/// fails when the opener is attached or hears no reason, or when the session
+/// or its space is lost.
+#[test]
+fn a_handover_between_an_open_and_its_attach_refuses_the_opener_and_keeps_the_session() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    // The new daemon never answers, so the old one stays counted until the
+    // handover's bound and then serves on; the opener waits for the count.
+    let faults = "hang-after-ready,open-waits-for-handover";
+    let _old = Daemon::start_with(&socket, Some(faults), "30000");
+    let opening = {
+        let socket = socket.clone();
+        let open = Open {
+            space: Some("space-7".into()),
+            ..shell("caught")
+        };
+        thread::spawn(move || {
+            Client::open(&socket, &open, Duration::from_secs(30)).map(|c| c.attached())
+        })
+    };
+    held_until(&socket, "caught");
+
+    let handed = hand_over(&socket, 4000);
+    assert!(
+        matches!(handed, Err(ClientError::HandoverFailed(_))),
+        "{handed:?}"
+    );
+    match opening.join().expect("the opening thread") {
+        Err(ClientError::Refused(why)) => {
+            assert!(why.contains("moving to a newer version"), "{why}");
+        }
+        other => panic!("the opener was not refused: {other:?}"),
+    }
+    let listed = list(&socket, TIMEOUT).expect("list");
+    let caught: Vec<&Listed> = listed.iter().filter(|l| l.session == "caught").collect();
+    assert_eq!(caught.len(), 1, "{listed:?}");
+    assert_eq!(caught[0].space.as_deref(), Some("space-7"));
+    assert_eq!(caught[0].exited, None, "{listed:?}");
+    let mut again = Client::attach(&socket, "caught", TIMEOUT).expect("attach to it");
+    assert_eq!(again.attached().space.as_deref(), Some("space-7"));
+    again.send(b"echo ca$((1+1))ught\n").expect("send");
+    read_until(&mut again, "ca2ught");
+}
+
+/// A handover that counts the sessions after a new session is in but before
+/// its opener is attached, and then succeeds, carries the session, with its
+/// space, to the new daemon, and the opener is not attached. It fails when the
+/// new daemon loses the session or its space, or when the opener is attached
+/// to a daemon that gave the session up.
+#[test]
+fn a_handover_that_succeeds_between_an_open_and_its_attach_carries_the_session_and_its_space() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start_with(&socket, Some("open-waits-for-handover"), "30000");
+    let opening = {
+        let socket = socket.clone();
+        let open = Open {
+            space: Some("space-7".into()),
+            ..shell("caught")
+        };
+        thread::spawn(move || {
+            Client::open(&socket, &open, Duration::from_secs(30)).map(|c| c.attached())
+        })
+    };
+    held_until(&socket, "caught");
+
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    match opening.join().expect("the opening thread") {
+        Err(ClientError::Refused(why)) => {
+            assert!(why.contains("moving to a newer version"), "{why}");
+        }
+        // The old daemon may exit before its refusal reaches the opener.
+        Err(ClientError::DaemonGone) => {}
+        other => panic!("the opener was not refused: {other:?}"),
+    }
+    let listed = list(&socket, TIMEOUT).expect("list");
+    let caught: Vec<&Listed> = listed.iter().filter(|l| l.session == "caught").collect();
+    assert_eq!(caught.len(), 1, "{listed:?}");
+    assert_eq!(caught[0].space.as_deref(), Some("space-7"));
+    assert_eq!(caught[0].exited, None, "{listed:?}");
+    let mut again = Client::attach(&socket, "caught", TIMEOUT).expect("attach to it");
+    assert_eq!(again.attached().space.as_deref(), Some("space-7"));
+    again.send(b"echo ca$((1+1))ught\n").expect("send");
+    read_until(&mut again, "ca2ught");
+}
+
+/// Waits until the daemon on `socket` holds `session`, asking by a rename
+/// that changes nothing: a session made for a space is not listed before its
+/// opener lets go of it, and asking must not attach to it.
+/// The rename clears the name, which changes nothing only for a session made
+/// with none; one made with a name would lose it here.
+fn held_until(socket: &Path, session: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !hylla_sessions::rename(socket, session, None, 1, TIMEOUT).expect("rename") {
+        assert!(Instant::now() < deadline, "the daemon never held {session}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The next news on `watching`, which must come within the bound.
+fn news_on(watching: &mut hylla_sessions::Watch) -> Listed {
+    match watching.next_opened(TIMEOUT) {
+        Ok(Some(news)) => news,
+        other => panic!("no news within {TIMEOUT:?}: {other:?}"),
+    }
+}
+
+/// A handover ends every watch with the old daemon. The new daemon lists every
+/// session it carried at once, with its space, and sends no news of any: an
+/// ordinary one; an assigned one whose creator typed and still held it, so
+/// the old daemon kept it hidden; and an assigned one whose creator had not
+/// typed, listed without another keystroke. A watcher that watches the new
+/// daemon again gets them from the listing, and typing after the move owes
+/// no news of them. It fails when the old daemon shows a held session, when
+/// the watch outlives the old daemon, when a carried session is missing from
+/// the new listing or lost its space, or when one is announced after the new
+/// watch begins; news sent before that watch is not seen here.
+#[test]
+fn a_handover_ends_the_watch_and_the_new_daemon_lists_what_it_carried_with_no_news() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, None);
+    let (_typed, _) = prompt(&socket, "typed");
+    let done = Open {
+        space: Some("space-3".into()),
+        ..shell("done")
+    };
+    let mut done = match Client::create(&socket, &done, TIMEOUT).expect("create") {
+        hylla_sessions::Created::New(client) => Watching::start(*client),
+        hylla_sessions::Created::AlreadyThere => panic!("a new session was said to be there"),
+    };
+    done.writer
+        .send(b"echo do$((1+1))ne\n")
+        .expect("send before the move");
+    done.wait_for("the line", |t| t.contains("do2ne"));
+    let assigned = Open {
+        space: Some("space-7".into()),
+        ..shell("assigned")
+    };
+    let mut opener = match Client::create(&socket, &assigned, TIMEOUT).expect("create") {
+        hylla_sessions::Created::New(client) => Watching::start(*client),
+        hylla_sessions::Created::AlreadyThere => panic!("a new session was said to be there"),
+    };
+    let mut before = hylla_sessions::watch(&socket, TIMEOUT).expect("watch");
+    let held: Vec<String> = list(&socket, TIMEOUT)
+        .expect("list the old daemon")
+        .into_iter()
+        .map(|l| l.session)
+        .collect();
+    assert_eq!(
+        held,
+        ["typed"],
+        "the old daemon showed a session its creator holds"
+    );
+
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    match before.next_opened(TIMEOUT) {
+        Err(ClientError::DaemonGone) => {}
+        other => panic!("the watch outlived the old daemon: {other:?}"),
+    }
+
+    let mut after = hylla_sessions::watch(&socket, TIMEOUT).expect("watch the new daemon");
+    // Sorted by space, absent first; each session the old daemon kept hidden
+    // takes its place as the new daemon lists it.
+    let rows: Vec<(String, Option<String>, Option<u64>)> = list(&socket, TIMEOUT)
+        .expect("list")
+        .into_iter()
+        .map(|l| (l.session, l.space, l.at))
+        .collect();
+    let space = |s: &str| Some(s.to_owned());
+    assert_eq!(
+        rows,
+        [
+            ("typed".to_owned(), None, Some(0)),
+            ("done".to_owned(), space("space-3"), Some(0)),
+            ("assigned".to_owned(), space("space-7"), Some(0)),
+        ]
+    );
+    // News comes in order: the marker's first means none came for a carried
+    // session before it.
+    let _mark = Client::open(&socket, &shell("mark"), TIMEOUT).expect("open the marker");
+    assert_eq!(news_on(&mut after).session, "mark");
+
+    opener
+        .writer
+        .send(b"echo as$((1+1))signed\n")
+        .expect("send after the move");
+    opener.wait_for("the line", |t| t.contains("as2signed"));
+    let _second = Client::open(&socket, &shell("mark2"), TIMEOUT).expect("open the marker");
+    assert_eq!(news_on(&mut after).session, "mark2");
+}
+
+/// The handover's bound in the test below: how long a daemon that rolled back
+/// keeps a moved client's session held for it.
+#[cfg(debug_assertions)]
+const HELD_MS: u64 = 5000;
+
+/// A creator told to move by a handover that then rolls back, and that never
+/// comes back, keeps its session made for a space hidden only until the
+/// rolled-back daemon's release deadline: until then no listing shows it, no
+/// watcher hears of it and a plain open is refused as not ready; at the
+/// deadline it is news once, listed with its space, and attachable. The
+/// creator here is a client that is never read again, so it never follows. It
+/// fails when such a session stays hidden past the deadline, when it shows
+/// before it, or when it is announced twice. A release build reads no test
+/// fault.
+#[cfg(debug_assertions)]
+#[test]
+fn an_assigned_session_whose_moved_creator_never_comes_back_is_listed_at_the_deadline() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let _old = Daemon::start(&socket, Some("old-rolls-back-after-owned"));
+    let assigned = Open {
+        space: Some("space-7".into()),
+        ..shell("assigned")
+    };
+    let _creator = match Client::create(&socket, &assigned, TIMEOUT).expect("create") {
+        hylla_sessions::Created::New(client) => client,
+        hylla_sessions::Created::AlreadyThere => panic!("a new session was said to be there"),
+    };
+
+    let handed = hand_over(&socket, HELD_MS);
+    assert!(
+        matches!(handed, Err(ClientError::HandoverFailed(_))),
+        "{handed:?}"
+    );
+    let mut watching = hylla_sessions::watch(&socket, TIMEOUT).expect("watch");
+    let names = |socket: &Path| -> Vec<String> {
+        list(socket, TIMEOUT)
+            .expect("list")
+            .into_iter()
+            .map(|l| l.session)
+            .collect()
+    };
+    assert_eq!(
+        names(&socket),
+        Vec::<String>::new(),
+        "shown before the deadline"
+    );
+    match Client::open(&socket, &assigned, TIMEOUT) {
+        Err(ClientError::Refused(why)) => assert!(why.contains("not ready yet"), "{why}"),
+        other => panic!(
+            "a plain open before the deadline: {:?}",
+            other.map(|c| c.attached())
+        ),
+    }
+    // News comes in order: the marker's coming first means none came for the
+    // held session before it.
+    let _mark = Client::open(&socket, &shell("mark"), TIMEOUT).expect("open the marker");
+    assert_eq!(news_on(&mut watching).session, "mark");
+
+    let at_deadline = match watching.next_opened(Duration::from_millis(HELD_MS) + TIMEOUT) {
+        Ok(Some(news)) => news,
+        other => panic!("no news of the held session by its deadline: {other:?}"),
+    };
+    assert_eq!(
+        (at_deadline.session.as_str(), at_deadline.space.as_deref()),
+        ("assigned", Some("space-7"))
+    );
+    // A terminal with no space lists before every space.
+    assert_eq!(names(&socket), ["mark", "assigned"]);
+    let mut again = Client::attach(&socket, "assigned", TIMEOUT).expect("attach at the deadline");
+    again.send(b"echo de$((1+1))adline\n").expect("send");
+    read_until(&mut again, "de2adline");
+    let _second = Client::open(&socket, &shell("mark2"), TIMEOUT).expect("open the marker");
+    assert_eq!(news_on(&mut watching).session, "mark2");
+}
+
 /// One request on a connection that already said hello, and the frame that
 /// answers it.
 fn ask<T: serde::Serialize>(conn: &mut UnixStream, tag: Tag, request: &T) -> (Tag, Vec<u8>) {
@@ -1726,4 +2303,346 @@ fn opening_attaching_or_dismissing_while_a_handover_counts_is_refused() {
     assert!(alive(kept_pid));
     // Rolled back, the daemon opens again.
     Client::open(&socket, &shell("fresh"), TIMEOUT).expect("an open after the rollback");
+}
+/// A shell opened on `socket` that runs `script` with the write end of a
+/// fifo in `dir` on its descriptor 9, that fifo's read end, and the first line
+/// the script wrote on it.
+fn fifo_script(socket: &Path, dir: &Path, name: &str, script: &str) -> (File, String) {
+    let path = dir.join(format!("{name}.fifo"));
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a fifo path");
+    // SAFETY: mkfifo reads only the live string it is given.
+    let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(
+        made,
+        0,
+        "mkfifo {path:?}: {}",
+        std::io::Error::last_os_error()
+    );
+    // Opened close-on-exec by std in the same call, so it needs no lock.
+    let mut fifo = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .expect("the fifo's read end");
+    let fifo_path = path.to_str().expect("a fifo path in plain text").to_owned();
+    let open = Open {
+        argv: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("exec 9>\"$FIFO\"; {script}"),
+        ],
+        env: vec![("TERM".into(), "dumb".into()), ("FIFO".into(), fifo_path)],
+        ..shell(name)
+    };
+    drop(Client::open(socket, &open, TIMEOUT).expect("open the fifo's shell"));
+    // Before the shell opens the write end, a read finds nothing and no end.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 64];
+    while !seen.contains(&b'\n') {
+        assert!(
+            Instant::now() < deadline,
+            "the shell {name} never wrote a line on its fifo"
+        );
+        match fifo.read(&mut buf) {
+            Ok(n) => seen.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) => panic!("reading the fifo of {name}: {e}"),
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let line = String::from_utf8_lossy(&seen).trim_end().to_owned();
+    (fifo, line)
+}
+
+/// A shell opened on `socket` whose start line holds the write end of a fifo
+/// in `dir` for as long as it runs, and that fifo's read end. The read end
+/// reaches the end of the file only once the shell has ended.
+fn fifo_shell(socket: &Path, dir: &Path, name: &str) -> File {
+    // `exec cat` keeps the shell's pid, so the session's leader holds the
+    // write end until the terminal hangs up.
+    let (fifo, line) = fifo_script(socket, dir, name, "echo up >&9; exec cat");
+    assert_eq!(line, "up", "the shell {name} never held its fifo");
+    fifo
+}
+
+/// Whether a fifo [`fifo_shell`] gave back reaches the end of the file
+/// within `limit`: its shell has ended.
+fn fifo_ends(fifo: &mut File, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    let mut buf = [0u8; 64];
+    while Instant::now() < deadline {
+        match fifo.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Drops `fixture` inside a test that fails on purpose, as a failed test
+/// does, and checks that its drop brought the lifetime channel to its end
+/// within the bound. Hands back a copy of the test's end.
+fn fail_inside(fixture: Daemon, why: &'static str) -> UnixStream {
+    let end = fixture
+        .lifetime
+        .try_clone()
+        .expect("a copy of the test's end");
+    let started = Instant::now();
+    let failed: std::thread::Result<()> = catch_unwind(AssertUnwindSafe(move || {
+        let _fixture = fixture;
+        panic!("{why}");
+    }));
+    let took = started.elapsed();
+    assert!(failed.is_err(), "the test was meant to fail");
+    assert!(
+        took < EXITING,
+        "the fixture's drop took {took:?}: a daemon held its channel"
+    );
+    end.set_nonblocking(true).expect("nonblocking");
+    let mut byte = [0u8; 1];
+    let read = (&end).read(&mut byte);
+    assert!(
+        matches!(read, Ok(0)),
+        "the lifetime channel is not at its end: {read:?}"
+    );
+    end
+}
+
+/// What every failed test must leave: the watched new daemon gone, each
+/// fifo's shell gone, no daemon serving `socket`, and the control alive.
+fn nothing_left(
+    new: &mut Adopted,
+    fifos: &mut [File],
+    socket: &Path,
+    control: &mut Owned,
+) -> Option<std::process::ExitStatus> {
+    let status = new.gone_within(EXITING);
+    assert!(status.is_some(), "the new daemon outlived the fixture");
+    for (i, fifo) in fifos.iter_mut().enumerate() {
+        assert!(fifo_ends(fifo, EXITING), "shell {i} outlived the fixture");
+    }
+    assert!(
+        UnixStream::connect(socket).is_err(),
+        "a daemon still serves {socket:?}"
+    );
+    assert!(
+        control.still_runs(),
+        "the fixture's end ended a process it never started"
+    );
+    status
+}
+
+/// It fails when a test that fails after a handover leaves the new daemon or
+/// its shells running, when anything but the lifetime channel ends the new
+/// daemon, or when the fixture's end touches a process the fixture did not
+/// start.
+#[test]
+fn a_test_that_fails_after_adoption_ends_its_new_daemon_and_its_shells() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut control = Owned::control();
+    let mut old = Daemon::start(&socket, None);
+    let mut fifos = [
+        fifo_shell(&socket, dir.path(), "one"),
+        fifo_shell(&socket, dir.path(), "two"),
+    ];
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let mut new = Adopted::new(new_pid);
+    old.handed_over();
+    old.took_by_successor();
+
+    let _end = fail_inside(old, "fails on purpose after adoption");
+    let status = nothing_left(&mut new, &mut fifos, &socket, &mut control);
+    assert_eq!(
+        status.and_then(|s| s.code()),
+        Some(3),
+        "the new daemon did not end by its channel: {status:?}"
+    );
+}
+
+/// It fails when a test that fails while a new daemon serves on after its old
+/// one died leaves that daemon or its shells running. Nothing but the
+/// lifetime channel ends this daemon: it serves on whatever else happens.
+#[test]
+fn a_test_that_fails_while_the_new_daemon_outlives_its_old_one_ends_it_and_its_shells() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut control = Owned::control();
+    let mut old = Daemon::start(&socket, Some("old-dies-after-fds"));
+    let mut fifos = [
+        fifo_shell(&socket, dir.path(), "one"),
+        fifo_shell(&socket, dir.path(), "two"),
+    ];
+    let asked = hand_over(&socket, 10_000);
+    assert!(
+        asked.is_err(),
+        "the old daemon died before answering: {asked:?}"
+    );
+    let status = old.gone_within(TIMEOUT).expect("the old daemon never died");
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    let new_pid = served_by_other_than(&socket, old.pid());
+    let mut new = Adopted::new(new_pid);
+    old.took_by_successor();
+
+    let _end = fail_inside(
+        old,
+        "fails on purpose while the new daemon outlives its old one",
+    );
+    let status = nothing_left(&mut new, &mut fifos, &socket, &mut control);
+    assert_eq!(
+        status.and_then(|s| s.code()),
+        Some(3),
+        "the new daemon did not end by its channel: {status:?}"
+    );
+}
+
+/// It fails when a test that fails mid-handover leaves either daemon or a
+/// shell running, or leaves the asker waiting. The drop ends the old daemon by
+/// its own handle only after the channel reached its end, so that end shows
+/// the old daemon, mid-transfer, exited by itself.
+#[test]
+fn a_test_that_fails_mid_handover_ends_both_daemons() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let log = dir.path().join("old.log");
+    let mut control = Owned::control();
+    let old = Daemon::start_logged(&socket, Some("hang-after-ready"), &log);
+    let mut fifos = [
+        fifo_shell(&socket, dir.path(), "one"),
+        fifo_shell(&socket, dir.path(), "two"),
+    ];
+    let asking = {
+        let socket = socket.clone();
+        thread::spawn(move || hand_over(&socket, 30_000))
+    };
+    old.took_by_successor();
+    let mut new = Adopted::new(new_daemon_in(&log));
+
+    let _end = fail_inside(old, "fails on purpose mid-handover");
+    nothing_left(&mut new, &mut fifos, &socket, &mut control);
+    let deadline = Instant::now() + EXITING;
+    while !asking.is_finished() {
+        assert!(Instant::now() < deadline, "the asker still waits");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let asked = asking.join().expect("the asking thread");
+    assert!(
+        asked.is_err(),
+        "a handover to a daemon that ended: {asked:?}"
+    );
+}
+
+/// How long a daemon with no lifetime fault is watched for leaving descriptor
+/// 4 alone. A daemon that took the channel writes its byte, or exits at the
+/// channel's end, within a few milliseconds, so a longer wait proves no more.
+const QUIET: Duration = Duration::from_millis(500);
+
+/// It fails when a daemon started without the lifetime fault writes on
+/// descriptor 4, closes it, or exits when its other end closes: only a test
+/// that declares the fault ties a daemon to itself.
+#[test]
+fn a_daemon_started_without_the_lifetime_fault_leaves_descriptor_4_alone() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut cmd = Command::new(BIN);
+    cmd.args(["serve", "--socket"])
+        .arg(&socket)
+        .args([
+            "--client-write-timeout-ms",
+            "2000",
+            "--open-timeout-ms",
+            "2000",
+            "--input-timeout-ms",
+            "2000",
+        ])
+        .env_remove(FAULT_ENV)
+        .stdin(Stdio::null());
+    let (child, end) = spawn_with_lifetime(&mut cmd);
+    let mut daemon = Owned(child);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < deadline, "never listened on {socket:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+    end.set_read_timeout(Some(QUIET)).expect("read timeout");
+    let mut byte = [0u8; 1];
+    let read = (&end).read(&mut byte);
+    assert!(
+        matches!(&read, Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)),
+        "the daemon wrote on descriptor 4 or closed it: {read:?}"
+    );
+    end.shutdown(Shutdown::Write).expect("shut the test's end");
+    thread::sleep(QUIET);
+    assert!(
+        daemon.still_runs(),
+        "the daemon exited when descriptor 4 closed"
+    );
+    // A listing forks nothing, so no shell inherits descriptor 4, which this
+    // daemon leaves open across exec.
+    list(&socket, TIMEOUT).expect("the daemon still serves");
+    let read = (&end).read(&mut byte);
+    assert!(
+        matches!(&read, Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)),
+        "the daemon closed descriptor 4: {read:?}"
+    );
+    // Its own handle: once it has gone, nothing holds the other end.
+    drop(daemon);
+    assert!(
+        drained(&end, TIMEOUT),
+        "something but the daemon held descriptor 4"
+    );
+}
+
+/// It fails when a shell that a tied daemon starts inherits the lifetime
+/// channel: such a shell would keep the channel open after its daemon ended,
+/// and could write on it.
+#[test]
+fn a_shell_of_a_tied_daemon_does_not_inherit_the_lifetime_channel() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let _daemon = Daemon::start(&socket, None);
+    let (_fifo, line) = fifo_script(
+        &socket,
+        dir.path(),
+        "probe",
+        "if (: >&4) 2>/dev/null; then echo held >&9; else echo free >&9; fi; exec cat",
+    );
+    assert_eq!(line, "free", "the shell found descriptor 4 open");
+}
+
+/// It fails when a daemon that took over answers a launch ask with anything but the refusal of
+/// a daemon that hosts no core, or makes a session for it.
+#[test]
+fn a_daemon_that_took_over_refuses_a_launch_ask_and_makes_nothing() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, None);
+    let ask = hylla_sessions::AgentLaunchAsk {
+        agent_type: "builder".into(),
+        name: "ada".into(),
+        prompt: "a prompt".into(),
+        folder: "/".into(),
+        space: None,
+        ..hylla_sessions::AgentLaunchAsk::default()
+    };
+    let refused_unhosted = |when: &str| {
+        let before = list(&socket, TIMEOUT).expect("list before").len();
+        match hylla_sessions::agent_launch(&socket, &ask, TIMEOUT) {
+            Ok(hylla_sessions::AgentLaunchAnswer::Refused { code, .. }) => {
+                assert_eq!(code, hylla_sessions::NOT_HOSTED_CODE, "{when}");
+            }
+            other => panic!("{when}: expected the refusal of a daemon with no core, got {other:?}"),
+        }
+        let after = list(&socket, TIMEOUT).expect("list after").len();
+        assert_eq!(after, before, "{when}: a session was made");
+    };
+    refused_unhosted("the daemon that bound the socket");
+    let _new = Adopted::new(hand_over(&socket, 10_000).expect("the handover"));
+    old.handed_over();
+    refused_unhosted("the daemon that took over");
 }

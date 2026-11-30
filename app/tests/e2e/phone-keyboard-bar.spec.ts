@@ -21,12 +21,7 @@ import {
 import { ownedLongCard } from "./owned-long-card";
 import { expect, test } from "./strict-page";
 import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
-import {
-  connectSession,
-  settingsSet,
-  workWrite,
-  workWrites,
-} from "./work-writes";
+import { holdNames, releaseNames, workWrite, workWrites } from "./work-writes";
 
 /**
  * EVERY TEXT SCREEN OF THE PHONE HAS HYLLA'S BAR ABOVE THE KEYBOARD. iOS's
@@ -773,38 +768,31 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   const key = `e2e-bar-names-${info.project.name}-${Date.now().toString(36)}`;
   // The list offers only the names an agent holds now, and a name is held by
   // one session at a time: this case holds a name of its own, as long as
-  // `builder`, before the card is opened.
+  // `builder`, before the card is opened. The dev server holds it with no
+  // session behind it, so a send to it is taken and nothing marks it
+  // delivered.
   let h = 0;
   for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   const builder = `bu${Array.from({ length: 5 }, (_, i) =>
     String.fromCharCode(97 + (Math.floor(h / 26 ** i) % 26)),
   ).join("")}`;
-  settingsSet("board.channel", { poll_interval_ms: 200 });
-  const session = await connectSession(builder);
-  let ended = false;
-  const end = async () => {
-    if (ended) return;
-    ended = true;
-    await session.end();
-  };
+  await holdNames(page.request, [builder]);
   try {
-    await namesCase(page, info, key, builder, end);
+    await namesCase(page, info, key, builder);
   } finally {
-    await end();
+    await releaseNames(page.request, [builder]);
   }
 });
 
 /**
- * The case above, once `builder` is held. `end` ends that session: it is
- * ended once picked, so no session marks the comment delivered while its
- * line is read.
+ * The case above, once `builder` is held. No session runs behind the name,
+ * so nothing marks the comment delivered while its line is read.
  */
 async function namesCase(
   page: Page,
   info: TestInfo,
   key: string,
   builder: string,
-  end: () => Promise<void>,
 ): Promise<void> {
   const card = workWrite("hylla_card_create", {
     card_id: key,
@@ -907,8 +895,8 @@ async function namesCase(
   });
   expect.soft(label.width, JSON.stringify(label)).toBeGreaterThan(40);
 
-  // Picked, it stays picked; ended now, its session marks nothing delivered.
-  await end();
+  // Picked, it stays picked; held with no session behind it, nothing marks
+  // it delivered.
   await box.click();
   await page.keyboard.press("Control+Enter");
   await expect(detail.getByText("Comment saved.")).toBeVisible({

@@ -248,7 +248,7 @@ impl Shared {
     /// it may report an end meanwhile. A cancel the runner accepted whose wake of the run's owner
     /// failed is still an act asked, and its intent stays: the owner takes it at its next look.
     /// Audited in three `run-stop` lines.
-    fn stop_run(&self, id: RunId, actor: Actor<'_>) -> (Acted, String) {
+    pub(super) fn stop_run(&self, id: RunId, actor: Actor<'_>) -> (Acted, String) {
         self.stop_run_with(id, actor, |id| self.runner.cancel(id))
     }
 

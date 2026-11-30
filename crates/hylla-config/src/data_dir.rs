@@ -146,6 +146,9 @@ pub enum PathProvenance {
     /// Root: the platform default [`dirs::data_dir`]`/`[`HYLLA_APP_ID`];
     /// `-dev` leaf suffix applied in debug builds.
     PlatformDefault,
+    /// Root: a path the caller gave whole, such as the folder of a live terminal service's
+    /// socket. Used verbatim; nothing was resolved.
+    GivenRoot,
     /// A file/dir placed under the already-resolved root (the default
     /// `hylla.db`, `settings.db`, `blobs/`).
     UnderRoot,
@@ -363,6 +366,114 @@ impl DataDirs {
 /// The file name of [`DataDirs::terminal_sessions_socket`] beneath a root.
 pub const TERMINAL_SESSIONS_SOCKET: &str = "sessions.sock";
 
+/// The corpus database's file name beneath a root.
+const CORPUS_DB_FILE: &str = "hylla.db";
+
+/// The settings database's file name beneath a root.
+const SETTINGS_DB_FILE: &str = "settings.db";
+
+/// The blob store's folder name beneath a root.
+const BLOBS_DIR: &str = "blobs";
+
+/// Why a given data root was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GivenRootError {
+    /// The path is not UTF-8, and Hylla's paths are UTF-8.
+    #[error("the data root {0:?} is not UTF-8")]
+    NotUtf8(PathBuf),
+    /// The path is relative, so it would depend on the working folder.
+    #[error("the data root `{0}` is not an absolute path")]
+    NotAbsolute(Utf8PathBuf),
+    /// The path names no folder, such as `/`.
+    #[error("the data root `{0}` names no folder")]
+    NoFolderName(Utf8PathBuf),
+    /// The path is not a terminal service socket beneath a root.
+    #[error(
+        "{0:?} is not a terminal service socket: its file name is not `{socket}`",
+        socket = TERMINAL_SESSIONS_SOCKET
+    )]
+    NotTheSocket(PathBuf),
+    /// A process carrying a test marker was given a real data root, or a folder inside one.
+    #[error(
+        "a test process may not use `{root}`: it is the real data folder or inside it \
+         ({trigger} is set)"
+    )]
+    RealDataDirRefused {
+        /// The root as it was given.
+        root: Utf8PathBuf,
+        /// The test-marker variable that armed the refusal.
+        trigger: &'static str,
+    },
+}
+
+impl DataDirs {
+    /// The paths beneath `root`, which the caller gives whole. No data-root variable, setting or
+    /// platform default is read, so a process with an empty environment gets the root it was
+    /// given. A process carrying a test marker is refused a real root, as the resolver refuses
+    /// it. The corpus database is `hylla.db` beneath the root, as no `storage.db_path` is read.
+    ///
+    /// # Errors
+    /// [`GivenRootError`] when `root` is not UTF-8, not absolute, names no folder, or is a real
+    /// root given to a test process.
+    pub fn under_root(root: &Path) -> Result<Self, GivenRootError> {
+        under_root_against(root, &production_real_roots)
+    }
+
+    /// The paths of the root whose terminal service listens on `socket`: the socket's folder,
+    /// as [`DataDirs::under_root`] takes it.
+    ///
+    /// # Errors
+    /// [`GivenRootError::NotTheSocket`] when the file name is not [`TERMINAL_SESSIONS_SOCKET`];
+    /// else as [`DataDirs::under_root`] refuses the folder.
+    pub fn of_terminal_sessions_socket(socket: &Path) -> Result<Self, GivenRootError> {
+        let named = socket
+            .file_name()
+            .is_some_and(|name| name == TERMINAL_SESSIONS_SOCKET);
+        let Some(root) = socket.parent().filter(|_| named) else {
+            return Err(GivenRootError::NotTheSocket(socket.to_path_buf()));
+        };
+        Self::under_root(root)
+    }
+}
+
+/// [`DataDirs::under_root`] with the real roots supplied by the caller, so a test can name made-up
+/// ones. `real_roots` runs only in a process carrying a test marker.
+fn under_root_against(
+    root: &Path,
+    real_roots: &dyn Fn() -> Vec<PathBuf>,
+) -> Result<DataDirs, GivenRootError> {
+    let root = Utf8Path::from_path(root)
+        .ok_or_else(|| GivenRootError::NotUtf8(root.to_path_buf()))?
+        .to_owned();
+    if !root.is_absolute() {
+        return Err(GivenRootError::NotAbsolute(root));
+    }
+    if root.file_name().is_none() {
+        return Err(GivenRootError::NoFolderName(root));
+    }
+    if let Some(trigger) = real_data_dir_trigger()
+        && reaches_real_root(root.as_std_path(), &real_roots())
+    {
+        return Err(GivenRootError::RealDataDirRefused { root, trigger });
+    }
+    let under = |leaf: &str| ResolvedPath {
+        path: root.join(leaf),
+        provenance: PathProvenance::UnderRoot,
+    };
+    let corpus_db = under(CORPUS_DB_FILE);
+    let settings_db = under(SETTINGS_DB_FILE);
+    let blobs = under(BLOBS_DIR);
+    Ok(DataDirs {
+        root: ResolvedPath {
+            path: root,
+            provenance: PathProvenance::GivenRoot,
+        },
+        corpus_db,
+        settings_db,
+        blobs,
+    })
+}
+
 /// Resolve all Hylla data paths from a config cascade plus an optional
 /// Tauri-fed base directory.
 ///
@@ -392,11 +503,11 @@ fn resolve_data_dirs_against(
     let root = resolve_root(cascade, fed_base, marked.as_ref())?;
     let corpus_db = resolve_corpus_db(cascade, &root.path, marked.as_ref())?;
     let settings_db = ResolvedPath {
-        path: root.path.join("settings.db"),
+        path: root.path.join(SETTINGS_DB_FILE),
         provenance: PathProvenance::UnderRoot,
     };
     let blobs = ResolvedPath {
-        path: root.path.join("blobs"),
+        path: root.path.join(BLOBS_DIR),
         provenance: PathProvenance::UnderRoot,
     };
     Ok(DataDirs {
@@ -603,55 +714,12 @@ fn account_home() -> Option<&'static Path> {
     None
 }
 
-/// The home folder of the account this process runs as, read with
-/// `getpwuid_r`. `None` when there is no record, no home or a relative one.
+/// The home folder of the account this process runs as, from the account
+/// database. `None` when there is no record, no home or a relative one.
 #[cfg(unix)]
 fn account_home_from_database() -> Option<PathBuf> {
-    use std::ffi::{CStr, OsStr};
-    use std::os::unix::ffi::OsStrExt;
-
-    // A record never needs this much; past it the database is broken.
-    const MAX_BUF: usize = 1 << 20;
-    // SAFETY: sysconf reads a system constant and touches no memory of ours.
-    let suggested = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
-    // -1 means the system names no size.
-    let mut len = usize::try_from(suggested)
-        .ok()
-        .filter(|n| *n > 0)
-        .unwrap_or(4096);
-    // SAFETY: getuid cannot fail and touches no memory of ours.
-    let uid = unsafe { libc::getuid() };
-    loop {
-        let mut buf = vec![0u8; len];
-        // SAFETY: an all-zero passwd is a valid value of a C struct of
-        // pointers and integers; getpwuid_r fills it.
-        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-        let mut found: *mut libc::passwd = std::ptr::null_mut();
-        // SAFETY: every pointer is to live memory of the length passed, and
-        // `buf` outlives every read of the strings `pwd` points into.
-        let rc = unsafe {
-            libc::getpwuid_r(
-                uid,
-                &raw mut pwd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                &raw mut found,
-            )
-        };
-        // A record longer than the buffer asks for a bigger one.
-        if rc == libc::ERANGE && len < MAX_BUF {
-            len *= 2;
-            continue;
-        }
-        if rc != 0 || found.is_null() || pwd.pw_dir.is_null() {
-            return None;
-        }
-        // SAFETY: pw_dir is non-null and points into `buf`, NUL-terminated by
-        // getpwuid_r.
-        let dir = unsafe { CStr::from_ptr(pwd.pw_dir) };
-        let home = PathBuf::from(OsStr::from_bytes(dir.to_bytes()));
-        return home.is_absolute().then_some(home);
-    }
+    let home = PathBuf::from(crate::account::read_record().ok()?.home?);
+    home.is_absolute().then_some(home)
 }
 
 /// Whether `candidate` is one of `real_roots` or lies inside one. Both sides
@@ -790,7 +858,7 @@ fn resolve_corpus_db(
         return Ok(ResolvedPath { path, provenance });
     }
     Ok(ResolvedPath {
-        path: root.join("hylla.db"),
+        path: root.join(CORPUS_DB_FILE),
         provenance: PathProvenance::UnderRoot,
     })
 }
@@ -1726,5 +1794,111 @@ mod tests {
         ]);
         let err = resolve_data_dirs(&cascade, None).unwrap_err();
         assert!(matches!(err, ConfigError::EmptyPathValue { key } if key == "storage.db_path"));
+    }
+
+    /// It fails when a given root's paths drift from the ones the cascade resolves for the same
+    /// root, or the root claims a provenance it did not have.
+    #[test]
+    fn a_given_root_holds_the_paths_the_cascade_gives_that_root() {
+        let root = "/hylla-given/io.hylla.app-dev";
+        let resolved = resolve_data_dirs(&cascade_from(&[(DATA_DIR_VAR, root)]), None)
+            .expect("a named root resolves");
+        let given = DataDirs::under_root(Path::new(root)).expect("an absolute root is taken");
+        assert_eq!(given.root.path, resolved.root.path);
+        assert_eq!(given.root.provenance, PathProvenance::GivenRoot);
+        assert_eq!(given.corpus_db, resolved.corpus_db);
+        assert_eq!(given.settings_db, resolved.settings_db);
+        assert_eq!(given.blobs, resolved.blobs);
+        assert_eq!(
+            given.terminal_sessions_socket(),
+            resolved.terminal_sessions_socket()
+        );
+        assert_eq!(given.flavor(), DataFlavor::Dev);
+    }
+
+    /// It fails when a relative, bare or non-UTF-8 root is taken.
+    #[test]
+    fn a_given_root_that_names_no_absolute_folder_is_refused() {
+        assert!(matches!(
+            DataDirs::under_root(Path::new("relative/root")),
+            Err(GivenRootError::NotAbsolute(_))
+        ));
+        assert!(matches!(
+            DataDirs::under_root(Path::new("/")),
+            Err(GivenRootError::NoFolderName(_))
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let bytes = std::ffi::OsStr::from_bytes(b"/hylla-\xff-root");
+            assert!(matches!(
+                DataDirs::under_root(Path::new(bytes)),
+                Err(GivenRootError::NotUtf8(_))
+            ));
+        }
+    }
+
+    /// It fails when a socket's root is not the folder it sits in, or a path that is not the
+    /// terminal service socket gives a root.
+    #[test]
+    fn a_socket_gives_the_root_it_sits_in() {
+        let root = Path::new("/hylla-given/io.hylla.app");
+        let from_socket =
+            DataDirs::of_terminal_sessions_socket(&root.join(TERMINAL_SESSIONS_SOCKET))
+                .expect("the socket's folder is a root");
+        assert_eq!(
+            from_socket,
+            DataDirs::under_root(root).expect("an absolute root is taken")
+        );
+        for not_it in ["/hylla-given/io.hylla.app/other.sock", "/", ""] {
+            assert!(
+                matches!(
+                    DataDirs::of_terminal_sessions_socket(Path::new(not_it)),
+                    Err(GivenRootError::NotTheSocket(_))
+                ),
+                "{not_it}"
+            );
+        }
+        assert!(matches!(
+            DataDirs::of_terminal_sessions_socket(Path::new(TERMINAL_SESSIONS_SOCKET)),
+            Err(GivenRootError::NotAbsolute(_))
+        ));
+    }
+
+    /// It fails when a marked test process is given a real data root, or a folder inside one,
+    /// or when it is refused a root of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_marked_process_given_a_real_root_is_refused() {
+        let account = made_up_account();
+        let _marked = marked();
+        let real = account.stable_root();
+        let real_roots = || account.roots.clone();
+        for given in [real.clone(), real.join("inner")] {
+            assert_eq!(
+                under_root_against(given.as_std_path(), &real_roots),
+                Err(GivenRootError::RealDataDirRefused {
+                    root: given.clone(),
+                    trigger: TEST_NO_REAL_DATA_DIR_VAR,
+                }),
+                "{given}"
+            );
+        }
+        let own = account.path("own-root");
+        assert!(under_root_against(own.as_std_path(), &real_roots).is_ok());
+    }
+
+    /// It fails when a process with no test marker is refused the root it was given.
+    #[cfg(unix)]
+    #[test]
+    fn an_unmarked_process_takes_the_root_it_was_given() {
+        let account = made_up_account();
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let real = account.stable_root();
+        let given = under_root_against(real.as_std_path(), &|| account.roots.clone())
+            .expect("an unmarked process takes its root");
+        assert_eq!(given.root.path, real);
     }
 }

@@ -1,0 +1,73 @@
+//! The one core daemon's entry: the terminal-session daemon, with the core's host started inside
+//! the same process.
+//!
+//! This crate sits above the terminal daemon (`hylla-sessions`) and the runtime
+//! (`hylla-runtime`), so neither of them depends on the other. `hylla-mcp` uses the terminal
+//! daemon, and it reaches neither the runtime nor this crate.
+//!
+//! Today the hook starts the core's host on an empty registry: no piece is registered, so the host
+//! only says it started, wakes and stops. The hook returns at once and starts the host on a thread
+//! of its own. A start that fails is one line in the daemon's log and is tried again a bounded
+//! number of times, as [`core_hook`] says; then one line says the daemon serves without a core
+//! host until it restarts. Limits the host refuses end the tries at the first.
+//!
+//! The crate also holds the one step that needs both sides, the launch of an agent into a tab
+//! ([`launch_in_tab()`]): it saves the agent's record, writes its prompt to a private file, opens
+//! the tab in the daemon and types the launch command. [`SettingsStarts`] gives that launch the
+//! agents' records in the settings database (`hylla-settings`), through the runtime's own draw.
+//!
+//! The hook also sets the daemon's launch handler. A launch ask that reaches the daemon's socket
+//! opens a tab and launches an agent of a stored type in it, through that same launch, while the
+//! core's host runs; it is refused while none runs. The daemon serves only its own user, so the
+//! handler takes no name as a permission.
+//!
+//! The installed app and its daemon program call these entries. Both are built so panics unwind,
+//! and refuse to compile otherwise: in a build with `panic = "abort"`, a panic in the core ends
+//! the daemon and every terminal with it.
+//!
+//! The `start-fault` feature makes the host's start panic on demand, so a release build can prove
+//! the daemon serves on. A build that ships never turns it on.
+//!
+//! The daemon is unix only, so this crate is too.
+//!
+//! [`core_hook`]: crate::core_hook
+
+#[cfg(unix)]
+mod entry;
+#[cfg(unix)]
+mod launch_ask;
+#[cfg(unix)]
+mod launch_in_tab;
+#[cfg(unix)]
+mod launch_line;
+#[cfg(unix)]
+mod open_and_type;
+#[cfg(unix)]
+mod settings_starts;
+
+#[cfg(unix)]
+pub use entry::{app_entry, core_hook, main_from};
+#[cfg(unix)]
+pub use launch_in_tab::{
+    AgentStarts, CallRefusal, Launch, LaunchRequest, PROMPT_FOLDER, Receipt, Refusal,
+    RemovalFailed, SaveRefused, Saved, StartRefused, Terminal, Undone, Unstarted, WordFault,
+    launch_in_tab,
+};
+#[cfg(unix)]
+pub use launch_line::{LaunchLineError, launch_line};
+#[cfg(unix)]
+pub use open_and_type::{Outcome, Reason, open_and_type};
+#[cfg(unix)]
+pub use settings_starts::{
+    OneStart, PreviewParts, RecordJob, RunRecordJob, SettingsStarts, TellUnheard, Unheard,
+};
+
+#[cfg(unix)]
+#[doc(hidden)]
+pub use entry::{
+    Backoff, HostState, KeptHost, SpawnFn, core_hook_with, core_hook_with_account, kept_host,
+    kept_host_with,
+};
+#[cfg(unix)]
+#[doc(hidden)]
+pub use launch_ask::AccountFn;
