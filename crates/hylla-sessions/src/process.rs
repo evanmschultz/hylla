@@ -299,7 +299,7 @@ impl ClosingSession {
                     &|| session_members(sid),
                     &pin_of,
                     &session_of,
-                    &|pid| crate::pty::exited_unreaped(pid).is_some(),
+                    &|pid| crate::pty::exited_unreaped_once_gone(pid).is_some(),
                     &mut kill_pinned,
                 );
                 // The rounds are over: the shell may be reaped now.

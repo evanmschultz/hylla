@@ -1145,22 +1145,30 @@ impl Session {
     /// daemon sets SIGCHLD to its default at start
     /// ([`keep_children_for_the_waiter`]), so the kernel never reaps it. So
     /// the child holds its pid for the whole read. The lock is never waited
-    /// for: a busy reap reads as no token, so a handover is never held up.
+    /// on without bound: a close's capture holds it through one listing of
+    /// the session's processes, so a busy lock is tried again
+    /// [`TOKEN_READ_TRIES`] times, [`TOKEN_READ_PAUSE`] apart, before it
+    /// reads as no token. A handover is held up at most that long.
     ///
     /// Adopted with a probe: read between two polls that find no exit. The
     /// probe watches the instance the import showed, so that instance held
     /// the pid through the read, whatever it has exec'd since.
     pub(crate) fn carried_token(&self) -> Option<[u32; 8]> {
         match &self.exit {
-            ExitSource::Child(child) => child
-                .reaping
-                .try_while_unreaped(|| {
+            ExitSource::Child(child) => retry_while_busy(|| {
+                match child.reaping.try_while_unreaped(|| {
                     lock(&child.status)
                         .is_none()
                         .then(|| crate::process::token_words(self.pid))
                         .flatten()
-                })
-                .flatten(),
+                }) {
+                    Some(token) => Some(token),
+                    // Its exit is known: no token, and nothing to wait for.
+                    None if lock(&child.status).is_some() => Some(None),
+                    None => None,
+                }
+            })
+            .flatten(),
             ExitSource::Watched(Some(probe)) => {
                 if probe.poll() != ProbeState::Running {
                     return None;
@@ -1173,6 +1181,25 @@ impl Session {
             ExitSource::Watched(None) | ExitSource::Unwatched => None,
         }
     }
+}
+
+/// How often [`Session::carried_token`] tries a busy reap lock.
+const TOKEN_READ_TRIES: u32 = 10;
+/// The pause between two of those tries.
+const TOKEN_READ_PAUSE: Duration = Duration::from_millis(1);
+
+/// Runs `attempt` until it gives a value, at most [`TOKEN_READ_TRIES`]
+/// times, [`TOKEN_READ_PAUSE`] apart. `None` from `attempt` means busy.
+fn retry_while_busy<R>(mut attempt: impl FnMut() -> Option<R>) -> Option<R> {
+    for tried in 1..=TOKEN_READ_TRIES {
+        if let Some(read) = attempt() {
+            return Some(read);
+        }
+        if tried < TOKEN_READ_TRIES {
+            thread::sleep(TOKEN_READ_PAUSE);
+        }
+    }
+    None
 }
 
 pub(crate) struct Sink {
@@ -2204,8 +2231,9 @@ fn dismiss(core: &Core, name: &str, grace: Option<Duration>) -> Option<bool> {
         }
         session
     };
-    // Outside the registry hold, since it takes the waiter's status lock, and
-    // before the hang-up, which ends the shell.
+    // Outside the registry hold, since its capture lists every process, too
+    // slow to hold every other request behind, and before the hang-up, which
+    // ends the shell.
     let closing = closing_of(&session);
     if let Err(e) = session.hang_up() {
         log!(
@@ -3255,9 +3283,12 @@ mod tests {
     }
 
     /// A reap under way holds the lock a handover's token read takes: the
-    /// read gives no token at once, rather than waiting. Free, the same shell
-    /// gives its token. Catches: a blocking read, which hangs a handover for
-    /// the life of a shell whose waiter is stuck in its reap.
+    /// read tries again a few times, then gives no token, rather than waiting
+    /// on. A lock freed within those tries gives the token, and so does a
+    /// free one. Catches: a blocking read, which hangs a handover for the life
+    /// of a shell whose waiter is stuck in its reap; and a read that gives up
+    /// at once, which loses the exit of a shell handed over during a close's
+    /// listing.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_busy_reap_carries_no_token_and_never_waits() {
@@ -3276,9 +3307,39 @@ mod tests {
             });
             got.recv_timeout(Duration::from_secs(5))
         };
+        let freed = {
+            let reaping = child.reaping.reap_lock();
+            let asking = session.clone();
+            let (started, asked) = std::sync::mpsc::channel();
+            let reader = thread::spawn(move || {
+                let _ = started.send(()); // the test may have stopped waiting
+                asking.carried_token()
+            });
+            let _ = asked.recv_timeout(Duration::from_secs(5));
+            drop(reaping);
+            reader.join().expect("the token reader panicked")
+        };
         let _ = shell.kill(); // ends the stand-in shell
         let _ = shell.wait(); // reaps it; nothing to report either way
         assert!(free.is_some(), "a free, unreaped shell gave no token");
         assert_eq!(busy, Ok(None));
+        assert_eq!(
+            freed, free,
+            "a reap lock freed during the tries gave no token"
+        );
+        // The tries themselves, by count: busy twice then free gives the
+        // value on the third try; always busy gives up after every try.
+        let mut tries = 0;
+        let late = retry_while_busy(|| {
+            tries += 1;
+            (tries == 3).then_some("read")
+        });
+        assert_eq!((late, tries), (Some("read"), 3));
+        let mut tries = 0;
+        let never: Option<()> = retry_while_busy(|| {
+            tries += 1;
+            None
+        });
+        assert_eq!((never, tries), (None, TOKEN_READ_TRIES));
     }
 }

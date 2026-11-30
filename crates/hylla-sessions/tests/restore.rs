@@ -335,6 +335,7 @@ fn a_dismissed_running_shell_is_hung_up_and_its_holder_hears_the_exit() {
     let pid = holder.attached().pid;
     holder.send(b"echo up$((1+1))\n").expect("send");
     read_until(&mut holder, "up2");
+    let dismissed_at = Instant::now();
     assert!(dismiss(&daemon.socket, "s", CLOSE_GRACE, TIMEOUT).expect("dismiss"));
     let deadline = Instant::now() + Duration::from_secs(10);
     let exit = loop {
@@ -350,8 +351,11 @@ fn a_dismissed_running_shell_is_hung_up_and_its_holder_hears_the_exit() {
     };
     assert_eq!(exit.signal, Some(libc::SIGHUP), "{exit:?}");
     // The exit is told before the reap, which the close holds while it ends
-    // what the hang-up left, at most for its grace.
-    let reaped_by = Instant::now() + CLOSE_GRACE + Duration::from_secs(1);
+    // what the hang-up left: its grace, then its kill rounds, the longest
+    // part one listing of every process on the machine, slow under load.
+    // Ten seconds covers the rounds; a shell the close never let go of
+    // stays alive past any bound.
+    let reaped_by = dismissed_at + CLOSE_GRACE + Duration::from_secs(10);
     while alive(pid) {
         assert!(
             Instant::now() < reaped_by,
