@@ -3863,6 +3863,7 @@ dependencies = [
 name = "hylla-deps"
 version = "0.0.15"
 dependencies = [
+ "bage",
  "camino",
  "futures",
  "hylla-findings",
