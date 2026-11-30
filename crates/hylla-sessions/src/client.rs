@@ -1303,6 +1303,7 @@ mod tests {
             prompt: "the work".into(),
             folder: "/work".into(),
             space: None,
+            ..AgentLaunchAsk::default()
         };
         let answer = agent_launch_after(&socket, &ask, wait, || {
             was_closed

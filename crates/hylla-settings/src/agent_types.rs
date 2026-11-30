@@ -543,26 +543,34 @@ const MODEL_NAME_SIGNS: &str = "._:/@[]-";
 /// stays one word as a person types the line; and it is at most 128 bytes. An
 /// empty model names none.
 fn check_model(model: &str) -> Result<(), SettingsError> {
-    let refused = |reason| Err(SettingsError::InvalidAgentTypeModel { reason });
+    match model_fault(model) {
+        Some(reason) => Err(SettingsError::InvalidAgentTypeModel { reason }),
+        None => Ok(()),
+    }
+}
+
+/// Which part of the model rule [`check_model`] states `model` breaks; `None` when it keeps
+/// it. A start profile's default model and a launch's own model keep the same rule.
+pub(crate) fn model_fault(model: &str) -> Option<&'static str> {
     if model.is_empty() {
-        return Ok(());
+        return None;
     }
     if model.starts_with('-') {
-        return refused("starts with a dash");
+        return Some("starts with a dash");
     }
     if !model.starts_with(|c: char| c.is_ascii_alphanumeric()) {
-        return refused("does not start with a letter or a digit");
+        return Some("does not start with a letter or a digit");
     }
     if !model
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || MODEL_NAME_SIGNS.contains(c))
     {
-        return refused("holds a character that is no ASCII letter, digit or one of ._:/@[]-");
+        return Some("holds a character that is no ASCII letter, digit or one of ._:/@[]-");
     }
     if model.len() > MODEL_NAME_LIMIT {
-        return refused("is longer than 128 bytes");
+        return Some("is longer than 128 bytes");
     }
-    Ok(())
+    None
 }
 
 /// Refuses a naming rule that does not parse, so every stored rule can name
@@ -597,6 +605,21 @@ pub(crate) fn agent_types_naming_ceiling(
 ) -> Result<Vec<String>, SettingsError> {
     tx.query(
         "SELECT name FROM agent_types WHERE lagom_limit = ?1 ORDER BY name",
+        [Value::Text(name.to_owned())],
+    )
+    .seal()?
+    .map(|row| row.get::<String>(0).seal())
+    .collect()
+}
+
+/// The name of every agent type whose start profile is `name`, ascending, read in the
+/// caller's transaction.
+pub(crate) fn agent_types_naming_profile(
+    tx: &Transaction,
+    name: &str,
+) -> Result<Vec<String>, SettingsError> {
+    tx.query(
+        "SELECT name FROM agent_types WHERE profile = ?1 ORDER BY name",
         [Value::Text(name.to_owned())],
     )
     .seal()?
@@ -1271,7 +1294,7 @@ mod tests {
     /// longer than 128 bytes. The controls: the same type with a plain model is stored and
     /// read back, and an update to an empty model is stored.
     ///
-    /// Red: in `check_model`, change `if model.starts_with('-') {` to `if false {`.
+    /// Red: in `model_fault`, change `if model.starts_with('-') {` to `if false {`.
     #[tokio::test]
     async fn a_model_starting_with_a_dash_is_refused_at_the_write() {
         let db = opened().await;

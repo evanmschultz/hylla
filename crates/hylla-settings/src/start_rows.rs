@@ -27,9 +27,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 use time::OffsetDateTime;
 
+use crate::agent_types::model_fault;
 use crate::agent_types::{AgentTypeKey, agent_type_on};
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::key_shape::{KeyRule, key_like};
+use crate::launch_call::{CallEditError, CallLayout, CallSaveError, LineEdits, PlaceStamp};
 use crate::launcher_arguments::{
     Argument, ArgumentError, Component, Failure, Location, PROGRAMS, Part, Template, Values,
     check_words,
@@ -38,11 +40,21 @@ use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned
 use crate::util::{self, Listing, list_drained};
 use crate::{AgentTypeRow, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
+mod by_key;
 mod declaration;
+mod edited;
+mod project;
+mod saved;
 mod shipped;
 
+pub use by_key::{StartRowDeclared, StartRowDeleteError};
 pub use declaration::{
     START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartRowSet, settings_key_shown,
+};
+pub use project::{ProjectRowsForgotten, REPO_FILE, RepoFileError, RepoRows, RowHome, StartScope};
+use project::{
+    USER_SCOPE, found_component, found_profile, project_profiles_reading_user_component,
+    type_default,
 };
 pub(crate) use shipped::{
     START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET, shipped_start_profile_names,
@@ -174,6 +186,9 @@ pub struct StartProfile {
     pub before: String,
     /// The components, in launch order; one may stand more than once.
     pub components: Vec<StartEntry>,
+    /// The model that fills the `{model}` slot when the launch gives none, before the agent
+    /// type's own; empty names none.
+    pub model: String,
     /// First write (UTC).
     pub created_at: OffsetDateTime,
     /// Last write (UTC).
@@ -189,6 +204,7 @@ impl std::fmt::Debug for StartProfile {
             .field("name", &self.name)
             .field("before", &format_args!("<{} bytes>", self.before.len()))
             .field("components", &self.components)
+            .field("model", &self.model)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()
@@ -503,15 +519,18 @@ pub enum StartRowsError {
     },
     /// A component a profile names cannot be deleted.
     #[error(
-        "start component {:?} is named by start profiles {}; take it out of them first",
+        "start component {:?} is named by {}; take it out of them first",
         .component.as_str(),
-        quoted(.profiles)
+        naming_profiles(.profiles, .project_profiles)
     )]
     NamedByProfiles {
         /// The component the delete targeted.
         component: ProfileName,
-        /// Every profile naming it, ascending.
+        /// Every profile of the rows the delete changes naming it, ascending.
         profiles: Vec<ProfileName>,
+        /// Every profile of a project that reads the row the delete removes, by project and
+        /// name, ascending.
+        project_profiles: Vec<(String, ProfileName)>,
     },
     /// A component change would leave a profile that names it unable to start.
     #[error(
@@ -583,6 +602,22 @@ pub enum StartRowsError {
         /// What is wrong.
         reason: String,
     },
+    /// A launch's change to its start line does not fit the profile it reads: it names a place
+    /// or a word the profile does not have, or unsets a name the before text does not set.
+    #[error("this launch's change to its start line is refused: {0}")]
+    Edit(#[from] CallEditError),
+    /// A launch's save of its edited call is refused: a name is taken and `--replace` was not
+    /// given, or a save names a place the edited line does not keep.
+    #[error("this launch's save is refused: {0}")]
+    Save(#[from] CallSaveError),
+    /// A start profile's default model is no model name.
+    #[error("start profile {:?} model {reason}", .profile.as_str())]
+    Model {
+        /// The profile being written.
+        profile: ProfileName,
+        /// Which part of the model rule it broke.
+        reason: &'static str,
+    },
     /// Storage, reconstruction or contention failure.
     #[error(transparent)]
     Storage(#[from] SettingsError),
@@ -605,6 +640,9 @@ pub struct LineWord {
     pub source: LineSource,
     /// The before text as written, or one whole filled word.
     pub text: String,
+    /// Whether this launch's own call changed this word: its model, a `--set` or `--unset`
+    /// of the before text, a component it put in or swapped, or a word it gave.
+    pub changed: bool,
 }
 
 /// Shows the source and the size, never the text: a filled word may hold a
@@ -614,6 +652,68 @@ impl std::fmt::Debug for LineWord {
         f.debug_struct("LineWord")
             .field("source", &self.source)
             .field("text", &format_args!("<{} bytes>", self.text.len()))
+            .field("changed", &self.changed)
+            .finish()
+    }
+}
+
+/// One row of a launch's call as a person edits it: a place of the edited line, or a place
+/// the call's `--drop` took out, which no word of the line shows.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CallRow {
+    /// The component that stands at the row.
+    pub component: ProfileName,
+    /// Where that component was found.
+    pub home: RowHome,
+    /// The place of the start profile as stored, counted from one; `None` for a row an
+    /// `--add` put in.
+    pub place: Option<usize>,
+    /// The `--add` that put the row in, counted from zero in the order the call gives them;
+    /// `None` for a place of the start profile.
+    pub added: Option<usize>,
+    /// The component the start profile names at the place, when a `--use` put another in.
+    pub swapped_from: Option<ProfileName>,
+    /// Whether a `--drop` took the place out for this launch.
+    pub dropped: bool,
+    /// Whether a `--word` gave one of the row's words.
+    pub words_given: bool,
+    /// Each word of the component, with every `--word` given in place, before the line is
+    /// filled: a slot shows as its name in braces.
+    pub words: Vec<CallRowWord>,
+}
+
+/// One word of a [`CallRow`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct CallRowWord {
+    /// The word as a person reads it: its text, each slot as its name in braces.
+    pub text: String,
+    /// Whether this launch's own call changed this word.
+    pub changed: bool,
+}
+
+/// Shows the names, the marks and the count of words, never their text: a word given for one
+/// launch may hold a value, and a `Debug` form ends up in logs.
+impl std::fmt::Debug for CallRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallRow")
+            .field("component", &self.component)
+            .field("home", &self.home)
+            .field("place", &self.place)
+            .field("added", &self.added)
+            .field("swapped_from", &self.swapped_from)
+            .field("dropped", &self.dropped)
+            .field("words_given", &self.words_given)
+            .field("words", &self.words.len())
+            .finish()
+    }
+}
+
+/// Shows whether the word changed, never its text, as [`CallRow`] does.
+impl std::fmt::Debug for CallRowWord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallRowWord")
+            .field("text", &format_args!("<{} bytes>", self.text.len()))
+            .field("changed", &self.changed)
             .finish()
     }
 }
@@ -624,6 +724,23 @@ impl std::fmt::Debug for LineWord {
 pub struct AgentTypeStartLine {
     /// The type, as stored when the line was read.
     pub agent_type: AgentTypeRow,
+    /// The start profile the line was made from: the one the caller asked for, else the
+    /// type's own in the project the line was read for.
+    pub profile: ProfileName,
+    /// Where the start profile was found.
+    pub profile_home: RowHome,
+    /// The start profile the type starts with in the project the line was read for, and where
+    /// that choice is set: the project's rows, the repository file, or the type itself.
+    /// `None` when none names one.
+    pub type_profile: Option<(ProfileName, RowHome)>,
+    /// Each component the line's places hold, once each, in line order, with where it was
+    /// found.
+    pub component_homes: Vec<(ProfileName, RowHome)>,
+    /// The project the line was read for, by its key ([`StartScope::project_key`]); `None` for
+    /// the user's rows alone.
+    pub project: Option<String>,
+    /// The project's repository file, when it has one.
+    pub repo_file: Option<std::path::PathBuf>,
     /// Every word of the line, as [`SettingsDb::start_line`] gives them.
     pub words: Vec<LineWord>,
     /// How many words of the line after the before text are wrapper words. The
@@ -643,6 +760,32 @@ pub struct AgentTypeStartLine {
     pub has_prompt_place: bool,
     /// Whether the profile has a `{board_config}` slot.
     pub uses_board_config: bool,
+    /// What the launch's place changes count against: the profile's places as stored, before
+    /// the launch's changes, then each component its `--use` and `--add` changes put in.
+    pub layout: CallLayout,
+    /// What the launch's own call took out of the stored line, so no word of `words` shows
+    /// it: the before text it emptied, then each place it dropped, in the profile's order.
+    pub taken_out: Vec<TakenOut>,
+    /// The rows a person edits the call by, in line order: each place of the line, and each
+    /// place the call dropped where it stood.
+    pub rows: Vec<CallRow>,
+    /// The index in `rows` of the row a caller's extra words go before, as `extra_at` places
+    /// them; `None` puts them after the last row.
+    pub extra_row: Option<usize>,
+}
+
+/// A part of the stored line that one launch's call took out whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakenOut {
+    /// The before text: every name it set is unset.
+    Before,
+    /// A place a `--drop` took out.
+    Place {
+        /// The place, counted from one in the profile's order.
+        place: usize,
+        /// The component that stood there.
+        component: ProfileName,
+    },
 }
 
 /// Why an agent type gives no start line.
@@ -666,7 +809,8 @@ pub enum AgentTypeStartLineError {
         /// The type's name.
         name: String,
     },
-    /// The type's start profile needs a model, and neither the caller nor the type gives one.
+    /// The start profile needs a model, and neither the caller, the profile nor the type gives
+    /// one.
     #[error("agent type {name:?} has no model; set it with hylla_admin_agent_type_upsert")]
     NoModel {
         /// The type's name.
@@ -698,6 +842,22 @@ fn quoted(names: &[ProfileName]) -> String {
         .join(", ")
 }
 
+/// The profiles a refused delete names: those of the rows it changes, then each profile of a
+/// project with its project.
+fn naming_profiles(profiles: &[ProfileName], project_profiles: &[(String, ProfileName)]) -> String {
+    let mut parts = Vec::new();
+    if !profiles.is_empty() {
+        parts.push(format!("start profiles {}", quoted(profiles)));
+    }
+    for (project, profile) in project_profiles {
+        parts.push(format!(
+            "start profile {:?} of project {project}",
+            profile.as_str()
+        ));
+    }
+    parts.join(" and ")
+}
+
 /// The stored shape of one profile place.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -714,6 +874,9 @@ struct StoredEntry {
 struct ProfileDeclaration {
     before_text: String,
     components: Vec<StoredEntry>,
+    /// The default model; left out, the profile names none.
+    #[serde(default)]
+    model: String,
 }
 
 /// The words of each component a profile names, by name.
@@ -727,7 +890,7 @@ struct Resolved<'a> {
 }
 
 const COMPONENT_COLUMNS: &str = "uuid, name, words, created_at, updated_at";
-const PROFILE_COLUMNS: &str = "uuid, name, before_text, components, created_at, updated_at";
+const PROFILE_COLUMNS: &str = "uuid, name, before_text, components, created_at, updated_at, model";
 
 fn words_json(words: &[StartWord]) -> Result<String, SettingsError> {
     Ok(serde_json::to_string(words)?)
@@ -861,11 +1024,13 @@ fn row_to_profile(row: &Row) -> Result<StartProfile, SettingsError> {
     let components: String = row.get(3).seal()?;
     let created_at: String = row.get(4).seal()?;
     let updated_at: String = row.get(5).seal()?;
+    let model: String = row.get(6).seal()?;
     Ok(StartProfile {
         uuid,
         components: decode_entries(&name, &components)?,
         name: parse_name("start_profiles", &name)?,
         before,
+        model,
         created_at: util::parse_rfc3339(&created_at)?,
         updated_at: util::parse_rfc3339(&updated_at)?,
     })
@@ -898,6 +1063,54 @@ fn profile_row(tx: &Transaction, name: &ProfileName) -> Result<StartProfile, Sta
         Some(row) => Ok(row_to_profile(&row)?),
         None => Err(profile_not_found(name)),
     }
+}
+
+/// Writes `model` as the default model of the stored profile `name`, in the caller's
+/// transaction.
+fn set_profile_model(
+    tx: &Transaction,
+    name: &ProfileName,
+    model: String,
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "UPDATE start_profiles SET model = ?2, updated_at = ?3 WHERE name = ?1",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(model),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// What the place changes of `edits` count against, read in the caller's transaction: each
+/// place of `profile` as stored, then each component a `--use` and then an `--add` of
+/// `edits` puts in, in the order given, each with when its component was last written. A
+/// `--word` counts words of the component that stands at its place, so a change to a component
+/// put in changes the layout as a change to a profile's own does. A component no row has stands
+/// with no time.
+fn layout_of(
+    tx: &Transaction,
+    scope: &StartScope,
+    profile: &StartProfile,
+    edits: &LineEdits,
+) -> Result<CallLayout, SettingsError> {
+    let put_in = edits.uses.iter().chain(&edits.adds).map(|(_, name)| name);
+    let named = profile.components.iter().map(|entry| &entry.component);
+    let mut places =
+        Vec::with_capacity(profile.components.len() + edits.uses.len() + edits.adds.len());
+    for component in named.chain(put_in) {
+        let updated_at = found_component(tx, scope, component)?
+            .map(|found| found.stamp)
+            .unwrap_or_default();
+        places.push(PlaceStamp {
+            component: component.as_str().to_owned(),
+            updated_at,
+        });
+    }
+    Ok(CallLayout(places))
 }
 
 /// A component's stored words, read in the caller's transaction.
@@ -981,11 +1194,11 @@ fn profiles_naming(
     Ok(out)
 }
 
-/// The stored words of every component `entries` names, with `changed` read
-/// in place of its stored row. `Err` holds every missing name, once each, in
-/// list order.
-fn load_words(
+/// The words of every component `entries` names, each as `scope` finds it, with `changed`
+/// read in place of its row. `Err` holds every missing name, once each, in list order.
+fn load_words_in(
     tx: &Transaction,
+    scope: &StartScope,
     entries: &[StartEntry],
     changed: Option<(&ProfileName, &[StartWord])>,
 ) -> Result<Result<Loaded, Vec<ProfileName>>, SettingsError> {
@@ -998,7 +1211,7 @@ fn load_words(
         }
         let words = match changed {
             Some((changed, words)) if changed == name => Some(words.to_vec()),
-            _ => stored_words(tx, name)?,
+            _ => found_component(tx, scope, name)?.map(|found| found.words),
         };
         match words {
             Some(words) => {
@@ -1038,29 +1251,39 @@ fn profile_fault(
             })
         })
         .collect::<Result<Vec<_>, SettingsError>>()?;
-    // Borrowed once per distinct component: a component standing in many
-    // places costs one set of parts, and each place keeps its own mark.
-    let parts: BTreeMap<&ProfileName, Vec<Vec<Part<'_>>>> = words
+    resolved_fault(before, &resolved)
+}
+
+/// The parts of each word of each place, borrowed from `resolved`.
+fn place_parts<'a>(resolved: &[Resolved<'a>]) -> Vec<Vec<Vec<Part<'a>>>> {
+    resolved
         .iter()
-        .map(|(name, words)| {
-            let parts = words
+        .map(|r| {
+            r.words
                 .iter()
                 .map(|w| w.iter().map(StartPart::borrowed).collect())
-                .collect();
-            (name, parts)
+                .collect()
         })
-        .collect();
-    let arguments: BTreeMap<&ProfileName, Vec<Argument<'_>>> = parts
+        .collect()
+}
+
+/// Checks the places `resolved`, in order, after the before text `before`, as the start line
+/// would see them. `Ok(None)` means they can start.
+fn resolved_fault(
+    before: &str,
+    resolved: &[Resolved<'_>],
+) -> Result<Option<ProfileFault>, SettingsError> {
+    let parts = place_parts(resolved);
+    let arguments: Vec<Vec<Argument<'_>>> = parts
         .iter()
-        .map(|(name, c)| (*name, c.iter().map(Vec::as_slice).collect()))
+        .map(|c| c.iter().map(Vec::as_slice).collect())
         .collect();
     let components: Vec<Component<'_>> = resolved
         .iter()
-        .filter_map(|r| {
-            arguments.get(r.component).map(|words| Component {
-                optional: r.optional,
-                words,
-            })
+        .zip(&arguments)
+        .map(|(r, words)| Component {
+            optional: r.optional,
+            words,
         })
         .collect();
     let template = Template {
@@ -1069,7 +1292,7 @@ fn profile_fault(
     };
     match template.validate() {
         Ok(()) => Ok(None),
-        Err(e) => fault_of(e, &resolved, template.leading_wrappers()).map(Some),
+        Err(e) => fault_of(e, resolved, template.leading_wrappers()).map(Some),
     }
 }
 
@@ -1137,6 +1360,8 @@ struct FilledLine {
     words: Vec<LineWord>,
     wrappers: usize,
     extra_at: Option<usize>,
+    /// The index of the place whose word is at `extra_at`.
+    extra_place: Option<usize>,
     has_prompt_place: bool,
     uses_board_config: bool,
 }
@@ -1149,92 +1374,100 @@ fn filled_line(
     words: &Loaded,
     values: &Values<'_>,
 ) -> Result<FilledLine, StartRowsError> {
-    if let Some(fault) = profile_fault(&profile.before, &profile.components, words)? {
+    fill_edited(&profile.name, &edited::unedited(profile, words)?, values)
+}
+
+/// Fills the edited `line` of the profile `profile` with `values`, as [`filled_line`] fills a
+/// stored one, after the same checks; each word says whether the launch's own call changed it.
+fn fill_edited(
+    profile: &ProfileName,
+    line: &edited::EditedLine,
+    values: &Values<'_>,
+) -> Result<FilledLine, StartRowsError> {
+    let resolved = line.resolved();
+    if let Some(fault) = resolved_fault(&line.before, &resolved)? {
         screen_stored(fault.texts())?;
         return Err(StartRowsError::Profile {
-            profile: profile.name.clone(),
+            profile: profile.clone(),
             fault,
         });
     }
-    let parts: BTreeMap<&ProfileName, Vec<Vec<Part<'_>>>> = words
+    let parts = place_parts(&resolved);
+    let arguments: Vec<Vec<Argument<'_>>> = parts
         .iter()
-        .map(|(name, words)| {
-            let parts = words
-                .iter()
-                .map(|w| w.iter().map(StartPart::borrowed).collect())
-                .collect();
-            (name, parts)
+        .map(|c| c.iter().map(Vec::as_slice).collect())
+        .collect();
+    let places: Vec<Component<'_>> = resolved
+        .iter()
+        .zip(&arguments)
+        .map(|(r, words)| Component {
+            optional: r.optional,
+            words,
         })
         .collect();
-    let arguments: BTreeMap<&ProfileName, Vec<Argument<'_>>> = parts
-        .iter()
-        .map(|(name, c)| (*name, c.iter().map(Vec::as_slice).collect()))
-        .collect();
-    let mut places = Vec::with_capacity(profile.components.len());
-    for entry in &profile.components {
-        let words = arguments.get(&entry.component).ok_or_else(|| {
-            corrupt(
-                "start_components",
-                entry.component.as_str(),
-                "was not loaded for its profile",
-            )
-        })?;
-        places.push(Component {
-            optional: entry.optional,
-            words,
-        });
-    }
     let template = Template {
-        before: &profile.before,
+        before: &line.before,
         components: &places,
     };
     let filled = template
         .fill(values)
         .map_err(|reason| StartRowsError::Unfilled {
-            profile: profile.name.clone(),
+            profile: profile.clone(),
             reason,
         })?;
-    let mut line = Vec::with_capacity(filled.words.len() + 1);
-    if !profile.before.is_empty() {
-        line.push(LineWord {
+    let mut out = Vec::with_capacity(filled.words.len() + 1);
+    if !line.before.is_empty() {
+        out.push(LineWord {
             source: LineSource::Before,
-            text: profile.before.clone(),
+            text: line.before.clone(),
+            changed: line.before_changed,
         });
     }
-    let extra_at = filled.extra_at.map(|at| at + line.len());
-    for (place, text) in filled.words {
-        let entry = profile.components.get(place).ok_or_else(|| {
-            corrupt(
+    let extra_at = filled.extra_at.map(|at| at + out.len());
+    // A fill keeps or leaves out a whole place, so the words of one place come in order.
+    let mut next = vec![0usize; line.places.len()];
+    let mut extra_place = None;
+    for (at, text) in filled.words {
+        let (Some(place), Some(word)) = (line.places.get(at), next.get_mut(at)) else {
+            return Err(corrupt(
                 "start_profiles",
-                profile.name.as_str(),
+                profile.as_str(),
                 "filled a place it does not hold",
             )
-        })?;
-        line.push(LineWord {
-            source: LineSource::Component(entry.component.clone()),
+            .into());
+        };
+        let changed = line.changed(place, *word);
+        *word += 1;
+        if extra_at == Some(out.len()) {
+            extra_place = Some(at);
+        }
+        out.push(LineWord {
+            source: LineSource::Component(place.component.clone()),
             text,
+            changed,
         });
     }
     Ok(FilledLine {
-        words: line,
+        words: out,
         wrappers: filled.wrappers,
         extra_at,
+        extra_place,
         has_prompt_place: template.holds_slot("prompt"),
         uses_board_config: template.holds_slot("board_config"),
     })
 }
 
-/// Whether `reason` is a required `{model}` slot that the fill had no value for.
-fn missing_model(profile: &StartProfile, words: &Loaded, reason: &ArgumentError) -> bool {
+/// Whether `reason` is a required `{model}` slot of the edited `line` that the fill had no
+/// value for.
+fn missing_model(line: &edited::EditedLine, reason: &ArgumentError) -> bool {
     let Location::Part(place, word, part) = reason.location else {
         return false;
     };
     reason.failure == Failure::Missing
-        && profile
-            .components
+        && line
+            .places
             .get(place)
-            .and_then(|entry| words.get(&entry.component))
-            .and_then(|stored| stored.get(word))
+            .and_then(|place| place.words.get(word))
             .and_then(|stored| stored.get(part))
             .is_some_and(|stored| matches!(stored, StartPart::Slot(slot) if slot == "model"))
 }
@@ -1245,10 +1478,32 @@ fn profile_with_words(
     tx: &Transaction,
     name: &ProfileName,
 ) -> Result<(StartProfile, Loaded), StartRowsError> {
-    let profile = profile_row(tx, name)?;
-    let words = load_words(tx, &profile.components, None)?
-        .map_err(|missing| stored_names_missing(&profile.name, &missing))?;
-    Ok((profile, words))
+    profile_with_words_in(tx, &USER_SCOPE, name).map(|(profile, words, _)| (profile, words))
+}
+
+/// As [`profile_with_words`], the profile and each component found as `scope` finds them,
+/// with where the profile was found. A profile of the project's rows or the repository file
+/// that names a component found nowhere is [`StartRowsError::UnknownComponents`]: nothing
+/// guards those names against a delete or an edit of the file.
+fn profile_with_words_in(
+    tx: &Transaction,
+    scope: &StartScope,
+    name: &ProfileName,
+) -> Result<(StartProfile, Loaded, RowHome), StartRowsError> {
+    let Some((profile, home)) = found_profile(tx, scope, name)? else {
+        return Err(profile_not_found(name));
+    };
+    let words = load_words_in(tx, scope, &profile.components, None)?.map_err(|missing| {
+        if home == RowHome::User {
+            stored_names_missing(&profile.name, &missing)
+        } else {
+            StartRowsError::UnknownComponents {
+                profile: profile.name.clone(),
+                missing,
+            }
+        }
+    })?;
+    Ok((profile, words, home))
 }
 
 /// Checks a component's words on their own, naming the slot from the words.
@@ -1374,6 +1629,33 @@ fn remove_component(tx: &Transaction, name: &ProfileName) -> Result<(), Settings
     Ok(())
 }
 
+/// Deletes the start component `name` in the caller's transaction, or refuses when a profile
+/// names it: one of the user's, or one of a project's that reads this row. `Ok(false)` means
+/// none was stored. The caller commits.
+fn delete_component_in(tx: &Transaction, name: ProfileName) -> Result<bool, StartRowsError> {
+    if !component_present(tx, &name)? {
+        return Ok(false);
+    }
+    let profiles: Vec<ProfileName> = profiles_naming(tx, &name)?
+        .into_iter()
+        .map(|(profile, _, _)| profile)
+        .collect();
+    let project_profiles = project_profiles_reading(tx, &name)?;
+    if !profiles.is_empty() || !project_profiles.is_empty() {
+        let shown = std::iter::once(&name)
+            .chain(&profiles)
+            .chain(project_profiles.iter().map(|(_, profile)| profile));
+        screen_stored(shown.map(ProfileName::as_str))?;
+        return Err(StartRowsError::NamedByProfiles {
+            component: name,
+            profiles,
+            project_profiles,
+        });
+    }
+    remove_component(tx, &name)?;
+    Ok(true)
+}
+
 /// Writes a new profile row in the caller's transaction. The caller has
 /// checked it.
 fn insert_profile(
@@ -1441,7 +1723,19 @@ fn naming_profile_fault(
     before: &str,
     entries: &[StartEntry],
 ) -> Result<Option<ProfileFault>, StartRowsError> {
-    let loaded = load_words(tx, entries, changed)?
+    naming_profile_fault_in(tx, &USER_SCOPE, changed, profile, before, entries)
+}
+
+/// As [`naming_profile_fault`], each component found as `scope` finds it.
+fn naming_profile_fault_in(
+    tx: &Transaction,
+    scope: &StartScope,
+    changed: Option<(&ProfileName, &[StartWord])>,
+    profile: &ProfileName,
+    before: &str,
+    entries: &[StartEntry],
+) -> Result<Option<ProfileFault>, StartRowsError> {
+    let loaded = load_words_in(tx, scope, entries, changed)?
         .map_err(|missing| stored_names_missing(profile, &missing))?;
     Ok(profile_fault(before, entries, &loaded)?)
 }
@@ -1475,10 +1769,64 @@ fn check_naming_profile(
     before: &str,
     entries: &[StartEntry],
 ) -> Result<(), StartRowsError> {
+    check_naming_profile_in(tx, &USER_SCOPE, component, words, profile, before, entries)
+}
+
+/// Refuses a change to the user's component `component` that leaves a profile of a project
+/// unable to start: a project profile that names it, in a project with no component of that
+/// name of its own, reads the user's row. `words` stands in for that row when the change is
+/// not written yet.
+fn check_project_profiles_reading(
+    tx: &Transaction,
+    component: &ProfileName,
+    words: Option<&[StartWord]>,
+) -> Result<(), StartRowsError> {
+    for (project, profile, before, entries) in
+        project_profiles_reading_user_component(tx, component)?
+    {
+        let reads = StartScope::project(project, RepoRows::default());
+        check_naming_profile_in(tx, &reads, component, words, profile, &before, &entries)?;
+    }
+    Ok(())
+}
+
+/// Every profile of a project that reads the user's component `component`, by project and
+/// name.
+fn project_profiles_reading(
+    tx: &Transaction,
+    component: &ProfileName,
+) -> Result<Vec<(String, ProfileName)>, StartRowsError> {
+    Ok(project_profiles_reading_user_component(tx, component)?
+        .into_iter()
+        .map(|(project, profile, _, _)| (project, profile))
+        .collect())
+}
+
+/// As [`check_naming_profile`], each component found as `scope` finds it.
+fn check_naming_profile_in(
+    tx: &Transaction,
+    scope: &StartScope,
+    component: &ProfileName,
+    words: Option<&[StartWord]>,
+    profile: ProfileName,
+    before: &str,
+    entries: &[StartEntry],
+) -> Result<(), StartRowsError> {
     let changed = words.map(|words| (component, words));
-    match naming_profile_fault(tx, changed, &profile, before, entries)? {
+    match naming_profile_fault_in(tx, scope, changed, &profile, before, entries)? {
         None => Ok(()),
         Some(fault) => Err(breaks_profile(component, profile, fault)),
+    }
+}
+
+/// Refuses a default model of the profile `profile` that is no model name.
+fn check_profile_model(profile: &ProfileName, model: &str) -> Result<(), StartRowsError> {
+    match model_fault(model) {
+        Some(reason) => Err(StartRowsError::Model {
+            profile: profile.clone(),
+            reason,
+        }),
+        None => Ok(()),
     }
 }
 
@@ -1489,17 +1837,64 @@ fn check_profile(
     before: &str,
     entries: &[StartEntry],
 ) -> Result<(), StartRowsError> {
-    let words =
-        load_words(tx, entries, None)?.map_err(|missing| StartRowsError::UnknownComponents {
+    check_profile_in(tx, &USER_SCOPE, profile, before, entries)
+}
+
+/// As [`check_profile`], each component found as `scope` finds it.
+fn check_profile_in(
+    tx: &Transaction,
+    scope: &StartScope,
+    profile: &ProfileName,
+    before: &str,
+    entries: &[StartEntry],
+) -> Result<(), StartRowsError> {
+    let words = load_words_in(tx, scope, entries, None)?.map_err(|missing| {
+        StartRowsError::UnknownComponents {
             profile: profile.clone(),
             missing,
-        })?;
+        }
+    })?;
     match profile_fault(before, entries, &words)? {
         None => Ok(()),
         Some(fault) => Err(StartRowsError::Profile {
             profile: profile.clone(),
             fault,
         }),
+    }
+}
+
+/// The agent type read, the start profile its line is made from, and the profile the type
+/// starts with in the scope read with where that is set.
+type TypeAndProfile = (AgentTypeRow, ProfileName, Option<(ProfileName, RowHome)>);
+
+/// The agent type `key` finds, read in the caller's transaction, the start profile its
+/// line is made from, and the profile the type starts with in `scope` with where that is set.
+/// The line's profile is `given` when it is given, else the type's own in `scope`: the
+/// project's choice, then the repository file's, then the one the type names. A type default
+/// that does not read refuses only a line that would use it.
+fn type_and_profile(
+    tx: &Transaction,
+    scope: &StartScope,
+    key: AgentTypeKey<'_>,
+    given: Option<ProfileName>,
+) -> Result<TypeAndProfile, AgentTypeStartLineError> {
+    let Some(row) = agent_type_on(tx, key)? else {
+        return Err(match key {
+            AgentTypeKey::Id(id) => AgentTypeStartLineError::UnknownId { id: id.to_owned() },
+            AgentTypeKey::Name(name) => AgentTypeStartLineError::UnknownName {
+                name: name.to_owned(),
+            },
+        });
+    };
+    let own = type_default(tx, scope, &row);
+    match given {
+        Some(name) => Ok((row, name, own.ok().flatten())),
+        None => match own? {
+            Some((name, home)) => Ok((row, name.clone(), Some((name, home)))),
+            None => Err(AgentTypeStartLineError::NoStartProfile {
+                name: row.declaration.name,
+            }),
+        },
     }
 }
 
@@ -1575,7 +1970,8 @@ impl SettingsDb {
     }
 
     /// Replaces a start component's words, keeping its uuid and `created_at`.
-    /// Every profile that names it is checked with the new words first.
+    /// Every profile that names it is checked with the new words first: the user's, and each
+    /// project's that reads this row.
     ///
     /// # Errors
     /// [`StartRowsError::KeyLikeName`], [`StartRowsError::ComponentNotFound`],
@@ -1598,10 +1994,11 @@ impl SettingsDb {
                     return Err(component_not_found(name));
                 }
                 check_component(name, &words)?;
+                let changed = Some(words.as_slice());
                 for (profile, before, entries) in profiles_naming(&tx, name)? {
-                    let changed = Some(words.as_slice());
                     check_naming_profile(&tx, name, changed, profile, &before, &entries)?;
                 }
+                check_project_profiles_reading(&tx, name, changed)?;
                 replace_component(&tx, name, &words, now)?;
                 let row = component_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
@@ -1610,8 +2007,8 @@ impl SettingsDb {
             .await
     }
 
-    /// Deletes a start component, or refuses when a profile names it.
-    /// `Ok(false)` means none was stored.
+    /// Deletes a start component, or refuses when a profile names it: one of the user's, or
+    /// one of a project's that reads this row. `Ok(false)` means none was stored.
     ///
     /// # Errors
     /// [`StartRowsError::NamedByProfiles`], or storage failures.
@@ -1620,24 +2017,11 @@ impl SettingsDb {
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
-                if !component_present(&tx, &name)? {
-                    return Ok(false);
+                let removed = delete_component_in(&tx, name)?;
+                if removed {
+                    commit_with_lock_retry(tx)?;
                 }
-                let profiles: Vec<ProfileName> = profiles_naming(&tx, &name)?
-                    .into_iter()
-                    .map(|(profile, _, _)| profile)
-                    .collect();
-                if !profiles.is_empty() {
-                    let shown = std::iter::once(&name).chain(&profiles);
-                    screen_stored(shown.map(ProfileName::as_str))?;
-                    return Err(StartRowsError::NamedByProfiles {
-                        component: name,
-                        profiles,
-                    });
-                }
-                remove_component(&tx, &name)?;
-                commit_with_lock_retry(tx)?;
-                Ok(true)
+                Ok(removed)
             })
             .await
     }
@@ -1654,9 +2038,23 @@ impl SettingsDb {
         before: &str,
         components: &[StartEntry],
     ) -> Result<StartProfile, StartRowsError> {
+        self.start_profile_create_with(name, before, components, None)
+            .await
+    }
+
+    /// As [`Self::start_profile_create`], with the default model `model` written in the same
+    /// transaction when it is given. The caller has checked the model.
+    async fn start_profile_create_with(
+        &self,
+        name: &ProfileName,
+        before: &str,
+        components: &[StartEntry],
+        model: Option<&str>,
+    ) -> Result<StartProfile, StartRowsError> {
         screen_names(profile_names(name, components))?;
         let now = util::now_rfc3339()?;
         let (created, before, components) = (name.clone(), before.to_owned(), components.to_vec());
+        let model = model.map(str::to_owned);
         self.conn()
             .with_conn(move |conn| {
                 let name = &created;
@@ -1665,7 +2063,10 @@ impl SettingsDb {
                     return Err(StartRowsError::ProfileExists { name: name.clone() });
                 }
                 check_profile(&tx, name, &before, &components)?;
-                insert_profile(&tx, name, before, &components, now)?;
+                insert_profile(&tx, name, before, &components, now.clone())?;
+                if let Some(model) = model {
+                    set_profile_model(&tx, name, model, now)?;
+                }
                 let row = profile_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1693,6 +2094,30 @@ impl SettingsDb {
             Some(row) => Ok(row_to_profile(&row)?),
             None => Err(profile_not_found(name)),
         }
+    }
+
+    /// Fetches one start profile as `scope` finds it, with where it was found: the project's
+    /// rows, then the repository file, then the user's rows.
+    ///
+    /// # Errors
+    /// [`StartRowsError::ProfileNotFound`] when none of them holds it, or
+    /// reconstruction/driver failures.
+    pub async fn start_profile_get_in(
+        &self,
+        scope: &StartScope,
+        name: &ProfileName,
+    ) -> Result<(StartProfile, RowHome), StartRowsError> {
+        let (scope, asked) = (scope.clone(), name.clone());
+        let found = self
+            .conn()
+            .with_read(move |conn| -> Result<_, StartRowsError> {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
+                let found = found_profile(&tx, &scope, &asked)?;
+                tx.rollback().seal()?;
+                Ok(found)
+            })
+            .await?;
+        found.ok_or_else(|| profile_not_found(name))
     }
 
     /// Lists every start profile, ascending by name. An explicit `limit` is
@@ -1726,9 +2151,23 @@ impl SettingsDb {
         before: &str,
         components: &[StartEntry],
     ) -> Result<StartProfile, StartRowsError> {
+        self.start_profile_update_with(name, before, components, None)
+            .await
+    }
+
+    /// As [`Self::start_profile_update`], with the default model `model` written in the same
+    /// transaction when it is given. The caller has checked the model.
+    async fn start_profile_update_with(
+        &self,
+        name: &ProfileName,
+        before: &str,
+        components: &[StartEntry],
+        model: Option<&str>,
+    ) -> Result<StartProfile, StartRowsError> {
         screen_names(profile_names(name, components))?;
         let now = util::now_rfc3339()?;
         let (updated, before, components) = (name.clone(), before.to_owned(), components.to_vec());
+        let model = model.map(str::to_owned);
         self.conn()
             .with_conn(move |conn| {
                 let name = &updated;
@@ -1737,7 +2176,10 @@ impl SettingsDb {
                     return Err(profile_not_found(name));
                 }
                 check_profile(&tx, name, &before, &components)?;
-                replace_profile(&tx, name, before, &components, now)?;
+                replace_profile(&tx, name, before, &components, now.clone())?;
+                if let Some(model) = model {
+                    set_profile_model(&tx, name, model, now)?;
+                }
                 let row = profile_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1796,11 +2238,69 @@ impl SettingsDb {
         key: AgentTypeKey<'_>,
         values: &Values<'_>,
     ) -> Result<AgentTypeStartLine, AgentTypeStartLineError> {
+        let none = LineEdits::default();
+        self.agent_type_start_line_with(key, values, None, &none)
+            .await
+    }
+
+    /// As [`Self::agent_type_start_line`], with the start profile `profile` in place of the
+    /// type's own when it is given, and one launch's `edits` applied to it. The type, the
+    /// given profile, its components and every component the edits put in are read in the
+    /// same one read. A given profile is used whatever the type names, an empty profile too:
+    /// the caller asked for it by name.
+    ///
+    /// The edits change only this line, never a stored row. An `--add` component stands as
+    /// required; a `--use` component keeps its place's mark. After every edit the whole line is checked again by each rule a
+    /// stored profile meets: the program word and its wrappers, the before text, the key
+    /// screen and the place of the first prompt. The `model` slot takes, in order, the edits'
+    /// model, the model `values` gives, the profile's default model, and the type's own. Each
+    /// word of the line says whether the edits changed it: the before text a `--set` or
+    /// `--unset` changed, every word of a component a `--use` or `--add` put in, a word a
+    /// `--word` gave, and a word that holds the `{model}` slot when the edits name a model.
+    ///
+    /// # Errors
+    /// As [`Self::agent_type_start_line`]; a given profile that is not stored is
+    /// [`StartRowsError::ProfileNotFound`] naming it, and an edit that does not fit the
+    /// profile is [`StartRowsError::Edit`], or [`StartRowsError::ComponentNotFound`] for a
+    /// component no row has, each inside [`AgentTypeStartLineError::Line`]. A line the edits
+    /// leave unable to start is [`StartRowsError::Profile`] naming the fault.
+    pub async fn agent_type_start_line_with(
+        &self,
+        key: AgentTypeKey<'_>,
+        values: &Values<'_>,
+        profile: Option<&ProfileName>,
+        edits: &LineEdits,
+    ) -> Result<AgentTypeStartLine, AgentTypeStartLineError> {
+        self.agent_type_start_line_in(&USER_SCOPE, key, values, profile, edits)
+            .await
+    }
+
+    /// As [`Self::agent_type_start_line_with`], each row found as `scope` finds it: the
+    /// type's own profile is the project's choice, then the repository file's, then the one the
+    /// type names; the profile and each component, the ones the edits put in too, come from
+    /// the project's rows, then the repository file, then the user's rows. The answer says
+    /// where each was found.
+    ///
+    /// # Errors
+    /// As [`Self::agent_type_start_line_with`]. A profile of the project's rows or the
+    /// repository file that names a component found nowhere is
+    /// [`StartRowsError::UnknownComponents`] inside [`AgentTypeStartLineError::Line`].
+    pub async fn agent_type_start_line_in(
+        &self,
+        scope: &StartScope,
+        key: AgentTypeKey<'_>,
+        values: &Values<'_>,
+        profile: Option<&ProfileName>,
+        edits: &LineEdits,
+    ) -> Result<AgentTypeStartLine, AgentTypeStartLineError> {
+        let given = profile.cloned();
+        let asked_edits = edits.clone();
+        let read_scope = scope.clone();
         let (by_id, asked) = match key {
             AgentTypeKey::Id(id) => (true, id.to_owned()),
             AgentTypeKey::Name(name) => (false, name.to_owned()),
         };
-        let (agent_type, profile, words) = self
+        let (agent_type, profile, edited_line, layout, homes) = self
             .conn()
             .with_read(move |conn| -> Result<_, AgentTypeStartLineError> {
                 let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
@@ -1809,41 +2309,60 @@ impl SettingsDb {
                 } else {
                     AgentTypeKey::Name(&asked)
                 };
-                let Some(row) = agent_type_on(&tx, key)? else {
-                    return Err(if by_id {
-                        AgentTypeStartLineError::UnknownId { id: asked }
-                    } else {
-                        AgentTypeStartLineError::UnknownName { name: asked }
-                    });
-                };
-                let stored = &row.declaration.profile;
-                if stored.is_empty() {
-                    return Err(AgentTypeStartLineError::NoStartProfile {
-                        name: row.declaration.name,
-                    });
+                let scope = &read_scope;
+                let (row, name, own) = type_and_profile(&tx, scope, key, given)?;
+                let (profile, words, profile_home) = profile_with_words_in(&tx, scope, &name)?;
+                let layout = layout_of(&tx, scope, &profile, &asked_edits)?;
+                let line = edited::edited(&tx, scope, &profile, &words, &asked_edits)?;
+                let mut component_homes: Vec<(ProfileName, RowHome)> = Vec::new();
+                for place in &line.places {
+                    if component_homes
+                        .iter()
+                        .any(|(name, _)| *name == place.component)
+                    {
+                        continue;
+                    }
+                    let home = found_component(&tx, scope, &place.component)?
+                        .map_or(RowHome::User, |found| found.home);
+                    component_homes.push((place.component.clone(), home));
                 }
-                let name = stored_name(stored).ok_or_else(|| {
-                    SettingsError::CorruptRow(format!(
-                        "agent_types.profile is not a start profile name for agent type {:?}",
-                        row.id
-                    ))
-                })?;
-                let (profile, words) = profile_with_words(&tx, &name)?;
+                let mut row_homes = component_homes.clone();
+                for name in line.components() {
+                    if row_homes.iter().any(|(found, _)| found == name) {
+                        continue;
+                    }
+                    let home = found_component(&tx, scope, name)?
+                        .map_or(RowHome::User, |found| found.home);
+                    row_homes.push((name.clone(), home));
+                }
                 tx.rollback().seal()?;
-                Ok((row, profile, words))
+                Ok((
+                    row,
+                    profile,
+                    line,
+                    layout,
+                    (profile_home, own, component_homes, row_homes),
+                ))
             })
             .await?;
+        let (profile_home, type_profile, component_homes, row_homes) = homes;
         let declared = &agent_type.declaration;
         let own = declared.model.as_str();
+        let profile_model = profile.model.as_str();
         let values = Values {
             agent_type: Some(declared.name.as_str()),
             type_id: Some(agent_type.id.as_str()),
-            model: values.model.or((!own.is_empty()).then_some(own)),
+            model: edits
+                .model
+                .as_deref()
+                .or(values.model)
+                .or((!profile_model.is_empty()).then_some(profile_model))
+                .or((!own.is_empty()).then_some(own)),
             ..*values
         };
-        let line = match filled_line(&profile, &words, &values) {
+        let line = match fill_edited(&profile.name, &edited_line, &values) {
             Err(StartRowsError::Unfilled { reason, .. })
-                if missing_model(&profile, &words, &reason) =>
+                if missing_model(&edited_line, &reason) =>
             {
                 return Err(AgentTypeStartLineError::NoModel {
                     name: declared.name.clone(),
@@ -1851,13 +2370,29 @@ impl SettingsDb {
             }
             filled => filled?,
         };
+        let (rows, extra_row) = edited_line.rows(line.extra_place, |name| {
+            row_homes
+                .iter()
+                .find(|(found, _)| found == name)
+                .map_or(RowHome::User, |(_, home)| *home)
+        });
         Ok(AgentTypeStartLine {
             agent_type,
+            profile: profile.name,
+            profile_home,
+            type_profile,
+            component_homes,
+            project: scope.project_key().map(str::to_owned),
+            repo_file: scope.repo_file().map(std::path::Path::to_path_buf),
             words: line.words,
             wrappers: line.wrappers,
             extra_at: line.extra_at,
             has_prompt_place: line.has_prompt_place,
             uses_board_config: line.uses_board_config,
+            layout,
+            taken_out: edited_line.taken_out(),
+            rows,
+            extra_row,
         })
     }
 
@@ -2378,8 +2913,9 @@ mod tests {
         assert!(
             matches!(
                 &refused,
-                Err(StartRowsError::NamedByProfiles { component, profiles })
+                Err(StartRowsError::NamedByProfiles { component, profiles, project_profiles })
                     if *component == name("tool") && *profiles == [name("p"), name("q")]
+                        && project_profiles.is_empty()
             ),
             "{refused:?}"
         );
