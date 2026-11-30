@@ -162,8 +162,8 @@ const KEYS_RUN: [&str; 2] = ["serve-fixture-1", "serve-fixture-2"];
 const NOTICE_CARD: &str = "serve-fixture";
 /// What the submit names; the fixture runner runs its own job whatever it says.
 const ARGV: [&str; 6] = ["cargo", "build", "--locked", "--lib", "-p", "hq-fixture"];
-/// Satisfies the service config's check (Python 3.14 first); the fixture job sets its own PATH.
-const SERVICE_PATH: &str = "/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin";
+/// The service config's PATH; the fixture job sets its own.
+const SERVICE_PATH: &str = "/usr/bin:/bin";
 /// The worktree's cargo config as the repository tracks it.
 const TRACKED: &str = concat!(
     "include = [{ path = \"../.hylla/cargo-build.toml\", optional = true }]\n\n",
