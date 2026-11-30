@@ -541,6 +541,35 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(childMatches).toBe(candidates.length);
   });
 
+  // Nothing happens on hover: the pointer passing over a node changes no
+  // label, while the seam still names the node a click there would pick.
+  test("pointer over a node changes no label", async ({ page }) => {
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+
+    const shownLabels = () => page.getByTestId("graph-label").allTextContents();
+    const before = await shownLabels();
+
+    const target = await pickCandidateNode(page, "connected");
+    expect(target, "a hoverable node must be found").not.toBeNull();
+    if (target === null) return;
+    await page.mouse.move(target.sx, target.sy);
+    await awaitHoverPick(page);
+
+    const hovered = await page.evaluate(
+      () =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
+        null,
+    );
+    expect(hovered).toBe(target.id);
+    expect(await shownLabels()).toEqual(before);
+  });
+
   test("keyboard fold control collapses and expands the selected subtree", async ({
     page,
   }, testInfo) => {

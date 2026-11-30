@@ -256,7 +256,7 @@ export interface LabelSite {
   readonly text: string;
   readonly x: number;
   readonly y: number;
-  /** Selected or hovered: the user asked for THIS name, so it outranks the
+  /** Selected: the user asked for THIS name, so it outranks the
    * budget, the collision rule and the repeat rule rather than competing. */
   readonly pinned: boolean;
 }
@@ -267,7 +267,7 @@ export interface LabelSite {
  * THE RULE: the most-connected points in view, up to {@link LABEL_BUDGET}, never
  * two close enough to overlap — measured against what each one actually READS,
  * so a long name claims the room it needs — and never the same text twice, plus
- * whatever the user selected or is pointing at, unconditionally. Zooming shrinks "in view" to
+ * whatever the user selected, unconditionally. Zooming shrinks "in view" to
  * one region, so that region's hubs take the labels; no zoom threshold is
  * declared anywhere, because a threshold is a number a reader cannot predict and
  * this rule is one they can.

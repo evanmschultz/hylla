@@ -11,6 +11,7 @@ import { Fold } from "@/components/ui/fold-bar";
 import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConceptPane } from "./ConceptPane";
+import { isPinnedLabel } from "./labelPin";
 import { pointerReachesHost } from "./pointerReach";
 import { graphRendererConfig } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
@@ -347,7 +348,7 @@ export function GraphCanvas({
   /**
    * Re-places the name overlay from wherever the points currently sit.
    *
-   * Called when the picture changes — camera, layout tick, selection, hover —
+   * Called when the picture changes — camera, layout tick, selection —
    * never on a timer: a graph at rest costs nothing.
    */
   const paintLabels = useCallback(() => {
@@ -369,7 +370,6 @@ export function GraphCanvas({
       currentInput,
       useGraphStore.getState().selection,
     );
-    const hoveredIndex = visiblePointIndex(currentInput, hoveredRef.current);
     const sites: LabelSite[] = [];
     for (let index = 0; index < currentInput.total; index += 1) {
       if (!(currentInput.pointSizes[index] > 0)) continue;
@@ -391,7 +391,7 @@ export function GraphCanvas({
         text: currentInput.pointLabels[index] ?? "",
         x,
         y,
-        pinned: index === selectedIndex || index === hoveredIndex,
+        pinned: isPinnedLabel(index, selectedIndex),
       });
     }
     setLabels(
@@ -575,11 +575,9 @@ export function GraphCanvas({
         onPointMouseOver: (index) => {
           const id = inputRef.current?.indexToId[index] ?? null;
           hoveredRef.current = id;
-          paintLabelsRef.current();
         },
         onPointMouseOut: () => {
           hoveredRef.current = null;
-          paintLabelsRef.current();
         },
         onZoomStart: (_event, userDriven) => {
           const probe = probeRef.current;

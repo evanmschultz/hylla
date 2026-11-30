@@ -18,7 +18,8 @@ describe("graphRendererConfig", () => {
       fitViewDuration: 0,
       enableZoom: true,
       enableDrag: false,
-      renderHoveredPointRing: true,
+      renderHoveredPointRing: false,
+      hoveredPointCursor: "auto",
     });
   });
 

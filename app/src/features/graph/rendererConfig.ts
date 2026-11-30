@@ -37,6 +37,10 @@ export function graphRendererConfig({
     fitViewDuration: 0,
     enableZoom: true,
     enableDrag: false,
-    renderHoveredPointRing: true,
+    // Nothing happens on hover: no ring around the point under the pointer,
+    // and the canvas cursor stays "auto" (the library writes this value while
+    // the pointer is over a point; a pointing hand would be a reaction).
+    renderHoveredPointRing: false,
+    hoveredPointCursor: "auto",
   };
 }
