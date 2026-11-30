@@ -8,8 +8,8 @@
 > (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each pull request
 > to main, on demand, and the dependencies job once a day. A red hosted run is a card. Nothing that
 > compiles the workspace or runs a test runs on GitHub. Composite actions, Dependabot
-> configuration and the upstream-advisory configuration are removed. The canonical recipe below
-> and the distinct `ci-job changed` receipt remain required merge proof. Neither is a hosted check.
+> configuration and the upstream-advisory configuration are removed. The `ci-job changed` receipt
+> on the exact commit is the one merge proof. It is not a hosted check.
 > The other hosted, security and advisory duties remain owed; their replacement must be built and
 > proven. [Release step](hylla://card/release-turn-github-ci-back-on) tracks the hosted rebuild.
 
@@ -182,14 +182,14 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   round. The Tauri crate's own `timing` group still runs in a round that reaches it, and so does a
   test outside both groups that seeds a big board.
 
-**ONE MAP, TWO LOCAL CHECKPOINTS.**
+**ONE MAP FOR THE RECIPE AND `ci-job changed`.**
 
 - Both commands select work from `xtask/src/gate_map.rs`. There is no second map.
 - The recipe runs format, clippy, reached Rust and front-end unit tests, typecheck and real-app,
   the last through `cargo xtask ci-job real-app`.
-  Run it before anything goes remote.
+- `ci-job changed` never runs `real-app`: that job runs by name and in `ci-job nightly`.
 - The recipe's default plan can defer `tauri-test`, `mobile-test`, `foundation` and `e2e` to the
-  distinct local `ci-job changed` checkpoint. A skip naming pull-request CI is stale wording,
+  `ci-job changed` run. A skip naming pull-request CI is stale wording,
   not evidence that a hosted job will run.
 - `real-app` stays in the recipe because it drives the macOS desktop app. Its steps and its
   filter (`REAL_APP_FILTER` in `xtask/src/gate_map.rs`) have one home, `ci-job real-app`; the
@@ -202,9 +202,8 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   clean tree skips those tiers only when the resolved merge-base, tested package and vitest
   arguments, features and tier environment match. It names the stamp. Legacy tier-only records do
   not apply. The tree also binds the tracked recipe and tier config. Any difference runs them: an edit, an untracked
-  file, or a commit that changes a byte. A run that starts with changes records nothing. A lane's
-  check runs this recipe, so when the lane reaches main with the same tree, the gate on main skips
-  what the lane already passed. `GATE_NO_STAMPS=1` runs everything the map selects.
+  file, or a commit that changes a byte. A run that starts with changes records nothing.
+  `GATE_NO_STAMPS=1` runs everything the map selects.
 
 **THE GATE TAKES THE WHOLE MACHINE; A RUN BESIDE IT IS CAPPED BY CONFIG.** No caller
 passes a thread or job count, and the recipe sets none.
@@ -215,8 +214,7 @@ passes a thread or job count, and the recipe sets none.
 - **The gate marks its end-to-end job:** in the marked checkout, `ci-job e2e` (alone or under
   `ci-job changed`) writes the file `gate-e2e-running`, holding its process id, in the folder that
   holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
-  from an earlier pass writes nothing. While the file exists, other sessions start no heavy run. A
-  file left by a killed gate is stale: remove it once no gate runs.
+  from an earlier pass writes nothing. While the file exists, other sessions start no heavy run.
 - **Every `ci-job` run bounds cargo's incremental state at its start and at its end**, on a pass
   and on a failure (`xtask/src/incremental_cap.rs`). A failed trim prints a warning and never
   changes the run's result. Cargo never trims `<build folder>/<profile>/incremental`. First it
@@ -415,27 +413,26 @@ and runs only what it selects.
   `fs` read, which `vitest related` does not follow. The rules route the ones in the tree today.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
-**A lane runs this same recipe** in its own checkout, on its own build dirs:
-`GATE_NAME=hylla-gate-lane-<job> GATE_BASE=main`. `cargo xtask gate-plan --base main` alone
-prints what the lane owes without running it.
+**Before a ready call, a builder runs `cargo xtask ci-job lint` and the tests of the code it
+touched**, in its own checkout. `cargo xtask gate-plan --base main` alone prints what the lane
+owes without running it.
 
-**LAND THROUGH A PULL REQUEST.** Until release, run both local checkpoints on a clean,
-committed tree against `origin/main`: this recipe until `GATE_RESULT: PASS`, then
-`cargo xtask ci-job changed --base origin/main`.
-- The recipe's PASS records its scope-and-tier stamp. `ci-job changed` writes its own, distinct
-  completion receipt. Both are required.
-- Both must name the exact HEAD and tree. Both must cover the current resolved `origin/main` base
-  and the selected scope, on a still, clean tree.
+**LAND THROUGH A PULL REQUEST.** The one proof is `cargo xtask ci-job changed --base origin/main`
+on a clean, committed tree. The run service's `gate` job runs it.
+- `ci-job changed` writes its completion receipt. The recipe's PASS stamp does not replace it.
+- The receipt must name the exact HEAD and tree. It must cover the current resolved `origin/main`
+  base and the selected scope, on a still, clean tree.
 - The changed-job receipt also names every selected job, the run that passed each one on this
   tree, and a clean tree before and after.
 - A selected SKIP, any set shard variable (even empty), or a package environment override is no
   merge proof. A tier-cache stamp never stands in for changed-job completion.
 - These are cooperative records for a trusted local user, not anti-forgery attestations.
 
-**Only after both checkpoints pass, the orchestrator opens the pull request by hand**, with git
-and `gh`:
-- Check both records first. Missing, stale or narrow proof means no push and no `gh` call.
-- Push a batch branch and open one pull request at the exact proven head SHA.
+**Only after `ci-job changed` passes, orch lands the pull request**, with `lane land`
+(AGENTS.md, "Git and worktrees"), or by hand with git and `gh` for a change `lane land` does not
+take:
+- Check the receipt first. Missing, stale or narrow proof means no push and no `gh` call.
+- Push the branch and open one pull request at the exact proven head SHA.
   Hosted checks hold no merge; their green or an empty checks list is not proof. If branch
   protection still requires a deleted check, stop and report the blocker; never bypass it.
 - Merge with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` or `--admin`.
@@ -446,8 +443,8 @@ and `gh`:
 Hosted CI supplies no merge evidence until it is rebuilt and proven.
 The owed rebuild is tracked at [release step](hylla://card/release-turn-github-ci-back-on).
 
-**AFTER A FIX:** refresh both exact-head local checkpoints. Until release, a gate-run chain or
-an old e2e waiver cannot replace either receipt. Reusable tier stamps still apply only to their
+**AFTER A FIX:** run `ci-job changed` again on the new exact head. A gate-run chain or an old
+e2e waiver cannot replace its receipt. Reusable tier stamps still apply only to their
 exact tested tree and scope.
 
 **THE LOCAL GATE IS LIGHT; UNTIL RELEASE, THE SELECTED CI JOBS ALSO RUN LOCALLY.** One change
@@ -830,8 +827,7 @@ matrices are not merge evidence. The local producers are being rewired; a refere
 configuration is a tooling defect, not permission to drop a local check or call it passed.
 
 The following duties lost their hosted implementation and remain owed:
-- Hosted pull-request checks beyond format and dependency scans, their result roll-up, and
-  dependency authorization.
+- Dependency authorization.
 - Scheduled coverage and full browser runs.
 - Delivery of a red `cargo xtask ci-job nightly` result to a card.
 - Upstream-repository advisory review and dependency-staleness signals.
@@ -843,7 +839,7 @@ The following duties lost their hosted implementation and remain owed:
 
 A local security job is not a replacement schedule. A local maintainer run is not independent
 pull-request dependency authorization. Rebuild these duties explicitly; no deletion proves them
-complete. Local checks remain required as selected by the map and the two-checkpoint rule.
+complete. Local checks remain required as selected by the map and the `ci-job changed` receipt.
 
 Local properties that need care:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
@@ -969,10 +965,8 @@ host is a NAMED SKIP.
     nothing. `changed` refuses a dirty tree before any job runs.
   - The receipt is written only when every selected job PASSED or was REUSED on this exact key.
     Its `passed_by` list names, for each job, the run that passed it.
-**THE CONTAINER RUN IN THE PRE-PUSH HOOK IS RETIRED.** So the orchestrator pushes
-the batch branch with `--no-verify` after both local checkpoints pass; main is
-reached only by merging that pull request. Whether the hook is still
-in the tree is state: read `.githooks/` and `xtask/src/`.
+**THERE IS NO PRE-PUSH HOOK:** `.githooks/` holds only `pre-commit`. Main is reached only by
+merging a pull request.
 Process records live on the board, not in the tree; do not add a records tier.
 **Local proof must cover doctests, `owned-pins` and the real-app tier when selected.** The size
 report is not push proof: `cargo xtask size` runs it at release time.
@@ -1015,8 +1009,8 @@ a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, becaus
 setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
-affected non-Rust gates; orchestrator commits; brings the board up to date; then pushes (standing-authorized; `--no-verify` until MVP)
-and binds both local proofs to the exact SHA. The
+affected non-Rust gates; orchestrator commits; brings the board up to date; then pushes (standing-authorized)
+and binds the `ci-job changed` receipt to the exact SHA. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage**.
 
 Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —
