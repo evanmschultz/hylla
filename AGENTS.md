@@ -408,8 +408,9 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 ### Heavy runs: which route
 
 - Heavy: any cargo build, check, test, clippy or doc; a Tauri build; an end-to-end suite; a
-  simulator; `pnpm knip`; any `cargo xtask ci-job`. Light: the Vite dev server with one browser,
-  the type check, biome, vitest unit tests of one file.
+  simulator; `pnpm knip`; a vitest run of a folder or of the whole suite; any `cargo xtask ci-job`.
+  Light: the Vite dev server with one browser, the type check, biome, vitest unit tests of one
+  file.
 - The developer wants the machine at its edge. The service judges load; you send.
 - Route 1, the run service, whenever it takes the command. It is one program, `heavy serve`, that
   the developer starts in a Ghostty window with `sh /Volumes/HyllaBuild/serve.sh`. Its own files
@@ -438,6 +439,12 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 - Never send a heavy command by neither route.
 - Before a ready call, a builder runs `cargo xtask ci-job lint` by route 2 on its exact commit. The
   gate runs `frontend-static` and `tauri-suites`.
+- A branch that changes a file under `app/` also runs the whole front-end unit suite (vitest) once
+  on that exact commit before its ready call, by route 2:
+  `cargo xtask heavy-run --holder <your session name> --wait -- sh -c 'cd app && pnpm exec vitest run --allowOnly=false'`.
+  It waits while the gate's marker forbids a whole-suite run (see "The gate"). The tests of the
+  changed folder alone do not count: some tests scan the whole source. (card
+  q-orch1-a-red-gate-round-from-my-branch-do-you-agree-with-what-i-changed-2026-11-30)
 
 ### Heavy runs: when one refuses or waits
 
