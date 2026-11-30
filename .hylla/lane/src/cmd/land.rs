@@ -193,7 +193,7 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
 }
 
 /// The rules document; a landing that changes it is followed by the rules install.
-pub const RULES_DOCUMENT: &str = "constitutions/hylla.json";
+pub const RULES_DOCUMENT: &str = ".hylla/constitutions.json";
 
 /// The work after a merge that landed: every other lane synced as `lane sync --all` does, the
 /// gate's checkout skipped while its round runs, then, when

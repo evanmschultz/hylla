@@ -26,7 +26,7 @@ lane land runs the main checkout's xtask (cargo run --locked --quiet --package x
 gate-proof) for \
 the proof, then pushes, opens or reuses the pull request and merges it with gh. It never deletes \
 a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
-other lane as lane sync --all does and, when the merge changed constitutions/hylla.json, runs the rules \
+other lane as lane sync --all does and, when the merge changed .hylla/constitutions.json, runs the rules \
 install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
 answered yes unless its list names a generated file a person changed) from the main checkout for \
 the main checkout and each lane it merged into.
@@ -138,7 +138,7 @@ enum Command {
     /// script and its test file; with --tooling, only tooling paths. The lane must be clean. A second run
     /// after a lost reply repeats no write and does the work after the merge again. After it, the main checkout fast-forwards and
     /// every other lane is synced as lane sync --all does; when the merge changed
-    /// constitutions/hylla.json, the rules install runs in the main checkout and in each lane the
+    /// .hylla/constitutions.json, the rules install runs in the main checkout and in each lane the
     /// sync merged into. What is left undone is printed, one line per lane, and exits 3.
     Land {
         /// Your board session name (a claim, not a proof).

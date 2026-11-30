@@ -922,9 +922,9 @@ fn a_landing_that_changes_the_rules_installs_them_in_main_and_each_synced_lane()
     let mut l = Land::new();
     let other = l.fx.make_lane("other-l");
     let skipped = l.fx.make_lane("skipped-l");
-    l.fx.write(&skipped, "constitutions/hylla.json", "mine\n");
-    l.fx.write(&l.lane, "constitutions/hylla.json", "{}\n");
-    l.fx.git(&l.lane, &["add", "constitutions/hylla.json"]);
+    l.fx.write(&skipped, ".hylla/constitutions.json", "mine\n");
+    l.fx.write(&l.lane, ".hylla/constitutions.json", "{}\n");
+    l.fx.git(&l.lane, &["add", ".hylla/constitutions.json"]);
     l.fx.git(&l.lane, &["commit", "-q", "-m", "docs: rules"]);
     l.head = l.fx.head(&l.lane);
     l.proof(
@@ -957,7 +957,7 @@ fn a_landing_that_changes_the_rules_installs_them_in_main_and_each_synced_lane()
         "{text}"
     );
     assert_eq!(
-        fs::read_to_string(skipped.join("constitutions/hylla.json")).expect("rules"),
+        fs::read_to_string(skipped.join(".hylla/constitutions.json")).expect("rules"),
         "mine\n"
     );
 }
@@ -965,8 +965,8 @@ fn a_landing_that_changes_the_rules_installs_them_in_main_and_each_synced_lane()
 #[test]
 fn an_install_that_names_a_generated_file_a_person_changed_is_answered_no_and_left_to_orch() {
     let mut l = Land::new();
-    l.fx.write(&l.lane, "constitutions/hylla.json", "{}\n");
-    l.fx.git(&l.lane, &["add", "constitutions/hylla.json"]);
+    l.fx.write(&l.lane, ".hylla/constitutions.json", "{}\n");
+    l.fx.git(&l.lane, &["add", ".hylla/constitutions.json"]);
     l.fx.git(&l.lane, &["commit", "-q", "-m", "docs: rules"]);
     l.head = l.fx.head(&l.lane);
     l.proof(
