@@ -11,9 +11,21 @@
 //! [`JOBS_MAX`], with no override anywhere cargo would take one. Cargo ranks `-j`/`--jobs` over
 //! `--config build.jobs`, that over `CARGO_BUILD_JOBS`, and that over its config files; every such
 //! override is refused, whatever its value, so no two sources ever need ranking. A boolean or the
-//! mere presence of `jobs` proves nothing: only the number counts. The cap is proven only for a
-//! cargo run in the checkout: `playwright` and `knip` run in `app`, where any cargo they start
-//! reads config the reader does not prove, so they are refused. A listed `cargo xtask ci-job
+//! mere presence of `jobs` proves nothing: only the number counts. The cap is proven for a cargo
+//! run in the checkout, and for `playwright test`: it runs in `app` as the checkout's own
+//! [`PLAYWRIGHT_BIN`], which the reader resolved to a regular file inside the checkout
+//! ([`Facts::playwright`]), never a program the request or the config names. The app's Playwright
+//! config starts its cargo builds in the checkout itself, under the chain the reader proved from
+//! `app` up, with the run's environment, so the checkout's cap holds for them; the service sets
+//! [`PLAYWRIGHT_WORKERS_ENV`] to [`PLAYWRIGHT_WORKERS`] itself, and its other child programs (node,
+//! vite, the browsers) run under their own configs, like a ci-job's. A bare `knip` runs in `app`
+//! the same way, as the checkout's own [`KNIP_BIN`]: it takes no argument, so a request cannot
+//! name a config, a workspace or `--fix`, and it compiles nothing, so the checkout's cap weighs
+//! its slot. `vitest <folder> run` runs in `app` or `mobile`, as that folder's own
+//! `node_modules/.bin/vitest` ([`VITEST_BINS`]), with test paths, `--project` and `--shard`
+//! only, so a request cannot name a config, a pool or a worker count, or start watch mode. The
+//! service appends [`VITEST_NO_ONLY`] and sets [`VITEST_WORKERS_ENV`] to [`VITEST_WORKERS`]
+//! itself; vitest compiles nothing either. A listed `cargo xtask ci-job
 //! <name>` runs under `run_env = "operator"` only, and as the service's own locked
 //! `cargo run --package xtask` argv, never through the tracked alias ([`check_ci_job`]); the
 //! job's own child programs (vitest, vite, tsc, biome) run too, under their own configs, and the
@@ -84,6 +96,82 @@ pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLO
 /// request never sets it.
 pub const TARGET_DIR_ENV: &str = "CARGO_TARGET_DIR";
 
+/// The folder of the checkout a `playwright` or `knip` run starts in, and one of the two a
+/// `vitest` run may start in ([`run_cwd`]).
+pub const APP_DIR: &str = "app";
+
+/// The phone app's folder of the checkout, the other folder a `vitest` run may start in.
+pub const MOBILE_DIR: &str = "mobile";
+
+/// Each folder a `vitest` run may start in, named by the word after `vitest`, with the one
+/// program it starts there: that folder's own file of the request's checkout, as the reader
+/// resolved it inside the checkout ([`Facts::playwright`]).
+pub const VITEST_BINS: [(&str, &str); 2] = [
+    (APP_DIR, "app/node_modules/.bin/vitest"),
+    (MOBILE_DIR, "mobile/node_modules/.bin/vitest"),
+];
+
+/// The environment key both vitest configs, `app/vite.config.ts` and `mobile/vitest.config.ts`,
+/// read as their worker count. The service sets it for every `vitest` run; a request never sets
+/// it, and `--maxWorkers` is refused.
+pub const VITEST_WORKERS_ENV: &str = "XTASK_VITEST_WORKERS";
+
+/// The workers a `vitest` run beside the gate uses.
+pub const VITEST_WORKERS: u32 = 4;
+
+/// The flag the service appends to every `vitest` run, so a `.only` left in a test fails the
+/// run instead of silently skipping the rest.
+pub const VITEST_NO_ONLY: &str = "--allowOnly=false";
+
+/// The folder and program of a `vitest` run of `argv`: the [`VITEST_BINS`] entry its second
+/// word names exactly; none for any other argv.
+pub fn vitest_dir(argv: &[String]) -> Option<&'static (&'static str, &'static str)> {
+    match argv {
+        [word, folder, ..] if word == "vitest" => {
+            VITEST_BINS.iter().find(|(dir, _)| *dir == folder.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// The one `playwright` program a run starts: this file of the request's own checkout, as the
+/// reader resolved it inside the checkout ([`Facts::playwright`]).
+pub const PLAYWRIGHT_BIN: &str = "app/node_modules/.bin/playwright";
+
+/// The one `knip` program a run starts: this file of the request's own checkout, as the reader
+/// resolved it inside the checkout ([`Facts::playwright`]).
+pub const KNIP_BIN: &str = "app/node_modules/.bin/knip";
+
+/// The checkout file a run of `argv` starts as its program: [`PLAYWRIGHT_BIN`] for
+/// `playwright`, [`KNIP_BIN`] for `knip`, the named folder's [`VITEST_BINS`] file for
+/// `vitest`, none for anything else. The reader looks up only this
+/// file and the check admits only it, so both name it from this one place.
+pub fn app_program_bin(argv: &[String]) -> Option<&'static str> {
+    match argv.first().map(String::as_str) {
+        Some("playwright") => Some(PLAYWRIGHT_BIN),
+        Some("knip") => Some(KNIP_BIN),
+        Some("vitest") => vitest_dir(argv).map(|(_, bin)| *bin),
+        _ => None,
+    }
+}
+
+/// A checkout's own program as the reader found it: which [`app_program_bin`] file it looked up,
+/// and the canonical path of the regular file that name reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppProgram {
+    /// The file of the checkout the reader looked up.
+    pub bin: &'static str,
+    /// The canonical path of what it reached.
+    pub path: PathBuf,
+}
+
+/// The environment key the app's Playwright config reads as its worker count. The service sets
+/// it for every `playwright` run; a request never sets it, and `--workers` is refused.
+pub const PLAYWRIGHT_WORKERS_ENV: &str = "PLAYWRIGHT_WORKERS";
+
+/// The workers a `playwright` run beside the gate uses.
+pub const PLAYWRIGHT_WORKERS: u32 = 4;
+
 /// The most jobs a run beside the gate may compile with, the cap every builder run keeps.
 pub const JOBS_MAX: u32 = 6;
 
@@ -105,7 +193,7 @@ pub struct Request {
     pub holder: String,
     pub key: String,
     pub checkout: PathBuf,
-    /// A program word (`cargo`, `playwright`, `knip`), then its arguments.
+    /// A program word (`cargo`, `playwright`, `knip`, `vitest`), then its arguments.
     pub argv: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -170,6 +258,12 @@ pub struct Facts {
     /// The run's controlled working directory and environment, as the reader computed them and
     /// checked cargo's config against, or why it could not.
     pub job: Result<JobEnv, String>,
+    /// For a `playwright`, `knip` or `vitest` request, the checkout's own program
+    /// ([`app_program_bin`]) as the reader found it: a regular file with one name, inside the
+    /// checkout, reached through real folders or links that stay inside it, with the folder it
+    /// lies in (`app` or `mobile`) a real folder; otherwise why not, in
+    /// words that name no path outside the checkout. Any other request reads nothing here.
+    pub playwright: Result<AppProgram, String>,
     /// The request's checkout, canonical, when an admin folder of the repository names it, its
     /// folder name is no other registered worktree's, and its path resolves to itself; otherwise
     /// why not, for the operator alone. A path that resolves elsewhere binds nothing: a link there
@@ -316,7 +410,8 @@ fn cap_not_allowed(cap: &JobsCap) -> String {
 }
 
 /// A request the service may queue: what to start, where, and with what environment. The
-/// program comes from config, never from the request.
+/// program never comes from the request: cargo's comes from config, and a `playwright`, `knip` or
+/// `vitest` program is the checkout's own file the reader proved ([`Facts::playwright`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admitted {
     pub program: PathBuf,
@@ -331,6 +426,9 @@ pub struct Admitted {
     pub home: RunHome,
     /// The jobs cap cargo will use for the run, as the check derived it.
     pub jobs: JobsCap,
+    /// Whether the run is cargo on a Tauri crate's manifest, so it may start that crate's test
+    /// apps, whose ids a gate round's own test apps share.
+    pub tauri: bool,
 }
 
 impl Admitted {
@@ -479,7 +577,8 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         cwd,
         ci_job,
         tauri,
-    } = check_argv(config, &request.argv, checkout)?;
+        workers,
+    } = check_argv(config, &request.argv, checkout, facts)?;
     // After the argv check, which already refuses every cargo flag that sets jobs, and before the
     // env check, so a jobs key in either environment is named as such. It reads the argv that
     // runs, which for a ci-job is the service's own, not the request's.
@@ -505,6 +604,10 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         let sibling = check_tauri_crate(config, facts, &own, crate_)?;
         env.insert(TARGET_DIR_ENV.into(), sibling.display().to_string());
     }
+    // A request never sets this key either (child_env refuses it), nor does the reader.
+    if let Some((key, count)) = workers {
+        env.insert(key.into(), count.to_string());
+    }
     // Last, so a job that passes every other check is named unqualified for this alone.
     if let Err(why) = &facts.dependency_inputs {
         return deny(format!("the job is not qualified to run: {why}"));
@@ -516,6 +619,7 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         env,
         home: job.home.clone(),
         jobs,
+        tauri: tauri.is_some(),
     })
 }
 
@@ -830,8 +934,11 @@ pub fn own_build_folder(disk: &Path, checkout: &Path) -> Option<PathBuf> {
 /// environment is `service_env`, when the checkout's config chain sets `config_jobs`. Any jobs
 /// setting in the argv, in either environment, or in more than one of them is refused with every
 /// place named: the cap is only ever the config chain's own, so cargo's precedence never decides.
-/// A program other than cargo is refused: whatever cargo it starts reads config the reader did not
-/// prove.
+/// `playwright` counts as cargo here: the app's Playwright config starts its cargo builds in the
+/// checkout with the run's environment, and its argv rule refuses every flag `argv_jobs` reads.
+/// So do a bare `knip` and `vitest`: they compile nothing and their argv rules take no flag
+/// `argv_jobs` reads, so the checkout's cap is only their slot's weight. Any other program is
+/// refused: whatever cargo it starts reads config the reader did not prove.
 pub fn effective_jobs(
     config_jobs: &Result<JobsCap, String>,
     argv: &[String],
@@ -839,7 +946,7 @@ pub fn effective_jobs(
     service_env: &[(String, String)],
 ) -> Result<JobsCap, String> {
     match argv.first() {
-        Some(word) if word == "cargo" => {}
+        Some(word) if matches!(word.as_str(), "cargo" | "playwright" | "knip" | "vitest") => {}
         Some(word) => {
             return Err(format!(
                 "the jobs cap is proven only for cargo run in the checkout; {} may start \
@@ -1031,19 +1138,41 @@ fn jobs_in_range(n: i64) -> Result<u32, String> {
 }
 
 /// What [`check_argv`] admitted: the program path, the arguments to run, the cwd, whether it
-/// is a listed ci-job, and the Tauri crate a cargo run names.
+/// is a listed ci-job, the Tauri crate a cargo run names, and the worker count key and value the
+/// service sets for a `playwright` or `vitest` run.
 struct CheckedArgv {
     program: PathBuf,
     args: Vec<String>,
     cwd: PathBuf,
     ci_job: bool,
     tauri: Option<&'static (&'static str, &'static str)>,
+    workers: Option<(&'static str, u32)>,
+}
+
+/// The folder a run of `argv` starts in: [`APP_DIR`] of the checkout for `playwright` and
+/// `knip`, the named [`VITEST_BINS`] folder for `vitest`, the checkout itself for everything
+/// else. The reader computes the run's environment
+/// there and the check admits only that folder, so both name it from this one place.
+pub fn run_cwd(checkout: &Path, argv: &[String]) -> PathBuf {
+    match argv.first().map(String::as_str) {
+        Some("playwright" | "knip") => checkout.join(APP_DIR),
+        Some("vitest") => match vitest_dir(argv) {
+            Some((dir, _)) => checkout.join(dir),
+            None => checkout.to_path_buf(),
+        },
+        _ => checkout.to_path_buf(),
+    }
 }
 
 /// The program path, the arguments to run and the cwd the allow-list entry for `argv` gives, once
 /// every argument passes. The arguments are the request's own, except for a ci-job, whose are
-/// the service's ([`check_ci_job`]).
-fn check_argv(config: &Config, argv: &[String], checkout: &Path) -> Result<CheckedArgv, Denied> {
+/// the service's ([`check_ci_job`]). `checkout` is the request's canonical checkout.
+fn check_argv(
+    config: &Config,
+    argv: &[String],
+    checkout: &Path,
+    facts: &Facts,
+) -> Result<CheckedArgv, Denied> {
     let Some((word, given)) = argv.split_first() else {
         return deny("argv is empty");
     };
@@ -1057,19 +1186,21 @@ fn check_argv(config: &Config, argv: &[String], checkout: &Path) -> Result<Check
             Ok(CheckedArgv {
                 program: config.cargo.clone(),
                 args: run,
-                cwd: checkout.to_path_buf(),
+                cwd: run_cwd(checkout, argv),
                 ci_job,
                 tauri,
+                workers: None,
             })
         }
         "playwright" => {
             check_playwright(&args)?;
             Ok(CheckedArgv {
-                program: config.node_bin.join("playwright"),
+                program: app_program(facts, checkout, "playwright", PLAYWRIGHT_BIN)?,
                 args: given.to_vec(),
-                cwd: checkout.join("app"),
+                cwd: run_cwd(checkout, argv),
                 ci_job: false,
                 tauri: None,
+                workers: Some((PLAYWRIGHT_WORKERS_ENV, PLAYWRIGHT_WORKERS)),
             })
         }
         "knip" => {
@@ -1077,15 +1208,37 @@ fn check_argv(config: &Config, argv: &[String], checkout: &Path) -> Result<Check
                 return deny(format!("knip takes no arguments, got {}", echo(arg)));
             }
             Ok(CheckedArgv {
-                program: config.node_bin.join("knip"),
+                program: app_program(facts, checkout, "knip", KNIP_BIN)?,
                 args: Vec::new(),
-                cwd: checkout.join("app"),
+                cwd: run_cwd(checkout, argv),
                 ci_job: false,
                 tauri: None,
+                workers: None,
+            })
+        }
+        "vitest" => {
+            let Some((_, bin)) = vitest_dir(argv) else {
+                return deny(format!(
+                    "vitest folder {} is not allowed; name app or mobile first, as `vitest app \
+                     run`",
+                    args.first()
+                        .map_or_else(|| "none".to_string(), |arg| echo(arg))
+                ));
+            };
+            check_vitest(&args[1..])?;
+            let mut run = given[1..].to_vec();
+            run.push(VITEST_NO_ONLY.into());
+            Ok(CheckedArgv {
+                program: app_program(facts, checkout, "vitest", bin)?,
+                args: run,
+                cwd: run_cwd(checkout, argv),
+                ci_job: false,
+                tauri: None,
+                workers: Some((VITEST_WORKERS_ENV, VITEST_WORKERS)),
             })
         }
         other => deny(format!(
-            "program {} is not allowed; only cargo, playwright and knip",
+            "program {} is not allowed; only cargo, playwright, knip and vitest",
             echo(other)
         )),
     }
@@ -1398,7 +1551,32 @@ pub const CI_JOB_REFUSED: &str =
 pub const CI_JOB_SEALED: &str = "cargo xtask ci-job runs only under run_env = \"operator\": a \
      ci-job needs the operator's HOME, CARGO_HOME and RUSTUP_HOME";
 
-/// `playwright test`, then test paths, `--grep` and `--project` only.
+/// The program a `word` run starts: the checkout's own `bin` as the reader resolved it
+/// ([`Facts::playwright`]), once the reader looked up that very file and the path lies inside
+/// `checkout`. Another file or a path outside is refused, though the reader never gives one: the
+/// run must start no program but the lane's own of that name.
+fn app_program(
+    facts: &Facts,
+    checkout: &Path,
+    word: &str,
+    bin: &'static str,
+) -> Result<PathBuf, Denied> {
+    match &facts.playwright {
+        Ok(found) if found.bin != bin => deny(format!(
+            "{word} cannot start: the reader looked up {}, not {bin}",
+            found.bin
+        )),
+        Ok(found) if found.path.starts_with(checkout) => Ok(found.path.clone()),
+        Ok(_) => deny(format!(
+            "{bin} resolves outside the checkout, the only folder its program may lie in"
+        )),
+        Err(why) => deny(format!("{word} cannot start: {why}")),
+    }
+}
+
+/// `playwright test`, then test paths, `--grep` and `--project` only. Every other flag is
+/// refused, so a request cannot name another config (`-c`, `--config`), set the workers
+/// (`-j`, `--workers`) or reach another subcommand such as `show-report`.
 fn check_playwright(args: &[&str]) -> Result<(), Denied> {
     let Some((&"test", rest)) = args.split_first() else {
         return deny("playwright runs only `test`");
@@ -1420,6 +1598,52 @@ fn check_playwright(args: &[&str]) -> Result<(), Denied> {
         }
     }
     Ok(())
+}
+
+/// `run`, then test paths, `--project` and `--shard` only, each flag with its value: the words
+/// after a `vitest` run's folder. Every other flag is refused, so a request cannot name another
+/// config (`-c`, `--config`), set the workers or the pool (`--maxWorkers`, `--pool`), allow
+/// `.only` or start watch mode (`--watch`, or any word but `run`, nothing included).
+fn check_vitest(args: &[&str]) -> Result<(), Denied> {
+    let Some((&"run", rest)) = args.split_first() else {
+        return deny("vitest runs only `run`, never watch mode");
+    };
+    let mut rest = rest.iter();
+    while let Some(&arg) = rest.next() {
+        if !arg.starts_with('-') {
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        if !matches!(name, "--project" | "--shard") {
+            return deny(format!("vitest flag {} is not allowed", echo(name)));
+        }
+        let value = inline.or_else(|| rest.next().copied());
+        if !is_value(value) {
+            return deny(format!("vitest flag {} needs a value", echo(name)));
+        }
+        if name == "--shard" && !value.is_some_and(is_shard) {
+            return deny("vitest --shard takes <index>/<count>, from 1 to the count");
+        }
+    }
+    Ok(())
+}
+
+/// A shard as vitest takes it: `<index>/<count>`, two whole numbers with the index from 1 to
+/// the count.
+fn is_shard(value: &str) -> bool {
+    let whole = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match value.split_once('/') {
+        Some((index, count)) if whole(index) && whole(count) => {
+            match (index.parse::<u32>(), count.parse::<u32>()) {
+                (Ok(index), Ok(count)) => (1..=count).contains(&index),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 /// A flag's value, inline or separate, is present, non-empty and not itself a flag.
@@ -1482,11 +1706,47 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .to_vec(),
             job: Ok(job()),
+            playwright: found(PLAYWRIGHT_BIN, PathBuf::from(ADA).join(PLAYWRIGHT_BIN)),
             bound: Ok(ADA.into()),
             holder_unproven: None,
             dependency_inputs: Ok(()),
         }
     }
+
+    /// `base` as a reader gives it for a `playwright` run of `request` in `ADA` under `config`:
+    /// the run's environment is computed in `app`, where the run starts.
+    fn playwright_facts(config: &Config, base: Facts, request: &Request) -> Facts {
+        let cwd = PathBuf::from(ADA).join(APP_DIR);
+        let job = JobEnv::new(config, request, cwd, &base.service_env);
+        Facts {
+            job: Ok(job),
+            ..base
+        }
+    }
+
+    /// What a reader gives when it looked up `bin` and reached `path`.
+    fn found(bin: &'static str, path: PathBuf) -> Result<AppProgram, String> {
+        Ok(AppProgram { bin, path })
+    }
+
+    /// `base` as a reader gives it for a bare `knip` run in `ADA` under `config`: the run's
+    /// environment is computed in `app`, and the program is the lane's own [`KNIP_BIN`].
+    fn knip_facts(config: &Config, base: Facts) -> Facts {
+        Facts {
+            playwright: found(KNIP_BIN, PathBuf::from(ADA).join(KNIP_BIN)),
+            ..playwright_facts(config, base, &request(&["knip"]))
+        }
+    }
+
+    /// `playwright test` with one test path, a grep and a project: every argument its rule takes.
+    const PLAYWRIGHT_OK: [&str; 6] = [
+        "playwright",
+        "test",
+        "e2e/board.spec.ts",
+        "--grep",
+        "drag",
+        "--project=chromium",
+    ];
 
     /// The run environment a reader computes for [`request`]'s run in `ADA`.
     fn job() -> JobEnv {
@@ -1669,6 +1929,16 @@ mod tests {
         assert_eq!(ran, admitted.args);
     }
 
+    #[test]
+    fn only_a_run_on_a_tauri_manifest_is_marked_a_tauri_run() {
+        let plain = request(&["cargo", "check", "--locked", "-p", "xtask"]);
+        match check(&config(), &plain, &facts()) {
+            Ok(admitted) => assert!(!admitted.tauri),
+            Err(denied) => panic!("{denied:?}"),
+        }
+        assert!(!admitted_ci_job(&operator_facts()).tauri);
+    }
+
     /// A listed ci-job's run, admitted under operator.
     fn admitted_ci_job(facts: &Facts) -> Admitted {
         let request = request(&["cargo", "xtask", "ci-job", "lint"]);
@@ -1778,35 +2048,504 @@ mod tests {
     }
 
     #[test]
-    fn playwright_test_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
-        let argv = [
-            "playwright",
-            "test",
-            "e2e/board.spec.ts",
-            "--grep",
-            "drag",
-            "--project=chromium",
-        ];
-        let CheckedArgv {
-            program, args, cwd, ..
-        } = check_argv(&config(), &strings(&argv), Path::new(ADA)).unwrap();
-        assert_eq!(program, PathBuf::from("/opt/node/bin/playwright"));
-        assert_eq!(args, strings(&argv[1..]));
-        assert_eq!(cwd, PathBuf::from(ADA).join("app"));
-        let why = denied_argv(&argv);
-        assert!(why.contains("proven only for cargo"), "{why}");
+    fn playwright_test_is_admitted_as_the_lanes_own_program_in_app_with_the_services_workers() {
+        for config in [config(), operator_config()] {
+            let base = match config.run_env {
+                RunEnv::Sealed => facts(),
+                RunEnv::Operator => operator_facts(),
+            };
+            let req = request(&PLAYWRIGHT_OK);
+            let facts = playwright_facts(&config, base, &req);
+            let admitted = check(&config, &req, &facts).unwrap();
+            // The lane's own program, never one the config's node_bin names.
+            assert_eq!(admitted.program, PathBuf::from(ADA).join(PLAYWRIGHT_BIN));
+            assert_ne!(admitted.program, config.node_bin.join("playwright"));
+            assert_eq!(admitted.args, strings(&PLAYWRIGHT_OK[1..]));
+            assert_eq!(admitted.cwd, PathBuf::from(ADA).join(APP_DIR));
+            assert_eq!(admitted.jobs, cap(6));
+            assert!(!admitted.tauri);
+            let mut env = admitted.env;
+            assert_eq!(env.remove(PLAYWRIGHT_WORKERS_ENV).as_deref(), Some("4"));
+            // Nothing else is added to the environment the reader checked.
+            assert_eq!(env, facts.job.unwrap().env, "{:?}", config.run_env);
+        }
+    }
+
+    /// The program is the one the reader proved inside the request's own checkout: a reader that
+    /// found none, or a path in any other folder, starts nothing.
+    #[test]
+    fn a_playwright_program_the_reader_did_not_prove_inside_the_checkout_is_refused() {
+        let req = request(&PLAYWRIGHT_OK);
+        let missing = format!("{PLAYWRIGHT_BIN} in the checkout is missing");
+        let mut facts = playwright_facts(&config(), facts(), &req);
+        facts.playwright = Err(missing.clone());
+        let why = denied(&config(), &req, &facts);
+        assert_eq!(why, format!("playwright cannot start: {missing}"));
+        // A reader that looked up knip's program for a playwright request starts nothing.
+        facts.playwright = found(KNIP_BIN, PathBuf::from(ADA).join(KNIP_BIN));
+        let why = denied(&config(), &req, &facts);
+        assert!(
+            why.contains("looked up app/node_modules/.bin/knip"),
+            "{why}"
+        );
+        for outside in [
+            "/opt/node/bin/playwright".to_string(),
+            format!("{BO}/{PLAYWRIGHT_BIN}"),
+            format!("{ADA}-x/{PLAYWRIGHT_BIN}"),
+            format!("{MAIN}/{PLAYWRIGHT_BIN}"),
+        ] {
+            facts.playwright = found(PLAYWRIGHT_BIN, outside.clone().into());
+            let why = denied(&config(), &req, &facts);
+            assert!(
+                why.contains("resolves outside the checkout"),
+                "{outside}: {why}"
+            );
+        }
+    }
+
+    /// The run starts in `app` only: a reader whose environment was computed in the checkout
+    /// itself proved nothing for it.
+    #[test]
+    fn a_playwright_run_read_for_another_folder_than_app_is_refused() {
+        let why = denied(&config(), &request(&PLAYWRIGHT_OK), &facts());
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+    }
+
+    /// Only the service sets the worker count: a request may not, at any value, a reader that put
+    /// it in the run's environment is refused, and the service's own value never reaches the run.
+    #[test]
+    fn the_playwright_worker_count_is_the_services_alone() {
+        for value in ["12", "4"] {
+            let mut req = request(&PLAYWRIGHT_OK);
+            req.env.insert(PLAYWRIGHT_WORKERS_ENV.into(), value.into());
+            let read = playwright_facts(&config(), facts(), &req);
+            let why = denied(&config(), &req, &read);
+            assert!(
+                why.starts_with("env key \"PLAYWRIGHT_WORKERS\" is not allowed"),
+                "{value}: {why}"
+            );
+        }
+
+        let req = request(&PLAYWRIGHT_OK);
+        let mut read = playwright_facts(&config(), facts(), &req);
+        let job = read.job.as_mut().unwrap();
+        job.env.insert(PLAYWRIGHT_WORKERS_ENV.into(), "12".into());
+        assert_eq!(denied(&config(), &req, &read), SEALED_ENV_DIFFERS);
+
+        let mut base = facts_with_service_key(PLAYWRIGHT_WORKERS_ENV, "12");
+        base = playwright_facts(&config(), base, &req);
+        let admitted = check(&config(), &req, &base).unwrap();
+        assert_eq!(admitted.env[PLAYWRIGHT_WORKERS_ENV], "4");
+
+        // No other run gets the key.
+        let admitted = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        assert!(!admitted.env.contains_key(PLAYWRIGHT_WORKERS_ENV));
+    }
+
+    /// `base` as a reader gives it for a `vitest` run of `request` in `ADA`'s `dir` under
+    /// `config`: the run's environment is computed in that folder, and the program is that
+    /// folder's own [`VITEST_BINS`] file.
+    fn vitest_facts(config: &Config, base: Facts, request: &Request, dir: &str) -> Facts {
+        let (_, bin) = *VITEST_BINS.iter().find(|(d, _)| *d == dir).unwrap();
+        let cwd = PathBuf::from(ADA).join(dir);
+        let job = JobEnv::new(config, request, cwd, &base.service_env);
+        Facts {
+            job: Ok(job),
+            playwright: found(bin, PathBuf::from(ADA).join(bin)),
+            ..base
+        }
+    }
+
+    /// `vitest <dir> run` with one test path, a project and a shard: every argument its rule
+    /// takes.
+    fn vitest_ok(dir: &str) -> Vec<&str> {
+        vec![
+            "vitest",
+            dir,
+            "run",
+            "src/board.test.ts",
+            "--project",
+            "unit",
+            "--shard",
+            "2/3",
+        ]
+    }
+
+    /// The denial of `vitest app` with `args` after it, read for `app`.
+    fn vitest_denied(args: &[&str]) -> String {
+        let argv: Vec<&str> = ["vitest", APP_DIR].iter().chain(args).copied().collect();
+        let req = request(&argv);
+        denied(
+            &config(),
+            &req,
+            &vitest_facts(&config(), facts(), &req, APP_DIR),
+        )
     }
 
     #[test]
-    fn knip_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
-        let CheckedArgv {
-            program, args, cwd, ..
-        } = check_argv(&config(), &strings(&["knip"]), Path::new(ADA)).unwrap();
-        assert_eq!(program, PathBuf::from("/opt/node/bin/knip"));
-        assert!(args.is_empty(), "{args:?}");
-        assert_eq!(cwd, PathBuf::from(ADA).join("app"));
-        let why = denied_argv(&["knip"]);
-        assert!(why.contains("proven only for cargo"), "{why}");
+    fn vitest_run_is_admitted_in_its_folder_as_its_own_program_with_the_services_workers() {
+        for config in [config(), operator_config()] {
+            for (dir, bin) in VITEST_BINS {
+                let base = match config.run_env {
+                    RunEnv::Sealed => facts(),
+                    RunEnv::Operator => operator_facts(),
+                };
+                let argv = vitest_ok(dir);
+                let req = request(&argv);
+                let facts = vitest_facts(&config, base, &req, dir);
+                let admitted = check(&config, &req, &facts).unwrap();
+                // The folder's own program, never one the config's node_bin names.
+                assert_eq!(admitted.program, PathBuf::from(ADA).join(bin));
+                assert!(!admitted.program.starts_with(&config.node_bin));
+                // The folder word is the service's; vitest gets the rest and the no-only flag.
+                let mut args = strings(&argv[2..]);
+                args.push(VITEST_NO_ONLY.into());
+                assert_eq!(admitted.args, args, "{dir}");
+                assert_eq!(admitted.cwd, PathBuf::from(ADA).join(dir));
+                assert_eq!(admitted.jobs, cap(6));
+                assert!(!admitted.tauri);
+                let mut env = admitted.env;
+                assert_eq!(env.remove(VITEST_WORKERS_ENV).as_deref(), Some("4"));
+                // Nothing else is added to the environment the reader checked.
+                assert_eq!(env, facts.job.unwrap().env, "{dir} {:?}", config.run_env);
+            }
+        }
+        // A plain `run` and the inline flag forms are admitted too.
+        for args in [
+            &["run"][..],
+            &["run", "--project=unit", "--shard=1/1", "a.test.ts"],
+        ] {
+            let argv: Vec<&str> = ["vitest", MOBILE_DIR].iter().chain(args).copied().collect();
+            let req = request(&argv);
+            let facts = vitest_facts(&config(), facts(), &req, MOBILE_DIR);
+            let admitted = check(&config(), &req, &facts).unwrap();
+            assert_eq!(
+                admitted.args.last().map(String::as_str),
+                Some(VITEST_NO_ONLY)
+            );
+            assert_eq!(admitted.args.len(), args.len() + 1, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn vitest_worker_config_pool_only_and_watch_flags_are_refused() {
+        for flag in [
+            &["--maxWorkers", "2"][..],
+            &["--maxWorkers=2"],
+            &["--minWorkers", "1"],
+            &["--watch"],
+            &["-w"],
+            &["--config", "x.ts"],
+            &["--config=x.ts"],
+            &["-c", "x.ts"],
+            &["--pool", "threads"],
+            &["--pool=forks"],
+            &["--poolOptions.threads.maxThreads=12"],
+            &["--fileParallelism"],
+            &["--allowOnly"],
+            &["--allowOnly=true"],
+            &["--root", "/"],
+            &["--dir", "."],
+            &["--update"],
+            &["-u"],
+            &["--reporter=json"],
+            &["--"],
+        ] {
+            let args: Vec<&str> = ["run"].iter().chain(flag).copied().collect();
+            let why = vitest_denied(&args);
+            assert!(why.starts_with("vitest flag "), "{flag:?}: {why}");
+            assert!(why.contains("is not allowed"), "{flag:?}: {why}");
+        }
+        for tail in [
+            &["--project"][..],
+            &["--project", ""],
+            &["--project", "--watch"],
+            &["--project="],
+            &["--shard"],
+            &["--shard", "-1/2"],
+        ] {
+            let args: Vec<&str> = ["run"].iter().chain(tail).copied().collect();
+            let why = vitest_denied(&args);
+            assert!(why.ends_with("needs a value"), "{tail:?}: {why}");
+        }
+        for shard in [
+            "0/2",
+            "3/2",
+            "1/0",
+            "a/b",
+            "1",
+            "1/2/3",
+            "+1/2",
+            "1 /2",
+            "99999999999/1",
+        ] {
+            let why = vitest_denied(&["run", "--shard", shard]);
+            assert!(why.starts_with("vitest --shard takes"), "{shard}: {why}");
+            let inline = format!("--shard={shard}");
+            let why = vitest_denied(&["run", &inline]);
+            assert!(why.starts_with("vitest --shard takes"), "{inline}: {why}");
+        }
+        // Anything but `run` first, nothing included, is watch mode or another command.
+        for args in [
+            &[][..],
+            &["watch"],
+            &["dev"],
+            &["bench"],
+            &["related", "src/a.ts"],
+            &["list"],
+            &["--watch"],
+            &["src/a.test.ts"],
+        ] {
+            let why = vitest_denied(args);
+            assert!(why.contains("runs only `run`"), "{args:?}: {why}");
+        }
+    }
+
+    /// The folder comes first and is exactly `app` or `mobile`: a bare `vitest` (watch mode in
+    /// the checkout), `vitest run` or any other spelling of a folder is refused.
+    #[test]
+    fn a_vitest_run_without_its_exact_folder_is_refused() {
+        let bare = denied_argv(&["vitest"]);
+        assert!(
+            bare.starts_with("vitest folder none is not allowed"),
+            "{bare}"
+        );
+        for folder in [
+            "run", "src", "app/", "./app", "../app", "App", "mobile/", "", "/repo",
+        ] {
+            let why = denied_argv(&["vitest", folder, "run"]);
+            assert!(why.starts_with("vitest folder "), "{folder:?}: {why}");
+            assert!(why.contains("is not allowed"), "{folder:?}: {why}");
+            assert_eq!(app_program_bin(&strings(&["vitest", folder, "run"])), None);
+            assert_eq!(
+                run_cwd(Path::new(ADA), &strings(&["vitest", folder, "run"])),
+                PathBuf::from(ADA)
+            );
+        }
+    }
+
+    /// The program is the one the reader proved inside the request's own checkout, for the
+    /// folder the request names: a reader that found none, looked up another file, or reached a
+    /// path in any other folder, starts nothing.
+    #[test]
+    fn a_vitest_program_the_reader_did_not_prove_inside_the_checkout_is_refused() {
+        let [(_, app_bin), (_, mobile_bin)] = VITEST_BINS;
+        let argv = vitest_ok(APP_DIR);
+        let req = request(&argv);
+        let mut facts = vitest_facts(&config(), facts(), &req, APP_DIR);
+        let missing = format!("{app_bin} in the checkout is missing");
+        facts.playwright = Err(missing.clone());
+        assert_eq!(
+            denied(&config(), &req, &facts),
+            format!("vitest cannot start: {missing}")
+        );
+        // A reader that looked up mobile's vitest or playwright for an app run starts nothing.
+        for other in [mobile_bin, PLAYWRIGHT_BIN, KNIP_BIN] {
+            facts.playwright = found(other, PathBuf::from(ADA).join(other));
+            let why = denied(&config(), &req, &facts);
+            assert!(
+                why.contains(&format!("looked up {other}")),
+                "{other}: {why}"
+            );
+        }
+        for outside in [
+            "/opt/node/bin/vitest".to_string(),
+            format!("{BO}/{app_bin}"),
+            format!("{ADA}-x/{app_bin}"),
+            format!("{MAIN}/{app_bin}"),
+        ] {
+            facts.playwright = found(app_bin, outside.clone().into());
+            let why = denied(&config(), &req, &facts);
+            assert!(
+                why.contains("resolves outside the checkout"),
+                "{outside}: {why}"
+            );
+        }
+        // And a mobile run whose reader looked up app's vitest starts nothing.
+        let argv = vitest_ok(MOBILE_DIR);
+        let req = request(&argv);
+        let mut facts = vitest_facts(&config(), self::facts(), &req, MOBILE_DIR);
+        facts.playwright = found(app_bin, PathBuf::from(ADA).join(app_bin));
+        let why = denied(&config(), &req, &facts);
+        assert!(why.contains(&format!("looked up {app_bin}")), "{why}");
+    }
+
+    /// The run starts in the folder it names only: a reader whose environment was computed in the
+    /// checkout itself or in the other folder proved nothing for it.
+    #[test]
+    fn a_vitest_run_read_for_another_folder_than_its_own_is_refused() {
+        let [(_, app_bin), (_, mobile_bin)] = VITEST_BINS;
+        let argv = vitest_ok(MOBILE_DIR);
+        let req = request(&argv);
+        let read_in_app = Facts {
+            playwright: found(mobile_bin, PathBuf::from(ADA).join(mobile_bin)),
+            ..vitest_facts(&config(), facts(), &req, APP_DIR)
+        };
+        let why = denied(&config(), &req, &read_in_app);
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+        let argv = vitest_ok(APP_DIR);
+        let req = request(&argv);
+        let read_in_checkout = Facts {
+            playwright: found(app_bin, PathBuf::from(ADA).join(app_bin)),
+            ..facts()
+        };
+        let why = denied(&config(), &req, &read_in_checkout);
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+    }
+
+    /// Only the service sets the worker count: a request may not, at any value, a reader that put
+    /// it in the run's environment is refused, and the service's own value never reaches the run.
+    #[test]
+    fn the_vitest_worker_count_is_the_services_alone() {
+        let argv = vitest_ok(APP_DIR);
+        for value in ["12", "4", "100%"] {
+            let mut req = request(&argv);
+            req.env.insert(VITEST_WORKERS_ENV.into(), value.into());
+            let read = vitest_facts(&config(), facts(), &req, APP_DIR);
+            let why = denied(&config(), &req, &read);
+            assert!(
+                why.starts_with("env key \"XTASK_VITEST_WORKERS\" is not allowed"),
+                "{value}: {why}"
+            );
+        }
+
+        let req = request(&argv);
+        let mut read = vitest_facts(&config(), facts(), &req, APP_DIR);
+        let job = read.job.as_mut().unwrap();
+        job.env.insert(VITEST_WORKERS_ENV.into(), "12".into());
+        assert_eq!(denied(&config(), &req, &read), SEALED_ENV_DIFFERS);
+
+        for config in [config(), operator_config()] {
+            let mut base = match config.run_env {
+                RunEnv::Sealed => facts(),
+                RunEnv::Operator => operator_facts(),
+            };
+            base.service_env
+                .push((VITEST_WORKERS_ENV.into(), "100%".into()));
+            let read = vitest_facts(&config, base, &req, APP_DIR);
+            let admitted = check(&config, &req, &read).unwrap();
+            assert_eq!(
+                admitted.env[VITEST_WORKERS_ENV], "4",
+                "{:?}",
+                config.run_env
+            );
+            assert!(!admitted.env.contains_key(PLAYWRIGHT_WORKERS_ENV));
+        }
+
+        // No other run gets the key.
+        let admitted = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        assert!(!admitted.env.contains_key(VITEST_WORKERS_ENV));
+        let req = request(&PLAYWRIGHT_OK);
+        let admitted = check(&config(), &req, &playwright_facts(&config(), facts(), &req)).unwrap();
+        assert!(!admitted.env.contains_key(VITEST_WORKERS_ENV));
+    }
+
+    /// [`facts`] with `key` set to `value` in the service's own environment.
+    fn facts_with_service_key(key: &str, value: &str) -> Facts {
+        let mut facts = facts();
+        facts.service_env.push((key.into(), value.into()));
+        facts
+    }
+
+    #[test]
+    fn bare_knip_is_admitted_as_the_lanes_own_program_in_app() {
+        for config in [config(), operator_config()] {
+            let base = match config.run_env {
+                RunEnv::Sealed => facts(),
+                RunEnv::Operator => operator_facts(),
+            };
+            let req = request(&["knip"]);
+            let admitted = check(&config, &req, &knip_facts(&config, base)).unwrap();
+            assert_eq!(admitted.program, PathBuf::from(ADA).join(KNIP_BIN));
+            // The lane's own program, never one the config's node_bin names.
+            assert!(!admitted.program.starts_with(&config.node_bin));
+            assert!(admitted.args.is_empty(), "{:?}", admitted.args);
+            assert_eq!(admitted.cwd, PathBuf::from(ADA).join(APP_DIR));
+            assert_eq!(admitted.jobs, cap(6));
+            assert!(!admitted.tauri);
+            assert!(!admitted.env.contains_key(PLAYWRIGHT_WORKERS_ENV));
+            assert!(!admitted.env.contains_key(TARGET_DIR_ENV));
+        }
+    }
+
+    #[test]
+    fn a_knip_program_the_reader_did_not_prove_inside_the_checkout_is_refused() {
+        let req = request(&["knip"]);
+        let mut facts = knip_facts(&config(), facts());
+        let missing = format!("{KNIP_BIN} in the checkout is missing");
+        facts.playwright = Err(missing.clone());
+        assert_eq!(
+            denied(&config(), &req, &facts),
+            format!("knip cannot start: {missing}")
+        );
+        // A reader that looked up playwright's program for a knip request starts nothing.
+        facts.playwright = found(PLAYWRIGHT_BIN, PathBuf::from(ADA).join(PLAYWRIGHT_BIN));
+        let why = denied(&config(), &req, &facts);
+        assert!(
+            why.contains("looked up app/node_modules/.bin/playwright"),
+            "{why}"
+        );
+        for outside in [
+            "/opt/node/bin/knip".to_string(),
+            format!("{BO}/{KNIP_BIN}"),
+            format!("{ADA}-x/{KNIP_BIN}"),
+            format!("{MAIN}/{KNIP_BIN}"),
+        ] {
+            facts.playwright = found(KNIP_BIN, outside.clone().into());
+            let why = denied(&config(), &req, &facts);
+            assert!(
+                why.contains("resolves outside the checkout"),
+                "{outside}: {why}"
+            );
+        }
+    }
+
+    /// The run starts in `app` only: a reader whose environment was computed in the checkout
+    /// itself proved nothing for it.
+    #[test]
+    fn a_knip_run_read_for_another_folder_than_app_is_refused() {
+        let facts = Facts {
+            playwright: found(KNIP_BIN, PathBuf::from(ADA).join(KNIP_BIN)),
+            ..facts()
+        };
+        let why = denied(&config(), &request(&["knip"]), &facts);
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+    }
+
+    /// knip still keeps the checkout's cap and every jobs rule, though it compiles nothing.
+    #[test]
+    fn a_knip_run_keeps_the_checkouts_cap_and_refuses_a_jobs_override() {
+        let req = request(&["knip"]);
+        let mut read = knip_facts(&config(), facts());
+        read.config_jobs = Ok(cap(7));
+        not_allowed(&denied(&config(), &req, &read), 7);
+        read.config_jobs = Err("x is missing".into());
+        let why = denied(&config(), &req, &read);
+        // The build folder check, which needs the cap too, names the missing cap first.
+        assert!(
+            why.contains("no capped build folder") && why.contains("x is missing"),
+            "{why}"
+        );
+        let read = knip_facts(&config(), facts_with_service_key(JOBS_ENV, "6"));
+        let why = denied(&config(), &req, &read);
+        assert!(why.contains("setting jobs outside"), "{why}");
+        let mut with_env = request(&["knip"]);
+        with_env.env.insert(JOBS_ENV.into(), "6".into());
+        let read = knip_facts(&config(), facts());
+        let why = denied(&config(), &with_env, &read);
+        assert!(why.contains("is not allowed"), "{why}");
     }
 
     #[test]
@@ -2435,11 +3174,42 @@ mod tests {
         assert!(why.contains("no jobs cap: x is missing"), "{why}");
         let why = effective_jobs(&Ok(cap(7)), &argv, &env, &[]).unwrap_err();
         not_allowed(&why, 7);
+        // Playwright's cargo builds run in the checkout, under its cap and its rules.
+        let playwright = strings(&["playwright", "test"]);
+        assert_eq!(
+            effective_jobs(&Ok(cap(6)), &playwright, &env, &[]),
+            Ok(cap(6))
+        );
+        let why = effective_jobs(&Ok(cap(7)), &playwright, &env, &[]).unwrap_err();
+        not_allowed(&why, 7);
+        let service = [(JOBS_ENV.to_string(), "6".to_string())];
+        let why = effective_jobs(&Ok(cap(6)), &playwright, &env, &service).unwrap_err();
+        assert!(why.contains("setting jobs outside"), "{why}");
+        // knip compiles nothing, and still weighs the checkout's cap and keeps its rules.
+        let knip = strings(&["knip"]);
+        assert_eq!(effective_jobs(&Ok(cap(6)), &knip, &env, &[]), Ok(cap(6)));
+        not_allowed(
+            &effective_jobs(&Ok(cap(7)), &knip, &env, &[]).unwrap_err(),
+            7,
+        );
+        let why = effective_jobs(&Ok(cap(6)), &knip, &env, &service).unwrap_err();
+        assert!(why.contains("setting jobs outside"), "{why}");
+        // So does vitest, with the flag the service appends.
+        let vitest = strings(&["vitest", "run", "a.test.ts", VITEST_NO_ONLY]);
+        assert_eq!(effective_jobs(&Ok(cap(6)), &vitest, &env, &[]), Ok(cap(6)));
+        not_allowed(
+            &effective_jobs(&Ok(cap(7)), &vitest, &env, &[]).unwrap_err(),
+            7,
+        );
+        let why = effective_jobs(&Ok(cap(6)), &vitest, &env, &service).unwrap_err();
+        assert!(why.contains("setting jobs outside"), "{why}");
+        let mut with_jobs = BTreeMap::new();
+        with_jobs.insert(JOBS_ENV.to_string(), "6".to_string());
+        let why = effective_jobs(&Ok(cap(6)), &vitest, &with_jobs, &[]).unwrap_err();
+        assert!(why.contains("setting jobs outside"), "{why}");
         // Any other program may start cargo where the reader proved nothing.
-        for argv in [&["knip"][..], &["playwright", "test"]] {
-            let why = effective_jobs(&Ok(cap(6)), &strings(argv), &env, &[]).unwrap_err();
-            assert!(why.contains("proven only for cargo"), "{argv:?}: {why}");
-        }
+        let why = effective_jobs(&Ok(cap(6)), &strings(&["node"]), &env, &[]).unwrap_err();
+        assert!(why.contains("proven only for cargo"), "{why}");
     }
 
     #[test]
@@ -3023,14 +3793,10 @@ mod tests {
 
     #[test]
     fn an_unlisted_or_excluded_ci_job_under_operator_gets_the_one_unlisted_text() {
-        for job in [
-            "changed",
-            "all",
-            "e2e",
-            "e2e-full",
-            "deps-security",
-            "frontend-unit",
-        ] {
+        for job in EXCLUDED_CI_JOBS
+            .into_iter()
+            .chain(["deps-security", "frontend-unit"])
+        {
             let denied = ci_job_denial(&operator_config(), &operator_facts(), job);
             assert_eq!(denied.reason, CI_JOB_REFUSED, "{job}");
             assert_eq!(
@@ -3099,23 +3865,40 @@ mod tests {
             &request(&["make", "all"]),
             &operator_facts(),
         );
-        assert!(why.contains("only cargo, playwright and knip"), "{why}");
+        assert!(
+            why.contains("only cargo, playwright, knip and vitest"),
+            "{why}"
+        );
     }
 
     #[test]
     fn playwright_config_and_worker_flags_are_denied() {
+        // Read where a plain `playwright test` is admitted, so each refusal is the flag's own.
+        let plain = request(&["playwright", "test"]);
+        let facts = playwright_facts(&config(), facts(), &plain);
+        assert!(check(&config(), &plain, &facts).is_ok());
         for flag in [
             &["-c", "x.ts"][..],
             &["--config", "x.ts"],
             &["--config=x.ts"],
             &["--workers", "12"],
             &["--workers=12"],
+            &["-j", "12"],
+            &["-j12"],
         ] {
             let mut argv = vec!["playwright", "test"];
             argv.extend_from_slice(flag);
-            assert!(denied_argv(&argv).contains("not allowed"), "{flag:?}");
+            let why = denied(&config(), &request(&argv), &facts);
+            assert!(why.contains("not allowed"), "{flag:?}: {why}");
         }
-        assert!(denied_argv(&["playwright", "show-report"]).contains("only `test`"));
+        for argv in [
+            &["playwright", "show-report"][..],
+            &["playwright"],
+            &["playwright", "install"],
+        ] {
+            let why = denied(&config(), &request(argv), &facts);
+            assert!(why.contains("only `test`"), "{argv:?}: {why}");
+        }
     }
 
     #[test]
@@ -3133,7 +3916,29 @@ mod tests {
 
     #[test]
     fn knip_with_any_argument_is_denied() {
-        assert!(denied_argv(&["knip", "--fix"]).contains("no arguments"));
+        // Read where a bare `knip` is admitted, so each refusal is the argument's own.
+        let facts = knip_facts(&config(), facts());
+        assert!(check(&config(), &request(&["knip"]), &facts).is_ok());
+        for args in [
+            &["--fix"][..],
+            &["--fix-type", "exports"],
+            &["--allow-remove-files"],
+            &["-c", "x.json"],
+            &["--config", "x.json"],
+            &["--config=x.json"],
+            &["--workspace", "app"],
+            &["--directory", "/repo/lanes/wt-bo/app"],
+            &["--tsConfig", "x.json"],
+            &["--production"],
+            &["src"],
+            &["--"],
+            &[""],
+        ] {
+            let mut argv = vec!["knip"];
+            argv.extend_from_slice(args);
+            let why = denied(&config(), &request(&argv), &facts);
+            assert!(why.contains("knip takes no arguments"), "{args:?}: {why}");
+        }
     }
 
     #[test]
@@ -3376,9 +4181,21 @@ mod tests {
     }
 
     #[test]
-    fn an_operator_run_keeps_every_argv_rule_and_refuses_playwright_and_knip() {
+    fn an_operator_run_keeps_every_argv_rule_and_admits_playwright_test_and_bare_knip() {
         let config = operator_config();
         let facts = operator_facts();
+        let plain = request(&["playwright", "test"]);
+        let checked = check(
+            &config,
+            &plain,
+            &playwright_facts(&config, operator_facts(), &plain),
+        );
+        assert!(checked.is_ok(), "{checked:?}");
+        let knip = knip_facts(&config, operator_facts());
+        let checked = check(&config, &request(&["knip"]), &knip);
+        assert!(checked.is_ok(), "{checked:?}");
+        let why = denied(&config, &request(&["knip", "--fix"]), &knip);
+        assert!(why.contains("no arguments"), "{why}");
         for (argv, why) in [
             (&["cargo", "build"][..], "--locked or --frozen"),
             (&["cargo", "+nightly", "check"][..], "toolchain override"),
@@ -3387,8 +4204,8 @@ mod tests {
                 &["cargo", "xtask", "ci-job", "frontend-unit"][..],
                 "not admitted",
             ),
-            (&["playwright", "test"][..], "proven only for cargo"),
-            (&["knip"][..], "proven only for cargo"),
+            (&["playwright", "test", "--workers=8"][..], "is not allowed"),
+            (&["playwright", "show-report"][..], "only `test`"),
         ] {
             let reason = denied(&config, &request(argv), &facts);
             assert!(reason.contains(why), "{argv:?}: {reason}");
@@ -3457,6 +4274,7 @@ mod tests {
                     assert_eq!(admitted.args, argv[1..], "{argv:?}");
                     assert_eq!(admitted.cwd, PathBuf::from(ADA), "{argv:?}");
                     assert_eq!(admitted.jobs, cap(6), "{argv:?}");
+                    assert!(admitted.tauri, "{argv:?}");
                     let mut env = admitted.env;
                     assert_eq!(
                         env.remove(TARGET_DIR_ENV),

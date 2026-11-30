@@ -40,7 +40,9 @@
 //! its standing marker holds them, while it runs, after its end and after a restart, and a hold it
 //! keeps for another reason still refuses its next request. When its marker is the gate's, sessions
 //! see its own text. No request can make a job beside, and a job started strict holds strictly
-//! after a restart whose config made it beside.
+//! after a restart whose config made it beside. A run on a Tauri crate waits, held and never
+//! denied, while the gate's beside job waits or runs with no marker, and starts once it ends; a
+//! plain run beside it is admitted, and a job not named as the gate holds no Tauri run.
 //! A strict job behind a run whose record does not parse and that no slot names waits on it only
 //! within the waiting limit from its first sighting, and starts from the limit on. A strict job
 //! behind a live run whose record does not parse waits on it as on any live run that drains and
@@ -66,7 +68,7 @@ use crate::heavy_queue::operator_job::{
     JOB_MARKER_ENV, JOB_MARKER_HOLDS, JOB_NOT_STARTED, JOB_RUNS, JOB_WAITED_TOO_LONG, JOB_WAITS,
     JOB_WAITS_BESIDE, KILLED_BY_OPERATOR, MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob,
     Phase, STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, STOPPED_BY_OPERATOR, Spawned,
-    TEST_KILL_GRACE_MS, drain_hold,
+    TAURI_WAITS_FOR_GATE, TEST_KILL_GRACE_MS, drain_hold,
 };
 use crate::heavy_queue::protocol::{CAPACITY_HELD, OperatorAction};
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
@@ -2235,6 +2237,156 @@ fn after_a_beside_job_ends_its_standing_marker_holds_ordinary_runs() {
     assert_eq!(h.wait_starts(1), vec![run]);
     until("the hold's lift", || !job_holds(&h));
     h.runner.finish(run);
+}
+
+/// `holder`'s run of `cargo nextest run` on the app's Tauri manifest under `key`.
+fn submit_tauri(h: &Harness, holder: &str, key: &str) -> RunId {
+    let op = Op::Submit {
+        key: key.into(),
+        checkout: h.lanes[holder].clone(),
+        argv: [
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--manifest-path",
+            "app/src-tauri/Cargo.toml",
+        ]
+        .map(String::from)
+        .to_vec(),
+        env: BTreeMap::new(),
+    };
+    match h.client().call(&op).unwrap() {
+        Reply::Submitted { id, .. } => id,
+        other => panic!("not submitted: {other:?}"),
+    }
+}
+
+/// Whether `who`'s list shows the hold of a Tauri run behind the gate's job.
+fn held_for_the_gate(h: &Harness, who: &str) -> bool {
+    h.list_as(who).hold.as_deref() == Some(TAURI_WAITS_FOR_GATE)
+}
+
+#[test]
+fn a_tauri_run_waits_while_the_gate_job_runs_beside_and_starts_once_it_ends() {
+    let h = beside(gated, |_| {});
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    assert!(!marker(&h).exists(), "no marker holds ordinary runs");
+    let run = submit_tauri(&h, "ada", "k1");
+    until("the gate's hold", || held_for_the_gate(&h, "ada"));
+    assert!(h.runner.starts().is_empty());
+    let held: Vec<Value> = audit_lines(&h, "held")
+        .into_iter()
+        .filter(|line| line["reason"] == TAURI_WAITS_FOR_GATE)
+        .collect();
+    assert!(!held.is_empty(), "no held line");
+    assert_eq!(held[0]["id"], run.to_string());
+    let detail = held[0]["detail"].as_str().unwrap();
+    assert!(detail.contains("operator job gate"), "{detail}");
+    // Held, never denied: the run stays queued and its holder hears no end.
+    assert!(!meta(&h, run).state.is_finished());
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    assert_eq!(h.wait_starts(1), vec![run]);
+    let admitted = h.runner.runs.lock().unwrap()[0].admitted.clone();
+    assert!(admitted.tauri);
+    h.runner.finish(run);
+}
+
+#[test]
+fn a_tauri_run_waits_while_the_gate_job_waits_to_start() {
+    let h = harness_job(exits_3, true, |root, job| {
+        job.beside = true;
+        job.floor_volume = Some(root.to_path_buf());
+        job.floor_gib = Some(u64::MAX);
+    });
+    let job = accepted(&h, "k1");
+    assert!(job_waits(&h));
+    let run = submit_tauri(&h, "ada", "k1");
+    until("the gate's hold", || held_for_the_gate(&h, "ada"));
+    assert!(h.runner.starts().is_empty());
+    let out = console(&h, &format!("clear-job {job}\n{job}\n"));
+    assert!(out.contains("cancelled, and the hold lifted"), "{out}");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    h.runner.finish(run);
+}
+
+#[test]
+fn a_plain_run_beside_the_gate_job_is_admitted_where_a_tauri_run_waits() {
+    let h = beside(gated, |_| {});
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    let plain = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(1), vec![plain]);
+    assert!(!h.runner.runs.lock().unwrap()[0].admitted.tauri);
+    let tauri = submit_tauri(&h, "ada", "k1");
+    until("the gate's hold", || held_for_the_gate(&h, "ada"));
+    assert_eq!(h.runner.starts(), vec![plain]);
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    assert_eq!(h.wait_starts(2), vec![plain, tauri]);
+    h.runner.finish(plain);
+    h.runner.finish(tauri);
+}
+
+#[test]
+fn a_plain_run_queued_behind_a_held_tauri_run_is_admitted_beside_the_gate_job() {
+    let h = beside(gated, |_| {});
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    let tauri = submit_tauri(&h, "ada", "k1");
+    until("the gate's hold", || held_for_the_gate(&h, "ada"));
+    // Queued after the held Tauri run, it still starts while the gate's job runs.
+    let plain = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(1), vec![plain]);
+    assert!(!h.runner.runs.lock().unwrap()[0].admitted.tauri);
+    until("the gate's hold again", || held_for_the_gate(&h, "ada"));
+    assert_eq!(h.runner.starts(), vec![plain]);
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    assert_eq!(h.wait_starts(2), vec![plain, tauri]);
+    h.runner.finish(plain);
+    h.runner.finish(tauri);
+}
+
+#[test]
+fn only_a_job_named_as_the_gate_holds_a_tauri_run() {
+    for (name, holds) in [("gate-e2e", true), ("nightly", false)] {
+        let mut h = beside(gated, |_| {});
+        let job = h.config.operator_jobs.remove(JOB).unwrap();
+        h.config.operator_jobs.insert(name.into(), job);
+        h.restart();
+        let job = match ask(&h, ORCH, ORCH, name, "k1") {
+            Reply::Submitted { id, .. } => id,
+            other => panic!("{name}: not submitted: {other:?}"),
+        };
+        until("the job's start", || starts(&root(&h)) == 1);
+        let run = submit_tauri(&h, "ada", "k1");
+        if holds {
+            until("the gate's hold", || held_for_the_gate(&h, "ada"));
+            assert!(h.runner.starts().is_empty(), "{name}");
+        } else {
+            assert_eq!(h.wait_starts(1), vec![run], "{name}");
+            assert!(!held_for_the_gate(&h, "ada"), "{name}");
+        }
+        fs::write(root(&h).join("go"), "").unwrap();
+        assert!(matches!(
+            h.wait(ORCH, job),
+            Reply::End { code: Some(3), .. }
+        ));
+        assert_eq!(h.wait_starts(1), vec![run], "{name}");
+        h.runner.finish(run);
+    }
 }
 
 #[test]
