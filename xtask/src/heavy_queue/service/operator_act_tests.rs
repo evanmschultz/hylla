@@ -47,6 +47,13 @@ fn act_as(h: &Harness, who: &str, action: OperatorAction, id: RunId, reason: &st
         action,
         id,
         reason: reason.into(),
+        // The one act that names a process names the run's recorded child.
+        pid: (action == OperatorAction::StopPidAttest).then_some(
+            crate::heavy_queue::protocol::PidStart {
+                pid: PID,
+                start_us: START,
+            },
+        ),
     };
     h.client().call(&op).unwrap()
 }
@@ -173,6 +180,7 @@ fn a_holder_is_refused_with_one_text_for_every_action_and_nothing_changes() {
             action,
             id: a,
             reason: WHY.into(),
+            pid: None,
         };
         assert_eq!(refused(h.client().call(&op).unwrap()), OPERATOR_ONLY);
     }
