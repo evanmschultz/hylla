@@ -1,13 +1,14 @@
-//! Who a request comes from. A holder name, a same-user socket peer, a working folder or a board
-//! entry id proves nothing: any process of the service's user can name any of them. A trusted
-//! [`Issuer`] binds a credential to the session it was issued to and the holder that session is
-//! assigned, and the service asks it about every request that touches a run or its notices.
+//! Who a request comes from. A lane is known by its own checkout: the service proves that the
+//! checkout is a worktree git lists for this repository, and that folder's name is the lane, with
+//! no credential and no grant. Every run of a lane must build into the lane's own build folder. A
+//! holder name, a same-user socket peer or a board entry id proves nothing: any process of the
+//! service's user can name any of them, and any such process that names a lane's checkout is that
+//! lane. An operator is known by a credential: a trusted [`Issuer`] binds it to the session it was
+//! issued to and the operator that session is, and the service asks it about every operator
+//! request.
 //!
-//! This build has no production issuer, so `heavy serve` refuses to start and no live service
-//! exists to ask. Nothing public here mints a credential an issuer accepts: tests bring their own
-//! issuer, outside the shipping library. The one issuer the library holds is private to
-//! `heavy serve-fixture` (`demo`): it accepts only the one credential it minted in memory for its
-//! own in-process requester, and its service has no socket, so no other process can present it.
+//! The production issuer is the file issuer (`file_issuer`), which `heavy serve` makes for the
+//! config's operators. Tests bring their own issuer, outside the shipping library.
 //!
 //! A credential may be bound to a grant ([`GrantRef`]): the assignment, its generation and the
 //! declared job the session was given. A grant can be withdrawn after a run is queued, so the
@@ -80,14 +81,14 @@ pub fn grants_match(stored: Option<&GrantRef>, presented: Option<&GrantRef>) -> 
     }
 }
 
-/// The session a credential was issued to, the holder that session is assigned, and the grant
-/// the credential was bound to.
+/// Who asks: the session a credential was issued to, or a lane known by its own checkout
+/// ([`super::service`]); the holder; and the grant, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
     pub session_id: String,
     pub holder: String,
-    /// `None` when the issuer bound no grant; only the in-process fixture issuer and tests do
-    /// that, and the service then asks no [`GrantCheck`].
+    /// `None` for a lane, and when the in-process fixture issuer or a test binds no grant; the
+    /// service then asks no [`GrantCheck`].
     pub grant: Option<GrantRef>,
 }
 

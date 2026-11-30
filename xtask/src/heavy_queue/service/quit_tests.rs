@@ -157,7 +157,7 @@ fn a_drain_denies_a_new_operator_job_with_the_draining_text() {
     // `exit` is `quit`.
     console(&h, "exit\n");
     let op = Op::SubmitJob {
-        credential: h.creds[ORCH].clone(),
+        credential: h.credential(ORCH),
         holder: ORCH.into(),
         job: JOB.into(),
         key: "k1".into(),
@@ -790,7 +790,7 @@ fn the_stop_waits_for_an_end_line_still_being_sent() {
     let written = Arc::new(Mutex::new(Vec::new()));
     let shared = Arc::clone(&h.service.as_ref().unwrap().shared);
     let op = Op::Wait {
-        credential: h.creds["ada"].clone(),
+        from: h.creds["ada"].clone(),
         id: a,
         timeout_secs: None,
     };
