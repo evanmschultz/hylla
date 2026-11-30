@@ -42,6 +42,11 @@ const POLL: Duration = Duration::from_millis(50);
 /// A temporary root that is removed when this is dropped. It holds the data root, the home
 /// folder, the start folder, the stand-in's folder and the folder the stand-in writes into.
 struct Root {
+    /// One handle for the whole test, dropped before the folder. `draw_agent` leaves its
+    /// detached owner holding a clone, and a last close of the file checkpoints it under a lock
+    /// that a fresh `SettingsDb::open`, which does not wait, is refused by. While this handle
+    /// is open no other close is the last.
+    settings: SettingsDb,
     _dir: tempfile::TempDir,
     base: PathBuf,
 }
@@ -58,14 +63,19 @@ impl Root {
             "the stand-in's script quotes the root with single quotes: {}",
             base.display()
         );
-        let root = Self { _dir: dir, base };
-        for folder in [
-            root.data_dir(),
-            root.home(),
-            root.start(),
-            root.bin(),
-            root.out(),
-        ] {
+        let data_dir = base.join("state");
+        std::fs::create_dir_all(&data_dir).expect("the data root");
+        let settings = SettingsDb::open(
+            Utf8PathBuf::from_path_buf(data_dir.join("settings.db")).expect("utf8"),
+        )
+        .await
+        .expect("settings");
+        let root = Self {
+            settings,
+            _dir: dir,
+            base,
+        };
+        for folder in [root.home(), root.start(), root.bin(), root.out()] {
             std::fs::create_dir_all(&folder).expect("a folder of the root");
         }
         let db = root.base.join("hylla.sqlite3");
@@ -75,7 +85,7 @@ impl Root {
             settings_rows::UNREACHABLE_EMBED_BASE_URL,
         );
         settings_rows::seed_corpus_node(&db, ARTIFACT, "main").await;
-        let settings = root.settings().await;
+        let settings = root.settings();
         settings
             .seed_default_agent_types()
             .await
@@ -114,12 +124,8 @@ impl Root {
         self.data_dir().join("agent-runs").join("runs")
     }
 
-    async fn settings(&self) -> SettingsDb {
-        SettingsDb::open(
-            Utf8PathBuf::from_path_buf(self.data_dir().join("settings.db")).expect("utf8"),
-        )
-        .await
-        .expect("settings")
+    fn settings(&self) -> SettingsDb {
+        self.settings.clone()
     }
 
     fn dirs(&self) -> DataDirs {
@@ -178,7 +184,7 @@ impl Root {
 
     /// How many short ids this data root has given, and the records still kept under them.
     async fn records(&self) -> (usize, Vec<AgentRecord>) {
-        let settings = self.settings().await;
+        let settings = self.settings();
         let given = settings.agent_short_ids_given().await.expect("the ids");
         let mut kept = Vec::new();
         for short_id in &given {
@@ -223,7 +229,7 @@ impl Root {
     /// Saves a starting record of the shipped `builder` type that holds `name`, through the
     /// core, with `start_folder` as its start folder.
     async fn draw(&self, name: &str, start_folder: &Path) {
-        let settings = self.settings().await;
+        let settings = self.settings();
         let type_id = Self::builder(&settings).await.id;
         draw_agent(DrawAgent {
             settings: settings.clone(),
@@ -909,6 +915,15 @@ async fn another_serve_holding_the_name_shows_already_connected() {
     drop(held);
 }
 
+/// The project a launch in the root's start folder runs in, by its real path.
+fn project_of(root: &Root) -> String {
+    std::fs::canonicalize(root.start())
+        .expect("the real start folder")
+        .to_str()
+        .expect("utf8")
+        .to_owned()
+}
+
 /// A preview shows every word of the line with the row it came from, the before text too, what
 /// only the save makes, and the file that would start. It saves nothing, mints nothing and
 /// starts nothing.
@@ -930,9 +945,19 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
     );
     let shown = String::from_utf8(previewed.stdout).expect("utf8");
     let program = format!("program: {}", root.bin().join("claude").display());
+    let rows = format!(
+        "rows for project {}, repository file not read: start profile claude-code (the user's \
+         rows); components claude-program (the user's rows), claude-board-connection (the user's \
+         rows), claude-channels (the user's rows), claude-name (the user's rows), claude-model \
+         (the user's rows), claude-permission-mode (the user's rows), claude-agent-type (the \
+         user's rows), claude-first-prompt (the user's rows)",
+        project_of(&root)
+    );
     let lines = [
         "hylla launch: preview of agent type builder (naming rule {type}{n}). Nothing is saved or \
          started.",
+        "start profile claude-code, the type's own",
+        rows.as_str(),
         "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
          CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
         "claude-program: \"claude\"",
@@ -995,6 +1020,383 @@ async fn preview_of_a_type_with_a_name_shows_the_name() {
     assert!(!root.has_run_folder(), "nothing was minted");
 }
 
+/// A preview with `--profile` shows the words of the profile named, says which it used in place
+/// of the type's own, in the text and in the JSON, and saves nothing. The stand-in is only
+/// `claude`, so the codex line finds no program and exits 1. A profile no row has stops the
+/// launch with words that name it, and saves nothing.
+///
+/// Red: in `ask_with` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `profile: args.profile,` to `profile: None,`.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_with_another_profile_shows_it_and_an_unknown_profile_is_refused() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let previewed = root.run(&["launch", "builder", "--profile=codex", "--preview"]);
+    let shown = String::from_utf8(previewed.stdout).expect("utf8");
+    assert_eq!(previewed.status.code(), Some(1), "{shown}");
+    assert!(
+        shown.contains(
+            "\nstart profile codex, asked for this launch in place of the type's own \
+             claude-code\n"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("\ncodex-program: \"codex\"\n"), "{shown}");
+    assert!(!shown.contains("claude-program"), "{shown}");
+
+    let json = root.run(&[
+        "--json",
+        "launch",
+        "builder",
+        "--profile",
+        "codex",
+        "--preview",
+    ]);
+    let report: Value = serde_json::from_slice(&json.stdout).expect("the preview is JSON");
+    assert_eq!(report["outcome"], "preview", "{report}");
+    assert_eq!(report["profile"], "codex", "{report}");
+    assert_eq!(report["type_profile"], "claude-code", "{report}");
+    assert_eq!(report["words"][0]["component"], "codex-program", "{report}");
+    assert_eq!(report["profile_home"], "user", "{report}");
+    assert_eq!(report["project"], project_of(&root).as_str(), "{report}");
+    assert_eq!(report["repo_file"], Value::Null, "{report}");
+    assert_eq!(
+        report["component_homes"][0],
+        serde_json::json!({"component": "codex-program", "home": "user"}),
+        "{report}"
+    );
+
+    let refused = root.run(&["launch", "builder", "--profile=no-such-profile"]);
+    let stderr = stderr_of(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("no start profile named \"no-such-profile\""),
+        "{stderr}"
+    );
+    assert_eq!(root.records().await.0, 0, "no short id was given");
+    assert!(!root.out().join("args").exists(), "nothing started");
+}
+
+/// A preview with the launch's own model and changes shows each changed word tagged as changed
+/// for this launch, in the text and in the JSON, and saves nothing. A change that does not fit
+/// the profile stops the launch with its reason, and saves nothing.
+///
+/// Red: in `LaunchArgs::call` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `words: self.word.clone(),` to `words: Vec::new(),`.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_with_changes_tags_each_changed_word_and_a_misfit_is_refused() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let previewed = root.run(&[
+        "launch",
+        "builder",
+        "--model=claude-made-up-1",
+        "--word",
+        "6.2=plan",
+        "--unset=CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "--preview",
+    ]);
+    let shown = String::from_utf8(previewed.stdout).expect("utf8");
+    assert_eq!(previewed.status.code(), Some(0), "{shown}");
+    for line in [
+        "\nbefore (changed for this launch): \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
+         CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\"\n",
+        "\nclaude-model (changed for this launch): \"claude-made-up-1\"\n",
+        "\nclaude-permission-mode (changed for this launch): \"plan\"\n",
+        "\nclaude-permission-mode: \"--permission-mode\"\n",
+    ] {
+        assert!(shown.contains(line), "{line:?} in {shown}");
+    }
+
+    let json = root.run(&[
+        "--json",
+        "launch",
+        "builder",
+        "--word=6.2=plan",
+        "--preview",
+    ]);
+    let report: Value = serde_json::from_slice(&json.stdout).expect("the preview is JSON");
+    let changed: Vec<&Value> = report["words"]
+        .as_array()
+        .expect("the words")
+        .iter()
+        .filter(|word| word["changed"] == true)
+        .collect();
+    assert_eq!(changed.len(), 1, "{report}");
+    assert_eq!(changed[0]["text"], "plan", "{report}");
+
+    let refused = root.run(&["launch", "builder", "--drop=9"]);
+    let stderr = stderr_of(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("--drop names place 9, and the start profile has 8"),
+        "{stderr}"
+    );
+    assert_eq!(root.records().await.0, 0, "no short id was given");
+    assert!(!root.out().join("args").exists(), "nothing started");
+}
+
+/// `--save-profile` saves the edited call as a new start profile and starts nothing; a preview
+/// from it shows the changed word as stored. A taken name is refused with the way out, and
+/// `--replace` replaces it. `--replace` with no save is a usage error.
+///
+/// Red: in `LaunchArgs::save` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `replace: self.replace,` to `replace: false,`.
+#[tokio::test(flavor = "multi_thread")]
+async fn save_profile_saves_the_edited_call_and_starts_nothing() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let saved = root.run(&[
+        "launch",
+        "builder",
+        "--word=6.2=plan",
+        "--save-profile=mine",
+    ]);
+    let shown = String::from_utf8(saved.stdout.clone()).expect("utf8");
+    assert_eq!(saved.status.code(), Some(0), "{shown}{}", stderr_of(&saved));
+    let project = project_of(&root);
+    assert!(
+        shown.contains(&format!(
+            "hylla launch: saved start component \"mine-claude-permission-mode\" for project \
+             {project}\n"
+        )),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!(
+            "hylla launch: saved start profile \"mine\" for project {project}\n"
+        )),
+        "{shown}"
+    );
+    assert_eq!(root.records().await.0, 0, "a save starts nothing");
+    assert!(!root.out().join("args").exists(), "nothing started");
+
+    let previewed = root.run(&["launch", "builder", "--profile=mine", "--preview"]);
+    let shown = String::from_utf8(previewed.stdout).expect("utf8");
+    assert!(
+        shown.contains("\nmine-claude-permission-mode: \"plan\"\n"),
+        "{shown}"
+    );
+
+    let refused = root.run(&[
+        "launch",
+        "builder",
+        "--word=6.2=plan",
+        "--save-profile=mine",
+    ]);
+    let stderr = stderr_of(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("--replace"), "{stderr}");
+
+    let json = root.run(&[
+        "--json",
+        "launch",
+        "builder",
+        "--word=6.2=default",
+        "--save-profile=mine",
+        "--replace",
+    ]);
+    let report: Value = serde_json::from_slice(&json.stdout).expect("the save is JSON");
+    assert_eq!(report["outcome"], "saved", "{report}");
+    assert_eq!(report["profile"]["name"], "mine", "{report}");
+    assert_eq!(report["profile"]["replaced"], true, "{report}");
+
+    let usage = root.run(&["launch", "builder", "--replace"]);
+    assert_eq!(usage.status.code(), Some(2), "{}", stderr_of(&usage));
+}
+
+/// `--save-profile` with `--start` saves the edited call, prints the saved lines on stderr
+/// before the launch, and starts the edited call: one record, ended, and the program got the
+/// changed word.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `let (preview, save, start) = (args.preview, args.save(), args.start);` to
+/// `let (preview, save, start) = (args.preview, args.save(), false);`. Also red: in
+/// `print_saved` in the same file, drop the `writeln!`.
+#[tokio::test(flavor = "multi_thread")]
+async fn save_profile_with_start_saves_then_starts_the_edited_call() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let launched = root.run(&[
+        "launch",
+        "builder",
+        "--word=6.2=plan",
+        "--save-profile=mine",
+        "--start",
+    ]);
+    let stderr = stderr_of(&launched);
+    assert_eq!(launched.status.code(), Some(0), "{stderr}");
+    let project = project_of(&root);
+    let component = format!(
+        "hylla launch: saved start component \"mine-claude-permission-mode\" for project {project}\n"
+    );
+    let profile = format!("hylla launch: saved start profile \"mine\" for project {project}\n");
+    let record = root.the_one_ended_record().await;
+    let ended = format!("hylla launch: {} ended: exit 0", record.agent.name);
+    let at = |line: &str| {
+        stderr
+            .find(line)
+            .unwrap_or_else(|| panic!("{line:?} in {stderr}"))
+    };
+    assert!(at(&component) < at(&profile), "{stderr}");
+    assert!(
+        at(&profile) < at(&ended),
+        "the save is said before the launch: {stderr}"
+    );
+
+    let got: Vec<String> = root
+        .written("args")
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect();
+    let mode = got
+        .iter()
+        .position(|word| word == "--permission-mode")
+        .expect("the permission mode flag");
+    assert_eq!(
+        got.get(mode + 1).map(String::as_str),
+        Some("plan"),
+        "{got:?}"
+    );
+    assert!(
+        root.settings()
+            .start_profile_get(&ProfileName::parse("mine").expect("a name"))
+            .await
+            .is_err(),
+        "the profile is saved for the project, not in the user's rows"
+    );
+}
+
+/// `--save-component PLACE:NAME` with `--user` saves the edited words of that place as a new
+/// start component in the user's rows and starts nothing. A save not in the `PLACE:NAME` form stops with the save's refusal, and a
+/// `--save-profile` of a profile an agent type starts with is refused naming the type; neither
+/// saves anything.
+///
+/// Red: in `LaunchArgs::save` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `components: self.save_component.clone(),` to `components: Vec::new(),`. Also red: change
+/// `user: self.user,` to `user: false,` there.
+#[tokio::test(flavor = "multi_thread")]
+async fn save_component_saves_one_place_and_a_misfit_or_a_types_profile_is_refused() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let saved = root.run(&[
+        "launch",
+        "builder",
+        "--word=6.2=plan",
+        "--save-component=6:my-mode",
+        "--user",
+    ]);
+    let shown = String::from_utf8(saved.stdout.clone()).expect("utf8");
+    assert_eq!(saved.status.code(), Some(0), "{shown}{}", stderr_of(&saved));
+    assert!(
+        shown.contains("hylla launch: saved start component \"my-mode\" in the user's rows\n"),
+        "{shown}"
+    );
+    let my_mode = ProfileName::parse("my-mode").expect("a name");
+    let stored = root
+        .settings()
+        .start_component_get(&my_mode)
+        .await
+        .expect("the saved component");
+    assert_eq!(
+        stored.words,
+        vec![
+            vec![StartPart::Text("--permission-mode".to_owned())],
+            vec![StartPart::Text("plan".to_owned())],
+        ]
+    );
+    assert_eq!(root.records().await.0, 0, "a save starts nothing");
+    assert!(!root.out().join("args").exists(), "nothing started");
+
+    let misfit = root.run(&["launch", "builder", "--save-component=my-other-mode"]);
+    let stderr = stderr_of(&misfit);
+    assert_eq!(misfit.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "this launch's save is refused: --save-component number 1 is not <place>:<name>"
+        ),
+        "{stderr}"
+    );
+    let other = ProfileName::parse("my-other-mode").expect("a name");
+    assert!(root.settings().start_component_get(&other).await.is_err());
+
+    let refused = root.run(&[
+        "launch",
+        "builder",
+        "--word=6.2=plan",
+        "--save-profile=claude-code",
+    ]);
+    let stderr = stderr_of(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("start profile \"claude-code\" already exists, and agent types "),
+        "{stderr}"
+    );
+    assert!(stderr.contains("builder"), "{stderr}");
+    assert!(stderr.contains("give --replace"), "{stderr}");
+    let named = ProfileName::parse("claude-code-claude-permission-mode").expect("a name");
+    assert!(
+        root.settings().start_component_get(&named).await.is_err(),
+        "a refused save writes no component"
+    );
+    assert_eq!(root.records().await.0, 0, "a refusal starts nothing");
+    assert!(!root.out().join("args").exists(), "nothing started");
+}
+
+/// A saved start whose record keeps a place change counted against places that have changed
+/// since is refused with the way out; `--reset-call` starts it from its type's own line, and
+/// saves nothing in a preview. `--reset-call` without `--saved` is a usage error.
+///
+/// Red: in `LaunchArgs::call` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `reset: self.reset_call,` to `reset: false,`.
+#[tokio::test(flavor = "multi_thread")]
+async fn reset_call_starts_a_saved_agent_from_its_types_own_line() {
+    const NAME: &str = "builder-kept";
+    let root = Root::new().await;
+    root.recording_stand_in();
+    root.draw(NAME, &root.start()).await;
+    let (_, kept) = root.records().await;
+    let short_id = kept
+        .first()
+        .expect("the drawn record")
+        .agent
+        .short_id
+        .clone();
+    let stale = hylla_settings::KeptCall {
+        call: hylla_settings::LaunchCall {
+            words: vec!["6.2=plan".to_owned()],
+            ..hylla_settings::LaunchCall::default()
+        },
+        layout: Some(hylla_settings::CallLayout::default()),
+    };
+    root.settings()
+        .agent_record_set_launch_call(&short_id, &stale)
+        .await
+        .expect("a kept call");
+
+    let refused = root.run(&["launch", &format!("--saved={NAME}"), "--preview"]);
+    let stderr = stderr_of(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("--reset-call"), "{stderr}");
+
+    let fresh = root.run(&[
+        "launch",
+        &format!("--saved={NAME}"),
+        "--reset-call",
+        "--preview",
+    ]);
+    let fresh_stderr = stderr_of(&fresh);
+    let shown = String::from_utf8(fresh.stdout).expect("utf8");
+    assert_eq!(fresh.status.code(), Some(0), "{shown}{fresh_stderr}");
+    assert!(!shown.contains("changed for this launch"), "{shown}");
+    assert!(!root.out().join("args").exists(), "nothing started");
+
+    let usage = root.run(&["launch", "builder", "--reset-call", "--preview"]);
+    let stderr = stderr_of(&usage);
+    assert_eq!(usage.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--saved"), "{stderr}");
+}
+
 /// A preview with no `claude` on the search path shows the core's words for the miss, in the
 /// text and in the JSON, exits 1, and saves nothing.
 ///
@@ -1035,7 +1437,7 @@ async fn a_before_word_that_sets_path_does_not_change_which_program_runs() {
     let out = root.out().display().to_string();
     Root::stand_in(&root.bin(), &format!("printf caller > '{out}/ran'"));
     Root::stand_in(&elsewhere, &format!("printf elsewhere > '{out}/ran'"));
-    let settings = root.settings().await;
+    let settings = root.settings();
     let only_program = StartEntry {
         component: ProfileName::parse("claude-program").expect("a name"),
         optional: false,
@@ -1091,7 +1493,7 @@ async fn preview_json_of_a_wrapped_line_names_the_wrapper_and_what_it_hands_on()
         vec![StartPart::Text("claude".to_owned())],
     ];
     let program = ProfileName::parse("claude-program").expect("a name");
-    let settings = root.settings().await;
+    let settings = root.settings();
     settings
         .start_component_update(&program, &wrapped_words)
         .await
