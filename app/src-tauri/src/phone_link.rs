@@ -72,12 +72,25 @@ pub fn address_kind(ip: std::net::Ipv4Addr, tailnet: &[std::net::Ipv4Addr]) -> O
 
 /// This machine's tailnet addresses as Tailscale itself reports them. Empty
 /// when Tailscale is absent, stopped, or too slow to answer.
+#[cfg(not(unix))]
 fn tailnet_ips(lookup: &TailscaleLookup) -> Vec<std::net::Ipv4Addr> {
     lookup
         .clis
         .iter()
         .find_map(|cli| tailscale_ip4(cli, lookup))
         .unwrap_or_default()
+}
+
+/// This machine's tailnet addresses as Tailscale itself reports them. Empty
+/// when Tailscale is absent, stopped, or too slow to answer. A caller that
+/// comes while the same lookup runs shares its answer and starts no child.
+#[cfg(unix)]
+fn tailnet_ips(lookup: &TailscaleLookup) -> Vec<std::net::Ipv4Addr> {
+    with_lookups(|lookups| {
+        shared_look(lookups, lookup, |reserved, cli| {
+            tailscale_ip4(reserved, cli, lookup)
+        })
+    })
 }
 
 /// Runs the CLI (`$@`) beside a watcher that blocks reading stdin, a pipe
@@ -155,17 +168,28 @@ enum Settled {
     Exited(std::process::ExitStatus),
     /// It was told to end at the deadline and was then seen to exit.
     EndedByCleanup,
+    /// The system says it is no child of this process any more: something
+    /// else reaped it. Its number may name another process now, so it is
+    /// never signalled, and its handle is not kept.
+    Gone,
     /// It was not seen to exit. Its handle is kept, and it is never signalled
     /// again.
     Unresolved,
 }
 
-/// Waits for `child` until `wait` has passed, then tells it to end.
+/// Whether a failed wait says the child is no child of this process any more.
+#[cfg(unix)]
+fn reaped(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(libc::ECHILD)
+}
+
+/// Waits for `child` until `wait` has passed, then tells it to end. Each
+/// sleep is cut to the time left.
 ///
 /// A failed wait says nothing about whether the child is still this
 /// process's, so that arm sends no signal and waits no more; the pipe this
 /// process holds closes when the lookup returns, and the watcher in the
-/// child's group acts on that by itself.
+/// child's group acts on that by itself. A later look tries the wait again.
 #[cfg(unix)]
 fn settle_lookup(
     child: &mut impl LookupChild,
@@ -177,8 +201,21 @@ fn settle_lookup(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Settled::Exited(status),
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(poll),
-            Ok(None) => return stop_at_deadline(child, poll, grace),
+            Ok(None) => {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return stop_at_deadline(child, poll, grace);
+                }
+                std::thread::sleep(poll.min(left));
+            }
+            Err(e) if reaped(&e) => {
+                log::warn!(
+                    "phone link: the Tailscale lookup's child {} was reaped outside this lookup \
+                     ({e}); this process sent it no signal and keeps no hold on it",
+                    child.id()
+                );
+                return Settled::Gone;
+            }
             Err(e) => {
                 log::error!(
                     "phone link: the Tailscale lookup's child {} cannot be waited on ({e}); its \
@@ -205,9 +242,8 @@ fn stop_at_deadline(
     poll: std::time::Duration,
     grace: std::time::Duration,
 ) -> Settled {
-    // Its own process group, so giving up kills the whole CLI: Tailscale's
-    // shipped wrapper script runs the real binary without `exec`, and killing
-    // only the script orphaned one hung CLI per look.
+    // The group first: it holds the real CLI that a wrapper script runs (see
+    // where `tailscale_ip4` gives the child a group of its own).
     let group = said(&child.kill_group());
     let leader = said(&child.kill());
     let until = std::time::Instant::now() + grace;
@@ -240,6 +276,14 @@ fn stop_at_deadline(
             );
             Settled::Unresolved
         }
+        Err(e) if reaped(&e) => {
+            log::warn!(
+                "phone link: the Tailscale lookup's child {id} was reaped outside this lookup \
+                 after its deadline ({e}); no signal follows (group KILL: {group}; KILL: \
+                 {leader})"
+            );
+            Settled::Gone
+        }
         Err(e) => {
             log::error!(
                 "phone link: UNRESOLVED: the Tailscale lookup's child {id} cannot be waited on \
@@ -260,31 +304,234 @@ fn said(sent: &std::io::Result<()>) -> String {
     }
 }
 
-/// The phone link's one lookup child. A lookup takes the slot before it
-/// starts its child, so two lookups never both start one, and a child not
-/// seen to exit stays here: at most one owned lookup leader per app process.
-/// What that leader started is not counted here.
+/// Locks `m`, taking it over from a holder that panicked: every state here
+/// is whole between statements.
 #[cfg(unix)]
-enum LookupSlot<C> {
-    /// No lookup runs and none is unresolved.
-    Free,
-    /// A lookup holds the slot.
-    Running,
-    /// A lookup ended without seeing this child exit.
-    Unresolved(C),
+fn locked<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The phone link's lookups. One look runs at a time and takes the slot
+/// before it starts a child, so two looks never both start one; a caller
+/// that comes meanwhile waits for it. A child not seen to exit stays here:
+/// at most one owned lookup leader per app process. What that leader
+/// started is not counted here.
+#[cfg(unix)]
+struct Lookups<C> {
+    state: std::sync::Mutex<LookupState<C>>,
+    /// Told when a look ends, so a caller waiting on it wakes.
+    ended: std::sync::Condvar,
 }
 
 #[cfg(unix)]
-static LOOKUP_SLOT: std::sync::Mutex<LookupSlot<OwnedLookup>> =
-    std::sync::Mutex::new(LookupSlot::Free);
+struct LookupState<C> {
+    slot: LookupSlot<C>,
+    /// How many looks have started: each look's number.
+    started: u64,
+    /// The newest ended look: its number, what it looked up, and its answer.
+    last: Option<(u64, TailscaleLookup, Vec<std::net::Ipv4Addr>)>,
+    /// How many callers wait for the running look now.
+    waiting: usize,
+}
 
-/// The slot, held by one lookup. Dropping it gives the slot back: free when
-/// the child was seen to exit or never started, else holding the child, on
-/// an unwind too.
+#[cfg(unix)]
+enum LookupSlot<C> {
+    /// No look runs and no child is unresolved.
+    Free,
+    /// A look holds the slot. `until` is when it must have ended, if that
+    /// time can be named.
+    Running {
+        look: u64,
+        lookup: TailscaleLookup,
+        until: Option<std::time::Instant>,
+    },
+    /// A look ended without seeing this child exit. `failing` is set while
+    /// its wait fails, so that failure is logged once.
+    Unresolved { child: C, failing: bool },
+}
+
+#[cfg(unix)]
+impl<C> Lookups<C> {
+    const fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(LookupState {
+                slot: LookupSlot::Free,
+                started: 0,
+                last: None,
+                waiting: 0,
+            }),
+            ended: std::sync::Condvar::new(),
+        }
+    }
+}
+
+#[cfg(all(unix, not(test)))]
+static LOOKUPS: Lookups<OwnedLookup> = Lookups::new();
+
+/// The app's one set of lookups.
+#[cfg(all(unix, not(test)))]
+fn with_lookups<R>(f: impl FnOnce(&Lookups<OwnedLookup>) -> R) -> R {
+    f(&LOOKUPS)
+}
+
+/// One set of lookups per test thread: the tests run many looks at once in
+/// one process, each with a fake CLI of its own and some timed, so a shared
+/// slot would make them wait on each other. The sharing itself is tested on
+/// a set of its own.
+#[cfg(all(unix, test))]
+fn with_lookups<R>(f: impl FnOnce(&Lookups<OwnedLookup>) -> R) -> R {
+    thread_local! {
+        static OWN: Lookups<OwnedLookup> = const { Lookups::new() };
+    }
+    OWN.with(f)
+}
+
+/// The longest a look of `lookup` runs: each CLI's wait and clean-up grace,
+/// and one grace more for starting and reading. `None` when that is past
+/// what a clock can name.
+#[cfg(unix)]
+fn look_until(lookup: &TailscaleLookup) -> Option<std::time::Instant> {
+    let per_cli =
+        std::time::Duration::from_millis(lookup.wait_ms.get()).saturating_add(LOOKUP_CLEANUP_GRACE);
+    let clis = u32::try_from(lookup.clis.len()).unwrap_or(u32::MAX);
+    std::time::Instant::now().checked_add(
+        per_cli
+            .saturating_mul(clis)
+            .saturating_add(LOOKUP_CLEANUP_GRACE),
+    )
+}
+
+/// What a caller of a look gets.
+#[cfg(unix)]
+enum Turn<'a, C: LookupChild> {
+    /// The slot: this caller runs the look.
+    Run(Reserved<'a, C>),
+    /// The answer of the same look, which ran while this caller waited.
+    Shared(Vec<std::net::Ipv4Addr>),
+    /// No look may run now, and why.
+    Refused(String),
+}
+
+#[cfg(unix)]
+impl<C: LookupChild> Lookups<C> {
+    /// The slot for a look of `lookup`, the answer of the same look that runs
+    /// now, or why neither.
+    ///
+    /// While a look runs, this waits for it to end, at most until its bound.
+    /// A look of the same `lookup` gives its answer; after any other, this
+    /// takes the slot. An unresolved child is polled once, without blocking
+    /// and without a signal: its exit seen here, or the system saying it is
+    /// no child of this process any more, frees the slot. A poll that fails
+    /// otherwise leaves it closed, and the next call polls again.
+    fn reserve(&self, lookup: &TailscaleLookup) -> Turn<'_, C> {
+        let mut state = locked(&self.state);
+        loop {
+            match &mut state.slot {
+                LookupSlot::Free => break,
+                LookupSlot::Unresolved { child, failing } => match child.try_wait() {
+                    Ok(Some(_)) => {
+                        log::info!(
+                            "phone link: the Tailscale lookup's kept child {} was seen to exit; \
+                             lookups start again",
+                            child.id()
+                        );
+                        break;
+                    }
+                    Err(e) if reaped(&e) => {
+                        log::warn!(
+                            "phone link: the Tailscale lookup's kept child {} was reaped outside \
+                             this lookup ({e}); it was sent no signal, and lookups start again",
+                            child.id()
+                        );
+                        break;
+                    }
+                    Ok(None) => {
+                        if std::mem::take(failing) {
+                            log::info!(
+                                "phone link: the Tailscale lookup's kept child {} can be waited \
+                                 on again, and still runs",
+                                child.id()
+                            );
+                        }
+                        return Turn::Refused(format!(
+                            "an earlier lookup's child {} has still not been seen to exit",
+                            child.id()
+                        ));
+                    }
+                    Err(e) => {
+                        if !std::mem::replace(failing, true) {
+                            log::error!(
+                                "phone link: the Tailscale lookup's kept child {} cannot be \
+                                 waited on ({e}); it is never signalled, no lookup starts while \
+                                 it is kept, and each later look tries the wait again",
+                                child.id()
+                            );
+                        }
+                        return Turn::Refused(format!(
+                            "an earlier lookup's child {} cannot be waited on ({e})",
+                            child.id()
+                        ));
+                    }
+                },
+                LookupSlot::Running {
+                    look,
+                    lookup: theirs,
+                    until,
+                } => {
+                    let (look, until, shares) = (*look, *until, *theirs == *lookup);
+                    let left = until
+                        .map(|until| until.saturating_duration_since(std::time::Instant::now()));
+                    if left.is_some_and(|left| left.is_zero()) {
+                        log::warn!(
+                            "phone link: the running Tailscale lookup passed its bound; this \
+                             look has no Tailscale list"
+                        );
+                        return Turn::Refused("the running lookup passed its bound".to_owned());
+                    }
+                    state.waiting += 1;
+                    state = match left {
+                        Some(left) => {
+                            self.ended
+                                .wait_timeout(state, left)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .0
+                        }
+                        None => self
+                            .ended
+                            .wait(state)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    };
+                    state.waiting -= 1;
+                    if let Some((ended, theirs, answer)) = &state.last {
+                        if shares && *ended >= look && *theirs == *lookup {
+                            return Turn::Shared(answer.clone());
+                        }
+                    }
+                }
+            }
+        }
+        state.started += 1;
+        state.slot = LookupSlot::Running {
+            look: state.started,
+            lookup: lookup.clone(),
+            until: look_until(lookup),
+        };
+        Turn::Run(Reserved {
+            lookups: self,
+            child: None,
+            answer: None,
+        })
+    }
+}
+
+/// The slot, held by one look. Dropping it gives the slot back, on an unwind
+/// too: free when no child is held, else holding the child. It also gives
+/// the look's answer, empty if none was set, to every caller waiting on it.
 #[cfg(unix)]
 struct Reserved<'a, C: LookupChild> {
-    slot: &'a std::sync::Mutex<LookupSlot<C>>,
+    lookups: &'a Lookups<C>,
     child: Option<C>,
+    answer: Option<Vec<std::net::Ipv4Addr>>,
 }
 
 #[cfg(unix)]
@@ -294,66 +541,85 @@ impl<C: LookupChild> Reserved<'_, C> {
         self.child.insert(child)
     }
 
-    /// The child, once it was seen to exit; the slot is free when this drops.
+    /// The child, once it was seen to exit or is no child of this process
+    /// any more; no child is held after this.
     fn seen_to_exit(&mut self) -> Option<C> {
         self.child.take()
+    }
+
+    /// Whether a child not seen to exit is held, which ends the look.
+    fn keeps_child(&self) -> bool {
+        self.child.is_some()
+    }
+
+    /// The look's answer, given to the callers waiting on it.
+    fn answered(&mut self, answer: Vec<std::net::Ipv4Addr>) {
+        self.answer = Some(answer);
     }
 }
 
 #[cfg(unix)]
 impl<C: LookupChild> Drop for Reserved<'_, C> {
     fn drop(&mut self) {
-        let mut slot = self
-            .slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = match self.child.take() {
+        let mut state = locked(&self.lookups.state);
+        let next = match self.child.take() {
             Some(child) => {
                 log::error!(
                     "phone link: the Tailscale lookup's child {} is kept unresolved; no new \
                      lookup starts until it is seen to exit",
                     child.id()
                 );
-                LookupSlot::Unresolved(child)
+                LookupSlot::Unresolved {
+                    child,
+                    failing: false,
+                }
             }
             None => LookupSlot::Free,
         };
+        if let LookupSlot::Running { look, lookup, .. } = std::mem::replace(&mut state.slot, next) {
+            if state.waiting > 0 {
+                log::debug!(
+                    "phone link: {} callers share this Tailscale lookup's answer",
+                    state.waiting
+                );
+            }
+            state.last = Some((look, lookup, self.answer.take().unwrap_or_default()));
+        }
+        drop(state);
+        self.lookups.ended.notify_all();
     }
 }
 
-/// Takes `slot` for one lookup, or says why none may start. An unresolved
-/// child is polled once, without blocking and without a signal: only its
-/// exit, seen here, frees the slot. A poll that fails leaves it closed, for
-/// as long as the failure lasts, which may be until the app restarts.
+/// One look of `lookup` on `lookups`: each CLI in turn through `ask`, until
+/// one answers, or a child is kept unresolved, which ends the look. A caller
+/// that comes while the same look runs gets its answer and runs nothing.
+/// Whether a look may run is decided once, for every CLI.
 #[cfg(unix)]
-fn reserve<C: LookupChild>(
-    slot: &std::sync::Mutex<LookupSlot<C>>,
-) -> Result<Reserved<'_, C>, String> {
-    let mut state = slot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match &mut *state {
-        LookupSlot::Free => {}
-        LookupSlot::Running => return Err("another Tailscale lookup is running".to_owned()),
-        LookupSlot::Unresolved(child) => match child.try_wait() {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(format!(
-                    "an earlier lookup's child {} has still not been seen to exit",
-                    child.id()
-                ))
-            }
-            Err(e) => {
-                return Err(format!(
-                    "an earlier lookup's child {} cannot be waited on ({e}), so its state is \
-                     unknown; this lasts until the wait succeeds or Hylla restarts",
-                    child.id()
-                ))
-            }
-        },
+fn shared_look<C: LookupChild>(
+    lookups: &Lookups<C>,
+    lookup: &TailscaleLookup,
+    mut ask: impl FnMut(&mut Reserved<'_, C>, &str) -> Option<Vec<std::net::Ipv4Addr>>,
+) -> Vec<std::net::Ipv4Addr> {
+    let mut reserved = match lookups.reserve(lookup) {
+        Turn::Run(reserved) => reserved,
+        Turn::Shared(answer) => return answer,
+        Turn::Refused(why) => {
+            log::debug!("phone link: no Tailscale lookup was started: {why}");
+            return Vec::new();
+        }
+    };
+    let mut found = Vec::new();
+    for cli in &lookup.clis {
+        if let Some(answer) = ask(&mut reserved, cli) {
+            found = answer;
+            break;
+        }
+        if reserved.keeps_child() {
+            break;
+        }
     }
-    *state = LookupSlot::Running;
-    Ok(Reserved { slot, child: None })
+    reserved.answered(found.clone());
+    found
 }
 
 /// The most bytes of a lookup's answer that are used. `tailscale ip -4`
@@ -509,26 +775,31 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
 }
 
 #[cfg(unix)]
-fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ipv4Addr>> {
-    // Before the child exists, so a refused lookup starts nothing.
-    let mut reserved = match reserve(&LOOKUP_SLOT) {
-        Ok(reserved) => reserved,
-        Err(refusal) => {
-            log::error!("phone link: no Tailscale lookup was started: {refusal}");
-            return None;
-        }
-    };
+fn tailscale_ip4(
+    reserved: &mut Reserved<'_, OwnedLookup>,
+    cli: &str,
+    lookup: &TailscaleLookup,
+) -> Option<Vec<std::net::Ipv4Addr>> {
     let (mut command, owner_alive) = {
         // std's pipe is close-on-exec, so no other child this app spawns can
         // hold the write end open past this process.
-        let (reader, writer) = std::io::pipe().ok()?;
+        let (reader, writer) = match std::io::pipe() {
+            Ok(pipe) => pipe,
+            Err(e) => {
+                log::error!(
+                    "phone link: no Tailscale lookup was started: its watcher's pipe could not \
+                     be made ({e})"
+                );
+                return None;
+            }
+        };
         let mut command = std::process::Command::new("/bin/sh");
         command
             .args(["-c", LOOKUP_SUPERVISOR, "sh", cli])
             .stdin(reader);
-        // Its own process group, so giving up kills the whole CLI: Tailscale's
-        // shipped wrapper script runs the real binary without `exec`, and
-        // killing only the script orphaned one hung CLI per look.
+        // Its own process group, so giving up ends the whole CLI: Tailscale's
+        // shipped wrapper script runs the real binary without `exec`, and a
+        // KILL to the script alone would leave that binary running.
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         (command, writer)
     };
@@ -536,7 +807,13 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
         .args(["ip", "-4"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let child = command.spawn().ok()?;
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            log::error!("phone link: the Tailscale lookup of {cli} could not be started ({e})");
+            return None;
+        }
+    };
     // Drops this process's copy of the read end; only the watcher reads.
     drop(command);
     let settled = settle_lookup(
@@ -547,7 +824,7 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
     );
     let status = match settled {
         Settled::Exited(status) => status,
-        Settled::EndedByCleanup => {
+        Settled::EndedByCleanup | Settled::Gone => {
             drop(reserved.seen_to_exit());
             return None;
         }
@@ -559,9 +836,15 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
     // anything the CLI left running in its group.
     drop(owner_alive);
     // Taken once, into this local: no other reader in this process holds it.
-    let mut answer = OwnedAnswer(child.stdout.take()?);
-    let out = match drain_answer(&mut answer) {
-        Ok(bytes) => String::from_utf8(bytes).ok()?,
+    let Some(stdout) = child.stdout.take() else {
+        log::error!("phone link: the Tailscale lookup's child had no output pipe");
+        return None;
+    };
+    let mut answer = OwnedAnswer(stdout);
+    let out = match drain_answer(&mut answer)
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|e| format!("it is not UTF-8 ({e})")))
+    {
+        Ok(out) => out,
         Err(why) => {
             log::error!(
                 "phone link: the Tailscale lookup's answer was not used: {why}; this look has \
@@ -1217,66 +1500,282 @@ mod lookup_cleanup_tests {
         assert_eq!(said(&calls), ["try_wait", "kill_group", "kill", "try_wait"]);
     }
 
+    fn gone() -> Poll {
+        Err(std::io::Error::from_raw_os_error(libc::ECHILD))
+    }
+
+    /// A lookup whose CLI is never started: these tests drive the child.
+    fn lookup(cli: &str) -> TailscaleLookup {
+        TailscaleLookup {
+            clis: vec![cli.to_owned()],
+            ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
+        }
+    }
+
+    fn run<'a>(lookups: &'a Lookups<Recorder>, of: &TailscaleLookup) -> Reserved<'a, Recorder> {
+        match lookups.reserve(of) {
+            Turn::Run(reserved) => reserved,
+            Turn::Shared(_) => panic!("shared, not run"),
+            Turn::Refused(why) => panic!("refused: {why}"),
+        }
+    }
+
+    fn refused(turn: Turn<'_, Recorder>) -> bool {
+        matches!(turn, Turn::Refused(_))
+    }
+
+    fn slot_is(lookups: &Lookups<Recorder>, want: fn(&LookupSlot<Recorder>) -> bool) -> bool {
+        want(&locked(&lookups.state).slot)
+    }
+
+    /// Waits, at most a few seconds, until `ready` holds of `lookups`.
+    fn until(lookups: &Lookups<Recorder>, ready: fn(&LookupState<Recorder>) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !ready(&locked(&lookups.state)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(STEP);
+        }
+    }
+
+    const ANSWER: std::net::Ipv4Addr = std::net::Ipv4Addr::new(100, 64, 0, 9);
+
+    /// The first caller's look, which holds the slot until a second caller
+    /// waits on it, then answers.
+    fn first_look(
+        lookups: &Lookups<Recorder>,
+        of: &TailscaleLookup,
+        started: &std::sync::atomic::AtomicUsize,
+    ) -> Vec<std::net::Ipv4Addr> {
+        shared_look(lookups, of, |reserved, _| {
+            started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (child, _) = Recorder::new(vec![exited()]);
+            let child = reserved.hold(child);
+            until(lookups, |state| state.waiting > 0);
+            assert!(matches!(
+                settle_lookup(child, LONG, STEP, NONE),
+                Settled::Exited(_)
+            ));
+            reserved.seen_to_exit();
+            Some(vec![ANSWER])
+        })
+    }
+
+    /// The Pairing panel loads its addresses and its routes at once: both
+    /// get the one answer, and only one child is started.
     #[test]
-    fn a_second_lookup_is_refused_while_one_holds_the_slot() {
-        let slot = Mutex::new(LookupSlot::<Recorder>::Free);
-        let first = reserve(&slot).expect("the slot is free");
-        assert!(reserve(&slot).is_err(), "a lookup runs");
-        drop(first);
-        assert!(
-            reserve(&slot).is_ok(),
-            "no child was started, so it is free"
+    fn two_lookups_at_once_share_one_child_and_its_answer() {
+        let lookups = Lookups::<Recorder>::new();
+        let of = lookup("tailscale");
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        let answers = std::thread::scope(|s| {
+            let first = s.spawn(|| first_look(&lookups, &of, &started));
+            until(&lookups, |state| {
+                matches!(state.slot, LookupSlot::Running { .. })
+            });
+            let second = s.spawn(|| {
+                shared_look(&lookups, &of, |_, _| {
+                    started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    None
+                })
+            });
+            [
+                first.join().expect("the first look"),
+                second.join().expect("the second look"),
+            ]
+        });
+        assert_eq!(
+            (answers, started.into_inner()),
+            ([vec![ANSWER], vec![ANSWER]], 1)
         );
+        assert!(slot_is(&lookups, |slot| matches!(slot, LookupSlot::Free)));
+    }
+
+    /// A look of another lookup is not this caller's answer: it waits for
+    /// that look to end, then runs its own.
+    #[test]
+    fn a_lookup_unlike_the_running_one_waits_then_runs_its_own() {
+        let lookups = Lookups::<Recorder>::new();
+        let (of, other) = (lookup("tailscale"), lookup("another-tailscale"));
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        let answers = std::thread::scope(|s| {
+            let first = s.spawn(|| first_look(&lookups, &of, &started));
+            until(&lookups, |state| {
+                matches!(state.slot, LookupSlot::Running { .. })
+            });
+            let second = s.spawn(|| {
+                shared_look(&lookups, &other, |_, _| {
+                    started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(Vec::new())
+                })
+            });
+            [
+                first.join().expect("the first look"),
+                second.join().expect("the second look"),
+            ]
+        });
+        assert_eq!((answers, started.into_inner()), ([vec![ANSWER], vec![]], 2));
+    }
+
+    /// A child kept unresolved ends the look: no further CLI is started, and
+    /// the next look is refused once, not once per CLI.
+    #[test]
+    fn a_kept_child_ends_the_look_and_the_next_is_refused_once() {
+        let lookups = Lookups::<Recorder>::new();
+        let mut of = lookup("tailscale");
+        of.clis.push("another-tailscale".to_owned());
+        let mut asked = 0;
+        let found = shared_look(&lookups, &of, |reserved, _| {
+            asked += 1;
+            reserved.hold(Recorder::new(vec![running()]).0);
+            None
+        });
+        assert_eq!((found, asked), (vec![], 1));
+        let found = shared_look(&lookups, &of, |_, _| {
+            asked += 1;
+            None
+        });
+        assert_eq!((found, asked), (vec![], 1));
+    }
+
+    #[test]
+    fn a_look_that_started_no_child_frees_the_slot() {
+        let lookups = Lookups::<Recorder>::new();
+        let of = lookup("tailscale");
+        drop(run(&lookups, &of));
+        assert!(slot_is(&lookups, |slot| matches!(slot, LookupSlot::Free)));
+        drop(run(&lookups, &of));
     }
 
     #[test]
     fn a_child_seen_to_exit_frees_the_slot() {
-        let slot = Mutex::new(LookupSlot::<Recorder>::Free);
+        let lookups = Lookups::<Recorder>::new();
         let (child, _) = Recorder::new(Vec::new());
-        let mut reserved = reserve(&slot).expect("free");
+        let mut reserved = run(&lookups, &lookup("tailscale"));
         reserved.hold(child);
         assert!(reserved.seen_to_exit().is_some());
         drop(reserved);
-        assert!(matches!(*slot.lock().expect("slot"), LookupSlot::Free));
+        assert!(slot_is(&lookups, |slot| matches!(slot, LookupSlot::Free)));
     }
 
     #[test]
     fn an_unresolved_child_closes_the_slot_until_it_is_seen_to_exit_and_is_never_signalled() {
-        let slot = Mutex::new(LookupSlot::<Recorder>::Free);
+        let lookups = Lookups::<Recorder>::new();
+        let of = lookup("tailscale");
         let (child, calls) = Recorder::new(vec![running(), failed(), exited()]);
-        let mut reserved = reserve(&slot).expect("free");
+        let mut reserved = run(&lookups, &of);
         reserved.hold(child);
         drop(reserved);
-        assert!(matches!(
-            *slot.lock().expect("slot"),
-            LookupSlot::Unresolved(_)
-        ));
-        assert!(reserve(&slot).is_err(), "still running");
-        assert!(reserve(&slot).is_err(), "a failed poll keeps it closed");
-        assert!(matches!(
-            *slot.lock().expect("slot"),
-            LookupSlot::Unresolved(_)
-        ));
-        let reserved = reserve(&slot).expect("seen to exit");
-        assert!(matches!(*slot.lock().expect("slot"), LookupSlot::Running));
+        assert!(slot_is(&lookups, |slot| matches!(
+            slot,
+            LookupSlot::Unresolved { .. }
+        )));
+        assert!(refused(lookups.reserve(&of)), "still running");
+        assert!(
+            refused(lookups.reserve(&of)),
+            "a failed poll keeps it closed"
+        );
+        assert!(slot_is(&lookups, |slot| matches!(
+            slot,
+            LookupSlot::Unresolved { .. }
+        )));
+        let reserved = run(&lookups, &of);
+        assert!(slot_is(&lookups, |slot| matches!(
+            slot,
+            LookupSlot::Running { .. }
+        )));
         drop(reserved);
         assert_eq!(said(&calls), ["try_wait", "try_wait", "try_wait"]);
     }
 
+    /// A wait that fails is said once while it keeps failing, is tried again
+    /// on each look, and a wait that works again heals the slot.
+    #[test]
+    fn a_failing_wait_is_said_once_and_tried_again_until_it_heals() {
+        let lookups = Lookups::<Recorder>::new();
+        let of = lookup("tailscale");
+        let (child, calls) = Recorder::new(vec![failed(), failed(), running(), exited()]);
+        let failing = |lookups: &Lookups<Recorder>| match &locked(&lookups.state).slot {
+            LookupSlot::Unresolved { failing, .. } => Some(*failing),
+            _ => None,
+        };
+        let mut reserved = run(&lookups, &of);
+        reserved.hold(child);
+        drop(reserved);
+        let mut seen = vec![failing(&lookups)];
+        for _ in 0..3 {
+            assert!(refused(lookups.reserve(&of)));
+            seen.push(failing(&lookups));
+        }
+        assert_eq!(seen, [Some(false), Some(true), Some(true), Some(false)]);
+        drop(run(&lookups, &of));
+        assert_eq!(said(&calls), ["try_wait"; 4]);
+    }
+
+    /// The system says the kept child is no child of this process: it is
+    /// gone, so the slot is freed, and it is sent no signal.
+    #[test]
+    fn a_kept_child_reaped_elsewhere_frees_the_slot_with_no_signal() {
+        let lookups = Lookups::<Recorder>::new();
+        let of = lookup("tailscale");
+        let (child, calls) = Recorder::new(vec![gone()]);
+        let mut reserved = run(&lookups, &of);
+        reserved.hold(child);
+        drop(reserved);
+        drop(run(&lookups, &of));
+        assert_eq!(said(&calls), ["try_wait"]);
+    }
+
+    /// A child reaped elsewhere while the lookup waits, or after its
+    /// deadline, is gone: no signal, and no hold on it is kept.
+    #[test]
+    fn a_child_reaped_elsewhere_is_gone_and_never_signalled() {
+        let (mut waiting, before) = Recorder::new(vec![running(), gone()]);
+        let (mut cleaning, after) = Recorder::new(vec![running(), gone()]);
+        assert!(matches!(
+            settle_lookup(&mut waiting, LONG, STEP, LONG),
+            Settled::Gone
+        ));
+        assert!(matches!(
+            settle_lookup(&mut cleaning, NONE, STEP, LONG),
+            Settled::Gone
+        ));
+        assert_eq!(said(&before), ["try_wait", "try_wait"]);
+        assert_eq!(said(&after), ["try_wait", "kill_group", "kill", "try_wait"]);
+    }
+
+    /// A poll longer than the time left is cut to it, so the deadline holds.
+    #[test]
+    fn the_sleep_before_the_deadline_is_cut_to_the_time_left() {
+        let (mut child, _) = Recorder::new(vec![running(), running(), exited()]);
+        let started = std::time::Instant::now();
+        let settled = settle_lookup(
+            &mut child,
+            Duration::from_millis(20),
+            Duration::from_secs(3),
+            LONG,
+        );
+        assert!(matches!(settled, Settled::EndedByCleanup));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn an_unwind_while_a_child_is_held_puts_it_in_the_slot() {
-        let slot = Mutex::new(LookupSlot::<Recorder>::Free);
+        let lookups = Lookups::<Recorder>::new();
+        let of = lookup("tailscale");
         let (child, calls) = Recorder::new(Vec::new());
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut reserved = reserve(&slot).expect("free");
+            let mut reserved = run(&lookups, &of);
             reserved.hold(child);
             panic!("the lookup failed part way");
         }));
         assert!(unwound.is_err());
-        assert!(matches!(
-            *slot.lock().expect("slot"),
-            LookupSlot::Unresolved(_)
-        ));
+        assert!(slot_is(&lookups, |slot| matches!(
+            slot,
+            LookupSlot::Unresolved { .. }
+        )));
         assert!(said(&calls).is_empty());
     }
 
@@ -1551,8 +2050,8 @@ mod tests {
         );
     }
 
-    /// A phone names its computer from the first screen after pairing (DL-686
-    /// item 3), whatever the list holds: refused the name, it would call the
+    /// A phone names its computer from the first screen after pairing,
+    /// whatever the list holds: refused the name, it would call the
     /// computer a second way until a list that grants it.
     #[test]
     fn an_empty_command_list_lets_the_phone_name_the_computer() {
