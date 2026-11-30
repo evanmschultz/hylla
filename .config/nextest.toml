@@ -283,6 +283,17 @@ filter = '''package(=hylla-ingest) & kind(lib) & (
 )'''
 threads-required = 2
 
+# Integration tests that ingest a fixture with a real rust-analyzer session.
+[[profile.default.overrides]]
+filter = '''package(=hylla-ingest) & (
+    binary(=declared_bodies_ask_in_batches)
+    | binary(=implements_ask_in_batches)
+    | binary(=imports_ask_in_batches)
+    | binary(=re_exports_ask_in_batches)
+    | binary(=reingest_parity)
+)'''
+threads-required = 2
+
 [[profile.default.overrides]]
 filter = '''package(=hylla-ingest) & binary(=pipeline) & (
     test(=retained_caller_reversioned_target_full_route)
