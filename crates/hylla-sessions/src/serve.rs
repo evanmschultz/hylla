@@ -397,11 +397,6 @@ struct Bounds {
     /// the writing client's connection; the session keeps running.
     #[arg(long)]
     input_timeout_ms: u64,
-    /// Added by the daemon itself when it starts again in place to answer
-    /// for itself; with it, it never starts itself again.
-    #[arg(long, hide = true)]
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    answering_for_itself: bool,
 }
 
 #[derive(Subcommand)]
@@ -497,11 +492,8 @@ fn relaunch(args: &[OsString]) -> Option<Vec<OsString>> {
 }
 
 /// Replaces this process with the daemon's own program beside this executable,
-/// given `args`. On macOS that one exec also makes it answer for itself, and
-/// it carries the flag that says so; a macOS that cannot do that gets a plain
-/// exec with the same flag, and the new image logs that its terminals'
-/// programs answer for themselves. Returns only on failure, which the old
-/// daemon sees as the new one exiting, and rolls back.
+/// given `args`. Returns only on failure, which the old daemon sees as the new
+/// one exiting, and rolls back.
 fn become_own_program(args: &[OsString]) -> anyhow::Error {
     use std::os::unix::process::CommandExt;
     let exe = match std::env::current_exe() {
@@ -518,26 +510,6 @@ fn become_own_program(args: &[OsString]) -> anyhow::Error {
             program.display()
         );
     }
-    #[cfg(target_os = "macos")]
-    let flagged: Vec<OsString> = {
-        // It returns only when it could not start the program that way, and
-        // the plain exec below is then the way; the reason is kept in the log.
-        match crate::own_responsibility::exec_answering_for_itself(program.as_os_str(), args) {
-            Ok(never) => match never {},
-            Err(e) => crate::daemon::log_line(&format!(
-                "hylla-sessions: {} could not start answering for itself: {e}",
-                program.display()
-            )),
-        }
-        args.iter()
-            .cloned()
-            .chain(std::iter::once(
-                crate::own_responsibility::AGAIN_FLAG.into(),
-            ))
-            .collect()
-    };
-    #[cfg(target_os = "macos")]
-    let args = flagged.as_slice();
     let e = std::process::Command::new(&program).args(args).exec();
     anyhow::anyhow!("{} did not start: {e}", program.display())
 }
@@ -550,10 +522,6 @@ fn run(
 ) -> anyhow::Result<()> {
     match cli.command {
         Command::Serve { socket, bounds } => {
-            // First, while the process holds no thread and nothing an exec
-            // could lose: it may start itself again in place.
-            #[cfg(target_os = "macos")]
-            crate::own_responsibility::answer_for_self(bounds.answering_for_itself);
             crate::leave_launcher_session()?;
             #[cfg(debug_assertions)]
             crate::fixture::adopt()?;
@@ -581,12 +549,6 @@ fn run(
             if let Some(args) = &own_program_args {
                 return Err(become_own_program(args));
             }
-            // Started by the old daemon, it answers to whatever that one
-            // answers to until it starts again in place, which keeps the pid
-            // and the channel. Before the fixture's thread, and before a byte
-            // is read.
-            #[cfg(target_os = "macos")]
-            crate::own_responsibility::answer_for_self(bounds.answering_for_itself);
             #[cfg(debug_assertions)]
             crate::fixture::adopt()?;
             crate::leave_launcher_session()?;
@@ -762,48 +724,6 @@ mod tests {
             .prefix("hk")
             .tempdir()
             .expect("tempdir")
-    }
-
-    /// The flag a daemon appends when it starts itself again in place, or
-    /// when it becomes its own program, is read on both daemon starts, after
-    /// the whole command line.
-    #[test]
-    fn the_flag_a_daemon_appends_when_it_starts_again_is_read() {
-        let timeouts = [
-            "--client-write-timeout-ms",
-            "1",
-            "--open-timeout-ms",
-            "1",
-            "--input-timeout-ms",
-            "1",
-        ];
-        let again = |start: &[&str], extra: &[&str]| {
-            let args = ["hylla-sessions"]
-                .iter()
-                .chain(start)
-                .chain(&timeouts)
-                .chain(extra);
-            match Cli::try_parse_from(args).expect("parses").command {
-                Command::Serve { bounds, .. } | Command::Import { bounds, .. } => {
-                    bounds.answering_for_itself
-                }
-                _ => panic!("not a daemon start"),
-            }
-        };
-        let flag = "--answering-for-itself";
-        let serve = ["serve", "--socket", "s"];
-        let import = ["import", "--channel-fd", "3", "--timeout-ms", "1"];
-        assert_eq!(
-            (
-                again(&serve, &[]),
-                again(&serve, &[flag]),
-                again(&import, &[]),
-                again(&import, &[flag]),
-            ),
-            (false, true, false, true)
-        );
-        #[cfg(target_os = "macos")]
-        assert_eq!(flag, crate::own_responsibility::AGAIN_FLAG);
     }
 
     /// On a take-over the hook's wait is [`HOOK_BOUND`] or a quarter of the
