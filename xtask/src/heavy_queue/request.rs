@@ -2587,6 +2587,18 @@ mod tests {
     }
 
     #[test]
+    fn a_request_never_names_the_run_token_and_the_service_never_passes_it_on() {
+        use crate::heavy_queue::command_runner::RUN_TOKEN_ENV;
+        let mut req = request(CARGO_OK);
+        req.env.insert(RUN_TOKEN_ENV.into(), "copied".into());
+        let denied = check(&config(), &req, &facts()).unwrap_err();
+        assert!(denied.reason.contains("is not allowed"), "{denied:?}");
+        for keys in [&EXTRA_ENV[..], &BASE_ENV[..], &OPERATOR_ENV[..]] {
+            assert!(!keys.contains(&RUN_TOKEN_ENV), "{keys:?}");
+        }
+    }
+
+    #[test]
     fn a_run_home_is_under_the_state_dir_and_a_dot_key_stays_a_plain_name() {
         let state = Path::new("/state");
         for key in [".", "..", "k1"] {
