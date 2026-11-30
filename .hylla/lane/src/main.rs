@@ -24,10 +24,14 @@ never changes the result.
 lane land runs the main checkout's xtask (cargo run --locked --quiet --package xtask -- \
 gate-proof) for \
 the proof, then pushes, opens or reuses the pull request and merges it with gh. It never deletes \
-a branch, never forces a push and never passes --admin or --auto.
+a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
+other lane as lane sync --all does and, when the merge changed constitutions/hylla.json, runs the rules \
+install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
+answered yes unless its list names a generated file a person changed) from the main checkout for \
+the main checkout and each lane it merged into.
 
-Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane; 77 \
-refused by a rule.";
+Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane, or \
+land's sync or rules install after its merge left work, which it prints; 77 refused by a rule.";
 
 #[derive(Parser)]
 #[command(name = TOOL, version = version(), about = ABOUT)]
@@ -96,9 +100,12 @@ enum Command {
     },
     /// Orch only: fetch origin once, then merge origin/main into lanes.
     ///
-    /// A dirty, busy or detached lane is skipped and named, and so is the gate's checkout while
-    /// its round runs. A conflict is aborted and named, unless --keep-conflict names the lane.
-    /// The main checkout only fast-forwards.
+    /// A lane with uncommitted, untracked or ignored files is merged when none sits at a path
+    /// main brings; else it is skipped, with those paths named. A busy or detached lane is
+    /// skipped and named, and so is the gate's checkout while its round runs. A conflict is
+    /// aborted and named, unless --keep-conflict names the lane. A lane with uncommitted changes
+    /// to tracked files is test-merged first (git merge-tree) and left untouched on a conflict or
+    /// with staged changes. The main checkout only fast-forwards.
     Sync {
         /// Your board session name (a claim, not a proof).
         #[arg(long = "as", value_name = "NAME")]
@@ -127,7 +134,10 @@ enum Command {
     ///
     /// The main checkout's xtask judges the proof: a changed-job receipt for the exact commit, or
     /// with --docs-only, only docs or rules paths changed. The lane must be clean. A second run
-    /// after a lost reply repeats no write.
+    /// after a lost reply repeats no write and does the work after the merge again. After it, the main checkout fast-forwards and
+    /// every other lane is synced as lane sync --all does; when the merge changed
+    /// constitutions/hylla.json, the rules install runs in the main checkout and in each lane the
+    /// sync merged into. What is left undone is printed, one line per lane, and exits 3.
     Land {
         /// Your board session name (a claim, not a proof).
         #[arg(long = "as", value_name = "NAME")]

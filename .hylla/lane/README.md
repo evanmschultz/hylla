@@ -56,8 +56,15 @@ Nobody commits on `main` or in the main checkout.
   A lane with no owner refuses a builder's commit until an orch runs this or `lane cut`.
 - `lane sync --as <orch> [--lane <absolute path> | --all]`: fetches `origin` once, then merges
   `origin/main` into the lane you run it in, the lane named, or every lane. The main checkout
-  only fast-forwards. A lane with uncommitted changes to tracked files, an operation in progress,
-  no branch, or the gate's checkout while its round runs is skipped and named. A conflict is
+  only fast-forwards. A lane with an operation in progress, no branch, or the gate's checkout
+  while its round runs is skipped and named. A lane with uncommitted, untracked or ignored files
+  is merged when none of them sits at a path that differs between the lane's merge base and
+  `origin/main` (the same path, or a folder above or below it); else it is skipped and the line
+  names those paths. It never stashes, resets or checks out over a file. A lane with uncommitted
+  changes to tracked files that needs a merge commit is skipped when it has staged changes (git's
+  merge needs the index to match HEAD), and is test-merged first with
+  `git merge-tree --write-tree`: on a conflict it is named and left untouched, so no
+  `merge --abort` runs over its changes. In a lane with no change to a tracked file, a conflict is
   aborted, so the lane is as it was, and named. Merge commits take git's own message.
 - `lane sync --as <orch> --keep-conflict <absolute path>`: the same for that one lane, never
   with `--lane` or `--all`, but a conflict is not aborted: the merge stays in progress and the
@@ -74,7 +81,8 @@ Nobody commits on `main` or in the main checkout.
   files included, have a branch that is not `main`, and not be the main checkout. The steps:
   1. Read `origin`'s URL as `host/owner/name`; every gh call passes it as `--repo`, so gh never
      picks another remote. Fetch `origin`. If `origin/main` holds H already, print the merged pull request whose head
-     is H (`already landed H as M (#N)`), or `already in origin/main: H`, and stop.
+     is H (`already landed H as M (#N)`) and go on at step 7, or print `already in origin/main: H`
+     and stop.
   2. The proof: check that the main checkout is on `main`, at or behind `origin/main`, with no
      change to a tracked file anywhere and no untracked file under `xtask/`, `.hylla/launcher/`,
      `crates/` or `.cargo/`, where xtask builds from; else it refuses. An untracked file
@@ -116,6 +124,16 @@ Nobody commits on `main` or in the main checkout.
      fact, not prevented. If the merge only armed auto-merge (pending required checks), it turns
      auto-merge off with `gh pr merge N --disable-auto` and fails, so nothing lands unproven
      later. Print `landed H as M (#N)`.
+  7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, and each
+     lane gets one line. The lane that landed keeps H, so a second run still finds its pull
+     request; `lane cut --slot` starts its next branch. When M changed `constitutions/hylla.json` (against its first parent), run the
+     rules install for the main checkout and for each lane the sync merged into:
+     `cargo run --locked --quiet --package xtask -- constitution install --root <checkout>` in the
+     main checkout, with the same environment as the proof. It reads the install's list and answers
+     `yes` on its input, or `no` when the list names a generated file a person changed since the
+     last install. Each prints one line. A lane the sync did not merge, a failed or declined
+     install, or a main checkout not on M prints the line orch runs instead. Any of these leaves
+     the landing as it is and exits 3.
 
   Each step reads the state first and skips a write already done, so a second run after a lost
   reply repeats none. It never deletes a branch, never passes `--admin` or `--auto`, and never
@@ -157,7 +175,8 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 0: done.
 - 1: a real failure; the message names the command that failed.
 - 2: a usage error.
-- 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named.
+- 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named. For
+  `land`, its merge landed but the sync or rules install after it left work; each is named.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
   includes a missing proof, a change that is not docs only, a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
