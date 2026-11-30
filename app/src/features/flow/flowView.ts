@@ -1,0 +1,134 @@
+/**
+ * The flow surface's camera and its zoom bands, as plain numbers. A point at
+ * layout (lx, ly) sits on screen at (x + lx * k, y + ly * k).
+ */
+
+export interface Camera {
+  readonly x: number;
+  readonly y: number;
+  readonly k: number;
+}
+
+/** A rectangle in layout units. */
+export interface Rect {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+}
+
+/** A box title's size in layout px, as drawn at zoom 1. */
+export const TITLE_PX = 14;
+/** The smallest a title is drawn on screen. */
+export const BAND_FLOOR_PX = 12;
+/** A title's line height, as a share of its size. */
+const TITLE_LINE = 1.25;
+/** Room above and below a title inside its box, in screen px. */
+const TITLE_ROOM_PX = 6;
+
+/**
+ * What a box shows at zoom k. "full": every line, while the title still reads
+ * at its own size of at least 12 px on screen. "title": the title alone,
+ * drawn at 12 px on screen, while the box is tall enough on screen to hold
+ * it. "mark": no text, a mark only.
+ */
+export type ZoomBand = "full" | "title" | "mark";
+
+export function zoomBand(k: number, boxHeight: number): ZoomBand {
+  if (TITLE_PX * k >= BAND_FLOOR_PX) return "full";
+  if (boxHeight * k >= BAND_FLOOR_PX * TITLE_LINE + TITLE_ROOM_PX) {
+    return "title";
+  }
+  return "mark";
+}
+
+interface ZoomLimits {
+  readonly min: number;
+  readonly max: number;
+}
+
+/** The most a person can zoom in. */
+const MAX_ZOOM = 4;
+
+/**
+ * The zoom range for a drawing whose whole fits at fitK: out to half of that
+ * (or a quarter, whichever is less), so the whole always fits with room, and
+ * in to MAX_ZOOM.
+ */
+export function zoomLimits(fitK: number): ZoomLimits {
+  return { min: Math.min(0.25, fitK / 2), max: MAX_ZOOM };
+}
+
+/**
+ * The camera that shows a drawing of width by height whole in a view of
+ * viewWidth by viewHeight, with pad px at each side, centred. It never zooms
+ * past 1: a small drawing is shown at its own size.
+ */
+export function fitCamera(
+  width: number,
+  height: number,
+  viewWidth: number,
+  viewHeight: number,
+  pad: number,
+): Camera {
+  const roomW = Math.max(1, viewWidth - 2 * pad);
+  const roomH = Math.max(1, viewHeight - 2 * pad);
+  const k = Math.min(
+    1,
+    roomW / Math.max(1, width),
+    roomH / Math.max(1, height),
+  );
+  return {
+    k,
+    x: (viewWidth - width * k) / 2,
+    y: (viewHeight - height * k) / 2,
+  };
+}
+
+/** The camera zoomed by factor about the screen point (sx, sy), clamped. */
+export function zoomAround(
+  cam: Camera,
+  factor: number,
+  sx: number,
+  sy: number,
+  limits: ZoomLimits,
+): Camera {
+  const k = Math.min(limits.max, Math.max(limits.min, cam.k * factor));
+  return {
+    k,
+    x: sx - ((sx - cam.x) * k) / cam.k,
+    y: sy - ((sy - cam.y) * k) / cam.k,
+  };
+}
+
+/**
+ * The part of the layout a view of width by height shows, grown by margin
+ * (a share of the view's size) at each side.
+ */
+export function visibleRect(
+  cam: Camera,
+  width: number,
+  height: number,
+  margin: number,
+): Rect {
+  const w = width / cam.k;
+  const h = height / cam.k;
+  const x0 = -cam.x / cam.k;
+  const y0 = -cam.y / cam.k;
+  return {
+    x0: x0 - w * margin,
+    y0: y0 - h * margin,
+    x1: x0 + w * (1 + margin),
+    y1: y0 + h * (1 + margin),
+  };
+}
+
+/** True when inner lies wholly inside outer. */
+export function contains(outer: Rect, inner: Rect): boolean {
+  return (
+    inner.x0 >= outer.x0 &&
+    inner.y0 >= outer.y0 &&
+    inner.x1 <= outer.x1 &&
+    inner.y1 <= outer.y1
+  );
+}

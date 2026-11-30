@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest";
+import { benchGraph } from "./benchGraph";
+import {
+  buildFlowIndex,
+  edgeRun,
+  type FlowLayout,
+  queryVisible,
+} from "./flowIndex";
+import type { Rect } from "./flowView";
+import { levelLayout } from "./layout/levelLayout";
+
+/** Everything that touches rect, found by looking at every item. */
+function bruteForce(
+  layout: FlowLayout,
+  width: ArrayLike<number>,
+  height: ArrayLike<number>,
+  rect: Rect,
+) {
+  const touches = (x0: number, y0: number, x1: number, y1: number) =>
+    x0 <= rect.x1 && x1 >= rect.x0 && y0 <= rect.y1 && y1 >= rect.y0;
+  const nodes: number[] = [];
+  for (let i = 0; i < layout.x.length; i += 1) {
+    if (
+      touches(
+        layout.x[i],
+        layout.y[i],
+        layout.x[i] + width[i],
+        layout.y[i] + height[i],
+      )
+    )
+      nodes.push(i);
+  }
+  const box = (pts: ArrayLike<number>, from: number, to: number) => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (let p = from; p < to; p += 1) {
+      x0 = Math.min(x0, pts[2 * p]);
+      x1 = Math.max(x1, pts[2 * p]);
+      y0 = Math.min(y0, pts[2 * p + 1]);
+      y1 = Math.max(y1, pts[2 * p + 1]);
+    }
+    return touches(x0, y0, x1, y1);
+  };
+  const edges: number[] = [];
+  for (let k = 0; k < layout.pointStart.length - 1; k += 1) {
+    const run = edgeRun(layout, k);
+    if (run !== null && box(layout.points, run[0], run[1])) edges.push(k);
+  }
+  const trunks: number[] = [];
+  for (let t = 0; t < layout.trunkStart.length - 1; t += 1) {
+    const from = layout.trunkStart[t];
+    const to = layout.trunkStart[t + 1];
+    if (to - from >= 2 && box(layout.trunkPoints, from, to)) trunks.push(t);
+  }
+  return { nodes, edges, trunks };
+}
+
+const sorted = (xs: readonly number[]) => [...xs].sort((a, b) => a - b);
+
+describe("the visible set", () => {
+  it("finds exactly what touches the view, and fast, on 50,000 boxes", () => {
+    const bench = benchGraph(50_000, 100);
+    const layout = levelLayout(bench.graph, { sweeps: 1, straighten: 1 });
+    const index = buildFlowIndex(layout, bench.width, bench.height);
+    // A 1600 by 1000 view round the middle box, as a screen at zoom 1 shows.
+    const mx = layout.x[25_000];
+    const my = layout.y[25_000];
+    const views: Rect[] = [
+      { x0: mx - 800, y0: my - 500, x1: mx + 800, y1: my + 500 },
+      { x0: -50, y0: -50, x1: 900, y1: 700 },
+      {
+        x0: layout.width - 500,
+        y0: layout.height - 400,
+        x1: layout.width + 100,
+        y1: layout.height + 100,
+      },
+      {
+        x0: layout.width * 0.2,
+        y0: layout.height * 0.1,
+        x1: layout.width * 0.2 + 5000,
+        y1: layout.height * 0.1 + 3000,
+      },
+    ];
+    let found = 0;
+    for (const view of views) {
+      const got = queryVisible(index, view);
+      const want = bruteForce(layout, bench.width, bench.height, view);
+      expect(sorted(got.nodes)).toEqual(want.nodes);
+      expect(sorted(got.edges)).toEqual(want.edges);
+      expect(sorted(got.trunks)).toEqual(want.trunks);
+      found += got.nodes.length;
+    }
+    expect(found).toBeGreaterThan(0);
+
+    const view = views[0];
+    expect(queryVisible(index, view).nodes.length).toBeGreaterThan(10);
+    const times: number[] = [];
+    for (let run = 0; run < 20; run += 1) {
+      const start = performance.now();
+      queryVisible(index, view);
+      times.push(performance.now() - start);
+    }
+    times.sort((a, b) => a - b);
+    const median = times[10];
+    // The aim is 5 ms; the bound is loose so a busy machine does not fail it.
+    expect(median).toBeLessThan(50);
+  }, 120_000);
+
+  it("lists boxes level by level, and across within a level", () => {
+    const bench = benchGraph(300, 6);
+    const layout = levelLayout(bench.graph);
+    const index = buildFlowIndex(layout, bench.width, bench.height);
+    const got = queryVisible(index, { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 });
+    expect(got.nodes).toHaveLength(300);
+    for (let j = 1; j < got.nodes.length; j += 1) {
+      const a = got.nodes[j - 1];
+      const b = got.nodes[j];
+      const order =
+        layout.level[a] - layout.level[b] ||
+        layout.y[a] - layout.y[b] ||
+        layout.x[a] - layout.x[b];
+      expect(order).toBeLessThan(0);
+    }
+  });
+
+  it("finds the blocks that touch the view", () => {
+    const bench = benchGraph(400, 5);
+    const layout = levelLayout(bench.graph, { blockHeader: 28 });
+    const index = buildFlowIndex(layout, bench.width, bench.height);
+    const blocks = layout.blockStart.length - 1;
+    expect(
+      queryVisible(index, { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 }).blocks,
+    ).toHaveLength(blocks);
+    expect(
+      queryVisible(index, { x0: -1e9, y0: -1e9, x1: -1e8, y1: -1e8 }).blocks,
+    ).toHaveLength(0);
+  });
+
+  it("reads a DOWN layout with the axes swapped", () => {
+    const bench = benchGraph(500, 8);
+    const layout = levelLayout(bench.graph, { direction: "DOWN" });
+    const index = buildFlowIndex(layout, bench.width, bench.height);
+    const view = { x0: 100, y0: 100, x1: 900, y1: 700 };
+    const got = queryVisible(index, view);
+    const want = bruteForce(layout, bench.width, bench.height, view);
+    expect(sorted(got.nodes)).toEqual(want.nodes);
+    expect(sorted(got.edges)).toEqual(want.edges);
+  });
+});
