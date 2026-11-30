@@ -2049,9 +2049,12 @@ fn push_box(body: &mut Body, text_box: &TextBox, empty: &'static str, width: usi
         };
         let at = body.push(spans, width);
         if focus && line_at == cursor_line {
-            let wrapped = body.lines.len() - at;
-            let row = (cursor_column / cells).min(wrapped.saturating_sub(1));
-            let column = (cursor_column - row * cells).min(cells - 1);
+            let letters: Vec<char> = line.chars().map(shown_cell).collect();
+            let rows = breaks(&letters, cells);
+            let (row, column) = cursor_cell(&rows, cursor_column, cells);
+            if row == rows.len() {
+                body.lines.push(Line::default());
+            }
             body.anchor = Anchor::Focus(at + row);
             body.cursor = Some((at + row, column));
         }
@@ -2216,32 +2219,83 @@ impl Body {
     }
 }
 
-/// `spans` cut into lines of `width` characters at most. A control character shows as a
-/// space, so each character takes one cell.
+/// `spans` cut into lines of `width` characters at most, broken at spaces. A control character
+/// shows as a space, so each character takes one cell. Each span keeps its style across a break.
 fn wrap(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
-    let width = width.max(1);
-    let mut lines = Vec::new();
-    let mut line: Vec<Span<'static>> = Vec::new();
-    let mut used = 0;
-    for span in spans {
-        let mut piece = String::new();
-        for letter in span.content.chars() {
-            if used == width {
-                if !piece.is_empty() {
-                    line.push(Span::styled(std::mem::take(&mut piece), span.style));
+    let letters: Vec<(char, usize)> = spans
+        .iter()
+        .enumerate()
+        .flat_map(|(at, span)| {
+            span.content
+                .chars()
+                .map(move |letter| (shown_cell(letter), at))
+        })
+        .collect();
+    let text: Vec<char> = letters.iter().map(|&(letter, _)| letter).collect();
+    breaks(&text, width)
+        .into_iter()
+        .map(|row| {
+            let mut line: Vec<(String, usize)> = Vec::new();
+            for &(letter, at) in &letters[row] {
+                match line.last_mut() {
+                    Some((piece, of)) if *of == at => piece.push(letter),
+                    _ => line.push((letter.to_string(), at)),
                 }
-                lines.push(Line::from(std::mem::take(&mut line)));
-                used = 0;
             }
-            piece.push(if letter.is_control() { ' ' } else { letter });
-            used += 1;
-        }
-        if !piece.is_empty() {
-            line.push(Span::styled(piece, span.style));
+            Line::from(
+                line.into_iter()
+                    .map(|(piece, at)| Span::styled(piece, spans[at].style))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect()
+}
+
+/// The row and cell where a cursor before character `column` shows, among `rows` from
+/// [`breaks`] at `cells` wide. A cursor past its row's last letter shows in the next cell, as a
+/// typed letter would; when the row is full, at the start of the next row, and a row of
+/// `rows.len()` means one more row is needed below the last.
+fn cursor_cell(rows: &[std::ops::Range<usize>], column: usize, cells: usize) -> (usize, usize) {
+    let cells = cells.max(1);
+    let row = rows
+        .iter()
+        .rposition(|range| range.start <= column)
+        .unwrap_or(0);
+    let offset = column.saturating_sub(rows.get(row).map_or(0, |range| range.start));
+    if offset < cells {
+        (row, offset)
+    } else {
+        (row + 1, 0)
+    }
+}
+
+/// A character as its one cell shows it: a control character as a space.
+fn shown_cell(letter: char) -> char {
+    if letter.is_control() { ' ' } else { letter }
+}
+
+/// The character ranges of `text`'s lines at `width` cells. A line breaks at its last space that
+/// leaves it no wider than `width`, and that space is on neither line; a word longer than
+/// `width` is cut at `width`. Empty text is one empty line.
+fn breaks(text: &[char], width: usize) -> Vec<std::ops::Range<usize>> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while text.len() - start > width {
+        let end = start + width;
+        match (start + 1..=end).rev().find(|&at| text[at] == ' ') {
+            Some(space) => {
+                rows.push(start..space);
+                start = space + 1;
+            }
+            None => {
+                rows.push(start..end);
+                start = end;
+            }
         }
     }
-    lines.push(Line::from(line));
-    lines
+    rows.push(start..text.len());
+    rows
 }
 
 /// The lines a body shows: all of them when they fit; else a window of them, with a mark for
@@ -3108,12 +3162,14 @@ mod tests {
         CallRow, CallRowWord, CallSave, LaunchCall, LineSource, LineWord, ProfileName, RowHome,
     };
     use ratatui_core::backend::TestBackend;
+    use ratatui_core::style::{Color, Style};
     use ratatui_core::terminal::Terminal;
+    use ratatui_core::text::{Line, Span};
     use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::{
-        Answer, DROPPED_ROW, Next, Request, RowAt, SAVE_FORMS, SaveAnswer, Screen, Step, draw,
-        plain_change, plain_save, row_numbered,
+        Answer, DROPPED_ROW, Next, Request, RowAt, SAVE_FORMS, SaveAnswer, Screen, Step, breaks,
+        cursor_cell, draw, plain_change, plain_save, row_numbered, wrap,
     };
     use crate::cmd::launch::LaunchReport;
 
@@ -4636,5 +4692,106 @@ mod tests {
         let shown = format!("{asked:?}");
         assert!(!shown.contains("secretish"), "{shown}");
         assert!(!shown.contains("line one"), "{shown}");
+    }
+
+    /// Each line of `lines` as its text.
+    fn texts(lines: &[Line<'_>]) -> Vec<String> {
+        lines.iter().map(ToString::to_string).collect()
+    }
+
+    /// A line breaks at its last space that fits, and the next line starts with the next word.
+    ///
+    /// Red: in `breaks`, change `.find(|&at| text[at] == ' ')` to `.find(|_| false)`.
+    #[test]
+    fn wrap_breaks_at_a_space() {
+        let lines = wrap(vec![Span::raw("one two three\tfour")], 9);
+        assert_eq!(texts(&lines), ["one two", "three", "four"]);
+    }
+
+    /// A word longer than the width is cut at the width; no line is wider.
+    ///
+    /// Red: in `breaks`, in the `None` arm, change `rows.push(start..end)` to
+    /// `rows.push(start..text.len())`.
+    #[test]
+    fn wrap_cuts_a_word_longer_than_the_width() {
+        let lines = wrap(vec![Span::raw("ab abcdefgh c")], 4);
+        assert_eq!(texts(&lines), ["ab", "abcd", "efgh", "c"]);
+    }
+
+    /// Each span keeps its own style on both sides of a break.
+    ///
+    /// Red: in `wrap`, change `spans[at].style` to `Style::new()`.
+    #[test]
+    fn wrap_keeps_styles_across_a_break() {
+        let red = Style::new().fg(Color::Red);
+        let blue = Style::new().fg(Color::Blue);
+        let lines = wrap(
+            vec![Span::styled("aa bb", red), Span::styled("cc dd", blue)],
+            6,
+        );
+        assert_eq!(
+            lines,
+            [
+                Line::from(vec![Span::styled("aa", red)]),
+                Line::from(vec![Span::styled("bb", red), Span::styled("cc", blue)]),
+                Line::from(vec![Span::styled("dd", blue)]),
+            ]
+        );
+    }
+
+    /// At width 1 each character is a line and the spaces it breaks at are dropped; width 0
+    /// counts as 1.
+    #[test]
+    fn wrap_at_width_one() {
+        let expected = ["a", "b", "c"];
+        assert_eq!(texts(&wrap(vec![Span::raw("a bc")], 1)), expected);
+        assert_eq!(texts(&wrap(vec![Span::raw("a bc")], 0)), expected);
+    }
+
+    /// Where the cursor shows for `column` in `text` wrapped at `cells`.
+    fn cursor_in(text: &str, column: usize, cells: usize) -> (usize, usize) {
+        let letters: Vec<char> = text.chars().collect();
+        cursor_cell(&breaks(&letters, cells), column, cells)
+    }
+
+    /// On a space the wrap dropped, with room left in the row, the cursor shows one cell after
+    /// the row's last letter.
+    #[test]
+    fn cursor_on_a_dropped_space_with_room() {
+        // Rows "ab" and "cd".
+        assert_eq!(cursor_in("ab cd", 2, 4), (0, 2));
+    }
+
+    /// On a space the wrap dropped after a full row, the cursor shows at the start of the next
+    /// row, not over the row's last letter.
+    ///
+    /// Red: in `cursor_cell`, change the `else` arm to `(row, cells - 1)`.
+    #[test]
+    fn cursor_on_a_dropped_space_after_a_full_row() {
+        // Rows "abc" and "de".
+        assert_eq!(cursor_in("abc de", 3, 3), (1, 0));
+    }
+
+    /// At the end of a full last row, the cursor shows on a row one past the last, which
+    /// `push_box` adds.
+    #[test]
+    fn cursor_at_the_end_of_a_full_last_row() {
+        assert_eq!(cursor_in("abc", 3, 3), (1, 0));
+        assert_eq!(cursor_in("ab cde", 6, 3), (2, 0));
+    }
+
+    /// Inside a word the cursor stands on its own letter, also where a long word was cut.
+    #[test]
+    fn cursor_in_the_middle_of_a_word() {
+        assert_eq!(cursor_in("one two", 5, 4), (1, 1));
+        assert_eq!(cursor_in("abcdefgh", 4, 4), (1, 0));
+        assert_eq!(cursor_in("abc", 0, 3), (0, 0));
+    }
+
+    /// Empty input is one empty line.
+    #[test]
+    fn wrap_of_nothing_is_one_empty_line() {
+        assert_eq!(texts(&wrap(Vec::new(), 10)), [""]);
+        assert_eq!(texts(&wrap(vec![Span::raw("")], 10)), [""]);
     }
 }
