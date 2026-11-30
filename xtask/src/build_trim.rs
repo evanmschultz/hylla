@@ -1,0 +1,633 @@
+//! Two limits that keep a build folder's size steady while its builds stay warm.
+//!
+//! Cargo never removes saved compile state or a unit's old output once no build uses it, so a
+//! warm build folder grows with every merge of main and every change of feature set. Two limits
+//! hold it:
+//!
+//! - The saved-compile-state limit ([`crate::incremental_cap`]) on each
+//!   `<profile>/incremental`.
+//! - The build-output limit here, on each profile folder's `deps/`, `.fingerprint/` and `build/`.
+//!
+//! The build-output limit works on units: the entries that share one 16-hex hash in their names,
+//! grouped as [`crate::object_prune`] groups them. Cargo gives a unit a new hash when its
+//! dependencies' hashes change, so a merge of main that moves one dependency gives every unit above
+//! it a new hash, and the old units stay. Units are therefore grouped by the records cargo keeps in
+//! `.fingerprint/<package>-<hash>/<record>.json`, less the parts such a merge changes (the
+//! dependencies, the local files, the compiler): one group is one package's one target, built in
+//! one mode, profile and feature set from one source path. Each group keeps its newest K units by
+//! the newest write of any of their files; an older unit stays too while a unit that stays was
+//! built on it, as those records name. Never by read time, never by age alone: a file's read time
+//! on the build volume moves only once after a write. A group of K units or fewer loses nothing.
+//!
+//! A unit is removed whole or kept whole. An entry with no unit hash, a unit of a shape this does
+//! not know, a unit whose records cannot be read and a unit with only a fingerprint (a doc build,
+//! an example's) are kept, never ranked. Cargo's build-folder layout is not a stable interface, so
+//! an unknown shape is always kept, never guessed at. Everything runs under cargo's own locks on
+//! every profile folder; a folder a build holds is skipped with a line that says so. Only a folder
+//! that holds cargo's `.rustc_info.json` is trimmed, so a parent folder never pulls in the build
+//! folders below it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Result, bail};
+use serde_json::Value;
+
+use crate::incremental_cap::{self, gib, parse_whole};
+use crate::object_prune::{self, Unit, hold_cargo_locks, is_real_dir, unit_of};
+
+/// The environment variable that sets K, how many units of one group the build-output limit
+/// keeps; `0` turns the limit off.
+pub const KEEP_ENV: &str = "XTASK_OBJECT_KEEP_PER_CRATE";
+
+/// K when [`KEEP_ENV`] is unset or unparsable: the unit a build uses now, plus two others a
+/// change of a dependency on another branch may need again.
+pub const DEFAULT_KEEP: u64 = 3;
+
+/// The file cargo writes at the top of every build folder it builds in.
+pub const BUILD_FOLDER_MARK: &str = ".rustc_info.json";
+
+/// How many of the largest units to remove the report names, per profile folder.
+const LARGEST: usize = 5;
+
+pub const USAGE: &str = "usage: cargo xtask build-trim <build folder> [--delete]";
+
+/// Whether one `deps/` entry is of a shape cargo makes: `is_dir` says whether it is a folder.
+fn known_deps_entry(name: &str, is_dir: bool) -> bool {
+    let Some((_, ext)) = name.split_once('.') else {
+        // A test, bench or binary executable.
+        return !is_dir;
+    };
+    let first = ext.split('.').next().unwrap_or(ext);
+    let last = ext.rsplit('.').next().unwrap_or(ext);
+    if is_dir {
+        // Debug info of an executable or a dynamic library, on macOS.
+        return last == "dSYM";
+    }
+    matches!(
+        first,
+        "rlib" | "a" | "lib" | "rmeta" | "dylib" | "so" | "dll" | "exe" | "d" | "pdb"
+    ) || last == "o"
+}
+
+/// The unit's fingerprint folder, and whether it has output in `deps/` or `build/`; or why its
+/// shape is unknown.
+fn shape(unit: &Unit) -> Result<(PathBuf, bool), String> {
+    let mut fingerprint = None;
+    let mut output = false;
+    for entry in &unit.entries {
+        let folder = entry
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
+        let file = entry
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
+        let is_dir = is_real_dir(entry);
+        match folder {
+            ".fingerprint" if is_dir && fingerprint.is_none() => fingerprint = Some(entry.clone()),
+            "build" if is_dir => output = true,
+            "deps" if known_deps_entry(file, is_dir) => output = true,
+            _ => return Err(format!("{} has an unknown shape", entry.display())),
+        }
+    }
+    match fingerprint {
+        Some(f) => Ok((f, output)),
+        None => Err(format!("unit {} has no fingerprint folder", unit.hash)),
+    }
+}
+
+/// What cargo's fingerprint records say of one unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// The package, from the fingerprint folder's name.
+    pub package: String,
+    /// The records' names, as `lib-serde` or `test-integration-test-cli`, joined by `+`.
+    pub label: String,
+    /// The records less their dependencies, local files and compiler: units with the same group
+    /// are builds of one target in one mode, profile and feature set, from one source path.
+    pub group: String,
+    /// The fingerprint hashes cargo stored for this unit.
+    pub own: Vec<u64>,
+    /// The fingerprint hashes of the units this one was built on.
+    pub deps: Vec<u64>,
+}
+
+/// A fingerprint hash as cargo stores it in the record's plain file: the hex of its
+/// little-endian bytes.
+pub fn stored_hash(text: &str) -> Option<u64> {
+    let text = text.trim();
+    (text.len() == 16)
+        .then(|| u64::from_str_radix(text, 16).ok())
+        .flatten()
+        .map(u64::swap_bytes)
+}
+
+/// Reads the records in the fingerprint folder `fingerprint`, or says why they cannot be read.
+pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
+    let shown = fingerprint.display();
+    let name = fingerprint
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default();
+    let Some((package, _)) = unit_of(name) else {
+        return Err(format!("{shown} has no unit hash"));
+    };
+    let list = fs::read_dir(fingerprint).map_err(|e| format!("could not read {shown}: {e}"))?;
+    let mut records: Vec<String> = list
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().into_string().ok()?;
+            let stem = n.strip_suffix(".json")?.to_owned();
+            e.file_type().is_ok_and(|t| t.is_file()).then_some(stem)
+        })
+        .collect();
+    records.sort();
+    if records.is_empty() {
+        return Err(format!("{shown} holds no fingerprint record"));
+    }
+    let mut id = Identity {
+        package: package.to_owned(),
+        label: records.join("+"),
+        group: String::new(),
+        own: Vec::new(),
+        deps: Vec::new(),
+    };
+    for stem in &records {
+        let path = fingerprint.join(format!("{stem}.json"));
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        let mut value: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("{} is no record this knows: {e}", path.display()))?;
+        let unknown = || format!("{} is no record this knows", path.display());
+        let record = value.as_object_mut().ok_or_else(unknown)?;
+        // Each dependency is [package hash, name, public, fingerprint hash].
+        let deps = record.remove("deps").ok_or_else(unknown)?;
+        for dep in deps.as_array().ok_or_else(unknown)? {
+            let hash = dep
+                .as_array()
+                .and_then(|d| d.get(3))
+                .and_then(Value::as_u64);
+            id.deps.push(hash.ok_or_else(unknown)?);
+        }
+        record.remove("local");
+        record.remove("rustc");
+        id.group.push_str(stem);
+        id.group.push_str(&value.to_string());
+        id.group.push('\n');
+        if let Some(h) = fs::read_to_string(fingerprint.join(stem))
+            .ok()
+            .and_then(|t| stored_hash(&t))
+        {
+            id.own.push(h);
+        }
+    }
+    Ok(id)
+}
+
+/// One unit the build-output limit removes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    pub hash: String,
+    pub package: String,
+    pub label: String,
+}
+
+/// One profile folder's units, sorted into what the build-output limit keeps and removes.
+#[derive(Debug)]
+pub struct OutputPlan {
+    pub keep: usize,
+    pub scan: object_prune::Plan,
+    /// The units to remove, oldest write first within each group. The name is read before a
+    /// delete, which it outlasts.
+    pub remove: Vec<Removal>,
+    /// How many groups the ranked units fall in.
+    pub groups: usize,
+    /// Older units kept because a unit that stays was built on them.
+    pub needed: usize,
+    /// Older units kept because they were written at or after the run's start.
+    pub fresh: usize,
+    /// Units with a fingerprint and no output in `deps/` or `build/`: kept, never ranked.
+    pub fingerprint_only: usize,
+    /// Why each unit of unknown shape or unreadable records is so: kept, never ranked.
+    pub unknown: Vec<String>,
+    /// Units an entry of which could not be read: kept, never ranked.
+    pub unreadable: usize,
+}
+
+impl OutputPlan {
+    /// The units the plan removes.
+    pub fn removed_units(&self) -> impl Iterator<Item = &Unit> {
+        let gone: HashSet<&str> = self.remove.iter().map(|r| r.hash.as_str()).collect();
+        self.scan
+            .units
+            .iter()
+            .filter(move |u| gone.contains(u.hash.as_str()))
+    }
+}
+
+/// Plans the build-output limit on `profile`: in each group keeps the `keep` units written last,
+/// every unit written at or after `fresh_since`, and every unit a kept unit was built on, and
+/// names the rest. Nothing is changed.
+pub fn plan_output(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> OutputPlan {
+    // The age is unused here; only the grouping and the times of the scan are.
+    let scan = object_prune::plan(profile, Duration::MAX, SystemTime::now());
+    let mut ids: HashMap<&str, Identity> = HashMap::new();
+    let mut kept: HashSet<&str> = HashSet::new();
+    let mut groups: BTreeMap<(String, String), Vec<&Unit>> = BTreeMap::new();
+    let (mut unknown, mut unreadable, mut fingerprint_only) = (Vec::new(), 0, 0);
+    for unit in &scan.units {
+        let hash = unit.hash.as_str();
+        if unit.unreadable {
+            unreadable += 1;
+            kept.insert(hash);
+            continue;
+        }
+        let read = shape(unit).and_then(|(fp, output)| Ok((identity(&fp)?, output)));
+        match read {
+            Err(why) => {
+                // Still follow what a unit of unknown shape was built on, when its records say.
+                if let Some(id) = unit
+                    .entries
+                    .iter()
+                    .find(|e| e.parent().is_some_and(|p| p.ends_with(".fingerprint")))
+                    .and_then(|fp| identity(fp).ok())
+                {
+                    ids.insert(hash, id);
+                }
+                unknown.push(why);
+                kept.insert(hash);
+            }
+            Ok((id, false)) => {
+                fingerprint_only += 1;
+                kept.insert(hash);
+                ids.insert(hash, id);
+            }
+            Ok((id, true)) => {
+                groups
+                    .entry((id.package.clone(), id.group.clone()))
+                    .or_default()
+                    .push(unit);
+                ids.insert(hash, id);
+            }
+        }
+    }
+    let (mut fresh, mut older) = (0, Vec::new());
+    for units in groups.values_mut() {
+        // Newest write first; a tie goes by hash, so the order never depends on the folder's.
+        units.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.hash.cmp(&b.hash)));
+        for (i, &u) in units.iter().enumerate().rev() {
+            if i < keep {
+                kept.insert(u.hash.as_str());
+            } else if fresh_since.is_some_and(|t| u.written >= t) {
+                fresh += 1;
+                kept.insert(u.hash.as_str());
+            } else {
+                older.push(u);
+            }
+        }
+    }
+    // A unit that stays keeps every unit it was built on, and theirs in turn.
+    let by_hash: HashMap<u64, &str> = ids
+        .iter()
+        .flat_map(|(unit, id)| id.own.iter().map(move |h| (*h, *unit)))
+        .collect();
+    let mut work: Vec<&str> = kept.iter().copied().collect();
+    let mut needed = 0;
+    while let Some(unit) = work.pop() {
+        let Some(id) = ids.get(unit) else {
+            continue;
+        };
+        for &dep in id.deps.iter().filter_map(|h| by_hash.get(h)) {
+            if kept.insert(dep) {
+                needed += 1;
+                work.push(dep);
+            }
+        }
+    }
+    let remove: Vec<Removal> = older
+        .iter()
+        .filter(|u| !kept.contains(u.hash.as_str()))
+        .map(|u| {
+            let id = &ids[u.hash.as_str()];
+            Removal {
+                hash: u.hash.clone(),
+                package: id.package.clone(),
+                label: id.label.clone(),
+            }
+        })
+        .collect();
+    let groups = groups.len();
+    OutputPlan {
+        keep,
+        groups,
+        scan,
+        remove,
+        needed,
+        fresh,
+        fingerprint_only,
+        unknown,
+        unreadable,
+    }
+}
+
+/// The plain lines a build-output plan prints, then, when `done` is given, what the delete did.
+pub fn output_lines(
+    plan: &OutputPlan,
+    label: &str,
+    done: Option<&object_prune::Pruned>,
+) -> Vec<String> {
+    let total: u64 = plan.scan.units.iter().map(|u| u.bytes).sum();
+    let mut gone: Vec<&Unit> = plan.removed_units().collect();
+    let bytes: u64 = gone.iter().map(|u| u.bytes).sum();
+    let mut out = vec![format!(
+        "build output: {label}: {} units in {} groups, {} GiB; keeps the newest {} of each group \
+         and every unit one of them was built on",
+        plan.scan.units.len(),
+        plan.groups,
+        gib(total),
+        plan.keep
+    )];
+    match done {
+        None => out.push(format!(
+            "build output: {label}: would remove {} older units, {} GiB",
+            gone.len(),
+            gib(bytes)
+        )),
+        Some(p) => out.push(format!(
+            "build output: {label}: removed {} older units, {} GiB",
+            p.removed,
+            gib(p.bytes)
+        )),
+    }
+    gone.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.hash.cmp(&b.hash)));
+    for u in gone.iter().take(LARGEST) {
+        let Some(r) = plan.remove.iter().find(|r| r.hash == u.hash) else {
+            continue;
+        };
+        out.push(format!(
+            "build output: {label}: older {} {} {} {} GiB",
+            r.package,
+            r.label,
+            u.hash,
+            gib(u.bytes)
+        ));
+    }
+    let counts = [
+        (plan.needed, "older units a unit that stays was built on"),
+        (plan.fresh, "older units written during this run"),
+        (plan.fingerprint_only, "units with only a fingerprint"),
+        (plan.scan.no_hash, "entries with no unit hash"),
+        (plan.unreadable, "units that could not be read"),
+    ];
+    for (n, what) in counts {
+        if n > 0 {
+            out.push(format!("build output: {label}: kept {n} {what}"));
+        }
+    }
+    if let Some(first) = plan.unknown.first() {
+        out.push(format!(
+            "build output: {label}: kept {} units of unknown shape, as {first}",
+            plan.unknown.len()
+        ));
+    }
+    let s = &plan.scan;
+    for m in &s.missing {
+        out.push(format!("build output: {label}: no {m} folder"));
+    }
+    for l in &s.skipped {
+        out.push(format!(
+            "warning: build output: skipped symlink {}",
+            l.display()
+        ));
+    }
+    for e in &s.errors {
+        out.push(format!("warning: build output: {e}"));
+    }
+    if let Some(p) = done {
+        for h in &p.failed {
+            out.push(format!(
+                "warning: build output: unit {h} removed only in part"
+            ));
+        }
+        for e in &p.errors {
+            out.push(format!("warning: build output: {e}"));
+        }
+    }
+    out
+}
+
+/// Each profile folder in `target`: a real folder, never a symlink, one level down that holds a
+/// real `incremental`, `deps` or `.fingerprint` folder (`debug`, `release`, a custom
+/// profile's), or two levels down under a folder that is none, holding both `deps` and
+/// `.fingerprint` (`aarch64-apple-ios/debug`, a cross build's). A folder that holds its own
+/// [`BUILD_FOLDER_MARK`] is another build folder, and nothing in it is a profile folder of this
+/// one. Sorted.
+pub fn profile_dirs(target: &Path) -> Vec<PathBuf> {
+    let real_dirs = |dir: &Path| -> Vec<PathBuf> {
+        let Ok(it) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        it.flatten()
+            .map(|e| e.path())
+            .filter(|p| is_real_dir(p) && !p.join(BUILD_FOLDER_MARK).exists())
+            .collect()
+    };
+    let has = |dir: &Path, sub: &str| is_real_dir(&dir.join(sub));
+    let mut out = Vec::new();
+    for top in real_dirs(target) {
+        if ["incremental", "deps", ".fingerprint"]
+            .iter()
+            .any(|s| has(&top, s))
+        {
+            out.push(top);
+            continue;
+        }
+        out.extend(
+            real_dirs(&top)
+                .into_iter()
+                .filter(|p| has(p, "deps") && has(p, ".fingerprint")),
+        );
+    }
+    out.sort();
+    out
+}
+
+/// Why `target` is no build folder to trim, or `None` when it is one: a real folder, not the
+/// file system's root or a volume's, that holds cargo's [`BUILD_FOLDER_MARK`].
+pub fn not_a_build_folder(target: &Path) -> Option<String> {
+    let shown = target.display();
+    if !is_real_dir(target) {
+        return Some(format!("{shown} is no folder (a symlink is refused)"));
+    }
+    let real = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let parent = real.parent();
+    if parent.is_none() || parent == Some(Path::new("/Volumes")) {
+        return Some(format!("{shown} is a root folder, never a build folder"));
+    }
+    let mark = target.join(BUILD_FOLDER_MARK);
+    let marked = fs::symlink_metadata(&mark).is_ok_and(|m| m.file_type().is_file());
+    (!marked)
+        .then(|| format!("{shown} holds no {BUILD_FOLDER_MARK}, so it is no cargo build folder"))
+}
+
+/// The limits one trim applies; `None` turns one off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    pub max_age_hours: Option<u64>,
+    pub cap_bytes: Option<u64>,
+    pub keep: Option<usize>,
+}
+
+/// K that [`KEEP_ENV`]'s value `env` names: `None` when it is `0` (off). The second value is a
+/// warning for an unparsable value, which falls back to the default.
+pub fn keep_per_crate(env: Option<&OsStr>) -> (Option<usize>, Option<String>) {
+    let (k, warning) = parse_whole(env, KEEP_ENV, DEFAULT_KEEP, "units");
+    (k.map(|k| usize::try_from(k).unwrap_or(usize::MAX)), warning)
+}
+
+/// The limits the variables `var` reads set, for the gate's checkout when `gate`, and a warning
+/// for each value that could not be read.
+pub fn limits_from(var: impl Fn(&str) -> Option<OsString>, gate: bool) -> (Limits, Vec<String>) {
+    let (max_age_hours, age_w) =
+        incremental_cap::max_age_hours(var(incremental_cap::AGE_ENV).as_deref());
+    let cap_default = if gate {
+        incremental_cap::GATE_CAP_GIB
+    } else {
+        incremental_cap::DEFAULT_CAP_GIB
+    };
+    let (cap_bytes, cap_w) =
+        incremental_cap::cap_bytes_or(var(incremental_cap::CAP_ENV).as_deref(), cap_default);
+    let (keep, keep_w) = keep_per_crate(var(KEEP_ENV).as_deref());
+    let limits = Limits {
+        max_age_hours,
+        cap_bytes,
+        keep,
+    };
+    (
+        limits,
+        [age_w, cap_w, keep_w].into_iter().flatten().collect(),
+    )
+}
+
+/// [`limits_from`] the environment.
+pub fn limits_from_env(gate: bool) -> (Limits, Vec<String>) {
+    limits_from(|name| std::env::var_os(name), gate)
+}
+
+/// Applies `limits` to the build folder `target` under cargo's locks on every profile folder in
+/// it, and returns the lines that say what it did, or would do when `delete` is false. A unit
+/// written at or after `fresh_since` is never removed. A folder a build holds is skipped whole,
+/// with one line that says so. Errors are lines, never raised.
+pub fn trim_folder(
+    target: &Path,
+    limits: &Limits,
+    now: SystemTime,
+    delete: bool,
+    fresh_since: Option<SystemTime>,
+) -> Vec<String> {
+    if let Some(why) = not_a_build_folder(target) {
+        return vec![format!("build trim: {why}; nothing to trim")];
+    }
+    let profiles = profile_dirs(target);
+    let mut held = Vec::new();
+    for p in &profiles {
+        match hold_cargo_locks(p) {
+            Ok(locks) => held.extend(locks),
+            Err(e) => return vec![format!("build trim: skipped {}: {e}", target.display())],
+        }
+    }
+    let mut out = vec![format!("build trim: {}", target.display())];
+    let mut gone = Vec::new();
+    if let Some(hours) = limits.max_age_hours {
+        let max_age = Duration::from_secs(hours.saturating_mul(3600));
+        let p = incremental_cap::prune_with(&profiles, max_age, now, delete);
+        out.extend(incremental_cap::prune_lines(&p, hours));
+        gone = p.paths;
+    }
+    if let Some(limit) = limits.cap_bytes {
+        let r = incremental_cap::enforce_with(&profiles, limit, &gone, delete);
+        out.extend(incremental_cap::lines(&r));
+    }
+    if let Some(keep) = limits.keep {
+        for profile in &profiles {
+            let label = profile
+                .strip_prefix(target)
+                .unwrap_or(profile)
+                .display()
+                .to_string();
+            let plan = plan_output(profile, keep, fresh_since);
+            let done = delete.then(|| object_prune::delete_units(plan.removed_units()));
+            out.extend(output_lines(&plan, &label, done.as_ref()));
+        }
+    }
+    drop(held);
+    out
+}
+
+/// Trims each of `targets` for real with the limits the environment sets, the gate's when `gate`,
+/// and prints what each trim did. `ci-job` runs this at its start and its end; at its end
+/// `fresh_since` is the run's start, so nothing the run wrote goes.
+pub fn apply(targets: &[PathBuf], gate: bool, fresh_since: Option<SystemTime>) {
+    let (limits, warnings) = limits_from_env(gate);
+    for w in warnings {
+        eprintln!("{w}");
+    }
+    let now = SystemTime::now();
+    for t in targets {
+        for line in trim_folder(t, &limits, now, true, fresh_since) {
+            println!("{line}");
+        }
+    }
+}
+
+/// The parsed command line: the build folder, and whether to delete.
+fn parse_args(args: &[String]) -> Result<(PathBuf, bool)> {
+    let (mut target, mut delete) = (None, false);
+    for a in args {
+        match a.as_str() {
+            "--delete" => delete = true,
+            flag if flag.starts_with("--") => bail!("unknown flag {flag}\n{USAGE}"),
+            path if target.is_none() => target = Some(PathBuf::from(path)),
+            extra => bail!("one build folder only, not also {extra}\n{USAGE}"),
+        }
+    }
+    match target {
+        Some(t) => Ok((t, delete)),
+        None => bail!("a build folder is needed\n{USAGE}"),
+    }
+}
+
+/// `cargo xtask build-trim <build folder> [--delete]` run in the checkout `root`: prints what both
+/// limits would remove from one build folder, and removes it only with `--delete`. The gate's
+/// checkout uses the gate's saved-state limit.
+pub fn run(root: &Path, args: &[String]) -> Result<()> {
+    let (limits, warnings) = limits_from_env(crate::gate_checkout::is_gate(root));
+    for w in warnings {
+        eprintln!("{w}");
+    }
+    run_with(args, &limits)
+}
+
+/// [`run`] with the limits given.
+fn run_with(args: &[String], limits: &Limits) -> Result<()> {
+    let (target, delete) = parse_args(args)?;
+    if let Some(why) = not_a_build_folder(&target) {
+        bail!("{why}; nothing trimmed");
+    }
+    for line in trim_folder(&target, limits, SystemTime::now(), delete, None) {
+        println!("{line}");
+    }
+    if !delete {
+        println!("build trim: dry run, nothing removed; --delete removes what is named");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

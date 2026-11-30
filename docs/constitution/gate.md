@@ -215,18 +215,37 @@ passes a thread or job count, and the recipe sets none.
   `ci-job changed`) writes the file `gate-e2e-running`, holding its process id, in the folder that
   holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
   from an earlier pass writes nothing. While the file exists, other sessions start no heavy run.
-- **Every `ci-job` run bounds cargo's incremental state at its start and at its end**, on a pass
-  and on a failure (`xtask/src/incremental_cap.rs`). A failed trim prints a warning and never
-  changes the run's result. Cargo never trims `<build folder>/<profile>/incremental`. First it
-  removes each crate variant folder in there that no build touched for 48 hours
-  (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off). Then, if what is left still passes 60 GiB
-  (`XTASK_INCREMENTAL_CAP_GIB`, `0` off), it removes the least recently used variant folders
-  first and stops as soon as the rest is at or under the limit. A variant whose last use cannot
-  be read is reported and kept. Never anything else, never
-  `cargo clean`. It checks the checkout's
-  build folder and, with a declared `CARGO_TARGET_DIR`, its `-tauri` and `-mobile` siblings.
-- **Old object files are pruned by hand for now** (`xtask/src/object_prune.rs`). Cargo never
-  removes a unit's old outputs in `deps/`, `.fingerprint/` and `build/`.
+- **Every `ci-job` run applies two limits to its build folders at its start and at its end**, on
+  a pass and on a failure (`xtask/src/build_trim.rs`). A failed trim prints a warning and never
+  changes the run's result. Cargo trims neither its saved compile state nor its old build output.
+  The trim holds cargo's lock files in every profile folder first, making any that do not exist
+  yet; a folder a build holds is skipped whole, with a line that says so. Never anything else,
+  never `cargo clean`. It checks the checkout's build folder and, with a declared
+  `CARGO_TARGET_DIR`, its `-tauri` and `-mobile` siblings. Only a folder that holds cargo's
+  `.rustc_info.json` is a build folder; a root folder never is. A profile folder is
+  `<build folder>/<profile>` or `<build folder>/<target>/<profile>`, never one inside a nested
+  build folder.
+  - **Saved compile state** (`xtask/src/incremental_cap.rs`), in `<profile>/incremental`. First it
+    removes each crate variant folder that no build touched for 48 hours
+    (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off). Then, if what is left still passes 15 GiB,
+    or 40 GiB in the gate's checkout (`XTASK_INCREMENTAL_CAP_GIB` overrides both, `0` off), it
+    removes the least recently used variant folders
+    first and stops as soon as the rest is at or under the limit. A variant whose last use cannot
+    be read is reported and kept.
+  - **Build output**, in `<profile>/deps`, `.fingerprint` and `build`. Their entries group into
+    units by the shared 16-hex hash in their names. Units group by cargo's fingerprint records
+    (`.fingerprint/<package>-<hash>/<record>.json`) less the dependencies, the local files and
+    the compiler: one group is one package's one target in one mode, profile and feature set,
+    from one source path. In each group it keeps the newest 3 units by the newest write of any of
+    their files (`XTASK_OBJECT_KEEP_PER_CRATE`, `0` off), every unit a kept unit was built on
+    (as the records name), and at a run's end every unit written during the run. It removes the
+    rest, whole. Never by read time, never by age alone: a group of 3 or fewer loses nothing. An
+    entry with no unit hash, a unit of a shape it does not know, a unit whose records it cannot
+    read and a unit with only a fingerprint are kept and counted.
+- **One build folder by hand:** `cargo xtask build-trim <build folder>` prints what both limits
+  would remove, with the same settings (the gate's when run in the gate's checkout); only
+  `--delete` removes it.
+- **Old object files by age, by hand** (`xtask/src/object_prune.rs`).
   `cargo xtask object-prune <build folder>` reports the units no build read or wrote for 24 hours
   (`XTASK_OBJECT_MAX_AGE_HOURS`, `0` off) and what 12, 24 and 48 hours would free; only
   `--delete` removes them, and it refuses while a cargo build holds the folder's lock.

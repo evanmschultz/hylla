@@ -56,6 +56,12 @@
 //!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
 //!              report the units in deps/, .fingerprint/ and build/ no build used for 24 hours
 //!              (XTASK_OBJECT_MAX_AGE_HOURS); only `--delete` removes them (object_prune.rs)
+//!   build-trim <build folder> [--delete]
+//!              the two limits on one cargo build folder, under cargo's locks: saved compile
+//!              state (XTASK_INCREMENTAL_CAP_GIB, 15; 40 in the gate's checkout) and, per group
+//!              of one target's builds, the newest XTASK_OBJECT_KEEP_PER_CRATE (3) units of build
+//!              output by write time, with every unit those were built on; a dry run unless
+//!              `--delete`; every `ci-job` run applies both for real (build_trim.rs)
 //!   board-db-report <path>
 //!              read-only report on a COPY of work.db: pages, dbstat by table and index, nodes
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
@@ -99,6 +105,7 @@
 
 mod advisory_ignores;
 mod board_db_report;
+mod build_trim;
 mod cargo_delta;
 mod case_guard;
 mod ci_job;
@@ -214,6 +221,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("object-prune") => object_prune::run(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("build-trim") => build_trim::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("board-db-report") => {
             board_db_report::run(&std::env::args().skip(2).collect::<Vec<_>>())
         }
@@ -252,6 +263,7 @@ fn main() -> Result<()> {
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |ci-job <job|all|changed|release-check|list>\
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
+                 |build-trim <build folder> [--delete]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \

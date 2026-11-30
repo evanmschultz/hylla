@@ -247,7 +247,9 @@ fn a_held_cargo_lock_refuses_the_run() {
     let t = tempfile::tempdir().unwrap();
     let lock = t.path().join(".cargo-lock");
     fs::write(&lock, b"").unwrap();
-    assert_eq!(hold_cargo_locks(t.path()).unwrap().len(), 1);
+    // The lock files that do not exist yet are made and held too.
+    assert_eq!(hold_cargo_locks(t.path()).unwrap().len(), 3);
+    assert!(t.path().join(".cargo-build-lock").is_file());
     let held = fs::File::open(&lock).unwrap();
     held.lock().unwrap();
     let err = hold_cargo_locks(t.path()).unwrap_err().to_string();

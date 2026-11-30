@@ -16,9 +16,9 @@ use xtask::tauri_crates::sibling_target_dir;
 use crate::gate_flakes::RERUNS;
 use crate::gate_stamp::Rerun;
 use crate::{
-    COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, incremental_cap, job_log, job_times, licences,
-    pinned_python, test_doubles_guard, tree_leaks,
+    COVERAGE_FLOOR, advisory_ignores, build_trim, case_guard, dep_hygiene, env_guard, exact_pins,
+    fmt_gate, foundation, gate_checkout, gate_map, job_log, job_times, licences, pinned_python,
+    test_doubles_guard, tree_leaks,
 };
 
 mod reruns;
@@ -1134,7 +1134,7 @@ fn with_sibling_target(mut step: Step, suffix: &str) -> Step {
     step
 }
 
-/// The build folders whose incremental state a ci-job run caps: the checkout's own, and with a
+/// The build folders a ci-job run trims: the checkout's own, and with a
 /// declared `CARGO_TARGET_DIR` each Tauri crate's sibling. Undeclared, the Tauri crates build in
 /// their own `target/`, which is no build folder of the machine's.
 fn capped_target_dirs(root: &Path) -> Vec<PathBuf> {
@@ -2138,10 +2138,12 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
 
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
-    // Cargo never trims its incremental state. Every run that builds bounds it at its start, and
-    // again at its end so the state the run added is bounded before the next run.
+    // Cargo never trims its saved compile state or its old build output. Every run that builds
+    // bounds both at its start, and again at its end so what the run added is bounded before the
+    // next run.
     let builds = !matches!(args.first().map(String::as_str), None | Some("list"));
-    let trim = || incremental_cap::apply(&capped_target_dirs(root));
+    let gate = gate_checkout::is_gate(root);
+    let trim = |fresh_since| build_trim::apply(&capped_target_dirs(root), gate, fresh_since);
     // Held around the trims too, so no run trims a build folder another run builds in.
     let _held = match checkout_holder(args) {
         Some(what) => gate_checkout::hold_checkout(root, &what)?,
@@ -2161,16 +2163,27 @@ fn checkout_holder(args: &[String]) -> Option<String> {
 }
 
 /// Runs `body`, calling `trim` before and after it when `on`, on a pass and on a failure alike.
-/// A panic in `trim` becomes one warning line and never changes `body`'s result.
-fn trimmed_around<T>(on: bool, trim: impl Fn(), body: impl FnOnce() -> T) -> T {
-    let trim_quietly = || {
-        if on && std::panic::catch_unwind(std::panic::AssertUnwindSafe(&trim)).is_err() {
-            eprintln!("warning: incremental state: the trim failed; the run's result stands");
+/// The trim after it is given the moment `body` started, so it keeps what the run wrote. A panic
+/// in `trim` becomes one warning line and never changes `body`'s result.
+fn trimmed_around<T>(
+    on: bool,
+    trim: impl Fn(Option<std::time::SystemTime>),
+    body: impl FnOnce() -> T,
+) -> T {
+    let trim_quietly = |fresh_since| {
+        let trimmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trim(fresh_since)));
+        if trimmed.is_err() {
+            eprintln!("warning: build trim: the trim failed; the run's result stands");
         }
     };
-    trim_quietly();
+    if on {
+        trim_quietly(None);
+    }
+    let start = std::time::SystemTime::now();
     let out = body();
-    trim_quietly();
+    if on {
+        trim_quietly(Some(start));
+    }
     out
 }
 
@@ -3722,13 +3735,25 @@ pub(crate) mod tests {
     fn the_trim_runs_before_and_after_a_passing_and_a_failing_run() {
         use std::cell::RefCell;
         let log = RefCell::new(Vec::new());
-        let trim = || log.borrow_mut().push("trim");
+        let since = std::cell::Cell::new(Vec::new());
+        let trim = |fresh: Option<std::time::SystemTime>| {
+            log.borrow_mut().push("trim");
+            let mut seen = since.take();
+            seen.push(fresh);
+            since.set(seen);
+        };
+        let before = std::time::SystemTime::now();
         let pass: Result<()> = trimmed_around(true, trim, || {
             log.borrow_mut().push("body");
             Ok(())
         });
         assert!(pass.is_ok());
         assert_eq!(*log.borrow(), ["trim", "body", "trim"]);
+        // The trim at the start keeps by rank alone; the one at the end keeps what the run wrote.
+        let seen = since.take();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].is_none());
+        assert!(seen[1].is_some_and(|t| t >= before));
         log.borrow_mut().clear();
         let fail: Result<()> = trimmed_around(true, trim, || {
             log.borrow_mut().push("body");
@@ -3745,7 +3770,7 @@ pub(crate) mod tests {
             panic!("trim broke");
         }
         let calls = std::cell::Cell::new(0);
-        let panics = || broken_trim(&calls);
+        let panics = |_| broken_trim(&calls);
         assert_eq!(trimmed_around(true, panics, || 7), 7);
         assert_eq!(calls.get(), 2);
         assert_eq!(trimmed_around(false, panics, || 8), 8);
