@@ -1,5 +1,5 @@
 """Refuse Bash commands that bring an app to the front, run an app's program from a shell,
-install graphify's git hooks, or reach the developer's simulators.
+install graphify's git hooks, reach the developer's simulators, or change worktrees by hand.
 
 A CONVENIENCE FOR AGENTS, LIKE signal_guard.py, NOT A BOUNDARY: it catches the slip an agent
 makes. It runs only for agents' tool calls; the developer's own shell never runs it. Each rule
@@ -23,6 +23,18 @@ comes from what the command does:
   `iPhone 17 Pro` or `iPhone 17e` (the device type of `create` aside); `booted` on any
   subcommand that is not read-only, since the booted simulator may be his; `all` for `shutdown`,
   `erase` and `delete`; `unavailable` for `delete`.
+- only through the lane tool: every `wt` (worktrunk) command but the read-only ones, and every
+  `git worktree` command but `list`. Lanes are cut, owned, synced and released through
+  `/Volumes/HyllaBuild/lane-bin/lane`, which runs worktrunk as a child process of its own, not
+  through an agent's shell, and records who owns each lane. Only the developer approves
+  worktrunk's hooks. What passes: `wt list`, `wt config show` and `wt config approvals list`,
+  with any options; `wt --version`; `git worktree list`; and a help form, a command whose words
+  are only subcommand names and `-h` or `--help` (`wt switch --help`, `git worktree add -h`).
+  Any other option in a help form may take `--help` as its value, so that form is refused.
+  worktrunk's global options (`-C`, `--config`, `--config-set`, `-v`, `-y`) and git's (`-C`,
+  `-c`, `--git-dir` and the rest) are read wherever worktrunk or git read them. Any other
+  subcommand, an alias among them, is refused. Words handed in by `xargs` are refused unless the
+  written words already make a `list` or `show`.
 
 A word is judged where the shell runs it: in command position, behind launchers (`env`, `exec`,
 `nohup`, `timeout`, `caffeinate`, `arch`, `xargs` and the like), inside `( )`, `$(...)`,
@@ -46,7 +58,10 @@ WHAT IT DOES NOT SEE:
 - a script that does any of this itself, `osascript ... activate`, `env -S`, `script`, `watch`,
   `launchctl submit`, and graphify's other install commands (`graphify claude install` and the
   rest);
-- a build that runs on a simulator, such as `xcodebuild -destination 'name=iPhone 17 Pro'`.
+- a build that runs on a simulator, such as `xcodebuild -destination 'name=iPhone 17 Pro'`;
+- a git alias that runs `worktree` (`git -c alias.w=worktree w add`, or one in a config file),
+  `git worktree` spelled through a variable, and worktrunk started as `git wt` or under
+  another name.
 """
 
 import json
@@ -61,7 +76,7 @@ from shell_words import (HEREDOC_MARK, SUBST, _body_substitutions, _cut_heredocs
 
 MAX_DEPTH = 6
 # Only a command holding one of these words can break a rule; every other command leaves at once.
-TRIGGER = re.compile(r"(?<![\w-])(?:open|simctl|graphify)(?![\w-])|\.app/")
+TRIGGER = re.compile(r"(?<![\w-])(?:open|simctl|graphify|wt|worktree)(?![\w-])|\.app/")
 BUNDLE_PROGRAM = ".app/contents/macos/"
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "mksh", "yash"})
@@ -107,6 +122,15 @@ HIS_SIMULATORS = frozenset({"iphone 17 pro", "iphone 17e"})
 REACHES_ALL = {"shutdown": {"all"}, "erase": {"all"}, "delete": {"all", "unavailable"}}
 PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
 
+# worktrunk's global options that take a value, read anywhere on its line, as clap reads them.
+WT_VALUES = frozenset({"-C", "--config", "--config-set"})
+# The worktrunk commands that only read, by their leading subcommand words.
+WT_READ_ONLY = (("list",), ("config", "show"), ("config", "approvals", "list"))
+# git's global options that take a value, before its subcommand.
+GIT_VALUES = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                        "--super-prefix", "--list-cmds"})
+HELP = frozenset({"-h", "--help"})
+
 OWN_SIMULATOR = ("Create your own (`xcrun simctl create <name> <device type> <runtime>`) and pass "
                  "its UDID.")
 REFUSED_OPEN = ("Refused: `open` without `-g` brings what it opens to the front, over the "
@@ -132,6 +156,14 @@ REFUSED_UNSPLIT = ("Refused: this command cannot be split into words, so its lau
                    "read (rule: the launch rules). Write it plainly, with every quote closed.")
 REFUSED_PIPED = ("Refused: `{name}` runs commands it reads from a pipe, which cannot be read "
                  "(rule: the launch rules). Write the commands on the line itself.")
+REFUSED_WORKTREE = ("Refused: `{command}` changes worktrees, branches or worktrunk's settings by "
+                    "hand (rule: only through the lane tool). Orch cuts, owns, syncs and releases "
+                    "lanes through the lane tool: `/Volumes/HyllaBuild/lane-bin/lane "
+                    "cut|own|sync|release --as <your board name> ...`; `lane --help` shows the "
+                    "rest, and a builder asks its orch on the piece's card. Only the developer "
+                    "approves worktrunk's hooks (`wt config approvals add`). `wt list`, `wt "
+                    "config show`, `wt config approvals list`, `git worktree list` and `--help` "
+                    "pass.")
 UNJUDGED_FIX = "Write the command plainly, or report the fault on your card."
 
 
@@ -285,7 +317,68 @@ def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict,
     simctl = _simctl_args(name, args)
     if simctl is not None:
         return _simctl_refusal(simctl)
+    if name == "wt":
+        return _wt_refusal(args, fed)
+    if name == "git":
+        return _git_worktree_refusal(args, fed)
     return None
+
+
+def _help_form(words: list[str]) -> bool:
+    """Whether `words` only ask for help: subcommand names and `-h` or `--help`, nothing else.
+    An option of any other kind may take `--help` as its value, so it makes no help form."""
+    return any(w in HELP for w in words) and all(w in HELP or not w.startswith("-")
+                                                 for w in words)
+
+
+def _wt_refusal(args: list[str], fed: bool) -> str | None:
+    """Why a worktrunk command is refused: any but the read-only ones and help."""
+    words, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            words += args[i:]
+            break
+        name, eq, _ = a.partition("=")
+        if name in WT_VALUES and not eq:
+            i += 2
+            continue
+        if not (eq and name in WT_VALUES) and not (a.startswith("-C") and len(a) > 2) \
+                and not re.fullmatch(r"-v+|--verbose|-y|--yes", a):
+            words.append(a)
+        i += 1
+    operands = [w for w in words if not w.startswith("-")]
+    if any(tuple(operands[:len(path)]) == path for path in WT_READ_ONLY):
+        return None
+    if not fed and (_help_form(words) or words in (["-V"], ["--version"])):
+        return None
+    shown = " ".join(["wt", *operands[:3]]) if operands else "wt"
+    return REFUSED_WORKTREE.format(command=shown)
+
+
+def _git_worktree_refusal(args: list[str], fed: bool) -> str | None:
+    """Why a `git worktree` command is refused: any but `list` and help."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in GIT_VALUES:
+            # Read as a subcommand too: an option misread as taking a value must not hide it.
+            if args[i + 1:i + 2] == ["worktree"]:
+                i += 1
+                break
+            i += 2
+        elif a.startswith("-") and a != "--":
+            i += 1
+        else:
+            break
+    if i >= len(args) or args[i] != "worktree":
+        return None
+    rest = args[i + 1:]
+    operands = [w for w in rest if not w.startswith("-")]
+    if operands[:1] == ["list"] or (not fed and (not rest or _help_form(rest))):
+        return None
+    shown = " ".join(["git worktree", *operands[:1]])
+    return REFUSED_WORKTREE.format(command=shown)
 
 
 def _handed_text(words: list[str], name: str, args: list[str], heredocs: dict) -> list[str]:

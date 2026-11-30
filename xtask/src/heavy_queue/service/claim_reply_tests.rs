@@ -48,8 +48,7 @@ fn claim_op(h: &Harness) -> Op {
 
 fn claim_op_as(h: &Harness, holder: &str) -> Op {
     Op::NoticesClaim {
-        credential: h.creds[holder].clone(),
-        holder: holder.into(),
+        from: h.creds[holder].clone(),
     }
 }
 
@@ -90,9 +89,8 @@ fn a_failed_claim_reply_makes_only_that_claim_uncertain() {
     let handed = claim(&h);
     assert_eq!(handed.len(), 1, "{handed:?}");
     let ack = Op::NoticeAck {
-        credential: h.creds["ada"].clone(),
+        from: h.creds["ada"].clone(),
         event: handed[0].event.id.clone(),
-        holder: "ada".into(),
         item: "entry-1".into(),
     };
     assert!(matches!(
@@ -148,9 +146,8 @@ fn a_failed_claim_reply_makes_only_that_claim_uncertain() {
     // Nothing is handed out again, and a report from the client still finds the notice.
     assert!(claim(&h).is_empty());
     let late = Op::NoticeAck {
-        credential: h.creds["ada"].clone(),
+        from: h.creds["ada"].clone(),
         event: record.event.id.clone(),
-        holder: "ada".into(),
         item: "entry-2".into(),
     };
     assert!(matches!(
