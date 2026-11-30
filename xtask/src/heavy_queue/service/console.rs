@@ -1,5 +1,6 @@
-//! The operator console of a running service: local reconciliation of held slot claims, and the
-//! stop and the clear of an operator job.
+//! The operator console of a running service: local reconciliation of held slot claims, the stop
+//! and the clear of an operator job, and the service's own stop, by drain or by force
+//! (`super::quit`).
 //!
 //! It reads commands from the serving process's own input, and only when that input is a
 //! terminal. A redirected or null input turns the console off, with one audit line, so no script or
@@ -34,7 +35,7 @@
 //! lock is never touched, and no process is ever signalled. Every other held claim of such a run
 //! (an unknown claim, an uncertain end, proof that contradicts the record) is refused with its
 //! exact reason and changes nothing; for a claim with no proof at all, that reason names the
-//! attested form below. There is no force. A reconcile cut off between freeing the
+//! attested form below. A reconcile has no force. A reconcile cut off between freeing the
 //! lock and recording it is finished by the next one, which finds the line gone. Every attempt
 //! audits its intent, its evidence and its outcome.
 //!
@@ -229,7 +230,9 @@ use crate::heavy_queue::store::Mine;
 
 const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-run <run id> attest | \
                     stop-job <run id> [attest] | clear-job <run id> [attest] | \
-                    free-lock <lock folder name> attest | help | quit";
+                    free-lock <lock folder name> attest | help | \
+                    quit (drain: admit nothing new, let started runs end, then stop) | \
+                    quit force (stop every started run now, then stop)";
 /// Why a run's slot shows as held when its record gives no reason of its own.
 const NOT_RECORDED_FREE: &str = "its lock is not recorded free";
 /// The reason the audit gives an attested free of a run with no record that can be read when no
@@ -520,41 +523,30 @@ struct Child {
 }
 
 impl Service {
-    /// Blocks on this process's standard input until the operator stops the service; the service
-    /// keeps serving meanwhile. The serving process calls it once [`super::start`] returns, and
-    /// stops the service when it returns. See [`Self::until_stopped`].
-    pub fn until_stopped_on_stdin(&self) -> io::Result<()> {
-        let stdin = io::stdin();
-        let terminal = input_is_terminal(&stdin);
-        self.until_stopped(stdin.lock(), &mut io::stdout(), terminal)
-    }
-
-    /// Returns when the operator stops the service. At a terminal that is the console's end:
-    /// `quit`, or the end of the input; nothing is read after it. An input that is not a
-    /// terminal drives no console, so its end is the stop. An input that cannot be read is an
-    /// error, so `heavy serve` exits non-zero.
-    pub(crate) fn until_stopped(
-        &self,
-        mut input: impl BufRead,
-        output: &mut impl Write,
-        terminal: bool,
-    ) -> io::Result<()> {
-        self.console(&mut input, output, terminal)?;
-        if !terminal {
-            io::copy(&mut input, &mut io::sink())?;
-        }
-        Ok(())
-    }
-
-    /// The console on `input`, answering on `output`; off when `terminal` says `input` is not a
-    /// terminal. A read of the next command that fails ends it with that error, audited.
+    /// [`Shared::console`] of this service.
+    #[cfg(test)]
     pub(crate) fn console(
         &self,
+        input: impl BufRead,
+        output: &mut impl Write,
+        terminal: bool,
+    ) -> io::Result<()> {
+        self.shared.console(input, output, terminal)
+    }
+}
+
+impl Shared {
+    /// The console on `input`, answering on `output`; off when `terminal` says `input` is not a
+    /// terminal. It ends at the end of its input; `quit` begins the drain and `quit force`,
+    /// confirmed, the force quit ([`super::quit`]), and it reads on after either. A read of the
+    /// next command that fails ends it with that error, audited.
+    pub(super) fn console(
+        &self,
         mut input: impl BufRead,
         output: &mut impl Write,
         terminal: bool,
     ) -> io::Result<()> {
-        let shared = &self.shared;
+        let shared = self;
         if !terminal {
             shared.audit.write(
                 "console-off",
@@ -582,7 +574,44 @@ impl Service {
             match words.as_slice() {
                 [] => {}
                 ["help"] => writeln!(output, "{HELP}")?,
-                ["quit" | "exit"] => break "the operator quit".to_string(),
+                ["quit" | "exit"] => {
+                    if shared.begin_drain("the operator quit") {
+                        writeln!(
+                            output,
+                            "draining for a restart: nothing new is admitted or started, and \
+                             every queued run is ended and told"
+                        )?;
+                    } else {
+                        writeln!(output, "{}", shared.quit_line())?;
+                    }
+                }
+                ["quit", "force"] => {
+                    // Before the prompt, so nothing is admitted while it waits.
+                    shared.begin_drain("the operator's force quit");
+                    let Some(preview) = shared.force_preview() else {
+                        writeln!(output, "{}", shared.quit_line())?;
+                        continue;
+                    };
+                    writeln!(output, "{preview}")?;
+                    write!(
+                        output,
+                        "the drain has begun: nothing new is admitted or started; type force \
+                         again to stop them now, anything else lets them end on their own: "
+                    )?;
+                    output.flush()?;
+                    let again = protocol::read_line(&mut input).ok().flatten();
+                    if again.as_deref().map(str::trim) != Some("force") {
+                        shared.audit.write("quit-force-unconfirmed", json!({}));
+                        writeln!(
+                            output,
+                            "quit force: not confirmed; the drain goes on as a plain quit"
+                        )?;
+                        continue;
+                    }
+                    for line in shared.force_quit() {
+                        writeln!(output, "{line}")?;
+                    }
+                }
                 ["held"] => {
                     for line in shared.held_lines() {
                         writeln!(output, "{line}")?;

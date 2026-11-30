@@ -15,6 +15,7 @@ use super::{Action, CommandRunner, Step};
 use crate::gate_checkout;
 use crate::gate_flakes::{self, Judged, RERUNS, Report, TestId};
 use crate::gate_stamp::Rerun;
+use crate::pinned_python::{self, Pinned};
 
 /// Which report a test step writes, so a failed run is read test by test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,13 +78,39 @@ pub(super) fn command(
     args: &[String],
     child_target: Option<&Path>,
 ) -> Result<Command> {
+    command_with(step, args, child_target, &|cwd| {
+        pinned_python::pinned(cwd).cloned()
+    })
+}
+
+/// [`command`], with the pinned CPython of a step that needs it found by `python`. A step that
+/// needs it and has none fails with the refusal: it never falls back to another `python3`.
+fn command_with(
+    step: &Step,
+    args: &[String],
+    child_target: Option<&Path>,
+    python: &dyn Fn(&Path) -> Result<Pinned, String>,
+) -> Result<Command> {
     let Action::Cmd {
-        program, cwd, env, ..
+        program,
+        cwd,
+        env,
+        pinned_python,
+        ..
     } = &step.action
     else {
         bail!("`{}` runs no command", step.label);
     };
-    let mut c = Command::new(program);
+    let mut c = if *pinned_python {
+        let found = python(cwd).map_err(|why| anyhow::anyhow!("`{}`: {why}", step.label))?;
+        let mut c = Command::new(&found.program);
+        if let Some(path) = &found.path {
+            c.env("PATH", path);
+        }
+        c
+    } else {
+        Command::new(program)
+    };
     c.args(args).current_dir(cwd).envs(env.iter().copied());
     if let Some(dir) = target_dir(step, child_target) {
         c.env("CARGO_TARGET_DIR", dir);
@@ -427,8 +454,72 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::Output;
 
-    use super::super::{cmd, in_dir, independent, reported, run_job_steps, run_step, with_env};
+    use super::super::{
+        cmd, in_dir, independent, reported, run_job_steps, run_step, with_env, with_pinned_python,
+    };
     use super::*;
+
+    /// A lint Python step, run by the interpreter `python` finds.
+    fn python_step() -> Step {
+        with_pinned_python(cmd(Path::new("/ws"), "python3", &["-B", "suite_test.py"]))
+    }
+
+    #[test]
+    fn a_pinned_python_step_runs_the_interpreter_found_with_its_folder_first_on_path() {
+        let found = Pinned {
+            program: PathBuf::from("/py/bin/python3.14"),
+            path: Some("/py/bin:/usr/bin".into()),
+        };
+        let step = python_step();
+        let Action::Cmd { args, .. } = &step.action else {
+            unreachable!()
+        };
+        let c = command_with(&step, args, None, &|cwd| {
+            assert_eq!(cwd, Path::new("/ws"));
+            Ok(found.clone())
+        })
+        .unwrap();
+        assert_eq!(c.get_program(), "/py/bin/python3.14");
+        assert_eq!(c.get_args().collect::<Vec<_>>(), ["-B", "suite_test.py"]);
+        assert_eq!(c.get_current_dir(), Some(Path::new("/ws")));
+        let path = c.get_envs().find(|(k, _)| *k == "PATH").map(|(_, v)| v);
+        assert_eq!(path, Some(Some(std::ffi::OsStr::new("/py/bin:/usr/bin"))));
+        // A PATH that already finds it first is left as the child inherits it.
+        let c = command_with(&step, args, None, &|_| {
+            Ok(Pinned {
+                path: None,
+                ..found.clone()
+            })
+        })
+        .unwrap();
+        assert_eq!(c.get_program(), "/py/bin/python3.14");
+        assert!(c.get_envs().all(|(k, _)| k != "PATH"));
+    }
+
+    #[test]
+    fn a_pinned_python_step_with_no_interpreter_fails_with_the_refusal() {
+        let step = python_step();
+        let Action::Cmd { args, .. } = &step.action else {
+            unreachable!()
+        };
+        let err = command_with(&step, args, None, &|_| {
+            Err("no CPython 3.14.10 found; install CPython 3.14.10".to_owned())
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("3.14.10"), "{err}");
+        assert!(err.contains("python3 -B suite_test.py"), "{err}");
+    }
+
+    #[test]
+    fn a_step_without_the_pin_never_looks_for_it() {
+        let step = cmd(Path::new("/ws"), "cargo", &["check"]);
+        let Action::Cmd { args, .. } = &step.action else {
+            unreachable!()
+        };
+        let c = command_with(&step, args, None, &|_| panic!("looked for the pin")).unwrap();
+        assert_eq!(c.get_program(), "cargo");
+    }
 
     const BIN: &str = "hylla-ingest::reingest_parity";
     const TIMEOUT: &str = "test timeout";

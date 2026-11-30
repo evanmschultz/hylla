@@ -120,6 +120,7 @@ mod licences;
 mod no_fonts;
 mod object_prune;
 mod owned_pins;
+mod pinned_python;
 mod reclaim;
 mod scratch;
 mod size;

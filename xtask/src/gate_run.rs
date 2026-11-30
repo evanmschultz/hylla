@@ -1270,6 +1270,16 @@ fn tool(root: &Path, program: &str, args: &[&str]) -> String {
     }
 }
 
+/// The version of the CPython the lint steps run: the same interpreter
+/// ([`crate::pinned_python`]), so the digest names what ran. With none found it is one fixed
+/// marker, so the digest never holds the refusal's list of places.
+fn python_version(root: &Path) -> String {
+    match crate::pinned_python::pinned(root) {
+        Ok(found) => tool(root, &found.program.to_string_lossy(), &["-V"]),
+        Err(_) => "no pinned CPython".to_owned(),
+    }
+}
+
 fn file_digest(root: &Path, rel: &str) -> String {
     std::fs::read(root.join(rel)).map_or_else(|e| format!("missing: {e}"), |b| digest(&b))
 }
@@ -1314,10 +1324,7 @@ fn inputs(root: &Path) -> BTreeMap<String, String> {
     BTreeMap::from([
         ("rust".to_owned(), digest(rust.as_bytes())),
         ("node".to_owned(), digest(node.as_bytes())),
-        (
-            "python".to_owned(),
-            digest(tool(root, "python3", &["-V"]).as_bytes()),
-        ),
+        ("python".to_owned(), digest(python_version(root).as_bytes())),
         ("cargo-lock".to_owned(), file_digest(root, "Cargo.lock")),
         (
             "pnpm-lock".to_owned(),
