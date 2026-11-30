@@ -40,7 +40,7 @@ pub const DENY_MANIFESTS: &[&str] = &[
 ];
 /// The vitest projects `frontend-unit` runs.
 pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
-/// The packages the hosted `test` job runs, as `gate-plan --github-output` writes them: names
+/// The packages the `test` job runs, as [`gate_map::test_packages`] names them: names
 /// separated by spaces, or `--workspace`. Unset or empty runs the whole workspace, so a missing
 /// selection never narrows a run.
 pub const TEST_PACKAGES_ENV: &str = "XTASK_CI_TEST_PACKAGES";
@@ -319,9 +319,8 @@ pub const JOBS: &[Job] = &[
         per_push: true,
         tools: E2E_TOOLS,
     },
-    // By name only: every other night, on dispatch, and called by the release before it
-    // publishes. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per
-    // batch.
+    // By name only. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once
+    // per batch.
     Job {
         name: E2E_FULL,
         host: Host::Any,
@@ -341,7 +340,7 @@ pub const JOBS: &[Job] = &[
             },
         ],
     },
-    // By name only: a merge into main runs it, and a local run would only build.
+    // By name only: it only builds; no hosted job runs it.
     Job {
         name: CACHE_WARM,
         host: Host::Any,
@@ -352,9 +351,9 @@ pub const JOBS: &[Job] = &[
 
 /// The build-only job on main.
 pub const CACHE_WARM: &str = "cache-warm";
-/// The hosted browser tier on a pull request: one WebKit project.
+/// The per-push browser job: one WebKit project.
 pub const E2E: &str = "e2e";
-/// The whole browser matrix: every other night, on dispatch, and before a release publishes.
+/// The whole browser matrix, run by name.
 pub const E2E_FULL: &str = "e2e-full";
 /// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright
 /// refuses an exact name no project carries ("Project(s) … not found"), while a wildcard runs
@@ -556,7 +555,7 @@ fn frontend_unit_steps(
         .collect()
 }
 
-/// The script the hosted e2e job mirrors without the pnpm indirection.
+/// The script the e2e jobs mirror without the pnpm indirection.
 const E2E_SCRIPT: &str = "test:e2e";
 /// Where the Playwright config lists the binaries it builds before any server starts.
 const E2E_BINS: &str = "app/tests/e2e-bins.ts";
@@ -705,10 +704,10 @@ fn e2e_bins_problems(src: &str) -> Vec<String> {
     out
 }
 
-/// The hosted e2e jobs and the warm build against what the app declares: the full job against
+/// The e2e jobs and the warm build against what the app declares: the full job against
 /// `pnpm test:e2e`'s script, the pull request's project against the Playwright config, and the
 /// warm build against the config's builds. In `ci-job lint`, because a change to
-/// any of these files is front end, which runs no xtask test locally or on the pull request.
+/// any of these files is front end, which runs no xtask test.
 pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let script = std::fs::read_to_string(root.join("app/package.json"))
@@ -1020,7 +1019,7 @@ fn bans_files(root: &Path) -> Result<()> {
 
 /// Lint's whole-workspace clippy. The local gate runs `lint` without it
 /// ([`LINT_NO_CLIPPY`]) and runs the same clippy as its own `clippy` tier only when the change
-/// reaches a workspace package; hosted CI runs it always.
+/// reaches a workspace package; `ci-job lint` run by name keeps it.
 const WORKSPACE_CLIPPY: &[&str] = &[
     "clippy",
     "--all-targets",
@@ -2811,9 +2810,9 @@ fn release_check(root: &Path, keep_going: bool) -> Result<()> {
 type Partition = (Vec<&'static Job>, Vec<(&'static Job, String)>);
 
 /// The per-push jobs the gate map's plan runs, and the rest with why. A per-push job the map does
-/// not select ([`gate_map::NOT_MAPPED`]) always runs, as it does on a pull request.
+/// not select ([`gate_map::NOT_MAPPED`]) always runs.
 fn partition(plan: &gate_map::Plan) -> Partition {
-    let hosted = gate_map::hosted_selection(plan);
+    let hosted = gate_map::job_selection(plan);
     let mut run = Vec::new();
     let mut skip = Vec::new();
     for j in per_push_jobs() {
@@ -5930,7 +5929,7 @@ pub(crate) mod tests {
     }
 
     /// The local gate's lint drops exactly lint's whole-workspace clippy and rustdoc check, which
-    /// it runs over the reached packages instead; hosted CI's lint keeps both.
+    /// it runs over the reached packages instead; `ci-job lint` keeps both.
     #[test]
     fn lint_no_clippy_drops_only_the_workspace_clippy_and_doc() {
         let all = steps(job("lint").unwrap(), &root());
@@ -5950,7 +5949,7 @@ pub(crate) mod tests {
             ]
             .iter()
             .collect::<Vec<_>>(),
-            "the hosted lint job must keep its workspace clippy and its workspace rustdoc check"
+            "ci-job lint must keep its workspace clippy and its workspace rustdoc check"
         );
         let kept = all.iter().filter(|s| !is_workspace_build(s)).count();
         assert_eq!(kept + 2, all.len());
