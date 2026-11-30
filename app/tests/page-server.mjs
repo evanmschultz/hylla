@@ -1,13 +1,19 @@
 import { spawn } from "node:child_process";
-import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const STDERR_BYTES = 16_384;
 
-/** Writes beside `file`, then renames into place, so a reader never sees half of it. */
+/**
+ * Writes beside `file`, then renames into place, so a reader never sees half of it.
+ * Its folder is made first: Playwright empties its output folder before the web
+ * servers start, and the runner stops only on this file.
+ */
 function saveWhole(file, text) {
   const partial = `${file}.${process.pid}.partial`;
   try {
+    mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(partial, text);
     renameSync(partial, file);
   } catch (failure) {

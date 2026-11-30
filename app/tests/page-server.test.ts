@@ -159,6 +159,17 @@ it("says so, exits non-zero and leaves no partial file when saving the cause fai
   expect(readdirSync(parent)).toEqual([path.basename(blocked)]);
 });
 
+it("saves the cause when its folder does not exist yet", () => {
+  const dir = ownDir("hylla-page-folder-");
+  const cause = path.join(dir, "emptied-output", "failure.json");
+  const result = owner("exit", cause);
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).not.toContain("could not save server failure");
+  expect(JSON.parse(readFileSync(cause, "utf8")).message).toContain(
+    "page server",
+  );
+});
+
 it.each([
   "graceful",
   "graceful-int",

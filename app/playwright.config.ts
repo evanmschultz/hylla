@@ -99,7 +99,7 @@ const DEVSERVER_ADDR = `127.0.0.1:${DEVSERVER_PORT}`;
 process.env.HYLLA_FE_API_ADDR = DEVSERVER_ADDR;
 
 /**
- * The page origin, for specs that spawn their OWN devserver (Em4f, DL-118) and
+ * The page origin, for specs that spawn their OWN devserver (Em4f) and
  * must therefore widen its CORS allowlist themselves — the bin's undeclared
  * allowlist is the pinned :1420 pair and refuses mutating requests from
  * anywhere else.
@@ -234,7 +234,7 @@ process.env.XTASK_E2E_PAGE_SERVER_FAILURE = pageServerFailure;
 
 /**
  * The one folder the devserver treats as open, as the desktop treats a folder
- * the person opened: a new attachment anywhere else is refused (DL-520), so
+ * the person opened: a new attachment anywhere else is refused, so
  * a spec that adds files makes its projects in here. In the system's temporary
  * folder, under a parent of this checkout's own, so the sweep below never
  * reaches a folder another checkout's live run is using

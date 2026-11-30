@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  PAGE_SERVER_READ_TRIES,
   stopPageServerWatches,
   watchPageServerFailure,
   watchPageServerForRun,
@@ -58,11 +59,14 @@ it("interrupts this runner once, naming the cause, when the failure file appears
   expect(report.mock.calls[0][0]).not.toContain("\n");
 });
 
-it("refuses to start over a failure file already there, and leaves it", () => {
+it("refuses to start over a failure file already there, names its cause, and leaves it", () => {
   const file = failurePath();
   writeFileSync(file, JSON.stringify({ message: "an earlier cause" }));
   const interrupt = vi.fn();
   expect(() => watchPageServerFailure(file, { interrupt })).toThrow(file);
+  expect(() => watchPageServerFailure(file, { interrupt })).toThrow(
+    "an earlier cause",
+  );
   expect(existsSync(file)).toBe(true);
   expect(interrupt).not.toHaveBeenCalled();
 });
@@ -101,12 +105,15 @@ it("an old watch stopped again leaves a newer watch on its file known and runnin
 it("a run's watch ends the one an earlier run left, and its stop ends its own", async () => {
   const file = failurePath();
   const earlier = watch(file);
-  const stop = watchPageServerForRun(file);
+  // A spy, so a broken stop interrupts nothing but the spy.
+  const interrupt = vi.fn();
+  const stop = watchPageServerForRun(file, { interrupt, intervalMs: 10 });
   stop();
   writeFileSync(file, JSON.stringify({ message: "late" }));
-  await tick(400);
+  await tick(100);
   expect(earlier.interrupt).not.toHaveBeenCalled();
-  expect(() => watchPageServerForRun(file)).toThrow(file);
+  expect(interrupt).not.toHaveBeenCalled();
+  expect(() => watchPageServerForRun(file, { interrupt })).toThrow(file);
 });
 
 it("fires nothing after the run's teardown stops every watch", async () => {
@@ -134,6 +141,39 @@ it.each([
   expect(report).toHaveBeenCalledTimes(1);
   expect(report.mock.calls[0][0]).toContain("unreadable");
   expect(report.mock.calls[0][0]).toContain(file);
+});
+
+it("takes one failed read for a passing fault, not for the page server's failure", async () => {
+  const file = failurePath();
+  const interrupt = vi.fn();
+  const report = vi.fn();
+  let reads = 0;
+  const read = vi.fn(() => {
+    reads += 1;
+    if (reads === 1)
+      throw Object.assign(new Error("too many open files"), { code: "EMFILE" });
+    return JSON.stringify({ message: "the real cause" });
+  });
+  watches.push(
+    watchPageServerFailure(file, { interrupt, report, intervalMs: 10, read }),
+  );
+  await vi.waitFor(() => expect(interrupt).toHaveBeenCalledTimes(1));
+  expect(report.mock.calls[0][0]).toContain("the real cause");
+});
+
+it("takes a file that keeps failing to read as there but unreadable", async () => {
+  const file = failurePath();
+  const interrupt = vi.fn();
+  const report = vi.fn();
+  const read = vi.fn((): string => {
+    throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+  });
+  watches.push(
+    watchPageServerFailure(file, { interrupt, report, intervalMs: 10, read }),
+  );
+  await vi.waitFor(() => expect(interrupt).toHaveBeenCalledTimes(1));
+  expect(read).toHaveBeenCalledTimes(PAGE_SERVER_READ_TRIES);
+  expect(report.mock.calls[0][0]).toContain("unreadable");
 });
 
 it("holds no process open: a process running only the watch exits", () => {

@@ -4,7 +4,12 @@ import { fileURLToPath } from "node:url";
 import { ARMED_LINE, ARMED_VAR, DECLARE_VAR } from "../e2e-failure-evidence";
 import { CUT_AT, CUT_HEAD } from "../fixtures/protocol-capture/cut-message";
 import { nestedEnv } from "../nested-runner";
-import { spawnOwned, stopOwnedProcess, withinBound } from "../owned-process";
+import {
+  NESTED_PLAYWRIGHT_STOP_WAIT_MS,
+  spawnOwned,
+  stopOwnedProcess,
+  withinBound,
+} from "../owned-process";
 import { expect, type TestInfo, test } from "./protocol-capture";
 
 /**
@@ -75,21 +80,18 @@ async function runProbes(info: TestInfo, declared: "0" | "1") {
   // This run's own arming must not reach the probes: they arm from their declaration alone.
   delete env[ARMED_VAR];
   delete env.DEBUG;
-  const child = spawnOwned(
+  const probes = spawnOwned(
     process.execPath,
     [cli, "test", "-c", "tests/fixtures/protocol-capture/capture.config.ts"],
     { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] },
+    { stopWaitMs: NESTED_PLAYWRIGHT_STOP_WAIT_MS },
   );
-  child.stdout?.on("data", (bytes) => lines.push(String(bytes)));
-  child.stderr?.on("data", (bytes) => lines.push(String(bytes)));
-  const exited = new Promise<unknown>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", resolve);
-  });
+  probes.child.stdout?.on("data", (bytes) => lines.push(String(bytes)));
+  probes.child.stderr?.on("data", (bytes) => lines.push(String(bytes)));
   try {
-    await withinBound(exited, 150_000, "protocol capture probes");
+    await withinBound(probes.ended, 150_000, "protocol capture probes");
   } finally {
-    await stopOwnedProcess(child, exited);
+    await stopOwnedProcess(probes);
   }
   const text = lines.join("");
   expect(existsSync(report), `the probe run wrote no report:\n${text}`).toBe(

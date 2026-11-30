@@ -1,9 +1,13 @@
-import type { ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { FixtureBoundExpired, fixtureFailure } from "../fixture-bound";
-import { spawnOwned, stopOwnedProcess, withinBound } from "../owned-process";
+import {
+  type OwnedProcess,
+  spawnOwned,
+  stopOwnedProcess,
+  withinBound,
+} from "../owned-process";
 import { warmPhoneVite } from "../vite-warm-entry";
 
 let owned: ReturnType<typeof launchPhoneVite> | null = null;
@@ -37,12 +41,10 @@ export function launchPhoneVite(app: string): {
 } {
   const controller = new AbortController();
   const { signal } = controller;
-  let vite: ChildProcess | undefined;
-  let exited: Promise<void> | undefined;
+  let vite: OwnedProcess | undefined;
   let cleanup: Promise<void> | undefined;
   const close = () => {
-    cleanup ??=
-      vite && exited ? stopOwnedProcess(vite, exited) : Promise.resolve();
+    cleanup ??= vite ? stopOwnedProcess(vite) : Promise.resolve();
     return cleanup;
   };
   const origin = (async () => {
@@ -59,23 +61,22 @@ export function launchPhoneVite(app: string): {
       { cwd: app, stdio: ["ignore", "pipe", "pipe"] },
     );
     const log: string[] = [];
-    let spawnError: Error | undefined;
-    vite.stdout?.on("data", (bytes) => log.push(String(bytes)));
-    vite.stderr?.on("data", (bytes) => log.push(String(bytes)));
-    vite.once("error", (error) => {
-      spawnError = error;
-    });
-    const child = vite;
-    exited = new Promise<void>((resolve) =>
-      child.once("close", () => resolve()),
+    vite.child.stdout?.on("data", (bytes) => log.push(String(bytes)));
+    vite.child.stderr?.on("data", (bytes) => log.push(String(bytes)));
+    let ended: Error | undefined;
+    vite.ended.then(
+      (end) => {
+        ended = new Error(`Vite exited ${end.code}/${end.signal}`);
+      },
+      (error: Error) => {
+        ended = error;
+      },
     );
     try {
       const deadline = Date.now() + 60_000;
       for (;;) {
         signal.throwIfAborted();
-        if (spawnError) throw spawnError;
-        if (vite.exitCode !== null || vite.signalCode !== null)
-          throw new Error(`Vite exited ${vite.exitCode}/${vite.signalCode}`);
+        if (ended) throw ended;
         const remaining = deadline - Date.now();
         if (remaining <= 0)
           throw new FixtureBoundExpired(
