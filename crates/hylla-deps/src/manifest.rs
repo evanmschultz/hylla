@@ -44,7 +44,7 @@ pub struct LockedDep {
 ///
 /// This is the WITHIN-CORPUS transitive graph the lockfile ALREADY encodes
 /// (Cargo.lock's per-`[[package]]` `dependencies` array) — no registry fetch,
-/// no dependency-repo clone (RM9 stays deferred): every endpoint is a package
+/// no dependency-repo clone: every endpoint is a package
 /// the SAME lockfile pins. Feeds the `depends_on` materialization in
 /// [`crate::nav`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +87,38 @@ pub enum ManifestError {
         /// What the line lacked.
         detail: String,
     },
+    /// A YAML lockfile broke YAML's own grammar at `line` (1-based).
+    #[error("{format} is not valid YAML at line {line}: {detail}")]
+    InvalidYaml {
+        /// The lockfile format, e.g. `"pnpm-lock.yaml"`.
+        format: &'static str,
+        /// 1-based line number.
+        line: usize,
+        /// What was wrong there.
+        detail: String,
+    },
+    /// A YAML lockfile used a YAML construct the reader does not read (an
+    /// anchor, an alias, a tag, a block scalar), at `line` (1-based).
+    #[error("{format} uses a YAML {construct} at line {line}, which is not read")]
+    UnsupportedYaml {
+        /// The lockfile format, e.g. `"pnpm-lock.yaml"`.
+        format: &'static str,
+        /// 1-based line number.
+        line: usize,
+        /// The construct, e.g. `"anchor"`.
+        construct: &'static str,
+    },
+    /// A lockfile declared a format version its reader does not read.
+    #[error("{format} lockfileVersion {version} is not a version this reader reads")]
+    UnsupportedLockVersion {
+        /// The lockfile format, e.g. `"pnpm-lock.yaml"`.
+        format: &'static str,
+        /// The version the lockfile declared.
+        version: String,
+    },
+    /// bage's YAML parser returned no tree.
+    #[error("YAML parser failed: {0}")]
+    YamlParser(#[from] bage::parser::ParseError),
 }
 
 /// Parses one ecosystem's manifest and lockfile into the plain
@@ -113,7 +145,7 @@ pub trait ManifestParser: Send + Sync {
 
     /// Parses the lockfile's INTERNAL dependency edges — which locked package
     /// lists which other locked package — for the within-corpus `depends_on`
-    /// graph ([`crate::nav`], S4).
+    /// graph ([`crate::nav`]).
     ///
     /// Default is EMPTY, never fabricated: an ecosystem whose lockfile shape
     /// this crate does not yet walk for edges (npm/go — their resolved

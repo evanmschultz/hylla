@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_deps::{
     CargoManifestParser, DepGraphReport, GoManifestParser, ManifestError, ManifestParser,
-    NpmManifestParser, PoetryManifestParser, YarnManifestParser, build_dependency_graph,
+    NpmManifestParser, PnpmManifestParser, PoetryManifestParser, YarnManifestParser,
+    build_dependency_graph,
 };
 use hylla_model::{
     ArtifactRef, Edge, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
@@ -58,15 +59,15 @@ pub(crate) fn is_lockfile_name(name: &str) -> bool {
 /// WITHIN-CORPUS dependency graph, or `None` when this crate has no edge
 /// parser for it yet.
 ///
-/// `Pnpm` (`pnpm-lock.yaml`) is YAML with no parser here — its `build.Lockfile`
-/// node is still minted, but no `deps.Package`/`depends_on` graph is
-/// materialized (an honest "no within-corpus graph extracted", never a
-/// fabricated one). `Npm`'s and `Go`'s parsers walk no intra-lock edges —
-/// `go.sum` records none — so they yield package nodes with zero edges.
+/// Every lockfile in [`LOCKFILES`] has one. `Pnpm` (`pnpm-lock.yaml`) is read
+/// under the `npm` ecosystem, as `Yarn` is, since both install from the npm
+/// registry. `Npm`'s and `Go`'s parsers walk no intra-lock edges — `go.sum`
+/// records none — so they yield package nodes with zero edges.
 fn dependency_parser(ecosystem: &str) -> Option<Box<dyn ManifestParser>> {
     match ecosystem {
         "Cargo" => Some(Box::new(CargoManifestParser)),
         "Npm" => Some(Box::new(NpmManifestParser)),
+        "Pnpm" => Some(Box::new(PnpmManifestParser)),
         "Yarn" => Some(Box::new(YarnManifestParser)),
         "Go" => Some(Box::new(GoManifestParser)),
         "Poetry" => Some(Box::new(PoetryManifestParser)),
@@ -102,8 +103,8 @@ pub enum LockfileError {
         source: LocatorError,
     },
     /// A recognized lockfile's dependency surface was malformed (not
-    /// well-formed TOML/JSON) — surfaced typed rather than silently yielding a
-    /// zero-edge graph for a corrupt file (NO SILENT CAPS).
+    /// well-formed TOML, JSON or YAML) — surfaced typed rather than silently
+    /// yielding a zero-edge graph for a corrupt file (NO SILENT CAPS).
     #[error("parse dependency graph for {path}: {source}")]
     Manifest {
         path: Utf8PathBuf,
@@ -624,6 +625,13 @@ mod tests {
         assert_eq!(ecosystem_for("Cargo.toml"), None);
         assert_eq!(ecosystem_for("go.mod"), None);
         assert_eq!(ecosystem_for("pyproject.toml"), None);
+    }
+
+    #[test]
+    fn pnpm_lockfile_has_a_dependency_parser_under_npm() {
+        let ecosystem = ecosystem_for("pnpm-lock.yaml").expect("pnpm-lock.yaml is a lockfile");
+        let parser = dependency_parser(ecosystem).expect("pnpm-lock.yaml has a parser");
+        assert_eq!(parser.ecosystem(), "npm");
     }
 
     /// This surface reads only the exact names in [`LOCKFILES`], so it can
