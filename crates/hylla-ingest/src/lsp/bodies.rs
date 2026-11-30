@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use bage::lsp::{Client, SymbolLocation};
+use bage::lsp::{Client, LspError, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -30,7 +30,7 @@ use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
-use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
+use crate::lsp::symbols::{self, Ask, ByLanguage, ContainmentDepth, OnRefusal, Plan, SymbolError};
 use crate::report::{DeclaredBodyGap, DeclaredBodyGapReason};
 
 /// Provenance of every edge this pass builds: the server's go-to-definition.
@@ -115,6 +115,9 @@ impl DeclaredBodyEdges {
     }
 }
 
+/// The pass's name in its progress lines and failures.
+const PASS: &str = "declared bodies";
+
 /// One definition the server named for a queried declaration.
 struct Answer {
     of: NodeId,
@@ -123,7 +126,8 @@ struct Answer {
 }
 
 /// Asks each session where every body-less container declaration of its
-/// language is defined, and links each to the file or declaration named.
+/// language is defined, and links each to the file or declaration named. Up
+/// to `in_flight` questions are outstanding on each server at once.
 ///
 /// `edges` is the candidate's containment so far: a container that is the
 /// source of a `contains` edge has a body of its own and is not asked.
@@ -135,6 +139,7 @@ pub async fn build(
     sessions: &mut LspSessions,
     root: &Utf8Path,
     parallelism: NonZeroUsize,
+    in_flight: NonZeroUsize,
     units: &EmbeddingUnits,
     documents: &Documents,
     ready: &Arc<ReadyGates>,
@@ -170,7 +175,14 @@ pub async fn build(
                 let Some(plan) = queries.get(scope.language()) else {
                     return Ok(Vec::new());
                 };
-                definitions(client, &absolute, scope, &plan.within(scope), &ready)
+                definitions(
+                    client,
+                    &absolute,
+                    scope,
+                    &plan.within(scope),
+                    &ready,
+                    in_flight,
+                )
             })
             .await
     };
@@ -283,48 +295,51 @@ fn ask_only_the_bodyless(by_language: &mut ByLanguage, edges: &[Edge]) {
     }
 }
 
-/// Runs on the blocking pool: gate, then one definition query per declaration.
+/// Runs on the blocking pool: gate, then every declaration's definition, up to
+/// `in_flight` at once.
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
     scope: &SessionScope,
     plan: &Plan,
     ready: &ReadyGates,
+    in_flight: NonZeroUsize,
 ) -> Result<Vec<Answer>, PassFailure> {
     let Some(first) = plan.queries.first() else {
         return Ok(Vec::new());
     };
     ready.wait(scope, client, root, Some(&first.probe()))?;
-    let mut found = Vec::new();
-    let mut progress =
-        symbols::QueryProgress::new("declared bodies", scope.label(), plan.queries.len());
-    for query in &plan.queries {
-        progress.tick();
-        // The position is a body-less declaration's own name in the project,
-        // which a loaded server always resolves to itself at least; a refusal
-        // there is a wrong position or a broken server, so it fails the pass.
-        for at in client
-            .definition(
-                root.join(&query.path).as_str(),
-                query.document.text(),
-                query.line,
-                query.character,
-            )
-            .map_err(PassFailure::asked_at(
-                "declared bodies",
-                &query.path,
-                query.line,
-                query.character,
-            ))?
-        {
-            found.push(Answer {
+    let mut progress = symbols::QueryProgress::new(PASS, scope.label(), plan.queries.len());
+    answers(&plan.queries, in_flight, &mut progress, |chunk| {
+        symbols::definition_many(client, root, chunk, in_flight)
+    })
+}
+
+/// Asks about every query in chunks through `send` and pairs each definition
+/// named with the declaration it answers.
+///
+/// The position is a body-less declaration's own name in the project, which a
+/// loaded server always resolves to itself at least; a refusal there is a
+/// wrong position or a broken server, so it fails the pass.
+fn answers(
+    queries: &[symbols::Query],
+    in_flight: NonZeroUsize,
+    progress: &mut symbols::QueryProgress<'_>,
+    send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>>,
+) -> Result<Vec<Answer>, PassFailure> {
+    let asks: Vec<Ask<'_>> = queries.iter().map(symbols::Query::ask).collect();
+    let found = symbols::ask_in_chunks(PASS, &asks, in_flight, OnRefusal::Fail, progress, send)?;
+    Ok(queries
+        .iter()
+        .zip(found)
+        .flat_map(|(query, found)| {
+            found.into_iter().map(|at| Answer {
                 of: query.node.clone(),
                 of_path: query.path.clone(),
                 at,
-            });
-        }
-    }
-    Ok(found)
+            })
+        })
+        .collect())
 }
 
 /// Whether a definition range spans the whole file: the server naming a FILE
@@ -445,6 +460,75 @@ mod tests {
             ]
         );
         assert!(DeclaredBodyEdges::default().gaps().is_empty());
+    }
+
+    /// Every definition is paired with the declaration that asked, across
+    /// chunks; a refusal at ask 5 fails the pass naming that ask, and no ask
+    /// of the chunk after it is sent.
+    #[test]
+    fn answers_pair_by_ask_and_a_refusal_stops_before_the_next_chunk() {
+        let artifact = ArtifactRef::new("example/bodies", "main").expect("artifact");
+        let document = Arc::new(crate::lsp::documents::Document::new(
+            (0..10).map(|n| format!("mod m{n};\n")).collect(),
+        ));
+        let queries: Vec<symbols::Query> = (0..10u32)
+            .map(|n| symbols::Query {
+                node: hylla_model::NodeIdBuilder::new(&artifact)
+                    .segment(format!("m{n}"))
+                    .build(),
+                path: "src/lib.rs".into(),
+                document: Arc::clone(&document),
+                line: n,
+                character: 4,
+                start: u64::from(n) * 8,
+                end: u64::from(n) * 8 + 7,
+            })
+            .collect();
+        let four = NonZeroUsize::new(4).expect("nonzero");
+        let body = |line: u32| SymbolLocation {
+            path: format!("/root/src/m{line}.rs"),
+            start_line: 0,
+            start_char: 0,
+            end_line: 1,
+            end_char: 0,
+        };
+
+        let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
+        let found = answers(&queries, four, &mut progress, |chunk| {
+            chunk.iter().map(|ask| Ok(vec![body(ask.line)])).collect()
+        })
+        .expect("every ask answered");
+        assert_eq!(found.len(), 10);
+        for (n, answer) in found.iter().enumerate() {
+            assert_eq!(answer.of, queries[n].node);
+            assert_eq!(answer.at.path, format!("/root/src/m{n}.rs"));
+        }
+
+        let mut sent = Vec::new();
+        let failure = answers(&queries, four, &mut progress, |chunk| {
+            chunk
+                .iter()
+                .map(|ask| {
+                    sent.push(ask.line);
+                    if ask.line == 5 {
+                        Err(LspError::Refused {
+                            method: "textDocument/definition".to_owned(),
+                            code: Some(0),
+                            message: "no identifier found".to_owned(),
+                        })
+                    } else {
+                        Ok(vec![body(ask.line)])
+                    }
+                })
+                .collect()
+        })
+        .err()
+        .expect("the refusal fails the pass");
+        assert!(
+            matches!(&failure, PassFailure::Refused { pass: PASS, line: 5, .. }),
+            "{failure:?}"
+        );
+        assert_eq!(sent, (0..8).collect::<Vec<_>>(), "chunk three is never sent");
     }
 
     #[test]

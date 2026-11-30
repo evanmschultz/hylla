@@ -248,7 +248,7 @@ where
     /// version. Raised BEFORE any walking/building/writing, so a rejected
     /// re-ingest never has a partial side effect to clean up.
     #[error(
-        "re-ingest rejected: version {attempted} is not forward of the artifact's current version {current} (forward-only ingest, SPEC §3.1.13/§3.7)"
+        "re-ingest rejected: version {attempted} is not forward of the artifact's current version {current} (forward-only ingest)"
     )]
     NotForward {
         /// The version this call attempted to ingest at.
@@ -273,7 +273,7 @@ where
     /// stale meta can never let a same-band re-ingest rewrite graph content in
     /// place.
     #[error(
-        "ingest rejected: snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; working-band or negative snapshots carry no committed identity at the ingest entry, DL-66/M-D1b)"
+        "ingest rejected: snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; working-band or negative snapshots carry no committed identity at the ingest entry)"
     )]
     NonCommittedSnapshot {
         /// The non-committed snapshot value the call attempted to ingest at.
@@ -2634,6 +2634,7 @@ where
                 lease.sessions(),
                 &root,
                 parallelism,
+                in_flight,
                 &self.embedding_units,
                 &documents,
                 &ready,

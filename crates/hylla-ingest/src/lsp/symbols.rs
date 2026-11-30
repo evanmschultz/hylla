@@ -7,13 +7,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use bage::lsp::{Client, LspError, PositionQuery, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{Edge, EdgeFamily, Node, NodeCore, NodeId};
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::Probe;
+use crate::lsp::ready::{PassFailure, Probe};
 use crate::source::SourceTree;
 
 /// The declared nodes of a language could not be gathered.
@@ -75,6 +76,16 @@ impl Query {
         Probe {
             path: self.path.clone(),
             document: Arc::clone(&self.document),
+            line: self.line,
+            character: self.character,
+        }
+    }
+
+    /// The query's own position, as a batched pass sends it.
+    pub(crate) fn ask(&self) -> Ask<'_> {
+        Ask {
+            path: &self.path,
+            text: self.document.text(),
             line: self.line,
             character: self.character,
         }
@@ -303,9 +314,9 @@ pub(crate) fn chunk_len(total: usize, in_flight: std::num::NonZeroUsize) -> usiz
     total.div_ceil(PROGRESS_REPORTS).max(in_flight.get())
 }
 
-/// A server pass asks one question per declaration, serially per server, so
-/// on a large tree it runs for hours; this reports how far it has got at each
-/// twentieth of its queries, which is what separates slow from stuck.
+/// A server pass asks one question per declaration, so on a large tree it runs
+/// for a long time; this reports how far it has got at each twentieth of its
+/// queries, which is what separates slow from stuck.
 pub(crate) struct QueryProgress<'a> {
     pass: &'static str,
     language: &'a str,
@@ -350,6 +361,111 @@ fn milestone_crossed(done: usize, total: usize) -> bool {
     }
     let bucket = |n: usize| n * PROGRESS_REPORTS / total;
     done == total || bucket(done) != bucket(done - 1)
+}
+
+/// One position a pass asks its server about, root-relative.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ask<'a> {
+    pub(crate) path: &'a Utf8Path,
+    /// The file's text, as the server is sent it.
+    pub(crate) text: &'a str,
+    pub(crate) line: u32,
+    pub(crate) character: u32,
+}
+
+/// What a ready server's refusal of one ask means to its pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnRefusal {
+    /// The position must resolve, so a refusal is a wrong position or a broken
+    /// server: it fails the pass, naming where it was asked.
+    Fail,
+    /// The server's own word that it cannot follow the name (gopls refuses a
+    /// package it cannot find): an empty answer, so the use is reported
+    /// unresolved.
+    Empty,
+}
+
+/// One answer per ask, in the order asked, or the failure that stopped the
+/// pass.
+pub(crate) type Answers<T> = Result<Vec<Vec<T>>, PassFailure>;
+
+/// Sends `asks` a chunk at a time through `send`, which keeps up to its own
+/// in-flight count outstanding on the server, and returns one answer per ask
+/// in the order asked.
+///
+/// Each chunk is checked before the next is sent: the first failure in ask
+/// order within it stops the pass, named by [`PassFailure::asked_at`], and no
+/// ask of a later chunk goes out. The rest of the failing chunk may already
+/// have been sent, since a batch does not stop at a failed answer. A refusal
+/// is read per answer, as `on_refusal` says.
+pub(crate) fn ask_in_chunks<T>(
+    pass: &'static str,
+    asks: &[Ask<'_>],
+    in_flight: std::num::NonZeroUsize,
+    on_refusal: OnRefusal,
+    progress: &mut QueryProgress<'_>,
+    mut send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<T>, LspError>>,
+) -> Answers<T> {
+    let mut answers = Vec::with_capacity(asks.len());
+    for chunk in asks.chunks(chunk_len(asks.len(), in_flight)) {
+        let sent = send(chunk);
+        debug_assert_eq!(sent.len(), chunk.len(), "one answer per ask");
+        for (ask, answer) in chunk.iter().zip(sent) {
+            answers.push(read_answer(pass, ask, on_refusal, answer)?);
+        }
+        chunk.iter().for_each(|_| progress.tick());
+    }
+    Ok(answers)
+}
+
+/// One chunk of go-to-definition asks, each file opened at `root`, up to
+/// `in_flight` outstanding at once: the `send` of [`ask_in_chunks`] for a
+/// definition pass.
+pub(crate) fn definition_many(
+    client: &mut Client,
+    root: &Utf8Path,
+    chunk: &[Ask<'_>],
+    in_flight: std::num::NonZeroUsize,
+) -> Vec<Result<Vec<SymbolLocation>, LspError>> {
+    let paths: Vec<Utf8PathBuf> = chunk.iter().map(|ask| root.join(ask.path)).collect();
+    let queries: Vec<PositionQuery<'_>> = chunk
+        .iter()
+        .zip(&paths)
+        .map(|(ask, path)| PositionQuery {
+            path: path.as_str(),
+            content: ask.text,
+            line: ask.line,
+            character: ask.character,
+        })
+        .collect();
+    client.definition_many(&queries, in_flight)
+}
+
+fn read_answer<T>(
+    pass: &'static str,
+    ask: &Ask<'_>,
+    on_refusal: OnRefusal,
+    answer: Result<Vec<T>, LspError>,
+) -> Result<Vec<T>, PassFailure> {
+    match answer {
+        Err(LspError::Refused { message, .. }) if on_refusal == OnRefusal::Empty => {
+            tracing::debug!(
+                pass,
+                path = %ask.path,
+                line = ask.line,
+                character = ask.character,
+                %message,
+                "a ready server refused a query; the use is reported unresolved"
+            );
+            Ok(Vec::new())
+        }
+        answer => answer.map_err(PassFailure::asked_at(
+            pass,
+            ask.path,
+            ask.line,
+            ask.character,
+        )),
+    }
 }
 
 /// The DEEPEST declaration whose span holds `byte`, by [`ContainmentDepth`].
@@ -412,6 +528,146 @@ mod tests {
             ),
             span: None,
         }
+    }
+
+    fn refused() -> LspError {
+        LspError::Refused {
+            method: "textDocument/definition".to_owned(),
+            code: Some(0),
+            message: "no identifier found".to_owned(),
+        }
+    }
+
+    fn closed() -> LspError {
+        LspError::Closed {
+            method: "textDocument/definition".to_owned(),
+        }
+    }
+
+    /// Ten asks, one per line of one file; with four in flight they go in
+    /// chunks of four, four and two.
+    fn ten_asks(text: &str) -> Vec<Ask<'_>> {
+        (0..10)
+            .map(|line| Ask {
+                path: Utf8Path::new("src/lib.rs"),
+                text,
+                line,
+                character: 4,
+            })
+            .collect()
+    }
+
+    /// A failure planted at the ask on a given line.
+    type Planted = (u32, fn() -> LspError);
+
+    /// Answers each ask with its own line, except the planted outcomes; and
+    /// records every ask sent.
+    fn answering<'s>(
+        sent: &'s mut Vec<u32>,
+        planted: &'s [Planted],
+    ) -> impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<u32>, LspError>> + 's {
+        move |chunk| {
+            chunk
+                .iter()
+                .map(|ask| {
+                    sent.push(ask.line);
+                    planted
+                        .iter()
+                        .find(|(at, _)| *at == ask.line)
+                        .map_or(Ok(vec![ask.line]), |(_, error)| Err(error()))
+                })
+                .collect()
+        }
+    }
+
+    const FOUR: std::num::NonZeroUsize = std::num::NonZeroUsize::new(4).unwrap();
+
+    #[test]
+    fn every_answer_comes_back_in_the_order_asked() {
+        let asks = ten_asks("x");
+        let mut sent = Vec::new();
+        let mut progress = QueryProgress::new("test", "rust", asks.len());
+        let answers = ask_in_chunks(
+            "test",
+            &asks,
+            FOUR,
+            OnRefusal::Fail,
+            &mut progress,
+            answering(&mut sent, &[]),
+        )
+        .expect("no failure");
+        assert_eq!(answers, (0..10).map(|n| vec![n]).collect::<Vec<_>>());
+        assert_eq!(sent, (0..10).collect::<Vec<_>>());
+    }
+
+    /// The stop rule: a refusal planted at ask 5 is the failure named, ahead
+    /// of a later failure in the same chunk, and no ask of the next chunk is
+    /// sent.
+    #[test]
+    fn a_refusal_stops_the_pass_before_the_next_chunk() {
+        let asks = ten_asks("x");
+        let mut sent = Vec::new();
+        let mut progress = QueryProgress::new("test", "rust", asks.len());
+        let planted: [Planted; 2] = [(5, refused), (6, closed)];
+        let failure = ask_in_chunks(
+            "declared bodies",
+            &asks,
+            FOUR,
+            OnRefusal::Fail,
+            &mut progress,
+            answering(&mut sent, &planted),
+        )
+        .expect_err("the refusal fails the pass");
+        match &failure {
+            PassFailure::Refused {
+                pass, path, line, ..
+            } => {
+                assert_eq!(*pass, "declared bodies");
+                assert_eq!(path, Utf8Path::new("src/lib.rs"));
+                assert_eq!(*line, 5);
+            }
+            other => panic!("expected the refusal at ask 5, got {other:?}"),
+        }
+        assert_eq!(sent, (0..8).collect::<Vec<_>>(), "chunk three is never sent");
+    }
+
+    /// Where a refusal is the server's own "none", it is an empty answer and
+    /// the pass goes on; any other failure still stops it.
+    #[test]
+    fn a_refusal_read_as_none_is_an_empty_answer() {
+        let asks = ten_asks("x");
+        let mut sent = Vec::new();
+        let mut progress = QueryProgress::new("test", "rust", asks.len());
+        let planted: [Planted; 1] = [(5, refused)];
+        let answers = ask_in_chunks(
+            "imports",
+            &asks,
+            FOUR,
+            OnRefusal::Empty,
+            &mut progress,
+            answering(&mut sent, &planted),
+        )
+        .expect("a refusal is none");
+        assert!(answers[5].is_empty());
+        assert_eq!(answers[6], vec![6]);
+        assert_eq!(sent.len(), 10);
+
+        let mut sent = Vec::new();
+        let planted: [Planted; 1] = [(1, closed)];
+        let failure = ask_in_chunks(
+            "imports",
+            &asks,
+            FOUR,
+            OnRefusal::Empty,
+            &mut progress,
+            answering(&mut sent, &planted),
+        )
+        .expect_err("a closed server fails the pass");
+        assert!(
+            matches!(failure, PassFailure::Server(LspError::Closed { .. })),
+            "{failure:?}"
+        );
+        assert_eq!(sent, (0..4).collect::<Vec<_>>());
     }
 
     /// A query is asked where the grammar read the name, and a declaration
