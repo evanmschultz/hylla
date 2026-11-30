@@ -12,7 +12,7 @@ constitution and your role's limits still apply.
 
 **to-spec: decided means linked.** A sentence that says something is decided carries a link to the developer's answer and a quote of it. Fill no gap from an agent's summary of his words. Anything else is written as "engineering choice; a verifier may question it", or asked as a question. A contract with a decided line and no link is not ready for a builder. The link is for cases of confusion, to save context: a builder or a verifier who is unsure opens it, and escalates to the contract's writer, orch or the developer instead of guessing.
 
-**to-spec: know the current state.** If you have not explored the code, do it now with the `plan` rule "establish current premises": graphify, then current bytes. Use the glossary cards' terms throughout. Respect the developer's answers on the board for the area.
+**to-spec: know the current state.** If you have not explored the code, do it now: the newest rulings, then graphify, then current bytes. Use the glossary cards' terms throughout. Respect the developer's answers on the board for the area.
 
 **to-spec: sketch the test seams.** Name the seams where the feature will be tested. Prefer existing seams. Use the highest seam possible. If a new seam is needed, put it as high as you can. Fewer is better; one is ideal. Check the seams with whoever is shaping the work: in chat if the developer asked there, otherwise one complete question on a `Q:` card.
 
@@ -44,7 +44,7 @@ What makes a good test here: external behaviour, not internals.
 Which modules are tested, at which seam and real tier.
 Red first; test only what changed.
 Prior art: similar tests already in the code.
-Acceptance follows the plan rule "define observable acceptance".
+Acceptance is observable outcomes, independent of a mechanism.
 
 Out of scope
 What this contract does not cover.
