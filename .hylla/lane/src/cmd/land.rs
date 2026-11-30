@@ -35,6 +35,35 @@ pub enum Mode {
     Gate,
     /// Only docs or rules paths changed, which AGENTS.md lands with no gate round.
     DocsOnly,
+    /// Only the install script and its test file changed, which AGENTS.md lands with no gate
+    /// round once its own tests ran and a verifier read it.
+    InstallScript,
+    /// Only tooling paths changed, which AGENTS.md lands with no gate round once lint and the
+    /// tool's own tests pass on the exact commit.
+    Tooling,
+}
+
+impl Mode {
+    /// The flag `lane land` and gate-proof both take for this mode; none for a gate receipt.
+    pub fn flag(self) -> Option<&'static str> {
+        match self {
+            Self::Gate => None,
+            Self::DocsOnly => Some("--docs-only"),
+            Self::InstallScript => Some("--install-script"),
+            Self::Tooling => Some("--tooling"),
+        }
+    }
+
+    /// The verdict words of gate-proof's line: the one that lets the commit land, and the one
+    /// that refuses it.
+    fn verdicts(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Gate => ("landable", "missing"),
+            Self::DocsOnly => ("docs-only", "not-docs-only"),
+            Self::InstallScript => ("install-script", "not-install-script"),
+            Self::Tooling => ("tooling", "not-tooling"),
+        }
+    }
 }
 
 /// What a landing made or found, for the log.
@@ -166,7 +195,8 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
 /// The rules document; a landing that changes it is followed by the rules install.
 pub const RULES_DOCUMENT: &str = "constitutions/hylla.json";
 
-/// The work after a merge that landed: every other lane synced as `lane sync --all` does, then, when
+/// The work after a merge that landed: every other lane synced as `lane sync --all` does, the
+/// gate's checkout skipped while its round runs, then, when
 /// the merge changed the rules document, the rules install in the main checkout and in each lane
 /// the sync merged into. A failure here never undoes the landing: it prints what is left to do
 /// and the landing ends `Partial`.
@@ -183,10 +213,15 @@ fn after_merge(here: &Here, main: &Utf8Path, merge: &str) -> Done {
             return Done::Partial;
         }
     };
-    println!(
-        "{} kept at the commit that landed; lane cut --slot starts its next branch",
-        here.top
-    );
+    // lane cut --slot refuses the gate's checkout, so only another lane gets that advice.
+    if crate::lanes::is_gate(&here.top) {
+        println!("{} kept at the commit that landed", here.top);
+    } else {
+        println!(
+            "{} kept at the commit that landed; lane cut --slot starts its next branch",
+            here.top
+        );
+    }
     let mut done = done_of(&outcomes);
     let rules = Git::at(main).run(&[
         "diff",
@@ -482,8 +517,8 @@ fn prove(main: &Utf8Path, mode: Mode, head: &str) -> Result<()> {
         "--",
         "gate-proof",
     ];
-    if mode == Mode::DocsOnly {
-        args.push("--docs-only");
+    if let Some(flag) = mode.flag() {
+        args.push(flag);
     }
     args.push(head);
     let out = proof_command(main, &args)
@@ -538,16 +573,15 @@ pub fn read_proof(mode: Mode, head: &str, code: Option<i32>, stdout: &str) -> Re
     let [line] = lines.as_slice() else {
         return Err(bad());
     };
-    let (yes, no) = match mode {
-        Mode::Gate => ("landable", "missing"),
-        Mode::DocsOnly => ("docs-only", "not-docs-only"),
-    };
+    let (yes, no) = mode.verdicts();
     let refuse = |reason: &str| -> Error {
         let reason = one_sentence(reason);
         let head = head.to_owned();
         match mode {
             Mode::Gate => Refusal::NoGateProof { head, reason }.into(),
             Mode::DocsOnly => Refusal::NotDocsOnly { head, reason }.into(),
+            Mode::InstallScript => Refusal::NotInstallScript { head, reason }.into(),
+            Mode::Tooling => Refusal::NotTooling { head, reason }.into(),
         }
     };
     match code {
@@ -555,7 +589,7 @@ pub fn read_proof(mode: Mode, head: &str, code: Option<i32>, stdout: &str) -> Re
             let rest = line
                 .strip_prefix(&format!("gate-proof: {yes} {head} "))
                 .ok_or_else(bad)?;
-            if mode == Mode::DocsOnly {
+            if mode != Mode::Gate {
                 let count = rest
                     .strip_suffix(" path(s)")
                     .and_then(|n| n.parse::<u64>().ok())
@@ -665,6 +699,12 @@ fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode
         Mode::DocsOnly => {
             format!("Lands {head}: docs or rules only, with no gate round, checked by lane land.")
         }
+        Mode::InstallScript => format!(
+            "Lands {head}: the install script alone, with no gate round, checked by lane land; its own tests and a verifier's read come first."
+        ),
+        Mode::Tooling => format!(
+            "Lands {head}: tooling only, with no gate round, checked by lane land; lint and the tool's own tests pass on this commit first."
+        ),
     };
     gh.run(&[
         "pr",
@@ -877,18 +917,35 @@ mod tests {
         assert!(landable(Mode::Gate, 0, &ok).is_ok());
         let docs = format!("gate-proof: docs-only {H} 3 path(s)\n");
         assert!(landable(Mode::DocsOnly, 0, &docs).is_ok());
+        let script = format!("gate-proof: install-script {H} 2 path(s)\n");
+        assert!(landable(Mode::InstallScript, 0, &script).is_ok());
+        let tooling = format!("gate-proof: tooling {H} 4 path(s)\n");
+        assert!(landable(Mode::Tooling, 0, &tooling).is_ok());
         for (mode, code, out) in [
             (Mode::Gate, 0, String::new()),
             (Mode::Gate, 0, format!("{ok}{ok}")),
             (Mode::Gate, 0, ok.replace(H, &"2".repeat(40))),
             (Mode::Gate, 0, docs.clone()),
             (Mode::DocsOnly, 0, ok.clone()),
+            (Mode::DocsOnly, 0, script.clone()),
+            (Mode::InstallScript, 0, docs.clone()),
+            (Mode::InstallScript, 0, tooling.clone()),
+            (Mode::Tooling, 0, script.clone()),
+            (Mode::Tooling, 0, docs.clone()),
+            (Mode::Gate, 0, tooling.clone()),
+            (Mode::Tooling, 0, format!("{tooling}{tooling}")),
+            (Mode::InstallScript, 2, script.clone()),
             (Mode::Gate, 2, ok.clone()),
             (Mode::Gate, 1, ok.clone()),
             (
                 Mode::DocsOnly,
                 0,
                 format!("gate-proof: docs-only {H} many path(s)"),
+            ),
+            (
+                Mode::Tooling,
+                0,
+                format!("gate-proof: tooling {H} many path(s)"),
             ),
         ] {
             let got = landable(mode, code, &out);
@@ -932,5 +989,36 @@ mod tests {
             matches!(got, Err(Error::Refused(Refusal::NotDocsOnly { .. }))),
             "{got:?}"
         );
+
+        for (mode, no, kind) in [
+            (
+                Mode::InstallScript,
+                "not-install-script",
+                "NotInstallScript",
+            ),
+            (Mode::Tooling, "not-tooling", "NotTooling"),
+        ] {
+            let got = landable(
+                mode,
+                1,
+                &format!("gate-proof: {no} {H}: src/a.rs: app code. Land it with a round."),
+            );
+            let Err(Error::Refused(r)) = got else {
+                panic!("{mode:?}: {got:?}")
+            };
+            assert_eq!(r.kind(), kind);
+            let text = r.to_string();
+            assert!(
+                text.contains("src/a.rs: app code; Land it with a round"),
+                "{text}"
+            );
+            assert_eq!(text.matches(". ").count(), 0, "{text}");
+            let (yes, _) = mode.verdicts();
+            let got = landable(mode, 0, &format!("gate-proof: {yes} {H} 0 path(s)"));
+            assert!(
+                matches!(got, Err(Error::Refused(ref r)) if r.kind() == kind),
+                "{mode:?}: {got:?}"
+            );
+        }
     }
 }

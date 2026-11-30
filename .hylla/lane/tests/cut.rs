@@ -178,10 +178,11 @@ fn without_a_slot_worktrunk_makes_the_lane_from_origin_main() {
     );
     assert_eq!(fx.owner("feat/new-n").as_deref(), Some("astra5c"));
     assert!(
-        stdout(&out).contains("add wt-feat-new-n to the run service's config"),
+        stdout(&out).contains(&format!("cut feat/new-n at {lane} for astra5c")),
         "{}",
         stdout(&out)
     );
+    assert!(!stdout(&out).contains("run service"), "{}", stdout(&out));
     let again = fx.lane(&fx.main, &args);
     assert_eq!(code(&again), 0, "{}", stderr(&again));
     assert!(stdout(&again).contains("already cut"), "{}", stdout(&again));

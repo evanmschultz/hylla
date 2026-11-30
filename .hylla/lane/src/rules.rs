@@ -136,6 +136,14 @@ pub enum Refusal {
     )]
     NotDocsOnly { head: String, reason: String },
     #[error(
+        "{head} is not the install script alone ({reason}); land it by the route its other paths take, without --install-script."
+    )]
+    NotInstallScript { head: String, reason: String },
+    #[error(
+        "{head} is not tooling only ({reason}); land it after a gate round, without --tooling."
+    )]
+    NotTooling { head: String, reason: String },
+    #[error(
         "origin's {branch} holds commits this lane does not; bring them in or pick a new branch, and never force a push."
     )]
     RemoteDiverged { branch: String },
@@ -199,6 +207,8 @@ impl Refusal {
             Self::Unreachable { .. } => "Unreachable",
             Self::NoGateProof { .. } => "NoGateProof",
             Self::NotDocsOnly { .. } => "NotDocsOnly",
+            Self::NotInstallScript { .. } => "NotInstallScript",
+            Self::NotTooling { .. } => "NotTooling",
             Self::RemoteDiverged { .. } => "RemoteDiverged",
             Self::PrNotMain { .. } => "PrNotMain",
             Self::PrHeadMoved { .. } => "PrHeadMoved",
@@ -330,6 +340,14 @@ mod tests {
                 reason: "r".into(),
             },
             Refusal::NotDocsOnly {
+                head: "h".into(),
+                reason: "r".into(),
+            },
+            Refusal::NotInstallScript {
+                head: "h".into(),
+                reason: "r".into(),
+            },
+            Refusal::NotTooling {
                 head: "h".into(),
                 reason: "r".into(),
             },

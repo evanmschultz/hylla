@@ -328,7 +328,70 @@ fn first_line(out: &std::process::Output) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::overlapping;
+    use super::{Lane, Outcome, overlapping, sync_one};
+    use camino::Utf8PathBuf;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new(crate::machine::GIT)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn the_gate_checkout_is_skipped_only_while_its_round_runs() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = tmp.path().join("wt-batch3");
+        std::fs::create_dir(&dir).expect("dir");
+        git(&dir, &["init", "-q", "-b", "batch"]);
+        // The merge sync_one makes runs without this test's -c, so its identity is the repo's own.
+        git(&dir, &["config", "user.name", "t"]);
+        git(&dir, &["config", "user.email", "t@t"]);
+        std::fs::write(dir.join("a.txt"), "a\n").expect("a");
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        git(&dir, &["branch", "base"]);
+        std::fs::write(dir.join("b.txt"), "b\n").expect("b");
+        git(&dir, &["add", "b.txt"]);
+        git(&dir, &["commit", "-q", "-m", "two"]);
+        git(&dir, &["switch", "-q", "base"]);
+        git(&dir, &["switch", "-q", "-c", "gate", "HEAD"]);
+        std::fs::write(dir.join("c.txt"), "c\n").expect("c");
+        git(&dir, &["add", "c.txt"]);
+        git(&dir, &["commit", "-q", "-m", "three"]);
+        let path = Utf8PathBuf::from_path_buf(dir.canonicalize().expect("canon")).expect("utf8");
+        let lane = Lane {
+            path,
+            branch: Some("gate".into()),
+            is_main: false,
+            is_gate: true,
+            clean: true,
+        };
+        assert_eq!(
+            sync_one(&lane, "batch", true, false).expect("busy"),
+            Outcome::Skipped("the gate's round runs".into())
+        );
+        assert_eq!(
+            sync_one(&lane, "batch", false, false).expect("free"),
+            Outcome::Merged
+        );
+    }
 
     #[test]
     fn overlap_is_the_same_path_or_a_folder_above_or_below_it() {

@@ -1,4 +1,5 @@
-//! `cargo xtask gate-proof [--docs-only] <commit>`: whether one commit may land on main.
+//! `cargo xtask gate-proof [--docs-only | --install-script | --tooling] <commit>`: whether one
+//! commit may land on main.
 //!
 //! The lane tool's `lane land` runs this from the main checkout, so a branch never judges its
 //! own proof with its own xtask. The stamps folder and `origin/main` live in git's common folder,
@@ -8,7 +9,14 @@
 //! - `gate-proof: landable <H> receipt <path> base <B>`, exit 0;
 //! - `gate-proof: missing <H>: <reason>`, exit 1;
 //! - with `--docs-only`: `gate-proof: docs-only <H> <n> path(s)`, exit 0, or
-//!   `gate-proof: not-docs-only <H>: <reason>`, exit 1.
+//!   `gate-proof: not-docs-only <H>: <reason>`, exit 1;
+//! - with `--install-script`: `gate-proof: install-script <H> <n> path(s)`, exit 0, or
+//!   `gate-proof: not-install-script <H>: <reason>`, exit 1;
+//! - with `--tooling`: `gate-proof: tooling <H> <n> path(s)`, exit 0, or
+//!   `gate-proof: not-tooling <H>: <reason>`, exit 1.
+//!
+//! The three path modes ask no receipt: each takes a commit whose every path that differs from
+//! origin/main is in its own set, which AGENTS.md lands with no gate round.
 //!
 //! The receipt path refuses while the gate's e2e job holds its mark beside the gate's build
 //! folder, and while a gate checkout names no build folder, since its mark cannot be found then.
@@ -28,6 +36,22 @@ use xtask::heavy_queue::config::DEFAULT_GATE_MARKER_LIMIT_SECS;
 use crate::{ci_job, gate_checkout, gate_stamp};
 
 const DOCS_ONLY: &str = "--docs-only";
+const INSTALL_SCRIPT: &str = "--install-script";
+const TOOLING: &str = "--tooling";
+
+/// The install script and its own test file: the only paths `--install-script` takes.
+const INSTALL_SCRIPT_PATHS: [&str; 2] = [
+    "scripts/stable-install.sh",
+    "scripts/stable-install.test.sh",
+];
+
+/// The folders `--tooling` takes paths under: xtask, the Claude Code hooks, the tools under
+/// `.hylla/`, and `scripts/` (less [`INSTALL_SCRIPT_PATHS`]).
+const TOOLING_PREFIXES: [&str; 4] = ["xtask/", ".claude/hooks/", ".hylla/", "scripts/"];
+
+/// The rules document under a tooling folder: a rules change, which lands as docs or rules and is
+/// followed by the rules install, never as tooling.
+const RULES_DOCUMENTS: [&str; 1] = [".hylla/constitutions.json"];
 
 /// Which proof the commit must carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +61,12 @@ pub enum Mode {
     /// Only docs or rules paths differ from origin/main: AGENTS.md says such a change lands
     /// with no gate round.
     DocsOnly,
+    /// Only the install script and its test file differ from origin/main: AGENTS.md lands it
+    /// with no gate round once its own tests ran and a verifier read it.
+    InstallScript,
+    /// Only tooling paths differ from origin/main: AGENTS.md lands such a change with no gate
+    /// round once lint and the tool's own tests pass on the exact commit.
+    Tooling,
 }
 
 /// The one line printed, and whether it lets the commit land.
@@ -55,9 +85,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
 }
 
 fn parse_args(args: &[String]) -> Result<(Mode, String)> {
-    let usage = "usage: cargo xtask gate-proof [--docs-only] <full commit id>";
+    let usage = "usage: cargo xtask gate-proof [--docs-only | --install-script | --tooling] <full commit id>";
     let (mode, head) = match args {
         [flag, head] if flag == DOCS_ONLY => (Mode::DocsOnly, head),
+        [flag, head] if flag == INSTALL_SCRIPT => (Mode::InstallScript, head),
+        [flag, head] if flag == TOOLING => (Mode::Tooling, head),
         [head] => (Mode::Gate, head),
         _ => bail!("gate-proof takes {args:?}\n{usage}"),
     };
@@ -76,6 +108,8 @@ fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
     let (yes, no) = match mode {
         Mode::Gate => ("landable", "missing"),
         Mode::DocsOnly => ("docs-only", "not-docs-only"),
+        Mode::InstallScript => ("install-script", "not-install-script"),
+        Mode::Tooling => ("tooling", "not-tooling"),
     };
     let refuse = |why: String| Verdict {
         landable: false,
@@ -100,7 +134,21 @@ fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
         .context("gate-proof: origin/main does not resolve")?;
     let outcome = match mode {
         Mode::Gate => gate(root, head, &origin)?,
-        Mode::DocsOnly => docs_only(root, head, &origin)?,
+        Mode::DocsOnly => only(
+            root,
+            head,
+            &origin,
+            gate_stamp::receipt_docs_path,
+            "a docs or rules path",
+        )?,
+        Mode::InstallScript => only(
+            root,
+            head,
+            &origin,
+            is_install_script_path,
+            "the install script or its test file",
+        )?,
+        Mode::Tooling => only(root, head, &origin, is_tooling_path, "a tooling path")?,
     };
     Ok(match outcome {
         Ok(rest) => Verdict {
@@ -178,7 +226,15 @@ fn gate(root: &Path, head: &str, origin: &str) -> Result<Outcome> {
     Ok(Ok(format!("receipt {} base {base}", path.display())))
 }
 
-fn docs_only(root: &Path, head: &str, origin: &str) -> Result<Outcome> {
+/// `Ok` when at least one path differs between `origin` and `head` and `takes` holds for each;
+/// else the reason, naming the first path outside the set as not `what`.
+fn only(
+    root: &Path,
+    head: &str,
+    origin: &str,
+    takes: fn(&str) -> bool,
+    what: &str,
+) -> Result<Outcome> {
     let range = format!("{origin}...{head}");
     let out = Command::new("git")
         .args(["diff", "--name-only", "-z", "--no-renames", &range, "--"])
@@ -196,10 +252,22 @@ fn docs_only(root: &Path, head: &str, origin: &str) -> Result<Outcome> {
     if paths.is_empty() {
         return Ok(Err("no path differs from origin/main".into()));
     }
-    if let Some(bad) = paths.iter().find(|p| !gate_stamp::receipt_docs_path(p)) {
-        return Ok(Err(format!("{bad}: not a docs or rules path")));
+    if let Some(bad) = paths.iter().find(|p| !takes(p)) {
+        return Ok(Err(format!("{bad}: not {what}")));
     }
     Ok(Ok(format!("{} path(s)", paths.len())))
+}
+
+fn is_install_script_path(path: &str) -> bool {
+    INSTALL_SCRIPT_PATHS.contains(&path)
+}
+
+/// A path under a tooling folder that is neither the install script nor a rules document. A prose
+/// file there, like a tool's README, is tooling too, so a tool and its own docs land together.
+fn is_tooling_path(path: &str) -> bool {
+    TOOLING_PREFIXES.iter().any(|p| path.starts_with(p))
+        && !is_install_script_path(path)
+        && !RULES_DOCUMENTS.contains(&path)
 }
 
 fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
@@ -616,6 +684,87 @@ mod tests {
     }
 
     #[test]
+    fn the_install_script_mode_takes_the_script_and_its_test_file_and_nothing_else() {
+        let (d, _) = repo();
+        let root = d.path();
+        git(root, &["switch", "-q", "-c", "install"]);
+        commit(root, "scripts/stable-install.sh", "#!/bin/sh\n");
+        let head = commit(root, "scripts/stable-install.test.sh", "#!/bin/sh\n");
+        let v = judge(root, Mode::InstallScript, &head).unwrap();
+        assert!(v.landable, "{}", v.line);
+        assert_eq!(
+            v.line,
+            format!("gate-proof: install-script {head} 2 path(s)")
+        );
+
+        let mixed = commit(root, "scripts/sign-stable.sh", "#!/bin/sh\n");
+        let v = judge(root, Mode::InstallScript, &mixed).unwrap();
+        assert!(!v.landable);
+        assert_eq!(
+            v.line,
+            format!(
+                "gate-proof: not-install-script {mixed}: scripts/sign-stable.sh: not the install script or its test file"
+            )
+        );
+    }
+
+    #[test]
+    fn the_tooling_mode_takes_tool_paths_and_refuses_app_code_the_install_script_and_the_rules() {
+        let (d, _) = repo();
+        let root = d.path();
+        git(root, &["switch", "-q", "-c", "tooling"]);
+        commit(root, "xtask/src/a.rs", "pub fn a() {}\n");
+        commit(root, ".claude/hooks/guard.sh", "#!/bin/sh\n");
+        commit(root, ".hylla/lane/src/main.rs", "fn main() {}\n");
+        commit(root, ".hylla/lane/README.md", "lane\n");
+        let head = commit(root, "scripts/sign-stable.sh", "#!/bin/sh\n");
+        let v = judge(root, Mode::Tooling, &head).unwrap();
+        assert!(v.landable, "{}", v.line);
+        assert_eq!(v.line, format!("gate-proof: tooling {head} 5 path(s)"));
+
+        for (file, text) in [
+            ("src/lib.rs", "pub fn e() {}\n"),
+            ("scripts/stable-install.sh", "#!/bin/sh\n"),
+            ("scripts/stable-install.test.sh", "#!/bin/sh\n"),
+            (".hylla/constitutions.json", "{}\n"),
+            (".claude/skills/build/SKILL.md", "skill\n"),
+        ] {
+            git(root, &["switch", "-q", "-C", "mixed", &head]);
+            let mixed = commit(root, file, text);
+            let v = judge(root, Mode::Tooling, &mixed).unwrap();
+            assert!(!v.landable, "{file}: {}", v.line);
+            assert_eq!(
+                v.line,
+                format!("gate-proof: not-tooling {mixed}: {file}: not a tooling path")
+            );
+        }
+    }
+
+    #[test]
+    fn zero_changed_paths_is_neither_install_script_nor_tooling() {
+        let (d, base) = repo();
+        for mode in [Mode::InstallScript, Mode::Tooling] {
+            let v = judge(d.path(), mode, &base).unwrap();
+            assert!(!v.landable, "{mode:?}");
+            assert!(v.line.contains("no path differs"), "{}", v.line);
+        }
+    }
+
+    #[test]
+    fn a_tooling_change_is_not_docs_only_and_docs_are_not_the_install_script() {
+        let (d, _) = repo();
+        let root = d.path();
+        git(root, &["switch", "-q", "-c", "tool"]);
+        let tool = commit(root, "xtask/src/a.rs", "pub fn a() {}\n");
+        assert!(!docs(root, &tool).landable);
+        assert!(!judge(root, Mode::InstallScript, &tool).unwrap().landable);
+        git(root, &["switch", "-q", "-c", "rules", "origin/main"]);
+        let rules = commit(root, "AGENTS.md", "rules\n");
+        assert!(!judge(root, Mode::InstallScript, &rules).unwrap().landable);
+        assert!(!judge(root, Mode::Tooling, &rules).unwrap().landable);
+    }
+
+    #[test]
     fn arguments_take_one_full_commit_id_and_an_optional_flag() {
         let h = "a".repeat(40);
         assert_eq!(
@@ -626,6 +775,14 @@ mod tests {
             parse_args(&["--docs-only".into(), h.clone()]).unwrap(),
             (Mode::DocsOnly, h.clone())
         );
+        assert_eq!(
+            parse_args(&["--install-script".into(), h.clone()]).unwrap(),
+            (Mode::InstallScript, h.clone())
+        );
+        assert_eq!(
+            parse_args(&["--tooling".into(), h.clone()]).unwrap(),
+            (Mode::Tooling, h.clone())
+        );
         for bad in [
             vec![],
             vec!["HEAD".to_owned()],
@@ -633,6 +790,7 @@ mod tests {
             vec!["A".repeat(40)],
             vec![h.clone(), h.clone()],
             vec!["--docs".to_owned(), h.clone()],
+            vec!["--tooling".to_owned(), "--docs-only".to_owned(), h.clone()],
         ] {
             assert!(parse_args(&bad).is_err(), "{bad:?}");
         }
