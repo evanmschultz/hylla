@@ -3350,6 +3350,7 @@ fn run_nightly_jobs(
     let round = job_log::Round::open(root, NIGHTLY);
     run_jobs_reusing_with(
         root,
+        &[],
         &jobs,
         &[],
         keep,
