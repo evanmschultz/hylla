@@ -9,7 +9,10 @@ use std::time::{Duration, SystemTime};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::git::Git;
-use crate::machine::{GATE_CHECKOUT_LOCK, GATE_FOLDER, GATE_FRESH_SECS, GATE_MARKER, GATE_RUNNING};
+use crate::machine::{
+    GATE_CHECKOUT_LOCK, GATE_FOLDER, GATE_FRESH_SECS, GATE_MARKER, GATE_RUNNING, GATE_VOLUME,
+    GATE_VOLUME_VAR,
+};
 use crate::rules::Refusal;
 use crate::wt::Wt;
 use crate::{DEFAULT_BRANCH, Error, OWNER_KEY, Result};
@@ -201,8 +204,26 @@ pub fn is_gate(path: &Utf8Path) -> bool {
 /// holds the gate checkout's lock. The marker spans the end-to-end job only; the lock spans the
 /// whole round.
 pub fn gate_round_runs() -> bool {
-    e2e_marker_fresh(std::path::Path::new(GATE_RUNNING))
-        || checkout_lock_held(std::path::Path::new(GATE_CHECKOUT_LOCK))
+    let Some(volume) = gate_volume() else {
+        return true;
+    };
+    e2e_marker_fresh(&volume.join(GATE_RUNNING))
+        || checkout_lock_held(&volume.join(GATE_CHECKOUT_LOCK))
+}
+
+/// The folder the gate's marker and lock are read from: the gate's volume, or the folder
+/// `GATE_VOLUME_VAR` names. `None` when that names no absolute, existing folder, which the
+/// callers treat as a round that runs.
+fn gate_volume() -> Option<std::path::PathBuf> {
+    gate_volume_from(std::env::var_os(GATE_VOLUME_VAR))
+}
+
+fn gate_volume_from(var: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    let Some(value) = var else {
+        return Some(std::path::PathBuf::from(GATE_VOLUME));
+    };
+    let path = std::path::PathBuf::from(value);
+    (path.is_absolute() && path.is_dir()).then_some(path)
 }
 
 /// The gate's checkout, held for one merge into it: a shared lock on the checkout's lock file,
@@ -215,10 +236,8 @@ pub struct GateHold {
 
 /// A hold on the gate's checkout, or `None` while its round runs.
 pub fn hold_gate() -> Option<GateHold> {
-    hold_gate_at(
-        std::path::Path::new(GATE_RUNNING),
-        std::path::Path::new(GATE_CHECKOUT_LOCK),
-    )
+    let volume = gate_volume()?;
+    hold_gate_at(&volume.join(GATE_RUNNING), &volume.join(GATE_CHECKOUT_LOCK))
 }
 
 pub(crate) fn hold_gate_at(marker: &std::path::Path, lock: &std::path::Path) -> Option<GateHold> {
@@ -450,6 +469,23 @@ mod tests {
         git_in(tmp.path(), &["init", "-q", "-b", "other"]);
         let dir = canonical(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8"));
         assert_eq!(main_checkout(&Git::at(&dir)).expect("clone"), dir);
+    }
+
+    #[test]
+    fn the_gate_volume_is_the_real_one_unless_a_folder_is_named_and_a_bad_name_is_none() {
+        assert_eq!(
+            gate_volume_from(None),
+            Some(std::path::PathBuf::from(GATE_VOLUME))
+        );
+        let tmp = tempfile::tempdir().expect("tmp");
+        assert_eq!(
+            gate_volume_from(Some(tmp.path().into())),
+            Some(tmp.path().to_path_buf())
+        );
+        let missing = tmp.path().join("missing");
+        assert_eq!(gate_volume_from(Some(missing.into())), None);
+        assert_eq!(gate_volume_from(Some("relative".into())), None);
+        assert_eq!(gate_volume_from(Some("".into())), None);
     }
 
     #[test]
