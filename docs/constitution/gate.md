@@ -169,12 +169,22 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   browser tier, because that tier's server sits on storage.
 - A docs-only change runs no test tier. A front-end-only change runs no cargo tests.
 - The `timing` test group of `.config/nextest.toml` never runs in a round, whatever changed. It
-  holds only the board cost and speed tests, which seed big boards (up to 3,500 cards) or long
-  histories and measure a read or a write, and the three measures of the `hylla` program
-  (`ingest_mcp_measure`, `ingest_row_measure`, `serve_start_measure`). Every round's nextest
-  selection leaves it out (`not group(=timing)`, `gate_filterset` in `xtask/src/gate_map.rs`).
+  holds the board cost and speed tests, which seed big boards (up to 3,500 cards) or long
+  histories and measure a read or a write, the three measures of the `hylla` program
+  (`ingest_mcp_measure`, `ingest_row_measure`, `serve_start_measure`), the front-end API's
+  link and picker scale measures, and the run service's two tests of its test helper's
+  10 s deadline (`heavy_queue_service`). Every round's nextest selection leaves it out
+  (`not group(=timing)`, `gate_filterset` in `xtask/src/gate_map.rs`).
   It runs by name (`cargo xtask ci-job timing`) and in `cargo xtask ci-job nightly`, never before
   an app update. A cost regression therefore lands, and the next nightly run finds it.
+- The hook suites (`python3 -B .claude/hooks/*_test.py`) run in `lint` of a merge run
+  (`ci-job changed`) only when a path under `.claude/` or one of `xtask/src/ci_job.rs`,
+  `xtask/src/gate_map.rs` and `xtask/src/pinned_python.rs` changed, or the plan runs everything;
+  `hook_suites_inputs_changed` in `xtask/src/ci_job.rs` decides, and the summary names each
+  left-out suite NOT SELECTED. The secret guard's suite keeps its own, narrower input list. A plain
+  `ci-job lint` and `all` run every suite, so a tooling change to `.claude/hooks` lands by
+  `ci-job lint` with all of them. `ci-job hook-suites` runs all of them by name, and so does
+  `ci-job nightly`.
 - The `deadline` test group runs in every round that reaches it, one test at a time. It holds the
   tests of behaviour with a time limit: the session daemon's open time limits, a dead daemon's
   typed error within its limit, the agent start deadline and stop, the land-forward retry wait,
@@ -399,7 +409,11 @@ and runs only what it selects.
   prebuilt binaries (`prebuilt_backend` in `xtask/src/gate_map.rs`).
 - **Why the build is workspace-wide:** cargo unifies features over the selected packages only, so
   under `-p` a dependency can resolve to other features than under `--workspace` and build a
-  second time. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
+  second time. `ci-job changed` keeps its test build, clippy and rustdoc check `--workspace` for
+  the same reason, and its foundation ratchet runs inside the test build
+  (`--workspace --all-features -E 'package(=hylla-foundation)'`). Measured in a gate round: the
+  ratchet's own `-p hylla-foundation --all-features` build, right after the workspace test build,
+  compiled 11 workspace crates again in 2 m 22 s. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
   `tokio`, `serde` and `syn` without features the workspace turns on. clippy and discovery build
   `--workspace --all-features`, so the same scope in the partitions leaves every unchanged crate
   Fresh. The filterset is intersected with nextest's `default-filter`, so the foundation stays out.
@@ -849,7 +863,7 @@ Local properties that need care:
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
     plan reaches no workspace package and the map calls every changed path prose or front end
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
-    whole tree. The Tauri crates are outside the workspace, and `tauri-suites` checks their own.
+    whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace, and `tauri-suites` checks their own.
     `ci-job lint` and `all` keep both builds.
 - **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
   the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
@@ -894,14 +908,15 @@ Local properties that need care:
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
-  `real-app` (the whole `REAL_APP_FILTER`) and `timing`, by name, with `--keep-going`. It
+  `real-app` (the whole `REAL_APP_FILTER`), `timing`
+  and `hook-suites` (every hook suite), by name, with `--keep-going`. It runs no first steps. It
   takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
   <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
   exactly what it tested (the count is `git diff --name-only origin/main HEAD`'s). Its verdict is
   `NIGHTLY_RESULT: PASS|FAIL`, printed on every end, a failure before the jobs run too. Each job's PASS is
   recorded and reused like `changed`'s, keyed by HEAD's tree and the resolved `origin/main`, with
   its own scope, so a nightly record never stands for a round's and a round's never for a
-  nightly's. Neither job runs before an app update.
+  nightly's. No one of these jobs runs before an app update.
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
@@ -946,6 +961,12 @@ host is a NAMED SKIP.
   job NOT RUN, never PASS or SKIP, and the run fails with no receipt. `--keep-going` runs every job
   and reports every red, except after a red first step or a red quick job (`deps-security`, `lint`,
   `frontend-static`): then nothing more runs.
+  - **A gate round stops at its first red job, of any kind.** In the gate's checkout `changed`
+    ignores `--keep-going` and says so (`round_keeps_going` in `xtask/src/ci_job.rs`). A test
+    that only timed out in the test job's nextest run or a vitest run is no red: its step reruns
+    it alone twice, the job passes when both reruns pass, and the round goes on. In every other
+    step a timeout is red. An assertion failure is never rerun. The passes before the red
+    stay recorded, so the run after the fix reuses them.
 - Each summary line starts with its verdict word, then the job's wall time (`reused` for a reused
   job), then the job. The run's total and its 8 slowest steps follow; `step done:` lines mark each
   step's end in the live log (`xtask/src/job_times.rs`).

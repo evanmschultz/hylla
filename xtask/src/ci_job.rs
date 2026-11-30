@@ -457,6 +457,14 @@ pub const JOBS: &[Job] = &[
         per_push: false,
         tools: &[NEXTEST],
     },
+    // By name only, and each night in `ci-job nightly`: every hook suite. A merge run's lint runs
+    // them only when a file under `.claude/` or the selection code changed.
+    Job {
+        name: HOOK_SUITES,
+        host: Host::Any,
+        per_push: false,
+        tools: &[PYTHON],
+    },
     // By name only: it only builds; no hosted job runs it.
     Job {
         name: CACHE_WARM,
@@ -473,11 +481,13 @@ pub const REAL_APP: &str = "real-app";
 /// The root workspace's `timing` test group, the board cost and speed tests and the `hylla`
 /// program's three measures, which every gate round leaves out. The `deadline` group runs in it.
 pub const TIMING: &str = gate_map::OFF_GATE_GROUP;
+/// The job that runs every hook suite, by name and in the nightly.
+pub const HOOK_SUITES: &str = "hook-suites";
 /// The mode that runs [`NIGHTLY_JOBS`] on the checkout's head.
 const NIGHTLY: &str = "nightly";
-/// What `ci-job nightly` runs, every job whatever the others' verdicts: the whole real-app tier
-/// and the timing group, the two that no gate round runs in full.
-const NIGHTLY_JOBS: [&str; 2] = [REAL_APP, TIMING];
+/// What `ci-job nightly` runs, every job whatever the others' verdicts: the whole real-app tier,
+/// the timing group and every hook suite, which no gate round runs in full.
+const NIGHTLY_JOBS: [&str; 3] = [REAL_APP, TIMING, HOOK_SUITES];
 /// The jobs that start and close test apps or seed big boards in the gate's checkout. Run by name
 /// there, each holds the checkout ([`gate_checkout::hold_checkout`]), as `all`, `changed`,
 /// `release-check` and `nightly` do for their whole run, so no two of them meet on one app id or one build folder.
@@ -970,9 +980,10 @@ const TEST_BUILD: [&str; 6] = [
     "--no-run",
 ];
 
-/// The foundation ratchet's build, as the test job's `foundation_locked` run makes it
-/// ([`foundation::BUILD_ARGS`] and its `--locked`), and no run: its `-p` with `--all-features`
-/// resolves another feature set than [`TEST_BUILD`], so only this build warms its units.
+/// The foundation ratchet's build when the test job builds nothing before it, as
+/// [`foundation_locked`] makes it ([`foundation::BUILD_ARGS`] and its `--locked`), and no run:
+/// its `-p` with `--all-features` resolves another feature set than [`TEST_BUILD`], so only this
+/// build warms its units. After [`TEST_BUILD`] the ratchet reuses that build.
 const FOUNDATION_BUILD: [&str; 7] = [
     foundation::BUILD_ARGS[0],
     foundation::BUILD_ARGS[1],
@@ -1153,9 +1164,20 @@ fn capped_target_dirs(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The ratchet with its own build of the foundation alone, for a test job that builds nothing
+/// before it.
 fn foundation_locked(root: &Path) -> Result<()> {
     let checked = foundation::check(root, &["--locked".to_owned()]);
     // Its nextest run writes the JUnit report too, and nobody reads it here.
+    reruns::remove_nextest_junit(root);
+    checked
+}
+
+/// The ratchet after [`TEST_BUILD`]: the same packages and features
+/// ([`foundation::WORKSPACE_ARGS`]), so it compiles nothing that build did not. Built alone
+/// (`-p hylla-foundation`), its workspace dependencies resolve fewer features and build again.
+fn foundation_in_workspace(root: &Path) -> Result<()> {
+    let checked = foundation::check_in_workspace(root, &["--locked".to_owned()]);
     reruns::remove_nextest_junit(root);
     checked
 }
@@ -1217,16 +1239,28 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             "RUSTDOCFLAGS",
             RUSTDOC_FLAGS,
         ),
-        // A retained refusal needs a reached suite to prove it still fires.
-        secret_guard_suite(root),
     ]
     .into_iter()
-    .chain(
-        HOOK_GUARD_SUITES
-            .iter()
-            .map(|suite| with_pinned_python(cmd(root, "python3", &["-B", suite]))),
-    )
+    // A retained refusal needs a reached suite to prove it still fires.
+    .chain(hook_suite_steps(root))
     .collect()
+}
+
+/// Every hook suite: the secret guard's, then each of [`HOOK_GUARD_SUITES`]. Lint runs them when
+/// a merge run's change reaches their inputs ([`hook_suites_inputs_changed`]); the
+/// [`HOOK_SUITES`] job runs them all, each night.
+fn hook_suite_steps(root: &Path) -> Vec<Step> {
+    std::iter::once(secret_guard_suite(root))
+        .chain(
+            HOOK_GUARD_SUITES
+                .iter()
+                .map(|suite| hook_guard_suite(root, suite)),
+        )
+        .collect()
+}
+
+fn hook_guard_suite(root: &Path, suite: &str) -> Step {
+    with_pinned_python(cmd(root, "python3", &["-B", suite]))
 }
 
 /// The secret guard's suite, the one hook suite a merge run leaves out when none of
@@ -1239,7 +1273,8 @@ const SECRET_GUARD_SUITE: &str = ".claude/hooks/secret_guard_test.py";
 
 /// Every path whose change can change what [`SECRET_GUARD_SUITE`] finds: the suite, the guard and
 /// the parser it imports, which read nothing but the event on their input
-/// (`.claude/hooks/secret_guard_inputs_test.py`, run by every lint, holds that); the code that
+/// (`.claude/hooks/secret_guard_inputs_test.py`, run by every lint that reaches a hook input,
+/// holds that); the code that
 /// decides the skip and holds [`PYTHON_PIN`]; the gate map, which lists the changed paths the skip
 /// reads; and the code that finds the pinned interpreter.
 const SECRET_GUARD_INPUTS: [&str; 6] = [
@@ -1261,19 +1296,55 @@ fn secret_guard_inputs_changed(plan: &gate_map::Plan) -> bool {
             .any(|(path, _)| SECRET_GUARD_INPUTS.contains(&path.as_str()))
 }
 
+/// The path every hook suite reads: the hook files, and the settings file the wiring suites read.
+const HOOK_SUITE_DIR: &str = ".claude/";
+
+/// The code that decides which suites lint runs, holds [`PYTHON_PIN`] and finds the pinned
+/// interpreter: a change to the judge runs the judged.
+const HOOK_SUITE_CODE: [&str; 3] = [
+    "xtask/src/ci_job.rs",
+    "xtask/src/gate_map.rs",
+    "xtask/src/pinned_python.rs",
+];
+
+/// Whether `plan` can change what a hook suite finds: a path under [`HOOK_SUITE_DIR`] or one of
+/// [`HOOK_SUITE_CODE`] changed, or the plan runs everything. A hook suite reads only that
+/// directory (the settings file and the hooks), and the nightly runs every one regardless.
+fn hook_suites_inputs_changed(plan: &gate_map::Plan) -> bool {
+    plan.everything.is_some()
+        || plan.routes.iter().any(|(path, _)| {
+            path.starts_with(HOOK_SUITE_DIR) || HOOK_SUITE_CODE.contains(&path.as_str())
+        })
+}
+
 /// The steps of `job` a merge run leaves out, each label with why; the summary names each one
 /// NOT SELECTED. A run with no selection leaves out none.
 fn steps_not_selected(job: &Job, mapped: Option<&Mapped>) -> Vec<(String, String)> {
-    match mapped {
-        Some(m) if job.name == "lint" && !m.secret_guard_inputs => vec![(
+    let Some(m) = mapped.filter(|_| job.name == "lint") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if !m.secret_guard_inputs {
+        out.push((
             secret_guard_suite(Path::new("/")).label,
             format!(
                 "none of its inputs changed: {}",
                 SECRET_GUARD_INPUTS.join(", ")
             ),
-        )],
-        _ => Vec::new(),
+        ));
     }
+    if !m.hook_suites_inputs {
+        let why = format!(
+            "no path under {HOOK_SUITE_DIR} and none of {} changed",
+            HOOK_SUITE_CODE.join(", ")
+        );
+        out.extend(
+            HOOK_GUARD_SUITES
+                .iter()
+                .map(|suite| (hook_guard_suite(Path::new("/"), suite).label, why.clone())),
+        );
+    }
+    out
 }
 
 /// Each step the planned `jobs` leave out, named `<job>: <step>`, with why.
@@ -1293,7 +1364,7 @@ fn not_selected_step_lines<'a>(
 /// Each retained guard needs its refusal checked.
 const HOOK_GUARD_SUITES: [&str; 5] = [
     ".claude/hooks/fail_closed_test.py",
-    // What lets a merge run leave the secret guard's suite out; it runs in every lint.
+    // What lets a merge run leave the secret guard's suite out; it runs in every lint that reaches a hook input.
     ".claude/hooks/secret_guard_inputs_test.py",
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
@@ -1341,6 +1412,9 @@ struct Mapped<'a> {
     /// [`secret_guard_inputs_changed`]: false drops [`SECRET_GUARD_SUITE`] from `lint`
     /// ([`steps_not_selected`]).
     secret_guard_inputs: bool,
+    /// [`hook_suites_inputs_changed`]: false drops every [`HOOK_GUARD_SUITES`] suite from `lint`
+    /// ([`steps_not_selected`]).
+    hook_suites_inputs: bool,
 }
 
 impl Mapped<'_> {
@@ -1366,6 +1440,7 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
         mobile: &plan.mobile,
         workspace_builds: gate_map::reaches_workspace_builds(plan),
         secret_guard_inputs: secret_guard_inputs_changed(plan),
+        hook_suites_inputs: hook_suites_inputs_changed(plan),
     }
 }
 
@@ -1608,6 +1683,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
         }
         REAL_APP => real_app_steps(root, &RealAppPlaces::from_env(root)),
         TIMING => timing_steps(root),
+        HOOK_SUITES => hook_suite_steps(root),
         "coverage" => {
             let floor = COVERAGE_FLOOR.to_string();
             // One step by tool constraint: llvm-cov rejects `--no-report` with `--no-run`. Its
@@ -1825,7 +1901,8 @@ fn e2e_mapped_steps(
 
 /// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope builds the
 /// whole workspace and runs its packages alone, a package without tests being a warning rather
-/// than a failure, and the foundation ratchet only when the scope names its package.
+/// than a failure, and the foundation ratchet only when the scope names its package. The ratchet
+/// runs inside that build when there is one ([`foundation_in_workspace`]).
 ///
 /// `runs` names the hashed partitions of the selected tests this job runs. nextest assigns each
 /// test to one bucket by a hash of its binary id and name, after the filters, so the partitions
@@ -1911,7 +1988,17 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<St
     }
     if foundation_runs && first {
         // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
-        out.push(task("foundation known-red ratchet", foundation_locked));
+        // After the workspace build it reuses that build; with none, it builds the foundation
+        // alone, which is less.
+        let built = !out.is_empty();
+        out.push(task(
+            "foundation known-red ratchet",
+            if built {
+                foundation_in_workspace
+            } else {
+                foundation_locked
+            },
+        ));
     }
     out.push(task("tree leaks", tree_leaks::check));
     out
@@ -2229,7 +2316,8 @@ fn usage() -> String {
 }
 
 /// Runs every job of a multi-job run past a failed one, so one run reports every red, except past
-/// a failed [`QUICK_JOBS`] job. Without it the run stops at the first failed job.
+/// a failed [`QUICK_JOBS`] job. Without it the run stops at the first failed job. A gate round
+/// ignores it ([`round_keeps_going`]).
 const KEEP_GOING: &str = "--keep-going";
 
 /// The quick checks, first in [`JOBS`] order. They come before anything that tests the product,
@@ -2789,10 +2877,7 @@ fn job_verdicts(
             continue;
         }
         if let Some(failed) = first_failed.filter(|_| !keep_going) {
-            results.push((
-                j.name,
-                Verdict::NotRun(format!("{failed} failed first; {KEEP_GOING} runs it")),
-            ));
+            results.push((j.name, Verdict::NotRun(stopped_after(failed))));
             continue;
         }
         let verdict = match skip {
@@ -2811,6 +2896,11 @@ fn job_verdicts(
         results.push((j.name, verdict));
     }
     results
+}
+
+/// Why a job is NOT RUN after the run stopped at job `failed`, its first red one.
+fn stopped_after(failed: &str) -> String {
+    format!("{failed} failed first; the run stops at its first red job")
 }
 
 /// Each test a job passed only by its reruns, with the job.
@@ -3290,6 +3380,7 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         keep_going,
         no_reuse,
     } = changed_args(args)?;
+    let keep_going = round_keeps_going(root, keep_going);
     refuse_merge_narrowing(|key| std::env::var_os(key).is_some())?;
     let before = crate::gate_stamp::completion_identity(root)?;
     let requested = explicit_base.as_deref().unwrap_or("origin/main");
@@ -3347,6 +3438,22 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     let path = complete_changed_reusing(root, &before, &reuse, Some(&ledger), &jobs, &results)?;
     println!("changed-job receipt: {}", path.display());
     Ok(())
+}
+
+/// Whether `changed` in `root` runs past a red job when `asked` ([`KEEP_GOING`]). A gate round
+/// never does: it stops at its first red job, because every job after a red one only adds time to
+/// a round that cannot land. A test that only timed out is no red here: its step reruns it alone
+/// twice first, and the job passes when both reruns pass ([`reruns`]). Outside the gate's
+/// checkout the flag still reports every red in one run.
+fn round_keeps_going(root: &Path, asked: bool) -> bool {
+    let gate = gate_checkout::is_gate(root);
+    if asked && gate {
+        println!(
+            "ci-job changed: {KEEP_GOING} is ignored in the gate's checkout: a gate round stops \
+             at its first red job"
+        );
+    }
+    asked && !gate
 }
 
 /// The receipt needs every selected job PASSED or REUSED, and, with a ledger, the run that
@@ -3871,7 +3978,7 @@ pub(crate) mod tests {
         let Verdict::NotRun(why) = &stopped[2].1 else {
             panic!("e2e was not marked NOT RUN");
         };
-        assert_eq!(why, "test failed first; --keep-going runs it");
+        assert_eq!(why, "test failed first; the run stops at its first red job");
         assert_eq!(
             report(&stopped, &[], &[], &Default::default())
                 .unwrap_err()
@@ -3953,7 +4060,7 @@ pub(crate) mod tests {
                          --keep-going too"
                     )
                 } else {
-                    format!("{quick} failed first; --keep-going runs it")
+                    stopped_after(quick)
                 };
                 for (n, v) in &got[at + 1..] {
                     let Verdict::NotRun(w) = v else {
@@ -4356,6 +4463,132 @@ pub(crate) mod tests {
         let (ran, got) = run_recording(&mut l, &jobs, true, &["lint", TEST]);
         assert_eq!(ran, [TEST]);
         assert_eq!(words(&got), [("lint", "REUSED"), (TEST, "FAIL")]);
+    }
+
+    /// A gate round stops at its first red job, `--keep-going` asked or not; outside the gate's
+    /// checkout the flag still runs past a red.
+    #[test]
+    fn a_gate_round_never_keeps_going() {
+        let gate = gate_checkout::tests::checkout(true);
+        let lane = gate_checkout::tests::checkout(false);
+        assert!(!round_keeps_going(gate.path(), true));
+        assert!(!round_keeps_going(gate.path(), false));
+        assert!(round_keeps_going(lane.path(), true));
+        assert!(!round_keeps_going(lane.path(), false));
+    }
+
+    /// The per-push jobs of a gate round, in [`JOBS`] order.
+    const ROUND: [&str; 7] = [
+        "deps-security",
+        "lint",
+        "frontend-static",
+        FRONTEND_UNIT,
+        TEST,
+        "tauri-suites",
+        E2E,
+    ];
+
+    /// An assertion red in frontend-unit ends a gate round that asked for `--keep-going`: no job
+    /// after it runs, each is NOT RUN and says why, and the round fails with no receipt. The passes
+    /// before the red are recorded, so the run after the fix on the same tree reuses them and
+    /// starts again at frontend-unit (deps-security always runs).
+    #[test]
+    fn an_assertion_red_in_frontend_unit_ends_a_gate_round_and_keeps_the_passes_before_it() {
+        let gate = gate_checkout::tests::checkout(true);
+        let keep_going = round_keeps_going(gate.path(), true);
+        let d = tempfile::tempdir().unwrap();
+        let key = ('a', 'b', "t");
+        let mut l = ledger(d.path(), key, true, false);
+        let (ran, got) = run_recording(&mut l, &ROUND, keep_going, &[FRONTEND_UNIT]);
+        assert_eq!(ran, ROUND[..4]);
+        assert_eq!(
+            words(&got),
+            [
+                ("deps-security", "PASS"),
+                ("lint", "PASS"),
+                ("frontend-static", "PASS"),
+                (FRONTEND_UNIT, "FAIL"),
+                (TEST, "NOT RUN"),
+                ("tauri-suites", "NOT RUN"),
+                (E2E, "NOT RUN"),
+            ]
+        );
+        for (n, v) in &got[4..] {
+            let Verdict::NotRun(why) = v else {
+                panic!("{n} is not NOT RUN");
+            };
+            assert_eq!(*why, stopped_after(FRONTEND_UNIT), "{n}");
+        }
+        assert_eq!(
+            report(&got, &[], &[], &Default::default())
+                .unwrap_err()
+                .to_string(),
+            "1 ci-job(s) failed"
+        );
+        let owned: Vec<(String, Verdict)> =
+            got.into_iter().map(|(n, v)| (n.to_owned(), v)).collect();
+        assert!(require_selected_passes(&ROUND, &owned).is_err());
+        assert_eq!(
+            recorded(d.path(), 'a', 'b'),
+            ["deps-security", "lint", "frontend-static"]
+        );
+
+        let mut l = ledger(d.path(), key, true, false);
+        let (ran, got) = run_recording(&mut l, &ROUND, keep_going, &[]);
+        assert_eq!(ran, ["deps-security", FRONTEND_UNIT, TEST, E2E]);
+        assert_eq!(
+            words(&got),
+            [
+                ("deps-security", "PASS"),
+                ("lint", "REUSED"),
+                ("frontend-static", "REUSED"),
+                (FRONTEND_UNIT, "PASS"),
+                (TEST, "PASS"),
+                ("tauri-suites", "SKIP"),
+                (E2E, "PASS"),
+            ]
+        );
+    }
+
+    /// A test that only timed out and then passed alone twice leaves its job a PASS
+    /// (`reruns::tests` holds the step's side): a gate round goes on to the next job, and the
+    /// recorded pass names the rerun test.
+    #[test]
+    fn a_timeout_that_passes_twice_alone_lets_a_gate_round_go_on() {
+        let gate = gate_checkout::tests::checkout(true);
+        let keep_going = round_keeps_going(gate.path(), true);
+        let d = tempfile::tempdir().unwrap();
+        let mut l = ledger(d.path(), ('a', 'b', "t"), true, false);
+        let plan = [FRONTEND_UNIT, TEST, E2E]
+            .iter()
+            .map(|n| (job(n).unwrap(), None))
+            .collect();
+        let mut ran = Vec::new();
+        let (got, named) = job_verdicts_recording(plan, keep_going, Some(&mut l), |j| {
+            ran.push(j.name);
+            let reruns = if j.name == TEST {
+                vec![Rerun {
+                    suite: "nextest".to_owned(),
+                    test: "hylla-ingest::reingest_parity a_slow_test".to_owned(),
+                }]
+            } else {
+                Vec::new()
+            };
+            (Verdict::Pass, reruns)
+        });
+        assert_eq!(ran, [FRONTEND_UNIT, TEST, E2E]);
+        assert_eq!(
+            words(&got),
+            [(FRONTEND_UNIT, "PASS"), (TEST, "PASS"), (E2E, "PASS")]
+        );
+        assert_eq!(
+            named
+                .iter()
+                .map(|(j, r)| (*j, r.test.as_str()))
+                .collect::<Vec<_>>(),
+            [(TEST, "hylla-ingest::reingest_parity a_slow_test")]
+        );
+        assert_eq!(recorded(d.path(), 'a', 'b'), [FRONTEND_UNIT, TEST, E2E]);
     }
 
     /// Another tree, base or fingerprint is another key and reuses nothing; `--no-reuse` runs
@@ -5388,15 +5621,18 @@ pub(crate) mod tests {
     }
 
     /// A front-end change no workspace crate reads runs every lint guard, since each reads the
-    /// whole tree, and drops only lint's workspace clippy and rustdoc check and the secret guard's
-    /// suite, whose inputs it leaves alone.
+    /// whole tree, and drops only lint's workspace clippy and rustdoc check and the hook suites,
+    /// whose inputs it leaves alone.
     #[test]
     fn changed_lint_drops_only_the_workspace_builds_for_a_front_end_change() {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let suite = secret_guard_suite(&root()).label;
+        let left_out: Vec<String> = hook_suite_steps(&root())
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
         let want: Vec<String> = steps(job("lint").unwrap(), &root())
             .into_iter()
-            .filter(|s| !is_workspace_build(s) && s.label != suite)
+            .filter(|s| !is_workspace_build(s) && !left_out.contains(&s.label))
             .map(|s| s.label)
             .collect();
         assert_eq!(changed_lint_labels(&pkgs, &FRONT_END_CHANGE), want);
@@ -5413,19 +5649,60 @@ pub(crate) mod tests {
         )
     }
 
-    /// A merge run whose change touches none of the secret guard's inputs leaves its suite out,
-    /// and only that suite: every other hook suite still runs.
+    /// A merge run whose change touches none of the secret guard's inputs leaves its suite out. A
+    /// change that reaches no hook input leaves every hook suite out; a change to another hook
+    /// file runs the other suites and still leaves the secret guard's out.
     #[test]
     fn changed_lint_leaves_the_secret_guard_suite_out_when_none_of_its_inputs_changed() {
         let (suite, labels) = secret_guard_selection(&FRONT_END_CHANGE);
         assert_eq!(suite, "python3 -B .claude/hooks/secret_guard_test.py");
         assert!(!labels.contains(&suite), "{labels:?}");
         for other in HOOK_GUARD_SUITES {
-            let want = format!("python3 -B {other}");
-            assert!(labels.contains(&want), "{other} left out: {labels:?}");
+            let left = format!("python3 -B {other}");
+            assert!(!labels.contains(&left), "{other} still runs: {labels:?}");
         }
         let (_, labels) = secret_guard_selection(&[".claude/hooks/signal_guard.py"]);
         assert!(!labels.contains(&suite), "{labels:?}");
+        for other in HOOK_GUARD_SUITES {
+            let want = format!("python3 -B {other}");
+            assert!(labels.contains(&want), "{other} left out: {labels:?}");
+        }
+    }
+
+    /// A change under `.claude/` or to the code that selects the suites runs every hook suite, the
+    /// tooling change that lands by `ci-job lint` and its own tests among them. A plain
+    /// `ci-job lint` has no selection and runs them all.
+    #[test]
+    fn changed_lint_runs_every_hook_suite_when_a_hook_input_changed() {
+        let all: Vec<String> = hook_suite_steps(&root())
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(all.len(), 1 + HOOK_GUARD_SUITES.len());
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        for input in [
+            ".claude/settings.json",
+            ".claude/hooks/app_control_guard.py",
+            ".claude/hooks/fail_closed_test.py",
+            ".claude/hooks/shell_words.py",
+            ".claude/skills/handoff/SKILL.md",
+            "xtask/src/ci_job.rs",
+            "xtask/src/gate_map.rs",
+            "xtask/src/pinned_python.rs",
+        ] {
+            let labels = changed_lint_labels(&pkgs, &[FRONT_END_CHANGE[0], input]);
+            for suite in HOOK_GUARD_SUITES {
+                let want = format!("python3 -B {suite}");
+                assert!(
+                    labels.contains(&want),
+                    "{input}: {suite} left out: {labels:?}"
+                );
+            }
+        }
+        let lint = steps(job("lint").unwrap(), &root());
+        for label in &all {
+            assert!(lint.iter().any(|s| s.label == *label), "{label}");
+        }
     }
 
     /// A change to any one input runs the suite: the suite, the guard, the parser, the selection
@@ -5472,6 +5749,7 @@ pub(crate) mod tests {
         let packages = gate_map::test_packages(&pkgs, &plan);
         let selection = mapped(&packages, &plan);
         assert!(selection.secret_guard_inputs);
+        assert!(selection.hook_suites_inputs);
         assert!(
             steps_with_packages(lint, &root(), Some(&selection))
                 .iter()
@@ -5490,16 +5768,23 @@ pub(crate) mod tests {
         let selection = mapped(&packages, &plan);
         let jobs = [job("lint").unwrap(), job(TEST).unwrap()];
         let left_out = not_selected_step_lines(jobs, Some(&selection));
-        assert_eq!(
-            left_out,
-            [(
-                "lint: python3 -B .claude/hooks/secret_guard_test.py".to_owned(),
-                format!(
-                    "none of its inputs changed: {}",
-                    SECRET_GUARD_INPUTS.join(", ")
-                )
-            )]
+        let hook_why = format!(
+            "no path under .claude/ and none of {} changed",
+            HOOK_SUITE_CODE.join(", ")
         );
+        let mut want = vec![(
+            "lint: python3 -B .claude/hooks/secret_guard_test.py".to_owned(),
+            format!(
+                "none of its inputs changed: {}",
+                SECRET_GUARD_INPUTS.join(", ")
+            ),
+        )];
+        want.extend(
+            HOOK_GUARD_SUITES
+                .iter()
+                .map(|suite| (format!("lint: python3 -B {suite}"), hook_why.clone())),
+        );
+        assert_eq!(left_out, want);
         assert!(not_selected_step_lines(jobs, None).is_empty());
         let times = job_times::Times::default();
         let results = [("lint", Verdict::Pass)];
@@ -5514,16 +5799,79 @@ pub(crate) mod tests {
         assert_eq!(lines.last().unwrap(), "CI_JOB_RESULT: PASS");
     }
 
-    /// A merge run of a front-end change never sends the secret guard's suite to the runner, and
-    /// its summary names the suite NOT SELECTED. Another hook suite is sent: the control that the
-    /// suites the pinned CPython runs reach the runner at all, so this needs that interpreter.
+    /// A merge run of a front-end change never sends a hook suite to the runner, and its summary
+    /// names each one NOT SELECTED. A merge run of a change to another hook file sends the other
+    /// suites and still leaves the secret guard's out: the control that the suites the pinned
+    /// CPython runs reach the runner at all, so this needs that interpreter.
     #[cfg(unix)]
     #[test]
-    fn a_merge_run_never_sends_the_left_out_secret_guard_suite_and_names_it_in_the_summary() {
+    fn a_merge_run_never_sends_the_left_out_hook_suites_and_names_them_in_the_summary() {
+        let front_end: Vec<&str> = FRONT_END_CHANGE.to_vec();
+        let dispatched = merge_run_dispatches(&front_end);
+        for suite in HOOK_GUARD_SUITES.iter().chain([&SECRET_GUARD_SUITE]) {
+            assert!(
+                !dispatched
+                    .sent
+                    .iter()
+                    .any(|w| w.last().map(String::as_str) == Some(*suite)),
+                "{suite} sent: {:?}",
+                dispatched.sent
+            );
+        }
+        let want = job_times::job_line(
+            "NOT SELECTED",
+            "",
+            &format!("lint: {}", secret_guard_suite(&root()).label),
+            Some(&format!(
+                "none of its inputs changed: {}",
+                SECRET_GUARD_INPUTS.join(", ")
+            )),
+        );
+        assert!(
+            dispatched.summary.contains(&want),
+            "{:?}",
+            dispatched.summary
+        );
+        let want = job_times::job_line(
+            "NOT SELECTED",
+            "",
+            &format!("lint: python3 -B {}", HOOK_GUARD_SUITES[0]),
+            Some(&format!(
+                "no path under .claude/ and none of {} changed",
+                HOOK_SUITE_CODE.join(", ")
+            )),
+        );
+        assert!(
+            dispatched.summary.contains(&want),
+            "{:?}",
+            dispatched.summary
+        );
+
+        let hook = merge_run_dispatches(&[".claude/hooks/signal_guard.py"]);
+        let sent = |suite: &str| {
+            hook.sent
+                .iter()
+                .any(|w| w.last().map(String::as_str) == Some(suite))
+        };
+        assert!(!sent(SECRET_GUARD_SUITE), "{:?}", hook.sent);
+        for suite in HOOK_GUARD_SUITES {
+            assert!(sent(suite), "{suite}: {:?}", hook.sent);
+        }
+    }
+
+    /// What a merge run of `files` sent to the runner, and its summary lines.
+    #[cfg(unix)]
+    struct MergeRun {
+        sent: Vec<Vec<String>>,
+        summary: Vec<String>,
+    }
+
+    #[cfg(unix)]
+    fn merge_run_dispatches(changed: &[&str]) -> MergeRun {
         use std::os::unix::process::ExitStatusExt as _;
         let root = root();
         let pkgs = gate_map::Packages::load(&root).unwrap();
-        let files: Vec<String> = FRONT_END_CHANGE.iter().map(|s| s.to_string()).collect();
+        let files: Vec<String> = changed.iter().map(|s| s.to_string()).collect();
         let plan = gate_map::plan(&pkgs, &files);
         let packages = gate_map::test_packages(&pkgs, &plan);
         let selection = mapped(&packages, &plan);
@@ -5567,24 +5915,10 @@ pub(crate) mod tests {
         .unwrap();
         let verdicts: Vec<(&str, &str)> = run.results.iter().map(|(n, v)| (*n, word(v))).collect();
         assert_eq!(verdicts, [("lint", "PASS")]);
-        let sent = |suite: &str| {
-            dispatched
-                .iter()
-                .any(|w| w.last().map(String::as_str) == Some(suite))
-        };
-        assert!(!sent(SECRET_GUARD_SUITE), "{dispatched:?}");
-        assert!(sent(".claude/hooks/fail_closed_test.py"), "{dispatched:?}");
-        let want = job_times::job_line(
-            "NOT SELECTED",
-            "",
-            &format!("lint: {}", secret_guard_suite(&root).label),
-            Some(&format!(
-                "none of its inputs changed: {}",
-                SECRET_GUARD_INPUTS.join(", ")
-            )),
-        );
-        let lines = summary_lines(&run.results, &run.left_out, &run.reruns, &run.times);
-        assert!(lines.contains(&want), "{lines:?}");
+        MergeRun {
+            sent: dispatched,
+            summary: summary_lines(&run.results, &run.left_out, &run.reruns, &run.times),
+        }
     }
 
     /// The hook files the input audit allows are the hook files the skip watches.
@@ -6254,6 +6588,55 @@ pub(crate) mod tests {
         }
     }
 
+    /// The ratchet compiles nothing twice: after the test job's workspace build it runs inside it,
+    /// with every argument of that build that decides what is built and no package selection of
+    /// its own; a test job that builds nothing before it builds the foundation alone.
+    #[test]
+    fn the_ratchet_reuses_the_test_build() {
+        let ratchet = |steps: Vec<Step>| -> fn(&Path) -> Result<()> {
+            let step = steps
+                .into_iter()
+                .find(|s| s.label == "foundation known-red ratchet")
+                .expect("the ratchet runs");
+            let Action::Task(f) = step.action else {
+                panic!("the ratchet is a task");
+            };
+            f
+        };
+        let in_workspace = foundation_in_workspace as fn(&Path) -> Result<()>;
+        let alone = foundation_locked as fn(&Path) -> Result<()>;
+        for scope in ["--workspace", "mapeq hylla-foundation"] {
+            let steps = changed_test_steps(scope);
+            assert_eq!(steps[0].label, format!("cargo {}", TEST_BUILD.join(" ")));
+            assert!(
+                std::ptr::fn_addr_eq(ratchet(steps), in_workspace),
+                "{scope}"
+            );
+        }
+        assert!(std::ptr::fn_addr_eq(
+            ratchet(test_steps(&root(), None, TestRuns::Whole)),
+            in_workspace
+        ));
+        assert!(std::ptr::fn_addr_eq(
+            ratchet(changed_test_steps("hylla-foundation")),
+            alone
+        ));
+        let run = foundation::workspace_run_args(&[], &["--locked".to_owned()]);
+        for arg in TEST_BUILD.iter().filter(|a| **a != "--no-run") {
+            assert!(run.iter().any(|r| r == arg), "{arg} missing from {run:?}");
+        }
+        for selects in [
+            "-p",
+            "--package",
+            "--exclude",
+            "--features",
+            "-F",
+            "--no-default-features",
+        ] {
+            assert!(!run.iter().any(|r| r == selects), "{selects} in {run:?}");
+        }
+    }
+
     /// `ci-job changed` runs its test job as every partition of [`gate_map::TEST_PARTITIONS`], one
     /// nextest run each, so no run holds every test: one build first, then the run the unsplit
     /// job makes once per partition, then the ratchet and the leak check once. A whole-workspace
@@ -6510,8 +6893,9 @@ pub(crate) mod tests {
         }
         assert!(warm[0].ends_with("--no-run"), "{warm:?}");
         assert!(test_labels(None).contains(&warm[0]), "{warm:?}");
-        // The foundation ratchet's build: its package and features resolve another feature set
-        // than the workspace build, so only a build with its own arguments warms its units.
+        // The ratchet's build when the test job builds nothing before it: its package and
+        // features resolve another feature set than the workspace build, so only a build with its
+        // own arguments warms its units.
         assert_eq!(
             warm[1], "cargo nextest run -p hylla-foundation --all-features --locked --no-run",
             "{warm:?}"
@@ -6529,9 +6913,10 @@ pub(crate) mod tests {
                 .all(|a| run.iter().any(|r| r == a)),
             "the warm builds an argument the ratchet's run does not pass: {built:?} vs {run:?}"
         );
-        assert!(
-            test_labels(None).contains(&"foundation known-red ratchet".to_owned()),
-            "the ratchet the warm builds for still runs in the test job"
+        assert_eq!(
+            test_labels(Some(foundation::PACKAGE)),
+            ["foundation known-red ratchet", "tree leaks"],
+            "the ratchet the warm builds for still runs alone in the test job"
         );
         // The `changes` job's build: what the `cargo xtask` alias compiles, and no run.
         assert_eq!(warm[2], "cargo build --locked --package xtask", "{warm:?}");
@@ -7353,18 +7738,47 @@ pub(crate) mod tests {
         assert!(!per_push_jobs().iter().any(|j| j.name == TIMING));
     }
 
-    /// `nightly` is a mode, not a job: it runs the real-app and timing jobs, each by name only,
-    /// and the usage names it.
+    /// The hook-suites job runs every hook suite, by name only, each through the pinned Python,
+    /// and every suite on disk is one of them.
     #[test]
-    fn nightly_is_a_mode_that_runs_the_real_app_and_timing_jobs_by_name() {
+    fn the_hook_suites_job_runs_every_hook_suite_by_name() {
+        let j = job(HOOK_SUITES).expect("the hook-suites job is registered");
+        assert!(!j.per_push);
+        assert!(!per_push_jobs().iter().any(|j| j.name == HOOK_SUITES));
+        let s = steps(j, &root());
+        assert_eq!(s.len(), 1 + HOOK_GUARD_SUITES.len());
+        assert!(s.iter().all(|s| matches!(
+            s.action,
+            Action::Cmd {
+                pinned_python: true,
+                ..
+            }
+        )));
+        let labels: Vec<String> = s.into_iter().map(|s| s.label).collect();
+        for entry in std::fs::read_dir(root().join(".claude/hooks")).unwrap() {
+            let name = entry.unwrap().file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with("_test.py") {
+                let want = format!("python3 -B .claude/hooks/{name}");
+                assert!(labels.contains(&want), "hook-suites does not run {name}");
+            }
+        }
+    }
+
+    /// `nightly` is a mode, not a job: it runs the real-app, timing and hook-suites jobs, each by
+    /// name only, and the usage names it.
+    #[test]
+    fn nightly_is_a_mode_that_runs_the_real_app_timing_and_hook_suites_jobs_by_name() {
         assert!(MODES.contains(&NIGHTLY));
         assert!(job(NIGHTLY).is_none());
-        assert_eq!(NIGHTLY_JOBS, [REAL_APP, TIMING]);
+        assert_eq!(NIGHTLY_JOBS, [REAL_APP, TIMING, HOOK_SUITES]);
         for name in NIGHTLY_JOBS {
             let j = job(name).unwrap_or_else(|| panic!("{name} is registered"));
             assert!(!j.per_push, "{name} runs by name only");
-            assert!(
+            // The hook suites start no app and build nothing, so they need no hold of their own.
+            assert_eq!(
                 CHECKOUT_JOBS.contains(&name),
+                name != HOOK_SUITES,
                 "{name} holds the gate's checkout"
             );
         }
@@ -7455,7 +7869,16 @@ pub(crate) mod tests {
             &|s| matches!(s.action, Action::Cmd { .. }) || s.label == "real-app places",
             &mut CommandRunner {
                 status: &mut status,
-                output: &mut |_| panic!("no nightly job has an output probe"),
+                // The hook-suites job asks an interpreter for its version: the pinned one.
+                output: &mut |c| {
+                    use std::os::unix::process::ExitStatusExt as _;
+                    let words = command_words(c);
+                    Ok(std::process::Output {
+                        status: std::process::ExitStatus::from_raw(0),
+                        stdout: format!("{PYTHON_PIN}\n{}", words[0]).into_bytes(),
+                        stderr: Vec::new(),
+                    })
+                },
             },
             None,
         );
@@ -8723,12 +9146,15 @@ pub(crate) mod tests {
             })
             .map(|job| job.name)
             .collect();
-        assert_eq!(python_jobs, ["lint"]);
-        assert!(
-            job("lint").unwrap().tools.iter().any(|tool| {
-                tool.what == PYTHON.what && matches!(tool.probe, Probe::PinnedPython)
-            })
-        );
+        assert_eq!(python_jobs, ["lint", HOOK_SUITES]);
+        for name in ["lint", HOOK_SUITES] {
+            assert!(
+                job(name).unwrap().tools.iter().any(|tool| {
+                    tool.what == PYTHON.what && matches!(tool.probe, Probe::PinnedPython)
+                }),
+                "{name}"
+            );
+        }
         // Every Python step of lint is run by the pinned interpreter, and no other step is.
         let pinned: Vec<String> = steps(job("lint").unwrap(), &root())
             .into_iter()

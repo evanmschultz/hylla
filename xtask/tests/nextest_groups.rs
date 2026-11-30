@@ -1,8 +1,9 @@
 //! The nextest limits the gate relies on: `default` is capped and `gate` takes the whole
 //! machine, the `timing` and `deadline` groups each run their members one at a time, and a test
 //! that starts a language server or a compile takes two slots. `timing`, which no gate round
-//! runs, holds only the board cost and speed tests and the `hylla` program's three measures;
-//! `deadline`, which every round runs, holds the tests of behaviour with a time limit.
+//! runs, holds the board cost and speed tests, the `hylla` program's three measures and the run
+//! service's two tests of its test helper's deadline; `deadline`, which every round runs, holds
+//! the tests of behaviour with a time limit.
 //!
 //! nextest matches a filter that names a missing binary or test as nothing, with no warning, so a
 //! renamed test would leave its group silently. Each exact name these overrides carry is checked
@@ -189,6 +190,15 @@ fn the_deadline_tests_are_their_own_group_and_the_measures_are_timing() {
     }
 }
 
+/// Where the package `name` of a root-workspace override lives: the tool crate sits at the top.
+fn package_dir(name: &str) -> PathBuf {
+    if name == "xtask" {
+        repo().join(name)
+    } else {
+        repo().join("crates").join(name)
+    }
+}
+
 /// The root workspace: one `timing` group of one thread, at least one member, at least one
 /// two-slot override, and every exact name a member of `timing` or `deadline` or a two-slot
 /// override carries is in the tree.
@@ -217,10 +227,7 @@ fn the_workspace_timing_group_runs_alone_and_names_real_tests() {
             1,
             "one package per weighted filter: {filter}"
         );
-        problems.extend(missing_names(
-            &repo().join("crates").join(packages[0]),
-            &filter,
-        ));
+        problems.extend(missing_names(&package_dir(packages[0]), &filter));
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
