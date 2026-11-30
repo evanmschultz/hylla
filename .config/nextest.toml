@@ -102,10 +102,32 @@ filter = '''package(=hylla-work) & binary(=board_search) & (
 )'''
 test-group = 'timing'
 
-# Search cost across board sizes: it builds several large boards and reached the 90 s kill under
-# load.
+# Search cost across board sizes: each builds several large boards and measures the rows or steps
+# a search reads; one reached the 90 s kill under load.
 [[profile.default.overrides]]
-filter = 'package(=hylla-work) & binary(=board_search_narrow) & test(=a_keyword_search_costs_what_its_hits_name_on_any_board_size)'
+filter = '''package(=hylla-work) & binary(=board_search_narrow) & (
+    test(=a_keyword_search_costs_what_its_hits_name_on_any_board_size)
+    | test(=a_compact_keyword_search_costs_what_its_hits_name_on_any_board_size)
+    | test(=a_keyword_search_reads_what_it_returns_not_the_board)
+)'''
+test-group = 'timing'
+
+# More big-board measures: each seeds hundreds or thousands of cards and measures what a write
+# costs, what a read reads, or what the board file weighs. Their behaviour twins in the same files
+# stay in the round.
+[[profile.default.overrides]]
+filter = '''package(=hylla-work) & (
+    (binary(=board_embed_queue) & (
+        test(=the_queue_adds_this_much_to_a_write)
+        | test(=the_queue_adds_this_much_to_a_write_on_a_board_his_size)
+    ))
+    | (binary(=board_embed_size_after_drain) & test(=the_board_file_after_each_drain_of_the_embedding_queue))
+    | (binary(=board_search_narrow_meaning) & (
+        test(=a_search_by_meaning_reads_what_it_returns_on_any_legacy_board_size)
+        | test(=a_search_by_meaning_reads_what_it_returns_on_any_compact_board_size)
+    ))
+    | (binary(=finish_decided_reads) & test(=finishing_a_recorded_decision_reads_only_its_request))
+)'''
 test-group = 'timing'
 
 # Big-board cost measures: each seeds a board of hundreds or thousands of cards in SQLite and then
@@ -123,6 +145,40 @@ test-group = 'timing'
 
 [[profile.default.overrides]]
 filter = 'package(=hylla-fe-api) & kind(lib) & test(=work_board::scale::phone_check_measure::a_board_check_and_a_card_open_read_only_what_changed)'
+test-group = 'timing'
+
+# The numbers of the board read and the answered-question history: each seeds a board of 250 to
+# 500 cards and prints what a read costs.
+[[profile.default.overrides]]
+filter = '''package(=hylla-fe-api) & kind(lib) & (
+    test(=work_board::scale::answered_automatic_history_read_alternatives)
+    | test(=work_board::scale::answered_automatic_preparation_cost_is_measured_interleaved)
+    | test(=work_board::scale::one_board_read_at_five_hundred_cards)
+    | test(=board_sync::tests::the_light_list_at_a_working_boards_size)
+)'''
+test-group = 'timing'
+
+# What a board read costs at 500 and 3,500 cards, and what a patch reads on a big board.
+[[profile.default.overrides]]
+filter = '''package(=hylla-mcp) & kind(lib) & (
+    test(=tools::card::board_get_scoped_tests::a_page_of_the_board_costs_its_own_cards_on_any_board_size)
+    | test(=tools::card::board_get_scoped_tests::a_read_of_much_of_the_board_costs_no_more_than_the_whole_graph_read)
+    | test(=tools::card::patch_tests::a_patch_and_the_link_guard_read_what_they_name_on_a_big_board)
+    | test(=tools::card::position_tests::a_default_card_read_and_named_read_cost_the_same_on_any_board_size)
+    | test(=tools::card::saved_order_tests::a_default_read_costs_the_same_on_any_board_size_with_columns_put_in_order)
+)'''
+test-group = 'timing'
+
+# Storage profiles of a query over thousands of large rows, and a closed-row read's cost at 100
+# and 5,000 rows.
+[[profile.default.overrides]]
+filter = '''package(=hylla-storage-sqlite) & (
+    (kind(lib) & (
+        test(=reads::tests::addressed_query_profiles_large_bodies_with_exact_membership)
+        | test(=reads::tests::card_facts_profile_body_size_with_exact_membership)
+    ))
+    | (binary(=work_changes_since) & test(=one_new_close_among_many_closed_rows_costs_the_same_at_100_and_5000))
+)'''
 test-group = 'timing'
 
 [[profile.default.overrides]]
@@ -162,6 +218,8 @@ test-group = 'timing'
 filter = '''package(=hylla-work) & (
     binary(=history_cost) | binary(=index_write_cost) | binary(=notice_cost)
     | binary(=queue_move_cost) | binary(=write_cost_growth)
+    | binary(=answer_settle_reads) | binary(=card_facts_reads) | binary(=card_places_reads)
+    | binary(=link_sight_reads) | binary(=selection_writes) | binary(=terminal_question_reads)
 )'''
 test-group = 'timing'
 
