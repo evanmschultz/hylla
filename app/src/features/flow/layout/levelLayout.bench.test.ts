@@ -1,5 +1,12 @@
 import { describe, it } from "vitest";
-import { type LevelEdge, type LevelNode, levelLayout } from "./levelLayout";
+import {
+  type LevelEdge,
+  type LevelLayoutOptions,
+  type LevelNode,
+  levelLayout,
+  packLevelGraph,
+} from "./levelLayout";
+import { graphBuffers } from "./levelLayoutClient";
 
 const RUNS = 3;
 const SIZES = [1_000, 5_000, 20_000, 50_000];
@@ -87,40 +94,74 @@ function givenGraph(count: number, edgesPerNode: number, levels: number) {
 const median = (values: number[]) =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
+/**
+ * The page's cost to send the graph to the worker, in ms: the object form
+ * posted as it was before (a structured clone of every object), and the packed
+ * form (packing plus a post that transfers its arrays). Both through a real
+ * MessageChannel, whose postMessage serialises on the sender's thread.
+ */
+function postCost(
+  nodes: readonly LevelNode[],
+  edges: readonly LevelEdge[],
+  options: LevelLayoutOptions,
+) {
+  const channel = new MessageChannel();
+  try {
+    const objectStart = performance.now();
+    channel.port1.postMessage({ id: 1, nodes, edges, options });
+    const objects = performance.now() - objectStart;
+    const packStart = performance.now();
+    const graph = packLevelGraph(nodes, edges);
+    const pack = performance.now() - packStart;
+    const sendStart = performance.now();
+    channel.port1.postMessage({ id: 2, graph, options }, graphBuffers(graph));
+    const send = performance.now() - sendStart;
+    return { objects, pack, send };
+  } finally {
+    channel.port1.close();
+    channel.port2.close();
+  }
+}
+
 function measure(
   name: string,
   nodes: readonly LevelNode[],
   edges: readonly LevelEdge[],
-  options: Parameters<typeof levelLayout>[2],
+  options: LevelLayoutOptions,
 ) {
   const times: number[] = [];
   const cpu: number[] = [];
-  const clone: number[] = [];
-  let last = levelLayout(nodes, edges, options);
+  const objects: number[] = [];
+  const pack: number[] = [];
+  const send: number[] = [];
+  // The worker's work: the layout of the packed graph.
+  const graph = packLevelGraph(nodes, edges);
+  let last = levelLayout(graph, options);
   for (let run = 0; run < RUNS; run += 1) {
     const start = performance.now();
     const startCpu = process.cpuUsage();
-    last = levelLayout(nodes, edges, options);
+    last = levelLayout(graph, options);
     const used = process.cpuUsage(startCpu);
     times.push(performance.now() - start);
     cpu.push((used.user + used.system) / 1000);
-    const cloneStart = performance.now();
-    structuredClone({ nodes, edges, options });
-    clone.push(performance.now() - cloneStart);
+    const post = postCost(nodes, edges, options);
+    objects.push(post.objects);
+    pack.push(post.pack);
+    send.push(post.send);
   }
   let atStart = 0;
   for (const l of last.level) if (l === 0) atStart += 1;
-  // CPU time is the whole process's, garbage collection threads included; the
-  // clone is the copy the page makes of the input when it posts it to the worker.
+  // CPU time is the whole process's, garbage collection threads included.
   console.log(
-    `level layout ${name} ${nodes.length} nodes ${edges.length} edges ${last.waypoints} waypoints ${last.trunkSource.length} trunks ${last.levels} levels ${last.sweeps} sweeps ${atStart} at level 0, ${Math.round(last.width)} x ${Math.round(last.height)}: median ${median(times).toFixed(1)} ms wall, ${median(cpu).toFixed(1)} ms process cpu, ${median(clone).toFixed(1)} ms input clone, of ${RUNS}; crossings ${last.crossingsBefore} before, ${last.crossingsAfter} after`,
+    `level layout ${name} ${nodes.length} nodes ${edges.length} edges ${last.waypoints} waypoints ${last.trunkSource.length} trunks ${last.levels} levels ${last.sweepsRun} of ${last.sweeps} sweeps ${atStart} at level 0, ${Math.round(last.width)} x ${Math.round(last.height)}: median ${median(times).toFixed(1)} ms wall, ${median(cpu).toFixed(1)} ms process cpu, of ${RUNS}; page post: objects ${median(objects).toFixed(1)} ms, packed ${median(pack).toFixed(1)} ms pack + ${median(send).toFixed(2)} ms transfer; crossings ${last.crossingsBefore} before, ${last.crossingsAfter} after`,
   );
 }
 
 // Measurement only, no assertion on time: run with FLOW_BENCH=1 and read the
 // lines with --reporter=verbose. FLOW_BENCH_ROWS="200x50000,12x50000x1.5,hub"
 // runs the rows it names: "levels x nodes", optionally "x density", "hub" for
-// one node with ${HUB_CHILDREN} children, "given" for given levels.
+// one node with ${HUB_CHILDREN} children, "given" for given levels,
+// "12x200000" for 200,000 nodes at 12 levels, density 1.5.
 describe.skipIf(process.env.FLOW_BENCH !== "1")("level layout bench", () => {
   it("prints the median layout time and crossings per size", () => {
     const rows = process.env.FLOW_BENCH_ROWS?.split(",");
@@ -148,6 +189,10 @@ describe.skipIf(process.env.FLOW_BENCH !== "1")("level layout bench", () => {
     if (wanted("hub")) {
       const { nodes, edges } = hubGraph(HUB_CHILDREN);
       measure("hub", nodes, edges, {});
+    }
+    if (wanted("12x200000", "12x200000x1.5")) {
+      const { nodes, edges } = layeredGraph(200_000, 1.5, 12);
+      measure("12 levels levelZero density 1.5", nodes, edges, {});
     }
     if (wanted("given")) {
       const { nodes, edges } = givenGraph(50_000, 1.5, 12);

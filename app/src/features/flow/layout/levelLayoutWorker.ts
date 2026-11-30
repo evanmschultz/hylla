@@ -1,20 +1,20 @@
 /**
- * The flow layout's module worker: it runs levelLayout off the page and
- * transfers the typed arrays of its result back, so a large result costs no
- * copy. Started by levelLayoutClient.
+ * The flow layout's module worker: it runs levelLayout off the page on a
+ * packed graph the page transferred, and transfers the typed arrays of its
+ * result back, so neither side copies a large graph. Started by
+ * levelLayoutClient.
  */
 import {
-  type LevelEdge,
   type LevelLayoutOptions,
-  type LevelLayoutResult,
-  type LevelNode,
   levelLayout,
+  type PackedLevelGraph,
+  type PackedLevelLayoutResult,
 } from "./levelLayout";
 
 export interface LayoutRequest {
+  /** The client's request number; a reply carries it back. */
   readonly id: number;
-  readonly nodes: readonly LevelNode[];
-  readonly edges: readonly LevelEdge[];
+  readonly graph: PackedLevelGraph;
   readonly options: LevelLayoutOptions;
 }
 
@@ -22,13 +22,15 @@ export type LayoutReply =
   | {
       readonly id: number;
       readonly ok: true;
-      readonly result: LevelLayoutResult;
+      readonly result: PackedLevelLayoutResult;
       readonly ms: number;
     }
   | { readonly id: number; readonly ok: false; readonly message: string };
 
 /** Every typed array of a result, each on a buffer of its own. */
-export function resultArrays(result: LevelLayoutResult): ArrayBufferView[] {
+export function resultArrays(
+  result: PackedLevelLayoutResult,
+): ArrayBufferView[] {
   return [
     result.x,
     result.y,
@@ -45,6 +47,8 @@ export function resultArrays(result: LevelLayoutResult): ArrayBufferView[] {
     result.blockMembers,
     result.blockBox,
     result.blockHeader,
+    result.brokenEdges,
+    result.droppedEdges,
   ];
 }
 
@@ -55,7 +59,7 @@ export function answer(request: LayoutRequest): {
 } {
   const start = performance.now();
   try {
-    const result = levelLayout(request.nodes, request.edges, request.options);
+    const result = levelLayout(request.graph, request.options);
     const ms = performance.now() - start;
     const transfer = resultArrays(result).map((a) => a.buffer as ArrayBuffer);
     return { reply: { id: request.id, ok: true, result, ms }, transfer };

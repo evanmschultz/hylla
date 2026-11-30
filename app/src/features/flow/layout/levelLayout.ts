@@ -5,7 +5,10 @@
  *
  * Input: boxes with their sizes, optional given levels, sections, order keys
  * and block keys; "level" edges, which set levels and are drawn, and "wait"
- * edges, which move nothing.
+ * edges, which move nothing. The engine reads one form, PackedLevelGraph:
+ * typed arrays indexed by node and by edge, which a page transfers to the
+ * worker with no copy. packLevelGraph builds it from objects (LevelNode,
+ * LevelEdge), and levelLayout takes either form.
  *
  * Output: each box's level and corner, each edge's points and how to draw
  * them, the shared trunks, the blocks, and the crossing counts, in typed
@@ -28,10 +31,11 @@
  *   contiguous in every level.
  * - The crossings after ordering are never more than before it.
  * - The same input gives the same output: no randomness, and every sort ends
- *   on an id or an index.
+ *   on a tie rank (the ids' order for objects) or an index.
  * - Bad input throws: a repeated node or edge id, a size that is not a finite
- *   number from 0, or a given level that is not a whole number from 0 to
- *   MAX_GIVEN_LEVEL.
+ *   number from 0, a given level that is not a whole number from 0 to
+ *   MAX_GIVEN_LEVEL, an order or block key that is NaN, or an option that is
+ *   NaN, negative or infinite.
  */
 
 /** RIGHT: level 0 at the left (the default on every screen). DOWN: at the top. */
@@ -73,6 +77,51 @@ export interface LevelEdge {
   readonly kind: "level" | "wait";
 }
 
+/** An edge's kind in PackedLevelGraph.kind. */
+export const EdgeKind = { level: 0, wait: 1 } as const;
+
+/** "No given level" in PackedLevelGraph.level. */
+export const NO_LEVEL = -1;
+/** "No section" in PackedLevelGraph.group. */
+export const NO_GROUP = -1;
+
+/**
+ * The graph as the engine reads it: node i's fields at index i of each node
+ * array, edge k's at index k of each edge array. Results come back in the same
+ * order, so no id crosses to the worker; the caller keeps its ids and reads
+ * the result by index. An optional array left out means "none" for every node.
+ *
+ * Sent through levelLayoutClient, every array is transferred, not copied: the
+ * caller's arrays are empty (detached) once the call returns, unless it passes
+ * keep. Two arrays may share a buffer; the whole buffer moves.
+ */
+export interface PackedLevelGraph {
+  /** Box sizes; width.length is the node count. Finite, from 0. */
+  readonly width: Float64Array;
+  readonly height: Float64Array;
+  /** A level the caller fixes, a whole number from 0, or NO_LEVEL. */
+  readonly level?: Int32Array;
+  /**
+   * Section, a number from 0, or NO_GROUP. Sections rank by the smallest
+   * order key among their nodes, then by this number.
+   */
+  readonly group?: Int32Array;
+  /** Order key; Infinity is none. NaN throws. */
+  readonly order?: Float64Array;
+  /** Block key; Infinity is none. NaN throws. */
+  readonly blockKey?: Float64Array;
+  /**
+   * The order that breaks ties between nodes: a permutation of 0 to n - 1
+   * (packLevelGraph gives the ids' order). Input order when left out.
+   */
+  readonly tieRank?: Int32Array;
+  /** Each edge's end towards level 0, by node index; out of range drops it. */
+  readonly upper: Int32Array;
+  readonly lower: Int32Array;
+  /** EdgeKind of each edge. */
+  readonly kind: Uint8Array;
+}
+
 export interface LevelLayoutOptions {
   readonly direction?: FlowDirection;
   /** Where a node with no parent sits; "levelZero" by default. */
@@ -92,7 +141,12 @@ export interface LevelLayoutOptions {
   readonly blockHeader?: number;
   /** The least distance from an end of a gap curve to its control point. */
   readonly bendControl?: number;
-  /** Ordering sweeps (one down pass and one up pass each); see sweepsFor. */
+  /**
+   * The most ordering sweeps (one down pass and one up pass each); see
+   * sweepsFor. Sweeping stops when a sweep moves nothing, and, on a graph of
+   * more than EARLY_STOP_ITEMS items, when a sweep cuts crossings by less
+   * than EARLY_STOP_GAIN.
+   */
   readonly sweeps?: number;
   /** Straightening passes over the levels, alternating down and up. */
   readonly straighten?: number;
@@ -125,7 +179,8 @@ interface EdgeBend {
   readonly control: number;
 }
 
-export interface LevelLayoutResult {
+/** The result of a packed layout: typed arrays and numbers only. */
+export interface PackedLevelLayoutResult {
   readonly direction: FlowDirection;
   /** Top-left corner of each node's box, in the order of the input nodes. */
   readonly x: Float64Array;
@@ -171,14 +226,25 @@ export interface LevelLayoutResult {
   readonly width: number;
   readonly height: number;
   readonly levels: number;
+  /** Edges cut to break a cycle, by input index. They are still drawn. */
+  readonly brokenEdges: Int32Array;
+  /** Edges naming a missing node, by input index. They are not drawn. */
+  readonly droppedEdges: Int32Array;
+  readonly crossingsBefore: number;
+  readonly crossingsAfter: number;
+  /** The most sweeps the layout could run. */
+  readonly sweeps: number;
+  /** The sweeps it ran before it stopped. */
+  readonly sweepsRun: number;
+  readonly waypoints: number;
+}
+
+/** The result of a layout of objects: the packed one, plus edges by id. */
+export interface LevelLayoutResult extends PackedLevelLayoutResult {
   /** Edges cut to break a cycle, by id. They are still drawn. */
   readonly broken: readonly string[];
   /** Edges naming a missing node, by id. They are not drawn. */
   readonly dropped: readonly string[];
-  readonly crossingsBefore: number;
-  readonly crossingsAfter: number;
-  readonly sweeps: number;
-  readonly waypoints: number;
 }
 
 const DEFAULT_LEVEL_GAP = 64;
@@ -195,6 +261,16 @@ const WAYPOINT_WEIGHT = 4;
  * and memory; it also keeps every level inside an Int32Array.
  */
 export const MAX_GIVEN_LEVEL = 100_000;
+
+/**
+ * Above this many items (boxes plus waypoints), sweeping stops after a sweep
+ * that lowers the best crossing count by less than EARLY_STOP_GAIN: there
+ * each sweep costs a crossing count over a great many segments, and later
+ * sweeps rarely gain more. Smaller graphs run every planned sweep, since
+ * their gains come in bursts after flat sweeps.
+ */
+const EARLY_STOP_ITEMS = 50_000;
+const EARLY_STOP_GAIN = 0.005;
 
 /**
  * Ordering sweeps by graph size (boxes plus waypoints): small graphs can
@@ -435,19 +511,19 @@ const DEFAULT_BEND: EdgeBend = {
 /** With no node, every edge names a missing node. */
 function emptyResult(
   direction: FlowDirection,
-  edges: readonly LevelEdge[],
+  m: number,
   bend: EdgeBend,
-): LevelLayoutResult {
+): PackedLevelLayoutResult {
   return {
     direction,
     x: new Float64Array(0),
     y: new Float64Array(0),
     level: new Int32Array(0),
-    pointStart: new Uint32Array(edges.length + 1),
+    pointStart: new Uint32Array(m + 1),
     points: new Float64Array(0),
-    route: new Uint8Array(edges.length).fill(EdgeRoute.dropped),
-    trunkOf: new Int32Array(edges.length).fill(-1),
-    shared: new Uint32Array(edges.length),
+    route: new Uint8Array(m).fill(EdgeRoute.dropped),
+    trunkOf: new Int32Array(m).fill(-1),
+    shared: new Uint32Array(m),
     trunkStart: new Uint32Array(1),
     trunkPoints: new Float64Array(0),
     trunkSource: new Int32Array(0),
@@ -459,20 +535,253 @@ function emptyResult(
     width: 0,
     height: 0,
     levels: 0,
-    broken: [],
-    dropped: edges.map((e) => e.id),
+    brokenEdges: new Int32Array(0),
+    droppedEdges: Int32Array.from({ length: m }, (_, k) => k),
     crossingsBefore: 0,
     crossingsAfter: 0,
     sweeps: 0,
+    sweepsRun: 0,
     waypoints: 0,
   };
 }
 
+/**
+ * Packs objects into the engine's form, for tests and small graphs. Section
+ * numbers follow the names' order and the tie rank the ids' order, so the
+ * layout is the one the objects describe. An edge to a missing node gets
+ * index -1 and is dropped.
+ */
+export function packLevelGraph(
+  nodes: readonly LevelNode[],
+  edges: readonly LevelEdge[],
+): PackedLevelGraph {
+  const n = nodes.length;
+  const nodeIndex = new Map<string, number>();
+  const width = new Float64Array(n);
+  const height = new Float64Array(n);
+  let level: Int32Array | undefined;
+  let order: Float64Array | undefined;
+  let blockKey: Float64Array | undefined;
+  const groupNames = new Set<string>();
+  nodes.forEach((node, i) => {
+    if (nodeIndex.has(node.id)) {
+      throw new Error(`The flow layout got the node id ${node.id} twice.`);
+    }
+    nodeIndex.set(node.id, i);
+    width[i] = node.width;
+    height[i] = node.height;
+    if (node.level !== undefined) {
+      // Checked here: an Int32Array would round or wrap a bad level.
+      if (
+        !(
+          Number.isInteger(node.level) &&
+          node.level >= 0 &&
+          node.level <= MAX_GIVEN_LEVEL
+        )
+      ) {
+        throw new RangeError(
+          `The flow layout got level ${node.level} for ${node.id}; a level is a whole number from 0 to ${MAX_GIVEN_LEVEL}.`,
+        );
+      }
+      level ??= new Int32Array(n).fill(NO_LEVEL);
+      level[i] = node.level;
+    }
+    if (node.order !== undefined) {
+      order ??= new Float64Array(n).fill(Number.POSITIVE_INFINITY);
+      order[i] = node.order;
+    }
+    if (node.blockKey !== undefined) {
+      blockKey ??= new Float64Array(n).fill(Number.POSITIVE_INFINITY);
+      blockKey[i] = node.blockKey;
+    }
+    if (node.group !== undefined) groupNames.add(node.group);
+  });
+  let group: Int32Array | undefined;
+  if (groupNames.size > 0) {
+    const number = new Map<string, number>();
+    [...groupNames].sort(byString).forEach((name, g) => {
+      number.set(name, g);
+    });
+    group = new Int32Array(n);
+    nodes.forEach((node, i) => {
+      (group as Int32Array)[i] =
+        node.group === undefined ? NO_GROUP : (number.get(node.group) ?? 0);
+    });
+  }
+  const tieRank = new Int32Array(n);
+  {
+    const sorted = nodes.map((_, i) => i);
+    sorted.sort((a, b) => byString(nodes[a].id, nodes[b].id));
+    sorted.forEach((node, r) => {
+      tieRank[node] = r;
+    });
+  }
+  const m = edges.length;
+  const edgeIds = new Set<string>();
+  const upper = new Int32Array(m);
+  const lower = new Int32Array(m);
+  const kind = new Uint8Array(m);
+  edges.forEach((e, k) => {
+    if (edgeIds.has(e.id)) {
+      throw new Error(`The flow layout got the edge id ${e.id} twice.`);
+    }
+    edgeIds.add(e.id);
+    upper[k] = nodeIndex.get(e.upper) ?? -1;
+    lower[k] = nodeIndex.get(e.lower) ?? -1;
+    kind[k] = e.kind === "wait" ? EdgeKind.wait : EdgeKind.level;
+  });
+  return {
+    width,
+    height,
+    ...(level ? { level } : {}),
+    ...(group ? { group } : {}),
+    ...(order ? { order } : {}),
+    ...(blockKey ? { blockKey } : {}),
+    tieRank,
+    upper,
+    lower,
+    kind,
+  };
+}
+
+/** Every option that is a length or a count: finite and from 0. */
+const MEASURED_OPTIONS = [
+  "levelGap",
+  "nodeGap",
+  "waypointGap",
+  "blockGap",
+  "blockHeader",
+  "bendControl",
+  "sweeps",
+  "straighten",
+] as const;
+
+function checkOptions(options: LevelLayoutOptions): void {
+  for (const name of MEASURED_OPTIONS) {
+    const value = options[name];
+    if (value === undefined) continue;
+    if (!(Number.isFinite(value) && value >= 0)) {
+      throw new RangeError(
+        `The flow layout got ${name} ${value}; it is a finite number from 0.`,
+      );
+    }
+  }
+}
+
+/** Throws on input the engine cannot lay out; names a node or edge by index. */
+function checkPacked(g: PackedLevelGraph): void {
+  const n = g.width.length;
+  const m = g.upper.length;
+  const lengths: [string, { length: number } | undefined, number][] = [
+    ["height", g.height, n],
+    ["level", g.level, n],
+    ["group", g.group, n],
+    ["order", g.order, n],
+    ["blockKey", g.blockKey, n],
+    ["tieRank", g.tieRank, n],
+    ["lower", g.lower, m],
+    ["kind", g.kind, m],
+  ];
+  for (const [name, array, want] of lengths) {
+    if (array !== undefined && array.length !== want) {
+      throw new RangeError(
+        `The flow layout got ${array.length} values in ${name} for ${want} ${name === "lower" || name === "kind" ? "edges" : "nodes"}.`,
+      );
+    }
+  }
+  const { width, height, level, group, order, blockKey, tieRank, kind } = g;
+  for (let i = 0; i < n; i += 1) {
+    for (const size of [width[i], height[i]]) {
+      if (!(Number.isFinite(size) && size >= 0)) {
+        throw new RangeError(
+          `The flow layout got size ${size} for node ${i}; a size is a finite number from 0.`,
+        );
+      }
+    }
+    if (
+      level !== undefined &&
+      level[i] !== NO_LEVEL &&
+      !(level[i] >= 0 && level[i] <= MAX_GIVEN_LEVEL)
+    ) {
+      throw new RangeError(
+        `The flow layout got level ${level[i]} for node ${i}; a level is a whole number from 0 to ${MAX_GIVEN_LEVEL}, or NO_LEVEL.`,
+      );
+    }
+    if (group !== undefined && group[i] < NO_GROUP) {
+      throw new RangeError(
+        `The flow layout got section ${group[i]} for node ${i}; a section is a number from 0, or NO_GROUP.`,
+      );
+    }
+    if (order !== undefined && Number.isNaN(order[i])) {
+      throw new RangeError(
+        `The flow layout got order NaN for node ${i}; Infinity means none.`,
+      );
+    }
+    if (blockKey !== undefined && Number.isNaN(blockKey[i])) {
+      throw new RangeError(
+        `The flow layout got blockKey NaN for node ${i}; Infinity means none.`,
+      );
+    }
+  }
+  if (tieRank !== undefined) {
+    const seen = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const r = tieRank[i];
+      if (!(r >= 0 && r < n) || seen[r] === 1) {
+        throw new RangeError(
+          `The flow layout got tie rank ${r} for node ${i}; tieRank is a permutation of 0 to ${n - 1}.`,
+        );
+      }
+      seen[r] = 1;
+    }
+  }
+  for (let k = 0; k < m; k += 1) {
+    if (kind[k] !== EdgeKind.level && kind[k] !== EdgeKind.wait) {
+      throw new RangeError(
+        `The flow layout got kind ${kind[k]} for edge ${k}; a kind is EdgeKind.level or EdgeKind.wait.`,
+      );
+    }
+  }
+}
+
+/** Lays out objects; the result names broken and dropped edges by id too. */
 export function levelLayout(
   nodes: readonly LevelNode[],
   edges: readonly LevelEdge[],
-  options: LevelLayoutOptions = {},
-): LevelLayoutResult {
+  options?: LevelLayoutOptions,
+): LevelLayoutResult;
+/** Lays out a packed graph; the result is typed arrays and numbers only. */
+export function levelLayout(
+  graph: PackedLevelGraph,
+  options?: LevelLayoutOptions,
+): PackedLevelLayoutResult;
+export function levelLayout(
+  first: readonly LevelNode[] | PackedLevelGraph,
+  second?: readonly LevelEdge[] | LevelLayoutOptions,
+  third?: LevelLayoutOptions,
+): PackedLevelLayoutResult | LevelLayoutResult {
+  if (!Array.isArray(first)) {
+    return layoutPacked(
+      first as PackedLevelGraph,
+      (second as LevelLayoutOptions | undefined) ?? {},
+    );
+  }
+  const nodes = first as readonly LevelNode[];
+  const edges = (second as readonly LevelEdge[] | undefined) ?? [];
+  const result = layoutPacked(packLevelGraph(nodes, edges), third ?? {});
+  return {
+    ...result,
+    broken: Array.from(result.brokenEdges, (k) => edges[k].id),
+    dropped: Array.from(result.droppedEdges, (k) => edges[k].id),
+  };
+}
+
+function layoutPacked(
+  g: PackedLevelGraph,
+  options: LevelLayoutOptions,
+): PackedLevelLayoutResult {
+  checkOptions(options);
+  checkPacked(g);
   const direction = options.direction ?? "RIGHT";
   const levelGap = options.levelGap ?? DEFAULT_LEVEL_GAP;
   const nodeGap = options.nodeGap ?? DEFAULT_NODE_GAP;
@@ -484,75 +793,45 @@ export function levelLayout(
     options.bendControl === undefined
       ? DEFAULT_BEND
       : { shape: "curve", control: options.bendControl };
-  const n = nodes.length;
+  const n = g.width.length;
+  const m = g.upper.length;
   const right = direction === "RIGHT";
+  const widthOf = g.width;
+  const heightOf = g.height;
+  const given = g.level;
+  /** Node i's given level, or NO_LEVEL. */
+  const givenLevel = (i: number) => (given === undefined ? NO_LEVEL : given[i]);
+  const groupOf = g.group;
+  const orderOf = g.order;
+  const blockKeyOf = g.blockKey;
+  if (n === 0) return emptyResult(direction, m, bend);
 
-  const nodeIndex = new Map<string, number>();
-  nodes.forEach((node, i) => {
-    if (nodeIndex.has(node.id)) {
-      throw new Error(`The flow layout got the node id ${node.id} twice.`);
-    }
-    if (
-      node.level !== undefined &&
-      !(
-        Number.isInteger(node.level) &&
-        node.level >= 0 &&
-        node.level <= MAX_GIVEN_LEVEL
-      )
-    ) {
-      throw new RangeError(
-        `The flow layout got level ${node.level} for ${node.id}; a level is a whole number from 0 to ${MAX_GIVEN_LEVEL}.`,
-      );
-    }
-    for (const size of [node.width, node.height]) {
-      if (!(Number.isFinite(size) && size >= 0)) {
-        throw new RangeError(
-          `The flow layout got size ${size} for ${node.id}; a size is a finite number from 0.`,
-        );
-      }
-    }
-    nodeIndex.set(node.id, i);
-  });
-  const edgeIds = new Set<string>();
-  for (const e of edges) {
-    if (edgeIds.has(e.id)) {
-      throw new Error(`The flow layout got the edge id ${e.id} twice.`);
-    }
-    edgeIds.add(e.id);
-  }
-  if (n === 0) return emptyResult(direction, edges, bend);
-
-  // Rank of each node's id, the tie-break of every order below.
+  // Rank of each node in the tie order, the tie-break of every order below.
   const idRank = new Int32Array(n);
   const byId = new Int32Array(n);
-  {
-    const sorted = nodes.map((_, i) => i);
-    sorted.sort((a, b) => byString(nodes[a].id, nodes[b].id));
-    sorted.forEach((node, r) => {
-      idRank[node] = r;
-      byId[r] = node;
-    });
+  for (let i = 0; i < n; i += 1) {
+    const r = g.tieRank === undefined ? i : g.tieRank[i];
+    idRank[i] = r;
+    byId[r] = i;
   }
 
   // Edges: their ends, and what each one is.
-  const m = edges.length;
   const eu = new Int32Array(m).fill(-1);
   const ev = new Int32Array(m).fill(-1);
   const route = new Uint8Array(m);
-  const dropped: string[] = [];
+  const dropped: number[] = [];
   const brokenFlag = new Uint8Array(m);
   for (let k = 0; k < m; k += 1) {
-    const e = edges[k];
-    const u = nodeIndex.get(e.upper);
-    const v = nodeIndex.get(e.lower);
-    if (u === undefined || v === undefined) {
+    const u = g.upper[k];
+    const v = g.lower[k];
+    if (!(u >= 0 && u < n && v >= 0 && v < n)) {
       route[k] = EdgeRoute.dropped;
-      dropped.push(e.id);
+      dropped.push(k);
       continue;
     }
     eu[k] = u;
     ev[k] = v;
-    if (e.kind === "wait") route[k] = EdgeRoute.wait;
+    if (g.kind[k] === EdgeKind.wait) route[k] = EdgeRoute.wait;
     else if (u === v) {
       // A loop is a cycle of one edge.
       route[k] = EdgeRoute.flat;
@@ -565,14 +844,13 @@ export function levelLayout(
   // only the other leveling edges take part in the cycle walk.
   const constraining: number[] = [];
   for (let k = 0; k < m; k += 1) {
-    if (isLeveling(k) && nodes[ev[k]].level === undefined) constraining.push(k);
+    if (isLeveling(k) && givenLevel(ev[k]) === NO_LEVEL) constraining.push(k);
   }
-  // Out-edges of each node in (target id, edge id) order, for a stable walk.
+  // Out-edges of each node in (target rank, edge index) order, for a stable
+  // walk. Parallel edges cut or keep alike, so their order changes nothing.
   constraining.sort(
     (a, b) =>
-      idRank[eu[a]] - idRank[eu[b]] ||
-      idRank[ev[a]] - idRank[ev[b]] ||
-      byString(edges[a].id, edges[b].id),
+      idRank[eu[a]] - idRank[eu[b]] || idRank[ev[a]] - idRank[ev[b]] || a - b,
   );
   const cm = constraining.length;
   const outStart = new Int32Array(n + 1);
@@ -632,7 +910,7 @@ export function levelLayout(
     let tail = 0;
     for (let r = 0; r < n; r += 1) {
       const i = byId[r];
-      level[i] = nodes[i].level ?? 0;
+      level[i] = Math.max(0, givenLevel(i));
       if (indegree[i] === 0) queue[tail++] = i;
     }
     while (head < tail) {
@@ -660,7 +938,7 @@ export function levelLayout(
       if (!isLeveling(k) || brokenFlag[k] === 1) continue;
       const u = eu[k];
       const below = level[ev[k]];
-      if (hasParent[u] === 1 || nodes[u].level !== undefined) continue;
+      if (hasParent[u] === 1 || givenLevel(u) !== NO_LEVEL) continue;
       if (below > level[u] && (nearest[u] < 0 || below < nearest[u])) {
         nearest[u] = below;
       }
@@ -671,9 +949,9 @@ export function levelLayout(
   }
   let levels = 0;
   for (let i = 0; i < n; i += 1) levels = Math.max(levels, level[i] + 1);
-  const broken: string[] = [];
+  const broken: number[] = [];
   for (let k = 0; k < m; k += 1) {
-    if (brokenFlag[k] === 1) broken.push(edges[k].id);
+    if (brokenFlag[k] === 1) broken.push(k);
   }
 
   // 2. Blocks: the connected parts over level edges, by union-find.
@@ -708,13 +986,14 @@ export function levelLayout(
       const r = find(i);
       if (r === i) heads.push(i);
       size[r] += 1;
-      const bk = nodes[i].blockKey;
-      if (bk !== undefined && bk < keyMin[r]) keyMin[r] = bk;
+      if (blockKeyOf !== undefined && blockKeyOf[i] < keyMin[r]) {
+        keyMin[r] = blockKeyOf[i];
+      }
       if (idRank[i] < firstId[r]) firstId[r] = idRank[i];
     }
     // A lone node has no level edge and no given level.
     const lone = (r: number) =>
-      size[r] === 1 && nodes[r].level === undefined ? 1 : 0;
+      size[r] === 1 && givenLevel(r) === NO_LEVEL ? 1 : 0;
     heads.sort((a, b) => {
       const d = lone(a) - lone(b);
       if (d !== 0) return d;
@@ -883,32 +1162,40 @@ export function levelLayout(
   segments = down.list.length;
 
   // Sections: unsectioned nodes first, then sections by their smallest order
-  // key, then by name. A waypoint goes with its edge's top end. Each item's
+  // key, then by section number. A waypoint goes with its edge's top end. Each item's
   // sort key puts its block first and its section second.
   const sortKey = new Int32Array(t);
   {
-    const first = new Map<string, number>();
-    for (const node of nodes) {
-      if (node.group === undefined) continue;
-      const k = node.order ?? Number.POSITIVE_INFINITY;
-      const seen = first.get(node.group);
-      if (seen === undefined || k < seen) first.set(node.group, k);
+    // Rank 0 is "no section"; sections take 1 on.
+    const sectionRank = new Int32Array(n);
+    let sections = 1;
+    if (groupOf !== undefined) {
+      const first = new Map<number, number>();
+      for (let i = 0; i < n; i += 1) {
+        const grp = groupOf[i];
+        if (grp === NO_GROUP) continue;
+        const k = orderOf === undefined ? Number.POSITIVE_INFINITY : orderOf[i];
+        const seen = first.get(grp);
+        if (seen === undefined || k < seen) first.set(grp, k);
+      }
+      const rank = new Map<number, number>();
+      [...first.keys()]
+        .sort((a, b) => {
+          const ka = first.get(a) ?? 0;
+          const kb = first.get(b) ?? 0;
+          return ka < kb ? -1 : ka > kb ? 1 : a - b;
+        })
+        .forEach((grp, r) => {
+          rank.set(grp, r + 1);
+        });
+      sections = rank.size + 1;
+      for (let i = 0; i < n; i += 1) {
+        sectionRank[i] =
+          groupOf[i] === NO_GROUP ? 0 : (rank.get(groupOf[i]) ?? 0);
+      }
     }
-    const rank = new Map<string, number>();
-    [...first.keys()]
-      .sort((a, b) => {
-        const ka = first.get(a) ?? 0;
-        const kb = first.get(b) ?? 0;
-        return ka < kb ? -1 : ka > kb ? 1 : byString(a, b);
-      })
-      .forEach((g, r) => {
-        rank.set(g, r + 1);
-      });
-    const sections = rank.size + 1;
     for (let i = 0; i < t; i += 1) {
-      const g = nodes[owner[i]].group;
-      const section = g === undefined ? 0 : (rank.get(g) ?? 0);
-      sortKey[i] = blockOf[owner[i]] * sections + section;
+      sortKey[i] = blockOf[owner[i]] * sections + sectionRank[owner[i]];
     }
   }
 
@@ -931,7 +1218,8 @@ export function levelLayout(
     // First order: block and section, order key, owner's id, then index (an
     // owner before its waypoints). Real nodes are ranked once; every item
     // then follows its owner's rank by two counting passes.
-    const ord = (i: number) => nodes[i].order ?? Number.POSITIVE_INFINITY;
+    const ord = (i: number) =>
+      orderOf === undefined ? Number.POSITIVE_INFINITY : orderOf[i];
     const ranked = Array.from(byId);
     ranked.sort((a, b) => {
       const d = sortKey[a] - sortKey[b];
@@ -967,6 +1255,8 @@ export function levelLayout(
   // The crossings between levels l and l + 1, kept until either level moves.
   const pairCrossings = new Float64Array(levels);
   const moved = new Uint8Array(levels).fill(1);
+  /** Whether a level moved since the last count. */
+  let anyMoved = false;
   const totalCrossings = (): number => {
     let total = 0;
     for (let l = 0; l + 1 < levels; l += 1) {
@@ -1113,6 +1403,7 @@ export function levelLayout(
       if (pos[it] !== q) {
         pos[it] = q;
         moved[l] = 1;
+        anyMoved = true;
       }
     }
   };
@@ -1121,19 +1412,34 @@ export function levelLayout(
   const crossingsBefore = totalCrossings();
   let best = crossingsBefore;
   const bestOrder = order.slice();
-  for (let sweep = 0; sweep < sweeps && best > 0; sweep += 1) {
-    // Either half of a sweep may give the best order, so both are counted.
-    for (let l = 1; l < levels; l += 1) sweepLevel(l, up, l - 1);
-    let c = totalCrossings();
+  // Either half of a sweep may give the best order, so both are counted; a
+  // half that moved nothing keeps the last count, and only the level pairs
+  // that moved are counted again. Returns whether the half moved anything.
+  const countHalf = () => {
+    if (!anyMoved) return false;
+    anyMoved = false;
+    const c = totalCrossings();
     if (c < best) {
       best = c;
       bestOrder.set(order);
     }
+    return true;
+  };
+  let sweepsRun = 0;
+  while (sweepsRun < sweeps && best > 0) {
+    const bestBefore = best;
+    for (let l = 1; l < levels; l += 1) sweepLevel(l, up, l - 1);
+    const upMoved = countHalf();
     for (let l = levels - 2; l >= 0; l -= 1) sweepLevel(l, down, l + 1);
-    c = totalCrossings();
-    if (c < best) {
-      best = c;
-      bestOrder.set(order);
+    const downMoved = countHalf();
+    sweepsRun += 1;
+    // From an unchanged order every later sweep would repeat this one.
+    if (!upMoved && !downMoved) break;
+    if (
+      t > EARLY_STOP_ITEMS &&
+      bestBefore - best < EARLY_STOP_GAIN * bestBefore
+    ) {
+      break;
     }
   }
   order.set(bestOrder);
@@ -1141,9 +1447,9 @@ export function levelLayout(
 
   // 5. Coordinates. "Along" runs with the flow, "across" inside a level.
   const alongSize = (i: number) =>
-    i < n ? (right ? nodes[i].width : nodes[i].height) : 0;
+    i < n ? (right ? widthOf[i] : heightOf[i]) : 0;
   const acrossSize = (i: number) =>
-    i < n ? (right ? nodes[i].height : nodes[i].width) : 0;
+    i < n ? (right ? heightOf[i] : widthOf[i]) : 0;
   // Top to bottom, the headers take one row before the first band.
   const alongShift = !right && header > 0 && chainBlocks > 0 ? header : 0;
   const bandSize = new Float64Array(levels);
@@ -1492,11 +1798,12 @@ export function levelLayout(
     width: right ? alongSpan : acrossSpan,
     height: right ? acrossSpan : alongSpan,
     levels,
-    broken,
-    dropped,
+    brokenEdges: Int32Array.from(broken),
+    droppedEdges: Int32Array.from(dropped),
     crossingsBefore,
     crossingsAfter: best,
     sweeps,
+    sweepsRun,
     waypoints,
   };
 }

@@ -1,15 +1,18 @@
 /**
  * The page's side of the flow layout worker. One layout runs at a time: a new
  * request ends the worker that runs an older one, whose promise rejects with
- * an AbortError, so a stale layout never reaches the view. A caller catches
- * that rejection. An error from the worker reaches the caller with its text,
- * and a failed worker is replaced on the next call.
+ * an AbortError, so a stale layout never reaches the view. A reply whose
+ * request number is not the pending one is dropped. A caller catches that
+ * rejection. An error from the worker reaches the caller with its text, and a
+ * failed worker is replaced on the next call.
+ *
+ * The graph goes as a PackedLevelGraph whose arrays are transferred, so
+ * posting it costs the page no copy, however large the graph.
  */
 import type {
-  LevelEdge,
   LevelLayoutOptions,
-  LevelLayoutResult,
-  LevelNode,
+  PackedLevelGraph,
+  PackedLevelLayoutResult,
 } from "./levelLayout";
 import type { LayoutReply, LayoutRequest } from "./levelLayoutWorker";
 
@@ -18,18 +21,31 @@ export interface LayoutWorker {
   onmessage: ((event: MessageEvent<LayoutReply>) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
   onmessageerror: ((event: MessageEvent) => void) | null;
-  postMessage(message: LayoutRequest): void;
+  postMessage(message: LayoutRequest, transfer: Transferable[]): void;
   terminate(): void;
 }
 
+interface LayoutCall {
+  /** Aborting it ends the layout and rejects with an AbortError. */
+  readonly signal?: AbortSignal;
+  /**
+   * Copy the graph to the worker instead of moving it, so the caller keeps
+   * its arrays; the copy costs the page time on a large graph.
+   */
+  readonly keep?: boolean;
+}
+
 interface LevelLayoutClient {
-  /** Lays the graph out on the worker; a newer call supersedes this one. */
+  /**
+   * Lays the graph out on the worker; a newer call supersedes this one. The
+   * graph's arrays move to the worker: they are empty (detached) for the
+   * caller once this returns, unless call.keep is set.
+   */
   layout(
-    nodes: readonly LevelNode[],
-    edges: readonly LevelEdge[],
+    graph: PackedLevelGraph,
     options?: LevelLayoutOptions,
-    signal?: AbortSignal,
-  ): Promise<{ result: LevelLayoutResult; ms: number }>;
+    call?: LayoutCall,
+  ): Promise<{ result: PackedLevelLayoutResult; ms: number }>;
   /** Ends the worker and rejects a layout still running. */
   dispose(): void;
 }
@@ -41,6 +57,26 @@ const startWorker = (): LayoutWorker =>
 
 const aborted = (why: string) => new DOMException(why, "AbortError");
 
+/** The distinct buffers under a graph's arrays: a transfer lists each once. */
+export function graphBuffers(graph: PackedLevelGraph): ArrayBuffer[] {
+  const buffers = new Set<ArrayBuffer>();
+  for (const array of [
+    graph.width,
+    graph.height,
+    graph.level,
+    graph.group,
+    graph.order,
+    graph.blockKey,
+    graph.tieRank,
+    graph.upper,
+    graph.lower,
+    graph.kind,
+  ]) {
+    if (array !== undefined) buffers.add(array.buffer as ArrayBuffer);
+  }
+  return [...buffers];
+}
+
 export function createLevelLayoutClient(
   makeWorker: () => LayoutWorker = startWorker,
 ): LevelLayoutClient {
@@ -48,7 +84,7 @@ export function createLevelLayoutClient(
   let nextId = 0;
   let pending: {
     id: number;
-    resolve: (value: { result: LevelLayoutResult; ms: number }) => void;
+    resolve: (value: { result: PackedLevelLayoutResult; ms: number }) => void;
     reject: (reason: unknown) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
@@ -96,7 +132,8 @@ export function createLevelLayoutClient(
   };
 
   return {
-    layout(nodes, edges, options = {}, signal) {
+    layout(graph, options = {}, call = {}) {
+      const { signal, keep = false } = call;
       // An already aborted call supersedes nothing: the running layout goes on.
       if (signal?.aborted) {
         return Promise.reject(aborted("The flow layout was aborted."));
@@ -112,9 +149,12 @@ export function createLevelLayoutClient(
         pending = { id, resolve, reject, signal, onAbort };
         signal?.addEventListener("abort", onAbort);
         try {
-          ready().postMessage({ id, nodes, edges, options });
+          ready().postMessage(
+            { id, graph, options },
+            keep ? [] : graphBuffers(graph),
+          );
         } catch (error) {
-          // The input could not be cloned; nothing reached the worker.
+          // The input could not be sent; nothing reached the worker.
           settle();
           reject(error);
         }
