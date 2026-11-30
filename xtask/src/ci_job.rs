@@ -144,6 +144,82 @@ const TAURI_FMT: [fn(&Path) -> Result<()>; TAURI_MANIFESTS.len()] = [
     |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[1].0),
 ];
 
+/// The label of a workspace-excluded manifest's formatting check.
+fn manifest_fmt_label(manifest: &str) -> String {
+    format!("cargo fmt --manifest-path {manifest} -- --check")
+}
+
+/// Every cargo workspace's manifest, each with its own lock file: the root, then each
+/// [`TAURI_MANIFESTS`] entry in its order. The length is the Tauri manifests' own plus the root,
+/// so adding a manifest without its entry here does not compile.
+const WORKSPACE_MANIFESTS: [&str; 1 + TAURI_MANIFESTS.len()] =
+    ["Cargo.toml", TAURI_MANIFESTS[0].0, TAURI_MANIFESTS[1].0];
+
+/// Each [`WORKSPACE_MANIFESTS`] entry's locked read, in the same order. A task takes only the
+/// root, so each manifest needs its own.
+const LOCKED_READS: [fn(&Path) -> Result<()>; WORKSPACE_MANIFESTS.len()] = [
+    |root| locked_read(root, WORKSPACE_MANIFESTS[0]),
+    |root| locked_read(root, WORKSPACE_MANIFESTS[1]),
+    |root| locked_read(root, WORKSPACE_MANIFESTS[2]),
+];
+
+/// `cargo metadata`'s arguments for a locked read of `manifest`'s lock file. The read resolves the
+/// whole graph, so it needs each package's manifest: without `--offline` cargo fetches a missing
+/// one, and `--locked` still fails a lock file that is out of step.
+fn locked_read_args(manifest: &str) -> [&str; 6] {
+    [
+        "metadata",
+        "--locked",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        manifest,
+    ]
+}
+
+/// Reads `manifest`'s lock file the way every `--locked` build will, its JSON discarded: a lock
+/// file out of step with its manifest fails here in seconds, not in the first job that builds.
+fn locked_read(root: &Path, manifest: &str) -> Result<()> {
+    let args = locked_read_args(manifest);
+    let status = Command::new("cargo")
+        .args(args)
+        .current_dir(root)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .with_context(|| format!("failed to spawn `cargo {}`", args.join(" ")))?;
+    if !status.success() {
+        bail!("`cargo {}` exited with {status}", args.join(" "));
+    }
+    Ok(())
+}
+
+/// The name the first steps carry in a run's summary and gate log.
+const FIRST_STEPS: &str = "format-and-locks";
+
+/// The formatting check and the locked read of every cargo workspace. Each takes seconds and
+/// nothing that builds is worth starting while one is red, so `lint` runs them first and every
+/// multi-job run runs them before its first job ([`run_jobs_reusing_with`]). The formatting
+/// checks are tasks behind the rustfmt proof (fmt_gate). Each is independent, so a red format
+/// check does not hide a red lock read; any red one still ends the run before a job starts.
+fn first_steps() -> Vec<Step> {
+    let fmt = std::iter::once(task("cargo fmt --all -- --check", fmt_gate::check)).chain(
+        TAURI_MANIFESTS
+            .iter()
+            .zip(TAURI_FMT)
+            .map(|((manifest, _), f)| task(&manifest_fmt_label(manifest), f)),
+    );
+    let reads = WORKSPACE_MANIFESTS
+        .iter()
+        .zip(LOCKED_READS)
+        .map(|(manifest, f)| {
+            task(
+                &format!("cargo {}", locked_read_args(manifest).join(" ")),
+                f,
+            )
+        });
+    fmt.chain(reads).map(independent).collect()
+}
+
 /// What both e2e jobs run on. The ingest that seeds the devserver is language-server first, so
 /// the seed needs rust-analyzer.
 const E2E_TOOLS: &[Tool] = &[
@@ -1061,12 +1137,9 @@ fn is_workspace_build(s: &Step) -> bool {
                 .any(|build| args.iter().map(String::as_str).eq(build.iter().copied())))
 }
 
-/// The lint steps that format, build or run suites, after the manifest-only guards.
+/// The lint steps that build or run suites, after the manifest-only guards.
 fn lint_build_steps(root: &Path) -> Vec<Step> {
     vec![
-        // A Task, not a `cargo fmt` command: exit status alone cannot tell a clean tree from a
-        // rustfmt that never ran, and both are exit 0 (fmt_gate).
-        task("cargo fmt --all -- --check", fmt_gate::check),
         cmd(root, "cargo", WORKSPACE_CLIPPY),
         with_env(
             cmd(root, "cargo", WORKSPACE_DOC),
@@ -1166,7 +1239,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
     let mapped_packages = mapped.map(|m| m.packages);
     match job.name {
         "lint" => {
-            let mut out = vec![
+            let mut out = first_steps();
+            out.extend([
                 task("e2e parity", e2e_parity),
                 // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
                 // ignore no date governs is the one nobody re-reads.
@@ -1193,7 +1267,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // The gate map sends a constitution edit here, not to the test tiers, so its digest
                 // and budget are checked wherever it can change.
                 task("constitution check", crate::constitution::check),
-            ];
+            ]);
             // Unused and duplicate dependencies, every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build
             // checks after it.
@@ -1340,10 +1414,10 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
-        // fmt, clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
+        // Clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
         // which cannot see a workspace-excluded manifest, so deleting a Tauri crate's composition
         // call leaves a dead `run()` and a green suite. They ride this job because this job
-        // already builds both trees.
+        // already builds both trees. Formatting is also in the first steps ([`first_steps`]).
         "tauri-suites" => {
             // The pty daemon tests build `hylla-sessions` from the root workspace with
             // `--frozen`, so the root lock's crates must already be here; the Tauri manifests
@@ -1353,12 +1427,10 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 "cargo",
                 &["fetch", "--locked", "--manifest-path", "Cargo.toml"],
             )];
+            // A run alone needs its own formatting checks; a multi-job run has already passed
+            // them in its first steps and drops them here.
             for ((manifest, suffix), fmt) in TAURI_MANIFESTS.iter().zip(TAURI_FMT) {
-                let fmt = task(
-                    &format!("cargo fmt --manifest-path {manifest} -- --check"),
-                    fmt,
-                );
-                out.push(fmt);
+                out.push(task(&manifest_fmt_label(manifest), fmt));
                 let lint = &[
                     "clippy",
                     "--locked",
@@ -1725,14 +1797,17 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
         Some("all") => run_jobs(
             root,
             "all",
+            &first_steps(),
             &per_push_jobs(),
             &[],
             keep_going_flag("all", &args[1..])?,
         ),
         Some("changed") => changed(root, &args[1..]),
+        // One job, so no first steps before it: lint's own first steps are the same ones.
         Some(LINT_NO_CLIPPY) => run_jobs_keeping(
             root,
             LINT_NO_CLIPPY,
+            &[],
             &[job("lint").expect("lint is registered")],
             &[],
             &|s| !is_workspace_build(s),
@@ -1751,7 +1826,8 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             Ok(())
         }
         Some(name) => match job(name) {
-            Some(j) => run_jobs(root, j.name, &[j], &[], false),
+            // One job by name runs only its own steps; lint's begin with the first steps.
+            Some(j) => run_jobs(root, j.name, &[], &[j], &[], false),
             None => bail!("unknown ci-job '{name}'.\n{}", usage()),
         },
         None => bail!("{}", usage()),
@@ -1816,27 +1892,40 @@ pub(crate) struct RealPass(());
 /// steps, a job stopping at its first failed step as a hosted job does. The run stops at the first
 /// failed job and names the rest NOT RUN; `keep_going` runs them all so one run reports every red.
 /// The summary's `CI_JOB_RESULT` token is the verdict.
-/// `mode` names the run in the gate log ([`job_log`]).
+/// `mode` names the run in the gate log ([`job_log`]). `first` runs before every job
+/// ([`run_jobs_reusing_with`]).
 fn run_jobs(
     root: &Path,
     mode: &str,
+    first: &[Step],
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep_going: bool,
 ) -> Result<()> {
-    run_jobs_keeping(root, mode, jobs, not_selected, &|_| true, keep_going)
+    run_jobs_keeping(root, mode, first, jobs, not_selected, &|_| true, keep_going)
 }
 
-/// [`run_jobs`], running only the steps `keep` admits.
+/// [`run_jobs`], running only the job steps `keep` admits.
 fn run_jobs_keeping(
     root: &Path,
     mode: &str,
+    first: &[Step],
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
     keep_going: bool,
 ) -> Result<()> {
-    run_jobs_results(root, mode, jobs, not_selected, keep, None, keep_going).map(|_| ())
+    run_jobs_results(
+        root,
+        mode,
+        first,
+        jobs,
+        not_selected,
+        keep,
+        None,
+        keep_going,
+    )
+    .map(|_| ())
 }
 
 /// Keeps process substitution outside planning, internal checks and completion evidence.
@@ -1846,9 +1935,11 @@ struct CommandRunner<'a> {
 }
 
 /// Runs the jobs with real commands, each job's line going to the gate log as run `mode`.
+#[allow(clippy::too_many_arguments)]
 fn run_jobs_results(
     root: &Path,
     mode: &str,
+    first: &[Step],
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
@@ -1858,6 +1949,7 @@ fn run_jobs_results(
     let round = job_log::Round::open(root, mode);
     run_jobs_reusing_with(
         root,
+        first,
         jobs,
         not_selected,
         keep,
@@ -1954,9 +2046,13 @@ impl RecipeReuse {
     }
 }
 
+/// Runs `first`, then `jobs`. A red first step ends the run there, `keep_going` or not: every
+/// planned job is NOT RUN, so nothing that builds starts. A job step with a first step's label
+/// already passed in this run and does not run again.
 #[allow(clippy::too_many_arguments)]
 fn run_jobs_reusing_with(
     root: &Path,
+    first: &[Step],
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
@@ -2006,6 +2102,33 @@ fn run_jobs_reusing_with(
 
     let started = std::time::Instant::now();
     let (mut job_took, mut step_took) = (Vec::new(), Vec::new());
+    let mut logged: BTreeSet<&'static str> = BTreeSet::new();
+    let mut first_verdict = None;
+    if !first.is_empty() {
+        println!("\n\x1b[1m■ ci-job {FIRST_STEPS}\x1b[0m");
+        let start = std::time::Instant::now();
+        let ran = run_steps_with(
+            root,
+            FIRST_STEPS,
+            first,
+            None,
+            runner,
+            &mut step_took,
+            &mut Vec::new(),
+        );
+        let took = start.elapsed();
+        job_took.push((FIRST_STEPS, took));
+        let verdict = match ran {
+            Ok(()) => Verdict::Pass,
+            Err(e) => Verdict::Fail(format!("{e:#}")),
+        };
+        if let Some(log) = log {
+            log_job(log, FIRST_STEPS, &verdict, Some(took), std::iter::empty());
+            logged.insert(FIRST_STEPS);
+        }
+        first_verdict = Some(verdict);
+    }
+    let first_red = matches!(first_verdict, Some(Verdict::Fail(_)));
     let mut run_one = |j: &'static Job, mine: &mut Vec<Rerun>| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
         let kept: Vec<Step> = match mapped {
@@ -2013,7 +2136,7 @@ fn run_jobs_reusing_with(
             None => steps(j, root),
         }
         .into_iter()
-        .filter(|s| keep(s))
+        .filter(|s| keep(s) && !first.iter().any(|f| f.label == s.label))
         .collect();
         if kept.is_empty() {
             return Verdict::Fail(
@@ -2076,20 +2199,30 @@ fn run_jobs_reusing_with(
             mine,
         )
     };
-    let mut logged: BTreeSet<&'static str> = BTreeSet::new();
-    let (mut results, reruns) = job_verdicts_recording(plan, keep_going, ledger, |j| {
-        let start = std::time::Instant::now();
-        let mut mine = Vec::new();
-        let verdict = run_one(j, &mut mine);
-        let took = start.elapsed();
-        job_took.push((j.name, took));
-        // Written the moment the job ends, so a run killed later keeps this job's line.
-        if let Some(log) = log {
-            log_job(log, j.name, &verdict, Some(took), mine.iter());
-            logged.insert(j.name);
-        }
-        (verdict, mine)
-    });
+    let (mut results, reruns) = if first_red {
+        let why = format!("{FIRST_STEPS} failed first; nothing runs after it, {KEEP_GOING} too");
+        let not_run = plan
+            .iter()
+            .map(|(j, _)| (j.name, Verdict::NotRun(why.clone())));
+        (not_run.collect(), Vec::new())
+    } else {
+        job_verdicts_recording(plan, keep_going, ledger, |j| {
+            let start = std::time::Instant::now();
+            let mut mine = Vec::new();
+            let verdict = run_one(j, &mut mine);
+            let took = start.elapsed();
+            job_took.push((j.name, took));
+            // Written the moment the job ends, so a run killed later keeps this job's line.
+            if let Some(log) = log {
+                log_job(log, j.name, &verdict, Some(took), mine.iter());
+                logged.insert(j.name);
+            }
+            (verdict, mine)
+        })
+    };
+    if let Some(verdict) = first_verdict {
+        results.insert(0, (FIRST_STEPS, verdict));
+    }
     for (j, why) in not_selected {
         results.push((j.name, Verdict::NotSelected(why.clone())));
     }
@@ -2732,6 +2865,7 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     let round = job_log::Round::open(root, "changed");
     let results = run_jobs_reusing_with(
         root,
+        &first_steps(),
         &run,
         &skip,
         &|_| true,
@@ -2831,7 +2965,14 @@ fn require_selected_passes(jobs: &[&str], results: &[(String, Verdict)]) -> Resu
 
 /// Every per-push check on the local host; no hosted-platform proof is implied.
 fn release_check(root: &Path, keep_going: bool) -> Result<()> {
-    let result = run_jobs(root, "release-check", &per_push_jobs(), &[], keep_going);
+    let result = run_jobs(
+        root,
+        "release-check",
+        &first_steps(),
+        &per_push_jobs(),
+        &[],
+        keep_going,
+    );
     println!(
         "RELEASE_CHECK_RESULT: {}",
         if result.is_ok() { "PASS" } else { "FAIL" }
@@ -2931,6 +3072,7 @@ pub(crate) mod tests {
         let lint = job("lint").unwrap();
         let result = run_jobs_reusing_with(
             root,
+            &[],
             &[job("frontend-static").unwrap()],
             &[(lint, "not in the plan".to_owned())],
             &|_| false,
@@ -2986,6 +3128,7 @@ pub(crate) mod tests {
         let mut output = |_: &mut Command| panic!("nothing runs");
         let results = run_jobs_reusing_with(
             root,
+            &[],
             &[],
             &[(lint, "not in the plan".to_owned())],
             &|_| true,
@@ -4239,6 +4382,7 @@ pub(crate) mod tests {
             };
             let result = run_jobs_reusing_with(
                 root,
+                &[],
                 &jobs,
                 &[],
                 &|step| matches!(&step.action, Action::Cmd { .. }),
@@ -4330,6 +4474,7 @@ pub(crate) mod tests {
         };
         let results = run_jobs_reusing_with(
             root,
+            &[],
             &jobs,
             &[],
             &|step| matches!(&step.action, Action::Cmd { .. }),
@@ -4385,6 +4530,7 @@ pub(crate) mod tests {
         };
         let results = run_jobs_reusing_with(
             root,
+            &[],
             &jobs,
             &[],
             &|step| {
@@ -4413,6 +4559,7 @@ pub(crate) mod tests {
         // Missing output must still fail the real internal asset check after reuse.
         let failed = run_jobs_reusing_with(
             root,
+            &[],
             &jobs,
             &[],
             &|step| step.label != "licence lists current",
@@ -4431,6 +4578,7 @@ pub(crate) mod tests {
         assert!(
             run_jobs_reusing_with(
                 root,
+                &[],
                 &jobs,
                 &[],
                 &|_| false,
@@ -6271,25 +6419,336 @@ pub(crate) mod tests {
     #[test]
     fn lint_keeps_native_build_checks_with_retained_guard_suites() {
         let steps = lint_build_steps(&root());
-        assert_eq!(steps.len(), 4 + HOOK_GUARD_SUITES.len());
-        assert_eq!(steps[0].label, "cargo fmt --all -- --check");
-        let Action::Task(check) = &steps[0].action else {
-            panic!("formatting must use the native rustfmt proof");
+        assert_eq!(steps.len(), 3 + HOOK_GUARD_SUITES.len());
+        assert_eq!(
+            steps[0].label,
+            format!("cargo {}", WORKSPACE_CLIPPY.join(" "))
+        );
+        assert_eq!(
+            steps[1].label,
+            format!(
+                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
+                WORKSPACE_DOC.join(" ")
+            )
+        );
+    }
+
+    /// Every cargo workspace's formatting and lock file are checked before anything else lint
+    /// runs: the root's formatting by `--all`, each workspace-excluded crate's by its manifest, and
+    /// each lock file by a locked read of its manifest. All six run, and a red one fails lint.
+    #[test]
+    fn lint_checks_every_workspaces_format_and_lock_file_first() {
+        let read = "cargo metadata --locked --format-version 1 --manifest-path";
+        let first = first_steps();
+        let labels: Vec<&str> = first.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "cargo fmt --all -- --check".to_owned(),
+                manifest_fmt_label("mobile/src-tauri/Cargo.toml"),
+                manifest_fmt_label("app/src-tauri/Cargo.toml"),
+                format!("{read} Cargo.toml"),
+                format!("{read} mobile/src-tauri/Cargo.toml"),
+                format!("{read} app/src-tauri/Cargo.toml"),
+            ]
+        );
+        for m in workspace_excluded() {
+            assert!(
+                labels.contains(&manifest_fmt_label(&m).as_str()),
+                "{m}: {labels:?}"
+            );
+            assert!(
+                labels.contains(&format!("{read} {m}").as_str()),
+                "{m}: {labels:?}"
+            );
+        }
+        let lint = steps(job("lint").unwrap(), &root());
+        let lint_first: Vec<&str> = lint
+            .iter()
+            .map(|s| s.label.as_str())
+            .take(first.len())
+            .collect();
+        assert_eq!(lint_first, labels);
+        for step in &lint[..first.len()] {
+            assert!(
+                matches!(step.action, Action::Task(_)),
+                "{}: a check behind its own proof",
+                step.label
+            );
+            assert!(
+                step.independent,
+                "{}: a red one must not hide the others",
+                step.label
+            );
+        }
+        let Action::Task(check) = &lint[0].action else {
+            unreachable!("checked above");
         };
         assert!(std::ptr::fn_addr_eq(
             *check,
             fmt_gate::check as fn(&Path) -> Result<()>
         ));
-        assert_eq!(
-            steps[1].label,
-            format!("cargo {}", WORKSPACE_CLIPPY.join(" "))
-        );
-        assert_eq!(
-            steps[2].label,
-            format!(
-                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
-                WORKSPACE_DOC.join(" ")
+    }
+
+    /// The program and arguments a fake runner was handed.
+    #[cfg(unix)]
+    fn command_words(c: &Command) -> Vec<String> {
+        std::iter::once(c.get_program())
+            .chain(c.get_args())
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The words of a first step that runs nothing real: a fake runner judges it by them.
+    #[cfg(unix)]
+    const FIRST_STAND_IN: [&str; 4] = ["cargo", "fmt", "--check", "stand-in"];
+
+    #[cfg(unix)]
+    fn first_stand_in(root: &Path) -> Step {
+        cmd(root, FIRST_STAND_IN[0], &FIRST_STAND_IN[1..])
+    }
+
+    /// The first steps run before every planned job, whatever the plan holds: two jobs, or one
+    /// late job selected in a multi-job run (a single job by name gets no first steps). A job step
+    /// a first step already ran does not run again.
+    #[cfg(unix)]
+    #[test]
+    fn the_first_steps_run_before_every_job_of_a_multi_job_run_even_when_one_late_job_is_selected()
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let stand_in: Vec<String> = FIRST_STAND_IN.iter().map(|w| (*w).to_owned()).collect();
+        let test_build: Vec<String> = std::iter::once("cargo")
+            .chain(TEST_BUILD)
+            .map(str::to_owned)
+            .collect();
+        for plan in [vec!["deps-security", CACHE_WARM], vec![CACHE_WARM]] {
+            let jobs: Vec<&'static Job> = plan.iter().map(|n| job(n).unwrap()).collect();
+            let first = [first_stand_in(root), cmd(root, "cargo", &TEST_BUILD)];
+            let mut dispatched = Vec::new();
+            let mut status = |c: &mut Command| {
+                let words = command_words(c);
+                if words.last().map(String::as_str) != Some("--version") {
+                    dispatched.push(words);
+                }
+                Ok(std::process::ExitStatus::from_raw(0))
+            };
+            let results = run_jobs_reusing_with(
+                root,
+                &first,
+                &jobs,
+                &[],
+                &|s| matches!(s.action, Action::Cmd { .. }),
+                None,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut |_| panic!("no output probe"),
+                },
+                None,
+                None,
+                false,
+                None,
             )
+            .unwrap();
+            assert_eq!(dispatched[0], stand_in, "{plan:?}: {dispatched:?}");
+            assert_eq!(dispatched[1], test_build, "{plan:?}: {dispatched:?}");
+            assert_eq!(
+                dispatched.iter().filter(|w| **w == test_build).count(),
+                1,
+                "{plan:?}: a first step ran twice: {dispatched:?}"
+            );
+            let got: Vec<(&str, &str)> =
+                results.iter().map(|(n, v)| (n.as_str(), word(v))).collect();
+            let mut want = vec![(FIRST_STEPS, "PASS")];
+            want.extend(plan.iter().map(|n| (*n, "PASS")));
+            assert_eq!(got, want);
+        }
+    }
+
+    /// What [`run_with_red`] returns: the run's result, and every command it dispatched.
+    #[cfg(unix)]
+    type RedRun = (Result<Vec<(String, Verdict)>>, Vec<Vec<String>>);
+
+    /// The fake runner of the two tests below: `red` exits 1, every other command passes, and
+    /// each command but a tool's version probe is recorded.
+    #[cfg(unix)]
+    fn run_with_red(root: &Path, red: &dyn Fn(&[String]) -> bool, keep_going: bool) -> RedRun {
+        use std::os::unix::process::ExitStatusExt as _;
+        let round = job_log::Round::open(root, "changed").expect("a temp root is logged");
+        let jobs = [job("deps-security").unwrap(), job(CACHE_WARM).unwrap()];
+        let mut dispatched = Vec::new();
+        let mut status = |c: &mut Command| {
+            let words = command_words(c);
+            if words.last().map(String::as_str) == Some("--version") {
+                return Ok(std::process::ExitStatus::from_raw(0));
+            }
+            let code = if red(words.as_slice()) { 1 << 8 } else { 0 };
+            dispatched.push(words);
+            Ok(std::process::ExitStatus::from_raw(code))
+        };
+        let result = run_jobs_reusing_with(
+            root,
+            &[first_stand_in(root)],
+            &jobs,
+            &[],
+            &|s| matches!(s.action, Action::Cmd { .. }),
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut |_| panic!("no output probe"),
+            },
+            None,
+            None,
+            keep_going,
+            Some(&round),
+        );
+        (result, dispatched)
+    }
+
+    /// Each gate log line's job and result word.
+    #[cfg(unix)]
+    fn logged_results(root: &Path) -> Vec<(String, String)> {
+        gate_log_lines(root)
+            .iter()
+            .map(|l| {
+                let field = |k: &str| l[k].as_str().unwrap().to_owned();
+                (field("job"), field("result"))
+            })
+            .collect()
+    }
+
+    /// A red first step ends the run at once, `--keep-going` included: no job starts, every
+    /// planned job is NOT RUN, and the run fails. Every first step runs, a red one included.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_first_step_ends_the_run_even_under_keep_going() {
+        let d = log_fixture();
+        let (result, dispatched) =
+            run_with_red(d.path(), &|w| w.iter().any(|a| a == "stand-in"), true);
+        let Err(e) = result else {
+            panic!("a red first step passed the run");
+        };
+        assert_eq!(e.to_string(), "1 ci-job(s) failed");
+        assert_eq!(
+            dispatched.len(),
+            1,
+            "only the first step ran: {dispatched:?}"
+        );
+        let s = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            logged_results(d.path()),
+            [
+                s(FIRST_STEPS, "fail"),
+                s("deps-security", "not-run"),
+                s(CACHE_WARM, "not-run"),
+            ]
+        );
+        let why = gate_log_lines(d.path())[1]["why"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            why.starts_with(FIRST_STEPS) && why.contains(KEEP_GOING),
+            "{why}"
+        );
+    }
+
+    /// A red first step does not hide the first steps after it: all six run, and every job is
+    /// NOT RUN.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_first_step_does_not_hide_the_next_one_and_still_ends_the_run() {
+        let d = log_fixture();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static FIRST_RAN: AtomicUsize = AtomicUsize::new(0);
+        assert_eq!(first_steps().len(), 6);
+        let ran = std::cell::RefCell::new(0usize);
+        let jobs = [job("deps-security").unwrap(), job(CACHE_WARM).unwrap()];
+        let count: fn(&Path) -> Result<()> = |_| {
+            FIRST_RAN.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let red: fn(&Path) -> Result<()> = |_| {
+            FIRST_RAN.fetch_add(1, Ordering::SeqCst);
+            bail!("red")
+        };
+        let stands: Vec<Step> = (0..6)
+            .map(|i| {
+                independent(task(
+                    &format!("first {i}"),
+                    if i == 0 { red } else { count },
+                ))
+            })
+            .collect();
+        let round = job_log::Round::open(d.path(), "changed").expect("a temp root is logged");
+        let mut status = |c: &mut Command| -> std::io::Result<std::process::ExitStatus> {
+            use std::os::unix::process::ExitStatusExt as _;
+            if command_words(c).last().map(String::as_str) == Some("--version") {
+                return Ok(std::process::ExitStatus::from_raw(0));
+            }
+            *ran.borrow_mut() += 1;
+            panic!("no job may run after a red first step")
+        };
+        let result = run_jobs_reusing_with(
+            d.path(),
+            &stands,
+            &jobs,
+            &[],
+            &|s| matches!(s.action, Action::Cmd { .. }),
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut |_| panic!("no output probe"),
+            },
+            None,
+            None,
+            true,
+            Some(&round),
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            FIRST_RAN.load(Ordering::SeqCst),
+            6,
+            "all six first steps ran"
+        );
+        assert_eq!(*ran.borrow(), 0);
+        let s = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            logged_results(d.path()),
+            [
+                s(FIRST_STEPS, "fail"),
+                s("deps-security", "not-run"),
+                s(CACHE_WARM, "not-run"),
+            ]
+        );
+    }
+
+    /// The control: past green first steps, a red job under `--keep-going` still lets the jobs
+    /// after it run.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_job_after_green_first_steps_still_lets_the_next_job_run_under_keep_going() {
+        let d = log_fixture();
+        let (result, dispatched) = run_with_red(
+            d.path(),
+            &|w| w.first().is_some_and(|p| p == "osv-scanner"),
+            true,
+        );
+        let Err(e) = result else {
+            panic!("a red job passed the run");
+        };
+        assert_eq!(e.to_string(), "1 ci-job(s) failed");
+        let warm = steps(job(CACHE_WARM).unwrap(), d.path()).len();
+        assert!(dispatched.len() > warm + 1, "{dispatched:?}");
+        let s = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            logged_results(d.path()),
+            [
+                s(FIRST_STEPS, "pass"),
+                s("deps-security", "fail"),
+                s(CACHE_WARM, "pass"),
+            ]
         );
     }
 
@@ -6779,7 +7238,10 @@ pub(crate) mod tests {
     fn lint_checks_unused_and_duplicate_deps_and_ignore_reasons_in_every_graph() {
         let s = steps(job("lint").unwrap(), &root());
         let l: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
-        let fmt = l.iter().position(|x| x.starts_with("cargo fmt")).unwrap();
+        let build = l
+            .iter()
+            .position(|x| x.starts_with("cargo clippy"))
+            .unwrap();
         for m in DENY_MANIFESTS {
             let deny = format!(
                 "cargo deny --manifest-path {m} --config {} check bans",
@@ -6797,13 +7259,13 @@ pub(crate) mod tests {
                         x.starts_with(&want)
                     }
                 });
-                assert!(at.is_some_and(|i| i < fmt), "{want}: {l:?}");
+                assert!(at.is_some_and(|i| i < build), "{want}: {l:?}");
                 assert!(s[at.unwrap()].independent, "{want}");
             }
         }
         for label in ["bans files", "unused-dep ignore reasons"] {
             let at = l.iter().position(|x| *x == label);
-            assert!(at.is_some_and(|i| i < fmt), "{label}: {l:?}");
+            assert!(at.is_some_and(|i| i < build), "{label}: {l:?}");
             assert!(s[at.unwrap()].independent, "{label}");
         }
         let tools: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
