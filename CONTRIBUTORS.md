@@ -5,7 +5,7 @@
 These skills in `.claude/skills` are adapted from Matt Pocock's skills
 (github.com/mattpocock/skills): codebase-design, diagnosing-bugs, domain-modeling, grilling,
 improve-codebase-architecture, prototype, research, retro, to-tickets, triage, wayfinder and
-writing-for-agents. Each skill file names its source. Some rules in `constitutions/hylla.json`, and
+writing-for-agents. Each skill file names its source. Some rules in `.hylla/constitutions.json`, and
 the skills written from it, are adapted from the same source; each names it.
 
 MIT License

@@ -419,7 +419,7 @@ pub(crate) fn changed_receipt_fault(doc: &serde_json::Value, head: &str) -> Opti
 
 /// Only changes to contributor rules or inert documentation may advance the base mid-round.
 pub(crate) fn receipt_docs_path(path: &str) -> bool {
-    matches!(path, "AGENTS.md" | "constitutions/hylla.json")
+    matches!(path, "AGENTS.md" | ".hylla/constitutions.json")
         || (path.starts_with(".claude/skills/") && path.ends_with("/SKILL.md"))
         || (path.ends_with(".md")
             && !crate::gate_map::READS
@@ -1121,10 +1121,10 @@ mod tests {
         let d = repo();
         let root = d.path();
         let start = git(root, &["rev-parse", "HEAD"]);
-        std::fs::create_dir(root.join("constitutions")).unwrap();
-        std::fs::write(root.join("constitutions/hylla.json"), "{}\n").unwrap();
+        std::fs::create_dir(root.join(".hylla")).unwrap();
+        std::fs::write(root.join(".hylla/constitutions.json"), "{}\n").unwrap();
         std::fs::write(root.join("AGENTS.md"), "rules\n").unwrap();
-        git(root, &["add", "AGENTS.md", "constitutions/hylla.json"]);
+        git(root, &["add", "AGENTS.md", ".hylla/constitutions.json"]);
         git(root, &["commit", "-qm", "rules"]);
         let rules = git(root, &["rev-parse", "HEAD"]);
         assert!(docs_base_advance(root, &start, &rules).unwrap());

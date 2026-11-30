@@ -45,7 +45,7 @@ fn format_and_digest_are_checked() {
         document_defects(&stale, false).unwrap(),
         [
             "the digest is not the content's: run `cargo xtask constitution seal` on \
-          constitutions/hylla.json"
+          .hylla/constitutions.json"
         ]
     );
 }
