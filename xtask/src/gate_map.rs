@@ -1,5 +1,5 @@
-//! `cargo xtask gate-plan`: which tiers a change set can affect, for the local gate AND for hosted
-//! CI. This is the one change map.
+//! `cargo xtask gate-plan`: which tiers a change set can affect, for both local checkpoints: the
+//! gate recipe and `ci-job changed`. This is the one change map.
 //!
 //! The map is declared here and nowhere else: [`RULES`], an ordered path table, plus [`READS`],
 //! the files a package's tests read from outside its own directory. The Cargo half comes from
@@ -12,9 +12,10 @@
 //! skipped only when the map says so, and the plan names every skipped tier with its reason.
 //!
 //! The local gate recipe (`docs/constitution/gate.md`) evaluates `--shell` and runs only what
-//! the plan selects, minus the heavy tiers a hosted job runs on the pull request ([`HEAVY`]).
-//! Hosted CI's `changes` job reads `--github-output`: each job of [`HOSTED`]
-//! runs when one of its tiers is selected.
+//! the plan selects, minus the heavy tiers a `ci-job changed` job carries ([`HEAVY`]).
+//! `ci-job changed` runs each job of [`TIER_JOBS`] when one of its tiers is selected, and each
+//! job of [`PATH_JOBS`] when its paths change. Hosted CI ([`GITHUB_JOBS`]) runs no tier: it runs
+//! the format check and the dependency scans on every pull request and holds no merge.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -217,7 +218,7 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::GateTests)],
         why: "xtask's tests read and run the gate recipe out of it",
     },
-    // The scanners' configuration: lint's advisory-ignores check reads both, and the hosted
+    // The scanners' configuration: lint's advisory-ignores check reads both, and the
     // deps-security job selects itself by path (`PATH_JOBS`).
     Rule {
         pat: Pat::File("deny.toml"),
@@ -342,7 +343,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         pat: Pat::Under("scripts/"),
         effects: &[T(Tier::GateTests)],
-        why: "the hosted-CI budget script, whose suite is an xtask test",
+        why: "the scripts, whose suites are xtask tests",
     },
     Rule {
         pat: Pat::Under(".claude/"),
@@ -1052,9 +1053,9 @@ const SUITES: [Tier; 11] = [
     Tier::E2e,
 ];
 
-/// Each hosted CI job the map selects, and the tiers whose selection runs it. A pull request runs
-/// the job when any of its tiers is selected.
-pub const HOSTED: &[(&str, &[Tier])] = &[
+/// Each per-push `ci-job` job the map selects, and the tiers whose selection runs it.
+/// `ci-job changed` runs the job when any of its tiers is selected. No hosted job runs these.
+pub const TIER_JOBS: &[(&str, &[Tier])] = &[
     ("lint", &[Tier::Lint, Tier::Clippy]),
     ("test", &[Tier::Tests, Tier::GateTests, Tier::Foundation]),
     (
@@ -1068,15 +1069,15 @@ pub const HOSTED: &[(&str, &[Tier])] = &[
     ),
     ("frontend-static", &[Tier::FrontendStatic]),
     ("frontend-unit", &[Tier::VitestApp, Tier::VitestMobile]),
-    // The browser tier on a Linux runner against the real devserver: on a pull
-    // request one WebKit project (`ci_job::E2E_PR_PROJECT`). One job id for all its
-    // shards (`ci_job::E2E_SHARDS`): the map selects or skips them together.
+    // The browser tier against the real devserver: one WebKit project
+    // (`ci_job::E2E_PR_PROJECT`). One job id for all its shards (`ci_job::E2E_SHARDS`): the map
+    // selects or skips them together.
     ("e2e", &[Tier::E2e]),
 ];
 
-/// A hosted job the changed paths select by themselves, with no tier between: the security scans
-/// judge manifests, lockfiles and their own configuration, which no gate tier models. A change the
-/// map cannot place still runs it, since every job runs then.
+/// A per-push `ci-job` job the changed paths select by themselves, with no tier between: the
+/// security scans judge manifests, lockfiles and their own configuration, which no gate tier
+/// models. A change the map cannot place still runs it, since every job runs then.
 pub struct PathJob {
     pub job: &'static str,
     /// A file with one of these names, in any directory.
@@ -1098,9 +1099,9 @@ impl PathJob {
     }
 }
 
-/// A pull request whose paths cannot change what the scans read does not run them.
-/// The scheduled daily run is any other event, so it selects every job and still catches an
-/// advisory published with no change.
+/// A change whose paths cannot change what the scans read does not run them in `ci-job changed`.
+/// Hosted CI's `deps` job runs the same scans on every pull request and once a day, whatever
+/// changed ([`GITHUB_JOBS`]).
 pub const PATH_JOBS: &[PathJob] = &[PathJob {
     job: "deps-security",
     names: &[
@@ -1114,48 +1115,65 @@ pub const PATH_JOBS: &[PathJob] = &[PathJob {
     why: "a dependency manifest, a lockfile, the scanners' configuration or a workflow",
 }];
 
-/// The hosted jobs the map does not select, each with when it runs instead.
+/// The `ci-job` jobs the map does not select, each with when it runs instead. None is per push,
+/// and no hosted job runs any of them.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
-    ("coverage", "weekly and on dispatch"),
+    ("coverage", "by name only"),
     (
         "cache-warm",
-        "every merge into main, weekly, and on dispatch, building the test artifacts only when \
-         its cache key misses; it runs no test",
+        "by name only, building the test artifacts only when its cache key misses; it runs no \
+         test",
     ),
     (
         "e2e-full",
-        "every other night, on dispatch, and before a release publishes: the whole \
-         browser matrix",
+        "by name only: the whole browser matrix, which the recipe's GATE_HEAVY=e2e also runs",
     ),
 ];
 
-/// The tiers no hosted job runs, each with why: the local gate is their only gate.
+/// The jobs hosted CI runs on GitHub, each with the local `ci-job` job it mirrors and how much of
+/// it. Both run on every pull request, whatever changed, and hold no merge: the map selects
+/// neither, and no tier is left to them. `.github/workflows/ci.yml` defines them.
+pub const GITHUB_JOBS: &[(&str, &str, &str)] = &[
+    (
+        "fmt",
+        "lint",
+        "lint's format checks, cargo fmt --check for the three cargo workspaces",
+    ),
+    (
+        "deps",
+        "deps-security",
+        "the same osv-scanner and cargo-deny scans, also once a day",
+    ),
+];
+
+/// The tiers no `ci-job` job carries, each with why: the gate recipe is their only gate.
 pub const LOCAL_ONLY: &[(Tier, &str)] = &[
     (
         Tier::OwnedPins,
         "network-bound against our owned packages' remotes",
     ),
-    (Tier::Discovery, "the hosted test job builds before it runs"),
-    (Tier::Doctests, "no hosted job runs doctests"),
+    (Tier::Discovery, "the test job builds before it runs"),
+    (Tier::Doctests, "no ci-job job runs doctests"),
     (
         Tier::Coverage,
-        "the nightly coverage workflow, not a pull request",
+        "the coverage job runs by name, not per push",
     ),
     (
         Tier::FeatureChecks,
         "one crate's feature gates, which no shipped build narrows to",
     ),
     (Tier::RealApp, REAL_APP_LOCAL),
-    (Tier::TreeLeaks, "every hosted suite job ends with its own"),
+    (Tier::TreeLeaks, "every suite job ends with its own"),
 ];
 
-/// Why real-app stays in the local gate though it is heavy: it launches the macOS desktop app and
-/// drives it through AppKit, which no hosted Linux job can do.
+/// Why real-app stays in the gate recipe though it is heavy: no `ci-job` job carries it, since it
+/// launches the macOS desktop app and drives it through AppKit.
 pub const REAL_APP_LOCAL: &str = "it drives the macOS desktop app, so it stays local";
 
-/// The tiers too heavy for the local gate. One a hosted job runs is skipped
-/// locally and left to the pull request's CI; one no hosted job runs stays local, since a check no
-/// gate runs is not one. `--heavy` runs any of them here on demand.
+/// The tiers too heavy for the gate recipe. One a `ci-job` job carries ([`TIER_JOBS`]) is
+/// skipped in the recipe and left to `ci-job changed`, the other local checkpoint; one no job
+/// carries stays in the recipe, since a check no gate runs is not one. No tier is left to hosted
+/// CI, which runs none ([`GITHUB_JOBS`]). `--heavy` runs any of them here on demand.
 pub const HEAVY: &[Tier] = &[
     Tier::TauriTest,
     Tier::MobileTest,
@@ -1165,9 +1183,9 @@ pub const HEAVY: &[Tier] = &[
     Tier::Coverage,
 ];
 
-/// The hosted job that runs `t`, if one does.
-pub fn hosted_job(t: Tier) -> Option<&'static str> {
-    HOSTED
+/// The `ci-job` job that carries `t`, if one does.
+pub fn tier_job(t: Tier) -> Option<&'static str> {
+    TIER_JOBS
         .iter()
         .find(|(_, tiers)| tiers.contains(&t))
         .map(|(job, _)| *job)
@@ -1197,8 +1215,8 @@ pub fn parse_heavy(s: &str) -> Result<BTreeSet<Tier>> {
     Ok(out)
 }
 
-/// What the local gate runs: the map's decisions, minus each heavy tier a hosted job runs on the
-/// pull request unless `heavy` asks for it here, and minus each tier `stamp` says a passing gate
+/// What the gate recipe runs: the map's decisions, minus each heavy tier a `ci-job changed` job
+/// carries unless `heavy` asks for it here, and minus each tier `stamp` says a passing gate
 /// already ran on this exact tree. Tree-leaks follows the suites that remain.
 pub fn local_decisions(
     p: &Plan,
@@ -1230,13 +1248,13 @@ pub fn local_decisions(
             } else if !HEAVY.contains(t) {
                 r.clone()
             } else {
-                match (r, hosted_job(*t)) {
+                match (r, tier_job(*t)) {
                     (Ok(w), Some(job)) => Err(format!(
-                        "on the pull request's CI ({job}): {w}{}; GATE_HEAVY={} runs it here",
+                        "left to ci-job changed ({job}): {w}{}; GATE_HEAVY={} runs it here",
                         if job == ci_job::E2E {
                             format!(
-                                "; the pull request runs {} only, and the whole matrix runs \
-                                 locally once per batch and every other night in {}",
+                                "; ci-job {job} runs {} only, and the whole matrix runs \
+                                 locally once per batch (GATE_HEAVY=e2e or ci-job {})",
                                 ci_job::E2E_PR_PROJECT,
                                 ci_job::E2E_FULL
                             )
@@ -1250,7 +1268,7 @@ pub fn local_decisions(
                         LOCAL_ONLY
                             .iter()
                             .find(|(l, _)| l == t)
-                            .map_or("no hosted job runs it", |(_, why)| *why)
+                            .map_or("no ci-job job carries it", |(_, why)| *why)
                     )),
                     (Err(w), _) => Err(w.clone()),
                 }
@@ -1276,10 +1294,10 @@ pub fn local_decisions(
     out
 }
 
-/// Each hosted job the map selects ([`HOSTED`], then [`PATH_JOBS`]): whether the plan runs it, and
-/// why.
-pub fn hosted_selection(p: &Plan) -> Vec<(&'static str, Result<String, String>)> {
-    let by_tier = HOSTED.iter().map(|(job, tiers)| {
+/// Each `ci-job` job the map selects ([`TIER_JOBS`], then [`PATH_JOBS`]): whether the plan runs
+/// it, and why.
+pub fn job_selection(p: &Plan) -> Vec<(&'static str, Result<String, String>)> {
+    let by_tier = TIER_JOBS.iter().map(|(job, tiers)| {
         let hit = p
             .decisions
             .iter()
@@ -1308,8 +1326,8 @@ pub fn hosted_selection(p: &Plan) -> Vec<(&'static str, Result<String, String>)>
     by_tier.chain(by_path).collect()
 }
 
-/// The packages the hosted `test` job runs, space-separated, or `--workspace` when every tier
-/// runs. Its own selection decides whether it runs at all.
+/// The packages `ci-job changed`'s `test` job runs, space-separated, or `--workspace` when every
+/// tier runs. Its own selection decides whether it runs at all.
 pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     if p.everything.is_some() {
         return "--workspace".to_owned();
@@ -1333,10 +1351,10 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     names.into_iter().collect::<Vec<_>>().join(" ")
 }
 
-/// The compatibility output for `gate-plan --github`: `<job>=true|false` per mapped job,
-/// with hyphens replaced by underscores, then `test_packages`.
+/// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
+/// underscores, then `test_packages`. No workflow reads it: hosted CI selects no job by path.
 pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
-    let mut out: Vec<String> = hosted_selection(p)
+    let mut out: Vec<String> = job_selection(p)
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
@@ -1961,7 +1979,7 @@ pub fn shell(
 }
 
 /// The human report, for stderr and for a lane reading what it owes: each tier as `decisions`
-/// decides it, then what hosted CI runs on a pull request with this change.
+/// decides it, then what `ci-job changed` runs with this change, then what hosted CI runs.
 pub fn report(
     pkgs: &Packages,
     p: &Plan,
@@ -1994,8 +2012,8 @@ pub fn report(
             Err(w) => out.push(format!("  SKIP  {:<16} {w}", t.name())),
         }
     }
-    out.push("gate-plan: hosted CI on a pull request:".to_owned());
-    for (job, r) in hosted_selection(p) {
+    out.push("gate-plan: ci-job changed:".to_owned());
+    for (job, r) in job_selection(p) {
         match r {
             Ok(w) => out.push(format!("  RUN   {job:<16} {w}")),
             Err(w) => out.push(format!("  SKIP  {job:<16} {w}")),
@@ -2005,6 +2023,10 @@ pub fn report(
         out.push(format!("  ALSO  {job:<16} {when}"));
     }
     out.push(format!("  test packages: {}", test_packages(pkgs, p)));
+    out.push("gate-plan: hosted CI, every pull request, holds no merge:".to_owned());
+    for (job, mirrors, what) in GITHUB_JOBS {
+        out.push(format!("  ALSO  {job:<16} mirrors {mirrors}: {what}"));
+    }
     out
 }
 
@@ -2082,7 +2104,8 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// for reading the map, never for gating, which is why the recipe never passes it; with `--base`
 /// as well, the root lock and manifest are compared against that revision. `--shell` prints the
 /// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
-/// prints hosted CI's selection; `--event` other than `pull_request` selects every job.
+/// prints the job selection as `key=value` lines; `--event` other than `pull_request` selects
+/// every job.
 /// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths: `shared` when no
 /// byte any binary is built from differs, so a base's prebuilt binaries could serve them.
 /// `--shell` skips a tier a passing gate ran on this exact tree unless `--no-stamps`; `--record`
@@ -2223,7 +2246,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         bail!("gate-plan: --heavy shapes the local gate's --shell plan\n{USAGE}");
     }
     if event.is_some() && !github {
-        bail!("gate-plan: --event selects hosted jobs, with --github-output\n{USAGE}");
+        bail!("gate-plan: --event selects jobs, with --github-output\n{USAGE}");
     }
     if backend {
         if base_arg.is_some() || shell_out {
@@ -2345,7 +2368,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     .context("gate-plan: no shell backend commit")?
             )
         );
-        let hosted = hosted_selection(&p);
+        let hosted = job_selection(&p);
         let selected_jobs: Vec<_> = ci_job::per_push_jobs()
             .into_iter()
             .filter(|job| {
@@ -2965,20 +2988,6 @@ mod tests {
         }
     }
 
-    /// The budget script's suite is an xtask test, so a script edit runs xtask's tests, not every
-    /// tier, and the hosted test job runs xtask alone.
-    #[test]
-    fn a_budget_script_change_runs_the_gate_tests_alone() {
-        let pkgs = real();
-        let p = of(&pkgs, &["scripts/ci-budget.sh"]);
-        assert!(p.everything.is_none(), "{:?}", p.everything);
-        let runs = run_set(&p);
-        assert!(runs.contains("gate-tests"), "{runs:?}");
-        assert!(!runs.contains("tests"), "{runs:?}");
-        assert_eq!(outputs(&pkgs, &p)["test"], "true");
-        assert_eq!(outputs(&pkgs, &p)["test_packages"], XTASK);
-    }
-
     /// xtask's own tests read and run the recipe in gate.md, so a recipe edit runs them, and
     /// only them among the Rust tiers.
     #[test]
@@ -3442,7 +3451,7 @@ mod tests {
         recipe[0].to_owned()
     }
 
-    /// The recipe's rustdoc check runs under the flags hosted CI's lint job uses, with the doctests
+    /// The recipe's rustdoc check runs under the flags `ci-job lint` uses, with the doctests
     /// over the reached libraries, and beside each Tauri crate's clippy in that crate's own dir.
     /// Each tier is asked once, since every `runs` call records its tier as run.
     #[test]
@@ -4031,7 +4040,7 @@ GATE_FAILURES=''
             }
             if p.dir == "xtask/" {
                 // The gate-tests tier runs xtask's suite for every change that is neither prose
-                // nor front end, which run no cargo test, and the pull request's test job
+                // nor front end, which run no cargo test, and `ci-job changed`'s test job
                 // runs only the packages the map reaches. So a front-end file xtask's TESTS read is
                 // not re-read on a front-end-only change; a check that must hold on one belongs in
                 // `ci-job lint`, which runs for every change that is not prose (as
@@ -4141,15 +4150,15 @@ GATE_FAILURES=''
         ),
     ];
 
-    /// One map: every hosted job is either selected by the map or named as not selected, never
-    /// both, and every tier either selects a hosted job or is named as local only. A job or a tier
+    /// One map: every `ci-job` job is either selected by the map or named as not selected, never
+    /// both, and every tier either selects a job or is named as local only. A job or a tier
     /// added without a place here is red.
     #[test]
-    fn every_hosted_job_and_every_tier_has_one_place_in_the_map() {
+    fn every_ci_job_and_every_tier_has_one_place_in_the_map() {
         let mapped: BTreeSet<&str> = mapped_jobs().into_iter().collect();
         assert_eq!(
             mapped.len(),
-            HOSTED.len() + PATH_JOBS.len(),
+            TIER_JOBS.len() + PATH_JOBS.len(),
             "a job mapped twice"
         );
         let unmapped: BTreeSet<&str> = NOT_MAPPED.iter().map(|(j, _)| *j).collect();
@@ -4158,28 +4167,57 @@ GATE_FAILURES=''
         let all: BTreeSet<&str> = mapped.union(&unmapped).copied().collect();
         assert_eq!(
             all, jobs,
-            "HOSTED + PATH_JOBS + NOT_MAPPED against ci_job::JOBS"
+            "TIER_JOBS + PATH_JOBS + NOT_MAPPED against ci_job::JOBS"
         );
         for j in &mapped {
             let job = ci_job::job(j).unwrap();
             assert!(job.per_push, "{j} is selected per change but not per push");
         }
         for t in Tier::ALL {
-            let hosted = HOSTED.iter().filter(|(_, ts)| ts.contains(&t)).count();
+            let carried = TIER_JOBS.iter().filter(|(_, ts)| ts.contains(&t)).count();
             let local = LOCAL_ONLY.iter().filter(|(l, _)| *l == t).count();
             assert_eq!(
-                hosted + local,
+                carried + local,
                 1,
-                "{} has {hosted} hosted and {local} local places",
+                "{} has {carried} job and {local} local places",
                 t.name()
             );
         }
     }
 
-    /// A heavy tier a hosted job runs is skipped locally and named as the pull
-    /// request's; `--heavy` brings it back; a heavy tier no hosted job runs stays local.
+    /// `GITHUB_JOBS` is what `.github/workflows/ci.yml` runs: the same job ids, each mirroring a
+    /// real `ci-job` job, and none of them a job the map selects, so no tier is left to GitHub.
     #[test]
-    fn the_local_gate_leaves_hosted_heavy_tiers_to_the_pull_request() {
+    fn the_github_jobs_are_the_workflows_jobs() {
+        let yml = std::fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+        let (_, jobs) = yml
+            .split_once("\njobs:\n")
+            .expect("ci.yml has a jobs: block");
+        let ids: BTreeSet<&str> = jobs
+            .lines()
+            .filter(|l| l.starts_with("    ") && !l.starts_with("     ") && l.ends_with(':'))
+            .map(|l| l.trim().trim_end_matches(':'))
+            .collect();
+        let named: BTreeSet<&str> = GITHUB_JOBS.iter().map(|(j, _, _)| *j).collect();
+        assert_eq!(ids, named, "the jobs in ci.yml against GITHUB_JOBS");
+        let mapped: BTreeSet<&str> = mapped_jobs().into_iter().collect();
+        for (job, mirrors, _) in GITHUB_JOBS {
+            assert!(
+                ci_job::job(mirrors).is_some(),
+                "{job} mirrors no ci-job job {mirrors}"
+            );
+            assert!(
+                !mapped.contains(job),
+                "{job} is a GitHub job the map selects"
+            );
+        }
+    }
+
+    /// A heavy tier a `ci-job` job carries is skipped in the recipe and named as `ci-job
+    /// changed`'s; `--heavy` brings it back; a heavy tier no job carries stays in the recipe. No
+    /// skip names hosted CI, which runs no tier.
+    #[test]
+    fn the_recipe_leaves_carried_heavy_tiers_to_ci_job_changed() {
         let pkgs = real();
         let p = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
         let local = local_decisions(&p, &BTreeSet::new(), None);
@@ -4188,7 +4226,7 @@ GATE_FAILURES=''
         assert!(
             tauri
                 .as_ref()
-                .is_err_and(|w| w.starts_with("on the pull request's CI (tauri-suites)")
+                .is_err_and(|w| w.starts_with("left to ci-job changed (tauri-suites)")
                     && w.contains("GATE_HEAVY=tauri-test")),
             "{tauri:?}"
         );
@@ -4198,7 +4236,7 @@ GATE_FAILURES=''
         );
         assert!(
             of_tier(&local, Tier::RealApp).is_ok(),
-            "no hosted job runs real-app"
+            "no ci-job job carries real-app"
         );
         assert!(
             of_tier(&p.decisions, Tier::TauriTest).is_ok(),
@@ -4214,7 +4252,7 @@ GATE_FAILURES=''
             parse_heavy("clippy").is_err(),
             "only a heavy tier may be asked for"
         );
-        // A foundation change leaves its ratchet to the hosted test job.
+        // A foundation change leaves its ratchet to ci-job changed's test job.
         let f = local_decisions(
             &of(&pkgs, &["crates/hylla-foundation/src/lib.rs"]),
             &BTreeSet::new(),
@@ -4222,8 +4260,8 @@ GATE_FAILURES=''
         );
         assert!(of_tier(&f, Tier::Foundation).is_err());
         assert!(of_tier(&f, Tier::Tests).is_ok() || of_tier(&f, Tier::GateTests).is_ok());
-        // The e2e matrix is the pull request's; real-app needs the macOS desktop
-        // app, so it stays local and says why.
+        // The e2e tier is ci-job changed's; real-app needs the macOS desktop
+        // app, so it stays in the recipe and says why.
         let fe = local_decisions(
             &of(&pkgs, &["app/src/lib/hylla/transport.ts"]),
             &BTreeSet::new(),
@@ -4232,10 +4270,10 @@ GATE_FAILURES=''
         let e2e = of_tier(&fe, Tier::E2e);
         assert!(
             e2e.as_ref()
-                .is_err_and(|w| w.starts_with("on the pull request's CI (e2e)")),
+                .is_err_and(|w| w.starts_with("left to ci-job changed (e2e)")),
             "{e2e:?}"
         );
-        // The pull request runs one project, so the skip says where the rest runs.
+        // ci-job e2e runs one project, so the skip says where the rest runs.
         assert!(
             e2e.as_ref()
                 .is_err_and(|w| w.contains(ci_job::E2E_PR_PROJECT)
@@ -4248,18 +4286,25 @@ GATE_FAILURES=''
             real.as_ref().is_ok_and(|w| w.contains(REAL_APP_LOCAL)),
             "{real:?}"
         );
-        assert_eq!(hosted_job(Tier::RealApp), None);
+        assert_eq!(tier_job(Tier::RealApp), None);
         assert!(LOCAL_ONLY.iter().any(|(t, _)| *t == Tier::RealApp));
-        // Every heavy tier skipped locally has a hosted job that runs it.
+        // Every heavy tier skipped in the recipe has a ci-job job that carries it.
         for t in HEAVY {
-            if hosted_job(*t).is_none() {
+            if tier_job(*t).is_none() {
                 assert!(LOCAL_ONLY.iter().any(|(l, _)| l == t), "{}", t.name());
+            }
+        }
+        // No skip leaves a tier to hosted CI.
+        for d in [&local, &f, &fe] {
+            for (t, r) in d.iter() {
+                let left = r.as_ref().is_err_and(|w| w.contains("pull request's CI"));
+                assert!(!left, "{}: {r:?}", t.name());
             }
         }
     }
 
     fn mapped_jobs() -> Vec<&'static str> {
-        HOSTED
+        TIER_JOBS
             .iter()
             .map(|(job, _)| *job)
             .chain(PATH_JOBS.iter().map(|job| job.job))
@@ -4276,7 +4321,8 @@ GATE_FAILURES=''
             .collect()
     }
 
-    /// Every hosted job the map selects is one `changes` outputs, keyed as the workflow reads it.
+    /// `--github-output` names every job the map selects, keyed with underscores, and the test
+    /// packages.
     #[test]
     fn the_github_output_names_every_mapped_job_and_the_test_packages() {
         let pkgs = real();
@@ -4317,7 +4363,8 @@ GATE_FAILURES=''
 
     /// The Tauri contract tests run vitest's `desktop-link` and `phone-markup` projects in app/:
     /// the config declaring them and the dependencies they run on change what those suites test,
-    /// so each selects both Tauri crates, hosted and local. An app file no contract reads does not.
+    /// so each selects both Tauri crates, in the recipe and in `ci-job changed`. An app file no
+    /// contract reads does not.
     #[test]
     fn the_app_config_the_contract_projects_run_on_selects_both_tauri_crates() {
         let pkgs = real();
@@ -4443,8 +4490,8 @@ GATE_FAILURES=''
         }
     }
 
-    /// The security scans: a pull request runs them only when it changes what
-    /// they read, or when the map cannot place a path; the daily run is another event and runs them.
+    /// The security scans: `ci-job changed` runs them only when a change touches what they read,
+    /// or when the map cannot place a path; an `--event` other than `pull_request` runs them too.
     #[test]
     fn deps_security_runs_only_on_what_the_scanners_read() {
         let pkgs = real();
@@ -4460,7 +4507,7 @@ GATE_FAILURES=''
             "mobile/pnpm-lock.yaml",
             "osv-scanner.toml",
             "deny.toml",
-            ".github/workflows/security.yml",
+            ".github/workflows/ci.yml",
             "xtask/src/ci_job.rs",
             "some/unknown/path",
         ] {
@@ -4481,7 +4528,7 @@ GATE_FAILURES=''
         for f in ["deny.toml", "osv-scanner.toml"] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
-            let (_, why) = hosted_selection(&p)
+            let (_, why) = job_selection(&p)
                 .into_iter()
                 .find(|(j, _)| *j == "deps-security")
                 .unwrap();
@@ -4506,7 +4553,7 @@ GATE_FAILURES=''
         assert_eq!(outputs(&pkgs, &daily)["deps_security"], "true");
     }
 
-    /// The e2e tier is a hosted job's, selected like the local tier.
+    /// The e2e tier is the e2e `ci-job` job's, selected like the local tier.
     #[test]
     fn the_e2e_job_runs_when_the_map_selects_the_e2e_tier() {
         let pkgs = real();
@@ -4516,7 +4563,7 @@ GATE_FAILURES=''
         assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
         assert_eq!(sel("docs/notes.md"), "false");
         assert_eq!(sel(".claude/hooks/signal_guard.py"), "false");
-        assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
+        assert_eq!(tier_job(Tier::E2e), Some("e2e"));
     }
 
     const LEDGER_SPEC: &str = "app/tests/e2e/settled-summary.spec.ts";

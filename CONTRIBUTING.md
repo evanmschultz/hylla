@@ -112,8 +112,9 @@ exec "$tracked" "$@"
 
 ## Run CI locally
 
-Every hosted CI job is a `cargo xtask ci-job <job>` entry point, and the workflow calls that same
-command, so a local green is the CI result without spending runner minutes. Run it before you push.
+Hosted CI runs only the format check and the dependency scans, and holds no merge. Every check is a
+`cargo xtask ci-job <job>` entry point, and the local gate is what a merge waits for. Run it before
+you push.
 
 - `cargo xtask doctor` — prints `OK` or `MISSING` for each tool the local CI needs, each miss with
   its install command, and a closing `DOCTOR_RESULT:` line. It exits non-zero only when a
@@ -160,10 +161,8 @@ command, so a local green is the CI result without spending runner minutes. Run 
   command.
 - The lint job fails if two tracked paths differ only by letter case: a case-insensitive checkout
   (the macOS and Windows default) keeps only one of them.
-- `tauri-suites` needs macOS. On another OS it prints a SKIP that names why, and hosted CI still
-  runs it.
-- Hosted CI runs every job on every push, so a check skipped locally still fails the pull request,
-  just later.
+- `tauri-suites` needs macOS. On another OS it prints a SKIP that names why.
+- Hosted CI builds nothing and runs no test, so a check skipped locally runs nowhere else.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 

@@ -3,10 +3,14 @@
 > Detail tier of the constitution, same authority. "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
 
-> **No GitHub automation runs.** Workflows, composite actions, Dependabot configuration and the
-> upstream-advisory configuration are removed. The canonical recipe below and the distinct
-> `ci-job changed` receipt remain required merge proof. Neither is a hosted check.
-> Lost hosted, security and advisory duties remain owed; their replacement must be built and
+> **Hosted CI runs two light jobs and holds no merge.** `.github/workflows/ci.yml` runs
+> `format` (`cargo fmt --check` for the three cargo workspaces) and `dependencies`
+> (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each pull request
+> to main, on demand, and the dependencies job once a day. A red hosted run is a card. Nothing that
+> compiles the workspace or runs a test runs on GitHub. Composite actions, Dependabot
+> configuration and the upstream-advisory configuration are removed. The canonical recipe below
+> and the distinct `ci-job changed` receipt remain required merge proof. Neither is a hosted check.
+> The other hosted, security and advisory duties remain owed; their replacement must be built and
 > proven. [Release step](hylla://card/release-turn-github-ci-back-on) tracks the hosted rebuild.
 
 ## Check commands
@@ -413,14 +417,14 @@ committed tree against `origin/main`: this recipe until `GATE_RESULT: PASS`, the
 and `gh`:
 - Check both records first. Missing, stale or narrow proof means no push and no `gh` call.
 - Push a batch branch and open one pull request at the exact proven head SHA.
-  No hosted checks run; an empty checks list is not proof. If branch protection still requires a
-  deleted check, stop and report the blocker; never bypass it.
+  Hosted checks hold no merge; their green or an empty checks list is not proof. If branch
+  protection still requires a deleted check, stop and report the blocker; never bypass it.
 - Merge with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` or `--admin`.
 - Confirm the pull request is MERGED with no auto-merge left on, and that the remote holds the
   head, before main moves locally.
 - Nothing pushes main directly.
 
-Hosted automation must be rebuilt and proven before it can supply merge evidence.
+Hosted CI supplies no merge evidence until it is rebuilt and proven.
 The owed rebuild is tracked at [release step](hylla://card/release-turn-github-ci-back-on).
 
 **AFTER A FIX:** refresh both exact-head local checkpoints. Until release, a gate-run chain or
@@ -432,8 +436,8 @@ map serves both commands. The recipe keeps its existing `gate-plan --record` con
 reuse. `ci-job changed --base origin/main` executes the selected job set, including foundation,
 native Tauri suites and mapped browser tests when reached. It publishes its separate receipt
 only after every selected job actually passes; console PASS text alone is not evidence.
-GitHub runs no dependency guard or other check. Scheduled security, advisory and coverage duties
-remain owed, as does the hosted rebuild at
+GitHub runs only the format check and the dependency scans, the scans also once a day; neither
+holds a merge. Scheduled advisory review and coverage duties remain owed, as does the hosted rebuild at
 [release step](hylla://card/release-turn-github-ci-back-on).
 A lock change still selects only the crates whose resolved dependencies changed.
 
@@ -809,18 +813,22 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 ## Local check ownership and owed automation
 
-**No hosted check runs.** Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
-Workflow YAML, action-pin validation, workflow drift checks, hosted cache keys and hosted shard
+**Hosted CI holds no merge.** It runs only the `format` and `dependencies` jobs; a red one is a
+card. Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
+Hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
 matrices are not merge evidence. The local producers are being rewired; a reference to deleted
 configuration is a tooling defect, not permission to drop a local check or call it passed.
 
 The following duties lost their hosted implementation and remain owed:
-- Pull-request checks and their result roll-up, including dependency authorization.
-- Scheduled dependency-security scans, coverage and full browser runs.
+- Hosted pull-request checks beyond format and dependency scans, their result roll-up, and
+  dependency authorization.
+- Scheduled coverage and full browser runs.
 - Upstream-repository advisory review and dependency-staleness signals.
 - Scheduled-failure delivery to the maintainer.
 - Release automation and its full-matrix prerequisite.
 - Hosted build-cache warming, if retained by the rebuild.
+- A check that the workflow's action pins and its Rust version match `rust-toolchain.toml`
+  and `xtask/src/ci_job.rs`. Nothing checks them now.
 
 A local security job is not a replacement schedule. A local maintainer run is not independent
 pull-request dependency authorization. Rebuild these duties explicitly; no deletion proves them
@@ -851,7 +859,8 @@ Local properties that need care:
     recipe's `vitest related --run` over the changed files, or the whole suite.
     `ci-job frontend-unit` and `all` run both suites whole.
 - `deps-security`: each scanner runs independently. No step of the push recipe runs it; the
-  distinct `ci-job changed` checkpoint must run it when selected. Scheduled scans remain owed.
+  distinct `ci-job changed` checkpoint must run it when selected. Hosted CI's `dependencies` job
+  runs the same scanners on each pull request and once a day, and holds no merge.
   An open advisory needs a dependency fix or a ruled, dated ignore, never a demoted tier.
 - `e2e-full`: the e2e type-check, then the main, quiet-board and stale-list Playwright configs,
   each run regardless of the others' results, from `app/node_modules/.bin`.
@@ -870,7 +879,8 @@ Local properties that need care:
     prints its narrowing first.
 - `GATE_HEAVY=e2e` runs what `pnpm test:e2e` runs through `gate-flakes e2e`.
   Shard variables are not valid merge proof, even if a diagnostic run accepts them.
-- Dependency authorization has no hosted implementation now. A local maintainer verdict does
+- Dependency authorization has no hosted implementation: the hosted `dependencies` job scans and
+  approves nothing. A local maintainer verdict does
   not prove independent authorization of a pull request.
 **Local entry points:** `cargo xtask ci-job <job>` · `all` (every registered per-push job) ·
 `changed [--base <rev>] [--keep-going] [--no-reuse]` (only the jobs the gate map selects) · `list`. The verdict is the
