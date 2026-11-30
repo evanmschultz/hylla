@@ -40,7 +40,7 @@ commands where `AGENTS.md` or your role's limits say otherwise. In all six:
   between crates is its own piece agreed with orch, and code a person could still want goes only by
   the developer's ruling.
 - **CI and rule tables.** `correct.md` names CI and a rule table in the agent instruction file.
-  Hosted CI is off: the check is the local gate. A rule changes only through
+  Hosted CI holds no merge: the check is the local gate. A rule changes only through
   `constitutions/hylla.json` with the developer's yes. A new lint tool is a new dependency and
   needs his approval.
 - **Names that are not here.** The texts name other pstack skills (`arena`, `in-your-own-words`,

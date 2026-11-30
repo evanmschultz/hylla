@@ -3,10 +3,14 @@
 > Detail tier of the constitution, same authority. "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
 
-> **No GitHub automation runs.** Workflows, composite actions, Dependabot configuration and the
-> upstream-advisory configuration are removed. The canonical recipe below and the distinct
-> `ci-job changed` receipt remain required merge proof. Neither is a hosted check.
-> Lost hosted, security and advisory duties remain owed; their replacement must be built and
+> **Hosted CI runs two light jobs and holds no merge.** `.github/workflows/ci.yml` runs
+> `format` (`cargo fmt --check` for the three cargo workspaces) and `dependencies`
+> (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each pull request
+> to main, on demand, and the dependencies job once a day. A red hosted run is a card. Nothing that
+> compiles the workspace or runs a test runs on GitHub. Composite actions, Dependabot
+> configuration and the upstream-advisory configuration are removed. The canonical recipe below
+> and the distinct `ci-job changed` receipt remain required merge proof. Neither is a hosted check.
+> The other hosted, security and advisory duties remain owed; their replacement must be built and
 > proven. [Release step](hylla://card/release-turn-github-ci-back-on) tracks the hosted rebuild.
 
 ## Check commands
@@ -149,7 +153,7 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   leaves `CARGO_TARGET_DIR` as it is, so parallel jobs would share one target dir and could
   overwrite each other's test binaries. That check is still owed.
 - `--output` puts `mutants.out` under the scratch root, not in the source tree.
-- **Trial status: not yet trialled across the workspace.** The trial must show that it reads the
+- **Trial status: not yet trialled across the workspace.** The owed trial checks that it reads the
   whole workspace, that parallel jobs keep their test binaries apart, and that a known-weak test
   shows up. Until that trial passes, results are hints, not evidence.
 
@@ -164,16 +168,32 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
 - A tier that reaches changed code through another layer still runs: a storage change runs the
   browser tier, because that tier's server sits on storage.
 - A docs-only change runs no test tier. A front-end-only change runs no cargo tests.
+- The `timing` test group of `.config/nextest.toml` never runs in a round, whatever changed. It
+  holds only the board cost and speed tests, which seed big boards (up to 3,500 cards) or long
+  histories and measure a read or a write, and the three measures of the `hylla` program
+  (`ingest_mcp_measure`, `ingest_row_measure`, `serve_start_measure`). Every round's nextest
+  selection leaves it out (`not group(=timing)`, `gate_filterset` in `xtask/src/gate_map.rs`).
+  It runs by name (`cargo xtask ci-job timing`) and in `cargo xtask ci-job nightly`, never before
+  an app update. A cost regression therefore lands, and the next nightly run finds it.
+- The `deadline` test group runs in every round that reaches it, one test at a time. It holds the
+  tests of behaviour with a time limit: the session daemon's open time limits, a dead daemon's
+  typed error within its limit, the agent start deadline and stop, the land-forward retry wait,
+  and a search that answers within 2 s while work.db is held. A deadline regression is red in its
+  round. The Tauri crate's own `timing` group still runs in a round that reaches it, and so does a
+  test outside both groups that seeds a big board.
 
 **ONE MAP, TWO LOCAL CHECKPOINTS.**
 
 - Both commands select work from `xtask/src/gate_map.rs`. There is no second map.
-- The recipe runs format, clippy, reached Rust and front-end unit tests, typecheck and real-app.
+- The recipe runs format, clippy, reached Rust and front-end unit tests, typecheck and real-app,
+  the last through `cargo xtask ci-job real-app`.
   Run it before anything goes remote.
 - The recipe's default plan can defer `tauri-test`, `mobile-test`, `foundation` and `e2e` to the
   distinct local `ci-job changed` checkpoint. A skip naming pull-request CI is stale wording,
   not evidence that a hosted job will run.
-- `real-app` stays in the recipe because it drives the macOS desktop app.
+- `real-app` stays in the recipe because it drives the macOS desktop app. Its steps and its
+  filter (`REAL_APP_FILTER` in `xtask/src/gate_map.rs`) have one home, `ci-job real-app`; the
+  recipe and `ci-job nightly` both call it.
 - To include deferred tiers in the recipe: `GATE_HEAVY=tauri-test,foundation` (or `all`).
   `GATE_RESULT: PASS` stays its only pass; it never replaces the changed-job receipt.
 - **A tree a passing gate already tested is not tested again.** A passing run
@@ -227,9 +247,11 @@ passes a thread or job count, and the recipe sets none.
   `ci-job test`, `ci-job tauri-suites`, `cargo xtask foundation`, `cargo xtask test` and coverage
   (by `NEXTEST_PROFILE`). The real-app tier keeps its `gate-flakes` profile, capped: its painting
   tests run one at a time, so the cap never binds. Its weights hold in every run:
-  - The `timing` test group runs its members one at a time: tests that judge wall-clock time, or
-    come near the 90 s kill under load. `.config/nextest.toml` names each with its reason; the
-    Tauri crate's config has its own group.
+  - The `timing` and `deadline` test groups each run their members one at a time, so no member
+    competes with another for the cores it measures. `.config/nextest.toml` names each member with
+    its reason; the Tauri crate's config has its own `timing` group. No round runs the root
+    `timing` group, and every round runs `deadline` (above). `ci-job timing` runs `timing` alone
+    and keeps nextest's refusal of a filter that selects no test.
   - A test that starts a language server or a compile takes two slots (`threads-required = 2`);
     a foundation test takes four.
   - `xtask/tests/nextest_groups.rs` fails when a name these weights carry leaves the tree, and
@@ -249,7 +271,8 @@ passes a thread or job count, and the recipe sets none.
   **Until release, a batch runs only the browser specs the gate map links to its changed paths;
   shared code links to every spec.** Unknown paths run everything.
   Full browser and accessibility coverage remains required at release.
-  Scheduled full-matrix execution and failure reporting are owed, not running.
+  Scheduled full-matrix execution and failure reporting are owed, not running. `ci-job nightly`
+  does not run the browser matrix.
   A retry-only pass fails when the local producer sets `--fail-on-flaky-tests`
   (`E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is not a clean first pass.
 - **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile`, `e2e` and the real-app
@@ -413,14 +436,14 @@ committed tree against `origin/main`: this recipe until `GATE_RESULT: PASS`, the
 and `gh`:
 - Check both records first. Missing, stale or narrow proof means no push and no `gh` call.
 - Push a batch branch and open one pull request at the exact proven head SHA.
-  No hosted checks run; an empty checks list is not proof. If branch protection still requires a
-  deleted check, stop and report the blocker; never bypass it.
+  Hosted checks hold no merge; their green or an empty checks list is not proof. If branch
+  protection still requires a deleted check, stop and report the blocker; never bypass it.
 - Merge with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` or `--admin`.
 - Confirm the pull request is MERGED with no auto-merge left on, and that the remote holds the
   head, before main moves locally.
 - Nothing pushes main directly.
 
-Hosted automation must be rebuilt and proven before it can supply merge evidence.
+Hosted CI supplies no merge evidence until it is rebuilt and proven.
 The owed rebuild is tracked at [release step](hylla://card/release-turn-github-ci-back-on).
 
 **AFTER A FIX:** refresh both exact-head local checkpoints. Until release, a gate-run chain or
@@ -432,8 +455,8 @@ map serves both commands. The recipe keeps its existing `gate-plan --record` con
 reuse. `ci-job changed --base origin/main` executes the selected job set, including foundation,
 native Tauri suites and mapped browser tests when reached. It publishes its separate receipt
 only after every selected job actually passes; console PASS text alone is not evidence.
-GitHub runs no dependency guard or other check. Scheduled security, advisory and coverage duties
-remain owed, as does the hosted rebuild at
+GitHub runs only the format check and the dependency scans, the scans also once a day; neither
+holds a merge. Scheduled advisory review and coverage duties remain owed, as does the hosted rebuild at
 [release step](hylla://card/release-turn-github-ci-back-on).
 A lock change still selects only the crates whose resolved dependencies changed.
 
@@ -643,10 +666,11 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # draft the board cannot take (unreachable, its answer lost, another device's newer draft, the data
 # folder moved away), where the quit asks nothing and still ends the app within its save bound;
 # the board specs' orchestrator writes through `hylla serve` on
-# that app's data dir, with the app binary as the CLI. The gate excludes the standalone full-links,
+# that app's data dir, with the app binary as the CLI. `REAL_APP_FILTER` (`xtask/src/gate_map.rs`)
+# leaves out the standalone full-links,
 # Show N more and newest-first entries: the six-spec loop already runs their cases. Their standalone
 # entry points remain available for diagnosis and stay in nextest's painting-window group.
-# The gate also excludes `real_app_quit_at_once_keeps_a_burst_of_stored_writes`, a declared skip:
+# It also leaves out `real_app_quit_at_once_keeps_a_burst_of_stored_writes`, a declared skip:
 # it measures WebKit's own localStorage flush, which drafts no longer rely on; turn back on and fix
 # once the feature is built; card quitflush-webkit-localstorage-flush-2026-11-09. This tier runs
 # ignored tests on purpose, so its `#[ignore]` alone would not keep it out.
@@ -684,24 +708,14 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
 # Real-app and e2e always build this checkout's backend: slower for a front-end-only change,
 # and it tests this head's own backend.
-GATE_REALAPP_FILTER='test(real_app_files) | binary(=real_app_card_text) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_search_setup) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) & not test(=real_app_quit_at_once_keeps_a_burst_of_stored_writes) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
+# `ci-job real-app` is the tier's one home, here and in `ci-job nightly`: it makes the
+# evidence folder (`$GATE_ROOT/hylla-evidence-exit-failure/<build folder name>` unless the
+# caller names one), builds the front end, runs `REAL_APP_FILTER` once under nextest's `gate-flakes` profile on
+# the WebDriver build in the Tauri dir, re-runs only a timeout alone, twice, and records it in
+# "$GATE_FLAKES", then runs the policy host proof against that build.
 if runs real-app; then
-  export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"
-  step real-app-evidence mkdir -p "$HYLLA_REALAPP_SHOT_DIR"
-  step real-app-frontend env -C app pnpm build
-  # `gate-flakes real-app` runs the filter once under nextest's `gate-flakes` profile, reads its
-  # JUnit report, then re-runs only a timeout alone, twice, by its binary id and name. It is the
-  # xtask the plan built in "$GATE_TARGET", so no xtask build lands in the Tauri dir.
-  step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
-    HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" "$GATE_XTASK" gate-flakes real-app \
-    --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" --filter "$GATE_REALAPP_FILTER" \
-    --junit app/src-tauri/target/nextest/gate-flakes/junit.xml -- cargo nextest run \
-    --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
-    --run-ignored only --no-fail-fast
-  step real-app-policy env CARGO_TARGET_DIR="$GATE_TARGET" \
-    HYLLA_POLICY_APP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run --locked \
-    "${GATE_NEXTEST_PROFILE[@]}" -p hylla-cli --test policy_mint_board --run-ignored only \
-    -E 'test(=the_app_host_serves_the_board_gate_and_channel)' --no-fail-fast
+  step real-app env CARGO_TARGET_DIR="$GATE_TARGET" CASCADE_SCRATCH_ROOT="$GATE_ROOT" \
+    GATE_FLAKES="$GATE_FLAKES" "$GATE_XTASK" ci-job real-app
 fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its
 # devserver sits on hylla-fe-api, so a change reaching that crate runs it.
@@ -785,7 +799,7 @@ workspace supplies (`seed_fixture_repo`, `crates/hylla-fe-api/src/bin/devserver.
 `search.spec.ts` and `graph-scale.spec.ts` measure against `hylla@main` and therefore
 SKIP, naming the absent scope and what is served (`skipUnlessDogfoodCorpus`,
 `app/tests/e2e/corpus-scope.ts`), unless the devserver is run with `--db` on the fixture
-`docs/fixtures/FE3B_E4C0_FIXTURE.json` and reused. **Those two specs guard nothing in a default
+(`docs/fixtures/FE3B_E4C0_FIXTURE.json`) and reused. **Those two specs guard nothing in a default
 run; a green `step e2e` is not evidence for FE2 search or FE3b scale.** An unreachable or erroring
 backend THROWS there rather than skipping — a dead backend must never launder into a pass.
 **THE SEED IS ONE ARTIFACT, AND THE CORPUS IS SHARED AND MUTABLE — a spec that needs a second
@@ -809,18 +823,23 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 ## Local check ownership and owed automation
 
-**No hosted check runs.** Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
-Workflow YAML, action-pin validation, workflow drift checks, hosted cache keys and hosted shard
+**Hosted CI holds no merge.** It runs only the `format` and `dependencies` jobs; a red one is a
+card. Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
+Hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
 matrices are not merge evidence. The local producers are being rewired; a reference to deleted
 configuration is a tooling defect, not permission to drop a local check or call it passed.
 
 The following duties lost their hosted implementation and remain owed:
-- Pull-request checks and their result roll-up, including dependency authorization.
-- Scheduled dependency-security scans, coverage and full browser runs.
+- Hosted pull-request checks beyond format and dependency scans, their result roll-up, and
+  dependency authorization.
+- Scheduled coverage and full browser runs.
+- Delivery of a red `cargo xtask ci-job nightly` result to a card.
 - Upstream-repository advisory review and dependency-staleness signals.
 - Scheduled-failure delivery to the maintainer.
 - Release automation and its full-matrix prerequisite.
 - Hosted build-cache warming, if retained by the rebuild.
+- A check that the workflow's action pins and its Rust version match `rust-toolchain.toml`
+  and `xtask/src/ci_job.rs`. Nothing checks them now.
 
 A local security job is not a replacement schedule. A local maintainer run is not independent
 pull-request dependency authorization. Rebuild these duties explicitly; no deletion proves them
@@ -851,7 +870,8 @@ Local properties that need care:
     recipe's `vitest related --run` over the changed files, or the whole suite.
     `ci-job frontend-unit` and `all` run both suites whole.
 - `deps-security`: each scanner runs independently. No step of the push recipe runs it; the
-  distinct `ci-job changed` checkpoint must run it when selected. Scheduled scans remain owed.
+  distinct `ci-job changed` checkpoint must run it when selected. Hosted CI's `dependencies` job
+  runs the same scanners on each pull request and once a day, and holds no merge.
   An open advisory needs a dependency fix or a ruled, dated ignore, never a demoted tier.
 - `e2e-full`: the e2e type-check, then the main, quiet-board and stale-list Playwright configs,
   each run regardless of the others' results, from `app/node_modules/.bin`.
@@ -870,12 +890,60 @@ Local properties that need care:
     prints its narrowing first.
 - `GATE_HEAVY=e2e` runs what `pnpm test:e2e` runs through `gate-flakes e2e`.
   Shard variables are not valid merge proof, even if a diagnostic run accepts them.
-- Dependency authorization has no hosted implementation now. A local maintainer verdict does
+- Dependency authorization has no hosted implementation: the hosted `dependencies` job scans and
+  approves nothing. A local maintainer verdict does
   not prove independent authorization of a pull request.
 **Local entry points:** `cargo xtask ci-job <job>` · `all` (every registered per-push job) ·
-`changed [--base <rev>] [--keep-going] [--no-reuse]` (only the jobs the gate map selects) · `list`. The verdict is the
+`changed [--base <rev>] [--keep-going] [--no-reuse]` (only the jobs the gate map selects) · `nightly` · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP.
+- **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
+  `real-app` (the whole `REAL_APP_FILTER`) and `timing`, by name, with `--keep-going`. It
+  takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
+  <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
+  exactly what it tested (the count is `git diff --name-only origin/main HEAD`'s). Its verdict is
+  `NIGHTLY_RESULT: PASS|FAIL`, printed on every end, a failure before the jobs run too. Each job's PASS is
+  recorded and reused like `changed`'s, keyed by HEAD's tree and the resolved `origin/main`, with
+  its own scope, so a nightly record never stands for a round's and a round's never for a
+  nightly's. Neither job runs before an app update.
+- **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
+  launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
+  it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
+  status` says whether the file and the program exist, whether it is loaded and what the next
+  fire does. Nothing is written by hand (`xtask/src/nightly_timer.rs`). Install copies the
+  running xtask program to `.hylla/bin/nightly-timer` in the checkout, and the timer file starts
+  that copy, so a later build never changes it. Install waits until launchd no longer finds the
+  old timer before it loads the new one. launchd fires at 03:00 each night, or at the next wake
+  when the Mac slept through it; a fire runs only from 00:00 to 06:00 local time and otherwise
+  logs `skipped: outside the night window` and records nothing. The timer only hands the job
+  over: it runs `/Volumes/HyllaBuild/heavy-bin/heavy run-job nightly --holder
+  <operator> --key nightly-<date>`, as `orch` unless `--holder` names another operator, and names
+  only the path of that operator's credential file. The run service still judges load, disk and
+  the gate checkout's lock, and keeps the run's log. launchd has no "every other night", so the
+  fire reads the local date of the last run: two or more days after it, the night runs; a night
+  the Mac missed runs at the next fire inside the window. An install records no run, so with none
+  recorded the first fire inside the window runs.
+- **Where a nightly result lands.** The timer keeps `.hylla/logs/nightly/` in the checkout it was
+  installed from: `last-run` (written as soon as the run service has taken the run), `fires.log`
+  (one line per fire: ran, skipped, refused or failed, and why) and `<date>.result` (the run's
+  `NIGHTLY_RESULT` and `NIGHTLY_HEAD` lines, its run id, key, end line and output path). A
+  refused hand-over records no run, so the next fire asks again. The folder keeps the
+  newest 30 results and 400 fire lines. A red result reaching a card is owed.
+- **The run service's `nightly` job** is declared in its config as the `gate` job is: in the
+  gate's checkout, under the gate job's environment, `argv = ["cargo", "xtask", "ci-job",
+  "nightly"]`, started by `orch`. It writes no marker, so it holds every session while it runs.
+- `real-app` needs `CARGO_TARGET_DIR` (or the checkout's `.hylla/cargo-build.toml`) and
+  `CASCADE_SCRATCH_ROOT`, and refuses without them. Its WebDriver build goes in the `-tauri`
+  sibling of that build folder. `GATE_FLAKES` names the load-flake ledger; without it the job
+  writes its own under the build folder, `gate-flakes/real-app-<secs>-<pid>`, and prints its flake
+  note; each such run first removes all but the newest 10 of those folders.
+- **In the gate's checkout, one run at a time.** `all`, `changed`, `release-check`, `nightly`
+  and a by-name `real-app`, `timing`, `e2e`, `e2e-full` or `tauri-suites` each hold
+  `gate-checkout-run.lock` beside the gate's build folder (`hold_checkout` in
+  `xtask/src/gate_checkout.rs`). Whoever starts second waits up to 30 minutes, says once whom it
+  waits for, then refuses, names the holder and says to send the run again when that run ends. The lock is held around the run's incremental-state
+  trims too. The recipe holds it only through its `real-app` step.
+  Another checkout takes no lock.
 - Jobs run one at a time, `deps-security` first, then the order of `JOBS` in
   `xtask/src/ci_job.rs`. The scan is cheap, and a new advisory can fail it on an unchanged tree.
 - `all`, `changed` and `release-check` stop at the first failed job. The summary names each later
@@ -952,3 +1020,4 @@ ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents
 
 Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —
 rerun that partition outside the sandbox for the authoritative result.
+

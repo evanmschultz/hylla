@@ -169,7 +169,9 @@ impl Fixture {
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .env("STUB_DIR", &self.stub);
+            .env("STUB_DIR", &self.stub)
+            .env("GH_CONFIG_DIR", self.home.join(".config/gh"))
+            .env("GH_HOST", "github.invalid");
         cmd
     }
 

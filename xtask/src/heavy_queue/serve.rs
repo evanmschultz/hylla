@@ -24,11 +24,19 @@
 //! inherits the service's limit, so a run never gets less than `open_files`: macOS's default soft
 //! limit of 256 fails the gate's tests with "Too many open files".
 //!
-//! The service serves until the operator's console ends: `quit` at a terminal, or the end of a
-//! redirected input. A console input that cannot be read ends it too, as an error.
+//! The service serves until the operator's stop is complete
+//! ([`service::Service::until_stopped_on_stdin`]). `quit` at the console drains: nothing new is
+//! admitted or started, each started run goes on to its recorded end, and then the service
+//! stops. `quit force` begins the drain before it asks for its confirmation; confirmed, it stops
+//! every started run through its own stop path first, and not confirmed, the drain goes on as a
+//! plain quit. The end of the input, an input that cannot be read (an error at exit) and SIGHUP,
+//! SIGTERM and SIGINT all drain and never force, so a closed terminal stops no started run. A
+//! second stop signal, once a drain or a force has begun, stops the service at once and still
+//! forces nothing: each started run goes on, keeps its slot and is reported at the next start.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -489,8 +497,8 @@ fn run_limit_line(max_run_secs: Option<u64>) -> String {
     }
 }
 
-/// Serves from the main checkout at `main` until the operator's console ends, with the config at
-/// `config`, or the checkout's own [`CONFIG_FILE`] when none is named. Returns the exit code: 0
+/// Serves from the main checkout at `main` until the operator's stop is complete, with the config
+/// at `config`, or the checkout's own [`CONFIG_FILE`] when none is named. Returns the exit code: 0
 /// after a clean stop, [`CONFIG_REFUSED`] for a config or a limit refused, an `open_files` this
 /// process cannot reach included, 1 for anything else, a console or input that failed included.
 pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
@@ -558,17 +566,77 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
         eprintln!("heavy: serve: the issuer was set twice");
         return exit::ERROR;
     }
-    // Nothing reads stdin after this: the console owns the input until it ends.
-    let stopped = service.until_stopped_on_stdin();
-    if let Err(e) = &stopped {
-        eprintln!("heavy: serve: the console or the input failed: {e}");
+    if let Err(e) = drain_on_signals() {
+        eprintln!("heavy: serve: the stop signals could not be set to drain: {e}");
+        return exit::ERROR;
     }
-    eprintln!(
-        "heavy: stopping; a run still going keeps its slot and is reported at the next start"
-    );
+    // Nothing reads stdin after this: the console owns the input until it ends.
+    let (input, left) = service.until_stopped_on_stdin(&QUIT_SIGNAL);
+    if let Err(e) = &input {
+        say(format_args!(
+            "heavy: serve: the console or the input failed: {e}"
+        ));
+    }
+    if left.is_empty() {
+        say("heavy: stopping; every run this service started has ended");
+    } else {
+        let left: Vec<String> = left.iter().map(RunId::to_string).collect();
+        say(format_args!(
+            "heavy: stopping; {} still going: each keeps its slot and is reported at the next \
+             start",
+            left.join(", ")
+        ));
+    }
     drop(service);
-    eprintln!("heavy: stopped");
-    if stopped.is_err() { exit::ERROR } else { 0 }
+    say("heavy: stopped");
+    if input.is_err() { exit::ERROR } else { 0 }
+}
+
+/// Writes `line` to standard error and drops a write that fails: the terminal may be gone by
+/// the time the service stops, and `eprintln!` panics there.
+fn say(line: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
+/// The number of the last stop signal received, 0 when none: the serving thread takes it on its
+/// next tick and begins a drain, or ends the wait when a drain or a force has begun.
+static QUIT_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+/// The handler of each stop signal. It only stores the number, which is safe in a handler.
+extern "C" fn note_signal(signal: libc::c_int) {
+    QUIT_SIGNAL.store(signal, Ordering::SeqCst);
+}
+
+/// Has SIGHUP, SIGTERM and SIGINT begin a drain instead of ending the process, so a closed
+/// terminal or a stray Ctrl-C leaves no started run with no service to own it. A second one
+/// during the drain stops the service and leaves each started run to the next start. Calls cut by one
+/// are restarted. No signal is blocked: a mask survives exec, where a handler does not, so every
+/// run and job still gets the default action and its stop's SIGTERM. A signal the service was
+/// started to ignore stays ignored, as under `nohup`.
+fn drain_on_signals() -> io::Result<()> {
+    for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: a zeroed sigaction is a valid value to fill in.
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: no new action is given, and the old one is written to a valid value.
+        if unsafe { libc::sigaction(signal, std::ptr::null(), &mut old) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if old.sa_sigaction == libc::SIG_IGN {
+            continue;
+        }
+        // SAFETY: a zeroed sigaction is a valid value to fill in.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        // SAFETY: the mask is this action's own, valid for the call.
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        // SAFETY: the action is valid for the call, the old one is not asked for, and the
+        // handler only stores to an atomic.
+        if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
