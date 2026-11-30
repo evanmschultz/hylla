@@ -1,6 +1,6 @@
 ---
 name: to-tickets
-description: Use when a contract card, plan or conversation must be cut into child cards, each one small piece that lands alone through the gate.
+description: Use when a grilling or wayfinder card, a plan or a conversation must be cut into child cards, each one small piece that lands alone through the gate.
 ---
 
 # to-tickets
@@ -8,7 +8,7 @@ description: Use when a contract card, plan or conversation must be cut into chi
 Type: skill. This file is its only home: edit it here. It grants no authority; the shared
 constitution and your role's limits still apply.
 
-**to-tickets: gather context.** Work from the conversation. If given a contract card, read its whole text and thread (`hylla_card_get` with `include_threads` true).
+**to-tickets: gather context.** Work from the conversation. If given a card to cut, read its whole text and thread (`hylla_card_get` with `include_threads` true).
 
 **to-tickets: know the code.** If you have not explored, do it: graphify, then current bytes. Use the glossary cards' terms. Respect the developer's answers on the board for the area. Look for a prefactor that makes the work easy: make the change easy, then make the easy change.
 
@@ -26,10 +26,10 @@ If even the batches cannot stay green alone, keep the order, but they share one 
 
 **to-tickets: get the breakdown approved.** Show a numbered list. For each child: title, blocked by, what it delivers end to end. Ask: is the size right (too coarse, too fine)? Does each child depend only on children that truly gate it? Should any merge or split? Ask whoever asked for the breakdown: the developer in chat if he asked in chat, otherwise orch on the contract card. A change of scope is the developer's: one complete question on a `Q:` card. Iterate until approved.
 
-**to-tickets: publish the children.** Create each as a child card of the contract, in dependency order, blockers first, so every link has a card to point at. Title: `<NN> <short title>`, numbered from 01. The text is the triage brief (owner role, proof red first, verifier read yes or no) plus "Blocked by" with a titled link to each blocker, or "None: can start now". Every child goes to Ready with a queue row; a child with blockers has them on its row, and the queue offers it only when they are Done. Do not close or change the contract card. Write no code and touch no git.
+**to-tickets: publish the children.** Create each as a child card of the card it cuts, in dependency order, blockers first, so every link has a card to point at. Title: `<NN> <short title>`, numbered from 01. The text is the triage brief (owner role, proof red first, verifier read yes or no) plus "Blocked by" with a titled link to each blocker, or "None: can start now". Every child goes to Ready with a queue row; a child with blockers has them on its row, and the queue offers it only when they are Done. Do not close or change the contract card. Write no code and touch no git.
 
-**to-tickets: work the frontier.** A child is startable when every blocker is Done; the queue then offers it. A session claims a child by putting its name as owner and the card in Running. It stays with its children until all are closed and, where a verifier is set, until the verifier approves. Tests run once; the verifier reads those results and runs more only if needed. In a straight chain, the order is top to bottom.
+**to-tickets: work the frontier.** A child is startable when every blocker is Done; the queue then offers it. A session takes a child when the queue hands it the row, and moves the card to Running. It stays with its children until all are closed and, where a verifier is set, until the verifier approves. Tests run once; the verifier reads those results and runs more only if needed. In a straight chain, the order is top to bottom.
 
-**to-tickets: keep it durable.** Write each child as to-spec "keep it durable" says.
+**to-tickets: keep it durable.** No file paths as instructions, no line numbers, no code. A file you must name is a titled link.
 
 Adapted from "to-tickets" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.
