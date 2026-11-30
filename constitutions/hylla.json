@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "1809db46b9faf813e36252947a0e2e3bd15c62007654b0bc5b32c50ee0e02002",
+  "digest": "c2689d7efcf43b6a01148dfe06ff608ad49ad82d326995bf4bd2f9b9d95e5c1a",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -22,7 +22,7 @@
       "title": "shared contributor rules",
       "shared": true,
       "roles": [],
-      "index": "Shared contributor authority, safety and communication. Task procedures belong in the role texts and the skills; Orch authority belongs in its constitution.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e.",
+      "index": "Shared contributor authority, safety and communication. Task procedures belong in the role texts and the skills; Orch authority belongs in its constitution.",
       "rules": [
         {
           "id": "shared-preserve-authority-and-ruled-scope",
@@ -207,7 +207,7 @@
       "roles": [
         "orch"
       ],
-      "index": "The shared rules in AGENTS.md apply. This index does not grant tools or override user permissions.\n\nSources: approved rule map 9aba3981; direct developer 1C/2B/3A on 31106d4e.",
+      "index": "The shared rules in AGENTS.md apply. This index does not grant tools or override user permissions.",
       "rules": [
         {
           "id": "orch-manage-do-not-build-product-code",
@@ -236,7 +236,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs. A change that AGENTS.md lands with no gate round (docs or rules, the install script, tooling) follows its bullet there.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.\n\nBefore every gate round, run the format check and the lock-file check of all three cargo workspaces (the repository root, `app/src-tauri` and `mobile/src-tauri`), so a round never fails late on formatting or a stale lock file.",
+          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, green merge. Hosted CI holds no merge: the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs. A change that AGENTS.md lands with no gate round (docs or rules, the install script, tooling) follows its bullet there.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.\n\nBefore every gate round, run the format check and the lock-file check of all three cargo workspaces (the repository root, `app/src-tauri` and `mobile/src-tauri`), so a round never fails late on formatting or a stale lock file.",
           "source": "card constitution-orch-land-draft"
         },
         {
