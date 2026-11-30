@@ -7,8 +7,12 @@
 //!
 //! A person starts a new agent with its type, and may name it with `--name`. The core starts an
 //! agent a workflow saved with `--saved`, in the tab it made. `--name` with no type is refused.
-//! With none of a type, `--name` and `--saved`, the launch screen asks for each value instead
+//! With none of a type, `--name` and `--saved`, the launch screen asks for each value instead:
+//! the type, the start profile, the changes to its call, the prompt and the name
 //! ([`crate::cmd::launch_screen`]).
+//!
+//! `--save-profile` and `--save-component` hand the core a save of the edited call; the core
+//! saves it and, unless `--start` is given too, starts nothing.
 
 use std::path::PathBuf;
 
@@ -23,6 +27,11 @@ use crate::cmd::common::HostEnv;
 #[command(group(
     ArgGroup::new("who")
         .args(["agent_type", "name", "saved"])
+        .multiple(true)
+))]
+#[command(group(
+    ArgGroup::new("save")
+        .args(["save_profile", "save_component"])
         .multiple(true)
 ))]
 pub struct LaunchArgs {
@@ -51,9 +60,10 @@ pub struct LaunchArgs {
     /// removed.
     #[arg(long, value_name = "PATH", requires = "who")]
     pub prompt_file: Option<PathBuf>,
-    /// Prints every word of the start line with the row it came from, and the file it would
-    /// start: the program, or the first wrapper and the words it is handed. Saves and starts
-    /// nothing. Exits 1 when that file is not found.
+    /// Prints every word of the start line with the row it came from, where each row was found
+    /// (this project's rows or your own rows), and the file it would start: the program, or the
+    /// first wrapper and the words it is handed. Saves and starts nothing. Exits 1 when that file
+    /// is not found.
     #[arg(long, requires = "who")]
     pub preview: bool,
     /// Asks each step of the launch screen as a plain numbered line prompt: no cursor moves and
@@ -63,6 +73,124 @@ pub struct LaunchArgs {
     /// Words added to the start line, given after `--`. They go where the line says they may.
     #[arg(last = true, value_name = "EXTRA", requires = "who")]
     pub extra: Vec<String>,
+    /// The stored start profile this launch uses in place of its type's own. Each start row is
+    /// found by its name in this project's rows, then your own rows. A name neither has stops
+    /// the launch before anything is saved. Like every change below, it is
+    /// kept on the agent's record, so a later --saved start of the same agent asks the same.
+    /// A --saved start replaces only the parts it gives, each whole: the profile, the model,
+    /// the before text (--set and --unset) or the components (--use, --word, --add and
+    /// --drop); the rest stay as kept. Kept component changes count places of the profile as it
+    /// stood; when its places, a component at one, or a component --use or --add put in have
+    /// changed since, the start is refused
+    /// until the component changes are given again or --reset-call is given. A kept call that
+    /// no longer makes a line that can start (its profile is gone, a name it unsets is no
+    /// longer set), or that this build cannot read, refuses the start the same way and leaves
+    /// the record.
+    #[arg(long, value_name = "PROFILE", requires = "who")]
+    pub profile: Option<String>,
+    /// The model that fills the line's {model} slot for this launch, before the start profile's
+    /// default model and the agent type's own.
+    #[arg(long, value_name = "MODEL", requires = "who")]
+    pub model: Option<String>,
+    /// Sets NAME=VALUE in the line's before text for this launch: a name it sets already takes
+    /// the new value, a new name goes at its end. May be given more than once.
+    #[arg(long, value_name = "NAME=VALUE", requires = "who")]
+    pub set: Vec<String>,
+    /// Takes NAME out of the line's before text for this launch. May be given more than once.
+    #[arg(long, value_name = "NAME", requires = "who")]
+    pub unset: Vec<String>,
+    /// Puts the stored component COMPONENT at PLACE in place of the profile's own, for this
+    /// launch. A place is a component's place in the start profile, counted from one.
+    #[arg(long = "use", value_name = "PLACE=COMPONENT", requires = "who")]
+    pub use_component: Vec<String>,
+    /// Gives word WORD of the component at PLACE the literal TEXT for this launch, both counted
+    /// from one.
+    #[arg(long, value_name = "PLACE.WORD=TEXT", requires = "who")]
+    pub word: Vec<String>,
+    /// Puts the stored component COMPONENT in before PLACE for this launch; one past the last
+    /// place puts it at the end.
+    #[arg(long, value_name = "PLACE=COMPONENT", requires = "who")]
+    pub add: Vec<String>,
+    /// Takes the component at PLACE out of the line for this launch. After every change the
+    /// whole line meets each rule a stored profile meets, and one that cannot start is refused
+    /// with the reason; --preview shows each changed word tagged so, and each part the changes
+    /// take out whole (a dropped place, a before text left empty).
+    #[arg(long, value_name = "PLACE", requires = "who")]
+    pub drop: Vec<String>,
+    /// With --saved: leave out the call the agent's record keeps and start from its type's own
+    /// line, with only the changes this launch gives. The record then keeps those.
+    #[arg(long, requires = "saved", conflicts_with_all = ["agent_type", "name"])]
+    pub reset_call: bool,
+    /// Saves this launch's whole edited call (its profile, model and every change above) as
+    /// the new start profile NAME, and starts nothing unless --start is given too. Each
+    /// component whose words --word gave is first saved as a new start component named
+    /// <NAME>-<component>, and the new profile names it at its place; a place a
+    /// --save-component saves names that component instead. The default model is --model,
+    /// else the profile's own. A --saved start saves the call its record keeps with this
+    /// launch's changes laid over it.
+    #[arg(
+        long,
+        value_name = "NAME",
+        requires = "who",
+        conflicts_with = "preview"
+    )]
+    pub save_profile: Option<String>,
+    /// Saves the edited words of the component at PLACE, a place of the start profile counted
+    /// from one, with every --use and --word there applied, as the new start component NAME.
+    /// Starts nothing unless --start is given too. May be given more than once.
+    #[arg(
+        long,
+        value_name = "PLACE:NAME",
+        requires = "who",
+        conflicts_with = "preview"
+    )]
+    pub save_component: Vec<String>,
+    /// With --save-profile or --save-component: a name a stored row already holds is replaced
+    /// in place of refused. Without it a taken name is refused and nothing is saved; a start
+    /// profile an agent type starts with is refused naming those types. A save for the project
+    /// counts a name the project or your own rows hold as taken: with --replace its row stands
+    /// in their place in this project, and yours are unchanged.
+    #[arg(long, requires = "save")]
+    pub replace: bool,
+    /// With --save-profile or --save-component: save the rows in your own rows, which every
+    /// project reads. Without it they are saved for the project this folder is in (its git
+    /// repository, shared by every worktree of it, else this folder), and only launches in that
+    /// project read them. A --saved start whose folder Hylla made for it, or a folder that is
+    /// not there, is in no project a later launch finds, so its save needs --user.
+    #[arg(long, requires = "save")]
+    pub user: bool,
+    /// With --save-profile or --save-component: start the launch after the save.
+    #[arg(long, requires = "save")]
+    pub start: bool,
+}
+
+impl LaunchArgs {
+    /// The launch's own call as the core takes it, each change as typed.
+    #[must_use]
+    pub fn call(&self) -> hylla_settings::LaunchCall {
+        hylla_settings::LaunchCall {
+            reset: self.reset_call,
+            profile: self.profile.clone(),
+            model: self.model.clone(),
+            set: self.set.clone(),
+            unset: self.unset.clone(),
+            uses: self.use_component.clone(),
+            words: self.word.clone(),
+            adds: self.add.clone(),
+            drops: self.drop.clone(),
+        }
+    }
+
+    /// What the launch saves of its edited call, each as typed.
+    #[must_use]
+    pub fn save(&self) -> hylla_settings::CallSave {
+        hylla_settings::CallSave {
+            profile: self.save_profile.clone(),
+            components: self.save_component.clone(),
+            replace: self.replace,
+            user: self.user,
+        }
+    }
 }
 
 /// What `hylla launch` answers: a preview, a program that ran and ended, or a stop.
@@ -75,6 +203,14 @@ pub enum LaunchReport {
         type_name: String,
         /// The agent type's naming rule, as stored.
         naming_rule: String,
+        /// The start profile whose words make the line: the one --profile named, else the
+        /// type's own.
+        profile: String,
+        /// The type's own start profile in this project; empty when none names one.
+        type_profile: String,
+        /// The project the launch runs in and where each row of the line was found.
+        #[serde(flatten)]
+        rows: Box<PreviewRows>,
         /// Every word of the start line, in order, each with its row.
         words: Vec<PreviewWord>,
         /// The index in `words` where extra words go; `None` puts them at the end.
@@ -101,6 +237,16 @@ pub enum LaunchReport {
         /// This command's exit status, as the core gives it for the preview.
         #[serde(skip)]
         exit: u8,
+    },
+    /// The edited call was saved as start rows, and nothing was started.
+    Saved {
+        /// Each start component written, in the order written.
+        components: Vec<SavedRow>,
+        /// The start profile written, when one was asked for.
+        profile: Option<SavedRow>,
+        /// The lines a person reads, in the core's words.
+        #[serde(skip)]
+        lines: Vec<String>,
     },
     /// The program ran and ended.
     Ended {
@@ -134,6 +280,41 @@ pub enum LaunchReport {
     },
 }
 
+/// One start row a save wrote.
+#[derive(Debug, Serialize)]
+pub struct SavedRow {
+    /// The row's name.
+    pub name: String,
+    /// Whether a row of that name was replaced.
+    pub replaced: bool,
+    /// The project it was saved for; `None` for your own rows.
+    pub project: Option<String>,
+}
+
+/// The project a previewed launch runs in and where each row of its line was found.
+#[derive(Debug, Serialize)]
+pub struct PreviewRows {
+    /// Where the start profile was found: `project`, `repository_file` or `user`.
+    pub profile_home: &'static str,
+    /// Each component of the line, once each, in line order, with where it was found.
+    pub component_homes: Vec<ComponentHome>,
+    /// The project the launch runs in, by its key: the real path of its repository's common git
+    /// folder, else of its root folder; `None` for none.
+    pub project: Option<String>,
+    /// The project's repository file when the launch read one. No launch reads it until a
+    /// trust step for its rows is ruled, so it is `None`.
+    pub repo_file: Option<PathBuf>,
+}
+
+/// One component of a previewed line and where it was found.
+#[derive(Debug, Serialize)]
+pub struct ComponentHome {
+    /// The component's name.
+    pub component: String,
+    /// Where it was found: `project`, `repository_file` or `user`.
+    pub home: &'static str,
+}
+
 /// One word of a previewed start line.
 #[derive(Debug, Serialize)]
 pub struct PreviewWord {
@@ -142,6 +323,8 @@ pub struct PreviewWord {
     /// The word, or the whole before text. A value made at the save shows as its slot name in
     /// braces.
     pub text: String,
+    /// Whether this launch's own call changed the word.
+    pub changed: bool,
 }
 
 impl LaunchReport {
@@ -153,6 +336,7 @@ impl LaunchReport {
             Self::Preview { exit, .. } | Self::Ended { exit, .. } | Self::Stopped { exit, .. } => {
                 *exit
             }
+            Self::Saved { .. } => 0,
         }
     }
 
@@ -160,7 +344,7 @@ impl LaunchReport {
     /// program's own output. A preview is the command's answer, so it goes on stdout.
     #[must_use]
     pub fn on_stderr(&self) -> bool {
-        !matches!(self, Self::Preview { .. })
+        !matches!(self, Self::Preview { .. } | Self::Saved { .. })
     }
 
     /// The words a person reads.
@@ -168,6 +352,11 @@ impl LaunchReport {
     pub fn human(&self) -> String {
         match self {
             Self::Preview { lines, .. } => format!("hylla launch: {}", lines.join("\n")),
+            Self::Saved { lines, .. } => lines
+                .iter()
+                .map(|line| format!("hylla launch: {line}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
             Self::Ended { words, .. } => format!("hylla launch: {words}"),
             Self::Stopped { stop, .. } => format!("hylla launch: {stop}"),
         }
@@ -184,7 +373,7 @@ impl LaunchReport {
 /// `--name` with no type, are no error: each is [`LaunchReport::Stopped`].
 #[cfg(unix)]
 pub async fn run(env: &HostEnv, args: LaunchArgs) -> anyhow::Result<LaunchReport> {
-    use hylla_runtime::launch_preview;
+    use hylla_runtime::{launch_preview, save_call};
 
     /// The refusal of `--name` with no type, after the command's `hylla launch: `.
     const NAME_NEEDS_TYPE: &str = "--name names a new agent and needs its type: hylla launch \
@@ -201,13 +390,23 @@ pub async fn run(env: &HostEnv, args: LaunchArgs) -> anyhow::Result<LaunchReport
     if args.agent_type.is_none() && args.saved.is_none() {
         return crate::cmd::launch_screen::run(env, args.plain).await;
     }
-    let preview = args.preview;
+    let (preview, save, start) = (args.preview, args.save(), args.start);
     let ask = unix::ask(env, args).await?;
     if preview {
         return Ok(match launch_preview(&ask).await {
             Ok(previewed) => unix::preview(previewed),
             Err(err) => unix::stopped(&err),
         });
+    }
+    if !save.is_empty() {
+        let saved = match save_call(&ask, &save).await {
+            Ok(saved) => saved,
+            Err(err) => return Ok(unix::stopped(&err)),
+        };
+        if !start {
+            return Ok(unix::saved(&saved));
+        }
+        unix::print_saved(&saved);
     }
     Ok(unix::start(ask).await)
 }
@@ -233,9 +432,9 @@ pub(crate) mod unix {
         LaunchAsk, LaunchCalls, LaunchError, LaunchPreview, LaunchWho, Launched, PreviewProgram,
         PromptFrom, Starting, StopSignal, launch_agent,
     };
-    use hylla_settings::{LineSource, SettingsDb};
+    use hylla_settings::{CallSaved, LineSource, SettingsDb};
 
-    use super::{LaunchArgs, LaunchReport, PreviewWord};
+    use super::{ComponentHome, LaunchArgs, LaunchReport, PreviewRows, PreviewWord, SavedRow};
     use crate::cmd::common::{self, HostEnv};
 
     /// What the core takes for `args`, from the data root `env` names and this process.
@@ -249,6 +448,7 @@ pub(crate) mod unix {
         env: &HostEnv,
         args: LaunchArgs,
     ) -> anyhow::Result<LaunchAsk> {
+        let call = args.call();
         let who = match (args.agent_type, args.saved) {
             (Some(name), None) => LaunchWho::Type {
                 name,
@@ -277,6 +477,7 @@ pub(crate) mod unix {
             home: hylla_config::login_shell::account_home(),
             program: common::own_gate()?,
             search_path: hylla_config::login_shell::search_path(),
+            call,
         })
     }
 
@@ -343,11 +544,27 @@ pub(crate) mod unix {
                     LineSource::Component(name) => Some(name.as_str().to_owned()),
                 },
                 text: word.text,
+                changed: word.changed,
             })
             .collect();
         LaunchReport::Preview {
             type_name: previewed.type_name,
             naming_rule: previewed.naming_rule,
+            profile: previewed.profile,
+            type_profile: previewed.type_profile,
+            rows: Box::new(PreviewRows {
+                profile_home: previewed.profile_home.key(),
+                component_homes: previewed
+                    .component_homes
+                    .iter()
+                    .map(|(name, home)| ComponentHome {
+                        component: name.as_str().to_owned(),
+                        home: home.key(),
+                    })
+                    .collect(),
+                project: previewed.project,
+                repo_file: previewed.repo_file,
+            }),
             words,
             extra_at: previewed.extra_at,
             made_at_save: previewed.made_at_save,
@@ -358,6 +575,28 @@ pub(crate) mod unix {
             no_program,
             lines,
             exit,
+        }
+    }
+
+    /// The report of a save that started nothing, with the core's lines.
+    pub(super) fn saved(saved: &CallSaved) -> LaunchReport {
+        let row = |row: &hylla_settings::SavedRow| SavedRow {
+            name: row.name.as_str().to_owned(),
+            replaced: row.replaced,
+            project: row.project.clone(),
+        };
+        LaunchReport::Saved {
+            components: saved.components.iter().map(row).collect(),
+            profile: saved.profile.as_ref().map(row),
+            lines: saved.lines(),
+        }
+    }
+
+    /// Prints the core's lines for a save, before the launch it was asked with starts.
+    pub(super) fn print_saved(saved: &CallSaved) {
+        for line in saved.lines() {
+            // WHY ignored: a closed stderr must not stop the program from starting.
+            let _ = writeln!(std::io::stderr(), "hylla launch: {line}");
         }
     }
 

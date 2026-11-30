@@ -121,7 +121,11 @@
 //! host process that saved a record and the file it holds locked, then
 //! [`EVENT_STEP_INDEX_STEP`] the `(run_id, step_key, id)` index on `workflow_events`, which
 //! answers the events of one step of one run, then [`AGENT_TYPE_MODEL_STEP`]
-//! `agent_types.model`, the model a type's start line names. Each future change
+//! `agent_types.model`, the model a type's start line names, then [`LAUNCH_CALL_STEP`]
+//! `start_profiles.model`, a profile's default model, and `agent_records.launch_call`, the
+//! call one launch asked for, then [`PROJECT_START_ROWS_STEP`] `project_start_components`,
+//! `project_start_profiles` and `project_type_profiles`, the start rows one project keeps.
+//! Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -139,7 +143,67 @@ use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = AGENT_TYPE_MODEL_STEP;
+pub const SCHEMA_VERSION: i64 = PROJECT_START_ROWS_STEP;
+
+/// One project keeps start components and start profiles of its own, and its own choice of
+/// the profile each agent type starts with, read before the user's own rows.
+pub(crate) const PROJECT_START_ROWS_STEP: i64 = LAUNCH_CALL_STEP + 1;
+
+/// The [`PROJECT_START_ROWS_STEP`] tables. `project` is the real path of the project's root
+/// folder. A row has the columns of its user's row in `start_components` or
+/// `start_profiles`, keyed by the project and the name, so one name may stand in many
+/// projects. `project_type_profiles.agent_type` holds the type's id. Additive
+/// `CREATE TABLE IF NOT EXISTS`, so it is self-idempotent. FROZEN once shipped.
+fn project_start_rows_ddl() -> String {
+    let uuid = command_uuid_sql();
+    format!(
+        "CREATE TABLE IF NOT EXISTS project_start_components (
+    project    TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    words      TEXT NOT NULL CHECK (json_valid(words) AND json_type(words) = 'array'),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    uuid       TEXT NOT NULL UNIQUE DEFAULT {uuid},
+    PRIMARY KEY (project, name)
+);
+CREATE TABLE IF NOT EXISTS project_start_profiles (
+    project     TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    before_text TEXT NOT NULL,
+    components  TEXT NOT NULL
+                CHECK (json_valid(components) AND json_type(components) = 'array'),
+    model       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uuid        TEXT NOT NULL UNIQUE DEFAULT {uuid},
+    PRIMARY KEY (project, name)
+);
+CREATE TABLE IF NOT EXISTS project_type_profiles (
+    project    TEXT NOT NULL,
+    agent_type TEXT NOT NULL,
+    profile    TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    uuid       TEXT NOT NULL UNIQUE DEFAULT {uuid},
+    PRIMARY KEY (project, agent_type)
+);
+"
+    )
+}
+
+/// A start profile names a default model of its own, and an agent's record keeps the call its
+/// launch asked for, so a later start of the same agent asks the same.
+pub(crate) const LAUNCH_CALL_STEP: i64 = AGENT_TYPE_MODEL_STEP + 1;
+
+/// The first [`LAUNCH_CALL_STEP`] column. A profile stored before it reads with no default
+/// model. `ALTER TABLE ADD COLUMN` is not idempotent, so its step checks for the column first.
+/// FROZEN once shipped.
+const DDL_START_PROFILE_MODEL: &str =
+    "ALTER TABLE start_profiles ADD COLUMN model TEXT NOT NULL DEFAULT ''";
+
+/// The second [`LAUNCH_CALL_STEP`] column: the launch's call as JSON, NULL when the launch
+/// asked for nothing of its own. A record stored before it reads with no call. FROZEN once
+/// shipped.
+const DDL_AGENT_RECORD_LAUNCH_CALL: &str = "ALTER TABLE agent_records ADD COLUMN launch_call TEXT";
 
 /// Each agent type holds the model its agents run on, which fills the `{model}` slot of its
 /// start line.
@@ -3484,6 +3548,21 @@ fn apply_step_on(
                 tx.execute_batch(DDL_AGENT_TYPE_MODEL).seal()?;
             }
         }
+        from if from == LAUNCH_CALL_STEP - 1 => {
+            if table_exists(tx, "start_profiles")? && !column_exists(tx, "start_profiles", "model")?
+            {
+                tx.execute_batch(DDL_START_PROFILE_MODEL).seal()?;
+            }
+            if table_exists(tx, "agent_records")?
+                && !column_exists(tx, "agent_records", "launch_call")?
+            {
+                tx.execute_batch(DDL_AGENT_RECORD_LAUNCH_CALL).seal()?;
+            }
+        }
+        from if from == PROJECT_START_ROWS_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&project_start_rows_ddl()).seal()?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -4545,6 +4624,166 @@ mod tests {
             row.declaration.fresh_or_kept,
             crate::AgentTypeFreshOrKept::Kept
         );
+    }
+
+    /// A profile and a record the previous build stored have no `model` and no `launch_call`;
+    /// opening the file adds both columns, the profile reads with no default model, the record
+    /// with no call, and a replay of the step changes nothing.
+    ///
+    /// Red: in `apply_step_on`, change `tx.execute_batch(DDL_START_PROFILE_MODEL).seal()?;` to
+    /// `let _ = DDL_START_PROFILE_MODEL;`.
+    #[tokio::test]
+    async fn launch_call_step_reads_an_existing_profile_and_record_with_neither() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..LAUNCH_CALL_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            AGENT_TYPE_MODEL_STEP
+        );
+        for (table, column) in [
+            ("start_profiles", "model"),
+            ("agent_records", "launch_call"),
+        ] {
+            assert!(
+                !column_exists(&conn, table, column)
+                    .await
+                    .expect("table_info"),
+                "the previous build's file must lack {table}.{column}, or this test proves nothing"
+            );
+        }
+        conn.execute_batch(
+            "INSERT INTO start_components (name, words, created_at, updated_at)
+                 VALUES ('kept-program', '[[{\"text\":\"claude\"}]]', '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z');
+             INSERT INTO start_profiles (name, before_text, components, created_at, updated_at)
+                 VALUES ('kept-profile', 'A=1',
+                     '[{\"component\":\"kept-program\",\"optional\":false}]',
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO agent_short_ids_given (short_id) VALUES ('abcdef');
+             INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name)
+             VALUES ('abcdef', 'builder-1', 'type-id', NULL, '/start', 0, NULL,
+                 '2026-01-01T00:00:00Z', 'starting', NULL, 1);",
+        )
+        .await
+        .expect("stored rows");
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        run_step(&conn, LAUNCH_CALL_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let settings = crate::SettingsDb::over(conn);
+        let profile = settings
+            .start_profile_get(&crate::ProfileName::parse("kept-profile").expect("a name"))
+            .await
+            .expect("the stored profile stays");
+        assert_eq!(profile.model, "");
+        assert_eq!(profile.before, "A=1");
+        let short_id = crate::ShortId::parse("abcdef").expect("an id");
+        let kept = settings
+            .agent_record_launch_call(&short_id)
+            .await
+            .expect("the stored record reads");
+        assert!(kept.call.is_empty() && kept.layout.is_none(), "{kept:?}");
+    }
+
+    /// The project start rows step adds the three project tables to a file of the previous
+    /// build and leaves its start rows as they were: the stored profile still reads, and the
+    /// new tables start empty. A replay of the step changes nothing, a row written since too.
+    ///
+    /// Red: in `apply_step`, change `tx.execute_batch(&project_start_rows_ddl()).seal()?;`
+    /// to `let _ = project_start_rows_ddl();`.
+    #[tokio::test]
+    async fn project_start_rows_step_adds_empty_tables_and_keeps_the_users_rows() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..PROJECT_START_ROWS_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            LAUNCH_CALL_STEP
+        );
+        let tables = [
+            "project_start_components",
+            "project_start_profiles",
+            "project_type_profiles",
+        ];
+        async fn present(conn: &Connection, table: &str) -> bool {
+            let mut rows = conn
+                .query(
+                    &format!(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '{table}'"
+                    ),
+                    (),
+                )
+                .await
+                .expect("sqlite_master");
+            rows.next().is_some()
+        }
+        for table in tables {
+            assert!(
+                !present(&conn, table).await,
+                "the previous build's file must lack {table}, or this test proves nothing"
+            );
+        }
+        conn.execute_batch(
+            "INSERT INTO start_components (name, words, created_at, updated_at)
+                 VALUES ('kept-program', '[[{\"text\":\"claude\"}]]', '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z');
+             INSERT INTO start_profiles (name, before_text, components, created_at, updated_at,
+                 model)
+                 VALUES ('kept-profile', 'A=1',
+                     '[{\"component\":\"kept-program\",\"optional\":false}]',
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'claude-made-up-1');",
+        )
+        .await
+        .expect("stored rows");
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        for table in tables {
+            assert!(present(&conn, table).await, "the step made no {table}");
+            let mut rows = conn
+                .query(&format!("SELECT count(*) FROM {table}"), ())
+                .await
+                .expect("count");
+            let count: i64 = rows.next().expect("a count").get(0).expect("count");
+            assert_eq!(count, 0, "{table} starts empty");
+        }
+        conn.execute_batch(
+            "INSERT INTO project_start_components (project, name, words, created_at, updated_at)
+                 VALUES ('/p', 'kept-program', '[[{\"text\":\"codex\"}]]',
+                     '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z');",
+        )
+        .await
+        .expect("a project row");
+        run_step(&conn, PROJECT_START_ROWS_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let mut rows = conn
+            .query(
+                "SELECT words, uuid FROM project_start_components WHERE project = '/p'",
+                (),
+            )
+            .await
+            .expect("query");
+        let row = rows.next().expect("the project row stays");
+        assert_eq!(
+            row.get::<String>(0).expect("words"),
+            "[[{\"text\":\"codex\"}]]"
+        );
+        assert!(!row.get::<String>(1).expect("uuid").is_empty());
+        let settings = crate::SettingsDb::over(conn);
+        let profile = settings
+            .start_profile_get(&crate::ProfileName::parse("kept-profile").expect("a name"))
+            .await
+            .expect("the stored profile stays");
+        assert_eq!(profile.model, "claude-made-up-1");
+        assert_eq!(profile.before, "A=1");
     }
 
     /// A replay of the agent-record step changes nothing: a stored record and
@@ -8315,10 +8554,13 @@ mod tests {
                 AGENT_RECORD_HOST_STEP,
                 EVENT_STEP_INDEX_STEP,
                 AGENT_TYPE_MODEL_STEP,
+                LAUNCH_CALL_STEP,
+                PROJECT_START_ROWS_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+                77
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -8562,7 +8804,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, AGENT_TYPE_MODEL_STEP);
+        assert_eq!(SCHEMA_VERSION, PROJECT_START_ROWS_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

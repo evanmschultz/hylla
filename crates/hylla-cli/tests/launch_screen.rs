@@ -248,10 +248,11 @@ async fn assert_stopped(root: &Root, launched: &Output, words: &str) {
     assert_eq!(root.args(), None, "nothing started");
 }
 
-/// The plain way end to end: the type picked by its number, a prompt of two lines, one extra
-/// word, an empty name line, the call shown word by word with its sources on stdout, and "y".
-/// The stand-in gets the prompt as one argument and the extra word, and the one record ends
-/// ended, with the name the naming rule drew.
+/// The plain way end to end: the type picked by its number, an empty line for the type's own
+/// start profile, one own word added as a row of the call, a prompt of two lines, an empty name
+/// line, the call shown word by word with its sources on stdout, and "y". The stand-in gets the
+/// prompt as one argument and the own word, and the one record ends ended, with the name the
+/// naming rule drew.
 ///
 /// Red: in `read_until_dot` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `lines.join("\n")` to `lines.join(" ")`, so the prompt's line break is lost.
@@ -259,7 +260,9 @@ async fn assert_stopped(root: &Root, launched: &Output, words: &str) {
 async fn the_plain_way_starts_the_picked_type_with_the_prompt_as_one_argument() {
     let root = Root::new().await;
     let builder = root.number_of("builder").await;
-    let launched = root.launch(&format!("{builder}\n{PROMPT}\n.\n--extra-one\n.\n\ny\n"));
+    let launched = root.launch(&format!(
+        "{builder}\n\nextra --extra-one\n\n{PROMPT}\n.\n\ny\n"
+    ));
     let stdout = stdout_of(&launched);
     assert_eq!(
         launched.status.code(),
@@ -268,7 +271,12 @@ async fn the_plain_way_starts_the_picked_type_with_the_prompt_as_one_argument() 
         stderr_of(&launched)
     );
     for line in [
-        "hylla launch, 4 of 5: the agent's name",
+        "hylla launch, 2 of 5: pick a start profile",
+        "1. claude-code, the type's own: the user's rows; components: 8",
+        "hylla launch, 3 of 5: the call",
+        "1. claude-program (the user's rows): claude",
+        "9. your own words: --extra-one",
+        "hylla launch, 4 of 5: the first prompt and the name",
         "Name (empty: drawn by the rule {type}{n}): ",
         "hylla launch, 5 of 5: the whole call",
         "agent type builder",
@@ -309,7 +317,7 @@ async fn the_plain_way_starts_the_picked_type_with_the_prompt_as_one_argument() 
 async fn no_at_the_last_question_stops_and_saves_nothing() {
     let root = Root::new().await;
     let builder = root.number_of("builder").await;
-    let launched = root.launch(&format!("{builder}\n{PROMPT}\n.\n.\n\nn\n"));
+    let launched = root.launch(&format!("{builder}\n\n\n{PROMPT}\n.\n\nn\n"));
     assert!(
         stdout_of(&launched).contains("claude-program: claude"),
         "the call was shown first"
@@ -326,7 +334,7 @@ async fn no_at_the_last_question_stops_and_saves_nothing() {
 async fn input_that_ends_inside_the_prompt_stops_and_saves_nothing() {
     let root = Root::new().await;
     let builder = root.number_of("builder").await;
-    let launched = root.launch(&format!("{builder}\nline one\n"));
+    let launched = root.launch(&format!("{builder}\n\n\nline one\n"));
     assert_stopped(
         &root,
         &launched,
@@ -336,49 +344,49 @@ async fn input_that_ends_inside_the_prompt_stops_and_saves_nothing() {
 }
 
 /// Picking a type with no start profile stops at the pick, in the core's words, before the
-/// prompt is asked, with nothing saved or started.
+/// start profile is asked, with nothing saved or started.
 ///
 /// Red: in `Screen::on_answer` in `crates/hylla-cli/src/cmd/launch_screen.rs`, in the
 /// `Answer::Refused(words)` arm of the pick step, replace its body with
-/// `self.step = Step::Prompt;`, so the prompt is asked.
+/// `self.step = Step::Profile;`, so the start profile is asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn picking_a_type_with_no_start_profile_stops_and_saves_nothing() {
     let root = Root::new().await;
     root.add_type_with_no_start_profile("no-line").await;
     let no_line = root.number_of("no-line").await;
-    let launched = root.launch(&format!("{no_line}\n{PROMPT}\n.\n.\n\ny\n"));
+    let launched = root.launch(&format!("{no_line}\n\n\n{PROMPT}\n.\n\ny\n"));
     let stdout = stdout_of(&launched);
     assert!(
         !stdout.contains("2 of 5"),
-        "the prompt was not asked:\n{stdout}"
+        "the start profile was not asked:\n{stdout}"
     );
     assert_stopped(&root, &launched, "stopped at the start line: ").await;
 }
 
-/// A type whose start profile has no place for a first prompt skips the prompt step and says
-/// why in the core's words; the call is shown with no prompt word.
+/// A type whose start profile has no place for a first prompt skips the prompt and says why in
+/// the core's words; the call is shown with no prompt word.
 ///
-/// Red: in `Screen::on_answer` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
-/// `self.prompt_skipped = call.no_prompt_place();` to `self.prompt_skipped = None;`, so the
-/// prompt is asked.
+/// Red: in `Screen::on_answer` in `crates/hylla-cli/src/cmd/launch_screen.rs`, in the profile
+/// step, change `self.prompt_skipped = call.no_prompt_place();` to
+/// `self.prompt_skipped = None;`, so the prompt is asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_type_with_no_place_for_a_prompt_skips_the_prompt_step() {
     let root = Root::new().await;
     root.add_type_with_no_prompt_place("quiet").await;
     let quiet = root.number_of("quiet").await;
-    let launched = root.launch(&format!("{quiet}\n.\n\nn\n"));
+    let launched = root.launch(&format!("{quiet}\n\n\n\nn\n"));
     let stdout = stdout_of(&launched);
     for line in [
         "The first prompt is skipped: ",
         "no place for a first prompt",
-        "hylla launch, 3 of 5: extra words",
+        "hylla launch, 4 of 5: the first prompt and the name",
         "hylla launch, 5 of 5: the whole call",
         "claude-program: claude",
     ] {
         assert!(stdout.contains(line), "{line:?} in:\n{stdout}");
     }
     assert!(
-        !stdout.contains("2 of 5"),
+        !stdout.contains("Write the first prompt"),
         "the prompt was not asked:\n{stdout}"
     );
     assert_stopped(&root, &launched, "stopped: not started; nothing was saved").await;
@@ -387,13 +395,13 @@ async fn a_type_with_no_place_for_a_prompt_skips_the_prompt_step() {
 /// A written name line names the new agent: the call shows the core's line for it, the
 /// stand-in gets it, and the record holds it.
 ///
-/// Red: in `plain_name` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
+/// Red: in `plain_prompt` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `screen.name.set(text);` to `screen.name.set(String::new());`, so the rule draws the name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_written_name_line_names_the_new_agent() {
     let root = Root::new().await;
     let builder = root.number_of("builder").await;
-    let launched = root.launch(&format!("{builder}\n{PROMPT}\n.\n.\nana\ny\n"));
+    let launched = root.launch(&format!("{builder}\n\n\n{PROMPT}\n.\nana\ny\n"));
     let stdout = stdout_of(&launched);
     assert_eq!(
         launched.status.code(),
@@ -417,14 +425,16 @@ async fn a_written_name_line_names_the_new_agent() {
 /// Input written before the name step, one line short, starts nothing: its "y" is read as the
 /// name, and the input ends at the last question, which stops with nothing saved or started.
 ///
-/// Red: in `plain_name` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
+/// Red: in `plain_prompt` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `let Some(text) = ask_line(&question)? else {` to
 /// `let Some(text) = Some(String::new()) else {`, so the "y" is read as the start answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn input_one_line_short_starts_nothing() {
     let root = Root::new().await;
     let builder = root.number_of("builder").await;
-    let launched = root.launch(&format!("{builder}\n{PROMPT}\n.\n--extra-one\n.\ny\n"));
+    let launched = root.launch(&format!(
+        "{builder}\n\nextra --extra-one\n\n{PROMPT}\n.\ny\n"
+    ));
     assert!(
         stdout_of(&launched).contains("name y, given"),
         "the y was read as the name"
@@ -434,15 +444,129 @@ async fn input_one_line_short_starts_nothing() {
 
 /// Input that ends before the name line stops with nothing saved or started.
 ///
-/// Red: in `plain_name` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
+/// Red: in `plain_prompt` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `let Some(text) = ask_line(&question)? else {` to
 /// `let Some(text) = Some(String::new()) else {`, so the call is shown and asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn input_that_ends_before_the_name_stops_and_saves_nothing() {
     let root = Root::new().await;
     let builder = root.number_of("builder").await;
-    let launched = root.launch(&format!("{builder}\n{PROMPT}\n.\n.\n"));
+    let launched = root.launch(&format!("{builder}\n\n\n{PROMPT}\n.\n"));
     assert_stopped(&root, &launched, "stopped: the input ended before the name").await;
+}
+
+/// A change at the call step is asked of the core and reaches the program: a word given in
+/// place and a model. The call step shows each change, and the stand-in gets the new words.
+///
+/// Red: in `plain_change` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
+/// `screen.keep_line(LineFor::Word(at, word), second)` to `screen.preview()`, so the word is
+/// not given.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_at_the_call_step_reaches_the_program() {
+    let root = Root::new().await;
+    let builder = root.number_of("builder").await;
+    let launched = root.launch(&format!(
+        "{builder}\n\nword 6.2 default\nmodel claude-sonnet-5\n\n{PROMPT}\n.\n\ny\n"
+    ));
+    let stdout = stdout_of(&launched);
+    assert_eq!(
+        launched.status.code(),
+        Some(0),
+        "{}\n{stdout}",
+        stderr_of(&launched)
+    );
+    for line in [
+        "6. claude-permission-mode (the user's rows): --permission-mode default (words changed \
+         for this launch)",
+        "model: claude-sonnet-5",
+    ] {
+        assert!(stdout.contains(line), "{line:?} in:\n{stdout}");
+    }
+    let got = root.args().expect("the stand-in ran");
+    let mode = got
+        .iter()
+        .position(|word| word == "--permission-mode")
+        .expect("the permission mode");
+    assert_eq!(
+        got.get(mode + 1).map(String::as_str),
+        Some("default"),
+        "{got:?}"
+    );
+    let model = got
+        .iter()
+        .position(|word| word == "--model")
+        .expect("the model");
+    assert_eq!(
+        got.get(model + 1).map(String::as_str),
+        Some("claude-sonnet-5"),
+        "{got:?}"
+    );
+}
+
+/// A change the core refuses shows the core's words at the call step and is not kept: the
+/// call stays as the core last read it, so going on starts that call.
+///
+/// Red: in `Screen::on_answer` in `crates/hylla-cli/src/cmd/launch_screen.rs`, in the call
+/// step, change `self.call = read;` to `{}`, so the refused change stays and is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_change_is_not_kept() {
+    let root = Root::new().await;
+    let builder = root.number_of("builder").await;
+    let launched = root.launch(&format!("{builder}\n\nset 1BAD=x\n\n{PROMPT}\n.\n\ny\n"));
+    let stdout = stdout_of(&launched);
+    assert!(
+        stdout.contains(
+            "the core refuses that change, so the call stays as it was: stopped at the start \
+             line: this launch's change to its start line is refused: --set number 1 is not \
+             NAME=VALUE"
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("before: 1BAD=x"), "{stdout}");
+    assert!(stdout.contains("4 of 5"), "{stdout}");
+    assert_eq!(
+        launched.status.code(),
+        Some(0),
+        "{}\n{stdout}",
+        stderr_of(&launched)
+    );
+    assert!(root.args().is_some(), "the stand-in ran");
+}
+
+/// The whole call is saved as a new start profile for the project the folder is in, and
+/// nothing is started. A later launch in the same folder lists the profile as the project's.
+///
+/// Red: in `plain_save` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
+/// `["p", rest @ ..] => (SaveKind::Profile, rest),` to `["p", ..] => return None,`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_whole_call_is_saved_as_a_profile_of_the_project() {
+    let root = Root::new().await;
+    let builder = root.number_of("builder").await;
+    let launched = root.launch(&format!(
+        "{builder}\n\nword 6.2 default\n\n{PROMPT}\n.\n\np mine\nn\n"
+    ));
+    let stdout = stdout_of(&launched);
+    let project = root.start();
+    let project = project.to_str().expect("utf8");
+    for line in [
+        format!("saved start component \"mine-claude-permission-mode\" for project {project}"),
+        format!("saved start profile \"mine\" for project {project}"),
+    ] {
+        assert!(stdout.contains(&line), "{line:?} in:\n{stdout}");
+    }
+    assert_stopped(
+        &root,
+        &launched,
+        "stopped: not started; the rows saved are kept",
+    )
+    .await;
+
+    let again = root.launch(&format!("{builder}\n"));
+    let stdout = stdout_of(&again);
+    assert!(
+        stdout.contains("mine: this project's rows; components: 8"),
+        "{stdout}"
+    );
 }
 
 /// The longest a screen test waits for the screen to show something, or for `hylla` to end.
@@ -693,11 +817,11 @@ async fn a_window_closed_on_the_screen_that_opened_again_ends_hylla() {
     window.keys(&"\x1b[B".repeat(builder - 1));
     window.keys("\r");
     window.until_shown("2 of 5");
-    window.keys("hello\t");
+    window.keys("\r");
     window.until_shown("3 of 5");
     window.keys("\t");
     window.until_shown("4 of 5");
-    window.keys("ana\r");
+    window.keys("hello\tana\r");
     window.until_shown("5 of 5");
     window.keys("\r");
     window.until_shown("the name ana is held by another agent");
