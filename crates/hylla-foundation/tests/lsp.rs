@@ -1,4 +1,4 @@
-//! Cross-file edges come from the language server (DL-348 item 1, DL-345 (1)).
+//! Cross-file edges come from the language server.
 
 mod support;
 

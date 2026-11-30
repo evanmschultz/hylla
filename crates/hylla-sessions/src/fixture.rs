@@ -8,7 +8,7 @@
 //! release build holds any of this.
 
 use std::io::{self, Read, Write};
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 use std::thread;
@@ -107,23 +107,10 @@ fn watch(mut stream: UnixStream) {
     std::process::exit(CLOSED)
 }
 
-/// Leaves the channel open across the exec of a daemon this one starts. It
-/// calls only fcntl, so it is async-signal-safe. The channel already sits on
-/// [`LIFETIME_FD`], so it needs no dup2.
-///
-/// # Safety
-///
-/// Call it only in a forked child before exec, as in a `pre_exec` closure.
-/// Called in the daemon itself, it would let every shell the daemon starts
-/// later inherit the channel, and the channel would then never close.
-pub(crate) unsafe fn place_in_child() -> io::Result<()> {
-    // SAFETY: fcntl reads and sets only the flags of a descriptor number.
-    let flags = unsafe { libc::fcntl(LIFETIME_FD, libc::F_GETFD) };
-    // SAFETY: as above.
-    if flags == -1
-        || unsafe { libc::fcntl(LIFETIME_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } == -1
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+/// A close-on-exec copy of the channel, for the daemon this one starts to
+/// find on [`LIFETIME_FD`].
+pub(crate) fn lifetime() -> io::Result<OwnedFd> {
+    // SAFETY: an adopted channel stays open on this descriptor while the
+    // process runs.
+    unsafe { BorrowedFd::borrow_raw(LIFETIME_FD) }.try_clone_to_owned()
 }
