@@ -336,8 +336,8 @@ pub struct SpawnAuthority {
 pub struct TypedStepTarget {
     /// The project that owns the space.
     pub project: String,
-    /// The declared space or the default space of this project.
-    pub space: String,
+    /// The declared space; `None` leaves the core to choose the project's default space.
+    pub space: Option<String>,
     /// The declared start folder, if any.
     pub start_folder: Option<String>,
 }
@@ -1914,7 +1914,7 @@ async fn run_node<S: AgentSpawner + 'static>(
             let key = base_key.push(StepSeg::Step(id));
             let target = project.map(|project| TypedStepTarget {
                 project,
-                space: space.unwrap_or_else(|| "default".to_owned()),
+                space,
                 start_folder,
             });
             let leaf = Leaf {
@@ -5466,6 +5466,13 @@ mod tests {
             ),
             ("build", None, Some("alpha"), Some("build"), Some("/work/a")),
             ("alpha-default", None, Some("alpha"), None, None),
+            (
+                "alpha-named-default",
+                None,
+                Some("alpha"),
+                Some("default"),
+                None,
+            ),
             ("beta-default", None, Some("beta"), None, Some("/work/beta")),
         ] {
             let definition = typed_launch_definition(name, project, space, folder);
@@ -5489,15 +5496,17 @@ mod tests {
             assert_eq!(
                 request.target.as_ref().map(|target| (
                     target.project.as_str(),
-                    target.space.as_str(),
+                    target.space.as_deref(),
                     target.start_folder.as_deref(),
                 )),
                 match run_id {
-                    "atlas" => Some(("alpha", "review", Some("/work/a"))),
-                    "nova" => Some(("beta", "review", Some("/work/b"))),
-                    "build" => Some(("alpha", "build", Some("/work/a"))),
-                    "alpha-default" => Some(("alpha", "default", None)),
-                    "beta-default" => Some(("beta", "default", Some("/work/beta"))),
+                    "atlas" => Some(("alpha", Some("review"), Some("/work/a"))),
+                    "nova" => Some(("beta", Some("review"), Some("/work/b"))),
+                    "build" => Some(("alpha", Some("build"), Some("/work/a"))),
+                    // An omitted space stays omitted: the core alone names the default space.
+                    "alpha-default" => Some(("alpha", None, None)),
+                    "alpha-named-default" => Some(("alpha", Some("default"), None)),
+                    "beta-default" => Some(("beta", None, Some("/work/beta"))),
                     _ => unreachable!(),
                 }
             );
