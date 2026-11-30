@@ -5,21 +5,36 @@ import {
   mintDevRendererGeneration,
   updateProjection,
 } from "./GraphCanvas";
+import { graphColors, KIND_COLORS, OTHER_KIND_COLOR } from "./themeColors";
 import {
   type CosmosInput,
-  KIND_COLORS,
   kindPalette,
   LABEL_BUDGET,
   LABEL_GAP_X,
   LABEL_MAX_CHARS,
   labelText,
-  OTHER_KIND_COLOR,
   pickLabelSites,
   SPACE_SIZE,
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
 import { toGraphology } from "./toGraphology";
+
+/** A theme as the graph reads it, with every colour it uses set. */
+function themeOf(mode: "light" | "dark") {
+  const vars: Record<string, string> = {
+    "--background": mode === "light" ? "#ffffff" : "#000000",
+    "--primary": "#cc2200",
+    "--muted-foreground": "#666666",
+    "--terminal-ansi-blue": "#0000aa",
+    "--terminal-ansi-bright-blue": "#6688ff",
+    "--terminal-ansi-magenta": "#aa00aa",
+    "--terminal-ansi-bright-magenta": "#ff66ff",
+  };
+  return graphColors({ read: (name) => vars[name] ?? "", mode });
+}
+const LIGHT = themeOf("light");
+const DARK = themeOf("dark");
 
 /** Slim `GraphNode` fixture (FE2A flat wire) — fields the projection reads. */
 function node(
@@ -209,18 +224,20 @@ describe("toCosmos links (index pairs)", () => {
 
 describe("toCosmos selection neighborhood styling", () => {
   it("keeps selected + immediate neighbors legible and dims unrelated points", () => {
-    const selected = toCosmos(toGraphology(sampleView()), new Set(), "c1");
+    const selected = toCosmos(
+      toGraphology(sampleView()),
+      new Set(),
+      "c1",
+      LIGHT,
+    );
     const c1 = pointIndex(selected, "c1");
     const root = pointIndex(selected, "root");
     const leaf = pointIndex(selected, "leaf");
     const unrelated = pointIndex(selected, "c2");
 
-    expect(Array.from(selected.pointColors.slice(c1 * 4, c1 * 4 + 4))).toEqual([
-      expect.closeTo(0.35),
-      expect.closeTo(0.72),
-      1,
-      1,
-    ]);
+    expect(Array.from(selected.pointColors.slice(c1 * 4, c1 * 4 + 4))).toEqual(
+      LIGHT.primary.map((c) => expect.closeTo(c)),
+    );
     // root is enriched, leaf is not — the neighbourhood keeps the enrichment
     // channel it would carry anyway; only UNRELATED is dimmed by selection.
     expect(alphaAt(selected.pointColors, root)).toBe(1);
@@ -239,7 +256,7 @@ describe("toCosmos selection neighborhood styling", () => {
   });
 
   it("background-clear projection restores neutral point and link colors", () => {
-    const neutral = toCosmos(toGraphology(sampleView()));
+    const neutral = toCosmos(toGraphology(sampleView()), new Set(), null, DARK);
 
     for (let index = 0; index < neutral.total; index += 1) {
       const enriched = neutral.indexToId[index] === "root";
@@ -250,6 +267,11 @@ describe("toCosmos selection neighborhood styling", () => {
     for (let index = 0; index < neutral.linkCount; index += 1) {
       expect(alphaAt(neutral.linkColors, index)).toBeCloseTo(0.3);
     }
+    // Grey lines read heavier on a light canvas, so they rest fainter there.
+    const light = toCosmos(toGraphology(sampleView()), new Set(), null, LIGHT);
+    for (let index = 0; index < light.linkCount; index += 1) {
+      expect(alphaAt(light.linkColors, index)).toBeCloseTo(0.16);
+    }
   });
 
   it("lets hidden state win over selection and refuses hidden focus", () => {
@@ -257,6 +279,7 @@ describe("toCosmos selection neighborhood styling", () => {
       toGraphology(sampleView()),
       new Set(["c1"]),
       "c1",
+      DARK,
     );
     const c1 = pointIndex(hiddenSelection, "c1");
     const c2 = pointIndex(hiddenSelection, "c2");
@@ -441,7 +464,7 @@ describe("toCosmos deterministic seed layout", () => {
         [],
       ),
     );
-    const { pointColors, legend } = toCosmos(graph);
+    const { pointColors, legend } = toCosmos(graph, new Set(), null, DARK);
     const rgb = (i: number): string =>
       Array.from(pointColors.slice(i * 4, i * 4 + 3)).join();
 
@@ -453,8 +476,45 @@ describe("toCosmos deterministic seed layout", () => {
     ]);
     // Legend swatch and canvas point read ONE palette, so a key can never name
     // a colour the canvas does not draw.
-    expect(legend[0].color).toBe(KIND_COLORS[0]);
-    expect(legend[1].color).toBe(KIND_COLORS[1]);
+    expect(legend[0].color).toBe(DARK.hue.blue);
+    expect(legend[1].color).toBe(DARK.hue.magenta);
+  });
+
+  it("(c3t) every colour comes from the theme it is given", () => {
+    const graph = toGraphology(
+      view(
+        [
+          { ...node("m", { enriched: true }), kind: "code.module_item" },
+          { ...node("m2", { enriched: true }), kind: "code.module_item" },
+          { ...node("f", { enriched: true }), kind: "code.function_item" },
+        ],
+        [edge("m", "m2"), edge("m2", "f")],
+      ),
+    );
+    const neutral = toCosmos(graph, new Set(), null, LIGHT);
+    const rgbaAt = (colors: Float32Array, i: number): number[] =>
+      Array.from(colors.slice(i * 4, i * 4 + 4));
+    const near = (rgba: readonly number[]) =>
+      rgba.map((c) => expect.closeTo(c, 5));
+
+    // The commonest kind takes the first hue.
+    expect(rgbaAt(neutral.pointColors, 0)).toEqual(near(LIGHT.hueRgba.blue));
+    expect(rgbaAt(neutral.pointColors, 2)).toEqual(near(LIGHT.hueRgba.magenta));
+    // Links rest in the theme's muted colour, faint on a light canvas.
+    expect(rgbaAt(neutral.linkColors, 0)).toEqual(
+      near([...LIGHT.muted.slice(0, 3), 0.16]),
+    );
+    // The key shows the same colours the canvas draws.
+    expect(neutral.legend.map((e) => e.color)).toEqual([
+      LIGHT.hue.blue,
+      LIGHT.hue.magenta,
+    ]);
+
+    const selected = toCosmos(graph, new Set(), "m", LIGHT);
+    expect(rgbaAt(selected.pointColors, 0)).toEqual(near(LIGHT.primary));
+    expect(rgbaAt(selected.linkColors, 0).slice(0, 3)).toEqual(
+      near(LIGHT.primary.slice(0, 3)),
+    );
   });
 
   it("(c3') enrichment takes alpha, never a second hue", () => {
@@ -480,11 +540,11 @@ describe("toCosmos deterministic seed layout", () => {
     const palette = kindPalette(counts);
     const named = [...counts.keys()]
       .slice(0, KIND_COLORS.length)
-      .map((kind) => palette.get(kind));
+      .map((kind) => palette.get(kind)?.css);
     expect(named).toEqual([...KIND_COLORS]);
     expect(new Set(named).size).toBe(KIND_COLORS.length);
     for (const kind of [...counts.keys()].slice(KIND_COLORS.length)) {
-      expect(palette.get(kind)).toBe(OTHER_KIND_COLOR);
+      expect(palette.get(kind)?.css).toBe(OTHER_KIND_COLOR);
     }
     expect(KIND_COLORS).not.toContain(OTHER_KIND_COLOR);
   });

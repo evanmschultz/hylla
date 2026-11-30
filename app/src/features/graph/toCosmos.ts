@@ -42,6 +42,12 @@
  * EDGES only, never nodes, and the count is reported via `linkCount`.
  */
 
+import {
+  FALLBACK_GRAPH_COLORS,
+  type GraphColors,
+  HUES,
+  type Rgba,
+} from "./themeColors";
 import type { HyllaGraph } from "./toGraphology";
 
 /** cosmos.gl simulation space edge (its `spaceSize` default; larger values
@@ -51,8 +57,6 @@ export const SPACE_SIZE = 4096;
 /** Seed disc radius — leaves the force layout room to expand without starting
  * points against the space wall, where they pile up instead of spreading. */
 const SEED_RADIUS = SPACE_SIZE * 0.3;
-/** Vogel spiral turn. Irrational vs 2π, so neighbouring indices never share a
- * ray: the property that stops an index-ordered seed reading as spokes. */
 /**
  * Below this many nodes a graph is a board, not a codebase: bigger dots, a
  * stronger pull to the centre and a quicker settle.
@@ -66,28 +70,22 @@ function dotSize(degree: number, small: boolean): number {
     : 3 + Math.min(Math.sqrt(degree) * 1.6, 14);
 }
 
+/** Vogel spiral turn. Irrational vs 2π, so neighbouring indices never share a
+ * ray: the property that stops an index-ordered seed reading as spokes. */
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
-/** Selected point accent. Immediate neighbors retain their semantic kind hue. */
-const COLOR_SELECTED: readonly [number, number, number, number] = [
-  0.35, 0.72, 1, 1,
-];
 /** Alpha for visible points outside the selected node's immediate neighborhood.
- * Dimmed, NOT erased: the rest of the graph is the context that makes a selection
- * mean anything, and a value tuned against a black canvas goes white-on-white
- * once the canvas follows a light theme. */
+ * Dimmed, not erased: the rest of the graph is the context that makes a
+ * selection mean anything. */
 const UNRELATED_POINT_ALPHA = 0.28;
-/** Mid-grey at low alpha — legible over a light AND a dark canvas, and chromatic
- * on neither, so kind hue stays the only categorical channel on screen. */
-const COLOR_LINK_NEUTRAL: readonly [number, number, number, number] = [
-  0.48, 0.5, 0.56, 0.3,
-];
-const COLOR_LINK_INCIDENT: readonly [number, number, number, number] = [
-  0.35, 0.72, 1, 0.95,
-];
-const COLOR_LINK_UNRELATED: readonly [number, number, number, number] = [
-  0.48, 0.5, 0.56, 0.14,
-];
+/** Links rest in the theme's muted colour at low alpha, so kind hue stays the
+ * only categorical channel on screen. Grey lines read heavier on a light
+ * canvas than on a dark one, so they rest fainter there. */
+const LINK_ALPHA = { dark: 0.3, light: 0.16 } as const;
+/** Links away from a selection, dimmed further than at rest. */
+const UNRELATED_LINK_ALPHA = { dark: 0.14, light: 0.08 } as const;
+/** Links that touch the selection, drawn in the selection colour. */
+const INCIDENT_LINK_ALPHA = 0.95;
 /** A summarised node is drawn solid and an unsummarised one faded. Enrichment is
  * STATE, and state on a second hue collapses a categorical palette, so it takes
  * its own channel (Tol; Cambridge Intelligence). */
@@ -95,25 +93,9 @@ const ENRICHED_ALPHA = 1;
 const UNENRICHED_ALPHA = 0.55;
 
 /**
- * Paul Tol's `bright` scheme minus its grey, from
- * https://sronpersonalpages.nl/~pault/. Colour-blind safe and high-chroma
- * enough to read on both a light and a dark canvas.
- */
-export const KIND_COLORS: readonly string[] = [
-  "#4477AA",
-  "#EE6677",
-  "#228833",
-  "#CCBB44",
-  "#66CCEE",
-  "#AA3377",
-];
-/** Tol's reserved grey. Never a category — it is what "not one of the named
- * kinds" looks like, so every colour on the canvas is on the key. */
-export const OTHER_KIND_COLOR = "#BBBBBB";
-
-/**
- * Canvas colour per DECLARED kind: the {@link KIND_COLORS} palette over the
- * kinds ranked by COUNT, everything past it {@link OTHER_KIND_COLOR}.
+ * Canvas colour per DECLARED kind: the theme's hues over the kinds ranked by
+ * COUNT, everything past them the theme's "other" colour, which is never a
+ * category, so every colour on the canvas is on the key.
  *
  * Node kinds are user-declared and open-ended — this corpus carries 25 — so no
  * palette can separate them all, and a scheme that tries produces 25 neighbouring
@@ -127,25 +109,22 @@ export const OTHER_KIND_COLOR = "#BBBBBB";
  */
 export function kindPalette(
   kindCounts: ReadonlyMap<string, number>,
-): Map<string, string> {
-  const palette = new Map<string, string>();
+  colors: GraphColors = FALLBACK_GRAPH_COLORS,
+): Map<string, { readonly css: string; readonly rgba: Rgba }> {
+  const palette = new Map<string, { css: string; rgba: Rgba }>();
   const ranked = [...kindCounts].sort(
     (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
   );
   for (let rank = 0; rank < ranked.length; rank += 1) {
-    palette.set(ranked[rank][0], KIND_COLORS[rank] ?? OTHER_KIND_COLOR);
+    const hue = HUES[rank];
+    palette.set(
+      ranked[rank][0],
+      hue === undefined
+        ? { css: colors.other, rgba: colors.otherRgba }
+        : { css: colors.hue[hue], rgba: colors.hueRgba[hue] },
+    );
   }
   return palette;
-}
-
-/** `#RRGGBB` → cosmos.gl's 0–1 channels. */
-function hexToRgb(hex: string): [number, number, number] {
-  const value = Number.parseInt(hex.slice(1), 16);
-  return [
-    ((value >> 16) & 0xff) / 255,
-    ((value >> 8) & 0xff) / 255,
-    (value & 0xff) / 255,
-  ];
 }
 
 /** One row of the generated colour key: what a colour on the canvas means. */
@@ -349,11 +328,13 @@ export function seedPosition(i: number, total: number): [number, number] {
  *   `graph` are ignored so `hiddenCount` stays a faithful visible-count input.
  * @param selection visible selected id whose immediate neighborhood stays
  *   legible while unrelated points and links dim; hidden/absent ids are neutral.
+ * @param colors the theme's graph colours; the fallback only when no theme is read.
  */
 export function toCosmos(
   graph: HyllaGraph,
   hidden: ReadonlySet<string> = new Set(),
   selection: string | null = null,
+  colors: GraphColors = FALLBACK_GRAPH_COLORS,
 ): CosmosInput {
   const total = graph.order;
   const small = total < SMALL_GRAPH;
@@ -404,15 +385,18 @@ export function toCosmos(
 
   // Colour is a SECOND pass: the palette ranks kinds against each other, so it
   // cannot be assigned before every kind in the scope has been counted.
-  const palette = kindPalette(kindCounts);
+  const palette = kindPalette(kindCounts, colors);
   for (let index = 0; index < total; index += 1) {
     const node = indexToId[index];
     const isHidden = hidden.has(node);
     const [r, g, b, a] =
       node === effectiveSelection
-        ? COLOR_SELECTED
+        ? colors.primary
         : [
-            ...hexToRgb(palette.get(kindAt[index]) ?? OTHER_KIND_COLOR),
+            ...(palette.get(kindAt[index])?.rgba ?? colors.otherRgba).slice(
+              0,
+              3,
+            ),
             enrichedAt[index] ? ENRICHED_ALPHA : UNENRICHED_ALPHA,
           ];
     pointColors[index * 4] = r;
@@ -430,6 +414,11 @@ export function toCosmos(
   // to an invisible point) — drops EDGES only, never nodes.
   const linkIndices: number[] = [];
   const linkColorValues: number[] = [];
+  const [mr, mg, mb] = colors.muted;
+  const [pr, pg, pb] = colors.primary;
+  const linkNeutral = [mr, mg, mb, LINK_ALPHA[colors.mode]];
+  const linkUnrelated = [mr, mg, mb, UNRELATED_LINK_ALPHA[colors.mode]];
+  const linkIncident = [pr, pg, pb, INCIDENT_LINK_ALPHA];
   graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
     if (hidden.has(source) || hidden.has(target)) return;
     const s = idToIndex.get(source);
@@ -438,10 +427,10 @@ export function toCosmos(
     linkIndices.push(s, t);
     const color =
       effectiveSelection === null
-        ? COLOR_LINK_NEUTRAL
+        ? linkNeutral
         : source === effectiveSelection || target === effectiveSelection
-          ? COLOR_LINK_INCIDENT
-          : COLOR_LINK_UNRELATED;
+          ? linkIncident
+          : linkUnrelated;
     linkColorValues.push(...color);
   });
   const links = Float32Array.from(linkIndices);
@@ -464,7 +453,7 @@ export function toCosmos(
       .map(([kind, count]) => ({
         kind,
         count,
-        color: palette.get(kind) ?? OTHER_KIND_COLOR,
+        color: palette.get(kind)?.css ?? colors.other,
       })),
     pointLabels,
     pointDegrees,

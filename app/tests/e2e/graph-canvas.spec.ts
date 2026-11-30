@@ -37,9 +37,9 @@ const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
 /**
  * The shipped styling in `src/features/graph/toCosmos.ts`, restated because the
  * page exposes colours, not constants; `toCosmos.test.ts` locks the same
- * values at the source.
+ * values at the source. Links rest fainter on a light canvas.
  */
-const NEUTRAL_LINK_ALPHA = 0.3;
+const NEUTRAL_LINK_ALPHA = { dark: 0.3, light: 0.16 } as const;
 const UNRELATED_POINT_ALPHA = 0.28;
 /** Summarised nodes rest solid, unsummarised ones faded. */
 const RESTING_POINT_ALPHAS = [1, 0.55];
@@ -81,6 +81,16 @@ interface CosmosSeam {
   } | null;
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
+
+/** The mode the theme set on the root, as the graph reads it. */
+async function pageMode(page: Page): Promise<"light" | "dark"> {
+  return page.evaluate(() => {
+    const root = document.documentElement;
+    const scheme = root.style.colorScheme;
+    if (scheme === "light" || scheme === "dark") return scheme;
+    return root.classList.contains("light") ? "light" : "dark";
+  });
+}
 
 /** Waits until projected arrays have reached the live Cosmos renderer. */
 async function awaitCosmosReady(page: Page): Promise<void> {
@@ -187,6 +197,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     if (!pick) return;
 
     const invariantBefore = await livePointInvariant(page, pick.id);
+    const linkAlpha = NEUTRAL_LINK_ALPHA[await pageMode(page)];
     const initialNeutralStyle = await page.evaluate(
       (id) =>
         (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
@@ -200,12 +211,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     );
     expect(initialNeutralStyle?.incidentLink).not.toBeNull();
     expect(initialNeutralStyle?.unrelatedLink).not.toBeNull();
-    expect(initialNeutralStyle?.incidentLink?.color[3]).toBeCloseTo(
-      NEUTRAL_LINK_ALPHA,
-    );
-    expect(initialNeutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(
-      NEUTRAL_LINK_ALPHA,
-    );
+    expect(initialNeutralStyle?.incidentLink?.color[3]).toBeCloseTo(linkAlpha);
+    expect(initialNeutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(linkAlpha);
     // A point's resting alpha carries its enrichment state, so each sample's
     // own neutral value is what selection must keep or restore.
     const restingAlpha = {
@@ -336,17 +343,97 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(neutralStyle?.unrelated?.color[3]).toBeCloseTo(
       restingAlpha.unrelated,
     );
-    expect(neutralStyle?.incidentLink?.color[3]).toBeCloseTo(
-      NEUTRAL_LINK_ALPHA,
-    );
-    expect(neutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(
-      NEUTRAL_LINK_ALPHA,
-    );
+    expect(neutralStyle?.incidentLink?.color[3]).toBeCloseTo(linkAlpha);
+    expect(neutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(linkAlpha);
     expect(await livePointInvariant(page, pick.id)).toEqual(invariantBefore);
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
+  });
+
+  test("dots, links and the legend follow a theme change with no reload", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "theme follow runs once",
+    );
+    const pageErrors = collectPageErrors(page);
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+    const pick = await pickCandidateNode(page, "connected");
+    expect(pick, "a node with a neighbour must be found").not.toBeNull();
+    if (!pick) return;
+
+    // Each new hue clears 3:1 on white, so the graph draws it as written.
+    const theme: Record<string, [number, number, number]> = {
+      "--terminal-ansi-blue": [29, 78, 216],
+      "--terminal-ansi-magenta": [134, 25, 143],
+      "--terminal-ansi-yellow": [133, 77, 14],
+      "--terminal-ansi-green": [22, 101, 52],
+      "--terminal-ansi-cyan": [21, 94, 117],
+      "--terminal-ansi-red": [153, 27, 27],
+      "--muted-foreground": [63, 63, 70],
+    };
+    await page.evaluate((vars) => {
+      (window as unknown as { __notReloaded?: boolean }).__notReloaded = true;
+      const root = document.documentElement;
+      root.classList.remove("dark");
+      root.classList.add("light");
+      root.style.colorScheme = "light";
+      root.style.setProperty("--background", "#ffffff");
+      for (const [name, [r, g, b]] of Object.entries(vars)) {
+        root.style.setProperty(name, `rgb(${r}, ${g}, ${b})`);
+        root.style.removeProperty(name.replace("ansi-", "ansi-bright-"));
+      }
+    }, theme);
+
+    const firstSwatch = page
+      .getByTestId("graph-legend")
+      .locator('span[aria-hidden="true"]')
+      .first();
+    await expect(firstSwatch).toHaveCSS("background-color", "rgb(29, 78, 216)");
+    const drawn = Object.values(theme).map((rgb) =>
+      rgb.map((c) => c / 255).join(),
+    );
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            ({ id, drawn }) => {
+              const color = (
+                window as unknown as CosmosWindow
+              ).__hyllaCosmos?.readSelectionStyle(id)?.selected.color;
+              if (color === undefined) return false;
+              const rgb = color
+                .slice(0, 3)
+                .map((c) => Math.round(c * 255) / 255)
+                .join();
+              return drawn.includes(rgb);
+            },
+            { id: pick.id, drawn },
+          ),
+        { timeout: 8_000 },
+      )
+      .toBe(true);
+    const style = await page.evaluate(
+      (id) =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
+          id,
+        ) ?? null,
+      pick.id,
+    );
+    expect(style?.incidentLink?.color[3]).toBeCloseTo(NEUTRAL_LINK_ALPHA.light);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __notReloaded?: boolean }).__notReloaded,
+      ),
+    ).toBe(true);
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 

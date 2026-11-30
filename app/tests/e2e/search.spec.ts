@@ -67,6 +67,35 @@ interface CosmosSeam {
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
+/** Links away from a selection, by the mode the theme set (`toCosmos.ts`). */
+const UNRELATED_LINK_ALPHA = { dark: 0.14, light: 0.08 } as const;
+
+/**
+ * The theme's mode and its `--primary` as renderer channels, read the way the
+ * graph reads them: the selection is drawn in the theme's accent.
+ */
+async function themeSelection(
+  page: Page,
+): Promise<{ mode: "light" | "dark"; primary: number[] }> {
+  return page.evaluate(() => {
+    const root = document.documentElement;
+    const scheme = root.style.colorScheme;
+    const mode: "light" | "dark" =
+      scheme === "light" || scheme === "dark"
+        ? scheme
+        : root.classList.contains("light")
+          ? "light"
+          : "dark";
+    const css = getComputedStyle(root).getPropertyValue("--primary").trim();
+    const context = document.createElement("canvas").getContext("2d");
+    if (context === null) return { mode, primary: [] };
+    context.fillStyle = css;
+    context.fillRect(0, 0, 1, 1);
+    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+    return { mode, primary: [r / 255, g / 255, b / 255] };
+  });
+}
+
 /** Navigate and wait until the live projection reaches Cosmos. */
 async function bootGraph(page: Page): Promise<void> {
   await page.goto(GRAPH_URL);
@@ -255,9 +284,10 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(styleBeforeCameraSettle.style?.linkColorCount).toBe(
       (styleBeforeCameraSettle.style?.linkCount ?? 0) * 4,
     );
-    expect(styleBeforeCameraSettle.style?.selected.color[0]).toBeCloseTo(0.35);
-    expect(styleBeforeCameraSettle.style?.selected.color[1]).toBeCloseTo(0.72);
-    expect(styleBeforeCameraSettle.style?.selected.color[2]).toBeCloseTo(1);
+    const theme = await themeSelection(page);
+    expect(styleBeforeCameraSettle.style?.selected.color.slice(0, 3)).toEqual(
+      theme.primary.map((c) => expect.closeTo(c, 2)),
+    );
     expect(styleBeforeCameraSettle.style?.selected.color[3]).toBe(1);
     // A neighbour keeps its resting alpha (`toCosmos.ts`): solid when
     // summarised, faded when not. Float32 on the GPU side, so by closeness.
@@ -273,7 +303,7 @@ test.describe("FE2 search pane vs live corpus", () => {
       0.95,
     );
     expect(styleBeforeCameraSettle.style?.unrelatedLink?.color[3]).toBeCloseTo(
-      0.07,
+      UNRELATED_LINK_ALPHA[theme.mode],
     );
     expect(
       styleBeforeCameraSettle.style?.incidentLink?.color[3] ?? 0,

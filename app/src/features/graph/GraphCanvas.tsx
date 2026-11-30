@@ -18,9 +18,13 @@ import { graphRendererConfig, sizeDependentForces } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
 import {
+  type GraphColors,
+  readRootGraphColors,
+  sameGraphColors,
+} from "./themeColors";
+import {
   type CosmosInput,
   type LabelSite,
-  OTHER_KIND_COLOR,
   pickLabelSites,
   toCosmos,
   visiblePointIndex,
@@ -322,9 +326,16 @@ export function GraphCanvas({
   // reading it here is what keeps the HUD from understating the corpus by six
   // figures (NO SILENT CAPS).
   const excluded = useGraphStore((state) => state.view?.excluded ?? null);
+  // Every colour comes from the theme on the root and is read again when it
+  // changes (the observer below).
+  const [colors, setColors] = useState<GraphColors>(() =>
+    readRootGraphColors(resolveCanvasBackground),
+  );
+  const colorsRef = useRef(colors);
+  colorsRef.current = colors;
   const input = useMemo(
-    () => toCosmos(graph, fold.hidden, selection),
-    [graph, fold.hidden, selection],
+    () => toCosmos(graph, fold.hidden, selection, colors),
+    [graph, fold.hidden, selection, colors],
   );
   inputRef.current = input;
 
@@ -531,6 +542,7 @@ export function GraphCanvas({
       cosmos = new Graph(host, {
         ...(background === null ? {} : { backgroundColor: background }),
         ...graphRendererConfig({ total: inputRef.current?.total ?? 0 }),
+        focusedPointRingColor: colorsRef.current.primary,
         onSimulationEnd: () => {
           settleLayoutRef.current?.();
         },
@@ -816,15 +828,18 @@ export function GraphCanvas({
     updateProjection(cosmos, input);
   }, [input, readyGeneration]);
 
-  // The canvas colour is READ from the theme, so a theme changed under a live
-  // renderer has to be re-read: constructor-only leaves a light rectangle
-  // inside a dark window, which is the inversion this follows the theme to
-  // avoid. `style` as well as `class` — a preset swap rewrites the variables
-  // on the root without touching light/dark.
+  // Every graph colour is read from the theme, so a theme changed under a live
+  // renderer is read again: the canvas colour here, the point and link colours
+  // through `colors`, which reprojects. A theme switch writes `color-scheme`
+  // and the colour variables into the root's `style` and swaps its light/dark
+  // `class`; watching `style` also catches a switch between two themes of the
+  // same mode, where only the variables change.
   useEffect(() => {
     const host = hostRef.current;
     if (host === null || readyGeneration === 0) return;
-    const syncBackground = (): void => {
+    const syncTheme = (): void => {
+      const next = readRootGraphColors(resolveCanvasBackground);
+      setColors((prev) => (sameGraphColors(prev, next) ? prev : next));
       const cosmos = cosmosRef.current;
       if (!cosmos?.isReady) return;
       const background = resolveCanvasBackground(
@@ -834,14 +849,22 @@ export function GraphCanvas({
       cosmos.setConfigPartial({ backgroundColor: background });
       cosmos.render(undefined, 0);
     };
-    const observer = new MutationObserver(syncBackground);
+    const observer = new MutationObserver(syncTheme);
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["class", "style"],
     });
-    syncBackground();
+    syncTheme();
     return () => observer.disconnect();
   }, [readyGeneration]);
+
+  // The focus ring is the selection colour, so it follows the theme too.
+  useEffect(() => {
+    const cosmos = cosmosRef.current;
+    if (!cosmos?.isReady || readyGeneration === 0) return;
+    cosmos.setConfigPartial({ focusedPointRingColor: colors.primary });
+    cosmos.render(undefined, 0);
+  }, [colors, readyGeneration]);
 
   // Selection is a Cosmos config concern, independent from fold data uploads.
   useEffect(() => {
@@ -1392,8 +1415,8 @@ export function GraphCanvas({
                 </p>
               ))}
               {legendRest > 0 && (
-                // The grey swatch is the point: the remainder is not unlabelled,
-                // it is the one colour on the canvas this row names.
+                // The swatch is the point: the remainder is not unlabelled, it
+                // is the one colour on the canvas this row names.
                 <p
                   className="flex items-center gap-1.5 text-muted-foreground"
                   data-testid="graph-legend-rest"
@@ -1401,7 +1424,7 @@ export function GraphCanvas({
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: OTHER_KIND_COLOR }}
+                    style={{ backgroundColor: colors.other }}
                   />
                   <span className="truncate">{legendRest} more kinds</span>
                   <span className="ml-auto">{legendRestCount}</span>
