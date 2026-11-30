@@ -41,7 +41,7 @@ commands where `AGENTS.md` or your role's limits say otherwise. In all six:
   the developer's ruling.
 - **CI and rule tables.** `correct.md` names CI and a rule table in the agent instruction file.
   Hosted CI holds no merge: the check is the local gate. A rule changes only through
-  `constitutions/hylla.json` with the developer's yes. A new lint tool is a new dependency and
+  `.hylla/constitutions.json` with the developer's yes. A new lint tool is a new dependency and
   needs his approval.
 - **Names that are not here.** The texts name other pstack skills (`arena`, `in-your-own-words`,
   `how`, `why`, `unslop`), the agent type `generalPurpose`, and Linux tools (`nproc`, `strace`).
