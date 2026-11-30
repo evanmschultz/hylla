@@ -141,6 +141,7 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::command_runner::{Boundary, Settling};
 use super::config::Config;
 use super::durable;
 use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
@@ -170,6 +171,7 @@ mod leftovers;
 mod lost_slots;
 mod operator;
 mod operator_act;
+mod overdue;
 mod quit;
 use quit::{QUIT_DRAINING, QUIT_FORCED, Quit};
 mod requester_text;
@@ -275,6 +277,9 @@ pub struct StartRun {
     /// Where the run's merged output goes.
     pub output: PathBuf,
     pub slot: PathBuf,
+    /// The evidence the run's slot is freed on, from the program word its request named first
+    /// ([`Boundary::of_argv`]), as the console and the tick read it from the record.
+    pub boundary: Boundary,
 }
 
 /// Why a runner's start failed, as the runner affirms it.
@@ -315,6 +320,23 @@ pub trait Runner: Send + Sync {
     /// refusal.
     fn cancel(&self, id: RunId) -> std::result::Result<(), String> {
         Err(format!("this runner cannot cancel run {id}"))
+    }
+
+    /// Asks the runner to send `pid`, a process of run `id` that the token alone found and that
+    /// a view showed with start `start_us`, one SIGTERM once the run's owner has read it again
+    /// ([`super::command_runner::CommandRunner`]). It only hands the ask over and never signals
+    /// from the calling thread. A runner that keeps no whole run refuses.
+    fn stop_pid(&self, id: RunId, _pid: i32, _start_us: u64) -> std::result::Result<(), String> {
+        Err(format!("this runner keeps no whole run of run {id}"))
+    }
+
+    /// Asks the runner to stop what live run `id` left running after its main program ended,
+    /// at `leftover_stop_secs`: each tracked process gets one SIGTERM, then one SIGKILL after
+    /// the grace, and the run keeps its program's own exit, with a reason that names this stop
+    /// ([`super::command_runner::CommandRunner`]). It only hands the ask over and never signals
+    /// from the calling thread. A runner that keeps no whole run refuses.
+    fn stop_leftovers(&self, id: RunId) -> std::result::Result<(), String> {
+        Err(format!("this runner keeps no whole run of run {id}"))
     }
 }
 
@@ -669,6 +691,8 @@ pub struct Parts {
 /// How a run ended, as its runner reports it.
 enum Outcome {
     Exit(i32),
+    /// An exit with its code, and a reason the requester reads beside it.
+    ExitNoted(i32, String),
     Failed(String),
     /// An accepted cancel, whatever the exit: the exit code, when there was one, is kept apart,
     /// with the fixed reason the run's record gets.
@@ -783,6 +807,15 @@ impl Completion {
     /// remains: the slot stays held, with `reason` as why; no recorded proof can free it.
     pub fn exited_held(self, code: i32, reason: impl Into<String>) {
         self.report(Outcome::Exit(code), SlotEnd::Held(reason.into()));
+    }
+
+    /// The run's program exited with `code` by itself, and the service's own stop at
+    /// `leftover_stop_secs` reached what it left running: the exit stands, and `why` says what
+    /// that stop reached. The slot is freed when `held` is `None`, and otherwise stays held
+    /// with that reason, as for [`Self::exited_released`] and [`Self::exited_held`].
+    pub fn exited_noted(self, code: i32, why: String, held: Option<&str>) {
+        let slot = held.map_or(SlotEnd::Released, |held| SlotEnd::Held(held.to_string()));
+        self.report(Outcome::ExitNoted(code, why), slot);
     }
 
     /// The run ended without an exit code of its own, and no work of the run remains.
@@ -1330,6 +1363,10 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             held_pipes: HashMap::new(),
             end_holders: HashMap::new(),
             unenforced: BTreeMap::new(),
+            settling: BTreeMap::new(),
+            warned: BTreeMap::new(),
+            leftover_stopped: BTreeSet::new(),
+            pid_stops: BTreeSet::new(),
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -2050,6 +2087,19 @@ struct Inner {
     /// console's `held` and the requester's `list` name it while the run lives. An entry goes
     /// when the sweep removes its run's record or its orphaned folder. It lives in memory only.
     unenforced: BTreeMap<RunId, Vec<(super::command_runner::Unenforced, u32)>>,
+    /// What still keeps each live `playwright`, `knip` or `vitest` run's slot after its main
+    /// program ended, as its runner last read it ([`Completion::settling`]), for the lane's `list`
+    /// and `wait` and the console's `held`. An entry goes at the run's end. It lives in memory
+    /// only.
+    settling: BTreeMap<RunId, Settling>,
+    /// The warnings each live run got ([`overdue`]), so each is said once while this service
+    /// runs; the outbox keeps the notice once across restarts too. An entry goes at the run's end.
+    warned: BTreeMap<RunId, BTreeSet<EventKind>>,
+    /// The live runs the service stopped itself at `leftover_stop_secs`, so it asks once.
+    leftover_stopped: BTreeSet<RunId>,
+    /// The processes of live runs an operator's attested `stop-pid` asked the runner to stop, so
+    /// the same act again asks nothing more. An entry goes at its run's end.
+    pid_stops: BTreeSet<(RunId, i32)>,
 }
 
 /// The slot a live run took, the exact line its lock carries, the holder and key that name its
@@ -3105,6 +3155,7 @@ impl Shared {
         inner.live_claims.insert(id, claim);
         let run = StartRun {
             id,
+            boundary: Boundary::of_argv(&meta.argv),
             holder: meta.holder,
             admitted,
             output: inner.store.output_path(id),
@@ -3574,6 +3625,10 @@ impl Shared {
 
     fn end_locked(&self, inner: &mut Inner, id: RunId, end: End) {
         inner.live.remove(&id);
+        inner.settling.remove(&id);
+        inner.warned.remove(&id);
+        inner.leftover_stopped.remove(&id);
+        inner.pid_stops.retain(|(run, _)| *run != id);
         self.try_end(inner, id, end);
         if inner.held_pipes.contains_key(&id) && !keeps_pipe(inner, id) {
             inner.held_pipes.remove(&id);
@@ -3595,6 +3650,8 @@ impl Shared {
         let (state, code, reason) = match outcome {
             Outcome::Exit(0) => (State::Ok, Some(0), None),
             Outcome::Exit(code) => (State::Failed, Some(code), None),
+            Outcome::ExitNoted(0, why) => (State::Ok, Some(0), Some(why)),
+            Outcome::ExitNoted(code, why) => (State::Failed, Some(code), Some(why)),
             Outcome::Failed(reason) => (State::Failed, None, Some(reason)),
             // A cancel the force quit asked for says so, since its requester reads only this.
             Outcome::Cancelled(code, CANCELLED) if inner.quit.forced(id) => {
@@ -3911,6 +3968,26 @@ impl Shared {
         report_broken(&self.audit, &inner.outbox, &mut inner.broken_seen);
     }
 
+    /// Why queued run `id` waits, as its wait line and its own `list` row say it: at the head,
+    /// the hold the scheduler last set; behind it, a run on a Tauri crate held for the gate's job
+    /// gets that hold, since it waits on it wherever it stands, and any other run its place and
+    /// the head's hold. `None` when the run is not queued, or at the head before the scheduler's
+    /// first look.
+    fn queued_reason(&self, inner: &Inner, id: RunId) -> Option<String> {
+        let at = inner.queue.iter().position(|q| *q == id)?;
+        if at == 0 {
+            return inner.hold.clone();
+        }
+        let ahead = format!("queued behind {at} run{}", if at == 1 { "" } else { "s" });
+        if let Some(hold) = self.tauri_hold(inner, id) {
+            return Some(format!("{}; {ahead}", hold.reason));
+        }
+        Some(match &inner.hold {
+            Some(hold) => format!("{ahead}; the first waits: {hold}"),
+            None => ahead,
+        })
+    }
+
     /// Blocks until run `id` ends, its timeout passes or the service stops, sending a progress
     /// line every `status_every`. A stop ends the wait with no line, so the client reads the
     /// service as gone. A timeout too far off to count is no deadline. Only the session that
@@ -3961,16 +4038,14 @@ impl Shared {
             }
             if now >= next_status {
                 next_status = now + self.status_every;
-                let queued = inner.queue.iter().position(|q| *q == id);
                 // A stopped scheduler ends every queued run and a job that waits to start, so
                 // either has a live one.
-                let hold = match queued {
-                    Some(0) => inner.hold.clone(),
-                    Some(ahead) => Some(format!("queued behind {ahead} runs")),
-                    None if operator::pending_job(&inner) == Some(id) => {
-                        Some(operator::pending_waits(&inner).to_string())
-                    }
-                    None => None,
+                let hold = if inner.queue.contains(&id) {
+                    self.queued_reason(&inner, id)
+                } else if operator::pending_job(&inner) == Some(id) {
+                    Some(operator::pending_waits(&inner).to_string())
+                } else {
+                    self.settling_text(&inner, id, true)
                 };
                 let line = Reply::Waiting {
                     id,
@@ -4131,9 +4206,14 @@ impl Shared {
             principal,
             now,
         );
-        // A stop the runner could not enforce is named on the run's own row while it runs.
+        // A stop the runner could not enforce, and what still keeps the slot once the main
+        // program ended, are named on the run's own row while it runs.
         for row in &mut running {
-            if let Some(text) = inner.unenforced_text(row.id) {
+            let texts = [
+                inner.unenforced_text(row.id),
+                self.settling_text(&inner, row.id, true),
+            ];
+            for text in texts.into_iter().flatten() {
                 row.reason = Some(match row.reason.take() {
                     Some(reason) => format!("{reason}; {text}"),
                     None => text,
@@ -4175,10 +4255,13 @@ impl Shared {
             principal,
             now,
         );
+        // Each own queued run names why it waits, as its wait line does.
         for row in &mut queued {
-            if Some(row.id) == pending {
-                row.reason = Some(operator::pending_waits(&inner).to_string());
-            }
+            row.reason = if Some(row.id) == pending {
+                Some(operator::pending_waits(&inner).to_string())
+            } else {
+                self.queued_reason(&inner, row.id)
+            };
         }
         // A run whose end went unrecorded and that keeps no claim holds no capacity, so it shows
         // with the finished runs, as the end its requester heard. Its store record has no end
@@ -4445,6 +4528,17 @@ fn schedule(shared: &Arc<Shared>) {
         shared.audit_gate_past_limit();
         // Before the job's look, so a leftover freed now lets a job that waits on it start.
         shared.free_leftovers(&mut inner);
+        // A run that runs long, or whose processes keep its slot after its main program ended,
+        // is told; a stop the config asks for then is asked with the lock let go, since the
+        // runner's cancel may report an end meanwhile.
+        let stops = shared.warn_overdue_at(&mut inner, unix_now());
+        if !stops.is_empty() {
+            drop(inner);
+            for id in stops {
+                shared.leftover_stop(id);
+            }
+            inner = shared.lock();
+        }
         // After the free, so a run freed now is not read; before the head's look, so a holder
         // past the bound is refused this tick.
         shared.bound_unowned_outputs(&mut inner);
@@ -4717,6 +4811,14 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
                 .unwrap_or_else(|e| shared.error_reply("list", &e)),
             Err(reply) => reply,
         },
+        Op::Stop { from, id } => match shared.authorize_from("stop", &from, conn) {
+            Ok(principal) => shared.lane_stop(&principal, id, conn),
+            Err(reply) => reply,
+        },
+        Op::Warnings { from } => match shared.authorize_from("warnings", &from, conn) {
+            Ok(principal) => shared.warnings(&principal),
+            Err(reply) => reply,
+        },
         Op::Notices { from } => match shared.authorize_from("notices", &from, conn) {
             Ok(principal) => shared
                 .notices(&principal)
@@ -4774,6 +4876,7 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
             action,
             id,
             reason,
+            pid,
         } => {
             let ask = operator_act::Ask {
                 credential: &credential,
@@ -4781,6 +4884,7 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
                 action,
                 id,
                 reason: &reason,
+                pid,
             };
             shared.operator_act(&ask, conn)
         }
@@ -5353,6 +5457,8 @@ mod leftover_tick_tests;
 // tests' setups.
 #[cfg(test)]
 mod operator_act_tests;
+#[cfg(test)]
+mod overdue_tests;
 
 // Every slot lost to claims no end freed, over the admission tests' harness.
 #[cfg(test)]
