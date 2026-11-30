@@ -73,7 +73,6 @@ domain glossary cards, and one constraint:
 Each returns: the interface (types, functions, invariants, order, errors); a caller's example;
 what hides behind the seam; the dependency plan and adapters; where leverage is high and thin.
 Present each design in turn, compare them by depth, locality and seam placement, and give a firm
-recommendation, a hybrid if parts combine well, as "plan: frame choices from the consumer
-contract" asks.
+recommendation, a hybrid if parts combine well.
 
 Adapted from "codebase-design" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.
