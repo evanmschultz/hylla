@@ -6,7 +6,7 @@ use std::fmt;
 use std::ops::Range;
 
 /// The line that opens the section. It says who writes what follows.
-pub const BEGIN: &str = "<!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->";
+pub const BEGIN: &str = "<!-- constitution:shared:begin. Written by cargo xtask constitution install from .hylla/constitutions.json. Edit the JSON, never these lines. -->";
 /// The line that closes the section.
 pub const END: &str = "<!-- constitution:shared:end -->";
 
