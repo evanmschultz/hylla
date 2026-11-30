@@ -9,25 +9,21 @@ Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stag
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
 (diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
 spawn clauses, the effect-level compare defined below, and the independent check stage.
-**PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
-hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
-§2.1 must report `GATE_RESULT: PASS` on a still, clean tree first, and CI is then pinned to that exact
-SHA and watched. Work reaches main through ONE pull request per landing batch, never a direct push
-(DL-675): CI on it runs only what its changed paths need, and it merges only when green.
-`land.py pr` pushes only the batch branch `land/<sha12>`, with `--no-verify`, because the pre-push
-hook's container run is retired (DL-436 item 2, DL-440 item 3); nothing pushes main directly. **A push never goes out on
-a red or unrun local gate.** Every other outward or destructive action still asks.
+**PUSH IS STANDING-AUTHORIZED.** The orchestrator pushes without asking each time. The gate is
+what gates a push, not a permission prompt. How work lands, and the proof it needs, is in
+AGENTS.md, "Git and worktrees". Hosted CI holds no merge. Nothing pushes main directly. **A push
+never goes out on a red or unrun local gate.** Every other outward or destructive action still asks.
 Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
 
 **A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED. CLEAN IT UP (dev-ruled 2026-09-10).** Each unit of work
-gets its OWN branch; when the work is done the branch is MERGED and then DELETED, along with its
-worktree. **You create one when you need it and you delete it when the work is merged** — there is no
+gets its OWN branch; when the work is done the branch is MERGED and then DELETED. Its worktree is
+a standing slot that the next branch reuses (AGENTS.md, "Git and worktrees"). **You create one when you need it and you delete it when the work is merged** — there is no
 third state, and "keep it, we might want a branch later" is not a reason. **WHY, and this is the whole
 argument:** someone starting new work CANNOT KNOW what other open branches exist or what they
 were for, so kept-around branches accumulate into a mess that silently misleads the next person. A
-stale branch is not a resource, it is a question nobody can answer. Minting a fresh branch and
-worktree costs two commands; leaving trash costs every future reader. *Broken if: a branch surviving
+stale branch is not a resource, it is a question nobody can answer. Cutting a fresh branch costs
+one `lane cut`; leaving trash costs every future reader. *Broken if: a branch surviving
 its work's completion; a `git branch` listing an entry no live lane claims.*
 
 **`.githooks/pre-commit` refuses one thing: a non-merge commit made directly on the default
@@ -63,7 +59,7 @@ contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ig
 **Freshness:**
 - **Every move of HEAD rebuilds that checkout's graph in the background**: commit, merge, rebase
   and branch switch, through the blocks `lanes.py hooks install` writes (`lanegraph.py
-  rebuild-bg`, a full `graphify update .`). `land.py` rebuilds main itself, waited for.
+  rebuild-bg`, a full `graphify update .`).
 - **A query is refused until its graph is built at its checkout's HEAD** (`graph_query_guard.py`,
   the orchestrator included). The CLI names the graph with `--graph <absolute
   checkout>/graphify-out/graph.json`; MCP calls pass `project_path=<absolute checkout>`. A bare

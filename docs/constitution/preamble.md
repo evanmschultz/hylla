@@ -164,7 +164,7 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 5. Hosted CI's one schedule is the daily dependency scan; no Python scheduled-run helper remains.
 Scheduled advisory review, coverage and browser duties, and delivery of their failures, remain owed. Check their current
 board work and recorded evidence; no run or unreadable evidence never means "all clear".
-6. Before merge, require the canonical local recipe's exact-head PASS and the distinct
-`cargo xtask ci-job changed --base origin/main` completion receipt (gate.md, "2.1 Pre-push gate recipe"). No hosted check supplies
-or replaces either proof. Check active settings separately; automation deletion does not establish
+6. Before merge, require the exact-head `cargo xtask ci-job changed --base origin/main`
+completion receipt (gate.md, "2.1 Pre-push gate recipe"). No hosted check supplies or replaces
+it. Check active settings separately; automation deletion does not establish
 which hooks a running session uses.
