@@ -40,7 +40,7 @@ cargo xtask size    # the size report alone: hylla-cli built in release mode wit
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
-Machine-specific paths live in AGENTS.md "This Mac: build folders and heavy runs", never here.
+Machine-specific paths live in `.hylla/MACHINE.md` (untracked), never here.
 
 ## Remaining hooks and local tooling
 
@@ -1020,4 +1020,3 @@ ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents
 
 Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —
 rerun that partition outside the sandbox for the authoritative result.
-
