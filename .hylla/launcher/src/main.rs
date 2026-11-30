@@ -42,7 +42,7 @@ struct Cli {
 /// Everything `new` may be told; only the name and the role are needed.
 #[derive(clap::Args, Clone)]
 struct NewOpts {
-    /// The checkout holding constitutions/hylla.json. Default: the repo this is run in.
+    /// The checkout holding .hylla/constitutions.json. Default: the repo this is run in.
     #[arg(long)]
     source: Option<PathBuf>,
     /// Copied once to the agent's records as declared-settings.json, which you edit from then

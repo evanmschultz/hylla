@@ -534,9 +534,9 @@ fn board_export_writes_the_approved_document_and_matches_board_install() {
         fs::read(root.join(".claude/settings.json")).unwrap(),
         prior_settings
     );
-    assert!(!root.join("constitutions/hylla.tmp-export").exists());
+    assert!(!root.join(".hylla/constitutions.tmp-export").exists());
     let doc: Value =
-        serde_json::from_slice(&fs::read(root.join("constitutions/hylla.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(root.join(".hylla/constitutions.json")).unwrap()).unwrap();
     assert_eq!(doc["constitutions"][0]["rules"][0]["body"], SHARED_BODY);
     assert_eq!(doc["constitutions"][1]["rules"][0]["body"], ROLE_BODY);
     assert_eq!(doc["skills"][0]["rules"][0]["body"], SKILL_BODY);
@@ -642,7 +642,7 @@ fn board_skill_disable_model_invocation_survives_export_and_matches_legacy_insta
         assert!(out.status.success(), "export {flag:?}: {}", text(&out));
         assert!(!root.join(".claude").exists());
         let doc: Value =
-            serde_json::from_slice(&fs::read(root.join("constitutions/hylla.json")).unwrap())
+            serde_json::from_slice(&fs::read(root.join(".hylla/constitutions.json")).unwrap())
                 .unwrap();
         if flag == Some(true) {
             assert_eq!(doc["skills"][0]["disable_model_invocation"], true);
@@ -699,7 +699,7 @@ fn board_skill_invalid_disable_model_invocation_refuses_without_partial_output()
         for exporting in [false, true] {
             let (_dir, root) = checkout();
             let transport = declaration(&root, &wire);
-            let target = root.join("constitutions/hylla.json");
+            let target = root.join(".hylla/constitutions.json");
             if exporting {
                 fs::write(&target, b"existing export must survive").unwrap();
             }
@@ -723,7 +723,7 @@ fn board_skill_invalid_disable_model_invocation_refuses_without_partial_output()
             assert_eq!(fs::read(settings).unwrap(), sentinel);
             assert!(!root.join(".claude/constitution").exists());
             assert!(!root.join(".claude/skills").exists());
-            assert!(!root.join("constitutions/hylla.tmp-export").exists());
+            assert!(!root.join(".hylla/constitutions.tmp-export").exists());
             if exporting {
                 assert_eq!(fs::read(target).unwrap(), b"existing export must survive");
             } else {
@@ -742,7 +742,7 @@ fn board_export_drift_refuses_before_publishing_or_replacing_document() {
         (true, "approval"),
     ] {
         let (_dir, root) = checkout();
-        let target = root.join("constitutions/hylla.json");
+        let target = root.join(".hylla/constitutions.json");
         if existing {
             fs::write(&target, b"existing document must survive").unwrap();
         }
@@ -768,7 +768,7 @@ fn board_export_drift_refuses_before_publishing_or_replacing_document() {
             "approval" => assert_eq!(witness["approval"]["entry"]["body"], "revoked"),
             _ => unreachable!(),
         }
-        assert!(!root.join("constitutions/hylla.tmp-export").exists());
+        assert!(!root.join(".hylla/constitutions.tmp-export").exists());
         if existing {
             assert_eq!(
                 fs::read(&target).unwrap(),
@@ -784,7 +784,7 @@ fn board_export_drift_refuses_before_publishing_or_replacing_document() {
 #[test]
 fn board_export_malformed_approval_preserves_existing_document() {
     let (_dir, root) = checkout();
-    let target = root.join("constitutions/hylla.json");
+    let target = root.join(".hylla/constitutions.json");
     fs::write(&target, b"original document").unwrap();
     let mut wire = board_wire();
     wire["approval"]["entry"]["body"] = json!("not an approval");
@@ -792,14 +792,14 @@ fn board_export_malformed_approval_preserves_existing_document() {
     let out = export(&root, &transport);
     refused(&out, "Approval(");
     assert_eq!(fs::read(target).unwrap(), b"original document");
-    assert!(!root.join("constitutions/hylla.tmp-export").exists());
+    assert!(!root.join(".hylla/constitutions.tmp-export").exists());
 }
 
 #[test]
 fn board_export_staging_failure_preserves_existing_document_and_staging_bytes() {
     let (_dir, root) = checkout();
-    let target = root.join("constitutions/hylla.json");
-    let staging = root.join("constitutions/hylla.tmp-export");
+    let target = root.join(".hylla/constitutions.json");
+    let staging = root.join(".hylla/constitutions.tmp-export");
     fs::write(&target, b"original document").unwrap();
     fs::write(&staging, b"another writer owns this").unwrap();
     let transport = declaration(&root, &board_wire());
@@ -811,7 +811,7 @@ fn board_export_staging_failure_preserves_existing_document_and_staging_bytes() 
 }
 
 fn install(root: &Path, declaration: &Path, answer: &str) -> std::process::Output {
-    assert!(!root.join("constitutions/hylla.json").exists());
+    assert!(!root.join(".hylla/constitutions.json").exists());
     xtask(
         root,
         &[
@@ -832,7 +832,7 @@ fn accepted(root: &Path, declaration: &Path) {
     let out = install(root, declaration, "yes\n");
     assert!(out.status.success(), "board-only install: {}", text(&out));
     assert!(
-        !root.join("constitutions/hylla.json").exists(),
+        !root.join(".hylla/constitutions.json").exists(),
         "board installation must not create legacy JSON"
     );
     for (path, body) in [
@@ -1263,7 +1263,7 @@ fn board_install_refuses_blank_and_non_string_notices_before_spawn_or_writes() {
             "spawned for {notice}"
         );
         assert!(!root.join(".claude").exists(), "wrote targets for {notice}");
-        assert!(!root.join("constitutions/hylla.json").exists());
+        assert!(!root.join(".hylla/constitutions.json").exists());
         assert_eq!(fs::read(&path).unwrap(), config.to_string().as_bytes());
         fs::write(&path, original).unwrap();
         accepted(&root, &path);
@@ -1530,7 +1530,7 @@ fn board_propose_mcp_counts_notice_at_exact_cap_and_refuses_before_publication()
         !root.join(".claude").exists(),
         "proposal installed live artifacts"
     );
-    assert!(!root.join("constitutions/hylla.json").exists());
+    assert!(!root.join(".hylla/constitutions.json").exists());
 }
 
 #[test]
@@ -1855,7 +1855,7 @@ fn board_install_missing_or_wrong_author_approval_writes_no_targets() {
             !root.join(".claude").exists(),
             "invalid approval wrote targets"
         );
-        assert!(!root.join("constitutions/hylla.json").exists());
+        assert!(!root.join(".hylla/constitutions.json").exists());
     }
 }
 
