@@ -1600,10 +1600,15 @@ mod tests {
     /// `nodes`/`edges` streams are opened. Used to prove the F1 poll marker
     /// `graph_head` stays O(1): it must route to `Storage::graph_head` and
     /// never open a node/edge drain.
+    ///
+    /// Built with [`DrainSpy::refusing_node_reads`], its node reads and node
+    /// counts answer `ArtifactNotFound` instead, so a caller's error mapping
+    /// can be checked against a real storage refusal.
     struct DrainSpy {
         inner: Arc<dyn Storage>,
         node_streams: AtomicUsize,
         edge_streams: AtomicUsize,
+        refuse_node_reads: Option<ArtifactRef>,
     }
 
     impl DrainSpy {
@@ -1612,6 +1617,13 @@ mod tests {
                 inner,
                 node_streams: AtomicUsize::new(0),
                 edge_streams: AtomicUsize::new(0),
+                refuse_node_reads: None,
+            }
+        }
+        fn refusing_node_reads(inner: Arc<dyn Storage>, artifact: ArtifactRef) -> Self {
+            Self {
+                refuse_node_reads: Some(artifact),
+                ..Self::new(inner)
             }
         }
         fn node_streams(&self) -> usize {
@@ -1805,6 +1817,10 @@ mod tests {
         }
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
             self.node_streams.fetch_add(1, Ordering::SeqCst);
+            if let Some(artifact) = &self.refuse_node_reads {
+                let refusal = StorageError::ArtifactNotFound(artifact.clone());
+                return futures::stream::once(async move { Err(refusal) }).boxed();
+            }
             self.inner.nodes(q)
         }
         async fn nodes_page(
@@ -1837,6 +1853,9 @@ mod tests {
             &self,
             q: NodeQuery,
         ) -> Result<Vec<hylla_storage::NodeKindCount>, StorageError> {
+            if let Some(artifact) = &self.refuse_node_reads {
+                return Err(StorageError::ArtifactNotFound(artifact.clone()));
+            }
             self.inner.node_counts(q).await
         }
         async fn edge_counts(
@@ -2965,6 +2984,24 @@ mod tests {
             .expect("enrichment_coverage");
         assert_eq!(coverage.total_nodes, 0);
         assert_eq!(coverage.coverage_ratio, 0.0);
+    }
+
+    /// A storage refusal under the coverage count stays a storage error, so
+    /// an unknown artifact answers 404, never a 500 that reads as a server fault.
+    #[tokio::test]
+    async fn enrichment_coverage_keeps_a_storage_refusal_a_storage_error() {
+        let artifact = artifact();
+        let spy = DrainSpy::refusing_node_reads(store().await, artifact.clone());
+        let api = LiveFeApi::new(Arc::new(spy));
+        let error = api
+            .enrichment_coverage(artifact.clone())
+            .await
+            .expect_err("the store refused the read");
+        assert!(
+            matches!(&error, FeError::Storage(StorageError::ArtifactNotFound(missing)) if *missing == artifact),
+            "enrichment_coverage changed the storage error's variant: {error:?}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
     }
 
     /// The picker's two counts are aggregates: neither reads a node row body,

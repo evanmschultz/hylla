@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use hylla_model::{ConfidenceTier, EdgeQuery, NodeQuery, Scope, SnapshotPredicate};
-use hylla_storage::Storage;
+use hylla_storage::{Storage, StorageError};
 use serde::{Deserialize, Serialize};
 
 use crate::SearchError;
@@ -113,11 +113,13 @@ impl EnrichmentCounts {
 /// [`hylla_storage::Storage::node_counts`].
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from the count.
+/// The count's own [`StorageError`], unwrapped: the count is the only
+/// source of failure, so a caller branches on the storage variant (an unknown
+/// artifact stays `ArtifactNotFound`) with no search error around it.
 pub async fn enrichment_coverage(
     storage: &dyn Storage,
     scope: Scope,
-) -> Result<EnrichmentCounts, SearchError> {
+) -> Result<EnrichmentCounts, StorageError> {
     let node_counts = storage
         .node_counts(NodeQuery {
             scope: Some(scope),
