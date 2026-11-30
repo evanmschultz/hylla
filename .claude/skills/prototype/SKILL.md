@@ -67,7 +67,7 @@ recommendation. Add actions, scenarios or variants when he asks.
 
 **prototype: capture the verdict, then clean up.**
 Write the question and the verdict as the card's outcome. Attach the logic file, or screenshots of
-each UI variant. Build the chosen design properly with the build skill: the logic module is the
+each UI variant. Build the chosen design properly: the logic module is the
 reference for the real version in its core home; the winning variant is rewritten, not promoted.
 Then remove the prototype's files, scratch store and switcher.
 
