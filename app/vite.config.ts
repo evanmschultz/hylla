@@ -99,6 +99,14 @@ const DESKTOP_LINK_SPECS = ["src/**/*.desktop-link.test.ts"];
  * names in `HYLLA_PHONE_MARKUP_BRIDGE`; gated as the desktop-link project is.
  */
 const PHONE_MARKUP_SPECS = ["src/**/*.phone-markup.test.ts"];
+/**
+ * Specs that start real Node and Playwright programs: a Playwright start takes
+ * seconds, which a busy unit run stretches past any unit limit. Their project
+ * exists only under `HYLLA_VITEST_REAL_PROGRAMS=1`, which the gate sets for
+ * the one run that runs them alone, after the unit run; the unit run never
+ * meets them.
+ */
+const REAL_PROGRAM_SPECS = ["tests/page-server-leaves-nothing.test.ts"];
 // `.stryker/` holds Stryker's backup copy of every spec while a mutation run
 // works in place; run from there, a spec's relative paths point nowhere.
 const SPEC_EXCLUDE = [
@@ -185,7 +193,7 @@ export default defineConfig(
     test: {
       exclude: SPEC_EXCLUDE,
       // A run outside the gate takes 4 workers, so it leaves the gate the
-      // rest of the machine (DL-771). XTASK_VITEST_WORKERS is the one knob: a
+      // rest of the machine. XTASK_VITEST_WORKERS is the one knob: a
       // count or a share ("100%" in the gate). Each project inherits this, and
       // vitest ranks a project's own value above `--maxWorkers`, so the flag
       // never reaches a project. Each Stryker runner takes one worker, as its
@@ -207,6 +215,7 @@ export default defineConfig(
               ...PHONE_SPECS,
               ...DESKTOP_LINK_SPECS,
               ...PHONE_MARKUP_SPECS,
+              ...REAL_PROGRAM_SPECS,
               // The cleanup wrapper runs this whole suite under its Node config.
               "tests/page-server.test.ts",
             ],
@@ -264,6 +273,22 @@ export default defineConfig(
                   // Its Rust test serves one real bridge and drives it one
                   // spec at a time, as desktop-link does.
                   fileParallelism: false,
+                },
+              } satisfies TestProjectInlineConfiguration,
+            ]
+          : []),
+        ...(process.env.HYLLA_VITEST_REAL_PROGRAMS === "1"
+          ? [
+              {
+                extends: true,
+                test: {
+                  name: "real-programs",
+                  include: REAL_PROGRAM_SPECS,
+                  environment: "node",
+                  // One real program at a time, on one worker: none waits
+                  // behind another's start.
+                  fileParallelism: false,
+                  maxWorkers: 1,
                 },
               } satisfies TestProjectInlineConfiguration,
             ]

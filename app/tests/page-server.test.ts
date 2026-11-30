@@ -10,9 +10,18 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { FixtureBoundExpired } from "./fixture-bound";
 import { nestedEnv } from "./nested-runner";
 
 const app = path.resolve(import.meta.dirname, "..");
+
+/**
+ * A real Playwright run's own bound. Starting Playwright takes seconds, past
+ * vitest's 5 s default, so the two tests that start one take a limit above
+ * this bound: a stalled run ends at the bound and says so as a timeout.
+ */
+const PLAYWRIGHT_RUN_MS = 30_000;
+const PLAYWRIGHT_TEST_MS = PLAYWRIGHT_RUN_MS + 10_000;
 
 /** The folders this test made, removed when it ends, passed or failed. */
 const made: string[] = [];
@@ -51,9 +60,13 @@ function run(control: "healthy" | "exit") {
         PAGE_SERVER_CONTROL: control,
       },
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PLAYWRIGHT_RUN_MS,
     },
   );
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
+    throw new FixtureBoundExpired(
+      `the ${control} Playwright run passed its ${PLAYWRIGHT_RUN_MS} ms bound\n${result.stdout}\n${result.stderr}`,
+    );
   expect(result.error, `${result.stdout}\n${result.stderr}`).toBeUndefined();
   return { result, report, cause };
 }
@@ -74,35 +87,39 @@ function owner(mode: string, failure: string) {
   return result;
 }
 
-it("stops a real Playwright run when its page server exits", () => {
-  const { result, report, cause } = run("exit");
-  expect(result.status).not.toBe(0);
-  const failure = JSON.parse(readFileSync(cause, "utf8"));
-  expect(failure.code).toBe(23);
-  expect(failure.message).toBe(
-    "page server aborted: abort: controlled page-server failure",
-  );
-  expect(failure.stderr).toContain("diagnostic tail");
-  expect(failure.stderr).toMatch(/FINAL_DIAGNOSTIC\n$/);
-  expect(result.stderr).toContain("abort: controlled page-server failure");
-  // The runner read the file and stopped itself.
-  expect(result.stderr).toContain(
-    "stopping the run: page server aborted: abort: controlled page-server failure",
-  );
-  expect(result.stdout).toContain(
-    `[page-server] Node ${process.version}: ${process.execPath}`,
-  );
-  expect(failure.stderrTailBytes).toBe(16_384);
-  expect(Buffer.byteLength(failure.stderr)).toBeLessThanOrEqual(16_384);
-  expect(failure.runtime).toEqual({
-    executable: process.execPath,
-    version: process.version,
-  });
-  const output = readFileSync(report, "utf8");
-  expect(output).not.toContain("LATER_SPEC_STARTED_AFTER_PAGE_SERVER_EXIT");
-  const later = JSON.parse(output).suites[0].specs[1].tests[0];
-  expect(later.results).toEqual([]);
-});
+it(
+  "stops a real Playwright run when its page server exits",
+  () => {
+    const { result, report, cause } = run("exit");
+    expect(result.status).not.toBe(0);
+    const failure = JSON.parse(readFileSync(cause, "utf8"));
+    expect(failure.code).toBe(23);
+    expect(failure.message).toBe(
+      "page server aborted: abort: controlled page-server failure",
+    );
+    expect(failure.stderr).toContain("diagnostic tail");
+    expect(failure.stderr).toMatch(/FINAL_DIAGNOSTIC\n$/);
+    expect(result.stderr).toContain("abort: controlled page-server failure");
+    // The runner read the file and stopped itself.
+    expect(result.stderr).toContain(
+      "stopping the run: page server aborted: abort: controlled page-server failure",
+    );
+    expect(result.stdout).toContain(
+      `[page-server] Node ${process.version}: ${process.execPath}`,
+    );
+    expect(failure.stderrTailBytes).toBe(16_384);
+    expect(Buffer.byteLength(failure.stderr)).toBeLessThanOrEqual(16_384);
+    expect(failure.runtime).toEqual({
+      executable: process.execPath,
+      version: process.version,
+    });
+    const output = readFileSync(report, "utf8");
+    expect(output).not.toContain("LATER_SPEC_STARTED_AFTER_PAGE_SERVER_EXIT");
+    const later = JSON.parse(output).suites[0].specs[1].tests[0];
+    expect(later.results).toEqual([]);
+  },
+  PLAYWRIGHT_TEST_MS,
+);
 
 it.each([
   "exit",
@@ -249,9 +266,13 @@ it("forwards complete stderr and keeps the final diagnostic bytes after a split 
   expect(failure.stderr).toBe(`${"x".repeat(16371)}FINAL_MARKER\n`);
 });
 
-it("does not call normal Playwright teardown a page-server failure", () => {
-  const { result, report, cause } = run("healthy");
-  expect(result.status, result.stderr).toBe(0);
-  expect(existsSync(cause)).toBe(false);
-  expect(JSON.parse(readFileSync(report, "utf8")).stats.expected).toBe(2);
-});
+it(
+  "does not call normal Playwright teardown a page-server failure",
+  () => {
+    const { result, report, cause } = run("healthy");
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(cause)).toBe(false);
+    expect(JSON.parse(readFileSync(report, "utf8")).stats.expected).toBe(2);
+  },
+  PLAYWRIGHT_TEST_MS,
+);
