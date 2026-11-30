@@ -948,7 +948,8 @@ host is a NAMED SKIP.
   `xtask/src/ci_job.rs`. The scan is cheap, and a new advisory can fail it on an unchanged tree.
 - `all`, `changed` and `release-check` stop at the first failed job. The summary names each later
   job NOT RUN, never PASS or SKIP, and the run fails with no receipt. `--keep-going` runs every job
-  and reports every red.
+  and reports every red, except after a red first step or a red quick job (`deps-security`, `lint`,
+  `frontend-static`): then nothing more runs.
 - Each summary line starts with its verdict word, then the job's wall time (`reused` for a reused
   job), then the job. The run's total and its 8 slowest steps follow; `step done:` lines mark each
   step's end in the live log (`xtask/src/job_times.rs`).
