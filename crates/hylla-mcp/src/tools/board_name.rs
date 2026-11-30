@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
-use crate::tools::card::CardToolError;
+use crate::tools::card::{CardToolError, SIGHT_TRIES, sight_kept_changing};
 
 /// Why a name was not taken off the board. Nothing was removed on any of these.
 #[derive(Debug, thiserror::Error)]
@@ -216,56 +216,82 @@ impl HyllaServer {
     /// Who runs now, through the core's read, under this serve's sight, with only what
     /// [`AGENTS_DETAIL`] gives. Writes nothing and claims no name.
     pub(crate) async fn run_board_agents(&self) -> Result<BoardAgentsOutput, CardToolError> {
+        self.board_agents_after_sight(|| async {}).await
+    }
+
+    /// [`run_board_agents`](Self::run_board_agents), with `between` run in each try, after
+    /// its read of the caller's sight and before the rows it judges are read: where a column
+    /// can turn private unseen by that sight. The rows go out only when the sight read after
+    /// them is the same, so a column turned private in between hands nothing of its cards over.
+    pub(super) async fn board_agents_after_sight<F, Fut>(
+        &self,
+        between: F,
+    ) -> Result<BoardAgentsOutput, CardToolError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         const TOOL: &str = "hylla_board_agents";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let settings = self
             .settings_db()
             .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
-        let sight = self.sight(TOOL).await?;
-        let read = hylla_work::agents_running(
-            work,
-            settings,
-            &sight,
-            AGENTS_DETAIL,
-            hylla_work::send_locks(self.board_sessions_dir.as_deref()),
-        )
-        .await
-        .map_err(|source| CardToolError::agents_running(TOOL, source))?;
-        Ok(BoardAgentsOutput {
-            running: read
-                .running
-                .into_iter()
-                .map(|running| AgentRunningDto {
-                    name: running.name,
-                    agent: running.agent.map(|agent| AgentHoldingDto {
-                        short_id: agent.short_id,
-                        type_name: agent.type_name,
-                        state: agent.state.as_str().to_owned(),
-                        terminal: agent.terminal,
-                    }),
-                    work: running.work.map(|row| RowHeldDto {
-                        assignment_id: row.assignment.map(|id| id.as_str().to_owned()),
-                        card_key: row.card_key,
-                        card_title: row.card_title,
-                        duty: row.duty,
-                        state: row.state,
-                        rank: row.rank,
-                    }),
-                })
-                .collect(),
-            unread: read
-                .unread
-                .map(|_| hylla_work::AGENTS_UNREAD_NOTE.to_owned()),
-            queue_declared: read.queue_declared,
-            pinned: hylla_work::PINNED_NOT_LISTED.to_owned(),
-            withheld: read
-                .detail
-                .withheld()
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-        })
+        for _ in 0..SIGHT_TRIES {
+            let sight = self.sight(TOOL).await?;
+            between().await;
+            let read = hylla_work::agents_running(
+                work,
+                settings,
+                &sight,
+                AGENTS_DETAIL,
+                hylla_work::send_locks(self.board_sessions_dir.as_deref()),
+            )
+            .await
+            .map_err(|source| CardToolError::agents_running(TOOL, source))?;
+            if self.sight(TOOL).await? == sight {
+                return Ok(agents_output(read));
+            }
+        }
+        Err(sight_kept_changing(TOOL))
+    }
+}
+
+/// The list as the tool answers it, from a read whose sight stood.
+fn agents_output(read: hylla_work::AgentsRunning) -> BoardAgentsOutput {
+    BoardAgentsOutput {
+        running: read
+            .running
+            .into_iter()
+            .map(|running| AgentRunningDto {
+                name: running.name,
+                agent: running.agent.map(|agent| AgentHoldingDto {
+                    short_id: agent.short_id,
+                    type_name: agent.type_name,
+                    state: agent.state.as_str().to_owned(),
+                    terminal: agent.terminal,
+                }),
+                work: running.work.map(|row| RowHeldDto {
+                    assignment_id: row.assignment.map(|id| id.as_str().to_owned()),
+                    card_key: row.card_key,
+                    card_title: row.card_title,
+                    duty: row.duty,
+                    state: row.state,
+                    rank: row.rank,
+                }),
+            })
+            .collect(),
+        unread: read
+            .unread
+            .map(|_| hylla_work::AGENTS_UNREAD_NOTE.to_owned()),
+        queue_declared: read.queue_declared,
+        pinned: hylla_work::PINNED_NOT_LISTED.to_owned(),
+        withheld: read
+            .detail
+            .withheld()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
     }
 }
 

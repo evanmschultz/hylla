@@ -304,7 +304,7 @@ pub(crate) enum CardToolError {
     WorkNotConfigured { tool: &'static str },
     /// Mixed settings inputs cannot certify a pending page, and a queue read
     /// whose columns kept changing has no rows judged by a sight read after them.
-    #[error("delivery settings changed during this read; ask again")]
+    #[error("delivery settings or private columns changed during this read; ask again")]
     DeliverySettingsChanged,
     /// The serve carries no card pin, so no call can prove which card it owns.
     #[error("`{tool}` refused: this serve is not pinned to a card")]
@@ -1145,7 +1145,19 @@ impl CardToolError {
 
 /// How many times a queue read is made before it refuses, each one after the
 /// first because the person's columns changed during the one before.
-const SIGHT_TRIES: usize = 3;
+pub(crate) const SIGHT_TRIES: usize = 3;
+
+/// The refusal of a read whose every one of its [`SIGHT_TRIES`] had the person's
+/// columns change under it, logged with the tool and the try count only: no card
+/// key or text.
+pub(crate) fn sight_kept_changing(tool: &'static str) -> CardToolError {
+    tracing::warn!(
+        tool,
+        tries = SIGHT_TRIES,
+        "a read refused: the person's columns changed on every try"
+    );
+    CardToolError::DeliverySettingsChanged
+}
 
 /// What one queue call goes by, read once so a read or write and its answer
 /// agree on who may see what.
@@ -7563,7 +7575,7 @@ impl HyllaServer {
                 return Ok(answer);
             }
         }
-        Err(CardToolError::DeliverySettingsChanged)
+        Err(sight_kept_changing(TOOL))
     }
 
     /// Every queue defect the orchestrator can see, without a cap. Writes nothing
@@ -7640,7 +7652,7 @@ impl HyllaServer {
                 });
             }
         }
-        Err(CardToolError::DeliverySettingsChanged)
+        Err(sight_kept_changing(TOOL))
     }
 
     /// The whole queue as the orchestrator can see it, a row per duty. Writes
@@ -7694,7 +7706,7 @@ impl HyllaServer {
             }
         }
         let Some((declared, page)) = read else {
-            return Err(CardToolError::DeliverySettingsChanged);
+            return Err(sight_kept_changing(TOOL));
         };
         let current =
             |name: Option<String>| name.map(|name| declared.names.current(&name).to_owned());
@@ -7765,7 +7777,7 @@ impl HyllaServer {
                 return Ok(answer);
             }
         }
-        Err(CardToolError::DeliverySettingsChanged)
+        Err(sight_kept_changing(TOOL))
     }
 
     /// This serve's agent says where its assignment stands.

@@ -909,7 +909,7 @@ impl World {
 }
 
 /// A file attached to a card in a column that is the person's alone reads as unseen to an agent,
-/// wherever the link to it is written: the read asks the one access check of the file's own card
+/// wherever the link to it is written: the read asks the one access check of the file's own card.
 /// No write makes such a link from another card today, so the stored link is handed to the read as
 /// a visible item would carry it.
 #[tokio::test]

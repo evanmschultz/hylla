@@ -347,7 +347,8 @@ pub(crate) enum BoardSearchToolError {
     },
     /// A storage refusal that lost a race on the board's own write, or a search
     /// whose every try had the person's columns change under it. It holds no id
-    /// and no row text; the log has a storage refusal's detail.
+    /// and no row text; the log has a storage refusal's detail, or the tool and
+    /// its try count.
     #[error("`{TOOL}` failed: {}", DRIFT_TO_AN_AGENT)]
     LostRace,
     /// A storage refusal no read cures. It holds no id and no row text; the log
@@ -780,6 +781,11 @@ impl HyllaServer {
             }
             withheld = now;
         }
+        tracing::warn!(
+            tool = TOOL,
+            tries = COLUMN_TRIES,
+            "a board search refused: the person's columns changed on every try"
+        );
         Err(BoardSearchToolError::LostRace)
     }
 

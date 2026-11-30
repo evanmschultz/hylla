@@ -391,10 +391,93 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
                 }
             } else {
                 assert!(text.contains(control), "{route}, the control: {text}");
+                // The row's scope is in these two replies, so its absence above is a real check.
+                if matches!(route, "hylla_board_next" | "hylla_board_available") {
+                    assert!(
+                        text.contains("SECRET-scope"),
+                        "{route}, the control: {text}"
+                    );
+                }
             }
         }
     }
     assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+/// A column turned private after `hylla_board_agents` read its sight, and before it
+/// read the rows, names no card of that column: the agent on it is listed, and nothing
+/// of its card leaves the reply. The same call with no change names the card.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_column_made_private_during_an_agents_read_hides_its_card() {
+    for hide in [false, true] {
+        let board = Board::new().await;
+        let on = board.card("HUSH-card", "ready").await;
+        let row = board
+            .assign(&on, Some("HUSH-duty"), "b-x", Vec::new(), None)
+            .await;
+        // The list names only the row an agent is on now: one it started.
+        let queue = shipped_board_queue().expect("the seed");
+        let sight = Sight::new(Reader::Agent, BTreeSet::new());
+        let names = no_aliases();
+        let started = queue
+            .states
+            .iter()
+            .find(|state| state.means == QueueStateMeans::Active)
+            .expect("declared")
+            .name
+            .clone();
+        let rules = QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+        };
+        board
+            .work()
+            .await
+            .assignment_report(
+                "b-x",
+                &row.id,
+                row.version,
+                &started,
+                None,
+                rules,
+                &limits(),
+            )
+            .await
+            .expect("started");
+        let settings = board.settings().await;
+        settings
+            .board_identity_bind("b-x", "u-b-x")
+            .await
+            .expect("bound");
+        let serve = board
+            .serve_as("b-x", Some("b-x"))
+            .await
+            .with_board_sessions_dir(board.dir.path().to_owned());
+        let ran = std::cell::Cell::new(false);
+        let listed = serve
+            .board_agents_after_sight(|| async {
+                ran.set(true);
+                if hide {
+                    settings
+                        .board_column_set_private("ready", true)
+                        .await
+                        .expect("private");
+                }
+            })
+            .await
+            .expect("listed");
+        assert!(ran.get(), "hide {hide}: the read reached its rows");
+        let text = serde_json::to_string(&listed).expect("json");
+        let names: Vec<&str> = listed.running.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["b-x"], "hide {hide}, the control: {text}");
+        if hide {
+            assert!(!text.contains("HUSH-"), "a private card was named: {text}");
+        } else {
+            assert!(text.contains("HUSH-card"), "the control: {text}");
+        }
+    }
 }
 
 /// A queue read whose every try has the person's columns change under it stops
