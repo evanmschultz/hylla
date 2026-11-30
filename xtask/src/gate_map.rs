@@ -4190,7 +4190,9 @@ GATE_FAILURES=''
     #[test]
     fn the_github_jobs_are_the_workflows_jobs() {
         let yml = std::fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
-        let (_, jobs) = yml.split_once("\njobs:\n").expect("ci.yml has a jobs: block");
+        let (_, jobs) = yml
+            .split_once("\njobs:\n")
+            .expect("ci.yml has a jobs: block");
         let ids: BTreeSet<&str> = jobs
             .lines()
             .filter(|l| l.starts_with("    ") && !l.starts_with("     ") && l.ends_with(':'))
@@ -4200,8 +4202,14 @@ GATE_FAILURES=''
         assert_eq!(ids, named, "the jobs in ci.yml against GITHUB_JOBS");
         let mapped: BTreeSet<&str> = mapped_jobs().into_iter().collect();
         for (job, mirrors, _) in GITHUB_JOBS {
-            assert!(ci_job::job(mirrors).is_some(), "{job} mirrors no ci-job job {mirrors}");
-            assert!(!mapped.contains(job), "{job} is a GitHub job the map selects");
+            assert!(
+                ci_job::job(mirrors).is_some(),
+                "{job} mirrors no ci-job job {mirrors}"
+            );
+            assert!(
+                !mapped.contains(job),
+                "{job} is a GitHub job the map selects"
+            );
         }
     }
 
