@@ -4,8 +4,8 @@
 //! # The config
 //!
 //! An operator is a requester bound to no worktree. `[operators.<name>]` names the session and
-//! the card its notices go to, as `[notices.<holder>]` does for a holder, and the file issuer makes
-//! it a secret file as it does for a holder. A name is a holder or an operator, never both.
+//! the card its notices go to, and the file issuer makes it a secret file. A lane is known by its
+//! own folder instead, and no lane may have an operator's name.
 //!
 //! `[operator_jobs.<name>]` declares one job whole:
 //!
@@ -64,8 +64,9 @@
 //! # A request
 //!
 //! A request carries the job's name, the requester's name and a key, and nothing else: no folder,
-//! no argv, no environment. A name outside the job's requesters, another requester's credential,
-//! a holder's credential and a job that does not exist all get one denial, [`NO_SUCH_JOB`], so no
+//! no argv, no environment. Only an operator's credential asks; a lane has none. A name outside
+//! the job's requesters, another requester's credential, a credential that names no operator and a
+//! job that does not exist all get one denial, [`NO_SUCH_JOB`], so no
 //! answer tells which jobs or requesters exist. The same key is the same run, as for any submit.
 //! A request while a job waits to start, runs, or its hold is kept, or while its marker stands,
 //! is refused with [`JOB_BUSY`]; it is never queued.
@@ -623,11 +624,6 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
             return Err(format!(
                 "has the operator {name:?}, which is not 1 to 64 of [A-Za-z0-9._-] starting with \
                  no '-'"
-            ));
-        }
-        if config.holders.contains_key(name) {
-            return Err(format!(
-                "names {name:?} both a holder and an operator; a name is one or the other"
             ));
         }
         check_assignment(&format!("operators.{name}"), assignment)?;
@@ -1890,9 +1886,8 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         assert_eq!(gate.marker_wait_secs, DEFAULT_MARKER_WAIT_SECS);
         assert_eq!(gate.max_secs, Some(7200));
         assert_eq!(gate.env["CASCADE_SCRATCH_ROOT"], "/Volumes/HyllaGate");
-        assert_eq!(config.assignment("orch"), Some(&config.operators["orch"]));
-        assert_eq!(config.assignment("ada"), Some(&config.notices["ada"]));
-        assert_eq!(config.assignment("nobody"), None);
+        assert_eq!(config.assignment("orch"), config.operators["orch"]);
+        assert_eq!(config.assignment("wt-ada").card, config.lane_notice_card);
     }
 
     /// The nightly job is declared as the gate is: in the gate's checkout, under the gate's
@@ -2014,11 +2009,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
     }
 
     #[test]
-    fn a_requester_that_is_also_a_holder_is_refused() {
-        let ada = "\n[operators.ada]\nsession = \"s\"\ncard = \"c\"\n";
-        let text = format!("{}{ada}", operator_text());
-        let err = Config::parse(&text).unwrap_err();
-        assert!(err.contains("both a holder and an operator"), "{err}");
+    fn a_requester_not_in_operators_is_refused() {
         let text = with(r#"requesters = ["orch"]"#, r#"requesters = ["ada"]"#);
         let err = Config::parse(&text).unwrap_err();
         assert!(err.contains("not in [operators]"), "{err}");

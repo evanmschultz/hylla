@@ -67,6 +67,11 @@ pub const REPLY_UNSENT: &str =
     "the reply that handed it to the client failed to send; the write may have landed";
 /// The delivery reasons the outbox itself writes, which any requester may read.
 const FIXED_REASONS: [&str; 4] = [CLAIM_CUT_OFF, CLAIM_TIMED_OUT, SEND_CUT_OFF, REPLY_UNSENT];
+/// Why a notice of a run whose holder is no lane and no operator is failed: no session can look
+/// at, claim or receive it.
+pub const NO_OWNER: &str = "its run's holder is no lane and no operator, so no one can receive it";
+/// The file in the notices folder whose presence says [`Outbox::settle_no_owner`] already ran.
+const NO_OWNER_SETTLED: &str = "no-owner-settled";
 /// What a requester is shown of a delivery reason the outbox did not write itself and the
 /// requester's own client did not report: an adapter's or an older service's text may name paths.
 const REASON_WITHHELD: &str = "the operator's audit log has the detail";
@@ -261,9 +266,6 @@ impl RunNotices {
 pub struct Reconciled {
     /// The notices it recorded, which the outbox lacked.
     pub added: Vec<EventId>,
-    /// Runs with no grant whose holder has no notice assignment in the config, so they get no
-    /// notice.
-    pub unassigned: Vec<RunId>,
     /// Runs recorded with no submitting session or no store epoch, from before either was kept:
     /// no session could claim a notice of theirs, so they get none.
     pub unbound: Vec<RunId>,
@@ -522,6 +524,51 @@ impl Outbox {
         Ok(())
     }
 
+    /// Fails every pending or claimed notice of a run whose holder `known` does not know, with
+    /// [`NO_OWNER`], once per state folder: such a notice was made for a holder that no lane and
+    /// no operator now is, so nothing could ever take it. The service calls it right after it opens
+    /// the outbox, where [`Self::recover`] has already made every claim uncertain, since its client
+    /// may have written it; an uncertain, delivered or failed notice stays as it is. `None` when an
+    /// earlier open already ran it; otherwise each notice it failed, with its run's holder. The mark
+    /// is written only once every changed file is saved, so an open that fails partway runs it again.
+    pub fn settle_no_owner(
+        &mut self,
+        known: impl Fn(&str) -> bool,
+        now: u64,
+    ) -> Result<Option<Vec<(RunId, EventId, String)>>> {
+        let mark = self.dir.join(NO_OWNER_SETTLED);
+        match fs::symlink_metadata(&mark) {
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", mark.display())),
+        }
+        let mut failed = Vec::new();
+        for mut notices in self.all()? {
+            if known(&notices.holder) {
+                continue;
+            }
+            let mut changed = false;
+            for record in &mut notices.events {
+                if matches!(
+                    record.delivery,
+                    Delivery::Pending { .. } | Delivery::Claimed { .. }
+                ) {
+                    record.delivery = Delivery::Failed {
+                        reason: NO_OWNER.to_string(),
+                    };
+                    record.updated_at = now;
+                    failed.push((notices.run, record.event.id.clone(), notices.holder.clone()));
+                    changed = true;
+                }
+            }
+            if changed {
+                self.save(&notices)?;
+            }
+        }
+        write_atomic(&mark, b"")?;
+        Ok(Some(failed))
+    }
+
     /// Records the `kind` notice of `meta`'s run, addressed to its submitting session on its
     /// grant's card, or by its holder's assignment in `config` when it has no grant. A second call
     /// for the same run and kind changes nothing and returns the same id.
@@ -538,19 +585,14 @@ impl Outbox {
     /// Records the notices every run in `runs` owes and the outbox lacks: a submitted notice for
     /// each, and an ended notice for each finished one. A crash between the store's write and the
     /// enqueue loses no notice, so the service calls this right after it opens the store. A run
-    /// with no submitting session or no epoch, and a run with no grant whose holder has no
-    /// assignment, is skipped and listed. A run whose notices cannot be recorded, such as one
-    /// whose notices file is broken, is listed with why, its file left as it is, and the other
-    /// runs go on.
+    /// with no submitting session or no epoch is skipped and listed. A run whose notices cannot be
+    /// recorded, such as one whose notices file is broken, is listed with why, its file left as it
+    /// is, and the other runs go on.
     pub fn reconcile(&mut self, config: &Config, runs: &[Meta], now: u64) -> Result<Reconciled> {
         let mut done = Reconciled::default();
         for meta in runs {
             if meta.session.is_none() || meta.epoch.is_none() {
                 done.unbound.push(meta.id);
-                continue;
-            }
-            if meta.grant.is_none() && config.assignment(&meta.holder).is_none() {
-                done.unassigned.push(meta.id);
                 continue;
             }
             let mut kinds = vec![EventKind::Submitted];
@@ -631,13 +673,8 @@ impl Outbox {
         let (to, card) = match &meta.grant {
             Some(grant) => (session.clone(), grant.card.clone()),
             None => {
-                let assignment = config.assignment(&meta.holder).ok_or_else(|| {
-                    anyhow!(
-                        "holder {:?} has no notice assignment in the config",
-                        meta.holder
-                    )
-                })?;
-                (assignment.session.clone(), assignment.card.clone())
+                let assignment = config.assignment(&meta.holder);
+                (assignment.session, assignment.card)
             }
         };
         notices.events.push(Record {
@@ -712,7 +749,7 @@ impl Outbox {
         let (to, card) = match act.grant {
             Some(grant) => (act.session.to_string(), grant.card.clone()),
             None => {
-                let assignment = config.assignment(act.operator).ok_or_else(|| {
+                let assignment = config.operators.get(act.operator).ok_or_else(|| {
                     anyhow!(
                         "operator {:?} has no notice assignment in the config",
                         act.operator
@@ -1567,7 +1604,7 @@ mod tests {
     }
 
     #[test]
-    fn the_destination_comes_from_the_holders_assignment() {
+    fn the_destination_is_the_lanes_own_session_on_the_lane_notice_card() {
         let (_dir, mut store, mut outbox) = fresh();
         let ada = run(&mut store, "ada", "k1");
         let bo = run(&mut store, "bo", "k1");
@@ -1580,7 +1617,7 @@ mod tests {
             .iter()
             .map(|w| (w.session.as_str(), w.card.as_str()))
             .collect();
-        assert_eq!(to, [("ada-session", "lane-ada"), ("bo-session", "lane-bo")]);
+        assert_eq!(to, [("ada", "lanes-card"), ("bo", "lanes-card")]);
     }
 
     /// Run `key` of ada's session, submitted under `grant`.
@@ -1690,17 +1727,14 @@ mod tests {
     }
 
     #[test]
-    fn a_granted_run_is_noticed_on_its_grants_card_when_its_holder_has_no_assignment() {
+    fn a_granted_run_is_noticed_on_its_grants_card() {
         let (_dir, mut store, mut outbox) = fresh();
         let meta = granted_run(&mut store, "k1", &ada_grant(1));
-        let mut config = config();
-        config.notices.remove("ada");
         let done = outbox
-            .reconcile(&config, std::slice::from_ref(&meta), T0)
+            .reconcile(&config(), std::slice::from_ref(&meta), T0)
             .unwrap();
         let id = EventId::of(outbox.epoch(), meta.id, EventKind::Submitted);
         assert_eq!(done.added, [id], "{done:?}");
-        assert!(done.unassigned.is_empty(), "{done:?}");
         let record = outbox
             .record(meta.id, EventKind::Submitted)
             .unwrap()
@@ -1742,19 +1776,6 @@ mod tests {
             let err = serde_json::from_str::<Request>(&text).unwrap_err();
             assert!(err.to_string().contains("unknown field"), "{extra}: {err}");
         }
-    }
-
-    #[test]
-    fn a_holder_with_no_assignment_gets_no_notice() {
-        let (_dir, mut store, mut outbox) = fresh();
-        let meta = run(&mut store, "ada", "k1");
-        let mut config = config();
-        config.notices.remove("ada");
-        let err = outbox
-            .enqueue(&config, &meta, EventKind::Submitted, T0)
-            .unwrap_err();
-        assert!(err.to_string().contains("no notice assignment"), "{err}");
-        assert!(outbox.records().unwrap().is_empty());
     }
 
     #[test]
@@ -2500,7 +2521,6 @@ mod tests {
                     EventId::of(outbox.epoch(), ada.id, EventKind::Submitted),
                     EventId::of(outbox.epoch(), bo.id, EventKind::Ended),
                 ],
-                unassigned: Vec::new(),
                 unbound: Vec::new(),
                 failed: Vec::new(),
             }
@@ -2508,19 +2528,6 @@ mod tests {
         assert_eq!(outbox.records().unwrap().len(), 3);
         let again = outbox.reconcile(&config(), &runs, T0 + 1).unwrap();
         assert_eq!(again, Reconciled::default());
-    }
-
-    #[test]
-    fn reconcile_skips_and_lists_a_holder_with_no_assignment() {
-        let (_dir, mut store, mut outbox) = fresh();
-        let ada = run(&mut store, "ada", "k1");
-        let mut config = config();
-        config.notices.remove("ada");
-        let runs = store.runs().unwrap();
-        let done = outbox.reconcile(&config, &runs, T0).unwrap();
-        assert_eq!(done.unassigned, [ada.id]);
-        assert!(done.added.is_empty());
-        assert!(outbox.records().unwrap().is_empty());
     }
 
     #[test]
@@ -2589,7 +2596,7 @@ mod tests {
             outbox.pump(&mut adapter, &backoff(), T0 + 2).unwrap().len(),
             1
         );
-        assert!(adapter.writes.iter().all(|w| w.session == "ada-session"));
+        assert!(adapter.writes.iter().all(|w| w.session == "ada"));
         assert_eq!(outbox.prune(T0 + 2 + HOUR, 3600, &[]).unwrap(), [ada.id]);
 
         // Its pending work stays on disk as it was.
@@ -2715,7 +2722,7 @@ mod tests {
             outbox.pump(&mut adapter, &backoff(), T0 + 1).unwrap().len(),
             1
         );
-        assert!(adapter.writes.iter().all(|w| w.session == "ada-session"));
+        assert!(adapter.writes.iter().all(|w| w.session == "ada"));
         assert_eq!(outbox.prune(T0 + 1 + HOUR, 3600, &[]).unwrap(), [ada.id]);
 
         // It is left as it was: same mode, same bytes.
@@ -2746,7 +2753,7 @@ mod tests {
             1,
             "a notice whose mark cannot be written is not sent"
         );
-        assert!(adapter.writes.iter().all(|w| w.session == "ada-session"));
+        assert!(adapter.writes.iter().all(|w| w.session == "ada"));
         let broken = outbox.broken().unwrap();
         assert_eq!(
             broken.iter().map(|b| b.path.clone()).collect::<Vec<_>>(),
