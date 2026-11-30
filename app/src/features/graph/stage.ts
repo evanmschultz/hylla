@@ -10,6 +10,7 @@
  * - Left is up and right is down, one edge at a time; where several nodes are
  *   one edge away, a list of them opens.
  * - Esc steps back once per press: the list, then the pin, then the selection.
+ * - A pin holds only a selection whose chain is lit (see {@link pinSelection}).
  */
 
 import type { EdgeFamily } from "@/lib/hylla";
@@ -47,6 +48,12 @@ export const EMPTY_STAGE: Stage = {
   list: null,
 };
 
+/**
+ * Whether a node can show its chain: drawn, hidden inside a folded container,
+ * or left out of the graph by a filter.
+ */
+export type PinReach = "drawn" | "folded" | "filtered";
+
 /** What a key needs to know about the graph as it is drawn now. */
 export interface StageNav {
   /** The drawn nodes one edge from `id` in `dir`. */
@@ -59,6 +66,8 @@ export interface StageNav {
   where(ids: readonly string[]): ReadonlyMap<string, { x: number; y: number }>;
   /** Where the keys start when nothing is selected. */
   start(): string | null;
+  /** Whether a node can show its chain, for a pin. */
+  reach(id: string): PinReach;
 }
 
 /** Selects `id`, keeping a pin on: a move while pinned moves the pin. */
@@ -105,10 +114,43 @@ export function outsidePick(
   return { selection: id, pinned: s.pinned && onPinnedChain(id), list: null };
 }
 
+/**
+ * The one rule of a pin: it holds only a selection whose chain is lit. A
+ * selection inside a folded container is pinned, and the canvas opens the
+ * folds above it so its chain lights; a selection a filter left out of the
+ * graph has no chain to show, so the pin is refused and the stage stays.
+ */
+export function pinSelection(s: Stage, reach: PinReach): Stage {
+  if (s.selection === null || s.pinned || reach === "filtered") return s;
+  return { selection: s.selection, pinned: true, list: null };
+}
+
 /** P, or the Pin button: pins the selection, or unpins it. */
-export function togglePin(s: Stage): Stage {
+export function togglePin(s: Stage, reach: PinReach): Stage {
   if (s.selection === null) return s;
-  return { selection: s.selection, pinned: !s.pinned, list: null };
+  if (s.pinned) return { selection: s.selection, pinned: false, list: null };
+  return pinSelection(s, reach);
+}
+
+/**
+ * A tap on the phone's info box or its backdrop, which cover the canvas.
+ * `overSelected` says whether the tap lies over the selected node's point:
+ * then it is the second click on that node, and pins it. Anywhere else, and
+ * with nothing selected or a pin already on, the tap is not the canvas's
+ * (null), so the box and its backdrop handle it as before.
+ */
+export function coveredTap(s: Stage, overSelected: boolean): Stage | null {
+  if (!overSelected || s.selection === null || s.pinned) return null;
+  return { selection: s.selection, pinned: true, list: null };
+}
+
+/** Whether a tap lies within a point's hit radius, in screen pixels. */
+export function withinPoint(
+  tap: { readonly x: number; readonly y: number },
+  point: { readonly x: number; readonly y: number },
+  radius: number,
+): boolean {
+  return Math.hypot(tap.x - point.x, tap.y - point.y) <= radius;
 }
 
 /** One step back, or null when there is nothing to step back from. */
@@ -190,10 +232,10 @@ export function stageKey(s: Stage, key: string, nav: StageNav): Stage | null {
       return escapeStep(s);
     case "p":
     case "P":
-      return s.selection === null ? null : togglePin(s);
+      return s.selection === null ? null : togglePin(s, nav.reach(s.selection));
     case "Enter":
       if (s.selection === null) return null;
-      return s.pinned ? s : { ...s, pinned: true };
+      return pinSelection(s, nav.reach(s.selection));
     case "ArrowLeft":
     case "ArrowRight":
     case "ArrowUp":

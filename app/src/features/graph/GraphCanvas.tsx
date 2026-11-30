@@ -13,6 +13,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,7 +24,6 @@ import {
   dependencyLevels,
   drawnChainMembers,
   edgeLit,
-  oneEdgeAway,
   walkChain,
 } from "./chain";
 import { isPinnedLabel } from "./labelPin";
@@ -38,11 +38,13 @@ import { SearchPane } from "./SearchPane";
 import {
   clickBackground,
   clickNode,
+  coveredTap,
   fitTarget,
+  type PinReach,
   type Stage,
   type StageNav,
-  type StepItem,
   stageKey,
+  withinPoint,
 } from "./stage";
 import { useGraphStore } from "./store";
 import {
@@ -56,10 +58,12 @@ import {
 } from "./themeColors";
 import {
   type CosmosInput,
+  foldedLeads,
   LABEL_BUDGET,
   type LabelSite,
   LIT_LABEL_BUDGET,
   pickLabelSites,
+  stepItems,
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
@@ -90,6 +94,19 @@ const PHONE_QUERY = "(max-width: 767px)";
 /** Where typing goes: the graph's keys leave these alone. */
 const TYPING_TARGETS =
   "input, textarea, select, [contenteditable='true'], [role='dialog']";
+/** Controls on the phone's info box: a tap on one is always the control's. */
+const TAP_CONTROLS =
+  "button, a, input, select, textarea, label, summary, [role='option'], [role='listbox']";
+
+/**
+ * Whether the graph's keys leave a key alone because the reader is typing.
+ * Esc still reaches the graph from a field marked `data-graph-esc` (the
+ * search box), which keeps Esc for itself only while it has a query to clear.
+ */
+export function graphIgnoresKey(key: string, target: Element | null): boolean {
+  if (target?.closest(TYPING_TARGETS) == null) return false;
+  return !(key === "Escape" && target.closest("[data-graph-esc]") !== null);
+}
 /** Bounds the DEV pick seam's real-mouse verification list. */
 const DEV_PICK_CANDIDATE_LIMIT = 12;
 /** Fractions of a point's own pick radius probed for an unoccluded cursor spot. */
@@ -1024,6 +1041,76 @@ export function GraphCanvas({
     return () => setDrawnTest(null);
   }, []);
 
+  // Whether a node can hold a pin: a node the filter left out of `graph` has
+  // no chain to show; one inside a folded container is pinned and revealed.
+  const pinReachOf = useCallback(
+    (id: string): PinReach =>
+      !graph.hasNode(id)
+        ? "filtered"
+        : foldHiddenRef.current.has(id)
+          ? "folded"
+          : "drawn",
+    [graph],
+  );
+  useEffect(() => {
+    const { setPinReach } = useGraphStore.getState();
+    setPinReach(pinReachOf);
+    return () => setPinReach(null);
+  }, [pinReachOf]);
+
+  // A pin holds only a selection whose chain is lit, so a pinned selection a
+  // fold hides opens the folds above it, before the frame is painted.
+  const { hidden: foldHidden, reveal: foldReveal } = fold;
+  useLayoutEffect(() => {
+    if (pinned && selection !== null && foldHidden.has(selection))
+      foldReveal(selection);
+  }, [foldHidden, foldReveal, pinned, selection]);
+
+  // Below `md` the info box and its backdrop cover the canvas, so a second
+  // tap on the selected node lands on them. A tap over that node's point,
+  // within its hit radius, is the second click; any other tap stays theirs.
+  useEffect(() => {
+    const onCoveredTap = (event: MouseEvent): void => {
+      const host = hostRef.current;
+      const cosmos = cosmosRef.current;
+      const currentInput = inputRef.current;
+      if (host === null || !cosmos?.isReady || currentInput === null) return;
+      if (!window.matchMedia(PHONE_QUERY).matches) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target === null || host.contains(target)) return;
+      if (target.closest(TAP_CONTROLS) !== null) return;
+      const stage = currentStage();
+      const index = visiblePointIndex(currentInput, stage.selection);
+      if (index === undefined) return;
+      const positions = cosmos.getPointPositions();
+      const [x, y] = cosmos.spaceToScreenPosition([
+        positions[index * 2],
+        positions[index * 2 + 1],
+      ]);
+      // Cosmos hit-tests half the drawn diameter; spaceToScreenRadius doubles
+      // its argument.
+      const radius = cosmos.spaceToScreenRadius(
+        (cosmos.getPointRadiusByIndex(index) ?? 0) / 2,
+      );
+      const bounds = host.getBoundingClientRect();
+      const next = coveredTap(
+        stage,
+        withinPoint(
+          { x: event.clientX - bounds.left, y: event.clientY - bounds.top },
+          { x, y },
+          radius,
+        ),
+      );
+      if (next === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      applyStage(next);
+    };
+    window.addEventListener("click", onCoveredTap, { capture: true });
+    return () =>
+      window.removeEventListener("click", onCoveredTap, { capture: true });
+  }, []);
+
   // The graph's dependency levels, built on the first key that needs them.
   const levelsRef = useRef<{
     graph: HyllaGraph;
@@ -1046,7 +1133,8 @@ export function GraphCanvas({
 
   // Esc has one owner: this window-level handler. The arrows and Enter act
   // when the canvas or the list of next steps has focus; Esc, P and F act
-  // anywhere but where the reader is typing.
+  // anywhere but where the reader is typing, and Esc also from the search box
+  // once it has no query to clear ({@link graphIgnoresKey}).
   useEffect(() => {
     const drawn = (id: string): boolean => {
       const currentInput = inputRef.current;
@@ -1075,20 +1163,22 @@ export function GraphCanvas({
       return out;
     };
     const nav: StageNav = {
-      step: (id, dir) =>
-        oneEdgeAway(graph, id, dir)
-          .filter((step) => drawn(step.id))
-          .map(
-            (step): StepItem => ({
-              id: step.id,
-              name: graph.getNodeAttribute(step.id, "label"),
-              kind: graph.getNodeAttribute(step.id, "kind"),
-              families: step.families,
-            }),
-          )
-          .sort(
-            (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
-          ),
+      // Under a pin, a step may lead to a folded chain member through the
+      // stand-in link of the container drawn in its place.
+      step: (id, dir) => {
+        const currentInput = inputRef.current;
+        const leads =
+          currentInput?.pinned === true
+            ? foldedLeads(currentInput, id)
+            : new Set<string>();
+        return stepItems(
+          graph,
+          id,
+          dir,
+          (step) => drawn(step) || leads.has(step),
+        );
+      },
+      reach: pinReachOf,
       level: (id) => {
         const currentInput = inputRef.current;
         const index = currentInput?.idToIndex.get(id);
@@ -1125,7 +1215,7 @@ export function GraphCanvas({
       )
         return;
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest(TYPING_TARGETS)) return;
+      if (graphIgnoresKey(event.key, target)) return;
       const host = hostRef.current;
       const inList = target?.closest("[data-stage-list]") != null;
       const onCanvas =
@@ -1152,7 +1242,7 @@ export function GraphCanvas({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [graph, levelsOf]);
+  }, [graph, levelsOf, pinReachOf]);
 
   // A list that closes takes focus with it; the canvas gets it back.
   const hadListRef = useRef(false);

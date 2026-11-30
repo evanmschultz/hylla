@@ -8,6 +8,7 @@ import {
   drawnChainMembers,
   edgeLit,
   oneEdgeAway,
+  standInsOf,
   upperIsSource,
   walkChain,
 } from "./chain";
@@ -221,6 +222,44 @@ describe("drawnChainMembers", () => {
       "C",
       "R",
     ]);
+  });
+
+  // X sits in K1 and in K2, and R holds K1. R is folded, so K1 and X are
+  // hidden while K2 stays drawn.
+  const twoHomes = buildChainIndex(
+    toGraphology(
+      view(
+        ["B", "R", "K1", "K2", "X", "C"],
+        [
+          edge("B", "X"),
+          edge("X", "C"),
+          edge("R", "K1", "contains"),
+          edge("K1", "X", "contains"),
+          edge("K2", "X", "contains"),
+        ],
+      ),
+    ),
+  );
+  const twoAt = (id: string) => twoHomes.at.get(id) ?? -1;
+  const hiddenUnderR = new Uint8Array(twoHomes.ids.length);
+  hiddenUnderR[twoAt("K1")] = 1;
+  hiddenUnderR[twoAt("X")] = 1;
+
+  it("keeps every container of a node, not only the first", () => {
+    const onlyX = new Uint8Array(twoHomes.ids.length);
+    onlyX[twoAt("X")] = 1;
+    expect(
+      standInsOf(twoHomes, onlyX, twoAt("X"))
+        .map((i) => twoHomes.ids[i])
+        .sort(),
+    ).toEqual(["K1", "K2"]);
+  });
+
+  it("lights the nearest drawn container on each path up", () => {
+    const chain = walkChain(twoHomes, twoAt("B"));
+    expect(
+      litIds(twoHomes.ids, drawnChainMembers(twoHomes, chain, hiddenUnderR)),
+    ).toEqual(["B", "C", "K2", "R"]);
   });
 
   it("leaves the chain as walked when nothing is folded", () => {

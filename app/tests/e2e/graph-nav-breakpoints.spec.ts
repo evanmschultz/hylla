@@ -19,7 +19,9 @@ import { expect, type Page, test } from "./protocol-capture";
  *  (a) click-select → DOM/HUD `graph-selection` non-none;
  *  (b) wheel zoom changes camera k, drag pan moves camera x/y;
  *  (c) select, then the Fold button → folded-count=1 + hidden>0, the
- *      Expand button → both 0; at mobile the Pin button pins the selection;
+ *      Expand button → both 0; at mobile the Pin button pins the selection,
+ *      and so does a second tap on the same node, which lands on the info box
+ *      that covers it;
  *  (d) 0 `[role=alert]`/`[data-tone=error]` + 0 console/page errors;
  *  (e) desktop-1280x800 skips-with-reason (delegated to graph-canvas.spec.ts).
  */
@@ -243,9 +245,48 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
-  // At phone width the full-screen info box takes the second tap, so the box
-  // carries the Pin button; while pinned it sits in the lower half and the
-  // pinned chain shows above it.
+  // At phone width the full-screen info box covers the canvas. A second tap on
+  // the selected node lands on the box, and over the node's point it pins; the
+  // box also carries the Pin button. While pinned the box sits in the lower
+  // half and the pinned chain shows above it.
+  test("a second tap on the same node pins at phone width", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "mobile-375x667",
+      "the info box covers the canvas only at phone width",
+    );
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+
+    const pick = await pickCandidateNode(page, "connected");
+    expect(pick, "a hoverable node must be found on the canvas").not.toBeNull();
+    if (!pick) return;
+    await page.mouse.click(pick.sx, pick.sy);
+    const panel = page.getByTestId("node-detail-panel");
+    await expect(panel).toBeVisible({ timeout: 8_000 });
+    await expect(panel).toHaveAttribute("data-pinned", "false");
+
+    // The same spot again, now under the box: the second click pins.
+    await page.mouse.click(pick.sx, pick.sy);
+    await expect(panel).toHaveAttribute("data-pinned", "true");
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${pick.id}`,
+    );
+    await expect(page.getByTestId("graph-pin")).toContainText("hidden off");
+
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
+  });
+
   test("the Pin button pins at phone width and Esc unpins", async ({
     page,
   }, testInfo) => {

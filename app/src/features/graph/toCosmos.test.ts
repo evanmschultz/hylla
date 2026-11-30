@@ -14,13 +14,16 @@ import {
 } from "./themeColors";
 import {
   type CosmosInput,
+  foldedLeads,
   kindPalette,
   LABEL_BUDGET,
   LABEL_GAP_X,
   LABEL_MAX_CHARS,
   labelText,
+  nodeName,
   pickLabelSites,
   SPACE_SIZE,
+  stepItems,
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
@@ -431,6 +434,105 @@ describe("toCosmos lights the whole chain of a selection", () => {
     expect(visiblePointIndex(input, "C")).toBe(pointIndex(input, "C"));
     expect(visiblePointIndex(input, "E")).toBeUndefined();
     expect(input.pinnedOutCount).toBe(1);
+  });
+
+  /** Each emitted link as `source>target`, with the folded node behind each end. */
+  const linkRows = (input: CosmosInput) =>
+    Array.from({ length: input.linkCount }, (_, l) => {
+      const end = (k: number) =>
+        input.linkFoldedEnds[l * 2 + k] === -1
+          ? ""
+          : `(${input.indexToId[input.linkFoldedEnds[l * 2 + k]]})`;
+      return `${input.indexToId[input.links[l * 2]]}${end(0)}>${input.indexToId[input.links[l * 2 + 1]]}${end(1)}`;
+    }).sort();
+
+  it("under a pin, joins the container that stands for a folded node to each lit neighbour of it", () => {
+    const input = toCosmos(
+      foldedChain(),
+      new Set(["X"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect(linkRows(input)).toEqual(["B>K(X)", "K(X)>C"]);
+    for (let l = 0; l < input.linkCount; l += 1) {
+      expect(input.linkWidths[l]).toBe(3.5);
+      expect(input.linkColors[l * 4 + 3]).toBe(1);
+    }
+    expect(input.linkFoldedEnds.length).toBe(input.linkCount * 2);
+  });
+
+  it("draws one stand-in link per pair", () => {
+    // B uses X and Y, both inside the folded K.
+    const graph = toGraphology(
+      view(
+        [node("B"), node("K", { hasChildren: true }), node("X"), node("Y")],
+        [
+          edge("B", "X", "depends_on"),
+          edge("B", "Y", "depends_on"),
+          edge("K", "X"),
+          edge("K", "Y"),
+        ],
+      ),
+    );
+    const input = toCosmos(
+      graph,
+      new Set(["X", "Y"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect(linkRows(input)).toEqual(["B>K(X)"]);
+  });
+
+  it("draws no stand-in link without a pin", () => {
+    const input = toCosmos(foldedChain(), new Set(["X"]), "B");
+    expect(linkRows(input)).toEqual([]);
+  });
+
+  it("leads a step to the folded node through its stand-in links", () => {
+    const input = toCosmos(
+      foldedChain(),
+      new Set(["X"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
+    expect([...foldedLeads(input, "B")]).toEqual(["X"]);
+    expect([...foldedLeads(input, "C")]).toEqual(["X"]);
+    expect([...foldedLeads(input, "K")]).toEqual(["X"]);
+    expect([...foldedLeads(input, "E")]).toEqual([]);
+  });
+});
+
+describe("the name a node is shown by", () => {
+  it("falls back to the node's id when its name is blank", () => {
+    expect(nodeName("", "local/m@main/src/a.rs/zeta")).toBe("a.rs/zeta");
+    expect(nodeName("  ", "zeta")).toBe("zeta");
+    expect(nodeName("alpha", "x/y/alpha")).toBe("alpha");
+  });
+
+  it("is what a label reads on the canvas", () => {
+    const input = toCosmos(
+      toGraphology(view([{ ...node("p/q/zeta"), name: "" }], [])),
+    );
+    expect(input.pointLabels[0]).toBe("q/zeta");
+  });
+
+  it("names every row of the next steps and sorts them by it", () => {
+    // A uses a node whose name is blank, and `beta`.
+    const graph = toGraphology(
+      view(
+        [node("A"), { ...node("zz/zeta"), name: "" }, node("beta")],
+        [edge("A", "zz/zeta", "depends_on"), edge("A", "beta", "depends_on")],
+      ),
+    );
+    const rows = stepItems(graph, "A", "down", () => true);
+    expect(rows.map((r) => r.name)).toEqual(["beta", "zz/zeta"]);
+    expect(rows.map((r) => r.id)).toEqual(["beta", "zz/zeta"]);
+    expect(stepItems(graph, "A", "down", (id) => id === "beta")).toHaveLength(
+      1,
+    );
   });
 });
 

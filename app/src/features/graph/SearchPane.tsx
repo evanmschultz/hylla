@@ -193,6 +193,14 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
         type="search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
+        // Esc clears a query first; with the box empty it reaches the graph,
+        // which steps back (`data-graph-esc`).
+        onKeyDown={(e) => {
+          if (e.key !== "Escape" || query === "") return;
+          e.preventDefault();
+          setQuery("");
+        }}
+        data-graph-esc=""
         placeholder="Search nodes…"
         aria-label="Search query"
         data-testid="search-input"

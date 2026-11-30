@@ -21,6 +21,7 @@ import {
 } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { graphIgnoresKey } from "./GraphCanvas";
 import { SearchPane } from "./SearchPane";
 import { SEARCH_DEBOUNCE_MS } from "./useSearch";
 
@@ -151,5 +152,41 @@ describe("SearchPane hit location", () => {
     expect(rows[1].getAttribute("aria-label")).toBe(
       "a/b, code.function_definition, in src/frac.ts/num/Frac",
     );
+  });
+});
+
+describe("Esc in the search box", () => {
+  it("clears a query first, then reaches the graph, which steps back", async () => {
+    desktop({ hits: [] });
+    render(<SearchPane focusNode={() => true} />);
+    const box = screen.getByLabelText("Search query") as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(box, { target: { value: "abc" } });
+    });
+    // fireEvent answers false when a handler took the key.
+    let reached = true;
+    await act(async () => {
+      reached = fireEvent.keyDown(box, { key: "Escape" });
+    });
+    expect(reached).toBe(false);
+    expect(box.value).toBe("");
+    await act(async () => {
+      reached = fireEvent.keyDown(box, { key: "Escape" });
+    });
+    expect(reached).toBe(true);
+    expect(graphIgnoresKey("Escape", box)).toBe(false);
+  });
+
+  it("leaves the graph's other keys to the typing", () => {
+    desktop({ hits: [] });
+    render(<SearchPane focusNode={() => true} />);
+    const box = screen.getByLabelText("Search query");
+    for (const key of ["p", "f", "Enter", "ArrowLeft"])
+      expect(graphIgnoresKey(key, box)).toBe(true);
+    const other = document.createElement("input");
+    document.body.append(other);
+    expect(graphIgnoresKey("Escape", other)).toBe(true);
+    other.remove();
+    expect(graphIgnoresKey("Escape", document.body)).toBe(false);
   });
 });

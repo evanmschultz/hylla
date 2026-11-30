@@ -20,7 +20,7 @@
  * '#b3b3b3'; layout determinism seed = `randomSeed?: number | string`.)
  *
  * Because those setters are index-keyed, the id↔index map is the load-bearing
- * artifact: selection/hover/fold all round-trip a string id through it. It is
+ * artifact: selection, pin and fold all round-trip a string id through it. It is
  * BIDIRECTIONAL ({@link CosmosInput.idToIndex} + {@link CosmosInput.indexToId})
  * and STABLE — point index = graphology insertion order (`forEachNode`), which
  * is deterministic for a given model, so two builds of the same input yield
@@ -42,7 +42,16 @@
  * EDGES only, never nodes, and the count is reported via `linkCount`.
  */
 
-import { chainIndexOf, drawnChainMembers, edgeLit, walkChain } from "./chain";
+import {
+  chainIndexOf,
+  chainMembers,
+  drawnChainMembers,
+  edgeLit,
+  oneEdgeAway,
+  standInsOf,
+  walkChain,
+} from "./chain";
+import type { Direction, StepItem } from "./stage";
 import {
   FALLBACK_GRAPH_COLORS,
   type GraphColors,
@@ -164,6 +173,12 @@ export interface CosmosInput {
   /** `setLinkWidths` payload - one width per emitted link, length
    * `linkCount`, index-aligned with {@link links}. */
   readonly linkWidths: Float32Array;
+  /** Per emitted link, two entries, for its source end and its target end:
+   * -1 where that end is the node itself, or the point index of the folded
+   * node it stands for. A stand-in link joins a container that stands for a
+   * folded chain member to a lit neighbour of that member, so it leads to the
+   * folded node. Length `2*linkCount`. */
+  readonly linkFoldedEnds: Int32Array;
   /** 1 per point on the selection's chain, the selection included; `null`
    * when nothing visible is selected. Length `total`. */
   readonly lit: Uint8Array | null;
@@ -235,6 +250,57 @@ export function labelText(name: string, id: string): string {
   const text = short === "" ? name : short;
   if (text.length <= LABEL_MAX_CHARS || !isPath) return cutSymbol(text);
   return `…${text.slice(text.length - LABEL_MAX_CHARS + 1)}`;
+}
+
+/**
+ * The name a node is shown by, on the canvas and in the list of next steps:
+ * {@link labelText} of its name, or of its id when the name is blank, so no
+ * node is ever shown as an empty string.
+ */
+export function nodeName(label: string, id: string): string {
+  return labelText(label.trim() === "" ? id : label, id);
+}
+
+/**
+ * The nodes one edge from `id` in `dir` that `leads` accepts, as the list of
+ * next steps shows them: by {@link nodeName}, sorted by that name, then by id.
+ */
+export function stepItems(
+  graph: HyllaGraph,
+  id: string,
+  dir: Direction,
+  leads: (id: string) => boolean,
+): StepItem[] {
+  return oneEdgeAway(graph, id, dir)
+    .filter((step) => leads(step.id))
+    .map(
+      (step): StepItem => ({
+        id: step.id,
+        name: nodeName(graph.getNodeAttribute(step.id, "label"), step.id),
+        kind: graph.getNodeAttribute(step.id, "kind"),
+        families: step.families,
+      }),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+/**
+ * The folded nodes the stand-in links at `id`'s point lead to: a step from
+ * `id` to one of them goes through the container drawn in its place.
+ */
+export function foldedLeads(input: CosmosInput, id: string): Set<string> {
+  const out = new Set<string>();
+  const at = input.idToIndex.get(id);
+  if (at === undefined) return out;
+  for (let l = 0; l < input.linkCount; l += 1) {
+    const ends = [input.links[l * 2], input.links[l * 2 + 1]];
+    if (ends[0] !== at && ends[1] !== at) continue;
+    for (const k of [0, 1]) {
+      const folded = input.linkFoldedEnds[l * 2 + k];
+      if (folded !== -1 && folded !== at) out.add(input.indexToId[folded]);
+    }
+  }
+  return out;
 }
 
 /** A symbol is found by its head, so it is cut from the right. */
@@ -387,7 +453,7 @@ export function toCosmos(
     indexToId[i] = node;
     kindAt[i] = attrs.kind;
     enrichedAt[i] = attrs.enriched;
-    pointLabels[i] = labelText(attrs.label, node);
+    pointLabels[i] = nodeName(attrs.label, node);
     kindCounts.set(attrs.kind, (kindCounts.get(attrs.kind) ?? 0) + 1);
 
     const [x, y] = seedPosition(i, total);
@@ -426,6 +492,8 @@ export function toCosmos(
   // index kept, counted.
   let pinnedOutCount = 0;
   const isPinned = pinned && lit !== null;
+  // What the fold alone hides, before the pin hides more.
+  const foldHidden = isPinned ? hiddenMask.slice() : hiddenMask;
   if (isPinned) {
     for (let index = 0; index < total; index += 1) {
       if (lit[index] === 1 || hiddenMask[index] === 1) continue;
@@ -473,6 +541,7 @@ export function toCosmos(
   const linkIndices: number[] = [];
   const linkColorValues: number[] = [];
   const linkWidthValues: number[] = [];
+  const linkFoldedValues: number[] = [];
   const [mr, mg, mb] = colors.muted;
   const [pr, pg, pb] = colors.primary;
   const linkNeutral = [mr, mg, mb, LINK_ALPHA[colors.mode]];
@@ -500,10 +569,63 @@ export function toCosmos(
       ...(chain === null ? linkNeutral : onChain ? linkLit : linkOffChain),
     );
     linkWidthValues.push(onChain ? LIT_LINK_WIDTH : LINK_WIDTH);
+    linkFoldedValues.push(-1, -1);
   });
+  // Under a pin, a chain member a fold hides is drawn as its containers, but
+  // its own links are dropped with it, so what lies past it would float. One
+  // stand-in link per pair joins each such container to each lit neighbour of
+  // the folded member, drawn as a lit link.
+  if (isPinned && chain !== null && chainIndex !== null) {
+    const members = chainMembers(chain);
+    const pairs = new Set<string>();
+    for (let l = 0; l < linkIndices.length; l += 2) {
+      const [a, b] = [linkIndices[l], linkIndices[l + 1]];
+      pairs.add(a < b ? `${a}:${b}` : `${b}:${a}`);
+    }
+    const standIns = new Map<number, number[]>();
+    const drawnAs = (end: number): number[] => {
+      if (foldHidden[end] !== 1) return [end];
+      let found = standIns.get(end);
+      if (found === undefined) {
+        found = standInsOf(chainIndex, foldHidden, end);
+        standIns.set(end, found);
+      }
+      return found;
+    };
+    edgeIndex = -1;
+    graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
+      edgeIndex += 1;
+      const s = idToIndex.get(source);
+      const t = idToIndex.get(target);
+      if (s === undefined || t === undefined) return;
+      if (foldHidden[s] !== 1 && foldHidden[t] !== 1) return;
+      if (members[s] !== 1 || members[t] !== 1) return;
+      if (
+        !edgeLit(
+          chain,
+          chainIndex.edgeUpper[edgeIndex],
+          chainIndex.edgeLower[edgeIndex],
+        )
+      )
+        return;
+      for (const a of drawnAs(s)) {
+        for (const b of drawnAs(t)) {
+          if (a === b || hiddenMask[a] === 1 || hiddenMask[b] === 1) continue;
+          const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+          if (pairs.has(key)) continue;
+          pairs.add(key);
+          linkIndices.push(a, b);
+          linkColorValues.push(...linkLit);
+          linkWidthValues.push(LIT_LINK_WIDTH);
+          linkFoldedValues.push(a === s ? -1 : s, b === t ? -1 : t);
+        }
+      }
+    });
+  }
   const links = Float32Array.from(linkIndices);
   const linkColors = Float32Array.from(linkColorValues);
   const linkWidths = Float32Array.from(linkWidthValues);
+  const linkFoldedEnds = Int32Array.from(linkFoldedValues);
 
   return {
     pointPositions,
@@ -512,6 +634,7 @@ export function toCosmos(
     links,
     linkColors,
     linkWidths,
+    linkFoldedEnds,
     lit,
     idToIndex,
     indexToId,

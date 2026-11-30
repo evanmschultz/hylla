@@ -11,8 +11,11 @@
  * the shared selected-node fold action because it occludes GraphCanvas; the
  * duplicate canvas action is display-none below `md`.
  *
- * Pin: a second click on the node pins it, but below `md` the full-screen
- * panel takes that click, so the panel carries a Pin button. While pinned the
+ * Pin: a second click on the node pins it. Below `md` the full-screen panel
+ * covers the node; the canvas counts a tap on the panel or its backdrop over
+ * the selected node's point as that second click, and the panel also carries
+ * a Pin button. A node a filter left out of the graph has no chain to show, so
+ * its Pin button is off and the panel says why. While pinned the
  * panel below `md` takes only the lower half, with no backdrop: the canvas
  * frames the pinned chain into the upper half, so the box and the chain are
  * both in view. At `md`+ the panel already sits fixed at the top right.
@@ -154,9 +157,11 @@ export function NodeDetailPanel({
   const pinned = useGraphStore((s) => s.pinned);
   const list = useGraphStore((s) => s.list);
   const setStage = useGraphStore((s) => s.setStage);
+  const pinReach = useGraphStore((s) => s.pinReach);
   const pinToggle = React.useCallback(() => {
-    const { selection, pinned, list } = useGraphStore.getState();
-    setStage(togglePin({ selection, pinned, list }));
+    const { selection, pinned, list, pinReach } = useGraphStore.getState();
+    if (selection === null) return;
+    setStage(togglePin({ selection, pinned, list }, pinReach(selection)));
   }, [setStage]);
 
   const [detail, setDetail] = React.useState<NodeDetail | null>(null);
@@ -196,6 +201,7 @@ export function NodeDetailPanel({
   }, [selection, scope, client]);
 
   if (selection === null) return null;
+  const pinRefused = !pinned && pinReach(selection) === "filtered";
 
   return (
     <>
@@ -246,13 +252,23 @@ export function NodeDetailPanel({
             rest.
           </p>
         )}
+        {pinRefused && (
+          <p
+            className="text-small text-muted-foreground"
+            data-testid="node-detail-pin-refused"
+          >
+            Can't pin: this node is filtered out of the graph, so it has no
+            chain to show.
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={pinToggle}
+            disabled={pinRefused}
             aria-keyshortcuts="P"
             title={pinned ? "Unpin (P)" : "Pin (P)"}
-            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
             data-testid="node-detail-pin"
           >
             {pinned ? "Unpin" : "Pin"}

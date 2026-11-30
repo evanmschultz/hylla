@@ -9,7 +9,7 @@
 
 import type { GraphHead, GraphView, NodeId, Scope } from "@/lib/hylla";
 import { create } from "zustand";
-import { outsidePick, type Stage, type StepList } from "./stage";
+import { outsidePick, type PinReach, type Stage, type StepList } from "./stage";
 
 /**
  * Lifecycle of the graph data. `empty` is DISTINCT from `ready`: an empty
@@ -31,6 +31,10 @@ export interface GraphState {
   /** Whether a node is drawn now. The canvas registers it; while pinned, only
    * the pinned chain is drawn, so this is also the pinned chain's test. */
   isDrawn: (id: NodeId) => boolean;
+  /** Whether a node can show its chain, for a pin (see `pinSelection`). The
+   * canvas registers it; with no canvas nothing is drawn, so it is
+   * `"filtered"`. */
+  pinReach: (id: NodeId) => PinReach;
   /** Last observed cheap growth marker (F1); drives refetch in the hook. */
   head: GraphHead | null;
   /** Last fetched view; `node_total === nodes.length` is the self-consistency
@@ -39,10 +43,8 @@ export interface GraphState {
   /** Monotonic refetch counter — bumped on EVERY {@link setView}. Keys the
    * Cosmos GraphCanvas subtree (GraphPage), giving each head-delta
    * view one owner that destroys its old WebGL instance before the replacement
-   * creates its typed-array projection. Historical root cause: the retired
-   * react-sigma in-place refresh/kill path raced `sigma.refresh()` against
-   * `Sigma.kill()` (emptying `nodePrograms`) and threw `no suitable program for
-   * node type "circle"` → the route's error boundary → poller freeze. */
+   * creates its typed-array projection: a renderer refreshed in place can race
+   * its own teardown. */
   revision: number;
   /** Current lifecycle phase — see {@link GraphStatus}. */
   status: GraphStatus;
@@ -59,6 +61,8 @@ export interface GraphState {
   setStage: (stage: Stage) => void;
   /** The canvas registers what it draws; `null` when it unmounts. */
   setDrawnTest: (test: ((id: NodeId) => boolean) | null) => void;
+  /** The canvas registers its pin test; `null` when it unmounts. */
+  setPinReach: (test: ((id: NodeId) => PinReach) | null) => void;
   /** Record the latest growth marker. */
   setHead: (head: GraphHead) => void;
   /** Store a fetched view; derives `ready` vs `empty` from node count. */
@@ -85,6 +89,7 @@ export const useGraphStore = create<GraphState>((set) => ({
   pinned: false,
   list: null,
   isDrawn: () => false,
+  pinReach: () => "filtered",
   head: null,
   view: null,
   revision: 0,
@@ -101,6 +106,7 @@ export const useGraphStore = create<GraphState>((set) => ({
       list: stage.list,
     }),
   setDrawnTest: (test) => set({ isDrawn: test ?? (() => false) }),
+  setPinReach: (test) => set({ pinReach: test ?? (() => "filtered") }),
   setHead: (head) => set({ head }),
   setView: (view) =>
     // An empty payload is the "ingest first" state, not a (misleading) ready

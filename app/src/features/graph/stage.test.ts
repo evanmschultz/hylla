@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   clickBackground,
   clickNode,
+  coveredTap,
   EMPTY_STAGE,
   escapeStep,
   fitTarget,
@@ -12,6 +13,7 @@ import {
   type StepItem,
   stageKey,
   togglePin,
+  withinPoint,
 } from "./stage";
 import { MAX_ZOOM } from "./zoomCeiling";
 
@@ -40,6 +42,7 @@ const nav: StageNav = {
   atLevel: (level) => Object.keys(LEVEL).filter((id) => LEVEL[id] === level),
   where: (ids) => new Map(ids.map((id) => [id, AT[id]])),
   start: () => "A",
+  reach: () => "drawn",
 };
 
 const selected = (id: string): Stage => ({
@@ -111,7 +114,7 @@ describe("P and Enter", () => {
     const on = stageKey(selected("B"), "p", nav);
     expect(on).toEqual(pinned("B"));
     expect(stageKey(on as Stage, "P", nav)).toEqual(selected("B"));
-    expect(togglePin(EMPTY_STAGE)).toBe(EMPTY_STAGE);
+    expect(togglePin(EMPTY_STAGE, "drawn")).toBe(EMPTY_STAGE);
   });
 
   it("Enter pins the selection, as a second click does", () => {
@@ -307,5 +310,46 @@ describe("fitTarget", () => {
     expect(fitTarget(scene([0, 0, 1000, 800]), phone)).toEqual([
       0, 0, 1000, 800,
     ]);
+  });
+});
+
+describe("a pin holds only a selection whose chain is lit", () => {
+  it("P, Enter and the Pin button pin a folded selection; the canvas then unfolds it", () => {
+    const folded: StageNav = { ...nav, reach: () => "folded" };
+    expect(stageKey(selected("X"), "p", folded)).toEqual(pinned("X"));
+    expect(stageKey(selected("X"), "Enter", folded)).toEqual(pinned("X"));
+    expect(togglePin(selected("X"), "folded")).toEqual(pinned("X"));
+  });
+
+  it("P, Enter and the Pin button refuse a selection a filter hides", () => {
+    const filtered: StageNav = { ...nav, reach: () => "filtered" };
+    const s = selected("Z");
+    expect(stageKey(s, "p", filtered)).toBe(s);
+    expect(stageKey(s, "Enter", filtered)).toBe(s);
+    expect(togglePin(s, "filtered")).toBe(s);
+  });
+
+  it("an unpin is never refused", () => {
+    expect(togglePin(pinned("B"), "filtered")).toEqual(selected("B"));
+  });
+});
+
+describe("a tap on the phone's info box or its backdrop", () => {
+  it("over the selected node's point is the second click: it pins", () => {
+    expect(coveredTap(selected("B"), true)).toEqual(pinned("B"));
+  });
+
+  it("anywhere else is not the canvas's", () => {
+    expect(coveredTap(selected("B"), false)).toBeNull();
+  });
+
+  it("is not the canvas's with nothing selected or with a pin on", () => {
+    expect(coveredTap(EMPTY_STAGE, true)).toBeNull();
+    expect(coveredTap(pinned("B"), true)).toBeNull();
+  });
+
+  it("lies over a point when it is within the point's hit radius", () => {
+    expect(withinPoint({ x: 10, y: 10 }, { x: 13, y: 14 }, 5)).toBe(true);
+    expect(withinPoint({ x: 10, y: 10 }, { x: 16, y: 10 }, 5)).toBe(false);
   });
 });

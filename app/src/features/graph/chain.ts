@@ -38,8 +38,14 @@ export interface ChainIndex {
   readonly edgeUpper: Int32Array;
   /** Per edge, the point index of its lower end. */
   readonly edgeLower: Int32Array;
-  /** Per point, its container by `contains`; -1 for none. */
-  readonly containerOf: Int32Array;
+  /**
+   * Node `i`'s containers by `contains` are
+   * `containerTo[containerStart[i] .. containerStart[i + 1]]`. A `contains`
+   * edge is a plain row of the one edge table, and nothing in the data model
+   * holds a node to one container, so every container is kept.
+   */
+  readonly containerStart: Int32Array;
+  readonly containerTo: Int32Array;
   /** Node `i`'s upper neighbours are `upTo[upStart[i] .. upStart[i + 1]]`. */
   readonly upStart: Int32Array;
   readonly upTo: Int32Array;
@@ -76,7 +82,8 @@ export function buildChainIndex(graph: HyllaGraph): ChainIndex {
   });
   const edgeUpper = new Int32Array(graph.size);
   const edgeLower = new Int32Array(graph.size);
-  const containerOf = new Int32Array(n).fill(-1);
+  const held: number[] = [];
+  const holder: number[] = [];
   let e = 0;
   graph.forEachEdge((_edge, attrs, source, target) => {
     const s = at.get(source) ?? -1;
@@ -84,18 +91,22 @@ export function buildChainIndex(graph: HyllaGraph): ChainIndex {
     const sourceUp = upperIsSource(attrs.edgeFamily);
     edgeUpper[e] = sourceUp ? s : t;
     edgeLower[e] = sourceUp ? t : s;
-    if (attrs.edgeFamily === "contains" && t !== -1 && containerOf[t] === -1)
-      containerOf[t] = s;
+    if (attrs.edgeFamily === "contains" && s !== -1 && t !== -1) {
+      held.push(t);
+      holder.push(s);
+    }
     e += 1;
   });
   const up = packed(n, edgeLower, edgeUpper);
   const down = packed(n, edgeUpper, edgeLower);
+  const containers = packed(n, Int32Array.from(held), Int32Array.from(holder));
   return {
     ids,
     at,
     edgeUpper,
     edgeLower,
-    containerOf,
+    containerStart: containers.start,
+    containerTo: containers.to,
     upStart: up.start,
     upTo: up.to,
     downStart: down.start,
@@ -204,10 +215,38 @@ export function chainMembers(chain: Chain): Uint8Array {
 }
 
 /**
+ * The drawn containers that stand for node `i` when `hidden` marks it folded
+ * away: on each path up by `contains`, the nearest container not hidden. A
+ * node with several containers has several stand-ins. Each node is visited
+ * once, so a containment cycle in bad data cannot hold a click.
+ */
+export function standInsOf(
+  index: ChainIndex,
+  hidden: Uint8Array,
+  i: number,
+): number[] {
+  const { containerStart, containerTo } = index;
+  const out: number[] = [];
+  const seen = new Set<number>([i]);
+  const queue = [i];
+  for (let head = 0; head < queue.length; head += 1) {
+    const v = queue[head];
+    for (let k = containerStart[v]; k < containerStart[v + 1]; k += 1) {
+      const c = containerTo[k];
+      if (seen.has(c)) continue;
+      seen.add(c);
+      if (hidden[c] === 1) queue.push(c);
+      else out.push(c);
+    }
+  }
+  return out;
+}
+
+/**
  * The points a chain lights on the canvas as drawn: 1 per lit point. A node
- * marked in `hidden` (folded away) is not drawn, so the visible container
- * that stands for it, its nearest unhidden ancestor by `contains`, is lit in
- * its place; the chain beyond it stays lit, so a fold never cuts a chain.
+ * marked in `hidden` (folded away) is not drawn, so the drawn containers
+ * that stand for it ({@link standInsOf}) are lit in its place; the chain
+ * beyond it stays lit, so a fold never cuts a chain.
  */
 export function drawnChainMembers(
   index: ChainIndex,
@@ -219,11 +258,7 @@ export function drawnChainMembers(
   for (let i = 0; i < n; i += 1) {
     if (lit[i] !== 1 || hidden[i] !== 1) continue;
     lit[i] = 0;
-    let at = index.containerOf[i];
-    // A step bound, so a containment cycle in bad data cannot hold a click.
-    for (let steps = 0; at !== -1 && hidden[at] === 1 && steps < n; steps += 1)
-      at = index.containerOf[at];
-    if (at !== -1 && hidden[at] !== 1) lit[at] = 1;
+    for (const c of standInsOf(index, hidden, i)) lit[c] = 1;
   }
   return lit;
 }
