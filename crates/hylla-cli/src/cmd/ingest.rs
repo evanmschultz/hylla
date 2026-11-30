@@ -36,12 +36,10 @@ use clap::{Args, Subcommand, ValueEnum};
 use hylla_blob_fs::FsBlobStore;
 use hylla_config::{Cascade, Resolved};
 use hylla_doc::PdfiumDocLoader;
-use hylla_ingest::{
-    CommitProvenance, GitError, IngestError, IngestPipeline, IngestReport, head_provenance,
-    normalize_doi,
-};
-use hylla_model::{ArtifactRef, NodeQuery, ReleaseStamp, Scope, Snapshot, Version};
-use hylla_storage::{SnapshotVersion, Storage, StorageError};
+use hylla_ingest::release::NextSnapshotError;
+use hylla_ingest::{IngestError, IngestPipeline, IngestReport, normalize_doi};
+use hylla_model::{ArtifactRef, NodeQuery, Scope, Snapshot, Version};
+use hylla_storage::{SnapshotVersion, Storage};
 use hylla_storage_sqlite::SqliteStorage;
 use serde::Serialize;
 
@@ -756,27 +754,21 @@ async fn bind_doi_to_single_root(
     Ok(())
 }
 
-/// Next COMMITTED ingest snapshot for `artifact`: band `N+1` where `N` is the
-/// artifact's currently-recorded max committed band, or band `1` for a first
-/// ingest (no artifact row yet). Ingest-count semantics (three-tier temporal
-/// model) — the killed unix-timestamp default is gone, so repeat ingests
-/// advance by exactly one dense band instead of jumping by wall-clock seconds.
-/// Fail-loud on any storage read error or band overflow; never a coerced
-/// snapshot. The result is strictly forward of `latest_version`, so the
-/// pipeline's own forward-only guard always admits it.
+/// Next COMMITTED ingest snapshot for `artifact`, from
+/// [`hylla_ingest::release::next_committed_snapshot`], with this command's
+/// error context.
 pub(crate) async fn next_committed_snapshot(
     storage: &SqliteStorage,
     artifact: &ArtifactRef,
 ) -> anyhow::Result<Snapshot> {
-    let next = match Storage::get_artifact(storage, artifact).await {
-        Ok(meta) => meta.latest_version.next_committed(),
-        Err(StorageError::ArtifactNotFound(_)) => Snapshot::committed(1),
-        Err(other) => {
-            return Err(anyhow::Error::new(other)
-                .context("read artifact latest_version for default ingest snapshot"));
+    match hylla_ingest::release::next_committed_snapshot(storage, artifact).await {
+        Ok(snapshot) => Ok(snapshot),
+        Err(NextSnapshotError::Storage(other)) => Err(anyhow::Error::new(other)
+            .context("read artifact latest_version for default ingest snapshot")),
+        Err(NextSnapshotError::Snapshot(model)) => {
+            Err(model).context("construct next committed ingest snapshot")
         }
-    };
-    next.context("construct next committed ingest snapshot")
+    }
 }
 
 /// Parses `--release-version` into the bit-packed release identity ([`Version`])
@@ -795,80 +787,21 @@ fn parse_release_version(s: &str) -> anyhow::Result<Version> {
     })
 }
 
-/// The snapshot↔version mapping this ingest publishes, or `None` when there is
-/// no release identity to claim.
-///
-/// A non-git root carries no provenance; any other git error is fail-loud,
-/// before any write.
+/// The snapshot↔version mapping this ingest publishes, from
+/// [`hylla_ingest::release::release_mapping`], with this command's error
+/// context.
 fn release_mapping(
     snapshot: Snapshot,
     repo: &Utf8Path,
     release_version: Option<i64>,
     release_label: Option<String>,
 ) -> anyhow::Result<Option<SnapshotVersion>> {
-    let provenance = match head_provenance(repo) {
-        Ok(prov) => Some(prov),
-        Err(GitError::NotAGitRepo { .. }) => None,
-        Err(other) => {
-            return Err(anyhow::Error::new(other)
-                .context("resolve git HEAD provenance for snapshot↔version mapping"));
-        }
-    };
-    Ok(build_release_mapping(
-        snapshot,
-        release_version,
-        release_label,
-        provenance.as_ref(),
-    ))
-}
-
-/// Composes the write-once snapshot↔version mapping row (pure, no I/O), or
-/// `None` when there is no release identity to claim (a non-git ingest with no
-/// `--release-version`/`--release-label`).
-///
-/// SCHEME-TAGGED `version` ([`ReleaseStamp`]). The recorded release
-/// value is one of two scheme-tagged encodings, chosen by precedence:
-/// - EXPLICIT `--release-version` ⇒ a `SemverBitpack` stamp (the pre-bit-packed
-///   value). An explicit release WINS even on a git repo, so the git ordinal is
-///   NOT recorded — only `git_hash` rides along as raw provenance.
-/// - AUTO-GIT (git provenance present, no explicit release) ⇒ a `GitOrdinal`
-///   stamp of the HEAD first-parent `ordinal` (VD3 — reversing the
-///   `version=NULL` interim). The ordinal is now a first-class range-queryable
-///   version WITHIN the `GitOrdinal` scheme; the persisted per-row `scheme`
-///   discriminator keeps it from ever cross-comparing against a `SemverBitpack`
-///   value: V4's resolver folds only the rows of the scheme it was asked for, so
-///   an ordinal and a semver are never ordered against each other, and the
-///   ordinal need not be dropped to avoid that.
-/// - NO provenance + no explicit release ⇒ `version: None` (a label-only row, or
-///   nothing to claim), unchanged.
-fn build_release_mapping(
-    snapshot: Snapshot,
-    release_version: Option<i64>,
-    release_label: Option<String>,
-    provenance: Option<&CommitProvenance>,
-) -> Option<SnapshotVersion> {
-    let git_hash = provenance.map(|p| p.hash.clone());
-    // Precedence and recording. An explicit `--release-version` WINS as
-    // a `SemverBitpack` stamp (the git ordinal, if any, is dropped — only its
-    // `git_hash` is kept below). With no explicit release, an auto-git ingest
-    // stamps the HEAD first-parent `ordinal` as a `GitOrdinal` release value; its
-    // scheme tag keeps it range-queryable WITHIN its own scheme, never cross-
-    // compared against a `SemverBitpack` value. A non-git ingest (no provenance)
-    // with no explicit release has no version to claim.
-    let version = match (release_version, provenance) {
-        (Some(packed), _) => Some(ReleaseStamp::semver_bitpack(packed)),
-        (None, Some(prov)) => Some(ReleaseStamp::git_ordinal(prov.ordinal)),
-        (None, None) => None,
-    };
-    if version.is_none() && release_label.is_none() && git_hash.is_none() {
-        return None;
-    }
-    Some(SnapshotVersion {
-        snapshot,
-        version,
-        label: release_label,
-        git_hash,
-    })
+    hylla_ingest::release::release_mapping(snapshot, repo, release_version, release_label).map_err(
+        |other| {
+            anyhow::Error::new(other)
+                .context("resolve git HEAD provenance for snapshot↔version mapping")
+        },
+    )
 }
 
 /// Resolves `doc.pdfium_lib_path` from `cascade` and, when set, binds
@@ -923,6 +856,10 @@ mod tests {
 
     use super::*;
 
+    use hylla_ingest::CommitProvenance;
+    use hylla_ingest::release::build_release_mapping;
+    use hylla_model::ReleaseStamp;
+    use hylla_storage::StorageError;
     use hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM;
 
     /// A `models.embed_content` declaration routed at a LIVE loopback echo
