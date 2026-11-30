@@ -1,8 +1,9 @@
 /**
  * The page's side of the flow layout worker. One layout runs at a time: a new
  * request ends the worker that runs an older one, whose promise rejects with
- * an AbortError, so a stale layout never reaches the view. An error from the
- * worker reaches the caller with its text.
+ * an AbortError, so a stale layout never reaches the view. A caller catches
+ * that rejection. An error from the worker reaches the caller with its text,
+ * and a failed worker is replaced on the next call.
  */
 import type {
   LevelEdge,
@@ -16,11 +17,12 @@ import type { LayoutReply, LayoutRequest } from "./levelLayoutWorker";
 export interface LayoutWorker {
   onmessage: ((event: MessageEvent<LayoutReply>) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
+  onmessageerror: ((event: MessageEvent) => void) | null;
   postMessage(message: LayoutRequest): void;
   terminate(): void;
 }
 
-export interface LevelLayoutClient {
+interface LevelLayoutClient {
   /** Lays the graph out on the worker; a newer call supersedes this one. */
   layout(
     nodes: readonly LevelNode[],
@@ -80,6 +82,14 @@ export function createLevelLayoutClient(
     w.onerror = (event) => {
       event.preventDefault?.();
       cancel(new Error(`The flow layout worker failed: ${event.message}`));
+      // With nothing pending, cancel leaves the worker; a failed one goes too.
+      if (worker === w) {
+        w.terminate();
+        worker = null;
+      }
+    };
+    w.onmessageerror = () => {
+      cancel(new Error("The flow layout reply could not be read."));
     };
     worker = w;
     return w;
@@ -87,10 +97,11 @@ export function createLevelLayoutClient(
 
   return {
     layout(nodes, edges, options = {}, signal) {
-      cancel(aborted("A newer flow layout replaced this one."));
+      // An already aborted call supersedes nothing: the running layout goes on.
       if (signal?.aborted) {
         return Promise.reject(aborted("The flow layout was aborted."));
       }
+      cancel(aborted("A newer flow layout replaced this one."));
       nextId += 1;
       const id = nextId;
       return new Promise((resolve, reject) => {
@@ -100,7 +111,13 @@ export function createLevelLayoutClient(
         };
         pending = { id, resolve, reject, signal, onAbort };
         signal?.addEventListener("abort", onAbort);
-        ready().postMessage({ id, nodes, edges, options });
+        try {
+          ready().postMessage({ id, nodes, edges, options });
+        } catch (error) {
+          // The input could not be cloned; nothing reached the worker.
+          settle();
+          reject(error);
+        }
       });
     },
     dispose() {

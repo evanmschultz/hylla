@@ -3,55 +3,46 @@
  * engine behind the flow seam. Pure TypeScript with no DOM, so it runs on a
  * module worker as well as in a test.
  *
- * The flow runs from level 0 ("up": parents, dependents, the goal) towards the
- * last level ("down": children, dependencies, execution). Direction RIGHT puts
- * level 0 at the left; DOWN puts it at the top and swaps the two axes.
+ * Input: boxes with their sizes, optional given levels, sections, order keys
+ * and block keys; "level" edges, which set levels and are drawn, and "wait"
+ * edges, which move nothing.
  *
- * Steps, each linear or near linear in the size of the graph:
- * 1. Levels: a given level wins; every other node takes the longest path from
- *    the sources, over "level" edges only. A "wait" edge (blocked-by) never
- *    decides a level. A cycle is broken at the edge that closes it in a
- *    depth-first walk in id order, the edge is reported, and the layout goes on.
- *    A node with no parent sits at level 0, or, with roots "beforeChild", one
- *    level before its nearest child.
- * 2. Blocks: each separate chain (a connected part over level edges) is laid
- *    out on its own and the blocks are stacked across the flow, each with room
- *    for a header. A node with no level edge and no given level is a block of
- *    its own, set in a grid after the chains.
- * 3. Trunks: the edges that leave one node and span several levels share one
- *    waypoint per crossed level, and each edge leaves the trunk at the level
- *    before its target. A waypoint holds a slot of its own, so an edge runs
- *    between boxes, never through one.
- * 4. Order inside each level: barycentre sweeps down and up. The order with
- *    the fewest crossings seen is kept. Crossings between two neighbouring
- *    levels are counted in O(E log V) with the accumulator tree of Barth,
- *    Jünger and Mutzel. Blocks, then sections, stay contiguous.
- * 5. Coordinates: along the flow, a grid of level bands shared by every block,
- *    each as wide as the widest box in it, with the level gap between bands.
- *    Across the flow, items are packed in order, then pulled towards the mean
- *    of their neighbours by weighted isotonic regression (pool adjacent
- *    violators), which never changes the order and never lets two items
- *    overlap.
- * 6. Edge points: a routed edge runs straight through each band and crosses
- *    each gap between bands as an S curve (see bendControls). Wait edges and
- *    edges inside one level get their two end points only and a flag, for the
- *    view to draw in their own style.
+ * Output: each box's level and corner, each edge's points and how to draw
+ * them, the shared trunks, the blocks, and the crossing counts, in typed
+ * arrays a worker can transfer. Geometry only: the view takes colour and text
+ * from the theme and the data.
  *
- * The output is geometry only, in typed arrays a worker can transfer: no
- * colour and no text, which the view takes from the theme and the data. The
- * same input always gives the same output: no randomness, and every sort ends
- * on an id or an index.
+ * Guarantees:
+ * - The flow runs from level 0 ("up": parents, dependents, the goal) towards
+ *   the last level ("down": children, dependencies, execution). RIGHT puts
+ *   level 0 at the left; DOWN puts it at the top and is RIGHT with the axes
+ *   swapped.
+ * - A given level wins; every other node sits below all its level parents. A
+ *   cycle is cut at one edge, which is reported in broken and still drawn. An
+ *   edge to a missing node is reported in dropped and not drawn.
+ * - No two boxes overlap, and no routed edge or trunk passes through a box.
+ * - The long edges that leave one node share one trunk: one waypoint per
+ *   crossed level, so the waypoints grow with each node's longest edge, not
+ *   with the sum of all edge spans. Crossing counts count a shared trunk once.
+ * - Each separate chain is a block of its own; blocks and sections stay
+ *   contiguous in every level.
+ * - The crossings after ordering are never more than before it.
+ * - The same input gives the same output: no randomness, and every sort ends
+ *   on an id or an index.
+ * - Bad input throws: a repeated node or edge id, a size that is not a finite
+ *   number from 0, or a given level that is not a whole number from 0 to
+ *   MAX_GIVEN_LEVEL.
  */
 
 /** RIGHT: level 0 at the left (the default on every screen). DOWN: at the top. */
-export type FlowDirection = "RIGHT" | "DOWN";
+type FlowDirection = "RIGHT" | "DOWN";
 
 /**
  * Where a node with no parent sits. "levelZero": at level 0, the start of the
  * flow. "beforeChild": one level before its nearest child, so its edges are
  * short.
  */
-export type RootPlacement = "levelZero" | "beforeChild";
+type RootPlacement = "levelZero" | "beforeChild";
 
 export interface LevelNode {
   readonly id: string;
@@ -128,7 +119,7 @@ export const EdgeRoute = {
  * control points sit along the flow from its ends, at the place across of the
  * end they belong to (an S curve). bendControls gives the control points.
  */
-export interface EdgeBend {
+interface EdgeBend {
   readonly shape: "curve";
   /** The least distance from an end to its control point, along the flow. */
   readonly control: number;
@@ -198,13 +189,19 @@ const DEFAULT_BEND_CONTROL = 24;
 const DEFAULT_STRAIGHTEN = 8;
 /** A waypoint pulls harder than a box, so long edges run straight. */
 const WAYPOINT_WEIGHT = 4;
+/**
+ * The highest level a caller may give. The layout holds a band for every
+ * level up to the deepest, so a far higher level would only add empty bands
+ * and memory; it also keeps every level inside an Int32Array.
+ */
+export const MAX_GIVEN_LEVEL = 100_000;
 
 /**
  * Ordering sweeps by graph size (boxes plus waypoints): small graphs can
  * afford many, and the extra ones still find fewer crossings; on large graphs
  * the first few sweeps give nearly all of the gain.
  */
-export function sweepsFor(items: number): number {
+function sweepsFor(items: number): number {
   if (items <= 2_000) return 24;
   if (items <= 20_000) return 8;
   return 4;
@@ -497,14 +494,32 @@ export function levelLayout(
     }
     if (
       node.level !== undefined &&
-      !(Number.isInteger(node.level) && node.level >= 0)
+      !(
+        Number.isInteger(node.level) &&
+        node.level >= 0 &&
+        node.level <= MAX_GIVEN_LEVEL
+      )
     ) {
       throw new RangeError(
-        `The flow layout got level ${node.level} for ${node.id}; a level is a whole number from 0.`,
+        `The flow layout got level ${node.level} for ${node.id}; a level is a whole number from 0 to ${MAX_GIVEN_LEVEL}.`,
       );
+    }
+    for (const size of [node.width, node.height]) {
+      if (!(Number.isFinite(size) && size >= 0)) {
+        throw new RangeError(
+          `The flow layout got size ${size} for ${node.id}; a size is a finite number from 0.`,
+        );
+      }
     }
     nodeIndex.set(node.id, i);
   });
+  const edgeIds = new Set<string>();
+  for (const e of edges) {
+    if (edgeIds.has(e.id)) {
+      throw new Error(`The flow layout got the edge id ${e.id} twice.`);
+    }
+    edgeIds.add(e.id);
+  }
   if (n === 0) return emptyResult(direction, edges, bend);
 
   // Rank of each node's id, the tie-break of every order below.

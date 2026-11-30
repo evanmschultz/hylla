@@ -14,10 +14,16 @@ import {
 class FakeWorker implements LayoutWorker {
   onmessage: ((event: MessageEvent<LayoutReply>) => void) | null = null;
   onerror: ((event: ErrorEvent) => void) | null = null;
+  onmessageerror: ((event: MessageEvent) => void) | null = null;
   readonly received: LayoutRequest[] = [];
   terminated = false;
+  /** When set, the next postMessage throws it, as a failed clone does. */
+  throwOnPost: Error | null = null;
 
   postMessage(message: LayoutRequest): void {
+    const error = this.throwOnPost;
+    this.throwOnPost = null;
+    if (error !== null) throw error;
     this.received.push(message);
   }
 
@@ -97,6 +103,56 @@ describe("levelLayoutClient", () => {
     const again = client.layout(nodes, edges);
     workers[1].reply(workers[1].received[0]);
     await expect(again).resolves.toBeDefined();
+  });
+
+  it("lets an already aborted call leave the running layout alone", async () => {
+    const { client, workers } = setup();
+    const running = client.layout(nodes, edges);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      client.layout(nodes, edges, {}, controller.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(workers[0].terminated).toBe(false);
+    workers[0].reply(workers[0].received[0]);
+    await expect(running).resolves.toBeDefined();
+  });
+
+  it("rejects a request the worker could not take, and keeps the worker", async () => {
+    const { client, workers } = setup();
+    const ok = client.layout(nodes, edges);
+    workers[0].reply(workers[0].received[0]);
+    await ok;
+    const clone = new DOMException("could not be cloned", "DataCloneError");
+    workers[0].throwOnPost = clone;
+    await expect(client.layout(nodes, edges)).rejects.toBe(clone);
+    const again = client.layout(nodes, edges);
+    expect(workers).toHaveLength(1);
+    expect(workers[0].terminated).toBe(false);
+    workers[0].reply(workers[0].received[1]);
+    await expect(again).resolves.toBeDefined();
+  });
+
+  it("replaces a worker that fails while idle", async () => {
+    const { client, workers } = setup();
+    const ok = client.layout(nodes, edges);
+    workers[0].reply(workers[0].received[0]);
+    await ok;
+    workers[0].onerror?.({ message: "idle boom" } as ErrorEvent);
+    expect(workers[0].terminated).toBe(true);
+    const again = client.layout(nodes, edges);
+    expect(workers).toHaveLength(2);
+    workers[1].reply(workers[1].received[0]);
+    await expect(again).resolves.toBeDefined();
+  });
+
+  it("rejects when a reply cannot be read", async () => {
+    const { client, workers } = setup();
+    const done = client.layout(nodes, edges);
+    workers[0].onmessageerror?.({} as MessageEvent);
+    await expect(done).rejects.toThrow(
+      "The flow layout reply could not be read.",
+    );
   });
 
   it("stops on abort", async () => {

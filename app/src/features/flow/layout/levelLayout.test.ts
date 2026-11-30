@@ -8,6 +8,7 @@ import {
   type LevelLayoutResult,
   type LevelNode,
   levelLayout,
+  MAX_GIVEN_LEVEL,
 } from "./levelLayout";
 
 const node = (
@@ -214,6 +215,55 @@ describe("levelLayout levels", () => {
     expect(r.route[0]).toBe(EdgeRoute.flat);
   });
 
+  it("draws an edge flat or reversed when given levels contradict it", () => {
+    const r = levelLayout(
+      [
+        node("a", { level: 3 }),
+        node("b", { level: 1 }),
+        node("c", { level: 3 }),
+        node("d"),
+      ],
+      [edge("a", "b"), edge("a", "c"), edge("d", "a")],
+    );
+    expect([...r.level]).toEqual([3, 1, 3, 0]);
+    expect(r.route[0]).toBe(EdgeRoute.reversed);
+    expect(r.route[1]).toBe(EdgeRoute.flat);
+    expect(r.route[2]).toBe(EdgeRoute.routed);
+    expect(r.broken).toEqual([]);
+    // The reversed edge runs from a, its upper end, back through level 2 to b.
+    const back = pointsOf(r, 0);
+    expect(back[0]).toEqual([r.x[0], r.y[0] + 20]);
+    expect(back[back.length - 1]).toEqual([r.x[1] + 100, r.y[1] + 20]);
+    expect(pointsOf(r, 1)).toEqual([
+      [r.x[0] + 50, r.y[0] + 20],
+      [r.x[2] + 50, r.y[2] + 20],
+    ]);
+  });
+
+  it("refuses a repeated edge id, a bad size and a given level out of range", () => {
+    expect(() =>
+      levelLayout(
+        [node("a"), node("b")],
+        [edge("a", "b"), { ...edge("b", "a"), id: "a>b" }],
+      ),
+    ).toThrow("The flow layout got the edge id a>b twice.");
+    for (const level of [MAX_GIVEN_LEVEL + 1, 2 ** 31, -1, 1.5]) {
+      expect(() => levelLayout([node("a", { level })], [])).toThrow(RangeError);
+    }
+    expect(
+      levelLayout([node("a", { level: MAX_GIVEN_LEVEL })], []).levels,
+    ).toBe(MAX_GIVEN_LEVEL + 1);
+    for (const [width, height] of [
+      [Number.NaN, 40],
+      [100, -1],
+      [Number.POSITIVE_INFINITY, 40],
+    ]) {
+      expect(() => levelLayout([node("a", {}, width, height)], [])).toThrow(
+        RangeError,
+      );
+    }
+  });
+
   it("drops an edge to a missing node and says so", () => {
     const r = levelLayout([node("a")], [edge("a", "zz")]);
     expect(r.dropped).toEqual(["a>zz"]);
@@ -400,44 +450,65 @@ describe("levelLayout order", () => {
   it("reports the crossings that are drawn", () => {
     const { nodes, edges } = randomGraph(100, 2, 9);
     const r = levelLayout(nodes, edges);
-    // Each routed edge's height in each level band it passes, from its points.
-    const index = new Map(nodes.map((n, i) => [n.id, i]));
-    const segs: [number, number, number][] = [];
-    edges.forEach((e, k) => {
-      if (r.route[k] !== EdgeRoute.routed && r.route[k] !== EdgeRoute.reversed)
-        return;
-      const pts = pointsOf(r, k);
-      const u = index.get(e.upper) ?? -1;
-      const v = index.get(e.lower) ?? -1;
-      const a = Math.min(r.level[u], r.level[v]);
-      const b = Math.max(r.level[u], r.level[v]);
-      const height: number[] = [];
-      for (let l = a; l <= b; l += 1) {
-        const from = bandStart(r, l) - 1e-9;
-        const to = bandEnd(r, nodes, l) + 1e-9;
-        const inBand = pts.find((p) => p[0] >= from && p[0] <= to);
-        if (inBand === undefined) throw new Error(`${e.id} skips level ${l}`);
-        height.push(inBand[1]);
-      }
-      for (let l = a; l < b; l += 1) {
-        segs.push([l, height[l - a], height[l - a + 1]]);
-      }
-    });
-    // A trunk is drawn once, so a segment that edges share counts once.
-    const unique = [...new Set(segs.map((s) => s.join(",")))].map((s) =>
-      s.split(",").map(Number),
-    );
-    segs.length = 0;
-    for (const [l, a, b] of unique) segs.push([l, a, b]);
-    let drawn = 0;
-    for (let i = 0; i < segs.length; i += 1) {
-      for (let j = i + 1; j < segs.length; j += 1) {
-        if (segs[i][0] !== segs[j][0]) continue;
-        const d = (segs[i][1] - segs[j][1]) * (segs[i][2] - segs[j][2]);
-        if (d < 0) drawn += 1;
-      }
+    expect(r.crossingsAfter).toBe(drawnCrossings(r, nodes, edges));
+  });
+
+  it("counts the crossings of a hub whose edges come in shuffled order", () => {
+    const next = random(5);
+    const children = 300;
+    const nodes = [node("hub")];
+    const edges: LevelEdge[] = [];
+    const order = Array.from({ length: children }, (_, i) => i);
+    for (let i = children - 1; i > 0; i -= 1) {
+      const j = Math.floor(next() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
     }
-    expect(r.crossingsAfter).toBe(drawn);
+    for (let i = 0; i < children; i += 1) {
+      nodes.push(node(`c${String(i).padStart(3, "0")}`));
+      nodes.push(node(`g${String(i).padStart(3, "0")}`));
+    }
+    for (const i of order) edges.push(edge("hub", nodes[1 + 2 * i].id));
+    for (let i = 0; i < children; i += 1) {
+      const g = Math.floor(next() * children);
+      edges.push(edge(nodes[1 + 2 * i].id, nodes[2 + 2 * g].id));
+    }
+    // The count before ordering runs on the first order, not yet the best one.
+    const first = levelLayout(nodes, edges, { sweeps: 0 });
+    expect(first.crossingsBefore).toBe(drawnCrossings(first, nodes, edges));
+    expect(first.crossingsBefore).toBeGreaterThan(0);
+    const r = levelLayout(nodes, edges);
+    expect(r.crossingsAfter).toBe(drawnCrossings(r, nodes, edges));
+  });
+
+  it("orders a very wide level by its parents, with keys bunched in a few places", () => {
+    // A root over 1000 parents, and 1000 children whose parents are mostly the
+    // first ten, so the wide level sorts many equal and near keys.
+    const width = 1000;
+    const id = (prefix: string, i: number) =>
+      `${prefix}${String(i).padStart(4, "0")}`;
+    const nodes = [node("root")];
+    for (let i = 0; i < width; i += 1) nodes.push(node(id("p", i)));
+    for (let i = 0; i < width; i += 1) nodes.push(node(id("q", i)));
+    const parentOf = (j: number) =>
+      j < width - 10 ? (j * 7) % 10 : width - 1 - (j - (width - 10));
+    const edges: LevelEdge[] = [];
+    for (let i = 0; i < width; i += 1) edges.push(edge("root", id("p", i)));
+    for (let j = 0; j < width; j += 1) {
+      edges.push(edge(id("p", parentOf(j)), id("q", j)));
+    }
+    const r = levelLayout(nodes, edges);
+    expect(r.crossingsBefore).toBeGreaterThan(0);
+    expect(r.crossingsAfter).toBe(0);
+    expect(drawnCrossings(r, nodes, edges)).toBe(0);
+    // Every child sits in its parent's order.
+    const children = Array.from({ length: width }, (_, j) => j).sort(
+      (a, b) => r.y[1 + width + a] - r.y[1 + width + b],
+    );
+    for (let k = 1; k < width; k += 1) {
+      expect(r.y[1 + parentOf(children[k])]).toBeGreaterThanOrEqual(
+        r.y[1 + parentOf(children[k - 1])],
+      );
+    }
   });
 
   it("gives the same bytes for the same input", () => {
@@ -739,4 +810,47 @@ function bandEnd(r: LevelLayoutResult, nodes: LevelNode[], l: number): number {
     if (r.level[i] === l) x = Math.max(x, r.x[i] + nodes[i].width);
   }
   return x;
+}
+
+/** Crossings counted from the drawn points: a segment edges share counts once. */
+function drawnCrossings(
+  r: LevelLayoutResult,
+  nodes: LevelNode[],
+  edges: LevelEdge[],
+): number {
+  // Each routed edge's height in each level band it passes, from its points.
+  const index = new Map(nodes.map((n, i) => [n.id, i]));
+  const segs: [number, number, number][] = [];
+  edges.forEach((e, k) => {
+    if (r.route[k] !== EdgeRoute.routed && r.route[k] !== EdgeRoute.reversed)
+      return;
+    const pts = pointsOf(r, k);
+    const u = index.get(e.upper) ?? -1;
+    const v = index.get(e.lower) ?? -1;
+    const a = Math.min(r.level[u], r.level[v]);
+    const b = Math.max(r.level[u], r.level[v]);
+    const height: number[] = [];
+    for (let l = a; l <= b; l += 1) {
+      const from = bandStart(r, l) - 1e-9;
+      const to = bandEnd(r, nodes, l) + 1e-9;
+      const inBand = pts.find((p) => p[0] >= from && p[0] <= to);
+      if (inBand === undefined) throw new Error(`${e.id} skips level ${l}`);
+      height.push(inBand[1]);
+    }
+    for (let l = a; l < b; l += 1) {
+      segs.push([l, height[l - a], height[l - a + 1]]);
+    }
+  });
+  const unique = [...new Set(segs.map((s) => s.join(",")))].map((s) =>
+    s.split(",").map(Number),
+  );
+  let drawn = 0;
+  for (let i = 0; i < unique.length; i += 1) {
+    for (let j = i + 1; j < unique.length; j += 1) {
+      if (unique[i][0] !== unique[j][0]) continue;
+      const d = (unique[i][1] - unique[j][1]) * (unique[i][2] - unique[j][2]);
+      if (d < 0) drawn += 1;
+    }
+  }
+  return drawn;
 }
