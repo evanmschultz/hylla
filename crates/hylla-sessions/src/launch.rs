@@ -31,8 +31,11 @@ use std::ptr;
 /// descriptors placed in it. Its stdin and stdout are `/dev/null`; its stderr
 /// is this process's unless a descriptor is placed on 2. It starts in this
 /// process's folder and process group, with no signal blocked and SIGPIPE at
-/// its default, as a start through `std::process::Command` leaves them. Every
-/// other descriptor without close-on-exec is inherited, as there too.
+/// its default, as a start through `std::process::Command` leaves them. On
+/// macOS it holds no other descriptor, so one another thread opens without
+/// close-on-exec at that moment never reaches a daemon that outlives this
+/// process. Elsewhere every other descriptor without close-on-exec is
+/// inherited, as through `Command`.
 #[derive(Debug)]
 pub struct DaemonCommand {
     program: OsString,
@@ -79,13 +82,17 @@ impl DaemonCommand {
         self
     }
 
-    /// Sets `key` to `value` in the daemon's environment.
+    /// Sets `key` to `value` in the daemon's environment, in place of any
+    /// value it already has there.
     #[must_use]
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        let pair = (key.as_ref().to_owned(), value.as_ref().to_owned());
-        self.env
-            .get_or_insert_with(|| std::env::vars_os().collect())
-            .push(pair);
+        let key = key.as_ref();
+        let env = self
+            .env
+            .get_or_insert_with(|| std::env::vars_os().collect());
+        // The daemon reads the first entry for a key, so a key holds one.
+        env.retain(|(k, _)| k != key);
+        env.push((key.to_owned(), value.as_ref().to_owned()));
         self
     }
 
@@ -125,22 +132,45 @@ impl DaemonCommand {
             .iter()
             .map(|(fd, on)| Ok((above(fd, floor)?, *on)))
             .collect::<io::Result<Vec<(OwnedFd, RawFd)>>>()?;
-        // A daemon that cannot be started disclaimed is started plainly: it
-        // still serves, and the child says why.
         #[cfg(target_os = "macos")]
-        let not_disclaimed = match Spawn::new(&argv, &env, &placed)?
-            .disclaim()
-            .and_then(|s| s.run())
         {
-            Ok(pid) => return Ok(DaemonChild::new(pid, None)),
-            Err(e) => Some(e.to_string()),
-        };
+            disclaimed_or_plain(
+                Spawn::new(&argv, &env, &placed)?.disclaim(),
+                Spawn::run,
+                || Spawn::new(&argv, &env, &placed)?.run(),
+            )
+        }
         #[cfg(not(target_os = "macos"))]
-        let not_disclaimed = None;
-        Spawn::new(&argv, &env, &placed)?
-            .run()
-            .map(|pid| DaemonChild::new(pid, not_disclaimed))
+        {
+            Spawn::new(&argv, &env, &placed)?
+                .run()
+                .map(|pid| DaemonChild::new(pid, None))
+        }
     }
+}
+
+/// Runs the `disclaimed` start, or the `plain` one when macOS will not
+/// disclaim: the daemon still serves, and the child says why. Any other
+/// failure of the start, a missing program say, is the start's error, as a
+/// plain start would meet it too.
+#[cfg(target_os = "macos")]
+fn disclaimed_or_plain<S>(
+    disclaimed: io::Result<S>,
+    run: impl FnOnce(&S) -> io::Result<libc::pid_t>,
+    plain: impl FnOnce() -> io::Result<libc::pid_t>,
+) -> io::Result<DaemonChild> {
+    let why = match disclaimed {
+        Err(e) => e.to_string(),
+        Ok(spawn) => match run(&spawn) {
+            Ok(pid) => return Ok(DaemonChild::new(pid, None)),
+            // How posix_spawn refuses an attribute this macOS will not apply.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM | libc::EINVAL)) => {
+                format!("macOS refused the disclaimed start: {e}")
+            }
+            Err(e) => return Err(e),
+        },
+    };
+    plain().map(|pid| DaemonChild::new(pid, Some(why)))
 }
 
 /// A daemon [`DaemonCommand::spawn`] started. Like `std::process::Child`,
@@ -298,7 +328,11 @@ impl<'a> Spawn<'a> {
             argv: ptrs(argv),
             envp: ptrs(env),
         };
-        let flags = (libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short;
+        let flags = libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF;
+        // Only the descriptors the file actions below name reach the daemon.
+        #[cfg(target_os = "macos")]
+        let flags = flags | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+        let flags = flags as libc::c_short;
         // SAFETY: on the attribute object `spawn` owns.
         check(unsafe { libc::posix_spawnattr_setflags(&mut spawn.attr, flags) })?;
         // SAFETY: an all-zero sigset_t is a valid value for sigemptyset to
@@ -337,6 +371,16 @@ impl<'a> Spawn<'a> {
             // open across the exec.
             check(unsafe {
                 libc::posix_spawn_file_actions_adddup2(&mut spawn.actions, fd.as_raw_fd(), *on)
+            })?;
+        }
+        // Under close-on-exec by default, this process's stderr reaches the
+        // daemon only when named.
+        #[cfg(target_os = "macos")]
+        if !placed.iter().any(|&(_, on)| on == libc::STDERR_FILENO) {
+            // SAFETY: on the file actions `spawn` owns; names a descriptor
+            // number and reads no memory.
+            check(unsafe {
+                posix_spawn_file_actions_addinherit_np(&mut spawn.actions, libc::STDERR_FILENO)
             })?;
         }
         Ok(spawn)
@@ -394,6 +438,16 @@ fn check(rc: libc::c_int) -> io::Result<()> {
     } else {
         Err(io::Error::from_raw_os_error(rc))
     }
+}
+
+// A public libSystem call of spawn.h since macOS 10.7 that the libc crate
+// does not bind.
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn posix_spawn_file_actions_addinherit_np(
+        actions: *mut libc::posix_spawn_file_actions_t,
+        fd: libc::c_int,
+    ) -> libc::c_int;
 }
 
 #[cfg(target_os = "macos")]
@@ -517,5 +571,103 @@ mod tests {
             ),
             ("set|null|", "four", Some(7), Some(7), true)
         );
+    }
+
+    /// A key the daemon would inherit holds one entry, the value given.
+    #[test]
+    fn env_replaces_an_inherited_key() {
+        let (key, _) = std::env::vars_os()
+            .next()
+            .expect("the test runs with an environment");
+        let cmd = DaemonCommand::new("/bin/sh").env(&key, "hylla-new");
+        let values: Vec<&OsString> = cmd
+            .env
+            .as_ref()
+            .expect("an environment")
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(values, [&OsString::from("hylla-new")]);
+    }
+
+    /// A program that does not exist is one failed start: no plain retry.
+    #[test]
+    fn a_missing_program_is_the_starts_error() {
+        let e = DaemonCommand::new("/hylla/no/such/program")
+            .spawn()
+            .expect_err("no program");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+    }
+
+    /// Only a refused disclaim, or a start that refuses its attributes,
+    /// falls back to a plain start; any other failure is the start's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_refused_disclaim_falls_back_to_a_plain_start() {
+        let outcome = |disclaimed: io::Result<()>, run: Option<i32>| {
+            let mut plain_starts = 0;
+            let child = disclaimed_or_plain(
+                disclaimed,
+                |_: &()| run.map_or(Ok(42), |rc| Err(io::Error::from_raw_os_error(rc))),
+                || {
+                    plain_starts += 1;
+                    Ok(43)
+                },
+            );
+            let child = child.map(|c| (c.id(), c.not_disclaimed().is_some()));
+            (child.map_err(|e| e.raw_os_error()), plain_starts)
+        };
+        assert_eq!(
+            [
+                outcome(Ok(()), None),
+                outcome(Ok(()), Some(libc::ENOENT)),
+                outcome(Ok(()), Some(libc::EPERM)),
+                outcome(Ok(()), Some(libc::EINVAL)),
+                outcome(Err(io::Error::other("no disclaim")), None),
+            ],
+            [
+                (Ok((42, false)), 0),
+                (Err(Some(libc::ENOENT)), 0),
+                (Ok((43, true)), 1),
+                (Ok((43, true)), 1),
+                (Ok((43, true)), 1),
+            ]
+        );
+    }
+
+    /// A descriptor this process holds without close-on-exec stays out of
+    /// the daemon, while a placed one and this process's stderr reach it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_named_descriptors_reach_the_daemon() {
+        // SAFETY: open reads one NUL-terminated path; fcntl copies the
+        // descriptor to 20 or above, without close-on-exec, and close ends
+        // the first.
+        let stray = unsafe {
+            let first = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+            assert!(first >= 0, "open: {}", io::Error::last_os_error());
+            let copy = libc::fcntl(first, libc::F_DUPFD, 20);
+            libc::close(first);
+            assert!(copy >= 0, "fcntl: {}", io::Error::last_os_error());
+            OwnedFd::from_raw_fd(copy)
+        };
+        let raw = stray.as_raw_fd();
+        let (mut said, said_w) = std::io::pipe().expect("a pipe");
+        let script = format!(
+            "if (exec 9>&{raw}) 2>/dev/null; then printf 'stray|'; else printf 'none|'; fi >&3; \
+             if (exec 9>&2); then printf 'stderr'; fi >&3"
+        );
+        let mut child = DaemonCommand::new("/bin/sh")
+            .args(["-c", &script])
+            .env_clear()
+            .place(said_w, 3)
+            .spawn()
+            .expect("spawn");
+        let mut text = String::new();
+        said.read_to_string(&mut text).expect("read 3");
+        child.wait().expect("wait");
+        drop(stray);
+        assert_eq!(text, "none|stderr");
     }
 }
