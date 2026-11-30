@@ -16,6 +16,8 @@ mod fixture;
 #[cfg(unix)]
 pub mod handover;
 pub mod ids;
+#[cfg(unix)]
+pub mod launch;
 pub mod modes;
 #[cfg(unix)]
 mod place;
@@ -44,8 +46,8 @@ pub use process::ClosingSession;
 #[cfg(unix)]
 pub use proto::{
     AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, Attached, Exited,
-    Handover, HandoverResult, Identity, InputStalled, Listed, NOT_HOSTED_CODE, Open, Owner,
-    PROTOCOL, Resize,
+    Handover, HandoverResult, Identity, InputStalled, LAUNCH_EDIT_KEYS, LAUNCH_EDIT_REFUSED_CODE,
+    LAUNCH_EDIT_REFUSED_WORDS, Listed, NOT_HOSTED_CODE, Open, Owner, PROTOCOL, Resize,
 };
 #[cfg(unix)]
 pub use pty::{fork_lock, wait_exited};

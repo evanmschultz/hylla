@@ -19,12 +19,16 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
+use super::project::{
+    project_profile_reads_user_component, project_profiles_reading_user_component,
+};
 use super::{
-    ProfileDeclaration, StartEntry, StartPart, StartRowsError, StartWord, breaks_profile,
-    check_component, check_naming_profile, check_profile, component_present, decode_entries,
-    insert_component, insert_profile, naming_profile_fault, profile_present, profiles_naming,
-    remove_component, remove_profile, replace_component, replace_profile, screen_stored,
-    stored_name, stored_words,
+    ProfileDeclaration, RepoRows, StartEntry, StartPart, StartRowsError, StartScope, StartWord,
+    breaks_profile, check_component, check_naming_profile, check_profile,
+    check_project_profiles_reading, component_present, decode_entries, insert_component,
+    insert_profile, naming_profile_fault, naming_profile_fault_in, profile_present,
+    profiles_naming, remove_component, remove_profile, replace_component, replace_profile,
+    screen_stored, stored_name, stored_words,
 };
 use crate::db::{Query, Transaction, TransactionBehavior, Value};
 use crate::key_shape::key_like;
@@ -179,7 +183,16 @@ fn parse_profiles(text: &str) -> Result<Vec<ShippedProfile>, StartRowsError> {
         let ProfileDeclaration {
             before_text: before,
             components,
+            model,
         } = seed.declaration;
+        // A shipped row is told from the user's by the hash of its before text and places, so
+        // a shipped profile names no default model.
+        if !model.is_empty() {
+            return Err(StartRowsError::Declaration {
+                row: "profile",
+                reason: "a shipped start profile names no model".to_owned(),
+            });
+        }
         let mut entries = Vec::with_capacity(components.len());
         for e in components {
             entries.push(StartEntry {
@@ -482,8 +495,8 @@ fn retired_profile(
 }
 
 /// What a seed does with the recorded component `key` this release no longer ships: an
-/// unedited row no profile names goes with its record; one a profile still names stays,
-/// recorded; an edited one stays as the user's own.
+/// unedited row no profile names goes with its record; one a profile still names, the user's
+/// or a project's that reads it, stays, recorded; an edited one stays as the user's own.
 fn retired_component(
     tx: &Transaction,
     key: &str,
@@ -495,7 +508,7 @@ fn retired_component(
     if !unedited(&component_hash(tx, &name)?, recorded_hash) {
         return Ok(Retired::Forget);
     }
-    if profiles_naming(tx, &name)?.is_empty() {
+    if profiles_naming(tx, &name)?.is_empty() && !project_profile_reads_user_component(tx, &name)? {
         Ok(Retired::Remove(name))
     } else {
         Ok(Retired::Keep)
@@ -727,6 +740,21 @@ fn check_applied(tx: &Transaction, applied: &Applied<'_>) -> Result<(), StartRow
                 .clone();
             return Err(breaks_profile(&blamed, profile, fault));
         }
+        for (project, profile, before, entries) in
+            project_profiles_reading_user_component(tx, component)?
+        {
+            let reads = StartScope::project(project, RepoRows::default());
+            let Some(fault) =
+                naming_profile_fault_in(tx, &reads, None, &profile, &before, &entries)?
+            else {
+                continue;
+            };
+            let blamed = fault_component(&fault)
+                .filter(|c| applied.components.contains(*c))
+                .unwrap_or(component)
+                .clone();
+            return Err(breaks_profile(&blamed, profile, fault));
+        }
     }
     for p in &applied.profiles {
         check_shipped_profile(tx, p)?;
@@ -777,6 +805,7 @@ fn reset_component_in(
     for (profile, before, entries) in profiles_naming(tx, &c.name)? {
         check_naming_profile(tx, &c.name, None, profile, &before, &entries)?;
     }
+    check_project_profiles_reading(tx, &c.name, None)?;
     record_shipped(tx, START_COMPONENT_SEED_SET, key, &c.hash, now)?;
     Ok(())
 }
@@ -907,6 +936,9 @@ fn held_back(refusal: StartRowsError) -> Result<StartRowsHeldBack, SettingsError
         | StartRowsError::ProfileIsYours { .. }
         | StartRowsError::ResetNeedsComponent { .. }
         | StartRowsError::Unfilled { .. }
+        | StartRowsError::Edit(_)
+        | StartRowsError::Save(_)
+        | StartRowsError::Model { .. }
         | StartRowsError::Declaration { .. }) => {
             Err(SettingsError::StartRowRefused(Box::new(refusal)))
         }
@@ -1196,6 +1228,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::CallEditError;
     use crate::key_shape::KeyRule;
     use crate::launcher_arguments::Values;
     use crate::{
@@ -1789,6 +1822,570 @@ mod tests {
         );
     }
 
+    /// `agent_type_start_line_with` fills the start profile the caller names in place of the
+    /// type's own and says which one it used; it reads the type as `agent_type_start_line`
+    /// does. A named profile no row has is refused in the store's words, naming it. Control:
+    /// with no profile named, the builder's line is its own `claude-code` line.
+    ///
+    /// Red: in `SettingsDb::agent_type_start_line_with`, read the type's own profile whatever
+    /// `profile` gives.
+    #[tokio::test]
+    async fn a_named_start_profile_fills_in_place_of_the_types_own() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let values = fable9_values();
+        let builder = AgentTypeKey::Name("builder");
+        let own = db
+            .agent_type_start_line_with(builder, &values, None, &crate::LineEdits::default())
+            .await
+            .expect("the builder's own line");
+        assert_eq!(own.profile, name("claude-code"));
+        assert_eq!(
+            own,
+            db.agent_type_start_line(builder, &values)
+                .await
+                .expect("the same line by the plain call")
+        );
+        assert!(own.uses_board_config);
+
+        let codex = db
+            .agent_type_start_line_with(
+                builder,
+                &values,
+                Some(&name("codex")),
+                &crate::LineEdits::default(),
+            )
+            .await
+            .expect("the codex line for the builder");
+        assert_eq!(codex.profile, name("codex"));
+        assert_eq!(codex.agent_type, own.agent_type);
+        assert!(
+            codex.words.iter().any(|word| word.text == "--"),
+            "the codex line holds its --"
+        );
+        assert!(!codex.uses_board_config);
+
+        let missing = db
+            .agent_type_start_line_with(
+                builder,
+                &values,
+                Some(&name("no-such-profile")),
+                &crate::LineEdits::default(),
+            )
+            .await
+            .expect_err("no row has the profile");
+        assert_eq!(
+            missing.to_string(),
+            "no start profile named \"no-such-profile\""
+        );
+        assert!(
+            matches!(
+                &missing,
+                AgentTypeStartLineError::Line(inner)
+                    if matches!(**inner, StartRowsError::ProfileNotFound { .. })
+            ),
+            "{missing:?}"
+        );
+    }
+
+    /// The builder's line with `edits`, its words each as `(row, text, changed)`.
+    async fn edited_words(
+        db: &SettingsDb,
+        values: &Values<'_>,
+        profile: Option<&str>,
+        edits: &crate::LineEdits,
+    ) -> Result<Vec<(String, String, bool)>, AgentTypeStartLineError> {
+        let profile = profile.map(name);
+        let line = db
+            .agent_type_start_line_with(
+                AgentTypeKey::Name("builder"),
+                values,
+                profile.as_ref(),
+                edits,
+            )
+            .await?;
+        Ok(line
+            .words
+            .into_iter()
+            .map(|word| {
+                let source = match word.source {
+                    LineSource::Before => "before".to_owned(),
+                    LineSource::Component(component) => component.as_str().to_owned(),
+                };
+                (source, word.text, word.changed)
+            })
+            .collect())
+    }
+
+    /// The edits a launch call holds, which must read.
+    fn edits_of(call: crate::LaunchCall) -> crate::LineEdits {
+        call.edits().expect("the call reads")
+    }
+
+    /// A launch's model, `--set`, `--unset`, `--word` and `--drop` change only its own line,
+    /// and each word they changed is marked so; every other word is not. The stored profile
+    /// is the same afterwards. Control: with no edit no word is marked.
+    ///
+    /// Red: in `EditedLine::changed`, answer `false`, and no word is marked.
+    #[tokio::test]
+    async fn a_launchs_edits_change_its_line_and_mark_each_changed_word() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let stored = db
+            .start_profile_get(&name("claude-code"))
+            .await
+            .expect("the shipped profile");
+        let own = edited_words(&db, &fable9_values(), None, &crate::LineEdits::default())
+            .await
+            .expect("the builder's own line");
+        assert!(own.iter().all(|(_, _, changed)| !changed), "{own:?}");
+        let edits = edits_of(crate::LaunchCall {
+            model: Some("claude-opus-5-5".to_owned()),
+            set: vec![
+                "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0".to_owned(),
+                "HYLLA_MADE_UP=1".to_owned(),
+            ],
+            unset: vec!["CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned()],
+            words: vec!["6.2=plan".to_owned()],
+            drops: vec!["3".to_owned()],
+            ..crate::LaunchCall::default()
+        });
+        let line = edited_words(&db, &fable9_values(), None, &edits)
+            .await
+            .expect("the edited line");
+        let changed: Vec<(&str, &str)> = line
+            .iter()
+            .filter(|(_, _, changed)| *changed)
+            .map(|(row, text, _)| (row.as_str(), text.as_str()))
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                (
+                    "before",
+                    "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 \
+                     HYLLA_MADE_UP=1"
+                ),
+                ("claude-model", "claude-opus-5-5"),
+                ("claude-permission-mode", "plan"),
+            ]
+        );
+        assert!(
+            !line.iter().any(|(row, _, _)| row == "claude-channels"),
+            "place 3 is dropped: {line:?}"
+        );
+        assert_eq!(line.len() + 2, own.len(), "only the two channel words went");
+        assert_eq!(
+            db.start_profile_get(&name("claude-code"))
+                .await
+                .expect("the profile"),
+            stored,
+            "no stored row changed"
+        );
+    }
+
+    /// What a launch's edits take out whole is named on its line, since no word shows it: the
+    /// before text that unsetting every name of it emptied, and each dropped place with the
+    /// component that stood there. Control: edits that keep the before text and drop no
+    /// place take nothing out.
+    ///
+    /// Red: in `EditedLine::taken_out`, answer `Vec::new()`.
+    #[tokio::test]
+    async fn a_launchs_edits_name_what_they_take_out_whole() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let stored = db
+            .start_profile_get(&name("claude-code"))
+            .await
+            .expect("the shipped profile");
+        let unset: Vec<String> = stored
+            .before
+            .split(' ')
+            .filter_map(|word| word.split_once('=').map(|(name, _)| name.to_owned()))
+            .collect();
+        assert!(!unset.is_empty(), "the shipped profile sets names");
+        let builder = AgentTypeKey::Name("builder");
+        let emptied = edits_of(crate::LaunchCall {
+            unset,
+            drops: vec!["3".to_owned()],
+            ..crate::LaunchCall::default()
+        });
+        let line = db
+            .agent_type_start_line_with(builder, &fable9_values(), None, &emptied)
+            .await
+            .expect("the edited line");
+        assert!(
+            line.words
+                .iter()
+                .all(|word| !matches!(word.source, LineSource::Before)),
+            "no before word is left"
+        );
+        assert_eq!(
+            line.taken_out,
+            [
+                crate::TakenOut::Before,
+                crate::TakenOut::Place {
+                    place: 3,
+                    component: stored.components[2].component.clone(),
+                },
+            ]
+        );
+        let kept = edits_of(crate::LaunchCall {
+            words: vec!["6.2=plan".to_owned()],
+            ..crate::LaunchCall::default()
+        });
+        let control = db
+            .agent_type_start_line_with(builder, &fable9_values(), None, &kept)
+            .await
+            .expect("the edited line");
+        assert!(control.taken_out.is_empty(), "{:?}", control.taken_out);
+    }
+
+    /// `--use` swaps the component at a place and `--add` puts one in before a place; every
+    /// word of each is marked changed. Here the permission mode moves to place 2.
+    ///
+    /// Red: in `edited`, push each added place after the place it names, and the order differs.
+    #[tokio::test]
+    async fn use_and_add_put_stored_components_at_their_places() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let edits = edits_of(crate::LaunchCall {
+            uses: vec!["3=claude-name".to_owned()],
+            adds: vec!["2=claude-permission-mode".to_owned()],
+            drops: vec!["4".to_owned(), "6".to_owned()],
+            ..crate::LaunchCall::default()
+        });
+        let line = edited_words(&db, &fable9_values(), None, &edits)
+            .await
+            .expect("the edited line");
+        let rows: Vec<(&str, bool)> = line
+            .iter()
+            .map(|(row, _, changed)| (row.as_str(), *changed))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("before", false),
+                ("claude-program", false),
+                ("claude-permission-mode", true),
+                ("claude-permission-mode", true),
+                ("claude-board-connection", false),
+                ("claude-board-connection", false),
+                ("claude-name", true),
+                ("claude-name", true),
+                ("claude-model", false),
+                ("claude-model", false),
+                ("claude-agent-type", false),
+                ("claude-agent-type", false),
+                ("claude-first-prompt", false),
+            ]
+        );
+    }
+
+    /// The rows of an edited line list every place in line order with what the call did to it:
+    /// an added row with its add, a swapped place with the profile's own, a dropped place where
+    /// it stood with no word marked changed, and a given word marked alone. The extra words go
+    /// before the row whose first word guards the first prompt: here the agent type's flag.
+    ///
+    /// Red: in `EditedLine::rows`, push each dropped row after every place, and the order differs.
+    #[tokio::test]
+    async fn the_rows_of_an_edited_line_say_what_the_call_did_at_each_place() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let stored = db
+            .start_profile_get(&name("claude-code"))
+            .await
+            .expect("the shipped profile");
+        let own = |place: usize| stored.components[place - 1].component.clone();
+        let edits = edits_of(crate::LaunchCall {
+            uses: vec!["3=claude-name".to_owned()],
+            adds: vec!["2=claude-permission-mode".to_owned()],
+            drops: vec!["4".to_owned()],
+            words: vec!["6.2=plan".to_owned()],
+            ..crate::LaunchCall::default()
+        });
+        let line = db
+            .agent_type_start_line_with(
+                AgentTypeKey::Name("builder"),
+                &fable9_values(),
+                None,
+                &edits,
+            )
+            .await
+            .expect("the edited line");
+        /// A row's component, place, add, and whether it was dropped or given a word.
+        type Shown = (ProfileName, Option<usize>, Option<usize>, bool, bool);
+        let shown: Vec<Shown> = line
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.component.clone(),
+                    row.place,
+                    row.added,
+                    row.dropped,
+                    row.words_given,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (own(1), Some(1), None, false, false),
+                (name("claude-permission-mode"), None, Some(0), false, false),
+                (own(2), Some(2), None, false, false),
+                (name("claude-name"), Some(3), None, false, false),
+                (own(4), Some(4), None, true, false),
+                (own(5), Some(5), None, false, false),
+                (own(6), Some(6), None, false, true),
+                (own(7), Some(7), None, false, false),
+                (own(8), Some(8), None, false, false),
+            ]
+        );
+        assert_eq!(line.rows[3].swapped_from, Some(own(3)));
+        assert!(
+            line.rows
+                .iter()
+                .enumerate()
+                .all(|(at, row)| (at == 3) == row.swapped_from.is_some())
+        );
+        assert!(line.rows[3].words.iter().all(|word| word.changed));
+        assert!(line.rows[4].words.iter().all(|word| !word.changed));
+        let given: Vec<(&str, bool)> = line.rows[6]
+            .words
+            .iter()
+            .map(|word| (word.text.as_str(), word.changed))
+            .collect();
+        assert_eq!(given.get(1), Some(&("plan", true)), "{given:?}");
+        assert!(!given[0].1, "{given:?}");
+        assert_eq!(
+            line.extra_row.map(|at| line.rows[at].component.clone()),
+            Some(own(7))
+        );
+    }
+
+    /// An edit that does not fit the profile is refused naming what is wrong, and a line the
+    /// edits leave unable to start is refused by the rule it breaks: here the first prompt no
+    /// longer follows the one-value flag, and a key-like value set in the before text, which
+    /// is not shown.
+    ///
+    /// Red: in `edited`, drop the `place_at("drop", ...)` check, and place 9 is let through.
+    #[tokio::test]
+    async fn an_edit_that_does_not_fit_or_breaks_the_line_is_refused() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let values = fable9_values();
+        let refused = |e: AgentTypeStartLineError| match e {
+            AgentTypeStartLineError::Line(inner) => *inner,
+            other => panic!("not the store's refusal: {other:?}"),
+        };
+        let call = crate::LaunchCall::default;
+        for (edits, want) in [
+            (
+                crate::LaunchCall {
+                    drops: vec!["9".to_owned()],
+                    ..call()
+                },
+                CallEditError::NoPlace {
+                    flag: "drop",
+                    place: 9,
+                    places: 8,
+                },
+            ),
+            (
+                crate::LaunchCall {
+                    adds: vec!["10=claude-name".to_owned()],
+                    ..call()
+                },
+                CallEditError::NoPlace {
+                    flag: "add",
+                    place: 10,
+                    places: 8,
+                },
+            ),
+            (
+                crate::LaunchCall {
+                    words: vec!["1.2=x".to_owned()],
+                    ..call()
+                },
+                CallEditError::NoWord {
+                    place: 1,
+                    word: 2,
+                    words: 1,
+                },
+            ),
+            (
+                crate::LaunchCall {
+                    unset: vec!["NOT_SET".to_owned()],
+                    ..call()
+                },
+                CallEditError::NotSet {
+                    name: "NOT_SET".to_owned(),
+                },
+            ),
+        ] {
+            let e = edited_words(&db, &values, None, &edits_of(edits))
+                .await
+                .expect_err("refused");
+            let e = refused(e);
+            assert!(
+                matches!(&e, StartRowsError::Edit(found) if *found == want),
+                "{e:?}"
+            );
+            assert!(
+                e.to_string()
+                    .starts_with("this launch's change to its start line is refused: "),
+                "{e}"
+            );
+        }
+        let missing = crate::LaunchCall {
+            uses: vec!["2=no-such".to_owned()],
+            ..call()
+        };
+        let e = refused(
+            edited_words(&db, &values, None, &edits_of(missing))
+                .await
+                .expect_err("no such component"),
+        );
+        assert_eq!(e.to_string(), "no start component named \"no-such\"");
+        let unguarded = crate::LaunchCall {
+            adds: vec!["8=claude-channels".to_owned()],
+            ..call()
+        };
+        let e = refused(
+            edited_words(&db, &values, None, &edits_of(unguarded))
+                .await
+                .expect_err("the prompt has lost its guard"),
+        );
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::Profile {
+                    fault: ProfileFault::PromptPosition { .. },
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        let key = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+        let keyed = crate::LaunchCall {
+            set: vec![format!("HYLLA_X={key}")],
+            ..call()
+        };
+        let e = edited_words(&db, &values, None, &edits_of(keyed))
+            .await
+            .expect_err("a key in the before text");
+        assert!(!e.to_string().contains(&key), "{e}");
+        assert!(matches!(
+            refused(e),
+            StartRowsError::Profile {
+                fault: ProfileFault::BeforeKeyLike { .. },
+                ..
+            }
+        ));
+    }
+
+    /// The `{model}` slot takes the launch's model, then the start profile's default model,
+    /// then the agent type's own; the profile's model reads back in its declaration and a model
+    /// that is no model name is refused at the set.
+    ///
+    /// Red: in `agent_type_start_line_with`, drop
+    /// `.or((!profile_model.is_empty()).then_some(profile_model))`, and the type's model fills.
+    #[tokio::test]
+    async fn the_model_is_the_launchs_then_the_profiles_then_the_types() {
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        db.seed_default_agent_types().await.expect("seed the types");
+        let values = Values {
+            model: None,
+            ..fable9_values()
+        };
+        let model_word = |line: Vec<(String, String, bool)>| {
+            line.into_iter()
+                .find(|(row, _, _)| row == "codex-model")
+                .map(|(_, text, changed)| (text, changed))
+        };
+        let none = crate::LineEdits::default();
+        let typed = edited_words(&db, &values, Some("codex"), &none)
+            .await
+            .expect("the type's model");
+        assert_eq!(
+            model_word(typed),
+            Some(("--model=claude-opus-5-5".to_owned(), false))
+        );
+        let mut declared = db
+            .start_profile_declaration("codex")
+            .await
+            .expect("the declaration");
+        declared["model"] = "-x".into();
+        let refused = db
+            .start_profile_set_declaration("codex", &declared.to_string())
+            .await
+            .expect_err("no model name");
+        assert!(
+            matches!(
+                &refused,
+                StartRowsError::Model {
+                    reason: "starts with a dash",
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        declared["model"] = "gpt-made-up".into();
+        db.start_profile_set_declaration("codex", &declared.to_string())
+            .await
+            .expect("a default model");
+        assert_eq!(
+            db.start_profile_get(&name("codex"))
+                .await
+                .expect("the profile")
+                .model,
+            "gpt-made-up"
+        );
+        let declared = db
+            .start_profile_declaration("codex")
+            .await
+            .expect("the declaration");
+        assert_eq!(declared["model"], "gpt-made-up");
+        let profiled = edited_words(&db, &values, Some("codex"), &none)
+            .await
+            .expect("the profile's model");
+        assert_eq!(
+            model_word(profiled),
+            Some(("--model=gpt-made-up".to_owned(), false))
+        );
+        let launch = edits_of(crate::LaunchCall {
+            model: Some("gpt-for-this-launch".to_owned()),
+            ..crate::LaunchCall::default()
+        });
+        let launched = edited_words(&db, &values, Some("codex"), &launch)
+            .await
+            .expect("the launch's model");
+        assert_eq!(
+            model_word(launched),
+            Some(("--model=gpt-for-this-launch".to_owned(), true))
+        );
+        let mut cleared = declared.clone();
+        cleared.as_object_mut().expect("an object").remove("model");
+        db.start_profile_set_declaration("codex", &cleared.to_string())
+            .await
+            .expect("a declaration with no model clears it");
+        assert_eq!(
+            db.start_profile_get(&name("codex"))
+                .await
+                .expect("the profile")
+                .model,
+            ""
+        );
+    }
+
     /// Every shipped type starts with `claude-code` and fills its line with its own model when
     /// the caller gives none: `--model`, then the type's model, from the `claude-model` place.
     /// The shipped models are pinned: orch `claude-fable-5-2`, and builder, planner, researcher
@@ -2112,6 +2709,40 @@ mod tests {
             );
             assert_eq!(record(&db, CS, gone).await, None, "{gone}");
         }
+    }
+
+    /// A component this release no longer ships stays while a project profile reads it, as it
+    /// stays while one of the user's profiles names it.
+    ///
+    /// Red: in `retired_component`, drop `&& !project_profile_reads_user_component(tx, &name)?`.
+    #[tokio::test]
+    async fn a_retired_component_a_project_profile_reads_stays() {
+        let db = memory().await;
+        ran_the_release_before(&db).await;
+        db.conn()
+            .execute_batch(
+                r#"INSERT INTO project_start_profiles (project, name, before_text, components,
+                       created_at, updated_at)
+                   VALUES ('/work/project', 'mine', '',
+                       '[{"component":"claude-program","optional":false},
+                         {"component":"claude-settings","optional":true}]',
+                       '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"#,
+            )
+            .await
+            .expect("a project profile");
+        let seeded = db.seed_default_start_rows().await.expect("this release");
+        assert_eq!(seeded.held_back, None);
+        db.start_component_get(&name("claude-settings"))
+            .await
+            .expect("the project profile still reads it");
+        assert!(
+            matches!(
+                db.start_component_get(&name("claude-only-board-connection"))
+                    .await,
+                Err(StartRowsError::ComponentNotFound { .. })
+            ),
+            "the control goes"
+        );
     }
 
     /// A store seeded by the release whose claude-code profile marked its model place optional

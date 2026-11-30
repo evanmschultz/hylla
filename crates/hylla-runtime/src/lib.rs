@@ -50,8 +50,15 @@ pub use launch::{
     AGENT_NAME_VAR, AGENT_TYPE_VAR, BOARD_SERVER, ChildEnd, ChildSpec, LaunchAsk, LaunchCalls,
     LaunchError, LaunchFault, LaunchPreview, LaunchStep, LaunchType, LaunchWho, Launched,
     PreviewProgram, PromptFileError, PromptFileFault, PromptFrom, RecordState, Starting,
-    StopSignal, TerminalSignals, child_spec, launch_agent, launch_preview, launch_types,
+    StopSignal, TerminalSignals, child_spec, launch_agent, launch_preview, launch_types, save_call,
+    start_scope,
 };
+
+/// Launch rows: the start profiles and start components a launch in one folder may pick from.
+#[cfg(unix)]
+pub mod launch_rows;
+#[cfg(unix)]
+pub use launch_rows::{LaunchRows, RowComponent, RowProfile, launch_rows};
 pub mod one_line;
 
 /// Core host: the functions the core calls at its start and on each tick, the real host that calls them, and a host for tests.
