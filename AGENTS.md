@@ -413,10 +413,10 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   the developer starts in a Ghostty window with `sh /Volumes/HyllaBuild/serve.sh`. Its own files
   (its program, logs, grants, locks and `serve.sh`) live on `/Volumes/HyllaBuild`. Send a run like
   this, from anywhere:
-  `HEAVY_CREDENTIAL_FILE=/Volumes/HyllaBuild/heavy-queue/grants/<holder>/credential /Volumes/HyllaBuild/heavy-bin/heavy run --holder <holder> --key <short word> --checkout <absolute path of your lane> -- cargo <...> --locked <...>`
-  - `<holder>` is the name orch bound to your lane in the main checkout's
-    `.hylla/heavy-queue.toml` (you may read that file; a session with two lanes has two holders).
-    Never read the credential file; only name its path.
+  `/Volumes/HyllaBuild/heavy-bin/heavy run --key <short word> --checkout <absolute path of your lane> -- cargo <...> --locked <...>`
+  - The service knows a lane by the folder `--checkout` names: any worktree of this repository may
+    send, with no name and no credential. `--holder <your session name>` is a label only. Only an
+    operator job (the gate) reads a credential.
   - `--key` is one short plain word of your choice, new for each new run. The same key sent twice is
     the same run.
   - Write the client path `/Volumes/HyllaBuild/heavy-bin/heavy` out; never a variable, never the copy
@@ -430,13 +430,9 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   `/Volumes/HyllaBuild/fable-heavy-1.lock` and `fable-heavy-2.lock`; `cargo xtask heavy-run --status`
   says who holds each. It needs `.hylla/heavy-run.toml` with `lock_root = "/Volumes/HyllaBuild"` in
   the checkout; worktrunk copies that file into a new lane from the main checkout.
-  Start it with `cargo xtask heavy-run --holder <your session name> --wait -- <program>`: its holder
-  is your session name, not route 1's holder. Use route 2 for everything while the service is
+  Start it with `cargo xtask heavy-run --holder <your session name> --wait -- <program>`. Use route 2 for everything while the service is
   closed: orch's newest line of "closed" or "open" on the card "Ghostty run service: one Rust queue
   for local builds and tests" (93d6c5b7-f1b7-4d98-9db9-ef06bec2908e) says which.
-- A lane with no name in the run service's config sends its heavy runs by route 2. A new name in
-  that config counts only after the developer restarts the service, so orch adds names in groups,
-  with a restart ask.
 - Never send a heavy command by neither route.
 - Before a ready call, a builder runs `cargo xtask ci-job lint` by route 2 on its exact commit. The
   gate runs `frontend-static` and `tauri-suites`.
