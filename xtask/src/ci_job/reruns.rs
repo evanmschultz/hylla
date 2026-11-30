@@ -15,6 +15,7 @@ use super::{Action, CommandRunner, Step};
 use crate::gate_checkout;
 use crate::gate_flakes::{self, Judged, RERUNS, Report, TestId};
 use crate::gate_stamp::Rerun;
+use crate::pinned_python::{self, Pinned};
 
 /// Which report a test step writes, so a failed run is read test by test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,14 +78,42 @@ pub(super) fn command(
     args: &[String],
     child_target: Option<&Path>,
 ) -> Result<Command> {
+    command_with(step, args, child_target, &|cwd| {
+        pinned_python::pinned(cwd).cloned()
+    })
+}
+
+/// [`command`], with the pinned CPython of a step that needs it found by `python`. A step that
+/// needs it and has none fails with the refusal: it never falls back to another `python3`.
+fn command_with(
+    step: &Step,
+    args: &[String],
+    child_target: Option<&Path>,
+    python: &dyn Fn(&Path) -> Result<Pinned, String>,
+) -> Result<Command> {
     let Action::Cmd {
-        program, cwd, env, ..
+        program,
+        cwd,
+        env,
+        pinned_python,
+        ..
     } = &step.action
     else {
         bail!("`{}` runs no command", step.label);
     };
-    let mut c = Command::new(program);
-    c.args(args).current_dir(cwd).envs(env.iter().copied());
+    let mut c = if *pinned_python {
+        let found = python(cwd).map_err(|why| anyhow::anyhow!("`{}`: {why}", step.label))?;
+        let mut c = Command::new(&found.program);
+        if let Some(path) = &found.path {
+            c.env("PATH", path);
+        }
+        c
+    } else {
+        Command::new(program)
+    };
+    c.args(args)
+        .current_dir(cwd)
+        .envs(env.iter().map(|(k, v)| (*k, v.as_str())));
     if let Some(dir) = target_dir(step, child_target) {
         c.env("CARGO_TARGET_DIR", dir);
     }
@@ -201,9 +230,9 @@ impl Reports {
         let base = gate_checkout::target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref())
             .unwrap_or_else(std::env::temp_dir);
         let n = OPENED.fetch_add(1, Ordering::Relaxed);
-        let dir = base
-            .join("ci-job-reports")
-            .join(format!("{}-{n}", std::process::id()));
+        // A folder of its own straight in `base`: a shared parent would be one step's to remove
+        // while another step makes its folder inside it.
+        let dir = base.join(format!("ci-job-reports-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let reports = Self {
             kind,
@@ -264,10 +293,6 @@ impl Reports {
 impl Drop for Reports {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
-        if let Some(parent) = self.dir.parent() {
-            // Only an empty folder goes: another run's reports may sit beside these.
-            let _ = std::fs::remove_dir(parent);
-        }
         if self.kind == Reported::Nextest {
             remove_junit(&self.junit);
         }
@@ -431,8 +456,72 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::Output;
 
-    use super::super::{cmd, in_dir, independent, reported, run_job_steps, run_step, with_env};
+    use super::super::{
+        cmd, in_dir, independent, reported, run_job_steps, run_step, with_env, with_pinned_python,
+    };
     use super::*;
+
+    /// A lint Python step, run by the interpreter `python` finds.
+    fn python_step() -> Step {
+        with_pinned_python(cmd(Path::new("/ws"), "python3", &["-B", "suite_test.py"]))
+    }
+
+    #[test]
+    fn a_pinned_python_step_runs_the_interpreter_found_with_its_folder_first_on_path() {
+        let found = Pinned {
+            program: PathBuf::from("/py/bin/python3.14"),
+            path: Some("/py/bin:/usr/bin".into()),
+        };
+        let step = python_step();
+        let Action::Cmd { args, .. } = &step.action else {
+            unreachable!()
+        };
+        let c = command_with(&step, args, None, &|cwd| {
+            assert_eq!(cwd, Path::new("/ws"));
+            Ok(found.clone())
+        })
+        .unwrap();
+        assert_eq!(c.get_program(), "/py/bin/python3.14");
+        assert_eq!(c.get_args().collect::<Vec<_>>(), ["-B", "suite_test.py"]);
+        assert_eq!(c.get_current_dir(), Some(Path::new("/ws")));
+        let path = c.get_envs().find(|(k, _)| *k == "PATH").map(|(_, v)| v);
+        assert_eq!(path, Some(Some(std::ffi::OsStr::new("/py/bin:/usr/bin"))));
+        // A PATH that already finds it first is left as the child inherits it.
+        let c = command_with(&step, args, None, &|_| {
+            Ok(Pinned {
+                path: None,
+                ..found.clone()
+            })
+        })
+        .unwrap();
+        assert_eq!(c.get_program(), "/py/bin/python3.14");
+        assert!(c.get_envs().all(|(k, _)| k != "PATH"));
+    }
+
+    #[test]
+    fn a_pinned_python_step_with_no_interpreter_fails_with_the_refusal() {
+        let step = python_step();
+        let Action::Cmd { args, .. } = &step.action else {
+            unreachable!()
+        };
+        let err = command_with(&step, args, None, &|_| {
+            Err("no CPython 3.14.10 found; install CPython 3.14.10".to_owned())
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("3.14.10"), "{err}");
+        assert!(err.contains("python3 -B suite_test.py"), "{err}");
+    }
+
+    #[test]
+    fn a_step_without_the_pin_never_looks_for_it() {
+        let step = cmd(Path::new("/ws"), "cargo", &["check"]);
+        let Action::Cmd { args, .. } = &step.action else {
+            unreachable!()
+        };
+        let c = command_with(&step, args, None, &|_| panic!("looked for the pin")).unwrap();
+        assert_eq!(c.get_program(), "cargo");
+    }
 
     const BIN: &str = "hylla-ingest::reingest_parity";
     const TIMEOUT: &str = "test timeout";
@@ -1104,5 +1193,64 @@ mod tests {
                 test: format!("{BIN} slow"),
             }]
         );
+    }
+
+    /// Steps that open and drop their report folders side by side never take each other's place
+    /// away, and every folder goes when its step ends.
+    #[test]
+    fn report_folders_opened_side_by_side_all_open_and_all_go() {
+        let d = tempfile::tempdir().unwrap();
+        let build = d.path().join("build");
+        std::fs::create_dir_all(d.path().join(".hylla")).unwrap();
+        std::fs::write(
+            d.path().join(".hylla/cargo-build.toml"),
+            format!("[build]\ntarget-dir = {:?}\n", build.display().to_string()),
+        )
+        .unwrap();
+        let root = d.path();
+        let start = std::sync::Barrier::new(8);
+        let failures: Vec<String> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        let mut failures = Vec::new();
+                        for _ in 0..200 {
+                            match Reports::open(root, Reported::Vitest) {
+                                Ok(r) => {
+                                    let dir = r.dir.clone();
+                                    drop(r);
+                                    if dir.exists() {
+                                        failures.push(format!("{} stayed", dir.display()));
+                                    }
+                                }
+                                Err(e) => failures.push(format!("{e:#}")),
+                            }
+                        }
+                        failures
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect()
+        });
+        assert!(
+            failures.is_empty(),
+            "{} failures, first: {:?}",
+            failures.len(),
+            failures.first()
+        );
+        // The caller's CARGO_TARGET_DIR outranks the checkout's config; only this test writes here.
+        if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+            let left: Vec<_> = std::fs::read_dir(&build)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            assert!(left.is_empty(), "left behind: {left:?}");
+        }
     }
 }
