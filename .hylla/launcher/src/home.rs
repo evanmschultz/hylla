@@ -400,7 +400,7 @@ fn current_uid() -> Result<u32, LaunchError> {
 pub struct NewAgent {
     pub name: String,
     pub role: String,
-    /// The checkout holding `constitutions/hylla.json`.
+    /// The checkout holding `.hylla/constitutions.json`.
     pub source: PathBuf,
     /// Copied once to the records' `declared-settings.json`, which the owner edits from then on;
     /// every start merges it with the launcher's layer into the file passed with `--settings`.
