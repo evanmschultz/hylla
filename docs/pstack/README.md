@@ -23,7 +23,7 @@ Hylla skills and nothing loads them by itself.
 ## Hylla's rules win
 
 These texts were written for another setup. Take the idea of each; never follow one of its
-commands where `AGENTS.md`, `.hylla/MACHINE.md` or your role's limits say otherwise. In all six:
+commands where `AGENTS.md` or your role's limits say otherwise. In all six:
 
 - **Commits, pull requests, fetches and worktrees.** The texts say "commit", "one commit each",
   "pull the PR", "PR body", "your own worktree". In Hylla only orch touches main, pull requests,
