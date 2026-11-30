@@ -2160,9 +2160,14 @@ fn usage() -> String {
     )
 }
 
-/// Runs every job of a multi-job run past a failed one, so one run reports every red. Without it
-/// the run stops at the first failed job.
+/// Runs every job of a multi-job run past a failed one, so one run reports every red, except past
+/// a failed [`QUICK_JOBS`] job. Without it the run stops at the first failed job.
 const KEEP_GOING: &str = "--keep-going";
+
+/// The quick checks, first in [`JOBS`] order. They come before anything that tests the product,
+/// and a red one means the commit cannot land, so a red one ends the run, [`KEEP_GOING`] too:
+/// the rest of the run would be wasted.
+const QUICK_JOBS: [&str; 3] = ["deps-security", "lint", "frontend-static"];
 
 /// Whether `args`, the arguments after `mode`, ask for [`KEEP_GOING`]; anything else is refused.
 fn keep_going_flag(mode: &str, args: &[String]) -> Result<bool> {
@@ -2206,7 +2211,8 @@ pub(crate) struct RealPass(());
 
 /// Runs `jobs` in [`JOBS`] order: prerequisites for every runnable job first, then each job's
 /// steps, a job stopping at its first failed step as a hosted job does. The run stops at the first
-/// failed job and names the rest NOT RUN; `keep_going` runs them all so one run reports every red.
+/// failed job and names the rest NOT RUN; `keep_going` runs the rest past a red so one run reports
+/// every red, except past a red [`QUICK_JOBS`] job.
 /// The summary's `CI_JOB_RESULT` token is the verdict.
 /// `mode` names the run in the gate log ([`job_log`]). `first` runs before every job
 /// ([`run_jobs_reusing_with`]).
@@ -2646,7 +2652,9 @@ fn run_job_steps(
 }
 
 /// Each planned job's verdict, in plan order: a host skip is SKIP and `run` judges the rest.
-/// After the first failed job every later one is NOT RUN, unless `keep_going`.
+/// After the first failed job every later one is NOT RUN, unless `keep_going`; after a failed
+/// [`QUICK_JOBS`] job every later one is NOT RUN, `keep_going` too. Only a real FAIL ends the run:
+/// a skipped or reused quick job ends nothing.
 fn job_verdicts(
     plan: Vec<(&'static Job, Option<String>)>,
     keep_going: bool,
@@ -2654,7 +2662,18 @@ fn job_verdicts(
 ) -> Vec<(&'static str, Verdict)> {
     let mut results = Vec::new();
     let mut first_failed: Option<&'static str> = None;
+    let mut quick_failed: Option<&'static str> = None;
     for (j, skip) in plan {
+        if let Some(failed) = quick_failed {
+            results.push((
+                j.name,
+                Verdict::NotRun(format!(
+                    "{failed} failed, and it is a quick check: nothing runs after it, \
+                     {KEEP_GOING} too"
+                )),
+            ));
+            continue;
+        }
         if let Some(failed) = first_failed.filter(|_| !keep_going) {
             results.push((
                 j.name,
@@ -2669,8 +2688,11 @@ fn job_verdicts(
             }
             None => run(j),
         };
-        if first_failed.is_none() && matches!(verdict, Verdict::Fail(_)) {
-            first_failed = Some(j.name);
+        if matches!(verdict, Verdict::Fail(_)) {
+            first_failed.get_or_insert(j.name);
+            if keep_going && QUICK_JOBS.contains(&j.name) {
+                quick_failed = Some(j.name);
+            }
         }
         results.push((j.name, verdict));
     }
@@ -3689,10 +3711,11 @@ pub(crate) mod tests {
     }
 
     /// The first failed job stops the run: every later job is NOT RUN, never PASS or SKIP, the
-    /// verdict is a failure and no selected job counts as passed. `--keep-going` runs them all.
+    /// verdict is a failure and no selected job counts as passed. `--keep-going` runs them all
+    /// past a red job that is not a quick check.
     #[test]
     fn a_failed_job_stops_the_run_unless_keep_going() {
-        let names = ["deps-security", "lint", TEST, "tauri-suites"];
+        let names = ["deps-security", TEST, E2E, "tauri-suites"];
         let plan = || -> Vec<(&'static Job, Option<String>)> {
             names
                 .iter()
@@ -3703,7 +3726,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let judge = |j: &'static Job| match j.name {
-            "deps-security" => Verdict::Fail("an open advisory".into()),
+            TEST => Verdict::Fail("a red test".into()),
             _ => Verdict::Pass,
         };
 
@@ -3712,21 +3735,21 @@ pub(crate) mod tests {
             ran.push(j.name);
             judge(j)
         });
-        assert_eq!(ran, ["deps-security"]);
+        assert_eq!(ran, ["deps-security", TEST]);
         let got: Vec<_> = stopped.iter().map(|(n, v)| (*n, word(v))).collect();
         assert_eq!(
             got,
             [
-                ("deps-security", "FAIL"),
-                ("lint", "NOT RUN"),
-                (TEST, "NOT RUN"),
+                ("deps-security", "PASS"),
+                (TEST, "FAIL"),
+                (E2E, "NOT RUN"),
                 ("tauri-suites", "NOT RUN"),
             ]
         );
-        let Verdict::NotRun(why) = &stopped[1].1 else {
-            panic!("lint was not marked NOT RUN");
+        let Verdict::NotRun(why) = &stopped[2].1 else {
+            panic!("e2e was not marked NOT RUN");
         };
-        assert_eq!(why, "deps-security failed first; --keep-going runs it");
+        assert_eq!(why, "test failed first; --keep-going runs it");
         assert_eq!(
             report(&stopped, &[], &Default::default())
                 .unwrap_err()
@@ -3738,10 +3761,10 @@ pub(crate) mod tests {
             .map(|(n, v)| (n.to_owned(), v))
             .collect();
         assert_eq!(
-            require_selected_passes(&names[1..], &owned)
+            require_selected_passes(&names[2..], &owned)
                 .unwrap_err()
                 .to_string(),
-            "ci-job changed: selected job lint did not PASS; no completion receipt"
+            "ci-job changed: selected job e2e did not PASS; no completion receipt"
         );
 
         let mut ran = Vec::new();
@@ -3749,14 +3772,14 @@ pub(crate) mod tests {
             ran.push(j.name);
             judge(j)
         });
-        assert_eq!(ran, ["deps-security", "lint", TEST]);
+        assert_eq!(ran, ["deps-security", TEST, E2E]);
         let got: Vec<_> = kept.iter().map(|(n, v)| (*n, word(v))).collect();
         assert_eq!(
             got,
             [
-                ("deps-security", "FAIL"),
-                ("lint", "PASS"),
-                (TEST, "PASS"),
+                ("deps-security", "PASS"),
+                (TEST, "FAIL"),
+                (E2E, "PASS"),
                 ("tauri-suites", "SKIP"),
             ]
         );
@@ -3772,9 +3795,82 @@ pub(crate) mod tests {
             ran.push(j.name);
             Verdict::Pass
         });
-        assert_eq!(ran, ["deps-security", "lint", TEST]);
+        assert_eq!(ran, ["deps-security", TEST, E2E]);
         assert!(clean.iter().all(|(_, v)| !matches!(v, Verdict::NotRun(_))));
         assert!(report(&clean, &[], &times).is_ok());
+    }
+
+    /// A red quick check ends the run, `--keep-going` too: every later job is NOT RUN and says
+    /// why. Without `--keep-going` the run stops there as at any red, with the usual reason.
+    #[test]
+    fn a_red_quick_job_ends_the_run_even_under_keep_going() {
+        let names = ["deps-security", "lint", "frontend-static", TEST];
+        for quick in QUICK_JOBS {
+            let plan = || -> Vec<(&'static Job, Option<String>)> {
+                names.iter().map(|n| (job(n).unwrap(), None)).collect()
+            };
+            let judge = |j: &'static Job| {
+                if j.name == quick {
+                    Verdict::Fail("red".into())
+                } else {
+                    Verdict::Pass
+                }
+            };
+            let at = names.iter().position(|n| *n == quick).unwrap();
+            for keep_going in [true, false] {
+                let mut ran = Vec::new();
+                let got = job_verdicts(plan(), keep_going, |j| {
+                    ran.push(j.name);
+                    judge(j)
+                });
+                assert_eq!(ran, names[..=at], "{quick}, keep_going {keep_going}");
+                assert_eq!(word(&got[at].1), "FAIL");
+                let why = if keep_going {
+                    format!(
+                        "{quick} failed, and it is a quick check: nothing runs after it, \
+                         --keep-going too"
+                    )
+                } else {
+                    format!("{quick} failed first; --keep-going runs it")
+                };
+                for (n, v) in &got[at + 1..] {
+                    let Verdict::NotRun(w) = v else {
+                        panic!("{n} ran after red {quick}, keep_going {keep_going}");
+                    };
+                    assert_eq!(*w, why);
+                }
+            }
+        }
+    }
+
+    /// Only a real FAIL of a quick check ends the run: a host-skipped quick job ends nothing.
+    #[test]
+    fn a_skipped_quick_job_ends_nothing_under_keep_going() {
+        let plan = vec![
+            (job("lint").unwrap(), Some("needs macOS".to_owned())),
+            (job(TEST).unwrap(), None),
+        ];
+        let mut ran = Vec::new();
+        let got = job_verdicts(plan, true, |j| {
+            ran.push(j.name);
+            Verdict::Fail("red".into())
+        });
+        assert_eq!(ran, [TEST]);
+        assert_eq!(
+            got.iter().map(|(n, v)| (*n, word(v))).collect::<Vec<_>>(),
+            [("lint", "SKIP"), (TEST, "FAIL")]
+        );
+    }
+
+    /// Every quick check is a job, and the quick checks come first in [`JOBS`] order, so a red
+    /// one ends the run before any job that tests the product starts.
+    #[test]
+    fn the_quick_jobs_are_jobs_and_come_first() {
+        for n in QUICK_JOBS {
+            assert!(job(n).is_some(), "{n} is no job");
+        }
+        let first: Vec<&str> = JOBS[..QUICK_JOBS.len()].iter().map(|j| j.name).collect();
+        assert_eq!(first, QUICK_JOBS);
     }
 
     /// Each summary line starts with its verdict word; a job that ran shows its time, a reused
@@ -4117,6 +4213,27 @@ pub(crate) mod tests {
         let (ran, _) = run_recording(&mut l, &jobs, true, &[]);
         assert_eq!(ran, [TEST], "only the job that failed runs again");
         assert_eq!(recorded(d.path(), 'a', 'b'), ["lint", E2E, TEST]);
+    }
+
+    /// A quick check reused from the ledger ends nothing under `--keep-going`, though it would be
+    /// red if it ran: only a real FAIL ends the run.
+    #[test]
+    fn a_reused_quick_job_ends_nothing_under_keep_going() {
+        let d = tempfile::tempdir().unwrap();
+        let key = ('a', 'b', "t");
+        let jobs = ["lint", TEST];
+        run_recording(
+            &mut ledger(d.path(), key, true, false),
+            &jobs,
+            false,
+            &[TEST],
+        );
+        assert_eq!(recorded(d.path(), 'a', 'b'), ["lint"]);
+
+        let mut l = ledger(d.path(), key, true, false);
+        let (ran, got) = run_recording(&mut l, &jobs, true, &["lint", TEST]);
+        assert_eq!(ran, [TEST]);
+        assert_eq!(words(&got), [("lint", "REUSED"), (TEST, "FAIL")]);
     }
 
     /// Another tree, base or fingerprint is another key and reuses nothing; `--no-reuse` runs
@@ -7432,13 +7549,20 @@ pub(crate) mod tests {
     #[cfg(unix)]
     type RedRun = (Result<Vec<(String, Verdict)>>, Vec<Vec<String>>);
 
-    /// The fake runner of the two tests below: `red` exits 1, every other command passes, and
-    /// each command but a tool's version probe is recorded.
+    /// The fake runner of the tests below: it runs `jobs` (`deps-security` and `cache-warm` when
+    /// `None`), `red` exits 1, every other command passes, and each command but a tool's
+    /// version probe is recorded.
     #[cfg(unix)]
-    fn run_with_red(root: &Path, red: &dyn Fn(&[String]) -> bool, keep_going: bool) -> RedRun {
+    fn run_with_red(
+        root: &Path,
+        jobs: Option<&[&'static Job]>,
+        red: &dyn Fn(&[String]) -> bool,
+        keep_going: bool,
+    ) -> RedRun {
         use std::os::unix::process::ExitStatusExt as _;
         let round = job_log::Round::open(root, "changed").expect("a temp root is logged");
-        let jobs = [job("deps-security").unwrap(), job(CACHE_WARM).unwrap()];
+        let both = [job("deps-security").unwrap(), job(CACHE_WARM).unwrap()];
+        let jobs = jobs.unwrap_or(&both);
         let mut dispatched = Vec::new();
         let mut status = |c: &mut Command| {
             let words = command_words(c);
@@ -7452,7 +7576,7 @@ pub(crate) mod tests {
         let result = run_jobs_reusing_with(
             root,
             &[first_stand_in(root)],
-            &jobs,
+            jobs,
             &[],
             &|s| matches!(s.action, Action::Cmd { .. }),
             None,
@@ -7487,7 +7611,7 @@ pub(crate) mod tests {
     fn a_red_first_step_ends_the_run_even_under_keep_going() {
         let d = log_fixture();
         let (result, dispatched) =
-            run_with_red(d.path(), &|w| w.iter().any(|a| a == "stand-in"), true);
+            run_with_red(d.path(), None, &|w| w.iter().any(|a| a == "stand-in"), true);
         let Err(e) = result else {
             panic!("a red first step passed the run");
         };
@@ -7586,15 +7710,22 @@ pub(crate) mod tests {
         );
     }
 
-    /// The control: past green first steps, a red job under `--keep-going` still lets the jobs
-    /// after it run.
+    /// The control: past green first steps, a red job that is not a quick check still lets the
+    /// jobs after it run under `--keep-going`. The timing job's first command, the test build, is
+    /// red once; the cache-warm job after it runs the same command green and passes.
     #[cfg(unix)]
     #[test]
     fn a_red_job_after_green_first_steps_still_lets_the_next_job_run_under_keep_going() {
         let d = log_fixture();
+        let test_build: Vec<String> = std::iter::once("cargo")
+            .chain(TEST_BUILD)
+            .map(str::to_owned)
+            .collect();
+        let red_once = std::cell::Cell::new(true);
         let (result, dispatched) = run_with_red(
             d.path(),
-            &|w| w.first().is_some_and(|p| p == "osv-scanner"),
+            Some(&[job(TIMING).unwrap(), job(CACHE_WARM).unwrap()][..]),
+            &|w| w == test_build.as_slice() && red_once.replace(false),
             true,
         );
         let Err(e) = result else {
@@ -7608,9 +7739,47 @@ pub(crate) mod tests {
             logged_results(d.path()),
             [
                 s(FIRST_STEPS, "pass"),
-                s("deps-security", "fail"),
-                s(CACHE_WARM, "pass"),
+                s(TIMING, "fail"),
+                s(CACHE_WARM, "pass")
             ]
+        );
+    }
+
+    /// Past green first steps, a red quick check ends the run under `--keep-going`: no command
+    /// of the job after it runs, the gate log shows it NOT RUN, and its reason names the quick
+    /// check.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_quick_job_ends_the_run_under_keep_going_and_the_gate_log_shows_it() {
+        let d = log_fixture();
+        let (result, dispatched) = run_with_red(
+            d.path(),
+            None,
+            &|w| w.first().is_some_and(|p| p == "osv-scanner"),
+            true,
+        );
+        let Err(e) = result else {
+            panic!("a red job passed the run");
+        };
+        assert_eq!(e.to_string(), "1 ci-job(s) failed");
+        let test_build: Vec<String> = std::iter::once("cargo")
+            .chain(TEST_BUILD)
+            .map(str::to_owned)
+            .collect();
+        assert!(!dispatched.contains(&test_build), "{dispatched:?}");
+        let s = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            logged_results(d.path()),
+            [
+                s(FIRST_STEPS, "pass"),
+                s("deps-security", "fail"),
+                s(CACHE_WARM, "not-run"),
+            ]
+        );
+        assert_eq!(
+            gate_log_lines(d.path())[2]["why"].as_str().unwrap(),
+            "deps-security failed, and it is a quick check: nothing runs after it, \
+             --keep-going too"
         );
     }
 
