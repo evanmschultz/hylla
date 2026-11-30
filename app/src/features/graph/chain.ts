@@ -228,9 +228,8 @@ const NONE: readonly number[] = [];
  * stand-ins, a drawn container standing for itself, so each node's list is
  * found once and shared with every node below it; a node whose stand-ins come
  * from one container alone shares that container's list. A containment cycle
- * in bad data is walked once and cannot hold a click: a node whose list waited
- * on a node still open above it in the search is not kept, and is found again
- * when asked.
+ * in bad data is one group: every node of a group of containers that reach
+ * each other shares one list, kept only once the whole group is walked.
  */
 export function standIns(
   index: ChainIndex,
@@ -240,13 +239,16 @@ export function standIns(
   const { containerStart, containerTo } = index;
   const n = containerStart.length - 1;
   const found: (readonly number[] | undefined)[] = new Array(n);
-  /** Depth on the open search path; -1 when not open. */
-  const depth = new Int32Array(n).fill(-1);
-  /** The shallowest open node a node's list waited on. */
+  /** Order in which the search opened each node; -1 before it is opened. */
+  const order = new Int32Array(n).fill(-1);
+  /** The lowest open order a node reaches through its containers. */
   const low = new Int32Array(n);
+  /** 1 while a node is opened and its group not yet closed. */
+  const onStack = new Uint8Array(n);
   const cursor = new Int32Array(n);
   const mark = new Int32Array(n);
   let stamp = 0;
+  let opened = 0;
   const alone: (readonly number[] | undefined)[] = new Array(n);
   const self = (c: number): readonly number[] => {
     let list = alone[c];
@@ -256,85 +258,87 @@ export function standIns(
     }
     return list;
   };
-  /** 1 while a node's list is found but not kept (see above). */
-  const partial = new Uint8Array(n);
+  /** The search path, innermost last. */
   const path: number[] = [];
-  const unkept: number[] = [];
+  /** Opened nodes whose group is not closed, in opening order. */
+  const stack: number[] = [];
+  const one: number[] = [0];
 
-  /** Node `v`'s list from its containers, once each of them is known. */
-  const merge = (v: number): readonly number[] => {
+  /**
+   * A group's list from its members' containers outside the group, once each
+   * of them is known. A container inside the group has no list yet and adds
+   * nothing past what the group's other members add.
+   */
+  const merge = (group: readonly number[]): readonly number[] => {
     let only: readonly number[] | null = null;
     let many: number[] | null = null;
     stamp += 1;
-    for (let k = containerStart[v]; k < containerStart[v + 1]; k += 1) {
-      const c = containerTo[k];
-      if (c === v) continue;
-      const part = hidden[c] === 1 ? found[c] : self(c);
-      if (part === undefined || part.length === 0) continue;
-      if (only === null) {
-        only = part;
-        for (const s of part) mark[s] = stamp;
-        continue;
-      }
-      if (part === only) continue;
-      for (const s of part) {
-        if (mark[s] === stamp) continue;
-        mark[s] = stamp;
-        if (many === null) many = [...only];
-        many.push(s);
+    for (const v of group) {
+      for (let k = containerStart[v]; k < containerStart[v + 1]; k += 1) {
+        const c = containerTo[k];
+        if (c === v) continue;
+        const part = hidden[c] === 1 ? found[c] : self(c);
+        if (part === undefined || part.length === 0) continue;
+        if (only === null) {
+          only = part;
+          for (const s of part) mark[s] = stamp;
+          continue;
+        }
+        if (part === only) continue;
+        for (const s of part) {
+          if (mark[s] === stamp) continue;
+          mark[s] = stamp;
+          if (many === null) many = [...only];
+          many.push(s);
+        }
       }
     }
     return many ?? only ?? NONE;
   };
 
+  const open = (v: number): void => {
+    order[v] = opened;
+    low[v] = opened;
+    opened += 1;
+    cursor[v] = containerStart[v];
+    onStack[v] = 1;
+    path.push(v);
+    stack.push(v);
+    visit?.(v);
+  };
+
   return (i: number): readonly number[] => {
     const known = found[i];
     if (known !== undefined) return known;
-    path.push(i);
-    depth[i] = 0;
-    low[i] = 0;
-    cursor[i] = containerStart[i];
-    visit?.(i);
+    open(i);
     while (path.length > 0) {
       const v = path[path.length - 1];
       if (cursor[v] < containerStart[v + 1]) {
         const c = containerTo[cursor[v]];
         cursor[v] += 1;
-        if (hidden[c] !== 1) continue;
-        if (found[c] !== undefined) {
-          if (partial[c] === 1) low[v] = Math.min(low[v], low[c]);
-          continue;
-        }
-        if (depth[c] !== -1) {
-          low[v] = Math.min(low[v], depth[c]);
-          continue;
-        }
-        depth[c] = path.length;
-        low[c] = depth[c];
-        cursor[c] = containerStart[c];
-        path.push(c);
-        visit?.(c);
+        if (hidden[c] !== 1 || found[c] !== undefined) continue;
+        if (order[c] === -1) open(c);
+        else if (onStack[c] === 1) low[v] = Math.min(low[v], order[c]);
         continue;
       }
       path.pop();
-      found[v] = merge(v);
-      if (low[v] < depth[v]) {
-        partial[v] = 1;
-        unkept.push(v);
-      }
       if (path.length > 0) {
         const parent = path[path.length - 1];
         low[parent] = Math.min(low[parent], low[v]);
       }
-      depth[v] = -1;
+      if (low[v] !== order[v]) continue;
+      // v opened its group: every node above it on the stack belongs to it.
+      const from = stack.lastIndexOf(v);
+      one[0] = v;
+      const group = from === stack.length - 1 ? one : stack.slice(from);
+      const list = merge(group);
+      for (const m of group) {
+        found[m] = list;
+        onStack[m] = 0;
+      }
+      stack.length = from;
     }
-    const result = found[i] ?? NONE;
-    for (const v of unkept) {
-      found[v] = undefined;
-      partial[v] = 0;
-    }
-    unkept.length = 0;
-    return result;
+    return found[i] ?? NONE;
   };
 }
 

@@ -38,12 +38,16 @@ import { SearchPane } from "./SearchPane";
 import {
   clickBackground,
   clickNode,
+  type FrameView,
+  fitPadding,
   fitTarget,
   type GraphKey,
   isComposingKey,
   type PinReach,
+  type SheetView,
   type Stage,
   type StageNav,
+  sheetPan,
   stageKey,
 } from "./stage";
 import { useGraphStore } from "./store";
@@ -328,9 +332,8 @@ function resolveCss(css: string): ColorRgba | null {
 }
 
 /**
- * Frames what is drawn: the whole graph, or under a pin its chain, or the
- * points `chain` marks (a selection's lit chain). Every fit the canvas makes
- * goes through here, so none lands past the zoom ceiling.
+ * Frames what is drawn: the whole graph, or under a pin its chain. Every fit
+ * the canvas makes goes through here, so none lands past the zoom ceiling.
  */
 function fitDrawn(
   cosmos: Graph,
@@ -339,7 +342,6 @@ function fitDrawn(
   positions: ArrayLike<number>,
   durationMs: number,
   padding: number,
-  chain: ArrayLike<number> | null = null,
 ): void {
   const [ox, oy] = cosmos.spaceToScreenPosition([0, 0]);
   const [ux] = cosmos.spaceToScreenPosition([1, 0]);
@@ -354,21 +356,145 @@ function fitDrawn(
     window.innerHeight *
     (1 - (input.pinned ? PHONE_PINNED_SHARE : PHONE_SHEET_SHARE));
   const covered = Math.min(Math.max(bounds.bottom - boxTop, 0), bounds.height);
+  const frame: FrameView = {
+    width: bounds.width,
+    height: bounds.height,
+    pxPerUnitAtZoom1,
+    maxZoom: MAX_ZOOM,
+    reserveBelow: input.pinned && phone && covered > 0 ? (uy > oy ? 1 : -1) : 0,
+    reserveShare: bounds.height > 0 ? covered / bounds.height : 0,
+    padding,
+  };
   const box = fitTarget(
-    chain === null
-      ? { pointSizes: input.pointSizes, positions, chain: input.pinned }
-      : { pointSizes: chain, positions, chain: true },
-    {
-      width: bounds.width,
-      height: bounds.height,
-      pxPerUnitAtZoom1,
-      maxZoom: MAX_ZOOM,
-      reserveBelow: phone && covered > 0 ? (uy > oy ? 1 : -1) : 0,
-      reserveShare: bounds.height > 0 ? covered / bounds.height : 0,
-    },
+    { pointSizes: input.pointSizes, positions, chain: input.pinned },
+    frame,
   );
   if (box.length === 0) return;
-  cosmos.fitViewByPointPositions(box, durationMs, padding, false);
+  cosmos.fitViewByPointPositions(
+    box,
+    durationMs,
+    fitPadding(padding, frame),
+    false,
+  );
+}
+
+/** The phone's canvas as the info sheet covers it; null above phone width. */
+function sheetViewOf(host: HTMLElement): SheetView | null {
+  if (!window.matchMedia(PHONE_QUERY).matches) return null;
+  const bounds = host.getBoundingClientRect();
+  if (!(bounds.height > 0)) return null;
+  const sheetTop = window.innerHeight * (1 - PHONE_SHEET_SHARE);
+  const covered = Math.min(
+    Math.max(bounds.bottom - sheetTop, 0),
+    bounds.height,
+  );
+  return {
+    width: bounds.width,
+    height: bounds.height,
+    coveredShare: covered / bounds.height,
+  };
+}
+
+/**
+ * Moves the camera, at zoom `scale`, so point `index` sits `dx`, `dy` screen
+ * pixels from the canvas's centre.
+ */
+function centreWithOffset(
+  cosmos: Graph,
+  index: number,
+  scale: number,
+  dx: number,
+  dy: number,
+  durationMs: number,
+): void {
+  const positions = cosmos.getPointPositions();
+  const zoom = cosmos.getZoomLevel();
+  const [ox, oy] = cosmos.spaceToScreenPosition([0, 0]);
+  const [ux] = cosmos.spaceToScreenPosition([1, 0]);
+  const [, uy] = cosmos.spaceToScreenPosition([0, 1]);
+  // Screen pixels per space unit at `scale`, signed by the axis's direction.
+  const kx = ((ux - ox) / zoom) * scale;
+  const ky = ((uy - oy) / zoom) * scale;
+  if (!(Math.abs(kx) > 0 && Math.abs(ky) > 0 && Number.isFinite(kx + ky)))
+    return;
+  cosmos.setZoomTransformByPointPositions(
+    new Float32Array([
+      positions[index * 2] - dx / kx,
+      positions[index * 2 + 1] - dy / ky,
+    ]),
+    durationMs,
+    scale,
+    undefined,
+    false,
+  );
+}
+
+/**
+ * A focus: point `index` to the canvas's centre at zoom `scale`. At phone
+ * width a centre under the info sheet ends the least pan above it instead
+ * ({@link sheetPan}), in the same glide.
+ */
+function focusPoint(
+  cosmos: Graph,
+  host: HTMLElement | null,
+  index: number,
+  scale: number,
+  durationMs: number,
+): void {
+  const sheet = host === null ? null : sheetViewOf(host);
+  const pan =
+    sheet === null
+      ? null
+      : sheetPan(
+          { x: sheet.width / 2, y: sheet.height / 2 },
+          sheet,
+          durationMs,
+        );
+  if (pan === null) {
+    cosmos.zoomToPointByIndex(index, durationMs, scale, true, false);
+    return;
+  }
+  centreWithOffset(cosmos, index, scale, pan.dx, pan.dy, pan.ms);
+}
+
+/**
+ * At phone width, pans the camera, keeping the zoom, only when point `index`
+ * lies under the info sheet or off screen ({@link sheetPan}).
+ */
+function panAboveSheet(
+  cosmos: Graph,
+  host: HTMLElement,
+  index: number,
+  durationMs: number,
+): void {
+  const sheet = sheetViewOf(host);
+  if (sheet === null) return;
+  const positions = cosmos.getPointPositions();
+  const [x, y] = cosmos.spaceToScreenPosition([
+    positions[index * 2],
+    positions[index * 2 + 1],
+  ]);
+  const pan = sheetPan({ x, y }, sheet, durationMs);
+  if (pan === null) return;
+  centreWithOffset(
+    cosmos,
+    index,
+    cosmos.getZoomLevel(),
+    x + pan.dx - sheet.width / 2,
+    y + pan.dy - sheet.height / 2,
+    pan.ms,
+  );
+}
+
+/**
+ * The legend's classes. Below `md` the info box is a sheet over the lower
+ * part of the screen, open on any selection, and the legend sits under it, so
+ * the legend is hidden there while a node is selected.
+ */
+export function legendClassName(sheetOpen: boolean): string {
+  const box =
+    "rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur";
+  return sheetOpen ? `${box} max-md:hidden` : box;
 }
 
 /** `code.function_item` → `function item`: the qualifier is noise in a key a
@@ -416,8 +542,10 @@ export function GraphCanvas({
   const pendingFocusRef = useRef<string | null>(null);
   /** The pinned node the camera last framed, so a pin is framed once. */
   const framedPinRef = useRef<string | null>(null);
-  /** The selection whose lit chain was last framed above the phone's sheet. */
-  const framedSheetRef = useRef<string | null>(null);
+  /** The unpinned selection the phone's camera last kept clear of the sheet. */
+  const sheetCheckedRef = useRef<string | null>(null);
+  /** A node a pick from outside already brought into view. */
+  const pickFocusedRef = useRef<string | null>(null);
   /** A node the keys moved to: the camera brings it on screen if it is not. */
   const revealRef = useRef<string | null>(null);
   const foldHiddenRef = useRef(fold.hidden);
@@ -954,47 +1082,23 @@ export function GraphCanvas({
       return;
     focusedNodeRef.current = applySelectionFocus(cosmos, input, selection);
     paintLabels();
-    // At phone width the info box is a sheet over the lower part of the
-    // screen: a new selection frames its lit chain into the part above it,
-    // so the chain shows and a second tap on the node can reach it.
-    const sheetHost = hostRef.current;
-    if (
-      selection === null ||
-      input.pinned ||
-      input.lit === null ||
-      !window.matchMedia(PHONE_QUERY).matches
-    ) {
-      framedSheetRef.current = null;
-    } else if (sheetHost !== null && framedSheetRef.current !== selection) {
-      framedSheetRef.current = selection;
-      pendingFocusRef.current = null;
-      revealRef.current = null;
-      fitDrawn(
-        cosmos,
-        sheetHost,
-        input,
-        cosmos.getPointPositions(),
-        motionMs(FOCUS_DURATION_MS),
-        FIT_PADDING,
-        input.lit,
-      );
-      return;
-    }
+    const host = hostRef.current;
+    let moved = false;
     const pending = pendingFocusRef.current;
     const pendingIndex = visiblePointIndex(input, pending);
     if (pending !== null && pendingIndex !== undefined) {
       pendingFocusRef.current = null;
-      cosmos.zoomToPointByIndex(
+      focusPoint(
+        cosmos,
+        host,
         pendingIndex,
-        motionMs(FOCUS_DURATION_MS),
         FOCUS_SCALE,
-        true,
-        false,
+        motionMs(FOCUS_DURATION_MS),
       );
+      moved = true;
     }
     // A key move keeps the zoom and pans only when the node is off screen.
     const revealed = revealRef.current;
-    const host = hostRef.current;
     const revealIndex = visiblePointIndex(input, revealed);
     revealRef.current = null;
     if (revealIndex !== undefined && host !== null) {
@@ -1004,15 +1108,35 @@ export function GraphCanvas({
         positions[revealIndex * 2 + 1],
       ]);
       const bounds = host.getBoundingClientRect();
-      if (!(x >= 0 && y >= 0 && x <= bounds.width && y <= bounds.height))
-        cosmos.zoomToPointByIndex(
+      if (!(x >= 0 && y >= 0 && x <= bounds.width && y <= bounds.height)) {
+        focusPoint(
+          cosmos,
+          host,
           revealIndex,
-          motionMs(FOCUS_DURATION_MS),
           cosmos.getZoomLevel(),
-          true,
-          false,
+          motionMs(FOCUS_DURATION_MS),
         );
+        moved = true;
+      }
     }
+    // At phone width the info box is a sheet over the lower part of the
+    // screen. A new selection the camera did not just bring into view moves
+    // only when its node lies under the sheet; the camera then pans it above
+    // the sheet, so a second tap finds the node where the reader sees it.
+    const picked = pickFocusedRef.current === selection;
+    pickFocusedRef.current = null;
+    const fresh = sheetCheckedRef.current !== selection;
+    sheetCheckedRef.current = input.pinned ? null : selection;
+    const selectedIndex = visiblePointIndex(input, selection);
+    if (
+      fresh &&
+      !moved &&
+      !picked &&
+      !input.pinned &&
+      host !== null &&
+      selectedIndex !== undefined
+    )
+      panAboveSheet(cosmos, host, selectedIndex, motionMs(FOCUS_DURATION_MS));
   }, [input, paintLabels, readyGeneration, selection]);
 
   // A pin frames its chain, once per pinned node, never past the zoom ceiling.
@@ -1060,13 +1184,14 @@ export function GraphCanvas({
       pendingFocusRef.current = id;
       return true;
     }
-    cosmos.zoomToPointByIndex(
+    focusPoint(
+      cosmos,
+      hostRef.current,
       index,
-      motionMs(FOCUS_DURATION_MS),
       FOCUS_SCALE,
-      true,
-      false,
+      motionMs(FOCUS_DURATION_MS),
     );
+    pickFocusedRef.current = id;
     return true;
   }, []);
 
@@ -1782,7 +1907,7 @@ export function GraphCanvas({
               )}
             </div>
             <div
-              className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
+              className={legendClassName(selection !== null)}
               data-testid="graph-legend"
             >
               {/* A real heading, not an aria-label on a div: the name a screen

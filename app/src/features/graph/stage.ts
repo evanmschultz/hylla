@@ -14,6 +14,7 @@
  */
 
 import type { EdgeFamily } from "@/lib/hylla";
+import { motionMs } from "./motion";
 
 /** Up is toward containers and dependents; down toward contents and dependencies. */
 export type Direction = "up" | "down";
@@ -261,10 +262,26 @@ export interface FrameView {
   /** The share of the canvas height covered from its bottom edge; 0.5 when
    * not given. */
   readonly reserveShare?: number;
+  /** The padding share the fit adds on each side; 0 when not given. */
+  readonly padding?: number;
 }
 
 /** The most of the canvas a reserve may cover, so a frame never collapses. */
 const MAX_RESERVE_SHARE = 0.9;
+
+/** The covered share a frame keeps free of the chain. */
+function reserveShareOf(view: FrameView): number {
+  return Math.min(Math.max(view.reserveShare ?? 0.5, 0), MAX_RESERVE_SHARE);
+}
+
+/**
+ * The padding a fit takes. With a reserve, the padding above the chain must
+ * leave room in the free part, so it is never more than half of it.
+ */
+export function fitPadding(padding: number, view: FrameView): number {
+  if ((view.reserveBelow ?? 0) === 0) return padding;
+  return Math.min(padding, (1 - reserveShareOf(view)) / 2);
+}
 
 /**
  * The space box the camera fits to frame points: their own bounds, widened around their centre to at least what the canvas shows at the
@@ -295,11 +312,19 @@ export function frameBox(
   const x1 = Math.max(maxX, cx + halfW);
   let y0 = Math.min(minY, cy - halfH);
   let y1 = Math.max(maxY, cy + halfH);
-  const share = Math.min(
-    Math.max(view.reserveShare ?? 0.5, 0),
-    MAX_RESERVE_SHARE,
-  );
-  const below = ((y1 - y0) * share) / (1 - share);
+  const share = reserveShareOf(view);
+  const pad = fitPadding(view.padding ?? 0, view);
+  const tall = y1 - y0;
+  // The fit centres the box and pads it on both sides, so past half the
+  // padding pulls the chain toward the centre, under the reserve: the box
+  // reaches further down to keep the chain's lower edge at the free part's.
+  let below =
+    tall * Math.max(share / (1 - share), (share - pad) / (1 - share - pad));
+  // Past half the free part lies above the centre: a fit bound by the width
+  // would draw the chain smaller and toward the centre, so the box is made at
+  // least as tall, for its width, as the canvas.
+  if (share > 0.5)
+    below = Math.max(below, ((x1 - x0) * view.height) / view.width - tall);
   if (view.reserveBelow === 1) y1 += below;
   if (view.reserveBelow === -1) y0 -= below;
   return [x0, y0, x1, y1];
@@ -308,11 +333,11 @@ export function frameBox(
 /** What a fit of ours frames. */
 export interface FitScene {
   /** Per point; 0 where it is not framed (folded, off a pinned chain, or off
-   * the lit chain that is framed). */
+   * the chain that is framed). */
   readonly pointSizes: ArrayLike<number>;
   /** Flat `[x0, y0, x1, y1, …]` in space units. */
   readonly positions: ArrayLike<number>;
-  /** The framed points are a chain: a pin's, or a selection's lit chain. */
+  /** The framed points are a chain, such as a pin's. */
   readonly chain: boolean;
 }
 
@@ -338,4 +363,51 @@ export function fitTarget(scene: FitScene, view: FrameView): number[] {
     ...view,
     reserveBelow: scene.chain ? view.reserveBelow : 0,
   });
+}
+
+/** The canvas a phone's selection is kept clear of the info sheet in. */
+export interface SheetView {
+  readonly width: number;
+  readonly height: number;
+  /** The share of the canvas height the sheet covers from its bottom edge. */
+  readonly coveredShare: number;
+}
+
+/** How near, in pixels, a selected node may come to the sheet's top edge or
+ * the canvas's edges before the camera moves it. */
+export const SHEET_MARGIN_PX = 24;
+
+/** A pan of the camera: how far the node moves on screen, and over how long. */
+export interface SheetPan {
+  readonly dx: number;
+  readonly dy: number;
+  readonly ms: number;
+}
+
+/** `value` held within `[low, high]`, or the middle when the range is empty. */
+function within(value: number, low: number, high: number): number {
+  if (high < low) return (low + high) / 2;
+  return Math.min(Math.max(value, low), high);
+}
+
+/**
+ * The phone's camera on a selection. It moves only when the node's screen
+ * point lies under the info sheet, within {@link SHEET_MARGIN_PX} of its top
+ * edge, or off screen; it then pans, keeping the zoom, by the least distance
+ * that puts the node in the free part above the sheet. Null when the node is
+ * in view above the sheet, so the camera stays and a second tap finds the
+ * node where it was. `glideMs` is the pan's glide; reduced motion makes it 0.
+ */
+export function sheetPan(
+  point: { readonly x: number; readonly y: number },
+  view: SheetView,
+  glideMs: number,
+): SheetPan | null {
+  const { x, y } = point;
+  const top = view.height * (1 - Math.min(Math.max(view.coveredShare, 0), 1));
+  const onScreen = x >= 0 && y >= 0 && x <= view.width && y <= view.height;
+  if (onScreen && y <= top - SHEET_MARGIN_PX) return null;
+  const tx = within(x, SHEET_MARGIN_PX, view.width - SHEET_MARGIN_PX);
+  const ty = within(y, SHEET_MARGIN_PX, top - SHEET_MARGIN_PX);
+  return { dx: tx - x, dy: ty - y, ms: motionMs(glideMs) };
 }

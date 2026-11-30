@@ -9,8 +9,8 @@
  * bottom sheet, full width and at most 45% of the screen high, its content
  * scrolling inside, with no backdrop; `md:static md:w-80` inside GraphPage's
  * absolute right-side wrapper at `md`+. Below `md` the graph above the sheet
- * stays visible and takes taps: the canvas frames the lit chain into the part
- * left free, so a second tap on the node lands on the canvas and pins it, and
+ * stays visible and takes taps: a node under the sheet is panned just above
+ * it, so a second tap on the node lands on the canvas and pins it, and
  * a tap on empty canvas clears the selection. Focus is never trapped in the
  * sheet. The mobile panel exposes the shared selected-node fold action; the
  * duplicate canvas action is display-none below `md`. Its buttons are at

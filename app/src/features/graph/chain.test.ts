@@ -287,6 +287,98 @@ describe("drawnChainMembers", () => {
     }
   });
 
+  it("gives every node near a containment cycle its whole list, whichever is asked first", () => {
+    // i is in A and in u; A is in v and in the drawn D; v is in A and in the
+    // drawn E; u is in v. Every node but D and E is folded.
+    const index = buildChainIndex(
+      toGraphology(
+        view(
+          ["i", "A", "v", "u", "D", "E"],
+          [
+            edge("A", "i", "contains"),
+            edge("u", "i", "contains"),
+            edge("D", "A", "contains"),
+            edge("v", "A", "contains"),
+            edge("A", "v", "contains"),
+            edge("E", "v", "contains"),
+            edge("v", "u", "contains"),
+          ],
+        ),
+      ),
+    );
+    const at = (id: string) => index.at.get(id) ?? -1;
+    const hidden = new Uint8Array(index.ids.length);
+    for (const id of ["i", "A", "v", "u"]) hidden[at(id)] = 1;
+    for (const order of [
+      ["i", "u"],
+      ["u", "i"],
+    ]) {
+      const find = standIns(index, hidden);
+      for (const id of order)
+        expect(
+          find(at(id))
+            .map((k) => index.ids[k])
+            .sort(),
+        ).toEqual(["D", "E"]);
+    }
+  });
+
+  it("matches a plain climb on 20,000 small random containment graphs with cycles", () => {
+    let seed = 0x5eed;
+    /** A seeded generator, so a failure is the same on every run. */
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    let mismatches = 0;
+    for (let round = 0; round < 20_000; round += 1) {
+      const n = 2 + Math.floor(random() * 6);
+      const ids = Array.from({ length: n }, (_, k) => `n${k}`);
+      const containers: number[][] = ids.map(() => []);
+      const edges: GraphViewEdge[] = [];
+      for (let a = 0; a < n; a += 1)
+        for (let b = 0; b < n; b += 1)
+          if (a !== b && random() < 0.3) {
+            edges.push(edge(ids[a], ids[b], "contains"));
+            containers[b].push(a);
+          }
+      const hiddenIds = ids.map(() => random() < 0.6);
+      const index = buildChainIndex(toGraphology(view(ids, edges)));
+      const hidden = new Uint8Array(n);
+      ids.forEach((id, k) => {
+        if (hiddenIds[k]) hidden[index.at.get(id) ?? -1] = 1;
+      });
+      /** The drawn containers reached up through folded ones, by a plain climb. */
+      const climb = (start: number): string[] => {
+        const seen = new Set([start]);
+        const out = new Set<string>();
+        const up = (v: number) => {
+          for (const c of containers[v]) {
+            if (!hiddenIds[c]) out.add(ids[c]);
+            else if (!seen.has(c)) {
+              seen.add(c);
+              up(c);
+            }
+          }
+        };
+        up(start);
+        return [...out].sort();
+      };
+      const find = standIns(index, hidden);
+      const order = ids.map((_, k) => k).sort(() => random() - 0.5);
+      for (const k of order) {
+        const got = find(index.at.get(ids[k]) ?? -1)
+          .map((p) => index.ids[p])
+          .sort();
+        if (got.join() !== climb(k).join()) mismatches += 1;
+      }
+    }
+    expect(mismatches).toBe(0);
+  });
+
   it("visits each node a bounded number of times under a folded root of 50,000", () => {
     const n = 50_000;
     // n0 contains n1, n1 contains n2, and so on; n0 is folded, so every other

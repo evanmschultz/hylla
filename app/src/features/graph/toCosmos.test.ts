@@ -2,6 +2,7 @@ import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 import { describe, expect, it, vi } from "vitest";
 import {
   applySelectionFocus,
+  legendClassName,
   mintDevRendererGeneration,
   updateProjection,
 } from "./GraphCanvas";
@@ -465,6 +466,40 @@ describe("toCosmos lights the whole chain of a selection", () => {
       expect(l).toBeLessThan(input.linkCount);
   });
 
+  it("checks each folded node once when one drawn pair carries 20,000 of them", () => {
+    // B uses X0..X19999, all inside the folded K: one drawn pair B>K carries
+    // every one of them, so the checks must stay linear in that count.
+    const n = 20_000;
+    const xs = Array.from({ length: n }, (_, i) => `X${i}`);
+    const graph = toGraphology(
+      view(
+        [
+          node("B"),
+          node("K", { hasChildren: true }),
+          ...xs.map((x) => node(x)),
+        ],
+        [
+          ...xs.map((x) => edge("B", x, "depends_on")),
+          ...xs.map((x) => edge("K", x)),
+        ],
+      ),
+    );
+    let compared = 0;
+    const input = toCosmos(
+      graph,
+      new Set(xs),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+      (c) => {
+        compared += c;
+      },
+    );
+    expect(input.linkCount).toBe(1);
+    expect(input.linkFoldedEnds.get(0)?.flat().length).toBe(n);
+    expect(compared).toBeLessThanOrEqual(2 * n);
+  });
+
   it("draws one stand-in link per pair, carrying every folded node it stands for", () => {
     // B uses X and Y, both inside the folded K.
     const graph = toGraphology(
@@ -568,6 +603,14 @@ describe("the name a node is shown by", () => {
     expect(stepItems(graph, "A", "down", (id) => id === "beta")).toHaveLength(
       1,
     );
+  });
+});
+
+describe("the legend on the phone", () => {
+  it("hides below md while the info sheet is open, and shows again once it closes", () => {
+    expect(legendClassName(true).split(" ")).toContain("max-md:hidden");
+    expect(legendClassName(false).split(" ")).not.toContain("max-md:hidden");
+    expect(legendClassName(false)).not.toMatch(/hidden/);
   });
 });
 

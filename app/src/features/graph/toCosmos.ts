@@ -420,6 +420,8 @@ export function seedPosition(i: number, total: number): [number, number] {
  * @param pinned the selection is pinned: points off its chain are rendered
  *   size-0, as a fold hides them, and only the chain's links are emitted, so the
  *   labels, the picker and the chain walk see only the chain.
+ * @param checked told how many entries each check of whether a stand-in link
+ *   already carries a folded node compares; tests count with it.
  */
 export function toCosmos(
   graph: HyllaGraph,
@@ -427,6 +429,7 @@ export function toCosmos(
   selection: string | null = null,
   colors: GraphColors = FALLBACK_GRAPH_COLORS,
   pinned = false,
+  checked?: (compared: number) => void,
 ): CosmosInput {
   const total = graph.order;
   const small = total < SMALL_GRAPH;
@@ -591,9 +594,13 @@ export function toCosmos(
       }
       return findStandIns(end);
     };
-    /** Adds folded node `f`, if any, to one end's list without repeats. */
-    const carry = (list: number[], f: number): void => {
-      if (f !== -1 && !list.includes(f)) list.push(f);
+    /** Per stand-in link, the folded nodes each end carries, in first-seen order. */
+    const carried = new Map<number, [Set<number>, Set<number>]>();
+    /** Adds folded node `f`, if any, to one end's set. */
+    const carry = (set: Set<number>, f: number): void => {
+      if (f === -1) return;
+      checked?.(1);
+      set.add(f);
     };
     edgeIndex = -1;
     graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
@@ -623,10 +630,10 @@ export function toCosmos(
             linkColorValues.push(...linkLit);
             linkWidthValues.push(LIT_LINK_WIDTH);
           }
-          let ends = linkFoldedEnds.get(l);
+          let ends = carried.get(l);
           if (ends === undefined) {
-            ends = [[], []];
-            linkFoldedEnds.set(l, ends);
+            ends = [new Set(), new Set()];
+            carried.set(l, ends);
           }
           const forward = linkIndices[l * 2] === a;
           carry(ends[forward ? 0 : 1], a === s ? -1 : s);
@@ -634,6 +641,8 @@ export function toCosmos(
         }
       }
     });
+    for (const [l, [from, to]] of carried)
+      linkFoldedEnds.set(l, [[...from], [...to]]);
   }
   const links = Float32Array.from(linkIndices);
   const linkColors = Float32Array.from(linkColorValues);

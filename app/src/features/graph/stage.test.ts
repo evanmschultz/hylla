@@ -1,15 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clickBackground,
   clickNode,
   EMPTY_STAGE,
   escapeStep,
+  type FrameView,
+  fitPadding,
   fitTarget,
   frameBox,
   outsidePick,
+  SHEET_MARGIN_PX,
   type Stage,
   type StageNav,
   type StepItem,
+  sheetPan,
   stageKey,
   togglePin,
 } from "./stage";
@@ -265,6 +269,117 @@ describe("the frame of a chain", () => {
     });
     expect(flipped[3]).toBe(300);
     expect(300 / (flipped[3] - flipped[1])).toBeCloseTo(0.55);
+  });
+
+  /**
+   * Where a chain lands on screen after cosmos.gl 3.3.0 fits `box` with
+   * `padding` (its zoom getTransform: the box centred, scaled to fit inside
+   * the padding). Screen y grows down; a reserve of -1 means space y grows up.
+   */
+  function landed(
+    chain: readonly number[],
+    box: readonly number[],
+    frame: FrameView,
+    padding: number,
+  ): { top: number; bottom: number } {
+    const [x0, y0, x1, y1] = box;
+    const k = Math.min(
+      (frame.width * (1 - 2 * padding)) / (x1 - x0),
+      (frame.height * (1 - 2 * padding)) / (y1 - y0),
+    );
+    const cy = (y0 + y1) / 2;
+    const ys = chain.filter((_, i) => i % 2 === 1);
+    const sign = frame.reserveBelow === -1 ? -1 : 1;
+    const at = ys.map((y) => frame.height / 2 + sign * k * (y - cy));
+    return { top: Math.min(...at), bottom: Math.max(...at) };
+  }
+
+  for (const share of [0.45, 0.6, 0.8, 0.9])
+    it(`keeps a padded chain above a reserve of ${share}, tall, wide or square`, () => {
+      for (const chain of [
+        [0, 0, 400, 300],
+        [0, 0, 800, 100],
+        [0, 0, 100, 600],
+      ])
+        for (const reserveBelow of [1, -1] as const) {
+          const frame: FrameView = {
+            ...view,
+            reserveBelow,
+            reserveShare: share,
+            padding: 0.12,
+          };
+          const padding = fitPadding(0.12, frame);
+          const { top, bottom } = landed(
+            chain,
+            frameBox(chain, frame),
+            frame,
+            padding,
+          );
+          expect(top).toBeGreaterThanOrEqual(-1e-6);
+          expect(bottom).toBeLessThanOrEqual(view.height * (1 - share) + 1e-6);
+        }
+    });
+
+  it("keeps the padding it is given while the free part has room for it", () => {
+    const frame = { ...view, reserveBelow: 1 as const, reserveShare: 0.6 };
+    expect(fitPadding(0.12, frame)).toBe(0.12);
+    expect(fitPadding(0.12, { ...frame, reserveBelow: 0 as const })).toBe(0.12);
+    expect(fitPadding(0.12, { ...frame, reserveShare: 0.9 })).toBeCloseTo(0.05);
+  });
+});
+
+describe("the phone's camera on a selection", () => {
+  const sheet = { width: 400, height: 600, coveredShare: 0.45 };
+  /** The sheet's top edge: the free part is above it. */
+  const top = 600 * 0.55;
+
+  /** A window that does or does not ask for reduced motion. */
+  const reduced = (matches: boolean) =>
+    vi.stubGlobal("window", { matchMedia: () => ({ matches }) });
+
+  beforeEach(() => {
+    reduced(false);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("stays when the node is in view above the sheet", () => {
+    expect(sheetPan({ x: 200, y: 100 }, sheet, 500)).toBeNull();
+    expect(
+      sheetPan({ x: 200, y: top - SHEET_MARGIN_PX }, sheet, 500),
+    ).toBeNull();
+  });
+
+  it("pans the least distance that lifts a node under the sheet above it", () => {
+    const pan = sheetPan({ x: 120, y: 500 }, sheet, 500);
+    expect(pan).toEqual({ dx: 0, dy: top - SHEET_MARGIN_PX - 500, ms: 500 });
+    // Within the margin of the sheet's top edge counts as under it.
+    expect(sheetPan({ x: 120, y: top - 4 }, sheet, 500)?.dy).toBeCloseTo(
+      -(SHEET_MARGIN_PX - 4),
+    );
+  });
+
+  it("brings an off-screen node into the free part", () => {
+    expect(sheetPan({ x: -50, y: 100 }, sheet, 500)).toEqual({
+      dx: SHEET_MARGIN_PX + 50,
+      dy: 0,
+      ms: 500,
+    });
+    expect(sheetPan({ x: 450, y: -30 }, sheet, 500)).toEqual({
+      dx: 400 - SHEET_MARGIN_PX - 450,
+      dy: SHEET_MARGIN_PX + 30,
+      ms: 500,
+    });
+  });
+
+  it("goes to the same place with no glide under reduced motion", () => {
+    const glide = sheetPan({ x: 120, y: 500 }, sheet, 500);
+    reduced(true);
+    const still = sheetPan({ x: 120, y: 500 }, sheet, 500);
+    expect(glide?.ms).toBe(500);
+    expect(still).toEqual({ dx: glide?.dx, dy: glide?.dy, ms: 0 });
   });
 });
 

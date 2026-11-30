@@ -247,10 +247,12 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
   });
 
   // At phone width the info box is a bottom sheet of at most 45% of the
-  // screen, with no backdrop. The camera keeps the selected node above it, so
-  // a second tap on the node lands on the canvas and pins through the normal
-  // click path. While pinned the box sits in the lower half and the pinned
-  // chain shows above it.
+  // screen, with no backdrop. A tap keeps the zoom: the camera pans only when
+  // the node lies under the sheet, and then just far enough to lift it above
+  // it, so a second tap on the node lands on the canvas and pins through the
+  // normal click path. The legend, which sits under the sheet, is hidden while
+  // the sheet is open. While pinned the box sits in the lower half and the
+  // pinned chain shows above it.
   test("a second tap on the same node pins at phone width", async ({
     page,
   }, testInfo) => {
@@ -269,10 +271,18 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const pick = await pickCandidateNode(page, "connected");
     expect(pick, "a tappable node must be found on the canvas").not.toBeNull();
     if (!pick) return;
+    const cameraOf = () =>
+      page.evaluate(() =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.getCamera(),
+      );
+    const before = await cameraOf();
+    expect(before).toBeDefined();
+    await expect(page.getByTestId("graph-legend")).toBeVisible();
     await page.mouse.click(pick.sx, pick.sy);
     const panel = page.getByTestId("node-detail-panel");
     await expect(panel).toBeVisible({ timeout: 8_000 });
     await expect(panel).toHaveAttribute("data-pinned", "false");
+    await expect(page.getByTestId("graph-legend")).toBeHidden();
 
     // The sheet: anchored to the bottom, no taller than 45% of the screen.
     const viewport = page.viewportSize();
@@ -285,8 +295,8 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     expect(sheet.y + sheet.height).toBeCloseTo(viewport.height, 0);
     expect(sheet.height).toBeLessThanOrEqual(viewport.height * 0.45 + 1);
 
-    // The camera frames the lit chain into the part above the sheet: the
-    // node's point settles above the sheet's top edge.
+    // The node's point settles above the sheet's top edge, at the zoom the
+    // tap found.
     const nodeAt = () =>
       page.evaluate(
         (id) =>
@@ -307,6 +317,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     const at = await nodeAt();
     expect(at).not.toBeNull();
     if (!at) return;
+    expect((await cameraOf())?.k).toBeCloseTo(before?.k ?? Number.NaN, 5);
 
     // The same node again, now above the sheet: the second tap pins.
     await page.mouse.click(root.x + at.x, root.y + at.y);
