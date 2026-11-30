@@ -1,4 +1,4 @@
-//! Gate: the foundation suite may only ratchet toward green (DL-348 item 10).
+//! Gate: the foundation suite may only ratchet toward green.
 //!
 //! `crates/hylla-foundation/KNOWN_RED.txt` names every foundation test that is
 //! red because the founding behaviour is absent. The check fails when the run
@@ -583,7 +583,7 @@ mod tests {
             run_args(&[], &["--locked".to_owned()]),
             [&fixed[..], &["--locked"]].concat()
         );
-        // The gate's checkout adds its profile before the caller's arguments (DL-771).
+        // The gate's checkout adds its profile before the caller's arguments.
         let gate = gate_checkout::tests::checkout(true);
         assert_eq!(
             run_args(
