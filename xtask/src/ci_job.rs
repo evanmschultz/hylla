@@ -1218,11 +1218,7 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             RUSTDOC_FLAGS,
         ),
         // A retained refusal needs a reached suite to prove it still fires.
-        with_pinned_python(cmd(
-            root,
-            "python3",
-            &["-B", ".claude/hooks/secret_guard_test.py"],
-        )),
+        secret_guard_suite(root),
     ]
     .into_iter()
     .chain(
@@ -1233,9 +1229,72 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
+/// The secret guard's suite, the one hook suite a merge run leaves out when none of
+/// [`SECRET_GUARD_INPUTS`] changed.
+fn secret_guard_suite(root: &Path) -> Step {
+    with_pinned_python(cmd(root, "python3", &["-B", SECRET_GUARD_SUITE]))
+}
+
+const SECRET_GUARD_SUITE: &str = ".claude/hooks/secret_guard_test.py";
+
+/// Every path whose change can change what [`SECRET_GUARD_SUITE`] finds: the suite, the guard and
+/// the parser it imports, which read nothing but the event on their input
+/// (`.claude/hooks/secret_guard_inputs_test.py`, run by every lint, holds that); the code that
+/// decides the skip and holds [`PYTHON_PIN`]; the gate map, which lists the changed paths the skip
+/// reads; and the code that finds the pinned interpreter.
+const SECRET_GUARD_INPUTS: [&str; 6] = [
+    SECRET_GUARD_SUITE,
+    ".claude/hooks/secret_guard.py",
+    ".claude/hooks/shell_words.py",
+    "xtask/src/ci_job.rs",
+    "xtask/src/gate_map.rs",
+    "xtask/src/pinned_python.rs",
+];
+
+/// Whether `plan` can change what [`SECRET_GUARD_SUITE`] finds: a path of
+/// [`SECRET_GUARD_INPUTS`] changed, or the plan runs everything.
+fn secret_guard_inputs_changed(plan: &gate_map::Plan) -> bool {
+    plan.everything.is_some()
+        || plan
+            .routes
+            .iter()
+            .any(|(path, _)| SECRET_GUARD_INPUTS.contains(&path.as_str()))
+}
+
+/// The steps of `job` a merge run leaves out, each label with why; the summary names each one
+/// NOT SELECTED. A run with no selection leaves out none.
+fn steps_not_selected(job: &Job, mapped: Option<&Mapped>) -> Vec<(String, String)> {
+    match mapped {
+        Some(m) if job.name == "lint" && !m.secret_guard_inputs => vec![(
+            secret_guard_suite(Path::new("/")).label,
+            format!(
+                "none of its inputs changed: {}",
+                SECRET_GUARD_INPUTS.join(", ")
+            ),
+        )],
+        _ => Vec::new(),
+    }
+}
+
+/// Each step the planned `jobs` leave out, named `<job>: <step>`, with why.
+fn not_selected_step_lines<'a>(
+    jobs: impl IntoIterator<Item = &'a Job>,
+    mapped: Option<&Mapped>,
+) -> Vec<(String, String)> {
+    jobs.into_iter()
+        .flat_map(|j| {
+            steps_not_selected(j, mapped)
+                .into_iter()
+                .map(move |(label, why)| (format!("{}: {label}", j.name), why))
+        })
+        .collect()
+}
+
 /// Each retained guard needs its refusal checked.
-const HOOK_GUARD_SUITES: [&str; 4] = [
+const HOOK_GUARD_SUITES: [&str; 5] = [
     ".claude/hooks/fail_closed_test.py",
+    // What lets a merge run leave the secret guard's suite out; it runs in every lint.
+    ".claude/hooks/secret_guard_inputs_test.py",
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     // A parser defect affects every guard that imports it.
@@ -1279,6 +1338,9 @@ struct Mapped<'a> {
     /// [`gate_map::reaches_workspace_builds`]: false drops [`WORKSPACE_CLIPPY`] and
     /// [`WORKSPACE_DOC`] from `lint`, as [`LINT_NO_CLIPPY`] does.
     workspace_builds: bool,
+    /// [`secret_guard_inputs_changed`]: false drops [`SECRET_GUARD_SUITE`] from `lint`
+    /// ([`steps_not_selected`]).
+    secret_guard_inputs: bool,
 }
 
 impl Mapped<'_> {
@@ -1303,6 +1365,7 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
         app: &plan.app,
         mobile: &plan.mobile,
         workspace_builds: gate_map::reaches_workspace_builds(plan),
+        secret_guard_inputs: secret_guard_inputs_changed(plan),
     }
 }
 
@@ -1364,6 +1427,11 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 );
                 out.retain(|s| !is_workspace_build(s));
             }
+            let left_out = steps_not_selected(job, mapped);
+            for (label, why) in &left_out {
+                println!("lint: {label} is not selected: {why}");
+            }
+            out.retain(|s| !left_out.iter().any(|(label, _)| *label == s.label));
             out
         }
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
@@ -2370,11 +2438,55 @@ impl RecipeReuse {
     }
 }
 
-/// Runs `first`, then `jobs`. A red first step ends the run there, `keep_going` or not: every
-/// planned job is NOT RUN, so nothing that builds starts. A job step with a first step's label
-/// already passed in this run and does not run again.
+/// Runs `first`, then `jobs`, and prints the summary. A red first step ends the run there,
+/// `keep_going` or not: every planned job is NOT RUN, so nothing that builds starts. A job step
+/// with a first step's label already passed in this run and does not run again.
 #[allow(clippy::too_many_arguments)]
 fn run_jobs_reusing_with(
+    root: &Path,
+    first: &[Step],
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
+    mapped: Option<&Mapped>,
+    runner: &mut CommandRunner<'_>,
+    reuse: Option<&mut RecipeReuse>,
+    ledger: Option<&mut crate::gate_stamp::JobLedger>,
+    keep_going: bool,
+    log: Option<&job_log::Round>,
+) -> Result<Vec<(String, Verdict)>> {
+    let run = run_jobs_summarised(
+        root,
+        first,
+        jobs,
+        not_selected,
+        keep,
+        mapped,
+        runner,
+        reuse,
+        ledger,
+        keep_going,
+        log,
+    )?;
+    report(&run.results, &run.left_out, &run.reruns, &run.times)?;
+    Ok(run
+        .results
+        .into_iter()
+        .map(|(name, verdict)| (name.to_owned(), verdict))
+        .collect())
+}
+
+/// What a run's summary is made of ([`summary_lines`]).
+struct RunSummary {
+    results: Vec<(&'static str, Verdict)>,
+    left_out: Vec<(String, String)>,
+    reruns: JobReruns,
+    times: job_times::Times,
+}
+
+/// [`run_jobs_reusing_with`] up to its summary, which it returns unprinted.
+#[allow(clippy::too_many_arguments)]
+fn run_jobs_summarised(
     root: &Path,
     first: &[Step],
     jobs: &[&'static Job],
@@ -2386,7 +2498,7 @@ fn run_jobs_reusing_with(
     ledger: Option<&mut crate::gate_stamp::JobLedger>,
     keep_going: bool,
     log: Option<&job_log::Round>,
-) -> Result<Vec<(String, Verdict)>> {
+) -> Result<RunSummary> {
     // The run service's marker is read once, here; the e2e job's step runner judges it.
     let job_marker = gate_checkout::job_marker();
     let mut plan: Vec<(&'static Job, Option<String>)> =
@@ -2453,6 +2565,7 @@ fn run_jobs_reusing_with(
         first_verdict = Some(verdict);
     }
     let first_red = matches!(first_verdict, Some(Verdict::Fail(_)));
+    let left_out = not_selected_step_lines(plan.iter().map(|(j, _)| *j), mapped);
     let mut run_one = |j: &'static Job, mine: &mut Vec<Rerun>| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
         let kept: Vec<Step> = match mapped {
@@ -2562,11 +2675,12 @@ fn run_jobs_reusing_with(
         steps: step_took,
         total: started.elapsed(),
     };
-    report(&results, &reruns, &times)?;
-    Ok(results
-        .into_iter()
-        .map(|(name, verdict)| (name.to_owned(), verdict))
-        .collect())
+    Ok(RunSummary {
+        results,
+        left_out,
+        reruns,
+        times,
+    })
 }
 
 /// Appends job `name`'s line to the gate log. The verdict is only read.
@@ -2753,11 +2867,12 @@ fn job_verdicts_recording(
 /// Prints the summary, its wall times and its `CI_JOB_RESULT` token; any failed job is an error.
 fn report(
     results: &[(&str, Verdict)],
+    left_out: &[(String, String)],
     reruns: &[(&str, Rerun)],
     times: &job_times::Times,
 ) -> Result<()> {
     println!("\nci-job summary:");
-    for line in summary_lines(results, reruns, times) {
+    for line in summary_lines(results, left_out, reruns, times) {
         println!("{line}");
     }
     let count = |f: fn(&Verdict) -> bool| results.iter().filter(|(_, v)| f(v)).count();
@@ -2772,10 +2887,12 @@ fn report(
     Ok(())
 }
 
-/// The summary's lines: each job's, each test a job passed only by its reruns, the wall times,
-/// then the `CI_JOB_RESULT` token. A pass that leaned on a rerun says so in its token.
+/// The summary's lines: each job's, each step a selection left out ([`steps_not_selected`]),
+/// each test a job passed only by its reruns, the wall times, then the `CI_JOB_RESULT` token. A
+/// pass that leaned on a rerun says so in its token.
 fn summary_lines(
     results: &[(&str, Verdict)],
+    left_out: &[(String, String)],
     reruns: &[(&str, Rerun)],
     times: &job_times::Times,
 ) -> Vec<String> {
@@ -2787,6 +2904,11 @@ fn summary_lines(
         .iter()
         .map(|(name, v)| summary_line(name, v, times))
         .collect();
+    out.extend(
+        left_out
+            .iter()
+            .map(|(name, why)| job_times::job_line("NOT SELECTED", "", name, Some(why))),
+    );
     out.extend(
         reruns
             .iter()
@@ -3751,7 +3873,7 @@ pub(crate) mod tests {
         };
         assert_eq!(why, "test failed first; --keep-going runs it");
         assert_eq!(
-            report(&stopped, &[], &Default::default())
+            report(&stopped, &[], &[], &Default::default())
                 .unwrap_err()
                 .to_string(),
             "1 ci-job(s) failed"
@@ -3785,7 +3907,7 @@ pub(crate) mod tests {
         );
         let times = Default::default();
         assert_eq!(
-            report(&kept, &[], &times).unwrap_err().to_string(),
+            report(&kept, &[], &[], &times).unwrap_err().to_string(),
             "1 ci-job(s) failed"
         );
 
@@ -3797,7 +3919,7 @@ pub(crate) mod tests {
         });
         assert_eq!(ran, ["deps-security", TEST, E2E]);
         assert!(clean.iter().all(|(_, v)| !matches!(v, Verdict::NotRun(_))));
-        assert!(report(&clean, &[], &times).is_ok());
+        assert!(report(&clean, &[], &[], &times).is_ok());
     }
 
     /// A red quick check ends the run, `--keep-going` too: every later job is NOT RUN and says
@@ -3908,12 +4030,12 @@ pub(crate) mod tests {
             .collect();
         today.extend(times.tail());
         today.push("CI_JOB_RESULT: PASS".to_owned());
-        assert_eq!(summary_lines(&results, &[], &times), today);
+        assert_eq!(summary_lines(&results, &[], &[], &times), today);
         let rerun = Rerun {
             suite: "nextest".to_owned(),
             test: "hylla-ingest::reingest_parity slow".to_owned(),
         };
-        let lines = summary_lines(&results, &[(TEST, rerun.clone())], &times);
+        let lines = summary_lines(&results, &[], &[(TEST, rerun.clone())], &times);
         assert!(
             lines
                 .contains(&"  RERUN PASS x2: hylla-ingest::reingest_parity slow (test)".to_owned()),
@@ -3925,7 +4047,7 @@ pub(crate) mod tests {
         );
         let red = [(TEST, Verdict::Fail("x".into()))];
         assert_eq!(
-            summary_lines(&red, &[("lint", rerun)], &times)
+            summary_lines(&red, &[], &[("lint", rerun)], &times)
                 .last()
                 .unwrap(),
             "CI_JOB_RESULT: FAIL (1 failed)"
@@ -3962,7 +4084,7 @@ pub(crate) mod tests {
             |j| panic!("{} ran, and its pass is recorded", j.name),
         );
         assert_eq!(reruns, [(TEST, rerun.clone())]);
-        let lines = summary_lines(&verdicts, &reruns, &job_times::Times::default());
+        let lines = summary_lines(&verdicts, &[], &reruns, &job_times::Times::default());
         assert!(
             lines.contains(&format!("  RERUN PASS x2: {} ({TEST})", rerun.test)),
             "{lines:?}"
@@ -4156,7 +4278,7 @@ pub(crate) mod tests {
         };
         assert!(from.contains(&first_run) && from.contains("UTC"), "{from}");
         assert!(
-            report(&got, &[], &Default::default()).is_ok(),
+            report(&got, &[], &[], &Default::default()).is_ok(),
             "a reused job is a pass"
         );
         let reused: Vec<_> = second
@@ -5266,17 +5388,221 @@ pub(crate) mod tests {
     }
 
     /// A front-end change no workspace crate reads runs every lint guard, since each reads the
-    /// whole tree, and drops only lint's workspace clippy and rustdoc check.
+    /// whole tree, and drops only lint's workspace clippy and rustdoc check and the secret guard's
+    /// suite, whose inputs it leaves alone.
     #[test]
     fn changed_lint_drops_only_the_workspace_builds_for_a_front_end_change() {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let suite = secret_guard_suite(&root()).label;
         let want: Vec<String> = steps(job("lint").unwrap(), &root())
             .into_iter()
-            .filter(|s| !is_workspace_build(s))
+            .filter(|s| !is_workspace_build(s) && s.label != suite)
             .map(|s| s.label)
             .collect();
         assert_eq!(changed_lint_labels(&pkgs, &FRONT_END_CHANGE), want);
         assert!(selected_jobs(&pkgs, &FRONT_END_CHANGE).contains(&"lint"));
+    }
+
+    /// The secret guard's suite as lint runs it, and the lint labels a merge run keeps for
+    /// `files`.
+    fn secret_guard_selection(files: &[&str]) -> (String, Vec<String>) {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        (
+            secret_guard_suite(&root()).label,
+            changed_lint_labels(&pkgs, files),
+        )
+    }
+
+    /// A merge run whose change touches none of the secret guard's inputs leaves its suite out,
+    /// and only that suite: every other hook suite still runs.
+    #[test]
+    fn changed_lint_leaves_the_secret_guard_suite_out_when_none_of_its_inputs_changed() {
+        let (suite, labels) = secret_guard_selection(&FRONT_END_CHANGE);
+        assert_eq!(suite, "python3 -B .claude/hooks/secret_guard_test.py");
+        assert!(!labels.contains(&suite), "{labels:?}");
+        for other in HOOK_GUARD_SUITES {
+            let want = format!("python3 -B {other}");
+            assert!(labels.contains(&want), "{other} left out: {labels:?}");
+        }
+        let (_, labels) = secret_guard_selection(&[".claude/hooks/signal_guard.py"]);
+        assert!(!labels.contains(&suite), "{labels:?}");
+    }
+
+    /// A change to any one input runs the suite: the suite, the guard, the parser, the selection
+    /// code with the Python pin, the gate map and the pinned interpreter's finder.
+    #[test]
+    fn changed_lint_runs_the_secret_guard_suite_when_any_one_input_changed() {
+        for input in SECRET_GUARD_INPUTS {
+            let (suite, labels) = secret_guard_selection(&[input]);
+            assert!(labels.contains(&suite), "{input}: {labels:?}");
+            let (_, labels) = secret_guard_selection(&[FRONT_END_CHANGE[0], input]);
+            assert!(
+                labels.contains(&suite),
+                "{input} beside a front-end file: {labels:?}"
+            );
+        }
+    }
+
+    /// The code that decides the skip, and holds the Python pin, is itself an input: a change to
+    /// the judge runs the judged.
+    #[test]
+    fn changed_lint_runs_the_secret_guard_suite_when_the_selection_code_changed() {
+        assert!(SECRET_GUARD_INPUTS.contains(&"xtask/src/ci_job.rs"));
+        assert!(
+            std::fs::read_to_string(root().join("xtask/src/ci_job.rs"))
+                .unwrap()
+                .contains(&format!("\"{PYTHON_PIN}\"")),
+            "the pin moved out of ci_job.rs, so the inputs no longer cover it"
+        );
+        let (suite, labels) = secret_guard_selection(&["xtask/src/ci_job.rs"]);
+        assert!(labels.contains(&suite), "{labels:?}");
+    }
+
+    /// A plain `ci-job lint`, release-check and the nightly have no selection, and `changed` with
+    /// no base plans everything: each runs the suite.
+    #[test]
+    fn the_secret_guard_suite_runs_with_no_base() {
+        let lint = job("lint").unwrap();
+        let suite = secret_guard_suite(&root()).label;
+        assert!(steps(lint, &root()).iter().any(|s| s.label == suite));
+        assert!(steps_not_selected(lint, None).is_empty());
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let (_, files, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        assert!(files.is_empty());
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let selection = mapped(&packages, &plan);
+        assert!(selection.secret_guard_inputs);
+        assert!(
+            steps_with_packages(lint, &root(), Some(&selection))
+                .iter()
+                .any(|s| s.label == suite)
+        );
+    }
+
+    /// A left-out step is named NOT SELECTED with its reason under its job, and the token does
+    /// not change.
+    #[test]
+    fn a_left_out_step_is_named_not_selected_in_the_summary() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let files: Vec<String> = FRONT_END_CHANGE.iter().map(|s| s.to_string()).collect();
+        let plan = gate_map::plan(&pkgs, &files);
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let selection = mapped(&packages, &plan);
+        let jobs = [job("lint").unwrap(), job(TEST).unwrap()];
+        let left_out = not_selected_step_lines(jobs, Some(&selection));
+        assert_eq!(
+            left_out,
+            [(
+                "lint: python3 -B .claude/hooks/secret_guard_test.py".to_owned(),
+                format!(
+                    "none of its inputs changed: {}",
+                    SECRET_GUARD_INPUTS.join(", ")
+                )
+            )]
+        );
+        assert!(not_selected_step_lines(jobs, None).is_empty());
+        let times = job_times::Times::default();
+        let results = [("lint", Verdict::Pass)];
+        let lines = summary_lines(&results, &left_out, &[], &times);
+        assert_eq!(
+            lines[1],
+            "  NOT SELECTED            lint: python3 -B .claude/hooks/secret_guard_test.py — \
+             none of its inputs changed: .claude/hooks/secret_guard_test.py, \
+             .claude/hooks/secret_guard.py, .claude/hooks/shell_words.py, xtask/src/ci_job.rs, \
+             xtask/src/gate_map.rs, xtask/src/pinned_python.rs"
+        );
+        assert_eq!(lines.last().unwrap(), "CI_JOB_RESULT: PASS");
+    }
+
+    /// A merge run of a front-end change never sends the secret guard's suite to the runner, and
+    /// its summary names the suite NOT SELECTED. Another hook suite is sent: the control that the
+    /// suites the pinned CPython runs reach the runner at all, so this needs that interpreter.
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_run_never_sends_the_left_out_secret_guard_suite_and_names_it_in_the_summary() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let root = root();
+        let pkgs = gate_map::Packages::load(&root).unwrap();
+        let files: Vec<String> = FRONT_END_CHANGE.iter().map(|s| s.to_string()).collect();
+        let plan = gate_map::plan(&pkgs, &files);
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let selection = mapped(&packages, &plan);
+        let mut dispatched = Vec::new();
+        let mut status = |c: &mut Command| {
+            dispatched.push(command_words(c));
+            Ok(std::process::ExitStatus::from_raw(0))
+        };
+        // Each probe that reads a report gets the one it looks for; any other is an interpreter
+        // asked for its version, which answers the pin.
+        let mut output = |c: &mut Command| {
+            let words = command_words(c);
+            let report = match words.get(1).map(String::as_str) {
+                Some("fmt") => "rustfmt 1".to_owned(),
+                Some("clippy") => "clippy 1".to_owned(),
+                Some("shear") => "Version: 1.14.1".to_owned(),
+                _ => format!("{PYTHON_PIN}\n{}", words[0]),
+            };
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: report.into_bytes(),
+                stderr: Vec::new(),
+            })
+        };
+        let run = run_jobs_summarised(
+            &root,
+            &[],
+            &[job("lint").unwrap()],
+            &[],
+            &|s| matches!(s.action, Action::Cmd { .. }),
+            Some(&selection),
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let verdicts: Vec<(&str, &str)> = run.results.iter().map(|(n, v)| (*n, word(v))).collect();
+        assert_eq!(verdicts, [("lint", "PASS")]);
+        let sent = |suite: &str| {
+            dispatched
+                .iter()
+                .any(|w| w.last().map(String::as_str) == Some(suite))
+        };
+        assert!(!sent(SECRET_GUARD_SUITE), "{dispatched:?}");
+        assert!(sent(".claude/hooks/fail_closed_test.py"), "{dispatched:?}");
+        let want = job_times::job_line(
+            "NOT SELECTED",
+            "",
+            &format!("lint: {}", secret_guard_suite(&root).label),
+            Some(&format!(
+                "none of its inputs changed: {}",
+                SECRET_GUARD_INPUTS.join(", ")
+            )),
+        );
+        let lines = summary_lines(&run.results, &run.left_out, &run.reruns, &run.times);
+        assert!(lines.contains(&want), "{lines:?}");
+    }
+
+    /// The hook files the input audit allows are the hook files the skip watches.
+    #[test]
+    fn the_input_audit_names_the_hook_inputs_the_skip_watches() {
+        let audit =
+            std::fs::read_to_string(root().join(".claude/hooks/secret_guard_inputs_test.py"))
+                .unwrap();
+        let line = audit
+            .lines()
+            .find(|l| l.starts_with("INPUTS = ("))
+            .expect("the audit names its INPUTS on one line");
+        let named: BTreeSet<&str> = line.split('"').skip(1).step_by(2).collect();
+        let watched: BTreeSet<&str> = SECRET_GUARD_INPUTS
+            .iter()
+            .filter_map(|p| p.strip_prefix(".claude/hooks/"))
+            .collect();
+        assert_eq!(named, watched);
     }
 
     /// The desktop crate's link contract runs the `desktop-link` specs under vitest, and
@@ -7811,6 +8137,7 @@ pub(crate) mod tests {
             ".claude/hooks/app_control_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".claude/hooks/shell_words_test.py",
+            ".claude/hooks/secret_guard_inputs_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
