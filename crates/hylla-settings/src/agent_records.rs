@@ -38,7 +38,7 @@ use crate::board_names::alias_names_in;
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
-use crate::{SealDriverError, SettingsDb, SettingsError, ShortId};
+use crate::{KeptCall, SealDriverError, SettingsDb, SettingsError, ShortId};
 
 /// SQLite's primary result code for a constraint a row broke.
 const SQLITE_CONSTRAINT: i32 = 19;
@@ -265,6 +265,99 @@ impl SettingsDb {
             Ok(())
         })
         .await
+    }
+
+    /// Saves `kept`, the call a launch of the starting agent `short_id` asked for and the
+    /// layout its place changes counted against, on its record, so a later start of the same
+    /// agent asks the same. An empty call clears it.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`;
+    /// [`crate::SettingsError::AgentStateRefused`] with the state found when the agent is not
+    /// starting, and the row is unchanged; contention or driver failures.
+    pub async fn agent_record_set_launch_call(
+        &self,
+        short_id: &ShortId,
+        kept: &KeptCall,
+    ) -> Result<(), SettingsError> {
+        let stored = if kept.call.is_empty() {
+            Value::Null
+        } else {
+            Value::Text(serde_json::to_string(kept)?)
+        };
+        self.agent_record_put_launch_call(short_id, stored).await
+    }
+
+    /// Stores `text` as it stands as the launch call of the starting agent `short_id`, so a
+    /// test can hold a call this build does not read.
+    ///
+    /// # Errors
+    /// As [`Self::agent_record_set_launch_call`].
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn agent_record_set_launch_call_text(
+        &self,
+        short_id: &ShortId,
+        text: &str,
+    ) -> Result<(), SettingsError> {
+        self.agent_record_put_launch_call(short_id, Value::Text(text.to_owned()))
+            .await
+    }
+
+    /// Writes `stored` into the launch call of the starting agent `short_id`.
+    async fn agent_record_put_launch_call(
+        &self,
+        short_id: &ShortId,
+        stored: Value,
+    ) -> Result<(), SettingsError> {
+        let sql = "UPDATE agent_records SET launch_call = ?3 WHERE short_id = ?1 AND state = ?2 \
+                   RETURNING short_id"
+            .to_owned();
+        let params = vec![
+            Value::Text(short_id.as_str().to_owned()),
+            Value::Text(AgentState::Starting.as_str().to_owned()),
+            stored,
+        ];
+        self.agent_record_guarded(short_id, sql, params, "given its launch call", |_| Ok(()))
+            .await
+    }
+
+    /// The call the launch of the agent `short_id` asked for, as its record keeps it, with its
+    /// layout; an empty call when it asked for nothing of its own, or when no agent has
+    /// `short_id`.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::CorruptRow`] for a stored call that does not read, its text not
+    /// shown; driver failures.
+    pub async fn agent_record_launch_call(
+        &self,
+        short_id: &ShortId,
+    ) -> Result<KeptCall, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT launch_call FROM agent_records WHERE short_id = ?1",
+                [Value::Text(short_id.as_str().to_owned())],
+            )
+            .await
+            .seal()?;
+        let Some(row) = rows.next() else {
+            return Ok(KeptCall::default());
+        };
+        let stored: Option<String> = row.get(0).seal()?;
+        let Some(stored) = stored else {
+            return Ok(KeptCall::default());
+        };
+        serde_json::from_str(&stored).map_err(|e| {
+            SettingsError::CorruptRow(format!(
+                "agent_records.launch_call of agent {:?} does not read: {:?} error at line {}, \
+                 column {}",
+                short_id.as_str(),
+                e.classify(),
+                e.line(),
+                e.column()
+            ))
+        })
     }
 
     /// The agent with `short_id`; a miss is `Ok(None)`.
@@ -824,6 +917,97 @@ mod tests {
             db.agent_record_get(&id("zzzzzz")).await.expect("miss"),
             None
         );
+    }
+
+    /// A starting record keeps the launch call saved on it, with its layout, and gives it back
+    /// whole; an empty call clears it; a record that is no longer starting refuses a new call
+    /// and keeps its own; an unknown short id gives an empty call.
+    ///
+    /// Red: in `agent_record_set_launch_call`, drop `AND state = ?2` from the update, and the
+    /// living record takes the new call.
+    #[tokio::test]
+    async fn agent_record_keeps_the_launch_call_of_a_starting_record() {
+        use crate::{CallLayout, LaunchCall, PlaceStamp};
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("abcdef", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        let (store, short_id) = (&db, &agent.short_id);
+        let read = move || async move {
+            store
+                .agent_record_launch_call(short_id)
+                .await
+                .expect("read")
+        };
+        assert_eq!(read().await, KeptCall::default());
+        let kept = KeptCall {
+            call: LaunchCall {
+                profile: Some("codex".to_owned()),
+                model: Some("claude-opus-5-5".to_owned()),
+                uses: vec!["2=claude-model".to_owned()],
+                ..LaunchCall::default()
+            },
+            layout: Some(CallLayout(vec![PlaceStamp {
+                component: "claude-program".to_owned(),
+                updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            }])),
+        };
+        db.agent_record_set_launch_call(&agent.short_id, &kept)
+            .await
+            .expect("a starting record takes its call");
+        assert_eq!(read().await, kept);
+        db.agent_record_set_launch_call(&agent.short_id, &KeptCall::default())
+            .await
+            .expect("an empty call clears it");
+        assert_eq!(read().await, KeptCall::default());
+        db.agent_record_set_launch_call(&agent.short_id, &kept)
+            .await
+            .expect("saved again");
+        db.agent_record_mark_living(&agent.short_id)
+            .await
+            .expect("living");
+        let other = KeptCall {
+            call: LaunchCall {
+                model: Some("other".to_owned()),
+                ..LaunchCall::default()
+            },
+            layout: None,
+        };
+        let refused = db
+            .agent_record_set_launch_call(&agent.short_id, &other)
+            .await
+            .expect_err("a living record keeps its call");
+        assert_state_refused(&refused, AgentState::Living);
+        assert_eq!(read().await, kept);
+        assert_eq!(
+            db.agent_record_launch_call(&id("zzzzzz"))
+                .await
+                .expect("a miss"),
+            KeptCall::default()
+        );
+    }
+
+    /// A stored call this build does not read, such as one with a field a later build added,
+    /// is a corrupt row that shows none of the stored text.
+    ///
+    /// Red: in `KeptCall`, drop `#[serde(deny_unknown_fields)]`, and the call reads as empty.
+    #[tokio::test]
+    async fn agent_record_a_launch_call_this_build_cannot_read_is_a_corrupt_row() {
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("abcdef", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        db.agent_record_set_launch_call_text(
+            &agent.short_id,
+            r#"{"call":{},"from_a_later_build":"hidden-word"}"#,
+        )
+        .await
+        .expect("the text is stored");
+        let err = db
+            .agent_record_launch_call(&agent.short_id)
+            .await
+            .expect_err("the call does not read");
+        assert!(matches!(err, SettingsError::CorruptRow(_)), "{err}");
+        assert!(!err.to_string().contains("hidden-word"), "{err}");
+        assert!(!err.to_string().contains("from_a_later_build"), "{err}");
     }
 
     /// A name a starting or living agent holds is refused and both tables are

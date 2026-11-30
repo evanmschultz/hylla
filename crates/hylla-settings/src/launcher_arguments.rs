@@ -295,7 +295,7 @@ fn word_byte(b: u8) -> bool {
 
 /// Whether `word` is `NAME=value`: a shell variable name, `=`, then letters,
 /// digits and [`VALUE_SIGNS`], which may start with [`HOME`].
-fn assignment_word(word: &str) -> bool {
+pub(crate) fn assignment_word(word: &str) -> bool {
     let Some((name, value)) = word.split_once('=') else {
         return false;
     };

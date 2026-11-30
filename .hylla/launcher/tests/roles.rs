@@ -307,19 +307,19 @@ fn plugin(w: &World, name: &str) -> PathBuf {
 #[test]
 fn each_agent_gets_its_own_config_folder_holding_only_the_plugins_copied_in() {
     let w = World::new();
-    let src = plugin(&w, "handoff-guard");
+    let src = plugin(&w, "sample-plugin");
     let mut spec = w.spec("b1", "builder", &[]);
     spec.plugin_dirs = vec![src.clone()];
     new_agent(&w.place(), &clean_env(), spec, &w.exe).unwrap();
     let config = w.root.join("hylla/.claude-config/b1");
-    let copied = config.join("plugins/handoff-guard");
+    let copied = config.join("plugins/sample-plugin");
     let mut files: Vec<String> = walk(&config);
     files.sort();
     assert_eq!(
         files,
         [
-            "plugins/handoff-guard/.claude-plugin/plugin.json",
-            "plugins/handoff-guard/hooks/hooks.json"
+            "plugins/sample-plugin/.claude-plugin/plugin.json",
+            "plugins/sample-plugin/hooks/hooks.json"
         ],
         "real files, nothing else"
     );
@@ -457,12 +457,12 @@ fn the_plugins_default_lists_absolute_or_home_folders_only() {
 }
 
 #[test]
-fn the_shipped_plugins_default_names_the_handoff_mod() {
+fn the_shipped_plugins_default_is_empty() {
     let list: Vec<String> = serde_json::from_slice(
         &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(list, ["~/.claude/local-plugins/handoff-guard"]);
+    assert!(list.is_empty(), "no plugin ships by default: {list:?}");
 }
 
 #[test]
@@ -506,7 +506,7 @@ fn with_profile(w: &World) -> PathBuf {
 fn a_profile_switches_the_config_folder_and_the_copied_plugins_step_aside() {
     let w = World::new();
     let personal = with_profile(&w);
-    let src = plugin(&w, "handoff-guard");
+    let src = plugin(&w, "sample-plugin");
     let mut spec = w.spec("b1", "builder", &[]);
     spec.plugin_dirs = vec![src];
     spec.profile = Some("personal".into());
@@ -557,7 +557,7 @@ fn a_profile_switches_the_config_folder_and_the_copied_plugins_step_aside() {
     assert_eq!(launch.env[0].1, own.display().to_string());
     assert!(launch.argv.contains(&format!(
         "--plugin-dir={}",
-        own.join("plugins/handoff-guard").display()
+        own.join("plugins/sample-plugin").display()
     )));
 }
 
