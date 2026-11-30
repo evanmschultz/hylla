@@ -2913,6 +2913,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-lane"
+version = "0.0.12"
+dependencies = [
+ "camino",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "hylla-llm"
 version = "0.0.12"
 dependencies = [

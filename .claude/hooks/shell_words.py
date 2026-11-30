@@ -358,6 +358,26 @@ def split_tokens(segment: str):
         return None
 
 
+def shell_script(args: list[str]) -> str | None:
+    """The text a shell runs from `-c`: its first operand once a `-c` was given, whatever options
+    stand between them and whether or not `--` ends them; None without `-c`."""
+    given, i = False, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a in ("-o", "+o", "-O", "+O"):
+            i += 2
+            continue
+        if a.startswith("--") or (a[:1] in "-+" and len(a) > 1):
+            given |= not a.startswith("--") and "c" in a[1:]
+            i += 1
+            continue
+        break
+    return args[i] if given and i < len(args) else None
+
+
 class _Wrapper(NamedTuple):
     """One transparent launcher's option grammar.
 

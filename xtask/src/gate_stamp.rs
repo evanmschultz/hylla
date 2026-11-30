@@ -71,6 +71,60 @@ pub fn dir(root: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(common).join(STAMP_DIR))
 }
 
+/// The main checkout of the repository `root` is in: the folder that holds git's common `.git`
+/// folder, the one [`dir`] also reads, so a lane that holds `main` never takes its place. Only
+/// when the common folder is not a `.git` folder (a bare repository) is it the worktree on
+/// `main` that `git worktree list` names. The lane tool (`.hylla/lane/src/lanes.rs`,
+/// `main_checkout`) holds the same rule; a change updates both. This copy does not canonicalize
+/// the path: callers only join folders onto it.
+pub fn main_checkout(root: &Path) -> Result<PathBuf> {
+    let common = ci_job::git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?
+    .context("`git rev-parse --git-common-dir` failed")?;
+    let common = PathBuf::from(common);
+    if let Some(parent) = common.parent()
+        && common.file_name().is_some_and(|n| n == ".git")
+    {
+        return Ok(parent.to_owned());
+    }
+    let listed = ci_job::git(root, &["worktree", "list", "--porcelain", "-z"])?
+        .context("`git worktree list` failed")?;
+    worktree_on_main(&listed).with_context(|| {
+        format!(
+            "{} is not a .git folder and no worktree is on main",
+            common.display()
+        )
+    })
+}
+
+/// The path of the worktree on branch `main` in a `git worktree list --porcelain -z` listing.
+/// A `prunable` record is left out: its folder is gone, and writing there would make it again.
+fn worktree_on_main(listed: &str) -> Option<PathBuf> {
+    let mut path: Option<&str> = None;
+    let mut on_main = false;
+    let mut prunable = false;
+    let mut found = None;
+    for field in listed.split('\0').chain(std::iter::once("")) {
+        if field.is_empty() {
+            if on_main && !prunable && found.is_none() {
+                found = path.map(PathBuf::from);
+            }
+            path = None;
+            on_main = false;
+            prunable = false;
+        } else if let Some(p) = field.strip_prefix("worktree ") {
+            path = Some(p);
+        } else if field == "branch refs/heads/main" {
+            on_main = true;
+        } else if field == "prunable" || field.starts_with("prunable ") {
+            prunable = true;
+        }
+    }
+    found
+}
+
 fn is_tree_id(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -862,8 +916,20 @@ pub(crate) fn job_ledger(
 
 /// `secs` since the Unix epoch as `YYYY-MM-DD HH:MM UTC`.
 pub fn utc(secs: u64) -> String {
-    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let (y, m, d) = civil(secs);
     let rem = secs % 86_400;
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60
+    )
+}
+
+/// The UTC calendar date of `secs` since the Unix epoch, as year, month and day. The lane tool
+/// (`.hylla/lane/src/log.rs`, `civil`) holds the same rule, since it cannot depend on xtask; a
+/// change updates both.
+pub fn civil(secs: u64) -> (i64, i64, i64) {
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -873,11 +939,7 @@ pub fn utc(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
-        rem / 3600,
-        rem % 3600 / 60
-    )
+    (y, m, d)
 }
 
 #[cfg(test)]
@@ -912,6 +974,68 @@ mod tests {
         git(d.path(), &["add", "-A"]);
         git(d.path(), &["commit", "-q", "-m", "one"]);
         d
+    }
+
+    #[test]
+    fn main_checkout_from_a_lane() {
+        let d = repo();
+        let lanes = tempfile::tempdir().unwrap();
+        let lane = lanes.path().join("wt-feat");
+        git(
+            d.path(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                lane.to_str().unwrap(),
+            ],
+        );
+        let want = std::fs::canonicalize(d.path()).unwrap();
+        let got = |p: &Path| std::fs::canonicalize(main_checkout(p).unwrap()).unwrap();
+        assert_eq!(got(&lane), want);
+        assert_eq!(got(d.path()), want);
+        git(d.path(), &["worktree", "remove", lane.to_str().unwrap()]);
+
+        let clone = tempfile::tempdir().unwrap();
+        git(clone.path(), &["init", "-q", "-b", "other"]);
+        let want = std::fs::canonicalize(clone.path()).unwrap();
+        assert_eq!(got(clone.path()), want);
+    }
+
+    #[test]
+    fn main_checkout_stays_put_when_a_lane_holds_main() {
+        let d = repo();
+        git(d.path(), &["switch", "-q", "-c", "elsewhere"]);
+        let lanes = tempfile::tempdir().unwrap();
+        let lane = lanes.path().join("wt-main");
+        git(
+            d.path(),
+            &["worktree", "add", "-q", lane.to_str().unwrap(), "main"],
+        );
+        let want = std::fs::canonicalize(d.path()).unwrap();
+        let got = |p: &Path| std::fs::canonicalize(main_checkout(p).unwrap()).unwrap();
+        assert_eq!(got(&lane), want);
+        assert_eq!(got(d.path()), want);
+        git(d.path(), &["worktree", "remove", lane.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn worktree_on_main_skips_a_prunable_record() {
+        let listed = "worktree /gone\0HEAD abc\0branch refs/heads/main\0prunable gitdir file points to non-existent location\0\0worktree /here\0HEAD abc\0branch refs/heads/main\0\0";
+        assert_eq!(worktree_on_main(listed), Some(PathBuf::from("/here")));
+        assert_eq!(
+            worktree_on_main("worktree /gone\0branch refs/heads/main\0prunable\0\0"),
+            None
+        );
+    }
+
+    #[test]
+    fn civil_dates_keep_utc_output() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(1_709_164_800), (2024, 2, 29));
+        assert_eq!(civil(1_709_251_200), (2024, 3, 1));
     }
 
     fn tiers(t: &[&str]) -> Vec<String> {

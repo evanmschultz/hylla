@@ -1,0 +1,91 @@
+//! `lane`: the one route for git writes in this repository's worktrees.
+//!
+//! Each command takes the caller's board session name with `--as` and checks it against one rule
+//! table before it writes. The name is the caller's claim: it keeps honest agents in order and is
+//! not a security boundary. The tool cannot see whether a helper (subagent) calls it.
+//!
+//! Every git and wt call is built here as a fixed argument vector and never goes through a shell.
+//! A caller's string reaches git only as a validated name, a commit message after `--message=`, or
+//! a path after `--` with literal pathspecs.
+
+pub mod cmd;
+pub mod git;
+pub mod lanes;
+pub mod log;
+pub mod machine;
+pub mod name;
+pub mod rules;
+pub mod subject;
+pub mod wt;
+
+pub use rules::Refusal;
+
+/// The tool's name. A rename changes this, the package name and the bin name.
+pub const TOOL: &str = "lane";
+
+/// Git config variable, under `branch.<branch>.`, that records a lane's owner.
+pub const OWNER_KEY: &str = "hyllaowner";
+
+/// The repository's default branch, which no commit goes on.
+pub const DEFAULT_BRANCH: &str = "main";
+
+/// The remote every lane starts from and merges from.
+pub const REMOTE: &str = "origin";
+
+/// Exit code for a refusal by a rule; the run service uses the same code for a denial.
+pub const EXIT_REFUSED: u8 = 77;
+/// Exit code for a real failure.
+pub const EXIT_FAILED: u8 = 1;
+/// Exit code when `sync` skipped or aborted at least one lane.
+pub const EXIT_PARTIAL: u8 = 3;
+
+/// Every way a command refuses or fails.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Refused(#[from] Refusal),
+    #[error("{program} {args} failed (exit {code}): {detail}")]
+    Command {
+        program: String,
+        args: String,
+        code: String,
+        detail: String,
+    },
+    #[error("could not start {program}: {source}")]
+    Spawn {
+        program: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{what}: {source}")]
+    Io {
+        what: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("could not read {what}: {detail}")]
+    Parse { what: String, detail: String },
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl Error {
+    /// The process exit code for this error.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Refused(_) => EXIT_REFUSED,
+            _ => EXIT_FAILED,
+        }
+    }
+}
+
+/// How a command that ran to its end went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Done {
+    /// Everything asked for is done.
+    All,
+    /// Some lanes were skipped or aborted; each was named.
+    Partial,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
