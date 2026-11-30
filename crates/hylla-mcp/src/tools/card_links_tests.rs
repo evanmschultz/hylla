@@ -708,9 +708,76 @@ async fn a_comment_on_a_private_card_cannot_be_linked() {
     );
 }
 
+/// A column turned private before a link check reads the caller's sight refuses a link to a card
+/// an earlier item of the same batch put there. That card's column comes from the batch plan, so
+/// this checks only that the sight is read after the hook; it does not cover the pin-before-sight
+/// order, which only the step-card and comment reads at the pin depend on. The same check with no
+/// change accepts the link.
+#[tokio::test]
+async fn a_column_made_private_during_a_link_check_refuses_the_link() {
+    const TOOL: &str = "hylla_board_batch";
+    for hide in [false, true] {
+        let w = World::new().await;
+        w.settings
+            .board_column_add("mine", None)
+            .await
+            .expect("a column");
+        let orch = w.orch().await;
+        let work = orch.work_graph().expect("work");
+        let id = work
+            .id_for(WorkNodeKind::Card, "planned-card")
+            .expect("an id");
+        let plan = BoardPlan {
+            cards: HashMap::from([(
+                "planned-card".to_owned(),
+                PlannedCard {
+                    id: id.clone(),
+                    column: Some("mine".into()),
+                    title: None,
+                    body: String::new(),
+                    archived: false,
+                },
+            )]),
+            created: vec![id],
+            columns: None,
+        };
+        let ran = std::cell::Cell::new(false);
+        let out = orch
+            .wire_links_in_plan_between(
+                TOOL,
+                work,
+                None,
+                vec![link(
+                    "p",
+                    LinkTargetWire::Card {
+                        card_id: "planned-card".into(),
+                    },
+                )],
+                Some((&plan, 1)),
+                || async {
+                    ran.set(true);
+                    if hide {
+                        w.settings
+                            .board_column_set_private("mine", true)
+                            .await
+                            .expect("private");
+                    }
+                },
+            )
+            .await;
+        assert!(ran.get(), "hide {hide}: the check took its pin");
+        match (hide, out) {
+            (true, Err(CardToolError::CardNotFound { .. })) => {}
+            (true, Ok(_)) => panic!("a link to a card in a private column was accepted"),
+            (false, Ok(links)) => assert_eq!(links.links.links.len(), 1, "the control"),
+            (hide, Err(other)) => panic!("hide {hide}: {other:?}"),
+        }
+    }
+}
+
 /// A link to a card, and to a comment on it, made while the card was open, reads back as unseen
 /// once its column is the person's alone: the link is there, and nothing of what it points at is
-/// said to an agent, not its key and not its id (DL-691 item 2).
+/// said to an agent, not its key and not its id.
 #[tokio::test]
 async fn a_link_to_what_turned_private_reads_as_unseen() {
     let w = World::new().await;
@@ -843,8 +910,8 @@ impl World {
 
 /// A file attached to a card in a column that is the person's alone reads as unseen to an agent,
 /// wherever the link to it is written: the read asks the one access check of the file's own card
-/// (DL-691 items 2-3). No write makes such a link from another card today, so the stored link is
-/// handed to the read as a visible item would carry it.
+/// No write makes such a link from another card today, so the stored link is handed to the read as
+/// a visible item would carry it.
 #[tokio::test]
 async fn a_file_on_a_private_card_reads_as_unseen_from_a_visible_item() {
     let w = World::new().await;
@@ -912,7 +979,7 @@ async fn a_file_on_a_private_card_reads_as_unseen_from_a_visible_item() {
 
 /// A card in a column that is the person's alone is not there to an agent: it cannot read it, nor
 /// write on it, whether it is pinned to it or is the orchestrator, and the refusal says the same as
-/// for a card that does not exist (DL-574 item 3, DL-691 item 3).
+/// for a card that does not exist.
 #[tokio::test]
 async fn an_agent_cannot_read_or_write_a_private_card() {
     let w = World::new().await;

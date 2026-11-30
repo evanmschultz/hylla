@@ -328,6 +328,8 @@ async fn queue_tools_hide_private_assignments_beside_visible_controls() {
 /// `hylla_board_holes` the card beside it that no one was given.
 #[tokio::test]
 async fn a_column_made_private_during_a_queue_read_hides_its_row() {
+    // Every route is tried before the test fails, so a failure names each one that leaked.
+    let mut leaks = Vec::new();
     for route in [
         "hylla_board_next",
         "hylla_board_available",
@@ -383,13 +385,16 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
             assert!(ran.get(), "{route}: the read reached its rows");
             if hide {
                 for word in ["HUSH-", "SECRET-scope", row.id.as_str()] {
-                    assert!(!text.contains(word), "{route} gave {word}: {text}");
+                    if text.contains(word) {
+                        leaks.push(format!("{route} gave {word}: {text}"));
+                    }
                 }
             } else {
                 assert!(text.contains(control), "{route}, the control: {text}");
             }
         }
     }
+    assert!(leaks.is_empty(), "{leaks:#?}");
 }
 
 /// A queue read whose every try has the person's columns change under it stops
@@ -397,6 +402,8 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
 /// never answers with rows judged by a sight older than they are.
 #[tokio::test]
 async fn a_queue_read_whose_columns_keep_changing_refuses_after_its_tries() {
+    // Every route is tried before the test fails, so a failure names each one that answered.
+    let mut answered = Vec::new();
     for route in [
         "hylla_board_next",
         "hylla_board_available",
@@ -426,12 +433,14 @@ async fn a_queue_read_whose_columns_keep_changing_refuses_after_its_tries() {
                 .await
                 .map(|_| ()),
         };
-        assert!(
-            matches!(refused, Err(CardToolError::DeliverySettingsChanged)),
-            "{route}: {refused:?}"
-        );
-        assert_eq!(tries.get(), SIGHT_TRIES, "{route}: the tries are bounded");
+        if !matches!(refused, Err(CardToolError::DeliverySettingsChanged)) {
+            answered.push(format!("{route}: {refused:?}"));
+        }
+        if tries.get() != SIGHT_TRIES {
+            answered.push(format!("{route}: {} tries, not {SIGHT_TRIES}", tries.get()));
+        }
     }
+    assert!(answered.is_empty(), "{answered:#?}");
 }
 
 async fn next_write(work: &WorkGraph) -> Snapshot {
