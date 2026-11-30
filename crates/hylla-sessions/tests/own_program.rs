@@ -16,12 +16,13 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hylla_sessions::own_responsibility::{AGAIN_FLAG, responsible_for};
+use hylla_sessions::own_responsibility::{AGAIN_FLAG, DEGRADED_LINE, EXEC_FAULT, responsible_for};
 use hylla_sessions::serve::{APP_ARG, PROGRAM};
 use hylla_sessions::{Client, ClientError, Handover, Open, identify, list};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
+const FAULT_ENV: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
 
 /// A folder laid out as a bundle's `Contents/MacOS`: the app's executable,
 /// and the daemon's own program beside it unless `with_program` is false.
@@ -205,8 +206,23 @@ fn moved_from(socket: &Path, old: u32) -> Moved {
 
 /// A daemon as an older app ran it: the app's executable behind [`APP_ARG`].
 fn serve_as_the_app(install: &Install) -> Started {
+    serve_as_the_app_with(install, Command::new(&install.app))
+}
+
+/// As [`serve_as_the_app`], with test fault `fault` declared and the log of
+/// this daemon, and of every daemon it starts, written to `log`.
+fn serve_as_the_app_faulted(install: &Install, fault: &str, log: &Path) -> Started {
+    let mut cmd = Command::new(&install.app);
+    cmd.env(FAULT_ENV, fault)
+        .stderr(std::fs::File::create(log).expect("the log"));
+    serve_as_the_app_with(install, cmd)
+}
+
+/// `cmd`, a command on the app's executable, run as an older app ran the
+/// daemon.
+fn serve_as_the_app_with(install: &Install, mut cmd: Command) -> Started {
     let socket = install.socket();
-    let child = Command::new(&install.app)
+    let child = cmd
         .arg(APP_ARG)
         .args(["serve", "--socket"])
         .arg(&socket)
@@ -248,6 +264,20 @@ fn again_flags(pid: u32) -> usize {
     String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
         .filter(|a| *a == AGAIN_FLAG)
+        .count()
+}
+
+/// The text of `log`, empty when it cannot be read.
+fn log_text(log: &Path) -> String {
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+/// How many lines of `log` say that programs in terminals answer for
+/// themselves.
+fn degraded_lines(log: &Path) -> usize {
+    log_text(log)
+        .lines()
+        .filter(|l| l.starts_with(DEGRADED_LINE))
         .count()
 }
 
@@ -356,6 +386,59 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
         assert!(Instant::now() < deadline, "the old daemon never left");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// When the start that makes a daemon answer for itself fails, here forced by
+/// a test fault, the old daemon serves without the flag, the move still lands
+/// on the daemon's own program with the flag once, each daemon logs one line
+/// that programs in terminals answer for themselves, and the new one serves.
+#[test]
+fn when_answering_for_itself_fails_the_move_still_lands_and_each_daemon_logs_one_line() {
+    let install = Install::new(true);
+    let socket = install.socket();
+    let log = install.dir.path().join("daemon.log");
+    let _old = serve_as_the_app_faulted(&install, EXEC_FAULT, &log);
+    let before = identify(&socket, TIMEOUT).expect("identify the old daemon");
+    // The line is logged before the bind, so it is in the log once identify
+    // answers.
+    let at_start = (again_flags(before.pid), degraded_lines(&log));
+    let client = Client::open(&socket, &shell("kept"), TIMEOUT).expect("open a shell");
+    let shell_pid = client.attached().pid;
+    drop(client);
+
+    let asked = move_from(&socket, &install.app);
+    let moved = moved_from(&socket, before.pid);
+    let new_pid = asked.expect("the move");
+    assert_eq!(moved.0, new_pid);
+    let after = identify(&socket, TIMEOUT).expect("identify the new daemon");
+    let opened = Client::open(&socket, &shell("after"), TIMEOUT).expect("open a shell");
+    drop(opened);
+    let listed = list(&socket, TIMEOUT).expect("list");
+    assert_eq!(
+        (
+            at_start,
+            after.pid,
+            after.exe.as_deref().map(|e| canonical(Path::new(e))),
+            again_flags(new_pid),
+            degraded_lines(&log),
+            {
+                let mut sessions: Vec<_> = listed.iter().map(|l| l.session.as_str()).collect();
+                sessions.sort_unstable();
+                sessions
+            },
+        ),
+        (
+            (0, 1),
+            new_pid,
+            Some(canonical(&install.program)),
+            1,
+            2,
+            vec!["after", "kept"],
+        ),
+        "{}",
+        log_text(&log)
+    );
+    assert!(alive(shell_pid), "the shell died in the move");
 }
 
 /// An install missing the daemon's own program cannot take the terminals:

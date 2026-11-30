@@ -37,12 +37,20 @@ pub const AGAIN_FLAG: &str = "--answering-for-itself";
 /// on a macOS that has dropped them.
 pub const NO_CALL_FAULT: &str = "no-responsibility-call";
 
+/// The test fault under which a debug daemon cannot ready its start in place,
+/// as when macOS refuses it.
+pub const EXEC_FAULT: &str = "responsibility-exec-fails";
+
 /// The start of the one line a daemon logs when its terminals' programs
 /// answer for themselves.
 pub const DEGRADED_LINE: &str = "hylla-sessions: programs in terminals answer for themselves";
 
-/// `posix_spawn` replaces the caller, as exec does, keeping its pid.
-const SETEXEC: libc::c_short = libc::POSIX_SPAWN_SETEXEC as libc::c_short;
+/// `posix_spawn` replaces the caller, as exec does, keeping its pid, and
+/// sets the signal mask and the signals reset to default, as an exec through
+/// `Command` does.
+const FLAGS: libc::c_short = (libc::POSIX_SPAWN_SETEXEC
+    | libc::POSIX_SPAWN_SETSIGMASK
+    | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short;
 
 /// A private call this macOS does not export.
 #[derive(Debug, Clone, Copy, thiserror::Error)]
@@ -152,7 +160,7 @@ fn check() -> Result<(), String> {
             ));
         }
     }
-    match a_fresh_child_names() {
+    match a_fresh_child_names().map(|(_, named)| named) {
         Ok(Some(r)) if r == me => Ok(()),
         Ok(other) => Err(format!(
             "a child of this daemon (pid {me}) answers to {other:?}"
@@ -165,8 +173,9 @@ fn check() -> Result<(), String> {
 
 /// Forks a child that waits for this process to close a pipe, reads whom
 /// macOS holds responsible for it, then lets it exit and reaps it. The child
-/// runs no program, so macOS checks nothing new.
-fn a_fresh_child_names() -> io::Result<Option<u32>> {
+/// runs no program, so macOS checks nothing new. Hands back the child's pid,
+/// which a test reads, and whom macOS named.
+fn a_fresh_child_names() -> io::Result<(libc::pid_t, Option<u32>)> {
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: pipe writes two descriptors into the live array.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } == -1 {
@@ -198,8 +207,8 @@ fn a_fresh_child_names() -> io::Result<Option<u32>> {
         }
     }
     drop(read);
-    let child = u32::try_from(pid).map_err(io::Error::other)?;
-    let named = responsible_for(child);
+    // fork returned neither -1 nor 0, so the pid is positive and fits.
+    let named = responsible_for(pid.unsigned_abs());
     drop(write);
     let mut status = 0;
     loop {
@@ -217,14 +226,14 @@ fn a_fresh_child_names() -> io::Result<Option<u32>> {
             return Err(e);
         }
     }
-    Ok(named)
+    Ok((pid, named))
 }
 
 /// Replaces this process with `program` run with `args` and [`AGAIN_FLAG`],
 /// as its own responsible process. The pid, the environment, the folder, the
-/// session, the signal mask and every descriptor without close-on-exec stay,
+/// session and every descriptor without close-on-exec stay,
 /// as with exec. Returns only on failure. Called only at the start of a
-/// daemon, before it starts a thread.
+/// daemon, before the daemon starts a thread of its own.
 pub(crate) fn exec_answering_for_itself(
     program: &OsStr,
     args: &[OsString],
@@ -248,6 +257,9 @@ struct Exec {
 
 impl Exec {
     fn new(path: CString, args: Vec<CString>) -> io::Result<Self> {
+        if crate::handover::fault(EXEC_FAULT) {
+            return Err(io::Error::other(format!("the test fault {EXEC_FAULT}")));
+        }
         let disclaim = set_disclaim().map_err(|m| io::Error::new(io::ErrorKind::Unsupported, m))?;
         let mut attr: libc::posix_spawnattr_t = ptr::null_mut();
         // SAFETY: init writes one attribute object into a live local.
@@ -270,7 +282,27 @@ impl Exec {
             argv,
         };
         // SAFETY: on the attribute object init made, which `exec` owns.
-        let rc = unsafe { libc::posix_spawnattr_setflags(&mut exec.attr, SETEXEC) };
+        let rc = unsafe { libc::posix_spawnattr_setflags(&mut exec.attr, FLAGS) };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        // No signal blocked, and SIGPIPE back to default from the ignore
+        // Rust sets at start, as an exec through `Command` leaves them.
+        let mut none: libc::sigset_t = 0;
+        let mut pipe: libc::sigset_t = 0;
+        // SAFETY: each call writes one live local signal set.
+        unsafe {
+            libc::sigemptyset(&mut none);
+            libc::sigemptyset(&mut pipe);
+            libc::sigaddset(&mut pipe, libc::SIGPIPE);
+        }
+        // SAFETY: on the attribute object `exec` owns, reading a live set.
+        let rc = unsafe { libc::posix_spawnattr_setsigmask(&mut exec.attr, &none) };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        // SAFETY: as above.
+        let rc = unsafe { libc::posix_spawnattr_setsigdefault(&mut exec.attr, &pipe) };
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc));
         }
@@ -353,6 +385,18 @@ mod tests {
     /// here; `tests/responsibility.rs` checks it on a daemon.
     #[test]
     fn the_checks_child_is_named_and_reaped() {
-        assert!(a_fresh_child_names().expect("the child").is_some());
+        let (pid, named) = a_fresh_child_names().expect("the child");
+        let mut status = 0;
+        // SAFETY: waitpid on the pid of this test's own child, writing one
+        // live int; WNOHANG keeps it from blocking.
+        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        assert_eq!(
+            (
+                named.is_some(),
+                waited,
+                io::Error::last_os_error().raw_os_error()
+            ),
+            (true, -1, Some(libc::ECHILD))
+        );
     }
 }

@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_sessions::own_responsibility::{
-    AGAIN_FLAG, DEGRADED_LINE, NO_CALL_FAULT, responsible_for,
+    AGAIN_FLAG, DEGRADED_LINE, EXEC_FAULT, NO_CALL_FAULT, responsible_for,
 };
 use hylla_sessions::{Client, ClientError, Event, Handover, Open, identify, list};
 
@@ -72,6 +72,17 @@ impl Daemon {
     /// `serve` on `socket` as the test's child, with `faults` declared
     /// beside the lifetime one and `extra` after its command line.
     fn start(dir: &Path, faults: &[&str], extra: &[&str]) -> Self {
+        Self::start_blocking(dir, faults, extra, None)
+    }
+
+    /// As [`Daemon::start`], with `blocked`, when given, blocked in the
+    /// signal mask the daemon starts with.
+    fn start_blocking(
+        dir: &Path,
+        faults: &[&str],
+        extra: &[&str],
+        blocked: Option<libc::c_int>,
+    ) -> Self {
         let log = dir.join("daemon.log");
         let mut cmd = Command::new(BIN);
         cmd.args(["serve", "--socket"])
@@ -86,10 +97,18 @@ impl Daemon {
         close_on_exec(&ours);
         close_on_exec(&theirs);
         let theirs_fd = theirs.as_raw_fd();
-        // SAFETY: runs in the forked child before exec and calls only dup2
-        // and fcntl, both async-signal-safe.
+        // SAFETY: runs in the forked child before exec and calls only dup2,
+        // fcntl, sigemptyset, sigaddset and sigprocmask, all async-signal-safe.
         unsafe {
             cmd.pre_exec(move || {
+                if let Some(signal) = blocked {
+                    let mut set: libc::sigset_t = 0;
+                    libc::sigemptyset(&mut set);
+                    libc::sigaddset(&mut set, signal);
+                    if libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 if theirs_fd == LIFETIME_FD {
                     let flags = libc::fcntl(LIFETIME_FD, libc::F_GETFD);
                     if flags == -1
@@ -636,5 +655,81 @@ fn a_daemon_started_with_the_flag_never_starts_again_and_still_serves() {
             || daemon.log_text().contains("a child of this daemon"),
         "{}",
         daemon.log_text()
+    );
+}
+
+/// When the start in place itself fails, here forced by a test fault, the
+/// daemon carries no flag, logs one line that programs in terminals answer
+/// for themselves, and serves and opens shells as before.
+#[test]
+fn when_the_start_in_place_fails_a_daemon_logs_one_line_and_serves() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let daemon = Daemon::start(dir.path(), &[EXEC_FAULT], &[]);
+    let identity = identify(&socket, TIMEOUT).expect("identify");
+    let (_client, shell_pid, _kid) = a_shell_and_a_program(&socket, "kept");
+    let listed = list(&socket, TIMEOUT).expect("list");
+    assert_eq!(
+        (
+            identity.pid,
+            again_flags(daemon.pid),
+            daemon.degraded_lines(),
+            listed
+                .iter()
+                .map(|l| (l.session.as_str(), l.pid))
+                .collect::<Vec<_>>(),
+        ),
+        (daemon.pid, 0, 1, vec![("kept", shell_pid)]),
+        "{}",
+        daemon.log_text()
+    );
+    assert!(
+        daemon.log_text().contains(EXEC_FAULT),
+        "{}",
+        daemon.log_text()
+    );
+}
+
+/// The start in place leaves no signal blocked, as an exec through
+/// `Command` does. `ps` shows no mask on macOS, so the test sends the
+/// daemon it started SIGUSR2, which the daemon does not handle: unblocked, it
+/// ends the daemon. The control, a daemon that cannot start in place, keeps
+/// it blocked and serves on, which shows the mask reached the daemon.
+#[test]
+fn the_start_in_place_leaves_no_signal_blocked() {
+    let control_dir = socket_dir();
+    let control = Daemon::start_blocking(
+        control_dir.path(),
+        &[NO_CALL_FAULT],
+        &[],
+        Some(libc::SIGUSR2),
+    );
+    let dir = socket_dir();
+    let mut daemon = Daemon::start_blocking(dir.path(), &[], &[], Some(libc::SIGUSR2));
+    let flags = (again_flags(daemon.pid), again_flags(control.pid));
+    for pid in [control.pid, daemon.pid] {
+        // SAFETY: kill(2) on a daemon this test started and still holds.
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR2) }, 0);
+    }
+    // The control must run to answer, and a signal it did not block would
+    // be taken on that way back to its own code.
+    let control_serves = identify(&control_dir.path().join("s.sock"), TIMEOUT).map(|i| i.pid);
+    let child = daemon.child.as_mut().expect("the test's child");
+    let deadline = Instant::now() + EXITING;
+    let ended = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break std::os::unix::process::ExitStatusExt::signal(&status);
+        }
+        if Instant::now() > deadline {
+            break None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        (flags, ended, control_serves.ok()),
+        ((1, 0), Some(libc::SIGUSR2), Some(control.pid)),
+        "{}\n{}",
+        daemon.log_text(),
+        control.log_text()
     );
 }
