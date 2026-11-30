@@ -2,14 +2,16 @@
 //! `hylla settings set` takes for the keys `start_components/<name>` and
 //! `start_profiles/<name>`. A component is `{"words": [[part, ...], ...]}`, each part exactly
 //! one of `{"text": ...}` or `{"slot": ...}`. A profile is
-//! `{"before_text": ..., "components": [{"component": ..., "optional": ...}, ...]}`. Both are
-//! the shapes the store and the seed files write.
+//! `{"before_text": ..., "components": [{"component": ..., "optional": ...}, ...]}`, with
+//! `"model": ...`, the profile's default model, when it names one. Both are the shapes the
+//! store and the seed files write.
 
 use serde::Deserialize;
 use serde_json::Value as Json;
 
 use super::{
-    ProfileDeclaration, StartEntry, StartProfile, StartRowsError, StartWord, stored_entries,
+    ProfileDeclaration, StartEntry, StartProfile, StartRowsError, StartWord, check_profile_model,
+    stored_entries,
 };
 use crate::key_shape::key_like;
 use crate::{ProfileName, SettingsDb};
@@ -26,8 +28,8 @@ const COMPONENT_SHAPE: &str = "a start component is {\"words\": [[{\"text\": ...
 
 /// What a profile declaration holds, said when one is refused.
 const PROFILE_SHAPE: &str = "a start profile is {\"before_text\": ..., \"components\": \
-                             [{\"component\": ..., \"optional\": true or false}, ...]} with no \
-                             other field";
+                             [{\"component\": ..., \"optional\": true or false}, ...]}, and \
+                             \"model\": ... when it names a default model, with no other field";
 
 /// The kind of start row a key or a declaration is for.
 #[derive(Clone, Copy)]
@@ -148,7 +150,12 @@ fn declared(words: &[StartWord]) -> Json {
 /// The declaration of `profile`, in the shape it is read in.
 fn declared_profile(profile: &StartProfile) -> Json {
     let components = stored_entries(&profile.components);
-    serde_json::json!({ "before_text": profile.before, "components": components })
+    let mut declared =
+        serde_json::json!({ "before_text": profile.before, "components": components });
+    if !profile.model.is_empty() {
+        declared["model"] = Json::String(profile.model.clone());
+    }
+    declared
 }
 
 impl SettingsDb {
@@ -237,6 +244,7 @@ impl SettingsDb {
     ) -> Result<StartRowSet, StartRowsError> {
         let name = row_name(Row::Profile, name)?;
         let typed: ProfileDeclaration = parse(Row::Profile, declaration)?;
+        check_profile_model(&name, &typed.model)?;
         let before = typed.before_text;
         let places = typed
             .components
@@ -248,17 +256,25 @@ impl SettingsDb {
                 })
             })
             .collect::<Result<Vec<_>, StartRowsError>>()?;
-        // A rival can create or delete the profile between two calls, so each miss tries the
-        // other call once.
+        // The model is written in the same transaction as the places, so no reader sees the
+        // new places with the old model. A rival can create or delete the profile between two
+        // calls, so each miss tries the other call once.
+        let model = Some(typed.model.as_str());
         let mut made = false;
-        let mut stored = self.start_profile_update(&name, &before, &places).await;
+        let mut stored = self
+            .start_profile_update_with(&name, &before, &places, model)
+            .await;
         if matches!(stored, Err(StartRowsError::ProfileNotFound { .. })) {
             made = true;
-            stored = self.start_profile_create(&name, &before, &places).await;
+            stored = self
+                .start_profile_create_with(&name, &before, &places, model)
+                .await;
         }
         if matches!(stored, Err(StartRowsError::ProfileExists { .. })) {
             made = false;
-            stored = self.start_profile_update(&name, &before, &places).await;
+            stored = self
+                .start_profile_update_with(&name, &before, &places, model)
+                .await;
         }
         Ok(StartRowSet {
             stored: declared_profile(&stored?),
