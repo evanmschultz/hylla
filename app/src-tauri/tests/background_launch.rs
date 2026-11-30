@@ -961,7 +961,10 @@ fn an_earlier_trys_kill_is_never_read_as_the_next_trys() {
     // The report names the second try's own lines, never the first's kill.
     let report = background::system_log_report(Ok(crashed.as_str()), &job, &[97986], TAKE_TURNS);
     assert!(report.contains(":98001]"), "{report}");
-    assert!(!report.contains("97986"), "an earlier try's kill shown as this try's:\n{report}");
+    assert!(
+        !report.contains("97986"),
+        "an earlier try's kill shown as this try's:\n{report}"
+    );
     assert_eq!(
         background::system_log_report(Ok(killed_first.as_str()), &job, &[97986], TAKE_TURNS),
         format!("launchd spawned nothing under {job}")
@@ -1177,7 +1180,10 @@ fn only_the_wrappers_app_blocks_a_relaunch() {
         (23, at(background::DAEMON_PROGRAM)),
         (24, at("hylla-app")),
         (25, at("hylla-app")),
-        (26, "/b/app.hylla.test.bg-x-2.app/Contents/MacOS/hylla-app".to_owned()),
+        (
+            26,
+            "/b/app.hylla.test.bg-x-2.app/Contents/MacOS/hylla-app".to_owned(),
+        ),
     ];
     // 23 and 24 are daemons the earlier launch handed over, 24 run as the
     // app's executable; 25 is an older build's daemon run so, never handed.
