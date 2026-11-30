@@ -2,7 +2,8 @@
 //! `root/main`, lanes at `root/lanes/wt-<branch>` made by real worktrunk, and a bare `origin`
 //! beside it. Every command runs with a cleared environment, a temp home, no global or system git
 //! config, a git ceiling at the temp folder and a working folder inside it, so nothing reaches the
-//! real lanes, the real repository or GitHub.
+//! real lanes, the real repository or GitHub. `LANE_GATE_VOLUME` names an empty folder in it, so
+//! the tool sees no gate round unless a test makes one there.
 
 // Each test program uses a different part of this module.
 #![allow(dead_code)]
@@ -38,6 +39,8 @@ pub struct Fixture {
     pub seed: Utf8PathBuf,
     pub root: Utf8PathBuf,
     pub main: Utf8PathBuf,
+    /// The folder the tool reads the gate's marker and lock from.
+    pub gate: Utf8PathBuf,
 }
 
 pub fn utf8(p: &Path) -> Utf8PathBuf {
@@ -77,6 +80,8 @@ impl Fixture {
         fs::create_dir_all(home.join(".config/worktrunk")).expect("home");
         fs::create_dir_all(&stub).expect("stub");
         fs::create_dir_all(&bin).expect("bin");
+        let gate = base.join("gate");
+        fs::create_dir_all(&gate).expect("gate");
         fs::write(
             home.join(".config/worktrunk/config.toml"),
             "worktree-path = \"{{ repo_path }}/lanes/wt-{{ branch | sanitize }}\"\n",
@@ -91,6 +96,7 @@ impl Fixture {
             seed: base.join("seed"),
             root: base.join("root"),
             main: base.join("root/main"),
+            gate,
             _tmp: tmp,
             base,
             home,
@@ -105,6 +111,7 @@ impl Fixture {
             &fx.base,
             &["clone", "-q", fx.origin.as_str(), fx.seed.as_str()],
         );
+        fx.git(&fx.seed, &["config", "commit.gpgsign", "false"]);
         fs::write(fx.seed.join("a.txt"), "one\ntwo\nthree\n").expect("a");
         fs::write(fx.seed.join("b.txt"), "b\n").expect("b");
         fs::write(
@@ -133,6 +140,8 @@ impl Fixture {
                 "+refs/heads/*:refs/remotes/origin/*",
             ],
         );
+        // Every worktree shares the bare root's config.
+        fx.git(&fx.root, &["config", "commit.gpgsign", "false"]);
         fx.git(&fx.root, &["fetch", "-q", "origin"]);
         // The main checkout is a worktree of the bare root, as on this machine; worktrunk makes
         // every other lane.
@@ -175,7 +184,8 @@ impl Fixture {
             .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
             .env("STUB_DIR", &self.stub)
             .env("GH_CONFIG_DIR", self.home.join(".config/gh"))
-            .env("GH_HOST", "github.invalid");
+            .env("GH_HOST", "github.invalid")
+            .env("LANE_GATE_VOLUME", &self.gate);
         cmd
     }
 
@@ -282,6 +292,20 @@ impl Fixture {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Holds the gate checkout's lock in the test's gate folder, as a running round does, until
+    /// the returned file drops.
+    pub fn hold_gate_lock(&self) -> fs::File {
+        let path = self.gate.join("gate-checkout-run.lock");
+        fs::write(&path, "gate (test)").expect("gate lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open gate lock");
+        file.try_lock().expect("take gate lock");
+        file
     }
 
     pub fn lanes_dir(&self, name: &str) -> Utf8PathBuf {

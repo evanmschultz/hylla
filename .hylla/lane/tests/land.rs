@@ -619,6 +619,34 @@ fn the_install_script_and_tooling_routes_ask_for_their_own_proof_and_say_so() {
 }
 
 #[test]
+fn the_install_script_refuses_while_a_round_holds_the_gate_lock() {
+    let l = Land::new();
+    l.proof(
+        &format!("gate-proof: install-script {} 2 path(s)", l.head),
+        0,
+    );
+    let lock = l.fx.hold_gate_lock();
+    let out = l.land(&["--as", "orch", "--install-script"]);
+    assert_refused(&out, "waits for a running round to end");
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+    assert_eq!(l.origin_ref("feat-l"), None);
+    drop(lock);
+}
+
+#[test]
+fn the_install_script_lands_with_no_round_in_the_tests_gate_folder() {
+    let l = Land::new();
+    l.proof(
+        &format!("gate-proof: install-script {} 2 path(s)", l.head),
+        0,
+    );
+    let out = l.land(&["--as", "orch", "--install-script"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(l.in_origin_main(&l.head));
+}
+
+#[test]
 fn a_path_outside_the_install_script_or_tooling_set_refuses_before_any_write() {
     for (flag, no, words) in [
         (
