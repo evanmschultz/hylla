@@ -63,6 +63,7 @@ async fn a_hangup_heard_before_the_launch_listened_stops_it_with_nothing_saved()
         home: Some(temp.path().join("home")),
         program: GateProgram::new("/fixture/hylla").expect("an absolute program"),
         search_path: None,
+        call: hylla_settings::LaunchCall::default(),
     };
     let calls = LaunchCalls {
         starting: Box::new(|_| {}),
