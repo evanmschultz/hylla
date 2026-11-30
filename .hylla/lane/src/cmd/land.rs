@@ -9,14 +9,16 @@
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
 //! never picks another remote.
 
-use std::process::Command;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 
 use crate::cmd::refuse_busy;
+use crate::cmd::sync::{Outcome, done_of, sync_lanes};
 use crate::git::{Git, drop_redirects, failure};
-use crate::lanes::{Here, main_checkout};
+use crate::lanes::{Here, Repo, main_checkout};
 use crate::machine::{CARGO, GH};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
@@ -101,7 +103,14 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
 
     main_git.run(&["fetch", "--quiet", REMOTE])?;
     if git.is_ancestor(&head, &base)? {
-        return already_landed(&gh, &branch, &head);
+        let (done, landed) = already_landed(&gh, &branch, &head)?;
+        // A run whose reply was lost may have ended before the work after the merge; it is
+        // repeated, and finds done what was done.
+        let done = match &landed.merge {
+            Some(merge) => after_merge(&here, &main, merge),
+            None => done,
+        };
+        return Ok((done, landed));
     }
     main_ready(&main_git, &base)?;
     prove(&main, mode, &head)?;
@@ -144,12 +153,229 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
 
     let merge = verify(&gh, &main_git, git, number, &head, &base, proven.as_deref())?;
     println!("landed {head} as {merge} (#{number})");
+    let done = after_merge(&here, &main, &merge);
     Ok((
-        Done::All,
+        done,
         Landed {
             merge: Some(merge),
             pr: Some(number),
         },
+    ))
+}
+
+/// The rules document; a landing that changes it is followed by the rules install.
+pub const RULES_DOCUMENT: &str = "constitutions/hylla.json";
+
+/// The work after a merge that landed: every other lane synced as `lane sync --all` does, then, when
+/// the merge changed the rules document, the rules install in the main checkout and in each lane
+/// the sync merged into. A failure here never undoes the landing: it prints what is left to do
+/// and the landing ends `Partial`.
+fn after_merge(here: &Here, main: &Utf8Path, merge: &str) -> Done {
+    // The lane that landed keeps H, so a second run still finds its pull request by head.
+    let synced = Repo::load(here).and_then(|repo| {
+        let lanes: Vec<_> = repo.lanes.iter().filter(|l| l.path != here.top).collect();
+        sync_lanes(&repo, &lanes, false)
+    });
+    let outcomes = match synced {
+        Ok(o) => o,
+        Err(e) => {
+            println!("sync not run: {e}; run lane sync --as orch --all");
+            return Done::Partial;
+        }
+    };
+    println!(
+        "{} kept at the commit that landed; lane cut --slot starts its next branch",
+        here.top
+    );
+    let mut done = done_of(&outcomes);
+    let rules = Git::at(main).run(&[
+        "diff",
+        "--name-only",
+        &format!("{merge}^1"),
+        merge,
+        "--",
+        RULES_DOCUMENT,
+    ]);
+    match rules {
+        Ok(text) if text.trim().is_empty() => return done,
+        Ok(_) => {}
+        Err(e) => {
+            println!(
+                "rules install not run: could not read whether {merge} changed {RULES_DOCUMENT}: {e}"
+            );
+            return Done::Partial;
+        }
+    }
+    let main_current = outcomes
+        .iter()
+        .any(|(p, o)| p == main && matches!(o, Outcome::Merged | Outcome::Current));
+    let mut targets: Vec<Utf8PathBuf> = vec![main.to_owned()];
+    targets.extend(
+        outcomes
+            .iter()
+            .filter(|(p, o)| p != main && matches!(o, Outcome::Merged))
+            .map(|(p, _)| p.clone()),
+    );
+    for target in &targets {
+        if !main_current {
+            println!(
+                "{target} rules not installed: the main checkout is not on {merge}, so its xtask is not main's; once it is, run: {}",
+                install_line(main, target)
+            );
+            done = Done::Partial;
+            continue;
+        }
+        match install(main, target) {
+            Ok(Installed::Done(summary)) => println!("{target} rules installed: {summary}"),
+            Ok(Installed::Declined(changed)) => {
+                println!(
+                    "{target} rules not installed: it names generated files a person changed since the last install ({}), so it was answered no; read its list, then run: {}",
+                    changed.join(", "),
+                    ask_line(main, target)
+                );
+                done = Done::Partial;
+            }
+            Err(e) => {
+                println!(
+                    "{target} rules not installed: {e}; run: {}",
+                    install_line(main, target)
+                );
+                done = Done::Partial;
+            }
+        }
+    }
+    for (path, outcome) in &outcomes {
+        if !matches!(outcome, Outcome::Merged | Outcome::Current) && path != main {
+            println!(
+                "{path} rules not installed: not synced; after lane sync, run: {}",
+                install_line(main, path)
+            );
+            done = Done::Partial;
+        }
+    }
+    done
+}
+
+/// The install's argv for cargo in the main checkout, so main's own xtask writes `root`'s rules.
+fn install_args(root: &Utf8Path) -> Vec<&str> {
+    vec![
+        "run",
+        "--locked",
+        "--quiet",
+        "--package",
+        "xtask",
+        "--",
+        "constitution",
+        "install",
+        "--root",
+        root.as_str(),
+    ]
+}
+
+/// The install as a shell line orch can paste.
+fn install_line(main: &Utf8Path, root: &Utf8Path) -> String {
+    format!(
+        "cd {main} && printf 'yes\\n' | {CARGO} {}",
+        install_args(root).join(" ")
+    )
+}
+
+/// The install as a shell line that leaves its question to orch.
+fn ask_line(main: &Utf8Path, root: &Utf8Path) -> String {
+    format!("cd {main} && {CARGO} {}", install_args(root).join(" "))
+}
+
+/// How a rules install ended.
+enum Installed {
+    /// It wrote; its last line.
+    Done(String),
+    /// Answered no, because its list named these generated files a person changed.
+    Declined(Vec<String>),
+}
+
+/// The line the install prints before its question for a generated file a person changed.
+const CHANGED_MARK: &str = "changed since the last install: ";
+
+/// Runs the rules install for `root` from the main checkout. It reads the install's list up to
+/// its question and answers `yes` only when the list names no generated file a person changed.
+fn install(main: &Utf8Path, root: &Utf8Path) -> Result<Installed> {
+    use std::io::BufRead as _;
+    let args = install_args(root);
+    let mut child = proof_command(main, &args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| Error::Spawn {
+            program: CARGO.into(),
+            source,
+        })?;
+    // Stderr is drained beside the list, so a full pipe never stops the install before its question.
+    let err_reader = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut e, &mut buf);
+            buf
+        })
+    });
+    let mut stdout = std::io::BufReader::new(
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| Error::Failed("the rules install gave no output pipe".into()))?,
+    );
+    let mut text = String::new();
+    let mut changed = Vec::new();
+    loop {
+        let mut line = String::new();
+        let read = stdout.read_line(&mut line).map_err(|source| Error::Io {
+            what: "read the rules install's list".into(),
+            source,
+        })?;
+        if read == 0 {
+            break;
+        }
+        text.push_str(&line);
+        if let Some((_, rest)) = line.split_once(CHANGED_MARK) {
+            changed.push(rest.trim().to_owned());
+        }
+        if line.trim() == "Type yes to write them:" {
+            break;
+        }
+    }
+    if let Some(mut stdin) = child.stdin.take() {
+        let answer: &[u8] = if changed.is_empty() {
+            b"yes\n"
+        } else {
+            b"no\n"
+        };
+        // An install that ends before it reads its answer closes the pipe; its exit says why.
+        let _ = stdin.write_all(answer);
+    }
+    let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+    let status = child.wait().map_err(|source| Error::Io {
+        what: "wait for the rules install".into(),
+        source,
+    })?;
+    if !changed.is_empty() {
+        return Ok(Installed::Declined(changed));
+    }
+    let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    if !status.success() {
+        let out = std::process::Output {
+            status,
+            stdout: text.into_bytes(),
+            stderr,
+        };
+        return Err(failure(CARGO, main, &args, &out));
+    }
+    Ok(Installed::Done(
+        text.lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("no output")
+            .trim()
+            .to_owned(),
     ))
 }
 
