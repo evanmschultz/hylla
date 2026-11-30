@@ -1,5 +1,6 @@
-//! Lockfile surface: `Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`,
-//! `yarn.lock` (v1 and berry), `go.sum` and `poetry.lock`.
+//! Lockfile surface: `Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`,
+//! `pnpm-lock.yaml`, `yarn.lock` (v1 and berry), `go.sum`, `poetry.lock`,
+//! `uv.lock` and `pdm.lock`.
 //!
 //! A lockfile is dependency data, not source: the main structural walk leaves
 //! it to this walker ([`super::classify`]), which mints its `build.Lockfile`
@@ -12,8 +13,8 @@ use std::collections::HashMap;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_deps::{
     CargoManifestParser, DepGraphReport, GoManifestParser, ManifestError, ManifestParser,
-    NpmManifestParser, PnpmManifestParser, PoetryManifestParser, YarnManifestParser,
-    build_dependency_graph,
+    NpmManifestParser, PdmManifestParser, PnpmManifestParser, PoetryManifestParser,
+    UvManifestParser, YarnManifestParser, build_dependency_graph,
 };
 use hylla_model::{
     ArtifactRef, Edge, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
@@ -35,10 +36,13 @@ use crate::surfaces::locator::whole_file_locator;
 const LOCKFILES: &[(&str, &str)] = &[
     ("Cargo.lock", "Cargo"),
     ("package-lock.json", "Npm"),
+    ("npm-shrinkwrap.json", "Npm"),
     ("pnpm-lock.yaml", "Pnpm"),
     ("yarn.lock", "Yarn"),
     ("go.sum", "Go"),
     ("poetry.lock", "Poetry"),
+    ("uv.lock", "Uv"),
+    ("pdm.lock", "Pdm"),
 ];
 
 /// The ecosystem tag for `name`, or `None` if it is not a recognized
@@ -61,8 +65,9 @@ pub(crate) fn is_lockfile_name(name: &str) -> bool {
 ///
 /// Every lockfile in [`LOCKFILES`] has one. `Pnpm` (`pnpm-lock.yaml`) is read
 /// under the `npm` ecosystem, as `Yarn` is, since both install from the npm
-/// registry. `Npm`'s and `Go`'s parsers walk no intra-lock edges — `go.sum`
-/// records none — so they yield package nodes with zero edges.
+/// registry; `npm-shrinkwrap.json` has `package-lock.json`'s shape, so both
+/// are `Npm`. `Uv` and `Pdm` are read under `pypi`, as `Poetry` is. `go.sum`
+/// records no intra-lock edges, so it yields package nodes with zero edges.
 fn dependency_parser(ecosystem: &str) -> Option<Box<dyn ManifestParser>> {
     match ecosystem {
         "Cargo" => Some(Box::new(CargoManifestParser)),
@@ -71,6 +76,8 @@ fn dependency_parser(ecosystem: &str) -> Option<Box<dyn ManifestParser>> {
         "Yarn" => Some(Box::new(YarnManifestParser)),
         "Go" => Some(Box::new(GoManifestParser)),
         "Poetry" => Some(Box::new(PoetryManifestParser)),
+        "Uv" => Some(Box::new(UvManifestParser)),
+        "Pdm" => Some(Box::new(PdmManifestParser)),
         _ => None,
     }
 }
@@ -413,25 +420,26 @@ impl LockfileWalker {
             // Lockfiles are text; a non-UTF-8 body is corruption — parse fails
             // loud below rather than silently materializing a partial graph.
             let content = String::from_utf8_lossy(&lockfile.src);
-            let packages =
+            let lock =
                 parser
-                    .parse_lock(&content)
+                    .parse_lock_graph(&content)
                     .map_err(|source| LockfileError::Manifest {
                         path: lockfile.path.clone(),
                         source,
                     })?;
-            let edges =
-                parser
-                    .parse_lock_edges(&content)
-                    .map_err(|source| LockfileError::Manifest {
-                        path: lockfile.path.clone(),
-                        source,
-                    })?;
-            let graph =
-                build_dependency_graph(artifact, version, parser.ecosystem(), &packages, &edges);
+            let graph = build_dependency_graph(
+                artifact,
+                version,
+                parser.ecosystem(),
+                &lock.packages,
+                &lock.edges,
+            );
             // `report` is Copy — take it before draining nodes/edges into the
-            // dedup fold so the per-lockfile counts still surface truthfully.
-            let report = graph.report;
+            // dedup fold so the per-lockfile counts still surface truthfully. A
+            // required dependency the lock itself left unresolved is counted
+            // with the edges the graph could not resolve.
+            let mut report = graph.report;
+            report.edges_unresolved += lock.unresolved.len() as u64;
             for node in graph.nodes {
                 fold_node(
                     &mut surface.output.nodes,
@@ -618,10 +626,13 @@ mod tests {
     fn ecosystem_for_recognizes_every_lockfile_and_rejects_manifests() {
         assert_eq!(ecosystem_for("Cargo.lock"), Some("Cargo"));
         assert_eq!(ecosystem_for("package-lock.json"), Some("Npm"));
+        assert_eq!(ecosystem_for("npm-shrinkwrap.json"), Some("Npm"));
         assert_eq!(ecosystem_for("pnpm-lock.yaml"), Some("Pnpm"));
         assert_eq!(ecosystem_for("yarn.lock"), Some("Yarn"));
         assert_eq!(ecosystem_for("go.sum"), Some("Go"));
         assert_eq!(ecosystem_for("poetry.lock"), Some("Poetry"));
+        assert_eq!(ecosystem_for("uv.lock"), Some("Uv"));
+        assert_eq!(ecosystem_for("pdm.lock"), Some("Pdm"));
         assert_eq!(ecosystem_for("Cargo.toml"), None);
         assert_eq!(ecosystem_for("go.mod"), None);
         assert_eq!(ecosystem_for("pyproject.toml"), None);
@@ -888,6 +899,62 @@ mod tests {
             "click->colorama, python-dateutil->six"
         );
         assert_eq!(graph.edges_unresolved, 0);
+    }
+
+    /// An `npm-shrinkwrap.json` is read as a `package-lock.json`: its packages
+    /// and resolved edges land, and a required dependency the lock does not
+    /// hold is reported unresolved.
+    #[test]
+    fn npm_shrinkwrap_becomes_npm_packages_and_resolved_edges() {
+        let lock = r#"{
+          "lockfileVersion": 3,
+          "packages": {
+            "": { "name": "app", "version": "1.0.0", "dependencies": { "a": "^1.0.0" } },
+            "node_modules/a": { "version": "1.0.0", "dependencies": { "b": "^1.0.0", "gone": "^1.0.0" } },
+            "node_modules/a/node_modules/b": { "version": "1.5.0" },
+            "node_modules/b": { "version": "2.0.0" }
+          }
+        }"#;
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("npm-shrinkwrap.json"), lock).unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let surface = LockfileWalker
+            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .expect("walk_surface");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Npm", "deps.Package.npm"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "npm");
+        assert_eq!(graph.packages_written, 4);
+        assert_eq!(graph.edges_written, 2, "app->a, a->b 1.5.0");
+        assert_eq!(graph.edges_unresolved, 1, "a->gone is reported");
+    }
+
+    /// `uv.lock` and `pdm.lock` become `pypi` packages and edges, each child
+    /// resolved to the one version locked under its name.
+    #[test]
+    fn uv_and_pdm_locks_become_pypi_packages_and_edges() {
+        let uv = "version = 1\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\ndependencies = [{ name = \"six\" }]\n\n[[package]]\nname = \"six\"\nversion = \"1.17.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
+        let pdm = "[[package]]\nname = \"click\"\nversion = \"8.1.7\"\ndependencies = [\"colorama; platform_system == 'Windows'\"]\n\n[[package]]\nname = \"colorama\"\nversion = \"0.4.6\"\n";
+        for (name, lock, kind) in [
+            ("uv.lock", uv, "build.Lockfile.Uv"),
+            ("pdm.lock", pdm, "build.Lockfile.Pdm"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            std::fs::write(dir.path().join(name), lock).unwrap();
+            let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+            let surface = LockfileWalker
+                .walk_surface(&root, &artifact(), Snapshot::new(1))
+                .expect("walk_surface");
+            assert_eq!(kinds(&surface), vec![kind, "deps.Package.pypi"], "{name}");
+            let (eco, graph) = only_report(&surface);
+            assert_eq!(eco, "pypi", "{name}");
+            assert_eq!(graph.packages_written, 2, "{name}");
+            assert_eq!(graph.edges_written, 1, "{name}");
+            assert_eq!(graph.edges_unresolved, 0, "{name}");
+        }
     }
 
     /// A malformed lockfile of a new format fails the walk loud, naming it.

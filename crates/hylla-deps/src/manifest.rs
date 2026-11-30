@@ -64,6 +64,32 @@ pub struct LockEdge {
     pub to_version: Option<String>,
 }
 
+/// Everything one lockfile yields in one read: its pins, its edges, and the
+/// required dependencies it names but does not lock.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LockGraph {
+    /// The resolved packages, as [`ManifestParser::parse_lock`] gives them.
+    pub packages: Vec<LockedDep>,
+    /// The edges between them, as [`ManifestParser::parse_lock_edges`] gives
+    /// them.
+    pub edges: Vec<LockEdge>,
+    /// Required dependencies the lock resolves to no locked package. A warning
+    /// for the caller to report, not a failure: the rest of the graph stands.
+    pub unresolved: Vec<UnresolvedDep>,
+}
+
+/// A required dependency of a locked package that the lock resolves to no
+/// locked package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedDep {
+    /// Name of the depending package.
+    pub from_package: String,
+    /// Locked version of the depending package.
+    pub from_version: String,
+    /// The dependency's name, as the depending package spells it.
+    pub dependency: String,
+}
+
 /// Errors a [`ManifestParser`] can fail with.
 ///
 /// Typed per the workspace error policy: a caller ingesting many manifests
@@ -108,6 +134,16 @@ pub enum ManifestError {
         /// The construct, e.g. `"anchor"`.
         construct: &'static str,
     },
+    /// A lockfile entry, named by its key, breaks the format's shape.
+    #[error("{format} entry {entry:?} {detail}")]
+    InvalidLockEntry {
+        /// The lockfile format, e.g. `"package-lock.json"`.
+        format: &'static str,
+        /// The entry's key.
+        entry: String,
+        /// What is wrong with it.
+        detail: String,
+    },
     /// A lockfile declared a format version its reader does not read.
     #[error("{format} lockfileVersion {version} is not a version this reader reads")]
     UnsupportedLockVersion {
@@ -147,15 +183,25 @@ pub trait ManifestParser: Send + Sync {
     /// lists which other locked package — for the within-corpus `depends_on`
     /// graph ([`crate::nav`]).
     ///
-    /// Default is EMPTY, never fabricated: an ecosystem whose lockfile shape
-    /// this crate does not yet walk for edges (npm/go — their resolved
-    /// per-package dependency lists live in shapes this unit was not asked to
-    /// parse) reports ZERO edges, and adding one is a per-ecosystem override,
-    /// not a new code path (same "deliberately narrow" stance as the version
-    /// parsers). Zero edges is a truthful "no within-corpus graph extracted",
-    /// never a silent cap.
+    /// Default is EMPTY, never fabricated: a lockfile that records no
+    /// dependency graph (`go.sum`) reports ZERO edges. Zero edges is a
+    /// truthful "no within-corpus graph extracted", never a silent cap.
     fn parse_lock_edges(&self, _content: &str) -> Result<Vec<LockEdge>, ManifestError> {
         Ok(Vec::new())
+    }
+
+    /// Reads the packages, the edges and the unresolved required dependencies
+    /// in one call.
+    ///
+    /// The default calls [`Self::parse_lock`] and [`Self::parse_lock_edges`]
+    /// and reports nothing unresolved; a reader that can parse the file once
+    /// overrides it.
+    fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
+        Ok(LockGraph {
+            packages: self.parse_lock(content)?,
+            edges: self.parse_lock_edges(content)?,
+            unresolved: Vec::new(),
+        })
     }
 }
 
@@ -273,7 +319,8 @@ fn cargo_dep_requirement(value: &toml::Value) -> Option<String> {
     }
 }
 
-/// [`ManifestParser`] for `package.json` / `package-lock.json`.
+/// [`ManifestParser`] for `package.json` / `package-lock.json` and
+/// `npm-shrinkwrap.json`; the lock reader is [`crate::npm`].
 pub struct NpmManifestParser;
 
 impl ManifestParser for NpmManifestParser {
@@ -311,30 +358,15 @@ impl ManifestParser for NpmManifestParser {
     }
 
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
-        // The `dependencies` map is the one shape stable across
-        // `package-lock.json` `lockfileVersion`s 1-3 (v2/v3 add a `packages`
-        // map keyed by node_modules path, but keep `dependencies` for
-        // backward compatibility) — parsing it alone is sufficient for the
-        // `(package, locked version)` surface this crate needs.
-        #[derive(Deserialize, Default)]
-        struct PackageLock {
-            #[serde(default)]
-            dependencies: BTreeMap<String, LockEntry>,
-        }
-        #[derive(Deserialize)]
-        struct LockEntry {
-            version: String,
-        }
+        Ok(crate::npm::read(content)?.graph.packages)
+    }
 
-        let lock: PackageLock = serde_json::from_str(content)?;
-        Ok(lock
-            .dependencies
-            .into_iter()
-            .map(|(package, entry)| LockedDep {
-                package,
-                version: entry.version,
-            })
-            .collect())
+    fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
+        Ok(crate::npm::read(content)?.graph.edges)
+    }
+
+    fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
+        Ok(crate::npm::read(content)?.graph)
     }
 }
 
@@ -799,7 +831,7 @@ fn poetry_packages(content: &str) -> Result<Vec<PoetryPackage>, ManifestError> {
 }
 
 /// PEP 503: lowercase, with every run of `-`, `_` and `.` collapsed to `-`.
-fn pep503_normalize(name: &str) -> String {
+pub(crate) fn pep503_normalize(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut in_run = false;
     for c in name.chars() {
@@ -954,11 +986,16 @@ version = "2.0.0"
     }
 
     #[test]
-    fn npm_parse_lock_edges_defaults_to_empty_never_fabricated() {
-        // The default trait method: an ecosystem this unit does not walk for
-        // intra-lock edges reports ZERO, never a guessed edge.
-        let json = r#"{ "dependencies": { "left-pad": { "version": "1.3.0" } } }"#;
-        assert!(NpmManifestParser.parse_lock_edges(json).unwrap().is_empty());
+    fn parse_lock_edges_defaults_to_empty_never_fabricated() {
+        // The default trait method: a lockfile that records no graph reports
+        // ZERO edges, never a guessed one.
+        let go_sum = "github.com/single/dep v1.2.3 h1:abc=\n";
+        assert!(
+            GoManifestParser
+                .parse_lock_edges(go_sum)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -994,6 +1031,7 @@ version = "2.0.0"
     #[test]
     fn npm_lock_reads_locked_versions() {
         let json = r#"{
+            "lockfileVersion": 1,
             "dependencies": { "left-pad": { "version": "1.3.0" } }
         }"#;
         let deps = NpmManifestParser.parse_lock(json).unwrap();

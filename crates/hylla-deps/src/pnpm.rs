@@ -25,7 +25,7 @@
 use std::collections::BTreeSet;
 
 use crate::manifest::{
-    DeclaredDep, LockEdge, LockedDep, ManifestError, ManifestParser, NpmManifestParser,
+    DeclaredDep, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser, NpmManifestParser,
 };
 
 /// The lockfile name every error of this reader carries.
@@ -80,6 +80,15 @@ impl ManifestParser for PnpmManifestParser {
 
     fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
         Ok(read_lock(content)?.edges)
+    }
+
+    fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
+        let lock = read_lock(content)?;
+        Ok(LockGraph {
+            packages: lock.packages,
+            edges: lock.edges,
+            unresolved: Vec::new(),
+        })
     }
 }
 
