@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "39ca835cbc0f3ac30c67fe71b84cea02d882d1dc3b12956695d20df7d6063848",
+  "digest": "db1bcaf126894a8432899aedeab353c7d0118830d24854ab3d027faf526ad4a6",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -22,7 +22,7 @@
       "title": "shared contributor rules",
       "shared": true,
       "roles": [],
-      "index": "Shared contributor authority, safety and communication. Task procedures belong in build/test/research-and-debate; Orch authority belongs in its constitution.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e.",
+      "index": "Shared contributor authority, safety and communication. Task procedures belong in build/test; Orch authority belongs in its constitution.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e.",
       "rules": [
         {
           "id": "shared-preserve-authority-and-ruled-scope",
@@ -571,46 +571,6 @@
           "title": "test: a name filter matches names, not files",
           "body": "A name filter matches test names, not files. To run a test file, name it with `--test <file>`, and say in the ready call which form ran and how many tests.",
           "source": "developer, yes on card q-retro-fable4-2026-11-19-two-proposals, question retro.1"
-        }
-      ]
-    },
-    {
-      "name": "research-and-debate",
-      "title": "research and debate",
-      "trigger": "Before research/debate Claude Code workflow design or investigation.",
-      "index": "Owner: planner. Type: skill. Trigger: before research/debate Claude Code workflow design or investigation.\n\nRequired: shared constitution and role limits; the test skill where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive.\n\nSource: approved research-and-debate addition on 31106d4e.",
-      "requires": [
-        "shared"
-      ],
-      "roles": [
-        "planner",
-        "researcher",
-        "verifier"
-      ],
-      "rules": [
-        {
-          "id": "research-name-the-question-and-evidence-boundary",
-          "title": "research: name the question and evidence boundary",
-          "body": "State the decision, consumer contract, current ruling and what would change the recommendation. Read current bytes/primary evidence before inferring a gap. Name allowed sources/tools, model/effort, work bounds by scope (not by time) and omitted scope.\n\nDistinguish local-source investigation, external documented behaviour and runtime proof. Do not spend, install, mutate state or probe user resources merely because research would benefit.",
-          "source": "card skill-research-scope-draft"
-        },
-        {
-          "id": "research-read-primary-sources-in-the-background",
-          "title": "research: read primary sources in the background",
-          "body": "Send the reading to a background agent with a fresh context, so you keep working. Brief it in full: the question, what is already ruled out, where to look. It reads primary sources: current code, official docs pinned to our version, specs, first-party APIs. It follows every claim back to the source that owns it, never stopping at a write-up of it. It posts its findings as one comment on the work card, and each claim names its source with a link. A claim it could not trace is marked unverified.",
-          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15"
-        },
-        {
-          "id": "research-compare-independent-alternatives",
-          "title": "research: compare independent alternatives",
-          "body": "Give readers distinct evidence/perspective scopes rather than several copies of the same assumption. Compare viable alternatives against the same observable criteria; permit neither offered option. Evidence records distinguish measured facts, reports, inference and unknowns. Debate the strongest competing case, not persona authority.\n\nName each actual routed model. Keep findings source-backed, uncertainty explicit and tool/refusal incidents intact.",
-          "source": "card skill-research-independent-draft"
-        },
-        {
-          "id": "research-synthesize-then-refute-the-recommendation",
-          "title": "research: synthesize then refute the recommendation",
-          "body": "Synthesize alternatives with pros/cons and load-bearing premises. An independent refuter tries to defeat the winner with discriminating counterevidence, not agreement. Name unresolved scope forks for developer ruling.\n\nReport coverage limits, drops and unexercised behaviour. Research does not certify implementation or grant authority.",
-          "source": "card skill-research-synthesis-draft"
         }
       ]
     }
