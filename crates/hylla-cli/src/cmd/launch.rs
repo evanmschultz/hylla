@@ -124,7 +124,7 @@ pub struct LaunchArgs {
     /// Saves this launch's whole edited call (its profile, model and every change above) as
     /// the new start profile NAME, and starts nothing unless --start is given too. Each
     /// component whose words --word gave is first saved as a new start component named
-    /// <NAME>-<component>, and the new profile names it at its place; a place a
+    /// NAME-COMPONENT (COMPONENT is its own name), and the new profile names it at its place; a place a
     /// --save-component saves names that component instead. The default model is --model,
     /// else the profile's own. A --saved start saves the call its record keeps with this
     /// launch's changes laid over it.
