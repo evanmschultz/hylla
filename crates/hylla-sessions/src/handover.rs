@@ -1339,8 +1339,7 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         }
         match start_reader(&session, output) {
             Ok(reader) => {
-                if let Err((e, _)) = start_waiter(&core, &name, &session, reader, Waiter::Adopted)
-                {
+                if let Err((e, _)) = start_waiter(&core, &name, &session, reader, Waiter::Adopted) {
                     log!("hylla-sessions: {name}: cannot start its exit waiter: {e}");
                 }
             }

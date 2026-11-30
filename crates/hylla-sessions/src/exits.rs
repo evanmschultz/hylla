@@ -538,8 +538,14 @@ mod tests {
         let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
         let probe = ExitProbe::watch_for(pid, imp::NOTE_REAP);
         // The control: the sleep runs, and the watch did not fire at once.
+        // The forked shell may not have run its exec yet, so its name is
+        // waited for.
         assert_eq!(probe.poll(), ProbeState::Running);
-        assert_eq!(crate::process::name(pid).as_deref(), Some("sleep"));
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while crate::process::name(pid).as_deref() != Some("sleep") {
+            assert!(Instant::now() < deadline, "the child never ran sleep");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(settled(&probe), ProbeState::Exited);
     }
 

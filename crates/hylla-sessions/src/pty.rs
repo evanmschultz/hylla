@@ -453,6 +453,68 @@ pub fn wait_exited(pid: u32) -> io::Result<()> {
     }
 }
 
+/// How long [`exited_unreaped_once_gone`] asks again for a status.
+const ZOMBIE_SETTLE: Duration = Duration::from_millis(100);
+
+/// The exit status of child `pid`, which [`wait_exited`] has seen exit, read
+/// without reaping it. macOS tells the exit before the child is a zombie,
+/// and `waitid` reads a status only from a zombie, so a read that finds
+/// none asks again each millisecond, for at most [`ZOMBIE_SETTLE`].
+pub(crate) fn exited_unreaped_once_gone(pid: u32) -> Option<crate::proto::Exited> {
+    let deadline = Instant::now() + ZOMBIE_SETTLE;
+    loop {
+        let exited = exited_unreaped(pid);
+        if exited.is_some() || Instant::now() >= deadline {
+            return exited;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The exit status of child `pid`, read without reaping it, so the pid
+/// stays the child's until the caller reaps it. `None` while it has not
+/// exited, or when the system will not say.
+pub(crate) fn exited_unreaped(pid: u32) -> Option<crate::proto::Exited> {
+    let id = libc::id_t::from(pid);
+    // SAFETY: siginfo_t is plain data, so all zeroes is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    loop {
+        // SAFETY: waitid writes one siginfo_t into a live local.
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if rc == 0 {
+            break;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+    // With WNOHANG and no exit yet, nothing is written.
+    if info.si_signo != libc::SIGCHLD {
+        return None;
+    }
+    // SAFETY: waitid filled in a SIGCHLD record, which carries the status.
+    let status = unsafe { info.si_status() };
+    match info.si_code {
+        // The low eight bits are the code, as a reap reads it.
+        libc::CLD_EXITED => Some(crate::proto::Exited {
+            code: Some(status & 0xff),
+            signal: None,
+        }),
+        libc::CLD_KILLED | libc::CLD_DUMPED => Some(crate::proto::Exited {
+            code: None,
+            signal: Some(status),
+        }),
+        _ => None,
+    }
+}
+
 fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     let size = libc::winsize {
         ws_row: rows,
@@ -692,5 +754,54 @@ mod tests {
         let printed = drain(&mut master);
         child.wait().expect("reap");
         assert!(printed.contains("45 123"), "{printed:?}");
+    }
+
+    /// A child's status is read as a reap would read it, an exit code or a
+    /// killing signal, and the child stays unreaped: the reap still finds
+    /// it, with the same status. One still running reads as none. Catches: a
+    /// read that reaps, which frees the pid while a close still needs it, or
+    /// a status decoded unlike the reap's.
+    #[test]
+    fn an_exit_is_read_without_the_reap() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut running = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let mut coded = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .spawn()
+            .unwrap();
+        let mut killed = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let still = exited_unreaped(running.id());
+        killed.kill().unwrap();
+        wait_exited(coded.id()).unwrap();
+        wait_exited(killed.id()).unwrap();
+        let read = [
+            exited_unreaped_once_gone(coded.id()),
+            exited_unreaped_once_gone(killed.id()),
+        ];
+        let reaped = [coded.wait().unwrap(), killed.wait().unwrap()];
+        let _ = running.kill(); // ends the stand-in
+        let _ = running.wait(); // reaps it; nothing to report either way
+        assert_eq!(still, None);
+        assert_eq!(
+            read,
+            [
+                Some(crate::proto::Exited {
+                    code: Some(3),
+                    signal: None,
+                }),
+                Some(crate::proto::Exited {
+                    code: None,
+                    signal: Some(libc::SIGKILL),
+                }),
+            ]
+        );
+        assert_eq!(reaped[0].code(), Some(3));
+        assert_eq!(reaped[1].signal(), Some(libc::SIGKILL));
     }
 }

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use crate::exits::{Probe, ProbeState};
+use crate::proto::Exited;
 
 /// The process group in the foreground of the terminal whose master is `fd`:
 /// the program a person at the terminal is talking to, or the shell itself
@@ -185,7 +186,7 @@ impl ClosingSession {
     /// The lock is never waited for: busy, or showing the shell reaped,
     /// nothing is captured and nothing is held. `release` lets the reap go;
     /// it runs once, when this capture is dropped.
-    pub(crate) fn capture_holding<G>(
+    fn capture_holding<G>(
         sid: u32,
         owner: &Mutex<G>,
         unreaped: impl FnOnce(&G) -> bool,
@@ -276,7 +277,8 @@ impl ClosingSession {
             );
             return Ok(());
         }
-        if members.is_empty() {
+        // Held rounds read every member afresh, so they need no original.
+        if members.is_empty() && held.is_none() {
             if !unpinned.is_empty() {
                 crate::daemon::log!(
                     "hylla-sessions: {name}: no member of its session could be pinned to one \
@@ -297,6 +299,7 @@ impl ClosingSession {
                     &|| session_members(sid),
                     &pin_of,
                     &session_of,
+                    &|pid| crate::pty::exited_unreaped(pid).is_some(),
                     &mut kill_pinned,
                 );
                 // The rounds are over: the shell may be reaped now.
@@ -348,7 +351,7 @@ impl ClosingSession {
 /// changes only under the lock the reap takes, and the reap waits on it under
 /// that lock, so a capture that took a hold is never overtaken by the reap.
 #[derive(Default)]
-pub(crate) struct ReapHold {
+struct ReapHold {
     holds: AtomicUsize,
     released: Condvar,
 }
@@ -357,7 +360,7 @@ impl ReapHold {
     /// Waits, with the reap's lock held as `held`, until no close holds the
     /// reap. The wait lets go of the lock, so a read of the status still
     /// goes on meanwhile.
-    pub(crate) fn wait<'a, G>(&self, mut held: MutexGuard<'a, G>) -> MutexGuard<'a, G> {
+    fn wait<'a, G>(&self, mut held: MutexGuard<'a, G>) -> MutexGuard<'a, G> {
         while self.holds.load(Ordering::Acquire) > 0 {
             held = self
                 .released
@@ -373,7 +376,7 @@ impl ReapHold {
     }
 
     /// One close lets the reap go, under `owner`, the reap's lock.
-    pub(crate) fn release<G>(&self, owner: &Mutex<G>) {
+    fn release<G>(&self, owner: &Mutex<G>) {
         let held = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.holds.fetch_sub(1, Ordering::AcqRel);
         drop(held);
@@ -392,33 +395,95 @@ impl Drop for Held {
     }
 }
 
+/// How long a reap whose child has not exited waits before it asks again.
+/// Only a reap whose wait for the exit failed ever waits.
+const REAP_RECHECK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Waits for child `pid` to exit and reads its status, leaving it unreaped:
+/// the exit can be told at once while a close still holds the reap. `None`
+/// when the wait or the read failed; the reap then gives the status. Pid 0
+/// names no child, and a watch on it never ends.
+pub fn wait_exit_unreaped(pid: u32) -> Option<Exited> {
+    if pid == 0 {
+        return None;
+    }
+    if let Err(e) = crate::pty::wait_exited(pid) {
+        crate::daemon::log!("hylla-sessions: waiting on pid {pid}: {e}");
+        return None;
+    }
+    let exited = crate::pty::exited_unreaped_once_gone(pid);
+    if exited.is_none() {
+        crate::daemon::log!(
+            "hylla-sessions: pid {pid} exited, but its status cannot be read before its reap"
+        );
+    }
+    exited
+}
+
 /// The reap of a shell this process started and waits on itself. Until it
 /// is reaped, the shell's pid, and so its session id, names nobody else, so
 /// a close captures the session only before the reap, and holds the reap
-/// off until it has ended what the hang-up left.
+/// off until it has ended what the hang-up left. The exit itself is read
+/// without the reap ([`wait_exit_unreaped`]), so the hold never delays it.
 #[derive(Default)]
 pub struct Reaping {
+    /// True once the shell is reaped. Its lock is held only for a moment:
+    /// never across a wait for the shell.
     reaped: Mutex<bool>,
     hold: ReapHold,
 }
 
 impl Reaping {
-    /// Waits for child `pid` to exit, then reaps it with `reap`, never while
-    /// a close is capturing its session.
-    pub fn reap<R>(&self, pid: u32, reap: impl FnOnce() -> R) -> R {
-        // Exited but not reaped: a capture in this gap still finds the pid
-        // the shell's. Pid 0 names no child, and a watch on it never ends.
-        if pid != 0
-            && let Err(e) = crate::pty::wait_exited(pid)
-        {
-            crate::daemon::log!("hylla-sessions: waiting on pid {pid}: {e}");
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.reaped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reaps the shell with `try_reap` once no close holds the reap.
+    /// `try_reap` must not block: it reaps and gives the status once the
+    /// shell has exited, and `None` while it runs, when it is asked again a
+    /// moment later. So the reap's lock is never held for the shell's life,
+    /// and a signal waiting on it is never held up.
+    pub fn reap<R>(&self, mut try_reap: impl FnMut() -> Option<R>) -> R {
+        loop {
+            let mut reaped = self.hold.wait(self.lock());
+            if let Some(out) = try_reap() {
+                *reaped = true;
+                return out;
+            }
+            drop(reaped);
+            std::thread::sleep(REAP_RECHECK);
         }
-        let mut reaped = self
-            .hold
-            .wait(self.reaped.lock().unwrap_or_else(PoisonError::into_inner));
-        let out = reap();
-        *reaped = true;
-        out
+    }
+
+    /// Runs `signal` only while the shell is not reaped, under the reap's
+    /// lock, so its pid names the shell for the whole of it. After the reap
+    /// nothing runs and `None` comes back: the pid may name a stranger.
+    pub fn while_unreaped<R>(&self, signal: impl FnOnce() -> R) -> Option<R> {
+        let reaped = self.lock();
+        (!*reaped).then(signal)
+    }
+
+    /// As [`Self::while_unreaped`], but the lock is never waited for: busy,
+    /// it reads as reaped, and nothing runs.
+    pub(crate) fn try_while_unreaped<R>(&self, read: impl FnOnce() -> R) -> Option<R> {
+        let reaped = match self.reaped.try_lock() {
+            Ok(reaped) => reaped,
+            Err(TryLockError::Poisoned(reaped)) => reaped.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        (!*reaped).then(read)
+    }
+
+    /// The reap's lock, held by a test to stand in for a reap under way.
+    #[cfg(test)]
+    pub(crate) fn reap_lock(&self) -> MutexGuard<'_, bool> {
+        self.lock()
+    }
+
+    /// Whether the shell has been reaped.
+    #[cfg(test)]
+    pub(crate) fn is_reaped(&self) -> bool {
+        *self.lock()
     }
 
     /// Captures shell `pid`'s session before the hang-up, while it is not
@@ -714,8 +779,9 @@ struct Rounds<T> {
 ///
 /// With `held`, the leader's reap is held for the whole of the rounds: then
 /// `sid` cannot name a stranger's session, no original is needed or
-/// signalled, and the leader itself, unreaped with no instance left to read,
-/// is not reported left.
+/// signalled, and the leader itself, once `exited` says it has exited and
+/// so has no instance left to read, is not reported left.
+#[allow(clippy::too_many_arguments)]
 fn end_rounds_proven<T: Copy + Eq + std::hash::Hash>(
     sid: u32,
     originals: &[(u32, T)],
@@ -723,6 +789,7 @@ fn end_rounds_proven<T: Copy + Eq + std::hash::Hash>(
     list: &dyn Fn() -> Vec<u32>,
     pin: &dyn Fn(u32) -> Option<T>,
     session: &dyn Fn(u32) -> Option<u32>,
+    exited: &dyn Fn(u32) -> bool,
     signal: &mut dyn FnMut(&T) -> std::io::Result<bool>,
 ) -> Rounds<T> {
     let mut ended = std::collections::HashSet::new();
@@ -783,7 +850,7 @@ fn end_rounds_proven<T: Copy + Eq + std::hash::Hash>(
                 Read::Unpinned if ended_pids.contains(&pid) => {}
                 // The held leader: exited, waiting on the reap the close
                 // holds off.
-                Read::Unpinned if held && pid == sid => {}
+                Read::Unpinned if held && pid == sid && exited(pid) => {}
                 Read::Unpinned => left.push(pid),
                 Read::Absent => {}
             }
@@ -796,13 +863,17 @@ fn end_rounds_proven<T: Copy + Eq + std::hash::Hash>(
     }
     // The anchor's instance was captured while the session was still owned,
     // so it is ours. The check spares a pid-based pin a number reused since.
-    if let Some((pid, anchor)) = owner.anchor
-        && owner.holds()
-    {
-        match signal(&anchor) {
-            Ok(true) => rounds.ended.push(anchor),
-            Ok(false) => {}
-            Err(e) => rounds.refused.push((pid, e)),
+    if let Some((pid, anchor)) = owner.anchor {
+        if owner.holds() {
+            match signal(&anchor) {
+                Ok(true) => rounds.ended.push(anchor),
+                Ok(false) => {}
+                Err(e) => rounds.refused.push((pid, e)),
+            }
+        } else if session(pid) == Some(sid) && !rounds.left.contains(&pid) {
+            // No longer its original, yet still in the number: it may run
+            // on, and is said to.
+            rounds.left.push(pid);
         }
     }
     rounds
@@ -818,7 +889,16 @@ fn end_rounds<T: Copy + Eq + std::hash::Hash>(
     session: &dyn Fn(u32) -> Option<u32>,
     signal: &mut dyn FnMut(&T) -> std::io::Result<bool>,
 ) -> Rounds<T> {
-    end_rounds_proven(sid, originals, false, list, pin, session, signal)
+    end_rounds_proven(
+        sid,
+        originals,
+        false,
+        list,
+        pin,
+        session,
+        &|_| false,
+        signal,
+    )
 }
 
 /// Every process in session `sid` now, as the system lists them; empty where
@@ -911,7 +991,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         let without_anchor = child.try_wait().unwrap();
         let grace = Duration::from_millis(150);
-        // The child is reaped only below, so the stand-in reap lock is true.
+        // The child is reaped only below, so its reap reads as not reaped.
         let reaping = Arc::new(Reaping::default());
         reaping
             .capture(sid)
@@ -1486,7 +1566,13 @@ mod tests {
         let procs = [(M, 2, SID), (STRANGER, 1, SID + 1)];
         let world = World::new(&procs, |_, _| {});
         let leader_gone = |pid: u32| if pid == SID { None } else { world.pin(pid) };
-        let leader_in_sid = |pid: u32| if pid == SID { Some(SID) } else { world.session(pid) };
+        let leader_in_sid = |pid: u32| {
+            if pid == SID {
+                Some(SID)
+            } else {
+                world.session(pid)
+            }
+        };
         let list = || {
             let mut pids = world.list();
             pids.push(SID);
@@ -1501,6 +1587,7 @@ mod tests {
             &list,
             &leader_gone,
             &leader_in_sid,
+            &|pid| pid == SID,
             &mut signal,
         );
         assert!(!rounds.lost);
@@ -1512,6 +1599,83 @@ mod tests {
         let rounds = unheld.run(&originals);
         assert!(rounds.lost);
         assert!(unheld.signalled().is_empty());
+    }
+
+    /// The leader's reap held, the leader not exited and with no instance to
+    /// read: it is said to be left running. Once exited it is not. Catches:
+    /// a held close that takes every unpinned leader for the exited one and
+    /// so never says it left a live one.
+    #[test]
+    fn with_the_reap_held_a_live_leader_that_cannot_be_pinned_is_reported_left() {
+        for (exited, left) in [(true, Vec::new()), (false, vec![SID])] {
+            let world = World::new(&[(M, 1, SID)], |_, _| {});
+            let leader_unpinned = |pid: u32| if pid == SID { None } else { world.pin(pid) };
+            let leader_in_sid = |pid: u32| {
+                if pid == SID {
+                    Some(SID)
+                } else {
+                    world.session(pid)
+                }
+            };
+            let list = || {
+                let mut pids = world.list();
+                pids.push(SID);
+                pids
+            };
+            let mut signal = |t: &Fake| world.signal(t);
+            let rounds = end_rounds_proven(
+                SID,
+                &[original(M)],
+                true,
+                &list,
+                &leader_unpinned,
+                &leader_in_sid,
+                &|pid| exited && pid == SID,
+                &mut signal,
+            );
+            assert!(!rounds.lost);
+            assert_eq!(rounds.ended, [(M, 1)]);
+            assert_eq!(rounds.left, left, "leader exited: {exited}");
+        }
+    }
+
+    /// The anchor exec's after the last round, so it no longer shows the
+    /// session is the terminal's: it is not signalled, and it is said to be
+    /// left running. Catches: an anchor dropped from the report when it
+    /// cannot be ended.
+    #[test]
+    fn an_anchor_no_longer_its_original_at_the_end_is_reported_left() {
+        let world = World::new(&[(A, 1, SID)], |seen, procs| {
+            if seen == Seen::Session(A, 3) {
+                procs.insert(A, (2, SID));
+            }
+        });
+        let rounds = world.run(&[original(A)]);
+        assert!(!rounds.lost);
+        assert!(world.signalled().is_empty(), "{:?}", world.signalled());
+        assert_eq!(rounds.left, [A]);
+    }
+
+    /// The reap's lock decides what may still name the shell: before the
+    /// reap a signal runs, after it none does, and while the lock is busy a
+    /// read that must not wait runs nothing. Catches: a signal sent after
+    /// the reap, when the pid may name a stranger.
+    #[test]
+    fn a_signal_runs_only_before_the_reap() {
+        let reaping = Reaping::default();
+        let before = reaping.while_unreaped(|| 1);
+        let busy = {
+            let _reaping = reaping.reap_lock();
+            reaping.try_while_unreaped(|| 2)
+        };
+        let free = reaping.try_while_unreaped(|| 3);
+        reaping.reap(|| Some(()));
+        let after = (
+            reaping.while_unreaped(|| 4),
+            reaping.try_while_unreaped(|| 5),
+        );
+        assert_eq!((before, busy, free), (Some(1), None, Some(3)));
+        assert_eq!(after, (None, None));
     }
 
     /// The capture's reads of `world`, under `owner`, the reap lock, whose

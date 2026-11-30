@@ -44,7 +44,7 @@ pub use client::{
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 #[cfg(unix)]
-pub use process::{ClosingSession, Reaping};
+pub use process::{ClosingSession, Reaping, wait_exit_unreaped};
 #[cfg(unix)]
 pub use proto::{
     AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, Attached, Exited,

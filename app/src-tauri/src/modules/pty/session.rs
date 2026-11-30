@@ -23,15 +23,16 @@ use super::daemon;
 use super::AGENT_EVENT;
 
 /// Off unix no terminal session is captured on close: a job object ends the
-/// shell's tree, so the reap needs no turn.
+/// shell's tree, so the reap needs no turn, and the killer ends the shell
+/// through its process handle, never a bare pid.
 #[cfg(not(unix))]
 #[derive(Default)]
 pub(super) struct Reaping;
 
 #[cfg(not(unix))]
 impl Reaping {
-    fn reap<R>(&self, _pid: u32, reap: impl FnOnce() -> R) -> R {
-        reap()
+    fn while_unreaped<R>(&self, signal: impl FnOnce() -> R) -> Option<R> {
+        Some(signal())
     }
 }
 
@@ -279,8 +280,6 @@ impl Session {
             Control::Local {
                 killer, reaping, ..
             } => {
-                #[cfg(not(unix))]
-                let _ = reaping;
                 #[cfg(unix)]
                 let closing = if self.shell_pid > 1 && !self.exited.load(Ordering::Acquire) {
                     let bounds =
@@ -294,7 +293,11 @@ impl Session {
                 } else {
                     None
                 };
-                let hung_up = lock(killer).kill().map_err(|e| e.to_string());
+                // The killer signals the shell's pid number, which names the
+                // shell only until its reap; once it is reaped nothing is sent.
+                let hung_up = reaping
+                    .while_unreaped(|| lock(killer).kill().map_err(|e| e.to_string()))
+                    .unwrap_or(Ok(()));
                 #[cfg(unix)]
                 if let Some((closing, grace)) = closing {
                     closing
@@ -340,9 +343,12 @@ impl Session {
     /// session keeps running for the next launch to find.
     pub(super) fn release(&self) {
         match &self.control {
-            Control::Local { killer, .. } => {
-                // The child may already have exited; nothing is left to end.
-                let _ = lock(killer).kill();
+            Control::Local {
+                killer, reaping, ..
+            } => {
+                // Only while the shell is unreaped does its pid name it; once
+                // it is reaped nothing is left to end, and nothing is sent.
+                let _ = reaping.while_unreaped(|| lock(killer).kill());
             }
             #[cfg(unix)]
             Control::Daemon { conn, let_go, .. } => {
@@ -581,6 +587,8 @@ impl ChildKillGuard {
 #[cfg(any(not(unix), test))]
 impl Drop for ChildKillGuard {
     fn drop(&mut self) {
+        // Armed only before any waiter exists, so nothing has reaped the
+        // child and its pid still names it.
         if let Some(mut k) = self.killer.take() {
             let _ = k.kill();
         }
@@ -1118,6 +1126,38 @@ enum Exit {
     Daemon,
 }
 
+/// Waits for child `pid` to exit and reads its code without reaping it, as
+/// portable_pty's reap would give it: a killing signal reads as 1. `None`
+/// when it cannot be read so; the reap then gives it.
+#[cfg(unix)]
+fn exit_unreaped(pid: u32) -> Option<i32> {
+    hylla_sessions::wait_exit_unreaped(pid).map(|exited| exited.code.unwrap_or(1))
+}
+
+/// Off unix the exit is read at the reap, which no close holds off.
+#[cfg(not(unix))]
+fn exit_unreaped(_pid: u32) -> Option<i32> {
+    None
+}
+
+/// Reaps the shell once no close holds its reap, and gives its exit code.
+fn reap_code(reaping: &Reaping, child: &mut (dyn portable_pty::Child + Send + Sync)) -> i32 {
+    #[cfg(unix)]
+    let status = reaping.reap(|| child.try_wait().transpose());
+    #[cfg(not(unix))]
+    let status = {
+        let _ = reaping;
+        child.wait()
+    };
+    match status {
+        Ok(status) => status.exit_code() as i32,
+        Err(e) => {
+            log::warn!("pty child wait failed: {e}");
+            -1
+        }
+    }
+}
+
 /// A shell on this process's own PTY: Windows' path, since the daemon serves
 /// a unix socket, and the tests' on unix.
 #[cfg(any(not(unix), test))]
@@ -1375,15 +1415,20 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     thread::Builder::new()
         .name("hylla-pty-waiter".into())
         .spawn(move || {
+            // A child whose exit was read without its reap, reaped once the
+            // exit is told.
+            let mut unreaped = None;
             let ended = match exit {
                 Exit::Child(mut child, reaping) => {
                     let pid = child.process_id().unwrap_or(0);
-                    let code = match reaping.reap(pid, || child.wait()) {
-                        Ok(status) => status.exit_code() as i32,
-                        Err(e) => {
-                            log::warn!("pty child wait failed: {e}");
-                            -1
+                    // Read without the reap, so a close that holds the reap
+                    // off through its grace never delays the exit.
+                    let code = match exit_unreaped(pid) {
+                        Some(code) => {
+                            unreaped = Some((child, reaping));
+                            code
                         }
+                        None => reap_code(&reaping, child.as_mut()),
                     };
                     exited_w.store(true, Ordering::Release);
                     // Wait for the reader to hit EOF before taking a final snapshot of
@@ -1457,6 +1502,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
             // this session again.
             if exited {
                 on_exited();
+            }
+            if let Some((mut child, reaping)) = unreaped {
+                reap_code(&reaping, child.as_mut());
             }
             if reaped {
                 on_reaped();
@@ -1682,6 +1730,83 @@ mod tests {
         });
 
         drop_session(session);
+    }
+
+    /// Counts the kills sent through it, and sends none.
+    #[cfg(unix)]
+    #[derive(Debug, Clone, Default)]
+    struct Counting(Arc<AtomicU64>);
+
+    #[cfg(unix)]
+    impl ChildKiller for Counting {
+        fn kill(&mut self) -> io::Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// A local session whose killer is `killer` and whose shell's reap is
+    /// `reaping`. No shell runs behind it.
+    #[cfg(unix)]
+    fn local_with(killer: Counting, reaping: Arc<Reaping>) -> Session {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+            Arc::new(Mutex::new(pair.master.take_writer().expect("writer")));
+        Session {
+            shell_pid: 0,
+            writer,
+            control: Control::Local {
+                killer: Mutex::new(Box::new(killer)),
+                master: Mutex::new(pair.master),
+                reaping,
+            },
+            exited: Arc::new(AtomicBool::new(false)),
+            answered: Arc::new(AtomicBool::new(false)),
+            fanout: None,
+            sink: Default::default(),
+            resizing: Mutex::default(),
+            agent: Arc::default(),
+            printed: printed(),
+        }
+    }
+
+    /// Once the shell is reaped its pid may name a stranger, so closing,
+    /// releasing or dropping its session sends nothing through the killer,
+    /// which signals that number. Unreaped, each one does. Catches: a hang-up
+    /// sent to a pid the shell no longer holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_reaped_shell_is_sent_no_signal() {
+        let reaped = Arc::new(Reaping::default());
+        reaped.reap(|| Some(()));
+        let after = Counting::default();
+        let session = local_with(after.clone(), reaped);
+        let closed = session.kill();
+        session.release();
+        drop(session);
+
+        let before = Counting::default();
+        let session = local_with(before.clone(), Arc::default());
+        let live = session.kill();
+        session.release();
+        drop(session);
+
+        assert_eq!(closed, Ok(()));
+        assert_eq!(after.0.load(Ordering::SeqCst), 0);
+        assert_eq!(live, Ok(()));
+        // The close, the release and the drop's own release.
+        assert_eq!(before.0.load(Ordering::SeqCst), 3);
     }
 
     use super::super::fanout::{Delivery, Replay, Subscriber};
