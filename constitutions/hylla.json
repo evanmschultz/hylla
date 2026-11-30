@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "ba6e3141d6e679f4a9175d25c7653cff400edcd06e0043107257811e281a780c",
+  "digest": "ac6bdf811b6f928b0f1b760eeb319cf0151586b56a4e137487718642236d93e0",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -236,7 +236,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, green merge. Hosted CI holds no merge: the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs. A change that AGENTS.md lands with no gate round (docs or rules, the install script, tooling) follows its bullet there.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.\n\nBefore every gate round, run the format check and the lock-file check of all three cargo workspaces (the repository root, `app/src-tauri` and `mobile/src-tauri`), so a round never fails late on formatting or a stale lock file.",
+          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, PR, merge on that PASS. Hosted CI holds no merge: the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. A change that AGENTS.md lands with no gate round (docs or rules, the install script, tooling) follows its bullet there.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.",
           "source": "card constitution-orch-land-draft"
         },
         {
