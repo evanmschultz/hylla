@@ -1066,7 +1066,6 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
     let (program, args) = argv.split_first().ok_or("is empty")?;
     let deadline = std::time::Instant::now() + within;
@@ -1113,55 +1112,187 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>),
     );
+    settle_locate(
+        &mut SpawnedLocate { child, group },
+        dir,
+        &stdout,
+        &stderr,
+        deadline,
+        &bound,
+        LOCATE_CLEANUP_GRACE,
+    )
+}
+
+/// The most a refused locate run spends polling for its command's exit after
+/// the two clean-up signals; it bounds that waiting only.
+const LOCATE_CLEANUP_GRACE: Duration = Duration::from_secs(2);
+
+/// What one output reader of a locate run answered: its read, or `None` when
+/// it stopped without an answer.
+type Drained = Option<std::io::Result<Vec<u8>>>;
+
+/// The signalling and reaping a locate run needs from its command, so the
+/// order of those calls can be checked without a real process.
+trait LocateChild {
+    /// Reaps the command if it has exited; `None` while it runs.
+    fn try_reap(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    /// SIGKILL to the command's whole process group, by one synchronous call.
+    fn kill_group(&mut self) -> GroupKill;
+    /// SIGKILL to the command itself.
+    fn kill(&mut self) -> std::io::Result<()>;
+    /// The number of the command's process group.
+    fn group(&self) -> u32;
+}
+
+/// A started locate command, leader of its own process group.
+struct SpawnedLocate {
+    child: std::process::Child,
+    group: u32,
+}
+
+impl LocateChild for SpawnedLocate {
+    fn try_reap(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+    fn kill_group(&mut self) -> GroupKill {
+        kill_group(self.group)
+    }
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.child.kill()
+    }
+    fn group(&self) -> u32 {
+        self.group
+    }
+}
+
+/// What one group kill came to.
+#[derive(Debug)]
+enum GroupKill {
+    /// The system accepted the signal for the group; not proof that every
+    /// member has ended.
+    Sent,
+    /// The group was refused or the system call failed, with why.
+    Failed(String),
+}
+
+impl std::fmt::Display for GroupKill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sent => f.write_str("sent"),
+            Self::Failed(why) => write!(f, "failed: {why}"),
+        }
+    }
+}
+
+/// Kills `child`'s group once and `child` once, then only polls for its exit
+/// until `grace` after the call. Nothing is signalled after those two calls,
+/// whatever the polls answer, so no group signal can follow a reap. The group
+/// signal is synchronous, so no process of ours remains that could signal the
+/// group later.
+///
+/// The leader stays unreaped through the group call: on both paths that reach
+/// this function, no reap of ours precedes it.
+///
+/// Assumption, not established here: the group signal is safe only while the
+/// command is unreaped, since its unreaped leader holds the group's id. That
+/// holds only if nothing else in this process reaps this child: no other
+/// waiter, and SIGCHLD not ignored.
+fn stop_unreaped(child: &mut impl LocateChild, grace: Duration) -> String {
+    let cleanup_deadline = std::time::Instant::now() + grace;
+    let group_killed = child.kill_group();
+    let killed = child.kill();
+    let signals = format!("group kill: {group_killed}, kill: {killed:?}");
+    loop {
+        match child.try_reap() {
+            Ok(Some(status)) => return format!("{signals}; reaped: {status}"),
+            Err(e) => {
+                return format!(
+                    "{signals}; the wait for its exit failed: {e}; the command is left as it \
+                     is and not signalled again"
+                );
+            }
+            Ok(None) if std::time::Instant::now() >= cleanup_deadline => {
+                // The caller drops the `Child`; std's drop neither signals
+                // nor reaps, so nothing after this signals the group.
+                return format!(
+                    "UNRESOLVED: the command, leader of process group {}, was not seen to exit \
+                     within the clean-up grace of {} ms ({signals}); it is left unreaped and \
+                     is not signalled again",
+                    child.group(),
+                    grace.as_millis()
+                );
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// The answer of a started locate run: its output is waited on first, then
+/// its exit, all within `deadline`. Nothing is signalled once the command is
+/// reaped, since its group id may then belong to another group. A refusal
+/// spends at most `grace` more on clean-up.
+fn settle_locate(
+    child: &mut impl LocateChild,
+    dir: &Utf8Path,
+    stdout: &std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    stderr: &std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    deadline: std::time::Instant,
+    bound: &str,
+    grace: Duration,
+) -> Result<String, String> {
+    use std::sync::mpsc::{Receiver, RecvTimeoutError};
+
+    // Output first, reaping nothing: a process the command left running can
+    // hold a pipe open long after the command exits, and the group kill that
+    // ends it is safe only while the command is unreaped. The readers it held
+    // then end on their own, answered to no one.
+    let drained = |answer: &Receiver<std::io::Result<Vec<u8>>>| -> Option<Drained> {
+        match answer.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(read) => Some(Some(read)),
+            Err(RecvTimeoutError::Disconnected) => Some(None),
+            Err(RecvTimeoutError::Timeout) => None,
+        }
+    };
+    let Some((stdout, stderr)) =
+        drained(stdout).and_then(|out| drained(stderr).map(|err| (out, err)))
+    else {
+        return Err(format!(
+            "it or a process it started still held its output open past {bound} ({})",
+            stop_unreaped(child, grace)
+        ));
+    };
     let status = loop {
-        match child.try_wait() {
+        match child.try_reap() {
             Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() >= deadline => {
-                // Killed so no run outlives the ingest that started it. The
-                // group goes first, while the unreaped command still holds its
-                // id; the reap that follows is the proof the command is gone.
-                let group_killed = kill_group(group);
-                let killed = child.kill();
-                let reaped = child.wait();
+                // Killed so no run outlives the ingest that started it; only
+                // a reap proves the command is gone.
                 return Err(format!(
-                    "did not finish within {bound} (group kill: {group_killed:?}, kill: \
-                     {killed:?}, reap: {reaped:?})"
+                    "did not finish within {bound} ({})",
+                    stop_unreaped(child, grace)
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(e) => {
-                // Not waitable is not known to be gone: kill what it started.
-                let group_killed = kill_group(group);
+                // Not waitable is not known to be unreaped, so its group id
+                // may already be another group's: nothing is signalled.
                 return Err(format!(
-                    "could not be waited on: {e} (group kill: {group_killed:?})"
+                    "could not be waited on: {e}; it and any process it started were not \
+                     signalled; whether they still run is not known"
                 ));
             }
         }
     };
-    // A process the command left running can hold a pipe open long after the
-    // command exits, so its output is waited on only until the same deadline.
-    // On overrun the group is killed, which ends that process; the readers it
-    // held then end on their own, answered to no one.
-    let collect = |answer: &Receiver<std::io::Result<Vec<u8>>>| match answer
-        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-    {
-        Ok(read) => Ok(read),
-        Err(RecvTimeoutError::Timeout) => Err(format!(
-            "exited {status}, but a process it started still held its output open past \
-                 {bound} (group kill: {:?})",
-            kill_group(group)
-        )),
-        Err(RecvTimeoutError::Disconnected) => {
-            Err("its output reader stopped without an answer".to_owned())
-        }
-    };
-    let stdout = collect(&stdout)?
+    let stopped = || "its output reader stopped without an answer".to_owned();
+    let stdout = stdout
+        .ok_or_else(stopped)?
         .map_err(|e| format!("printed unreadable output: {e}"))
         .and_then(|bytes| {
             String::from_utf8(bytes).map_err(|e| format!("printed unreadable output: {e}"))
         })?;
     // Read for the refusal only; an unreadable stream leaves it empty.
-    let stderr = collect(&stderr)?
+    let stderr = stderr
+        .ok_or_else(stopped)?
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
     if !status.success() {
@@ -1179,21 +1310,49 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
     })
 }
 
-/// SIGKILL to every process in process group `group`. Through the POSIX
-/// `kill` utility because std cannot signal a group and this crate takes no
-/// FFI dependency for one call on a refusal path.
-fn kill_group(group: u32) -> Result<(), String> {
-    let status = std::process::Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{group}")])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("could not start kill: {e}"))?;
-    if status.success() {
-        Ok(())
+/// The `kill(2)` operand that names exactly process group `group`: its number,
+/// negated. `None` for a number that names anything else: 0 and 1 make the
+/// operands for the caller's own group and for every process the caller may
+/// signal, and a number past `i32::MAX` does not fit a `pid_t`. Pure: it
+/// signals nothing.
+fn group_operand(group: u32) -> Option<libc::pid_t> {
+    if group <= 1 {
+        return None;
+    }
+    libc::pid_t::try_from(group).ok().map(|pid| -pid)
+}
+
+/// SIGKILL to every process in process group `group`, by one direct
+/// `kill(2)` call. Direct and synchronous because a helper process would hold
+/// the group's number while it runs and could send its signal after the
+/// group's leader is reaped and the number is free for another group; when
+/// this returns, nothing of ours is left to signal the group.
+///
+/// `Sent` means the system accepted the signal for the group; it is not proof
+/// that every member has ended. `Failed` carries the refusal or the system's
+/// error, and "no such process" among them is not proof that every member or
+/// descendant has ended either.
+// Its home becomes the leaf crate of board card
+// move-one-leaf-crate-that-holds-a-childs-identity-2026-11-15 when the crate
+// map is ruled.
+//
+// Only the real-process test of a left process reaches it, with its own
+// child's group; no test passes it a chosen number. A test that passed it 0 or
+// 1 would send KILL to the caller's own group or to every process the user owns
+// the moment the number check was wrong. `group_operand` carries the check
+// and is tested alone.
+fn kill_group(group: u32) -> GroupKill {
+    let Some(operand) = group_operand(group) else {
+        return GroupKill::Failed(format!(
+            "group {group} refused: it would name a target other than one process group"
+        ));
+    };
+    // SAFETY: a plain system call with two integers; no memory is touched.
+    let answer = unsafe { libc::kill(operand, libc::SIGKILL) };
+    if answer == 0 {
+        GroupKill::Sent
     } else {
-        Err(format!("kill exited {status}"))
+        GroupKill::Failed(std::io::Error::last_os_error().to_string())
     }
 }
 
@@ -2437,6 +2596,313 @@ mod tests {
             false
         });
         assert!(gone, "`{left}` outlived the locate run");
+    }
+
+    /// A locate command that records each signal and reap asked of it, and
+    /// answers `try_reap` from a script. It signals nothing.
+    /// Once its `try_reap` script is spent, it answers "still running" for
+    /// ever, so a command that never exits can be expressed.
+    struct RecordedLocate {
+        calls: Vec<&'static str>,
+        try_reaps: std::collections::VecDeque<std::io::Result<Option<std::process::ExitStatus>>>,
+        group_kill: Option<GroupKill>,
+        kill: Option<std::io::Result<()>>,
+    }
+
+    impl RecordedLocate {
+        fn answering(
+            try_reaps: impl IntoIterator<Item = std::io::Result<Option<std::process::ExitStatus>>>,
+        ) -> Self {
+            Self {
+                calls: Vec::new(),
+                try_reaps: try_reaps.into_iter().collect(),
+                group_kill: None,
+                kill: None,
+            }
+        }
+
+        /// Scripts the answers of the two signals; both succeed by default.
+        fn signalled(mut self, group_kill: GroupKill, kill: std::io::Result<()>) -> Self {
+            self.group_kill = Some(group_kill);
+            self.kill = Some(kill);
+            self
+        }
+    }
+
+    impl LocateChild for RecordedLocate {
+        fn try_reap(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+            self.calls.push("try_reap");
+            self.try_reaps.pop_front().unwrap_or(Ok(None))
+        }
+        fn kill_group(&mut self) -> GroupKill {
+            self.calls.push("kill_group");
+            self.group_kill.take().unwrap_or(GroupKill::Sent)
+        }
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.calls.push("kill");
+            self.kill.take().unwrap_or(Ok(()))
+        }
+        fn group(&self) -> u32 {
+            4242
+        }
+    }
+
+    fn exited(code: i32) -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(code << 8)
+    }
+
+    type Answer = std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>;
+    type Sender = std::sync::mpsc::Sender<std::io::Result<Vec<u8>>>;
+
+    /// A reader that has already answered `bytes`.
+    fn answered(bytes: &str) -> Answer {
+        let (sent, answer) = std::sync::mpsc::channel();
+        sent.send(Ok(bytes.as_bytes().to_vec())).expect("send");
+        answer
+    }
+
+    /// A reader that has not answered; it stays open while the sender lives.
+    fn unanswered() -> (Sender, Answer) {
+        std::sync::mpsc::channel()
+    }
+
+    fn settle(
+        child: &mut RecordedLocate,
+        stdout: &Answer,
+        stderr: &Answer,
+        deadline: std::time::Instant,
+    ) -> Result<String, String> {
+        settle_locate(
+            child,
+            Utf8Path::new("/w"),
+            stdout,
+            stderr,
+            deadline,
+            "the bound",
+            Duration::ZERO,
+        )
+    }
+
+    /// A reader still open at the deadline: the group is killed before the
+    /// command is polled, and the poll that reaps it ends the clean-up.
+    #[test]
+    fn a_reader_open_at_the_deadline_kills_the_group_before_any_reap() {
+        let mut child = RecordedLocate::answering([Ok(Some(exited(0)))]);
+        let (_held, stdout) = unanswered();
+        let cause = settle(
+            &mut child,
+            &stdout,
+            &answered(""),
+            std::time::Instant::now(),
+        )
+        .expect_err("stdout is still open");
+        assert_eq!(child.calls, ["kill_group", "kill", "try_reap"]);
+        assert!(
+            cause.contains("held its output open past the bound"),
+            "{cause}"
+        );
+    }
+
+    /// The same holds when only the second reader is still open.
+    #[test]
+    fn a_second_reader_open_at_the_deadline_kills_the_group_before_any_reap() {
+        let mut child = RecordedLocate::answering([Ok(Some(exited(0)))]);
+        let (_held, stderr) = unanswered();
+        let cause = settle(
+            &mut child,
+            &answered("/proj\n"),
+            &stderr,
+            std::time::Instant::now(),
+        )
+        .expect_err("stderr is still open");
+        assert_eq!(child.calls, ["kill_group", "kill", "try_reap"]);
+        assert!(
+            cause.contains("held its output open past the bound"),
+            "{cause}"
+        );
+    }
+
+    /// Both readers ended but the command still runs at the deadline: the
+    /// group is killed before the command is reaped.
+    #[test]
+    fn a_command_running_at_the_deadline_kills_the_group_before_the_reap() {
+        let mut child = RecordedLocate::answering([Ok(None)]);
+        let cause = settle(
+            &mut child,
+            &answered(""),
+            &answered(""),
+            std::time::Instant::now(),
+        )
+        .expect_err("the command still runs");
+        assert_eq!(child.calls, ["try_reap", "kill_group", "kill", "try_reap"]);
+        assert!(cause.contains("did not finish within the bound"), "{cause}");
+        assert!(cause.contains("UNRESOLVED"), "{cause}");
+    }
+
+    /// Both signals fail and the command never exits: no third signal, only
+    /// polls, and the answer is loud.
+    #[test]
+    fn cleanup_with_both_signals_failed_and_no_exit_is_unresolved() {
+        let mut child = RecordedLocate::answering([]).signalled(
+            GroupKill::Failed("Operation not permitted (os error 1)".to_owned()),
+            Err(std::io::Error::other("no such process")),
+        );
+        let said = stop_unreaped(&mut child, Duration::ZERO);
+        assert_eq!(child.calls, ["kill_group", "kill", "try_reap"]);
+        assert!(said.contains("UNRESOLVED"), "{said}");
+        assert!(said.contains("process group 4242"), "{said}");
+        assert!(
+            said.contains("not seen to exit within the clean-up grace"),
+            "{said}"
+        );
+        assert!(
+            said.contains("left unreaped and is not signalled again"),
+            "{said}"
+        );
+        assert!(
+            said.contains("group kill: failed: Operation not permitted (os error 1)"),
+            "{said}"
+        );
+        assert!(said.contains("no such process"), "{said}");
+    }
+
+    /// The group number check refuses every number that would name a target
+    /// other than one process group, and turns the rest into the negated
+    /// operand. It is pure and calls nothing.
+    #[test]
+    fn group_operand_refuses_numbers_that_name_other_targets() {
+        let past_pid = u32::try_from(i32::MAX).expect("fits") + 1;
+        for refused in [0, 1, past_pid, u32::MAX] {
+            assert_eq!(group_operand(refused), None, "{refused}");
+        }
+        assert_eq!(group_operand(2), Some(-2));
+        assert_eq!(group_operand(4242), Some(-4242));
+        let max = u32::try_from(i32::MAX).expect("fits");
+        assert_eq!(group_operand(max), Some(-i32::MAX));
+    }
+
+    /// Signals sent but no exit seen: still unresolved, still no third signal.
+    #[test]
+    fn cleanup_with_signals_sent_and_no_exit_is_unresolved() {
+        let mut child = RecordedLocate::answering([]);
+        let said = stop_unreaped(&mut child, Duration::ZERO);
+        assert_eq!(child.calls, ["kill_group", "kill", "try_reap"]);
+        assert!(said.contains("UNRESOLVED"), "{said}");
+        assert!(said.contains("group kill: sent, kill: Ok(())"), "{said}");
+    }
+
+    /// Reaped on the first poll: the clean-up ends there.
+    #[test]
+    fn cleanup_reaped_on_the_first_poll_ends_there() {
+        let mut child = RecordedLocate::answering([Ok(Some(exited(9)))]);
+        let said = stop_unreaped(&mut child, Duration::ZERO);
+        assert_eq!(child.calls, ["kill_group", "kill", "try_reap"]);
+        assert!(said.contains("reaped: exit status: 9"), "{said}");
+        assert!(!said.contains("UNRESOLVED"), "{said}");
+    }
+
+    /// A failed wait on the first poll stops the clean-up at once.
+    #[test]
+    fn cleanup_stops_at_a_failed_first_poll() {
+        let mut child = RecordedLocate::answering([Err(std::io::Error::other("no child"))]);
+        let said = stop_unreaped(&mut child, Duration::ZERO);
+        assert_eq!(child.calls, ["kill_group", "kill", "try_reap"]);
+        assert!(
+            said.contains("the wait for its exit failed: no child"),
+            "{said}"
+        );
+        assert!(
+            said.contains("left as it is and not signalled again"),
+            "{said}"
+        );
+    }
+
+    /// A failed wait after a pending poll stops the clean-up at once. The
+    /// grace is one the run cannot outlive, so the script, not the clock,
+    /// ends the loop.
+    #[test]
+    fn cleanup_stops_at_a_failed_poll_after_a_pending_one() {
+        let mut child =
+            RecordedLocate::answering([Ok(None), Err(std::io::Error::other("no child"))]);
+        let said = stop_unreaped(&mut child, Duration::from_secs(3600));
+        assert_eq!(child.calls, ["kill_group", "kill", "try_reap", "try_reap"]);
+        assert!(
+            said.contains("the wait for its exit failed: no child"),
+            "{said}"
+        );
+    }
+
+    /// A command seen to exit is answered, and nothing is signalled after.
+    #[test]
+    fn a_command_seen_to_exit_is_never_signalled() {
+        let mut child = RecordedLocate::answering([Ok(None), Ok(Some(exited(0)))]);
+        let answer = settle(
+            &mut child,
+            &answered("\nproj/Cargo.toml\n"),
+            &answered(""),
+            std::time::Instant::now() + Duration::from_secs(3600),
+        );
+        assert_eq!(answer.as_deref(), Ok("/w/proj/Cargo.toml"));
+        assert_eq!(child.calls, ["try_reap", "try_reap"]);
+    }
+
+    /// A failed exit is refused with its error output, unsignalled.
+    #[test]
+    fn a_command_exiting_with_failure_refuses_unsignalled() {
+        let mut child = RecordedLocate::answering([Ok(Some(exited(3)))]);
+        let cause = settle(
+            &mut child,
+            &answered("/proj\n"),
+            &answered("no manifest\n"),
+            std::time::Instant::now() + Duration::from_secs(3600),
+        )
+        .expect_err("exit code 3");
+        assert_eq!(child.calls, ["try_reap"]);
+        assert!(cause.contains("no manifest"), "{cause}");
+    }
+
+    /// A reader that stopped without an answer refuses after the reap,
+    /// unsignalled.
+    #[test]
+    fn a_reader_stopping_without_an_answer_refuses_unsignalled() {
+        let mut child = RecordedLocate::answering([Ok(Some(exited(0)))]);
+        let stdout = {
+            let (_dropped, answer) = unanswered();
+            answer
+        };
+        let cause = settle(
+            &mut child,
+            &stdout,
+            &answered(""),
+            std::time::Instant::now() + Duration::from_secs(3600),
+        )
+        .expect_err("stdout reader stopped");
+        assert_eq!(child.calls, ["try_reap"]);
+        assert!(cause.contains("stopped without an answer"), "{cause}");
+    }
+
+    /// A command that cannot be waited on is not known to be unreaped, so
+    /// nothing is signalled and the refusal says it is not known whether they run.
+    #[test]
+    fn a_command_that_cannot_be_waited_on_is_left_unsignalled() {
+        let mut child = RecordedLocate::answering([Err(std::io::Error::other("no child"))]);
+        let cause = settle(
+            &mut child,
+            &answered("/proj\n"),
+            &answered(""),
+            std::time::Instant::now() + Duration::from_secs(3600),
+        )
+        .expect_err("try_reap failed");
+        assert_eq!(child.calls, ["try_reap"]);
+        assert!(
+            cause.contains("could not be waited on: no child"),
+            "{cause}"
+        );
+        assert!(
+            cause.contains("were not signalled; whether they still run is not known"),
+            "{cause}"
+        );
     }
 
     /// A spawn failure after other servers started closes those servers.
