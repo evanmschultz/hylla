@@ -4,7 +4,7 @@
 //! Nothing here talks to the board; the adapter is the transport. A notice's session and card
 //! never come from the request, and are fixed when the notice is first written. A run submitted
 //! under a grant is noticed to its submitting session on the grant's card; an operator's run by
-//! the operator's [`Assignment`](super::config::Assignment) in the config; a lane's run on the
+//! the operator's [`Assignment`] in the config; a lane's run on the
 //! config's `lane_notice_card` to the owner recorded for the branch the lane's folder has at that
 //! moment, or with none to each operator's session, one notice each
 //! ([`Config::lane_assignments`]). Reading that owner is the one process started here: two `git`
