@@ -181,24 +181,14 @@ impl Asks {
             space,
             profile,
             model,
-            set,
-            unset,
-            uses,
-            words: call_words,
-            adds,
-            drops,
         } = ask;
-        // A board launch is always a new agent, so it has no kept call to reset.
+        // A board launch may pick a start profile and a model only: the ask carries no other
+        // change, and the daemon refuses one before it gets here. It is always a new agent, so
+        // it has no kept call to reset.
         let call = LaunchCall {
-            reset: false,
             profile,
             model,
-            set,
-            unset,
-            uses,
-            words: call_words,
-            adds,
-            drops,
+            ..LaunchCall::default()
         };
         if let Err(why) = call.edits() {
             return Err(refused(

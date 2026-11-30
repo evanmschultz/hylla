@@ -1144,4 +1144,87 @@ mod tests {
             })
         );
     }
+
+    /// It fails when a hostile value of any option of the launch's call is not quoted to exactly
+    /// these bytes, so that a space, a quote, `$(...)`, a backtick, a semicolon or a backslash
+    /// in it would split the word or run as shell syntax; or when a value with a line end is not
+    /// refused as a call word.
+    #[test]
+    fn each_hostile_value_of_the_call_is_quoted_to_exactly_these_bytes() {
+        let hylla = Path::new("/bin/hylla");
+        let path = Path::new("/p/f");
+        let head = "'/bin/hylla' 'launch' '--saved=n' '--prompt-file=/p/f' ";
+        let options: [(&str, fn(String) -> LaunchCall); 8] = [
+            ("--profile=", |value| LaunchCall {
+                profile: Some(value),
+                ..LaunchCall::default()
+            }),
+            ("--model=", |value| LaunchCall {
+                model: Some(value),
+                ..LaunchCall::default()
+            }),
+            ("--set=", |value| LaunchCall {
+                set: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--unset=", |value| LaunchCall {
+                unset: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--use=", |value| LaunchCall {
+                uses: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--word=", |value| LaunchCall {
+                words: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--add=", |value| LaunchCall {
+                adds: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--drop=", |value| LaunchCall {
+                drops: vec![value],
+                ..LaunchCall::default()
+            }),
+        ];
+        // Each value, and what follows the option's name in its quoted word, which starts
+        // with a quote and the option's name.
+        let rows: [(&str, &str); 11] = [
+            ("a b", "a b'"),
+            ("it's", r"it'\''s'"),
+            ("'", r"'\'"),
+            (r#"say "hi""#, r#"say "hi"'"#),
+            ("$(touch p)", "$(touch p)'"),
+            ("`touch p`", "`touch p`'"),
+            ("a;touch p;#", "a;touch p;#'"),
+            ("-x", "-x'"),
+            (r"x\", r"x'\\"),
+            (r"\'", r"'\\\'"),
+            ("A=it's = $(id) b", r"A=it'\''s = $(id) b'"),
+        ];
+        for (option, call) in options {
+            for (value, tail) in rows {
+                let built = line(hylla, "n", Some(MOST), path, &call(value.to_owned()), &[])
+                    .expect("plain words");
+                assert_eq!(
+                    String::from_utf8_lossy(&built),
+                    format!("{head}'{option}{tail}"),
+                    "{option} with {value:?}"
+                );
+            }
+            assert_eq!(
+                line(
+                    hylla,
+                    "n",
+                    Some(MOST),
+                    path,
+                    &call("a\ntouch p".to_owned()),
+                    &[]
+                ),
+                Err(Refusal::CallWord(WordFault::NotPlain)),
+                "{option} with a line end"
+            );
+        }
+    }
 }

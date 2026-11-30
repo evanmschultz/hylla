@@ -212,6 +212,90 @@ fn the_daemon_hands_its_handler_the_start_profile_the_ask_names() {
     }
 }
 
+/// It fails when an ask that changes a word, a component or a variable of the start line
+/// reaches the handler, is refused without the words of the rule, or is refused as only
+/// unreadable; or when an ask with a start profile and a model, the control, does not reach the
+/// handler with both. A board launch may pick a start profile and a model only.
+#[test]
+fn a_launch_ask_with_a_start_line_edit_is_refused_by_the_rule_and_reaches_no_handler() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let (seen, heard) = mpsc::channel();
+    let seen = Mutex::new(seen);
+    serving(
+        &socket,
+        Box::new(move |ask: AgentLaunchAsk| {
+            // WHY: the receiver is gone only once the check has already failed.
+            let _ = seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send((ask.profile.clone(), ask.model.clone()));
+            AgentLaunchAnswer::Refused {
+                code: "seen".into(),
+                words: "seen".into(),
+            }
+        }),
+    );
+    let plain = br#"{"agent_type":"builder","name":"b-ada","prompt":"p","folder":"/abs/lane","profile":"codex","model":"m"}"#;
+    assert_eq!(code_of_raw(&raw_ask(&socket, plain)), "seen");
+    assert_eq!(
+        heard.recv_timeout(TIMEOUT),
+        Ok((Some("codex".to_owned()), Some("m".to_owned())))
+    );
+    assert_eq!(
+        hylla_sessions::LAUNCH_EDIT_KEYS,
+        ["set", "unset", "use", "word", "add", "drop"]
+    );
+    for (key, value) in [
+        ("set", r#"["A=1"]"#),
+        ("unset", r#"["B"]"#),
+        ("use", r#"["2=c"]"#),
+        ("word", r#"["1.1=x"]"#),
+        ("add", r#"["3=d"]"#),
+        ("drop", r#"["4"]"#),
+    ] {
+        let body = format!(
+            r#"{{"agent_type":"builder","name":"b-ada","prompt":"p","folder":"/abs/lane","profile":"codex","model":"m","{key}":{value}}}"#
+        );
+        let got = raw_ask(&socket, body.as_bytes());
+        assert_eq!(
+            got,
+            AgentLaunchAnswer::Refused {
+                code: hylla_sessions::LAUNCH_EDIT_REFUSED_CODE.into(),
+                words: hylla_sessions::LAUNCH_EDIT_REFUSED_WORDS.into(),
+            },
+            "{key}"
+        );
+        assert!(
+            heard.try_recv().is_err(),
+            "an ask with {key} reached the handler"
+        );
+    }
+    let rule = "a board launch may pick a start profile and a model only";
+    assert!(
+        hylla_sessions::LAUNCH_EDIT_REFUSED_WORDS.contains(rule),
+        "the refusal names the rule"
+    );
+    let misspelt =
+        br#"{"agent_type":"builder","name":"b-ada","prompt":"p","folder":"/abs/lane","Model":"m"}"#;
+    let AgentLaunchAnswer::Refused { words, .. } = raw_ask(&socket, misspelt) else {
+        panic!("an unknown key was not refused");
+    };
+    assert_eq!(
+        words, UNREADABLE_WORDS,
+        "only a start line edit gets the rule's words"
+    );
+}
+
+/// The code of `answer`'s refusal, or `typed` and `unknown` for the other two outcomes.
+fn code_of_raw(answer: &AgentLaunchAnswer) -> &str {
+    match answer {
+        AgentLaunchAnswer::Refused { code, .. } | AgentLaunchAnswer::Undone { code, .. } => code,
+        AgentLaunchAnswer::Typed { .. } => "typed",
+        AgentLaunchAnswer::Unknown { .. } => "unknown",
+    }
+}
+
 /// It fails when a daemon with no handler panics, hangs or answers anything but the refusal
 /// coded `core-not-hosted`, or when it makes a session before it refuses.
 #[test]

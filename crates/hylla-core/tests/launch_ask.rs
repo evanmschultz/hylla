@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -30,9 +31,11 @@ use hylla_core::{AccountFn, PROMPT_FOLDER, core_hook_with_account};
 use hylla_runtime::core_host::{
     CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, SystemClock,
 };
+use hylla_sessions::proto::{self, Hello, Tag};
 use hylla_sessions::serve::{Start, serve_with};
 use hylla_sessions::{
-    AgentLaunchAnswer, AgentLaunchAsk, Config, Daemon, NOT_HOSTED_CODE, agent_launch, dismiss, list,
+    AgentLaunchAnswer, AgentLaunchAsk, Config, Daemon, LAUNCH_EDIT_REFUSED_CODE,
+    LAUNCH_EDIT_REFUSED_WORDS, NOT_HOSTED_CODE, PROTOCOL, agent_launch, dismiss, list,
 };
 use hylla_settings::{AgentRecord, SettingsDb, ShortId};
 
@@ -546,17 +549,18 @@ fn a_board_ask_carries_its_start_profile_and_an_unknown_one_saves_nothing() {
     assert_eq!(given.len(), 1, "only the first launch saved a record");
 }
 
-/// It fails when the model and the changes a board ask makes to its start line do not reach the
-/// launched line, each in its option's word, or when a change not in its form or one that does
-/// not fit the profile opens a tab or saves a record, comes back without its reason, or, not
-/// in its form, uses a terminal id. The check of the line, which finds a change that does not fit, runs after the
-/// id is handed out, as for every other refusal of the start.
+/// It fails when the start profile and the model a board ask picks do not both reach the
+/// launched line, each in its option's word; when a model not in its form opens a tab, saves a
+/// record or uses a terminal id; or when a board ask that changes a word, a component or a
+/// variable of the start line (a set, an unset, a use, a word, an add or a drop) starts
+/// anything, uses a terminal id, saves a record, or is refused without the words of the rule.
+/// A board launch may pick a start profile and a model only.
 #[test]
-fn a_board_ask_carries_its_call_and_a_bad_change_saves_nothing() {
+fn a_board_ask_picks_a_profile_and_a_model_and_a_start_line_edit_starts_nothing() {
     let rig = Rig::new(true);
     let asked = AgentLaunchAsk {
+        profile: Some("claude-code".to_owned()),
         model: Some("claude-made-up-1".to_owned()),
-        words: vec!["6.2=plan".to_owned()],
         ..rig.ask(TYPE_NAME, NAME)
     };
     let answer = rig.ask_hosted(&asked);
@@ -566,53 +570,89 @@ fn a_board_ask_carries_its_call_and_a_bad_change_saves_nothing() {
     );
     let words = rig.wait_for(ARGS_FILE);
     assert!(
-        words.lines().any(|word| word == "--model=claude-made-up-1"),
+        words.lines().any(|word| word == "--profile=claude-code"),
         "{words}"
     );
     assert!(
-        words.lines().any(|word| word == "--word=6.2=plan"),
+        words.lines().any(|word| word == "--model=claude-made-up-1"),
         "{words}"
     );
     let tabs = list(&rig.socket, CALL).expect("a listing").len();
     let ids = fs::read_to_string(rig.root().join("terminal-ids")).expect("the first launch's id");
+    let unchanged = |what: &str| {
+        assert_eq!(
+            list(&rig.socket, CALL).expect("a listing").len(),
+            tabs,
+            "{what} opened a tab"
+        );
+        assert_eq!(
+            fs::read_to_string(rig.root().join("terminal-ids")).expect("the id file"),
+            ids,
+            "{what} used a terminal id"
+        );
+    };
 
-    for (bad, code, reason) in [
-        (
-            vec!["x".to_owned()],
-            "call-refused",
-            "--drop number 1 is not <place>, a place counted from one",
-        ),
-        (
-            vec!["9".to_owned()],
-            "start-call-refused",
-            "--drop names place 9, and the start profile has 8; places are counted from one, in \
-             the order the profile lists its components",
-        ),
+    let empty_model = AgentLaunchAsk {
+        model: Some(String::new()),
+        ..rig.ask(TYPE_NAME, "other-name")
+    };
+    let answer = rig.ask_hosted(&empty_model);
+    assert_eq!(code_of(&answer), Some("call-refused"), "{answer:?}");
+    unchanged("an empty model");
+
+    // A temporary folder's path holds no sign JSON must escape.
+    let folder = rig.root().join("lane").to_str().expect("utf-8").to_owned();
+    assert!(
+        !folder.contains(['"', '\\']) && !folder.chars().any(char::is_control),
+        "{folder}"
+    );
+    for (key, value) in [
+        ("set", "A=1"),
+        ("unset", "B"),
+        ("use", "2=claude-code"),
+        ("word", "6.2=plan"),
+        ("add", "3=claude-code"),
+        ("drop", "4"),
     ] {
-        let refused = AgentLaunchAsk {
-            drops: bad,
-            ..rig.ask(TYPE_NAME, "other-name")
-        };
-        let answer = rig.ask_hosted(&refused);
-        assert_eq!(code_of(&answer), Some(code), "{answer:?}");
-        let AgentLaunchAnswer::Refused { words, .. } = &answer else {
-            panic!("not a refusal: {answer:?}");
-        };
-        assert!(words.contains(reason), "{words}");
-        assert_eq!(list(&rig.socket, CALL).expect("a listing").len(), tabs);
-        if code == "call-refused" {
-            assert_eq!(
-                fs::read_to_string(rig.root().join("terminal-ids")).expect("the id file"),
-                ids,
-                "the form check runs before a terminal id is used"
-            );
-        }
+        let body = format!(
+            r#"{{"agent_type":"{TYPE_NAME}","name":"other-name","prompt":"{SECRET}","folder":"{folder}","profile":"claude-code","model":"claude-made-up-1","{key}":["{value}"]}}"#
+        );
+        let answer = raw_ask(&rig.socket, body.as_bytes());
+        assert_eq!(
+            answer,
+            AgentLaunchAnswer::Refused {
+                code: LAUNCH_EDIT_REFUSED_CODE.to_owned(),
+                words: LAUNCH_EDIT_REFUSED_WORDS.to_owned(),
+            },
+            "{key}"
+        );
+        unchanged(key);
     }
+    let rule = "a board launch may pick a start profile and a model only";
+    assert!(
+        LAUNCH_EDIT_REFUSED_WORDS.contains(rule),
+        "{LAUNCH_EDIT_REFUSED_WORDS}"
+    );
     let settings = rig.settings.clone().expect("a seeded database");
     let given = rig
         .block(async move { settings.agent_short_ids_given().await })
         .expect("read the given short ids");
     assert_eq!(given.len(), 1, "only the first launch saved a record");
+}
+
+/// Sends `body` as a launch ask on a connection of its own, as no client of this workspace
+/// sends it, and reads the one answer frame.
+fn raw_ask(socket: &Path, body: &[u8]) -> AgentLaunchAnswer {
+    let mut stream = UnixStream::connect(socket).expect("connect");
+    stream.set_read_timeout(Some(CALL)).expect("a read timeout");
+    proto::write_json(&mut stream, Tag::Hello, &Hello { protocol: PROTOCOL }).expect("hello");
+    proto::write_frame(&mut stream, Tag::AgentLaunch, body).expect("the ask");
+    match proto::read_frame(&mut stream).expect("an answer frame") {
+        Some((Tag::AgentLaunched, answer)) => {
+            proto::parse(Tag::AgentLaunched, &answer).expect("an answer that reads")
+        }
+        other => panic!("not a launch answer: {other:?}"),
+    }
 }
 
 /// It fails when a type name no stored type has is looked up after a terminal id is handed out,
