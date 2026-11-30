@@ -560,14 +560,20 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(hiddenBefore).toBe(0);
     expect(foldedBefore).toBe(0);
 
-    // Fold: double-click hides the contains-descendants.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    await page.mouse.click(foldable.sx, foldable.sy);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+      { timeout: 8_000 },
+    );
+
+    // Fold: the F key hides the selected node's contains-descendants.
+    await page.keyboard.press("f");
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
     const hiddenFolded = await hudCount(page, "graph-hidden-count");
     expect(hiddenFolded).toBeGreaterThan(0);
 
-    // Expand: double-click again restores every hidden node.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    // Expand: F again restores every hidden node.
+    await page.keyboard.press("f");
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
     await expect(
@@ -772,14 +778,15 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
-  // Regression: selecting opens the detail overlay without resizing
-  // the canvas, so the same user-picked pixel stays foldable and expandable.
-  test("select then double-click the SAME node folds + expands (canvas stable)", async ({
+  // Selecting opens the detail overlay without resizing the canvas, so the
+  // same user-picked pixel still holds the node for the second click, which
+  // pins it.
+  test("a second click on the SAME node pins its chain; Esc steps back (canvas stable)", async ({
     page,
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
-      "select+fold nav runs once (md+ dock path)",
+      "select+pin nav runs once (md+ dock path)",
     );
     // Console MUST stay clean across load + select + fold re-renders — the FC1
     // `no program for node type "circle"` crash would surface here (acceptance 3).
@@ -822,16 +829,43 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       invariantBefore,
     );
 
-    // Fold the SAME pixel, then expand the SAME pixel — both must land the node.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
-    await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
-    expect(await hudCount(page, "graph-hidden-count")).toBeGreaterThan(0);
+    const panel = page.getByTestId("node-detail-panel");
+    await expect(panel).toHaveAttribute("data-pinned", "false");
+    await expect(page.getByTestId("graph-pin")).toHaveCount(0);
+
+    // The second click on the SAME pixel pins: the graph shows only the chain
+    // and says how many nodes it hides. A pin hides nothing by fold.
+    await page.mouse.click(foldable.sx, foldable.sy);
+    await expect(panel).toHaveAttribute("data-pinned", "true");
+    await expect(page.getByTestId("graph-pin")).toContainText("hidden off");
+    expect(await hudCount(page, "graph-hidden-count")).toBe(0);
     expect(await livePointInvariant(page, foldable.id)).toEqual(
       invariantBefore,
     );
+
+    // A background click does nothing while pinned. Top-center is empty
+    // canvas at every viewport (see the select test above).
+    await page.mouse.click(rootBox.x + rootBox.width * 0.5, rootBox.y + 6);
+    await expect(panel).toHaveAttribute("data-pinned", "true");
+
+    // Esc steps back once per press: first the pin, then the selection.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("graph-pin")).toHaveCount(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      "selected: none",
+    );
+
+    // Two quick clicks are a first click and a second click: select, then pin.
     await page.mouse.dblclick(foldable.sx, foldable.sy);
-    await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
-    await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+      { timeout: 8_000 },
+    );
+    await expect(panel).toHaveAttribute("data-pinned", "true");
     expect(await livePointInvariant(page, foldable.id)).toEqual(
       invariantBefore,
     );

@@ -9,14 +9,37 @@
 
 import { Fold } from "@/components/ui/fold-bar";
 import { Graph } from "@cosmos.gl/graph";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ConceptPane } from "./ConceptPane";
-import { chainIndexOf, chainMembers, edgeLit, walkChain } from "./chain";
+import {
+  chainIndexOf,
+  chainMembers,
+  dependencyLevels,
+  edgeLit,
+  oneEdgeAway,
+  walkChain,
+} from "./chain";
 import { isPinnedLabel } from "./labelPin";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
 import { graphRendererConfig, sizeDependentForces } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
+import {
+  clickBackground,
+  clickNode,
+  frameBox,
+  type Stage,
+  type StageNav,
+  type StepItem,
+  stageKey,
+} from "./stage";
 import { useGraphStore } from "./store";
 import {
   type GraphColors,
@@ -54,13 +77,11 @@ const FOCUS_DURATION_MS = 500;
 /** The glide back to the ceiling after a pinch ends past it. */
 const CEILING_SNAP_MS = 650;
 const FOCUS_SCALE = 3;
-/** Keeps a mobile single-click from opening the full-screen detail panel before
- * a browser-recognized second click can reach the canvas and fold the node. */
-const CLICK_DISCRIMINATION_MS = 500;
-const MOBILE_DETAIL_QUERY = "(max-width: 767px)";
-/** Same-pixel tolerance for the point a double-click gesture is still aimed at;
- * matches the drift a browser already tolerates within one double-click. */
-const PICK_OWNERSHIP_PX = 8;
+/** Below `md` a pinned info box covers the lower half of the screen. */
+const PHONE_QUERY = "(max-width: 767px)";
+/** Where typing goes: the graph's keys leave these alone. */
+const TYPING_TARGETS =
+  "input, textarea, select, [contenteditable='true'], [role='dialog']";
 /** Bounds the DEV pick seam's real-mouse verification list. */
 const DEV_PICK_CANDIDATE_LIMIT = 12;
 /** Fractions of a point's own pick radius probed for an unoccluded cursor spot. */
@@ -224,6 +245,23 @@ export function applySelectionFocus(
   return focusedPointIndex === undefined ? null : selection;
 }
 
+/** The stage as the store holds it now. */
+function currentStage(): Stage {
+  const { selection, pinned, list } = useGraphStore.getState();
+  return { selection, pinned, list };
+}
+
+/** Writes a stage the click and key rules computed, when it changed. */
+function applyStage(next: Stage): void {
+  const state = useGraphStore.getState();
+  if (
+    next.selection !== state.selection ||
+    next.pinned !== state.pinned ||
+    next.list !== state.list
+  )
+    state.setStage(next);
+}
+
 /** Legend rows shown inline. Matches the palette's separable-colour count, so
  * every named row has its own colour and the remainder shares one grey the
  * "N more kinds" row carries — no colour on the canvas is off the key. */
@@ -303,13 +341,18 @@ export function GraphCanvas({
   const probeRef = useRef<CameraProbe | null>(null);
   const hoveredRef = useRef<string | null>(null);
   const focusedNodeRef = useRef<string | null>(null);
-  const pendingSelectRef = useRef<{ id: string; timer: number } | null>(null);
-  const pointPickRef = useRef<{
-    id: string;
-    x: number;
-    y: number;
-    lastClickAt: number;
-  } | null>(null);
+  /** A node picked from outside while it was off the pinned chain: the camera
+   * goes to it once the pin is dropped and it is drawn. */
+  const pendingFocusRef = useRef<string | null>(null);
+  /** The pinned node the camera last framed, so a pin is framed once. */
+  const framedPinRef = useRef<string | null>(null);
+  /** A node the keys moved to: the camera brings it on screen if it is not. */
+  const revealRef = useRef<string | null>(null);
+  const foldHiddenRef = useRef(fold.hidden);
+  foldHiddenRef.current = fold.hidden;
+  const selectedFoldRef = useRef(selectedFold);
+  selectedFoldRef.current = selectedFold;
+  const keyHintId = useId();
   const settleTimerRef = useRef<number | null>(null);
   const labelLoopRef = useRef<number | null>(null);
   /** True only once a layout run has finished and the view has been refitted.
@@ -330,8 +373,9 @@ export function GraphCanvas({
   const initiallyLoadedInputRef = useRef<CosmosInput | null>(null);
   const devRendererGenerationRef = useRef<number | null>(null);
 
-  const select = useGraphStore((state) => state.select);
   const selection = useGraphStore((state) => state.selection);
+  const pinned = useGraphStore((state) => state.pinned);
+  const list = useGraphStore((state) => state.list);
   // The kind filter is a REDUCTION, so `graph` holds only what survived it and
   // can never account for what it dropped. That count exists ONLY on the wire;
   // reading it here is what keeps the HUD from understating the corpus by six
@@ -345,8 +389,8 @@ export function GraphCanvas({
   const colorsRef = useRef(colors);
   colorsRef.current = colors;
   const input = useMemo(
-    () => toCosmos(graph, fold.hidden, selection, colors),
-    [graph, fold.hidden, selection, colors],
+    () => toCosmos(graph, fold.hidden, selection, colors, pinned),
+    [graph, fold.hidden, selection, colors, pinned],
   );
   inputRef.current = input;
 
@@ -567,49 +611,17 @@ export function GraphCanvas({
         onSimulationEnd: () => {
           settleLayoutRef.current?.();
         },
-        onPointClick: (index, _position, event) => {
+        // Every click counts at once: two quick clicks on a node are a
+        // select and then a pin, never a wait to tell them apart.
+        onPointClick: (index) => {
           const id = inputRef.current?.indexToId[index];
           if (id === undefined) return;
-          pointPickRef.current = {
-            id,
-            x: event.clientX,
-            y: event.clientY,
-            lastClickAt: event.timeStamp,
-          };
-          const needsClickArbitration =
-            window.matchMedia(MOBILE_DETAIL_QUERY).matches;
-          if (!needsClickArbitration) {
-            select(id);
-            if (event.detail === 2) fold.toggle(id);
-            return;
-          }
-          const pending = pendingSelectRef.current;
-          if (event.detail === 2 && pending?.id === id) {
-            window.clearTimeout(pending.timer);
-            pendingSelectRef.current = null;
-            // A narrow-layout double-click is the fold gesture, not a delayed
-            // single selection: mounting the full-screen detail panel here
-            // would block the same-node double-click needed to expand again.
-            fold.toggle(id);
-            return;
-          }
-          if (pending !== null) {
-            window.clearTimeout(pending.timer);
-            pendingSelectRef.current = null;
-          }
-          const timer = window.setTimeout(() => {
-            if (pendingSelectRef.current?.timer !== timer) return;
-            pendingSelectRef.current = null;
-            select(id);
-          }, CLICK_DISCRIMINATION_MS);
-          pendingSelectRef.current = { id, timer };
+          applyStage(
+            clickNode(currentStage(), id, useGraphStore.getState().isDrawn),
+          );
         },
         onBackgroundClick: () => {
-          if (pendingSelectRef.current !== null) {
-            window.clearTimeout(pendingSelectRef.current.timer);
-            pendingSelectRef.current = null;
-          }
-          select(null);
+          applyStage(clickBackground(currentStage()));
         },
         onPointMouseOver: (index) => {
           const id = inputRef.current?.indexToId[index] ?? null;
@@ -626,8 +638,6 @@ export function GraphCanvas({
           probe.userDriven = true;
         },
         onZoom: (event, userDriven) => {
-          // A moved camera detaches the screen pick from its node.
-          if (userDriven) pointPickRef.current = null;
           cameraRef.current = {
             x: event.transform.x,
             y: event.transform.y,
@@ -686,9 +696,10 @@ export function GraphCanvas({
       );
     }
 
-    // Cosmos installs D3's native dblclick zoom on its child canvas. A native
-    // host capture listener blocks that separate event before the canvas target
-    // while leaving both click callbacks, pointer pan, and wheel untouched.
+    // Cosmos installs D3's native dblclick zoom on its child canvas. Two quick
+    // clicks are a select and a pin, so a host capture listener blocks that
+    // separate event before the canvas target while leaving both click
+    // callbacks, pointer pan, and wheel untouched.
     const preventNativeDoubleClick = (event: MouseEvent): void => {
       event.preventDefault();
       event.stopPropagation();
@@ -700,53 +711,6 @@ export function GraphCanvas({
     const removeZoomCeiling = installZoomCeiling(host, () =>
       cosmos.getZoomLevel(),
     );
-
-    const aimedAtPick = (event: MouseEvent): boolean => {
-      const pick = pointPickRef.current;
-      return (
-        pick !== null &&
-        Math.abs(event.clientX - pick.x) <= PICK_OWNERSHIP_PX &&
-        Math.abs(event.clientY - pick.y) <= PICK_OWNERSHIP_PX
-      );
-    };
-
-    // The node inspector opens over the canvas, so the first click of a fold can
-    // put an opaque overlay on the very point the second click needs. The pick
-    // keeps that pixel until the pointer leaves it or the selection moves on:
-    // whatever mounted on top gets no click, and the graph completes the gesture
-    // it started. Without this the fold is a silent no-op for every node under
-    // the panel.
-    const reclaimCoveredClick = (event: MouseEvent): void => {
-      const pick = pointPickRef.current;
-      if (pick === null || host.contains(event.target as Node)) return;
-      if (!aimedAtPick(event)) return;
-      if (useGraphStore.getState().selection !== pick.id) {
-        pointPickRef.current = null;
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      // Browsers reset the click counter when the target changes under the
-      // pointer, so the covered second click cannot be trusted to arrive as
-      // detail 2; the gesture's own timing decides.
-      const repeat =
-        event.detail === 2 ||
-        event.timeStamp - pick.lastClickAt <= CLICK_DISCRIMINATION_MS;
-      // A completed pair closes: a fold and the expand that follows it are two
-      // gestures, and chaining them would toggle twice for one double-click.
-      pick.lastClickAt = repeat ? Number.NEGATIVE_INFINITY : event.timeStamp;
-      if (repeat) fold.toggle(pick.id);
-    };
-
-    // Leaving the pick ends the gesture; otherwise that pixel would stay inert
-    // for clicks the user genuinely aims at the panel.
-    const releasePick = (event: MouseEvent): void => {
-      if (pointPickRef.current !== null && !aimedAtPick(event))
-        pointPickRef.current = null;
-    };
-
-    window.addEventListener("click", reclaimCoveredClick, { capture: true });
-    window.addEventListener("mousemove", releasePick, { capture: true });
 
     cosmosRef.current = cosmos;
     void (async () => {
@@ -788,19 +752,10 @@ export function GraphCanvas({
       focusedNodeRef.current = null;
       cancelCameraProbeFrames();
       probeRef.current = null;
-      if (pendingSelectRef.current !== null) {
-        window.clearTimeout(pendingSelectRef.current.timer);
-        pendingSelectRef.current = null;
-      }
       host.removeEventListener("dblclick", preventNativeDoubleClick, {
         capture: true,
       });
       removeZoomCeiling();
-      window.removeEventListener("click", reclaimCoveredClick, {
-        capture: true,
-      });
-      window.removeEventListener("mousemove", releasePick, { capture: true });
-      pointPickRef.current = null;
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
@@ -834,7 +789,7 @@ export function GraphCanvas({
         cosmos.destroy();
       }
     };
-  }, [cancelCameraProbeFrames, fold.toggle, onReady, select]);
+  }, [cancelCameraProbeFrames, onReady]);
 
   // Fold changes preserve point indices and reload only the projected arrays.
   useEffect(() => {
@@ -893,12 +848,6 @@ export function GraphCanvas({
 
   // Selection is a Cosmos config concern, independent from fold data uploads.
   useEffect(() => {
-    // A search hit, edge-row navigation, or other external selection wins over
-    // any not-yet-committed narrow-layout canvas click.
-    if (pendingSelectRef.current !== null) {
-      window.clearTimeout(pendingSelectRef.current.timer);
-      pendingSelectRef.current = null;
-    }
     focusedNodeRef.current = null;
     const cosmos = cosmosRef.current;
     if (
@@ -909,15 +858,112 @@ export function GraphCanvas({
       return;
     focusedNodeRef.current = applySelectionFocus(cosmos, input, selection);
     paintLabels();
+    const pending = pendingFocusRef.current;
+    const pendingIndex = visiblePointIndex(input, pending);
+    if (pending !== null && pendingIndex !== undefined) {
+      pendingFocusRef.current = null;
+      cosmos.zoomToPointByIndex(
+        pendingIndex,
+        motionMs(FOCUS_DURATION_MS),
+        FOCUS_SCALE,
+        true,
+        false,
+      );
+    }
+    // A key move keeps the zoom and pans only when the node is off screen.
+    const revealed = revealRef.current;
+    const host = hostRef.current;
+    const revealIndex = visiblePointIndex(input, revealed);
+    revealRef.current = null;
+    if (revealIndex !== undefined && host !== null) {
+      const positions = cosmos.getPointPositions();
+      const [x, y] = cosmos.spaceToScreenPosition([
+        positions[revealIndex * 2],
+        positions[revealIndex * 2 + 1],
+      ]);
+      const bounds = host.getBoundingClientRect();
+      if (!(x >= 0 && y >= 0 && x <= bounds.width && y <= bounds.height))
+        cosmos.zoomToPointByIndex(
+          revealIndex,
+          motionMs(FOCUS_DURATION_MS),
+          cosmos.getZoomLevel(),
+          true,
+          false,
+        );
+    }
   }, [input, paintLabels, readyGeneration, selection]);
+
+  // A pin frames its chain, once per pinned node, never past the zoom ceiling.
+  useEffect(() => {
+    if (!input.pinned) {
+      framedPinRef.current = null;
+      return;
+    }
+    const cosmos = cosmosRef.current;
+    const host = hostRef.current;
+    if (
+      !cosmos?.isReady ||
+      !projectionReadyRef.current ||
+      readyGeneration === 0 ||
+      host === null ||
+      framedPinRef.current === selection
+    )
+      return;
+    framedPinRef.current = selection;
+    const positions = cosmos.getPointPositions();
+    const chain: number[] = [];
+    for (let index = 0; index < input.total; index += 1) {
+      if (!(input.pointSizes[index] > 0)) continue;
+      const x = positions[index * 2];
+      const y = positions[index * 2 + 1];
+      if (Number.isFinite(x) && Number.isFinite(y)) chain.push(x, y);
+    }
+    if (chain.length === 0) return;
+    const [ox, oy] = cosmos.spaceToScreenPosition([chain[0], chain[1]]);
+    const [ux] = cosmos.spaceToScreenPosition([chain[0] + 1, chain[1]]);
+    const [, uy] = cosmos.spaceToScreenPosition([chain[0], chain[1] + 1]);
+    const pxPerUnitAtZoom1 = Math.abs(ux - ox) / cosmos.getZoomLevel();
+    if (!(pxPerUnitAtZoom1 > 0) || !Number.isFinite(pxPerUnitAtZoom1)) return;
+    const bounds = host.getBoundingClientRect();
+    const box = frameBox(chain, {
+      width: bounds.width,
+      height: bounds.height,
+      pxPerUnitAtZoom1,
+      maxZoom: MAX_ZOOM,
+      // At phone width the pinned info box covers the lower half, so the
+      // chain is framed into the upper half.
+      reserveBelow: window.matchMedia(PHONE_QUERY).matches
+        ? uy > oy
+          ? 1
+          : -1
+        : 0,
+    });
+    cosmos.fitViewByPointPositions(
+      box,
+      motionMs(FOCUS_DURATION_MS),
+      FIT_PADDING,
+      false,
+    );
+  }, [input, readyGeneration, selection]);
 
   const focusNode = useCallback((id: string): boolean => {
     const cosmos = cosmosRef.current;
     const currentInput = inputRef.current;
-    const index =
-      currentInput === null ? undefined : visiblePointIndex(currentInput, id);
-    if (!cosmos?.isReady || !projectionReadyRef.current || index === undefined)
+    const index = currentInput?.idToIndex.get(id);
+    if (
+      !cosmos?.isReady ||
+      !projectionReadyRef.current ||
+      currentInput === null ||
+      index === undefined
+    )
       return false;
+    if (!(currentInput.pointSizes[index] > 0)) {
+      // A pick off the pinned chain drops the pin, and the point is drawn
+      // with the next projection; a folded node stays off the canvas.
+      if (!currentInput.pinned || foldHiddenRef.current.has(id)) return false;
+      pendingFocusRef.current = id;
+      return true;
+    }
     cosmos.zoomToPointByIndex(
       index,
       motionMs(FOCUS_DURATION_MS),
@@ -927,6 +973,161 @@ export function GraphCanvas({
     );
     return true;
   }, []);
+
+  // The store's pick from outside asks the canvas what it draws: while pinned,
+  // that is the pinned chain.
+  useEffect(() => {
+    const { setDrawnTest } = useGraphStore.getState();
+    setDrawnTest((id) => {
+      const currentInput = inputRef.current;
+      return (
+        currentInput !== null &&
+        visiblePointIndex(currentInput, id) !== undefined
+      );
+    });
+    return () => setDrawnTest(null);
+  }, []);
+
+  // The graph's dependency levels, built on the first key that needs them.
+  const levelsRef = useRef<{
+    graph: HyllaGraph;
+    levels: Int32Array;
+    byLevel: Map<number, string[]>;
+  } | null>(null);
+  const levelsOf = useCallback(() => {
+    if (levelsRef.current?.graph === graph) return levelsRef.current;
+    const index = chainIndexOf(graph);
+    const levels = dependencyLevels(index);
+    const byLevel = new Map<number, string[]>();
+    for (let i = 0; i < index.ids.length; i += 1) {
+      const at = byLevel.get(levels[i]);
+      if (at === undefined) byLevel.set(levels[i], [index.ids[i]]);
+      else at.push(index.ids[i]);
+    }
+    levelsRef.current = { graph, levels, byLevel };
+    return levelsRef.current;
+  }, [graph]);
+
+  // Esc has one owner: this window-level handler. The arrows and Enter act
+  // when the canvas or the list of next steps has focus; Esc, P and F act
+  // anywhere but where the reader is typing.
+  useEffect(() => {
+    const drawn = (id: string): boolean => {
+      const currentInput = inputRef.current;
+      return (
+        currentInput !== null &&
+        visiblePointIndex(currentInput, id) !== undefined
+      );
+    };
+    const where = (
+      ids: readonly string[],
+    ): Map<string, { x: number; y: number }> => {
+      const out = new Map<string, { x: number; y: number }>();
+      const cosmos = cosmosRef.current;
+      const currentInput = inputRef.current;
+      if (!cosmos?.isReady || currentInput === null) return out;
+      const positions = cosmos.getPointPositions();
+      for (const id of ids) {
+        const index = currentInput.idToIndex.get(id);
+        if (index === undefined) continue;
+        const [x, y] = cosmos.spaceToScreenPosition([
+          positions[index * 2],
+          positions[index * 2 + 1],
+        ]);
+        if (Number.isFinite(x) && Number.isFinite(y)) out.set(id, { x, y });
+      }
+      return out;
+    };
+    const nav: StageNav = {
+      step: (id, dir) =>
+        oneEdgeAway(graph, id, dir)
+          .filter((step) => drawn(step.id))
+          .map(
+            (step): StepItem => ({
+              id: step.id,
+              name: graph.getNodeAttribute(step.id, "label"),
+              kind: graph.getNodeAttribute(step.id, "kind"),
+              families: step.families,
+            }),
+          )
+          .sort(
+            (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+          ),
+      level: (id) => {
+        const currentInput = inputRef.current;
+        const index = currentInput?.idToIndex.get(id);
+        return index === undefined || !drawn(id)
+          ? undefined
+          : levelsOf().levels[index];
+      },
+      atLevel: (level) =>
+        (levelsOf().byLevel.get(level) ?? []).filter((id) => drawn(id)),
+      where,
+      // The top of the drawn graph, the highest on screen first.
+      start: () => {
+        const { byLevel } = levelsOf();
+        const top = [...byLevel.keys()].sort((a, b) => b - a);
+        for (const level of top) {
+          const ids = (byLevel.get(level) ?? []).filter((id) => drawn(id));
+          if (ids.length === 0) continue;
+          const at = where(ids);
+          return [...ids].sort(
+            (a, b) =>
+              (at.get(a)?.y ?? 0) - (at.get(b)?.y ?? 0) ||
+              (at.get(a)?.x ?? 0) - (at.get(b)?.x ?? 0),
+          )[0];
+        }
+        return null;
+      },
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey
+      )
+        return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(TYPING_TARGETS)) return;
+      const host = hostRef.current;
+      const inList = target?.closest("[data-stage-list]") != null;
+      const onCanvas =
+        target === null ||
+        target === document.body ||
+        target === document.documentElement ||
+        host?.contains(target) === true;
+      if (event.key === "f" || event.key === "F") {
+        const control = selectedFoldRef.current;
+        if (!control.canFold) return;
+        event.preventDefault();
+        control.toggle();
+        return;
+      }
+      const spatial = event.key === "Enter" || event.key.startsWith("Arrow");
+      if (spatial && !onCanvas && !inList) return;
+      const before = currentStage();
+      const next = stageKey(before, event.key, nav);
+      if (next === null) return;
+      event.preventDefault();
+      if (next.selection !== before.selection)
+        revealRef.current = next.selection;
+      applyStage(next);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [graph, levelsOf]);
+
+  // A list that closes takes focus with it; the canvas gets it back.
+  const hadListRef = useRef(false);
+  useEffect(() => {
+    const had = hadListRef.current;
+    hadListRef.current = list !== null;
+    if (!had || list !== null) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body)
+      hostRef.current?.focus({ preventScroll: true });
+  }, [list]);
 
   useEffect(() => {
     if (import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON !== "true") return;
@@ -1185,7 +1386,15 @@ export function GraphCanvas({
         };
 
         // Emitted links follow the graph's edge order with hidden ends
-        // dropped, so the edge behind each link is found by skipping those.
+        // dropped, and under a pin every link off the pinned chain dropped,
+        // so the edge behind each link is found by skipping those.
+        const pinnedIndex = currentInput.pinned
+          ? visiblePointIndex(currentInput, useGraphStore.getState().selection)
+          : undefined;
+        const pinChain =
+          pinnedIndex === undefined
+            ? null
+            : walkChain(chainIndex, pinnedIndex, hiddenMask);
         let incidentLink: LinkStyleSample | null = null;
         let unrelatedLink: LinkStyleSample | null = null;
         let linkIndex = 0;
@@ -1197,6 +1406,7 @@ export function GraphCanvas({
           const upper = chainIndex.edgeUpper[edgeIndex];
           const lower = chainIndex.edgeLower[edgeIndex];
           if (hiddenMask[upper] === 1 || hiddenMask[lower] === 1) continue;
+          if (pinChain !== null && !edgeLit(pinChain, upper, lower)) continue;
           const color = colorAt(linkColors, linkIndex);
           if (color !== null) {
             if (upper === selectedIndex || lower === selectedIndex) {
@@ -1250,9 +1460,21 @@ export function GraphCanvas({
     <>
       <div
         ref={hostRef}
-        className="absolute inset-0 bg-background"
+        // The canvas is one keyboard-operated region, and a screen reader
+        // passes its keys through.
+        role="application"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the keys act on the canvas only once it has focus
+        tabIndex={0}
+        aria-label="Graph"
+        aria-describedby={keyHintId}
+        className="absolute inset-0 bg-background focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
         data-testid="cosmos-graph"
       />
+      <p id={keyHintId} className="sr-only">
+        Click a node to select it, click it again or press Enter to pin it. Left
+        arrow goes up one edge, right arrow down one edge, up and down arrows
+        stay on the same level. P pins or unpins, F folds, Escape steps back.
+      </p>
       {/* Names ride ABOVE the canvas in the DOM: cosmos.gl draws points and
           links and nothing else (Context7 /cosmosgl/graph, `renderFrame`). */}
       <div
@@ -1366,6 +1588,14 @@ export function GraphCanvas({
                 <p className="truncate" data-testid="graph-selection">
                   selected: {selection ?? "none"}
                 </p>
+                {/* A pin hides what is off its chain; it says so, and how to
+                    bring it back. */}
+                {input.pinned && (
+                  <p data-testid="graph-pin">
+                    pinned: {input.pinnedOutCount} hidden off the chain · Esc
+                    shows them
+                  </p>
+                )}
                 {layingOut && (
                   <p data-testid="graph-layout-state">laying out…</p>
                 )}
@@ -1485,6 +1715,8 @@ export function GraphCanvas({
               disabled={!selectedFold.canFold}
               aria-pressed={selectedFold.isFolded}
               aria-label={selectedFoldLabel(selectedFold.isFolded)}
+              aria-keyshortcuts="F"
+              title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
               className="pointer-events-auto hidden self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60 md:block"
               data-testid="graph-fold-selected"
             >

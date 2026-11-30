@@ -846,3 +846,63 @@ describe("what a label reads", () => {
     expect([...input.pointLabels]).toEqual(names);
   });
 });
+
+describe("toCosmos pin shows only the chain", () => {
+  // A uses B, B uses C, D uses A, and D uses C across the chain; E stands alone.
+  const pinView = view(
+    ["A", "B", "C", "D", "E"].map((id) => node(id)),
+    [
+      edge("A", "B", "depends_on"),
+      edge("B", "C", "depends_on"),
+      edge("D", "A", "depends_on"),
+      edge("D", "C", "depends_on"),
+    ],
+  );
+
+  it("leaves only chain points with a size above 0", () => {
+    const input = toCosmos(toGraphology(pinView), new Set(), "B", LIGHT, true);
+    for (const id of ["A", "B", "C", "D"])
+      expect(input.pointSizes[pointIndex(input, id)]).toBeGreaterThan(0);
+    const e = pointIndex(input, "E");
+    expect(input.pointSizes[e]).toBe(0);
+    expect(alphaAt(input.pointColors, e)).toBe(0);
+    expect(input.pinned).toBe(true);
+    expect(input.pinnedOutCount).toBe(1);
+    expect(input.hiddenCount).toBe(0);
+    expect(input.visibleCount).toBe(4);
+    expect(input.total).toBe(5);
+  });
+
+  it("emits only the chain's links, never one across it", () => {
+    const input = toCosmos(toGraphology(pinView), new Set(), "B", LIGHT, true);
+    const pairs: string[] = [];
+    for (let l = 0; l < input.linkCount; l += 1)
+      pairs.push(
+        `${input.indexToId[input.links[l * 2]]}>${input.indexToId[input.links[l * 2 + 1]]}`,
+      );
+    expect(pairs.sort()).toEqual(["A>B", "B>C", "D>A"]);
+    expect(input.linkWidths.length).toBe(input.linkCount);
+    expect(input.linkColors.length).toBe(input.linkCount * 4);
+  });
+
+  it("without a pin the same selection only dims", () => {
+    const input = toCosmos(toGraphology(pinView), new Set(), "B", LIGHT, false);
+    expect(input.pinned).toBe(false);
+    expect(input.pinnedOutCount).toBe(0);
+    expect(input.pointSizes[pointIndex(input, "E")]).toBeGreaterThan(0);
+    expect(input.linkCount).toBe(4);
+  });
+
+  it("a pin with nothing visible selected filters nothing", () => {
+    const input = toCosmos(
+      toGraphology(pinView),
+      new Set(["B"]),
+      "B",
+      LIGHT,
+      true,
+    );
+    expect(input.pinned).toBe(false);
+    expect(input.pinnedOutCount).toBe(0);
+    expect(input.visibleCount).toBe(4);
+  });
+});

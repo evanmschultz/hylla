@@ -119,6 +119,38 @@ export function chainIndexOf(graph: HyllaGraph): ChainIndex {
   return index;
 }
 
+/** A node one edge from another, with every edge family that joins them. */
+export interface EdgeStep {
+  readonly id: string;
+  readonly families: readonly EdgeFamily[];
+}
+
+/**
+ * The nodes one edge from `id`: going up, the upper ends of its edges where it
+ * is the lower end; going down, the other way. A node joined by several edges
+ * is listed once, with each family that joins them. Linear in `id`'s degree.
+ */
+export function oneEdgeAway(
+  graph: HyllaGraph,
+  id: string,
+  dir: "up" | "down",
+): EdgeStep[] {
+  const found = new Map<string, EdgeFamily[]>();
+  if (!graph.hasNode(id)) return [];
+  graph.forEachEdge(id, (_edge, attrs, source, target) => {
+    const sourceUp = upperIsSource(attrs.edgeFamily);
+    const upper = sourceUp ? source : target;
+    const lower = sourceUp ? target : source;
+    const other = dir === "up" ? upper : lower;
+    if ((dir === "up" ? lower : upper) !== id || other === id) return;
+    const families = found.get(other);
+    if (families === undefined) found.set(other, [attrs.edgeFamily]);
+    else if (!families.includes(attrs.edgeFamily))
+      families.push(attrs.edgeFamily);
+  });
+  return [...found].map(([other, families]) => ({ id: other, families }));
+}
+
 /** A lit chain: 1 marks a node reached going up, or going down. */
 export interface Chain {
   readonly focus: number;

@@ -11,6 +11,16 @@
  * the shared selected-node fold action because it occludes GraphCanvas; the
  * duplicate canvas action is display-none below `md`.
  *
+ * Pin: a second click on the node pins it, but below `md` the full-screen
+ * panel takes that click, so the panel carries a Pin button. While pinned the
+ * panel below `md` takes only the lower half, with no backdrop: the canvas
+ * frames the pinned chain into the upper half, so the box and the chain are
+ * both in view. At `md`+ the panel already sits fixed at the top right.
+ *
+ * The list of next steps (several nodes one edge away, see `stage.ts`) opens
+ * at the top of the panel. Esc, Enter and the arrows belong to the canvas's
+ * one window-level key handler; a row of the list takes only Space, as a click.
+ *
  * Lifecycle mirrors {@link useGraphData}: an `AbortController` per selection
  * gates post-await store writes (StrictMode double-mount safe — an aborted
  * fetch from a throwaway mount can never land). `scope === null` (pre-
@@ -27,6 +37,7 @@ import {
   type NodeId,
 } from "@/lib/hylla";
 import * as React from "react";
+import { chooseFromList, type StepList, togglePin } from "./stage";
 import { useGraphStore } from "./store";
 import { type SelectedFoldControl, selectedFoldLabel } from "./useFold";
 
@@ -60,6 +71,66 @@ function EdgeRow({ edge, self, onSelect }: EdgeRowProps): React.ReactElement {
   );
 }
 
+/** `code.function_item` → `function item`. */
+function shortKind(kind: string): string {
+  return kind.replace(/^[^.]+\./, "").replace(/_/g, " ");
+}
+
+interface StepListBoxProps {
+  list: StepList;
+  onChoose: (index: number) => void;
+}
+
+/**
+ * The nodes one edge up or down when there are several. The active row has
+ * focus, so a screen reader reads it as the arrows move; the canvas's key
+ * handler moves it, picks it with Enter and closes the list with Esc.
+ */
+function StepListBox({ list, onChoose }: StepListBoxProps): React.ReactElement {
+  const baseId = React.useId();
+  const rows = React.useRef<(HTMLDivElement | null)[]>([]);
+  React.useEffect(() => {
+    rows.current[list.active]?.focus();
+  }, [list.active]);
+  return (
+    <div
+      role="listbox"
+      aria-label={`${list.items.length} nodes one edge ${list.dir}. Up and down arrows move, Enter picks, Escape closes.`}
+      data-stage-list=""
+      data-testid="stage-step-list"
+      className="flex max-h-60 flex-col overflow-y-auto rounded-md border"
+    >
+      {list.items.map((item, index) => (
+        <div
+          key={item.id}
+          id={`${baseId}-${index}`}
+          ref={(el) => {
+            rows.current[index] = el;
+          }}
+          role="option"
+          tabIndex={-1}
+          aria-selected={index === list.active}
+          title={item.id}
+          onClick={() => onChoose(index)}
+          // Enter and the arrows belong to the graph's one key handler; Space
+          // picks the row as a click does.
+          onKeyDown={(event) => {
+            if (event.key !== " ") return;
+            event.preventDefault();
+            onChoose(index);
+          }}
+          className="flex cursor-pointer flex-col px-2 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-accent"
+        >
+          <span className="truncate">{item.name}</span>
+          <span className="truncate text-small text-muted-foreground">
+            {shortKind(item.kind)} · {item.families.join(", ")}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export interface NodeDetailPanelProps {
   /** Injected client (tests pin an HTTP transport); defaults to auto-detect. */
   client?: HyllaClient;
@@ -80,6 +151,13 @@ export function NodeDetailPanel({
   const selection = useGraphStore((s) => s.selection);
   const scope = useGraphStore((s) => s.scope);
   const select = useGraphStore((s) => s.select);
+  const pinned = useGraphStore((s) => s.pinned);
+  const list = useGraphStore((s) => s.list);
+  const setStage = useGraphStore((s) => s.setStage);
+  const pinToggle = React.useCallback(() => {
+    const { selection, pinned, list } = useGraphStore.getState();
+    setStage(togglePin({ selection, pinned, list }));
+  }, [setStage]);
 
   const [detail, setDetail] = React.useState<NodeDetail | null>(null);
   const [status, setStatus] = React.useState<"loading" | "ready" | "error">(
@@ -117,31 +195,25 @@ export function NodeDetailPanel({
     return () => ac.abort();
   }, [selection, scope, client]);
 
-  // Esc closes — only while a selection (i.e. the panel) is actually open.
-  React.useEffect(() => {
-    if (selection === null) return;
-    function onKeyDown(e: KeyboardEvent): void {
-      if (e.key === "Escape") select(null);
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selection, select]);
-
   if (selection === null) return null;
 
   return (
     <>
-      {/* Backdrop: overlay-only (mobile). Docked (`md`+) has none — canvas
-          stays visible + clickable beside the panel. */}
-      <div
-        className="fixed inset-0 z-40 bg-black/30 md:hidden"
-        aria-hidden="true"
-        onClick={() => select(null)}
-      />
+      {/* Backdrop: overlay-only (mobile), and not while pinned, when the
+          pinned chain shows above the panel. Docked (`md`+) has none —
+          canvas stays visible + clickable beside the panel. */}
+      {!pinned && (
+        <div
+          className="fixed inset-0 z-40 bg-black/30 md:hidden"
+          aria-hidden="true"
+          onClick={() => select(null)}
+        />
+      )}
       <section
         aria-label="Node detail"
         data-testid="node-detail-panel"
-        className="fixed inset-y-0 right-0 z-50 flex w-full flex-col gap-3 overflow-y-auto border-l bg-popover p-4 text-body shadow-xl md:static md:z-auto md:w-80 md:shrink-0 md:shadow-none"
+        data-pinned={pinned}
+        className={`fixed right-0 bottom-0 z-50 flex w-full flex-col gap-3 overflow-y-auto bg-popover p-4 text-body shadow-xl md:static md:z-auto md:w-80 md:shrink-0 md:border-t-0 md:border-l md:shadow-none ${pinned ? "top-1/2 border-t" : "top-0 border-l"}`}
       >
         <div className="flex items-center justify-between">
           <h2 data-panel-title="" className="text-panel">
@@ -156,17 +228,49 @@ export function NodeDetailPanel({
             Close
           </button>
         </div>
-        <button
-          type="button"
-          onClick={selectedFold.toggle}
-          disabled={!selectedFold.canFold}
-          aria-pressed={selectedFold.isFolded}
-          aria-label={selectedFoldLabel(selectedFold.isFolded)}
-          className="self-start rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
-          data-testid="node-detail-fold-selected"
-        >
-          {selectedFoldLabel(selectedFold.isFolded)}
-        </button>
+        {list !== null && (
+          <StepListBox
+            list={list}
+            onChoose={(index) => {
+              const { selection, pinned, list } = useGraphStore.getState();
+              setStage(chooseFromList({ selection, pinned, list }, index));
+            }}
+          />
+        )}
+        {pinned && (
+          <p
+            className="text-small text-muted-foreground"
+            data-testid="node-detail-pinned"
+          >
+            Pinned: the graph shows only this chain. Esc or Unpin shows the
+            rest.
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={pinToggle}
+            aria-keyshortcuts="P"
+            title={pinned ? "Unpin (P)" : "Pin (P)"}
+            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+            data-testid="node-detail-pin"
+          >
+            {pinned ? "Unpin" : "Pin"}
+          </button>
+          <button
+            type="button"
+            onClick={selectedFold.toggle}
+            disabled={!selectedFold.canFold}
+            aria-pressed={selectedFold.isFolded}
+            aria-label={selectedFoldLabel(selectedFold.isFolded)}
+            aria-keyshortcuts="F"
+            title={`${selectedFoldLabel(selectedFold.isFolded)} (F)`}
+            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
+            data-testid="node-detail-fold-selected"
+          >
+            {selectedFoldLabel(selectedFold.isFolded)}
+          </button>
+        </div>
 
         {status === "loading" && (
           <div

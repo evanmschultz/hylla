@@ -174,10 +174,14 @@ export interface CosmosInput {
   readonly indexToId: readonly string[];
   /** Total nodes — ALWAYS `graph.order`; equals `pointSizes.length` (no drop). */
   readonly total: number;
-  /** Nodes rendered visibly — EXACT `total − hiddenCount`. */
+  /** Nodes rendered visibly — EXACT `total − hiddenCount − pinnedOutCount`. */
   readonly visibleCount: number;
   /** Nodes rendered size-0 by fold (hidden ⊆ graph nodes). */
   readonly hiddenCount: number;
+  /** Nodes rendered size-0 because a pin shows only its chain; 0 unpinned. */
+  readonly pinnedOutCount: number;
+  /** The pin filter applied: only the chain's points and links are emitted. */
+  readonly pinned: boolean;
   /** Links emitted (both endpoints visible) — `links.length / 2`. */
   readonly linkCount: number;
   /** Every node kind present with its count and canvas colour, commonest
@@ -347,12 +351,16 @@ export function seedPosition(i: number, total: number): [number, number] {
  * @param selection visible selected id whose whole chain (see `chain.ts`) is
  *   lit while every other point and link dims; hidden/absent ids are neutral.
  * @param colors the theme's graph colours; the fallback only when no theme is read.
+ * @param pinned the selection is pinned: points off its chain are rendered
+ *   size-0, as a fold hides them, and only the chain's links are emitted, so the
+ *   labels, the picker and the chain walk see only the chain.
  */
 export function toCosmos(
   graph: HyllaGraph,
   hidden: ReadonlySet<string> = new Set(),
   selection: string | null = null,
   colors: GraphColors = FALLBACK_GRAPH_COLORS,
+  pinned = false,
 ): CosmosInput {
   const total = graph.order;
   const small = total < SMALL_GRAPH;
@@ -413,6 +421,18 @@ export function toCosmos(
           hiddenMask,
         );
   const lit = chain === null ? null : chainMembers(chain);
+  // A pin hides what is off its chain the way a fold hides a subtree: size 0,
+  // index kept, counted.
+  let pinnedOutCount = 0;
+  const isPinned = pinned && lit !== null;
+  if (isPinned) {
+    for (let index = 0; index < total; index += 1) {
+      if (lit[index] === 1 || hiddenMask[index] === 1) continue;
+      hiddenMask[index] = 1;
+      pointSizes[index] = 0;
+      pinnedOutCount += 1;
+    }
+  }
   const offChainAlpha = small
     ? OFF_CHAIN_POINT_ALPHA.small
     : OFF_CHAIN_POINT_ALPHA.large;
@@ -464,7 +484,6 @@ export function toCosmos(
     const t = idToIndex.get(target);
     if (s === undefined || t === undefined) return; // unreachable: endpoints are graph nodes
     if (hiddenMask[s] === 1 || hiddenMask[t] === 1) return;
-    linkIndices.push(s, t);
     const onChain =
       chain !== null &&
       chainIndex !== null &&
@@ -473,6 +492,9 @@ export function toCosmos(
         chainIndex.edgeUpper[edgeIndex],
         chainIndex.edgeLower[edgeIndex],
       );
+    // A pin shows the chain's own links only, never one across it.
+    if (isPinned && !onChain) return;
+    linkIndices.push(s, t);
     linkColorValues.push(
       ...(chain === null ? linkNeutral : onChain ? linkLit : linkOffChain),
     );
@@ -493,8 +515,10 @@ export function toCosmos(
     idToIndex,
     indexToId,
     total,
-    visibleCount: total - hiddenCount,
+    visibleCount: total - hiddenCount - pinnedOutCount,
     hiddenCount,
+    pinnedOutCount,
+    pinned: isPinned,
     linkCount: links.length / 2,
     legend: [...kindCounts]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

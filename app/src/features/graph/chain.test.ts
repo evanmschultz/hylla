@@ -6,6 +6,7 @@ import {
   chainMembers,
   dependencyLevels,
   edgeLit,
+  oneEdgeAway,
   upperIsSource,
   walkChain,
 } from "./chain";
@@ -228,5 +229,43 @@ describe("chain cost on a codebase-sized graph", () => {
     );
     expect(index.edgeUpper.length).toBe(150_000);
     expect(lit).toBeGreaterThan(1);
+  });
+});
+
+describe("oneEdgeAway", () => {
+  // P contains A; A uses B and C; V defines the value of A; A also contains C.
+  const graph = toGraphology(
+    view(
+      ["P", "A", "B", "C", "V"],
+      [
+        edge("P", "A", "contains"),
+        edge("A", "B"),
+        edge("A", "C"),
+        edge("A", "C", "contains"),
+        edge("V", "A", "defines_value_of"),
+      ],
+    ),
+  );
+  const ids = (steps: { id: string }[]) => steps.map((s) => s.id).sort();
+
+  it("goes up to the container and to what needs it", () => {
+    expect(ids(oneEdgeAway(graph, "A", "up"))).toEqual(["P"]);
+    // V defines A's value, so A needs V: V is below A, and A above V.
+    expect(ids(oneEdgeAway(graph, "V", "up"))).toEqual(["A"]);
+  });
+
+  it("goes down to what it contains and what it uses", () => {
+    expect(ids(oneEdgeAway(graph, "A", "down"))).toEqual(["B", "C", "V"]);
+  });
+
+  it("lists a node joined by two edges once, with both families", () => {
+    const c = oneEdgeAway(graph, "A", "down").find((s) => s.id === "C");
+    expect([...(c?.families ?? [])].sort()).toEqual(["contains", "depends_on"]);
+  });
+
+  it("finds nothing past the ends and for an unknown id", () => {
+    expect(oneEdgeAway(graph, "P", "up")).toEqual([]);
+    expect(oneEdgeAway(graph, "B", "down")).toEqual([]);
+    expect(oneEdgeAway(graph, "nope", "up")).toEqual([]);
   });
 });
