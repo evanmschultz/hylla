@@ -371,11 +371,13 @@ and runs only what it selects.
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
   `the_push_gate_runs_the_rust_tests_once` holds the map to the no-repeat rule.
-- **A front-end-only change still runs real-app and e2e (DL-591 item 3).** DL-591 item 3 also
-  asks that such a change compile no Rust, by running both tiers on the base's shared prebuilt
-  binaries. **The recipe does not do that today.** The tooling that built and served those shared
-  binaries is gone, so both tiers build their backend from this checkout, in the gate's own build
-  dirs, for every change. A Rust build is slower, never less true: it tests this head's backend.
+- **A front-end-only change runs e2e, and real-app only when it reaches native code.** The map
+  selects real-app for a changed front-end file whose text reaches native code (Tauri, the
+  bridge, a window, the clipboard, drag and drop) now or at the base, or that a real-app spec
+  imports (`ts_imports::real_app_reads`). Every other front-end file is judged by vitest and
+  the browser tier. Both tiers build their
+  backend from this checkout, in the gate's own build dirs: a Rust build is slower, never less
+  true, since it tests this head's backend.
   `cargo xtask gate-plan --backend --path <p>...` still answers whether a change set could run on
   prebuilt binaries (`prebuilt_backend` in `xtask/src/gate_map.rs`).
 - **Why the build is workspace-wide:** cargo unifies features over the selected packages only, so
@@ -684,9 +686,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
-# DL-591 item 3 asks that a front-end-only change run real-app and e2e on the base's prebuilt
-# binaries and compile no Rust. Nothing builds those shared binaries now, so both tiers always
-# build this checkout's backend: slower for such a change, and it tests this head's own backend.
+# Real-app and e2e always build this checkout's backend: slower for a front-end-only change,
+# and it tests this head's own backend.
 GATE_REALAPP_FILTER='test(real_app_files) | binary(=real_app_card_text) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_search_setup) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) & not test(=real_app_quit_at_once_keeps_a_burst_of_stored_writes) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
 if runs real-app; then
   export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"

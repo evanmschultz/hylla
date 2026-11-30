@@ -1,6 +1,6 @@
 //! The Markdown an agent home carries. An agent needs the rules, not where they came from, so
-//! these renderers drop every rule's id and source; the full renderers in
-//! [`crate::constitution`] keep them for the tracked files.
+//! these renderers drop every rule's id; the full renderers in [`crate::constitution`] keep it
+//! for the installed files. No renderer prints a rule's source.
 
 use crate::constitution::{Constitution, Document, Rule, Skill};
 

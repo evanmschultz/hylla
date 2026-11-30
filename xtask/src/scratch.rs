@@ -25,6 +25,12 @@ pub fn root() -> Result<PathBuf> {
     )
 }
 
+/// The declared scratch root, or `None` when the declaration refuses: for report-only callers
+/// that skip what they cannot measure.
+pub fn declared_root() -> Option<PathBuf> {
+    root().ok()
+}
+
 /// The scratch root `raw` declares, under the mount setting `require_mount`.
 ///
 /// # Errors
