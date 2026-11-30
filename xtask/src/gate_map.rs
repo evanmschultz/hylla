@@ -153,7 +153,7 @@ impl Project {
 pub const REAL_PROGRAMS_PROJECT: &str = "real-programs";
 /// The variable that makes [`REAL_PROGRAMS_PROJECT`] exist. A rerun of one of its tests keeps the
 /// step's environment, so it finds the test in this project.
-pub const REAL_PROGRAMS_ENV: &str = "HYLLA_VITEST_REAL_PROGRAMS";
+pub const REAL_PROGRAMS_ENV: &str = "XTASK_VITEST_REAL_PROGRAMS";
 
 /// vitest's arguments, from `app/`, for the real-programs run.
 pub fn vitest_real_programs_args() -> Vec<String> {

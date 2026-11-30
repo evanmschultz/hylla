@@ -618,7 +618,7 @@ runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 runs frontend-static && step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-static
 if runs vitest-app; then
   [ ${#GATE_VITEST_APP[@]} -eq 0 ] || step vitest-app env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_APP[@]}"
-  [ ${#GATE_VITEST_REAL_PROGRAMS[@]} -eq 0 ] || step vitest-real-programs env HYLLA_VITEST_REAL_PROGRAMS=1 CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-real-programs --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_REAL_PROGRAMS[@]}"
+  [ ${#GATE_VITEST_REAL_PROGRAMS[@]} -eq 0 ] || step vitest-real-programs env XTASK_VITEST_REAL_PROGRAMS=1 CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-real-programs --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_REAL_PROGRAMS[@]}"
 fi
 runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-mobile --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_MOBILE[@]}"
 
@@ -871,7 +871,7 @@ Local properties that need care:
   - Under `ci-job changed`, each project runs what the map's plan says for it: nothing, the
     recipe's `vitest related --run` over the changed files, or the whole suite.
     `ci-job frontend-unit` and `all` run both suites whole.
-  - Last comes the app's real-programs run: `HYLLA_VITEST_REAL_PROGRAMS=1 vitest run
+  - Last comes the app's real-programs run: `XTASK_VITEST_REAL_PROGRAMS=1 vitest run
     --allowOnly=false --project=real-programs` in `app/`, on the first shard. Its specs start real
     Node and Playwright programs, so they run alone, on one worker, never beside the unit run's
     workers; the project exists only under that variable. It runs with every whole app suite, and

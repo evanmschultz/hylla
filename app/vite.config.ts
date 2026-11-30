@@ -102,7 +102,7 @@ const PHONE_MARKUP_SPECS = ["src/**/*.phone-markup.test.ts"];
 /**
  * Specs that start real Node and Playwright programs: a Playwright start takes
  * seconds, which a busy unit run stretches past any unit limit. Their project
- * exists only under `HYLLA_VITEST_REAL_PROGRAMS=1`, which the gate sets for
+ * exists only under `XTASK_VITEST_REAL_PROGRAMS=1`, which the gate sets for
  * the one run that runs them alone, after the unit run; the unit run never
  * meets them.
  */
@@ -277,7 +277,7 @@ export default defineConfig(
               } satisfies TestProjectInlineConfiguration,
             ]
           : []),
-        ...(process.env.HYLLA_VITEST_REAL_PROGRAMS === "1"
+        ...(process.env.XTASK_VITEST_REAL_PROGRAMS === "1"
           ? [
               {
                 extends: true,
