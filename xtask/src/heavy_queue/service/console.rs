@@ -177,7 +177,8 @@
 //! ended run, and a record with no spawn, are refused too. The SIGTERM goes once per run while this
 //! service runs: the same act again sends nothing, and after another restart it may be sent again.
 //! No SIGKILL ever follows from this form, and it frees nothing: the scheduler's tick frees the
-//! slot, or lifts the hold, once the group has ended. Each attempt writes an intent line and a
+//! slot, or lifts the hold, once the group has ended; a playwright, knip or vitest run's slot only
+//! `reconcile <run id> attest` frees. Each attempt writes an intent line and a
 //! result line with the readings, whether the SIGTERM was sent and why. A run whose record does
 //! not parse is refused, as every act but the reconcile above refuses it: its state is unknown.
 //!
@@ -223,12 +224,13 @@ use std::io::{BufRead, IsTerminal};
 
 use super::lost_slots::FolderClass;
 use super::*;
-use crate::heavy_queue::command_runner::KeptPipe;
+use crate::heavy_queue::command_runner::{Boundary, KeptPipe};
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::operator_job::{self, StopBy};
 use crate::heavy_queue::store::Mine;
 
 const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-run <run id> attest | \
+                    stop-pid <run id> <pid> attest | \
                     stop-job <run id> [attest] | clear-job <run id> [attest] | \
                     free-lock <lock folder name> attest | help | \
                     quit (drain: admit nothing new, let started runs end, then stop) | \
@@ -294,11 +296,16 @@ pub fn input_is_terminal(input: &impl IsTerminal) -> bool {
     input.is_terminal()
 }
 
-/// Who asks for a command: the operator at this console, or an operator's act over the socket.
+/// Who asks for a command: the operator at this console, an operator's act over the socket, a
+/// lane's `stop` of its own run, or the service itself at the config's `leftover_stop_secs`.
 #[derive(Clone, Copy)]
 pub(super) enum Actor<'a> {
     Console,
     Operator(&'a Asker<'a>),
+    /// A lane's agent, by its checkout; its `holder` is the lane's folder name.
+    Lane(&'a Asker<'a>),
+    /// The scheduler's tick, past `leftover_stop_secs`.
+    Tick,
 }
 
 /// An operator who acts over the socket, as an intent audit line names it.
@@ -317,22 +324,24 @@ impl Actor<'_> {
         match self {
             Actor::Console => "console".to_string(),
             Actor::Operator(asker) => format!("operator:{}", asker.holder),
+            Actor::Lane(asker) => format!("lane:{}", asker.holder),
+            Actor::Tick => "service:leftover_stop_secs".to_string(),
         }
     }
 
     /// The stop a `stop-job` sends for this actor.
     pub(super) fn stop_by(&self) -> StopBy {
         match self {
-            Actor::Console => StopBy::Console,
-            Actor::Operator(_) => StopBy::Operator,
+            Actor::Console | Actor::Tick => StopBy::Console,
+            Actor::Operator(_) | Actor::Lane(_) => StopBy::Operator,
         }
     }
 
     /// The reason a job that waits to start ends with when this actor clears it.
     pub(super) fn job_cleared(&self) -> &'static str {
         match self {
-            Actor::Console => operator_job::JOB_CLEARED,
-            Actor::Operator(_) => operator_job::JOB_CLEARED_BY_OPERATOR,
+            Actor::Console | Actor::Tick => operator_job::JOB_CLEARED,
+            Actor::Operator(_) | Actor::Lane(_) => operator_job::JOB_CLEARED_BY_OPERATOR,
         }
     }
 
@@ -341,8 +350,8 @@ impl Actor<'_> {
     pub(super) fn intent(&self, fields: Value) -> Value {
         let by = json!({ "by": self.by() });
         let who = match self {
-            Actor::Console => by,
-            Actor::Operator(asker) => with(
+            Actor::Console | Actor::Tick => by,
+            Actor::Operator(asker) | Actor::Lane(asker) => with(
                 &by,
                 json!({
                     "reason": asker.reason,
@@ -739,6 +748,33 @@ impl Shared {
                     let freed = shared.free_lock(name, &preview);
                     writeln!(output, "{}", free_lock_line(name, &freed))?;
                 }
+                ["stop-pid", typed, pid, "attest"] => {
+                    let (Some(id), Ok(pid)) = (parse_run_id(typed), pid.parse::<i32>()) else {
+                        writeln!(output, "{typed:?} {pid:?} is not a run id and a pid")?;
+                        continue;
+                    };
+                    let Some(start_us) = shared.shown_start(id, pid) else {
+                        writeln!(
+                            output,
+                            "{id}: pid {pid} is no process the run's view shows now; held names \
+                             the run's processes"
+                        )?;
+                        continue;
+                    };
+                    write!(
+                        output,
+                        "type {pid} again to send it one SIGTERM on your word: "
+                    )?;
+                    output.flush()?;
+                    let again = protocol::read_line(&mut input).ok().flatten();
+                    if again.as_deref().map(str::trim) != Some(pid.to_string().as_str()) {
+                        writeln!(output, "{id}: pid {pid} not confirmed; nothing changed")?;
+                        continue;
+                    }
+                    let named = protocol::PidStart { pid, start_us };
+                    let (_, line) = shared.stop_pid_attest(id, named, Actor::Console);
+                    writeln!(output, "{line}")?;
+                }
                 ["free-lock", typed] => writeln!(
                     output,
                     "free-lock frees a lock folder only on your word: type free-lock {typed} attest"
@@ -785,6 +821,15 @@ impl Shared {
                     .unenforced_text(id)
                     .map(|text| format!("{id} running: {text}")),
             );
+        }
+        // A whole run keeps its slot while processes of it live on after its main program.
+        for &id in inner.settling.keys() {
+            lines.extend(self.settling_text(&inner, id, true).map(|text| {
+                format!(
+                    "{id} running: {text}; an operator's stop-run {id} stops its tracked \
+                     processes, and stop-pid {id} <pid> attest one the token alone found"
+                )
+            }));
         }
         let runs = match inner.store.read_runs() {
             Ok(runs) => runs,
@@ -2230,12 +2275,41 @@ pub(super) fn output_kept(held: Option<&str>) -> bool {
     }
 }
 
+/// Whether run `meta` is one whose processes may leave its group, a `playwright`, `knip` or
+/// `vitest` run ([`Boundary::Run`]), whose kept claim no plain proof here covers. Its owner keeps
+/// its slot until the whole run reads empty, and no proof here reads the whole run, so once its
+/// claim is kept, by a held end or a restart, only the attested reconcile frees it. One kind is
+/// left out: a run that ended cancelled, by any stop, with its slot kept for exactly `cancelled`
+/// ([`run_wide_settled`]). Its owner proved the whole run empty and its output closed before it
+/// ended, and kept the claim only because a cancel never affirms that no work remains, so the
+/// group's proof frees it as it frees a cargo run's.
+pub(super) fn run_wide_claim(meta: &Meta) -> bool {
+    Boundary::of_argv(&meta.argv) == Boundary::Run && !run_wide_settled(meta)
+}
+
+/// Whether run `meta` ended cancelled with nothing but the cancel keeping its slot: its owner
+/// reports such an end only once its whole run read empty and its output closed. A restart's leftover, an owner that failed and every other held reason carry another
+/// text.
+fn run_wide_settled(meta: &Meta) -> bool {
+    meta.interrupted.is_none() && meta.held.as_deref() == Some(fixture::CANCELLED)
+}
+
+/// Why the plain reconcile of run `id`, a [`run_wide_claim`], refuses.
+fn run_wide_refusal(id: RunId) -> String {
+    format!(
+        "it is a playwright, knip or vitest run, whose processes can leave its process group, so \
+         no proof read here covers them; {}",
+        checked_by_hand(id)
+    )
+}
+
 /// Whether ended run `meta`'s claim has the group's plain proof to rest on: it was kept for its
 /// group, with its child, group, start time, slot and lock line recorded, and no other proof.
 /// The runners record a child only once it leads a group of its own, so a recorded group's number
-/// is always its leader's pid.
+/// is always its leader's pid. A [`run_wide_claim`] never has it.
 fn group_proof_applies(meta: &Meta) -> bool {
-    meta.evidence.is_none()
+    !run_wide_claim(meta)
+        && meta.evidence.is_none()
         && group_kept(meta.held.as_deref())
         && spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time)
         && meta.slot.is_some()
@@ -2244,9 +2318,10 @@ fn group_proof_applies(meta: &Meta) -> bool {
 
 /// Whether ended run `meta`'s claim has the output's plain proof to rest on: it was kept because
 /// its output stayed open, with its child, group, start time, slot and lock line recorded, and no
-/// other proof.
+/// other proof. A [`run_wide_claim`] never has it.
 fn output_proof_applies(meta: &Meta) -> bool {
-    meta.evidence.is_none()
+    !run_wide_claim(meta)
+        && meta.evidence.is_none()
         && output_kept(meta.held.as_deref())
         && spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time)
         && meta.slot.is_some()
@@ -2314,6 +2389,9 @@ pub(super) fn assess_claim(
     }
     if attest {
         return assess_attested(shared, inner, meta);
+    }
+    if meta.evidence.is_none() && run_wide_claim(meta) {
+        return Err(run_wide_refusal(meta.id));
     }
     let output = inner.store.output_path(meta.id);
     if meta.evidence.is_none()
@@ -2476,6 +2554,12 @@ fn assess_restarted(
             }),
             attested: true,
         });
+    }
+    if run_wide_claim(meta) {
+        return Err(format!(
+            "a restart found the run {was}; {}",
+            run_wide_refusal(id)
+        ));
     }
     let start_now = child_start_now(shared, meta)?;
     let (Some(pid), Some(pgid), Some(start)) = (meta.child_pid, meta.pgid, meta.child_start_time)
@@ -2873,6 +2957,9 @@ impl<'a> Kept<'a> {
 /// at `output`: a run a restart found spawning or running, or one that ended with its slot kept
 /// for `no-eof` or for its group. `None` for every other claim.
 pub(super) fn kept_of<'a>(inner: &'a Inner, meta: &Meta, output: &'a Path) -> Option<Kept<'a>> {
+    if run_wide_claim(meta) {
+        return None;
+    }
     let held = meta.held.as_deref();
     match meta.interrupted {
         Some(was @ (State::Spawning | State::Running)) => Some(Kept::Restart(was, output)),
@@ -3298,6 +3385,19 @@ fn try_attested_stop(shared: &Shared, inner: &mut Inner, id: RunId, survivor: Su
             survivor.frees(id)
         )
     };
+    // A whole run's claim is never freed by the tick: no proof it reads covers the whole run.
+    let freed = if survivor == Survivor::Run && run_wide_claim(&meta) {
+        format!(
+            "the tick never frees a playwright, knip or vitest run: {} once every process of the \
+             run has ended",
+            survivor.frees(id)
+        )
+    } else {
+        format!(
+            "the tick frees {} once the group has ended",
+            survivor.kept()
+        )
+    };
     match signal {
         Signal::Sent => {
             inner.attested_stops.insert(id);
@@ -3307,8 +3407,7 @@ fn try_attested_stop(shared: &Shared, inner: &mut Inner, id: RunId, survivor: Su
                 line: format!(
                     "{id}: sent group {pgid} one SIGTERM on your word: its leader, pid {pid}, \
                      still had its recorded start time {start}; no SIGKILL follows from this form, \
-                     and nothing is freed here: the tick frees {} once the group has ended",
-                    survivor.kept()
+                     and nothing is freed here: {freed}"
                 ),
                 why: format!("pid {pid} still had its recorded start time {start}"),
                 readings,
