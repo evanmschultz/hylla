@@ -1562,6 +1562,77 @@ mod tests {
         assert_eq!(line, vec![c1.to_string(), c2.to_string()]);
     }
 
+    #[test]
+    fn corrected_date_refuses_a_committer_time_that_is_not_a_number() {
+        use gix::objs::Write as _;
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = empty_tree(&repo);
+        let raw = format!(
+            "tree {tree}\nauthor T <t@t.test> 1 +0000\n\
+             committer T <t@t.test> soon +0000\n\nwordy\n"
+        );
+        let wordy = repo
+            .objects
+            .write_buf(gix::objs::Kind::Commit, raw.as_bytes())
+            .expect("write raw commit");
+        // gix's commit parser refuses such a time, so the read fails at decode,
+        // before the time could be taken as anything.
+        let refused = format!("decode commit {wordy}");
+        let got = corrected_commit_date(&root, &wordy.to_string());
+        assert!(
+            matches!(got, Err(GitError::Command { ref args, .. }) if *args == refused),
+            "a time that is not a number is refused, never defaulted: {got:?}"
+        );
+        let child = commit_at(&repo, 100, &[wordy]);
+        let got = corrected_commit_date(&root, &child.to_string());
+        assert!(
+            matches!(got, Err(GitError::Command { ref args, .. }) if *args == refused),
+            "a descendant's date is refused too: {got:?}"
+        );
+    }
+
+    /// Git's default is to apply `refs/replace/` when `core.useReplaceRefs` is
+    /// absent. With the key absent the hardened open still reads each commit
+    /// as written, so the date does not hang on how gix reads the switch.
+    #[test]
+    fn corrected_date_ignores_replace_refs_with_the_switch_absent() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let c1 = commit_at(&repo, 100, &[]);
+        let c2 = commit_at(&repo, 200, &[c1]);
+        let newer = commit_at(&repo, 5_000, &[]);
+        let replace = root.join(".git").join("refs").join("replace");
+        std::fs::create_dir_all(replace.as_std_path()).expect("refs/replace");
+        std::fs::write(
+            replace.join(c1.to_string()).as_std_path(),
+            format!("{newer}\n"),
+        )
+        .expect("write replace ref");
+        let config = std::fs::read_to_string(root.join(".git").join("config").as_std_path())
+            .expect("read .git/config");
+        assert!(
+            !config.to_ascii_lowercase().contains("usereplacerefs"),
+            "the switch is absent: {config}"
+        );
+        let target = open(&root)
+            .find_reference(format!("refs/replace/{c1}").as_str())
+            .expect("the replace ref is in place")
+            .target()
+            .try_id()
+            .map(ToOwned::to_owned);
+        assert_eq!(target, Some(newer), "c1 is replaced by the newer commit");
+
+        assert_eq!(corrected(&root, c1), 100);
+        assert_eq!(corrected(&root, c2), 200);
+        let line: Vec<String> = first_parent_dates(&root, &c2.to_string())
+            .expect("dates")
+            .into_iter()
+            .map(|d| d.hash)
+            .collect();
+        assert_eq!(line, vec![c1.to_string(), c2.to_string()]);
+    }
+
     /// Histories are deep: 5,000 commits on a thread whose stack would not
     /// hold one frame per commit, each commit read exactly once.
     #[test]
