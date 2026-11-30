@@ -1018,7 +1018,8 @@ impl Harness {
         }
     }
 
-    /// How many ended notices of run `id` its holder's notices hold.
+    /// How many ended notices of run `id` its holder's notices hold. A notice addressed to several
+    /// sessions counts once: its copies ([`EventId::to`]) are left out.
     pub(super) fn ended_notices(&self, holder: &str, id: RunId) -> usize {
         let op = Op::Notices {
             from: self.creds[holder].clone(),
@@ -1027,6 +1028,7 @@ impl Harness {
             Reply::Notices { records } => records
                 .iter()
                 .filter(|r| r.event.run == id && r.event.kind == EventKind::Ended)
+                .filter(|r| !r.event.id.0.contains("/to/"))
                 .count(),
             other => panic!("{holder}: notices gave {other:?}"),
         }

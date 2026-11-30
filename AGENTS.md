@@ -275,7 +275,10 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
 - Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into
   lanes with `lane sync` and removes a lane with `lane release`. `lane cut --for <builder>` records
   the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane.
-  `lane sync --all` merges into every clean lane and exits 3 when it skipped or aborted one. The
+  `lane sync --all` merges into every lane whose uncommitted and untracked files sit at no path
+  main brings, and exits 3 when it skipped or aborted one. `lane land`, after its merge, runs the
+  same sync on every other lane and, when the merge changed `constitutions/hylla.json`, the rules install in the main
+  checkout and each lane it merged into; what is left undone it prints and exits 3. The
   tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
   and git for these itself: where a line below has orch run a `wt` or git command for one of them, read
   "through the tool"; what those lines forbid stays forbidden. Push, pull request and merge stay
