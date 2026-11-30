@@ -1,7 +1,8 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
 //! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits,
-//! `max_run_secs`, `waiting_limit_secs`, `open_files`, `run_env` and the operator tables
+//! `max_run_secs`, `waiting_limit_secs`, `run_warn_secs`, `leftover_warn_secs`,
+//! `leftover_stop_secs`, `operator_warn_secs`, `open_files`, `run_env` and the operator tables
 //! (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is required and no other
 //! key is allowed. No lane is named here: a lane is known by its own worktree folder (see
 //! [`super::facts`]), and its notices go on `lane_notice_card`, to the lane's recorded owner or,
@@ -109,6 +110,42 @@ pub struct Config {
     /// add the key only after the binary swap.
     #[serde(default = "default_waiting_limit_secs")]
     pub waiting_limit_secs: u64,
+    /// How long an ordinary run may run before the service warns its lane's owner and every
+    /// operator, in seconds: [`WARN_SECS_MIN`] to [`WARN_SECS_MAX`], [`DEFAULT_RUN_WARN_SECS`]
+    /// when absent. A warning stops nothing: it is one console line, one audit line and one
+    /// notice, once per run, and the run's lane sees it before each command's output. The four
+    /// warning keys have defaults, so with them no config change is needed at all. A binary
+    /// older than these keys
+    /// refuses a config that names one, as an unknown field: add a key only after the binary
+    /// swap.
+    #[serde(default = "default_run_warn_secs")]
+    pub run_warn_secs: u64,
+    /// How long, after a `playwright`, `knip` or `vitest` run's main program ended, processes of
+    /// the run may still keep its slot before the service warns as `run_warn_secs` does, in
+    /// seconds: [`WARN_SECS_MIN`] to [`WARN_SECS_MAX`], [`DEFAULT_LEFTOVER_WARN_SECS`] when
+    /// absent. Added only after the binary swap, as `run_warn_secs` is.
+    #[serde(default = "default_leftover_warn_secs")]
+    pub leftover_warn_secs: u64,
+    /// How long, after such a run's main program ended, processes of the run may still keep its
+    /// slot before the service stops the run as its lane's `heavy stop` does: each tracked
+    /// process gets one SIGTERM, and one SIGKILL after the grace. A process the token alone
+    /// found is never signalled by it, and an operator job never. [`WARN_SECS_MIN`] to
+    /// [`WARN_SECS_MAX`], [`DEFAULT_LEFTOVER_STOP_SECS`] when absent; `0` turns the stop off,
+    /// and the leftover warning still comes. `None` here is off. Added only after the binary
+    /// swap, as `run_warn_secs` is.
+    #[serde(
+        default = "default_leftover_stop_secs",
+        deserialize_with = "off_or_secs"
+    )]
+    pub leftover_stop_secs: Option<u64>,
+    /// How long an operator job (the gate's round) may run before the service warns its
+    /// operator and every other operator, in seconds: [`WARN_SECS_MIN`] to [`WARN_SECS_MAX`],
+    /// [`DEFAULT_OPERATOR_WARN_SECS`] when absent. Its own number, since a gate round runs
+    /// longer than any lane's run. Warn only: one console line, one audit line and one notice,
+    /// once per job run; no limit of this service stops an operator job for its time. Added
+    /// only after the binary swap, as `run_warn_secs` is.
+    #[serde(default = "default_operator_warn_secs")]
+    pub operator_warn_secs: u64,
     /// The least soft limit on open files every run and operator job starts with:
     /// [`OPEN_FILES_MIN`] to [`OPEN_FILES_MAX`], [`DEFAULT_OPEN_FILES`] when absent. The service
     /// (`heavy serve`) raises its own soft limit to it at start when lower, before anything spawns,
@@ -154,6 +191,25 @@ pub const WAITING_LIMIT_SECS_MIN: u64 = 60;
 /// The longest `waiting_limit_secs` a config may set: one day.
 pub const WAITING_LIMIT_SECS_MAX: u64 = 86_400;
 
+/// The run warning a config that names none gets: 35 minutes. A lane's longest run takes
+/// about 30 minutes, so a run past this one likely has something wrong.
+pub const DEFAULT_RUN_WARN_SECS: u64 = 2_100;
+/// The leftover warning a config that names none gets: five minutes, thirty times the group
+/// bound a cargo run's leftovers get.
+pub const DEFAULT_LEFTOVER_WARN_SECS: u64 = 300;
+/// The leftover stop a config that names none gets: five minutes, the leftover warning's own
+/// time, so leftovers are warned and stopped together.
+pub const DEFAULT_LEFTOVER_STOP_SECS: u64 = 300;
+/// The operator job warning a config that names none gets: 70 minutes. A gate round takes 26
+/// to 65 minutes.
+pub const DEFAULT_OPERATOR_WARN_SECS: u64 = 4_200;
+/// The shortest `run_warn_secs`, `leftover_warn_secs`, `leftover_stop_secs` (but its `0`, which
+/// is off) or `operator_warn_secs` a config may set:
+/// the group bound, past which a run's leftovers are already named in its output.
+pub const WARN_SECS_MIN: u64 = 10;
+/// The longest of those a config may set: one day.
+pub const WARN_SECS_MAX: u64 = 86_400;
+
 /// The open-files limit a config that names none gets: enough for a gate round's tests, which
 /// fail with "Too many open files" under macOS's default soft limit of 256.
 pub const DEFAULT_OPEN_FILES: u64 = 65_536;
@@ -174,6 +230,29 @@ fn default_max_load_1m() -> u32 {
 
 fn default_waiting_limit_secs() -> u64 {
     DEFAULT_WAITING_LIMIT_SECS
+}
+
+fn default_run_warn_secs() -> u64 {
+    DEFAULT_RUN_WARN_SECS
+}
+
+fn default_leftover_warn_secs() -> u64 {
+    DEFAULT_LEFTOVER_WARN_SECS
+}
+
+fn default_leftover_stop_secs() -> Option<u64> {
+    Some(DEFAULT_LEFTOVER_STOP_SECS)
+}
+
+fn default_operator_warn_secs() -> u64 {
+    DEFAULT_OPERATOR_WARN_SECS
+}
+
+/// `leftover_stop_secs` as the config writes it: `0` is off, any other number the seconds,
+/// which [`Config::validate`] then bounds.
+fn off_or_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let secs = u64::deserialize(d)?;
+    Ok((secs != 0).then_some(secs))
 }
 
 fn default_open_files() -> u64 {
@@ -340,6 +419,21 @@ impl Config {
                  {DEFAULT_WAITING_LIMIT_SECS}",
                 self.waiting_limit_secs
             ));
+        }
+        for (key, secs) in [
+            ("run_warn_secs", Some(self.run_warn_secs)),
+            ("leftover_warn_secs", Some(self.leftover_warn_secs)),
+            ("leftover_stop_secs", self.leftover_stop_secs),
+            ("operator_warn_secs", Some(self.operator_warn_secs)),
+        ] {
+            if let Some(secs) = secs
+                && !(WARN_SECS_MIN..=WARN_SECS_MAX).contains(&secs)
+            {
+                return Err(format!(
+                    "has `{key}` {secs}, which is not a whole number from {WARN_SECS_MIN} to \
+                     {WARN_SECS_MAX}"
+                ));
+            }
         }
         if !(OPEN_FILES_MIN..=OPEN_FILES_MAX).contains(&self.open_files) {
             return Err(format!(
@@ -625,6 +719,57 @@ lane_notice_card = "lanes-card"
                 err.contains("`max_run_secs`") && err.contains("60 to 86400"),
                 "{secs}: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn the_warning_keys_default_and_are_refused_outside_10_to_86400() {
+        let config = Config::parse(GOOD).unwrap();
+        assert_eq!(config.run_warn_secs, DEFAULT_RUN_WARN_SECS);
+        assert_eq!(config.leftover_warn_secs, DEFAULT_LEFTOVER_WARN_SECS);
+        assert_eq!(config.leftover_stop_secs, Some(DEFAULT_LEFTOVER_STOP_SECS));
+        assert_eq!(config.operator_warn_secs, DEFAULT_OPERATOR_WARN_SECS);
+        assert_eq!(
+            (
+                DEFAULT_RUN_WARN_SECS,
+                DEFAULT_LEFTOVER_WARN_SECS,
+                DEFAULT_LEFTOVER_STOP_SECS,
+                DEFAULT_OPERATOR_WARN_SECS
+            ),
+            (2_100, 300, 300, 4_200),
+            "35 minutes, 5, 5 and 70"
+        );
+        let off = Config::parse(&format!("leftover_stop_secs = 0\n{GOOD}")).unwrap();
+        assert_eq!(off.leftover_stop_secs, None, "0 turns the stop off");
+        let keys = [
+            "run_warn_secs",
+            "leftover_warn_secs",
+            "leftover_stop_secs",
+            "operator_warn_secs",
+        ];
+        for key in keys {
+            for secs in [10, 600, 86_400] {
+                let set = Config::parse(&format!("{key} = {secs}\n{GOOD}")).unwrap();
+                let got = match key {
+                    "run_warn_secs" => Some(set.run_warn_secs),
+                    "leftover_warn_secs" => Some(set.leftover_warn_secs),
+                    "operator_warn_secs" => Some(set.operator_warn_secs),
+                    _ => set.leftover_stop_secs,
+                };
+                assert_eq!(got, Some(secs), "{key}");
+            }
+            let refused: &[u64] = if key == "leftover_stop_secs" {
+                &[9, 86_401]
+            } else {
+                &[0, 9, 86_401]
+            };
+            for &secs in refused {
+                let err = Config::parse(&format!("{key} = {secs}\n{GOOD}")).unwrap_err();
+                assert!(
+                    err.contains(&format!("`{key}` {secs}")) && err.contains("10 to 86400"),
+                    "{key} {secs}: {err}"
+                );
+            }
         }
     }
 

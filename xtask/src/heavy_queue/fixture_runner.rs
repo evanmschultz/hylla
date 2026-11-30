@@ -2255,13 +2255,20 @@ pub(crate) struct RealSys {
     kq: Arc<Kqueue>,
     decision: Arc<Decision>,
     own: i32,
+    /// The buffer a whole-run sweep reads each process's environment into, kept between reads.
+    env_buf: Vec<u8>,
 }
 
 impl RealSys {
     pub(crate) fn new(kq: Arc<Kqueue>, decision: Arc<Decision>) -> Self {
         // SAFETY: getpid takes no arguments.
         let own = unsafe { libc::getpid() };
-        Self { kq, decision, own }
+        Self {
+            kq,
+            decision,
+            own,
+            env_buf: Vec::new(),
+        }
     }
 }
 
@@ -2452,7 +2459,7 @@ impl Sys for RealSys {
     }
 
     fn has_env(&mut self, pid: i32, entry: &str) -> Result<bool, i32> {
-        run_wide::has_env(pid, entry)
+        run_wide::has_env_into(pid, entry, &mut self.env_buf)
     }
 
     fn program_name(&mut self, pid: i32) -> Result<String, i32> {

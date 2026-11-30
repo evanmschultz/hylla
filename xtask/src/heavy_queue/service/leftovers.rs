@@ -31,7 +31,9 @@
 //!
 //! Never here: a `playwright`, `knip` or `vitest` run whose claim was kept by its end or found
 //! live by a restart, since its processes can leave its group and no proof here reads the whole
-//! run ([`super::console::run_wide_claim`]); a run held as not our child, as an uncertain watch, as
+//! run ([`super::console::run_wide_claim`]). One such run is freed here: one kept for exactly
+//! `cancelled`, whose owner proved its whole run empty and its output closed before it ended,
+//! on the group's proof as for a cargo run. Never here either: a run held as not our child, as an uncertain watch, as
 //! a spawn not recorded, as an owner that failed, as a child the log does not account for or as a
 //! child that did not exit; a
 //! run kept for `no-eof` whose held pipe this service keeps no read end of and that was started

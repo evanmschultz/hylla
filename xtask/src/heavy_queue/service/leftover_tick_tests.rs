@@ -438,6 +438,69 @@ fn a_run_held_group_live_or_cancelled_under_a_live_service_is_freed_once_its_gro
     }
 }
 
+/// Rewrites run `id`'s record to name a playwright run, whose processes can leave its group:
+/// whole, by a rename, so the scheduler's own tick never reads half a record.
+fn as_playwright(h: &Harness, id: RunId) {
+    let path = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .run_dir(id)
+        .join("meta.json");
+    let mut record: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    record["argv"] = json!(["playwright", "test"]);
+    let staged = path.with_extension("json.new");
+    fs::write(&staged, serde_json::to_string(&record).unwrap()).unwrap();
+    fs::rename(&staged, &path).unwrap();
+    assert_eq!(meta(h, id).argv, ["playwright", "test"]);
+}
+
+#[test]
+fn a_playwright_run_that_ended_cancelled_alone_is_freed_by_the_tick_and_one_held_for_more_is_not() {
+    // Its runner ends such a run cancelled alone only once its whole run read empty and its
+    // output closed; any other held reason keeps it for the attested reconcile.
+    type Ending = (&'static str, bool, fn(&Harness, RunId));
+    let ends: [Ending; 2] = [
+        (fixture::CANCELLED, true, |h, id| {
+            h.runner.finish_cancelled(id, Some(0))
+        }),
+        (CANCELLED_GROUP_LIVE, false, |h, id| {
+            h.runner.finish_cancelled_held(id, CANCELLED_GROUP_LIVE);
+        }),
+    ];
+    for (held, frees, end) in ends {
+        let h = ticking();
+        // A member keeps the group listed, so no tick frees it while its record is rewritten.
+        h.processes
+            .state
+            .lock()
+            .unwrap()
+            .groups
+            .insert(PGID, vec![PID + 1]);
+        let (a, a_line) = ended_held(&h, end, held);
+        as_playwright(&h, a);
+        h.processes.state.lock().unwrap().groups.clear();
+        for _ in 0..3 {
+            tick(&h);
+        }
+        if frees {
+            assert_eq!(releases(&h), vec![a_line], "{held}");
+            let freed = events(&h, "leftover-freed");
+            assert_eq!(freed.len(), 1, "{held}: {freed:?}");
+        } else {
+            still_held_and_silent(&h, a);
+            let refused = reconcile(&h, a);
+            assert!(
+                refused.contains("it is a playwright, knip or vitest run"),
+                "{held}: {refused}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_playwright_run_kept_for_its_group_is_never_freed_by_the_tick_or_the_plain_reconcile() {
     let h = ticking();

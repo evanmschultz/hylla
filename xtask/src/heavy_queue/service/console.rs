@@ -230,6 +230,7 @@ use crate::heavy_queue::operator_job::{self, StopBy};
 use crate::heavy_queue::store::Mine;
 
 const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-run <run id> attest | \
+                    stop-pid <run id> <pid> attest | \
                     stop-job <run id> [attest] | clear-job <run id> [attest] | \
                     free-lock <lock folder name> attest | help | \
                     quit (drain: admit nothing new, let started runs end, then stop) | \
@@ -295,11 +296,16 @@ pub fn input_is_terminal(input: &impl IsTerminal) -> bool {
     input.is_terminal()
 }
 
-/// Who asks for a command: the operator at this console, or an operator's act over the socket.
+/// Who asks for a command: the operator at this console, an operator's act over the socket, a
+/// lane's `stop` of its own run, or the service itself at the config's `leftover_stop_secs`.
 #[derive(Clone, Copy)]
 pub(super) enum Actor<'a> {
     Console,
     Operator(&'a Asker<'a>),
+    /// A lane's agent, by its checkout; its `holder` is the lane's folder name.
+    Lane(&'a Asker<'a>),
+    /// The scheduler's tick, past `leftover_stop_secs`.
+    Tick,
 }
 
 /// An operator who acts over the socket, as an intent audit line names it.
@@ -318,22 +324,24 @@ impl Actor<'_> {
         match self {
             Actor::Console => "console".to_string(),
             Actor::Operator(asker) => format!("operator:{}", asker.holder),
+            Actor::Lane(asker) => format!("lane:{}", asker.holder),
+            Actor::Tick => "service:leftover_stop_secs".to_string(),
         }
     }
 
     /// The stop a `stop-job` sends for this actor.
     pub(super) fn stop_by(&self) -> StopBy {
         match self {
-            Actor::Console => StopBy::Console,
-            Actor::Operator(_) => StopBy::Operator,
+            Actor::Console | Actor::Tick => StopBy::Console,
+            Actor::Operator(_) | Actor::Lane(_) => StopBy::Operator,
         }
     }
 
     /// The reason a job that waits to start ends with when this actor clears it.
     pub(super) fn job_cleared(&self) -> &'static str {
         match self {
-            Actor::Console => operator_job::JOB_CLEARED,
-            Actor::Operator(_) => operator_job::JOB_CLEARED_BY_OPERATOR,
+            Actor::Console | Actor::Tick => operator_job::JOB_CLEARED,
+            Actor::Operator(_) | Actor::Lane(_) => operator_job::JOB_CLEARED_BY_OPERATOR,
         }
     }
 
@@ -342,8 +350,8 @@ impl Actor<'_> {
     pub(super) fn intent(&self, fields: Value) -> Value {
         let by = json!({ "by": self.by() });
         let who = match self {
-            Actor::Console => by,
-            Actor::Operator(asker) => with(
+            Actor::Console | Actor::Tick => by,
+            Actor::Operator(asker) | Actor::Lane(asker) => with(
                 &by,
                 json!({
                     "reason": asker.reason,
@@ -740,6 +748,33 @@ impl Shared {
                     let freed = shared.free_lock(name, &preview);
                     writeln!(output, "{}", free_lock_line(name, &freed))?;
                 }
+                ["stop-pid", typed, pid, "attest"] => {
+                    let (Some(id), Ok(pid)) = (parse_run_id(typed), pid.parse::<i32>()) else {
+                        writeln!(output, "{typed:?} {pid:?} is not a run id and a pid")?;
+                        continue;
+                    };
+                    let Some(start_us) = shared.shown_start(id, pid) else {
+                        writeln!(
+                            output,
+                            "{id}: pid {pid} is no process the run's view shows now; held names \
+                             the run's processes"
+                        )?;
+                        continue;
+                    };
+                    write!(
+                        output,
+                        "type {pid} again to send it one SIGTERM on your word: "
+                    )?;
+                    output.flush()?;
+                    let again = protocol::read_line(&mut input).ok().flatten();
+                    if again.as_deref().map(str::trim) != Some(pid.to_string().as_str()) {
+                        writeln!(output, "{id}: pid {pid} not confirmed; nothing changed")?;
+                        continue;
+                    }
+                    let named = protocol::PidStart { pid, start_us };
+                    let (_, line) = shared.stop_pid_attest(id, named, Actor::Console);
+                    writeln!(output, "{line}")?;
+                }
                 ["free-lock", typed] => writeln!(
                     output,
                     "free-lock frees a lock folder only on your word: type free-lock {typed} attest"
@@ -786,6 +821,15 @@ impl Shared {
                     .unenforced_text(id)
                     .map(|text| format!("{id} running: {text}")),
             );
+        }
+        // A whole run keeps its slot while processes of it live on after its main program.
+        for &id in inner.settling.keys() {
+            lines.extend(self.settling_text(&inner, id, true).map(|text| {
+                format!(
+                    "{id} running: {text}; an operator's stop-run {id} stops its tracked \
+                     processes, and stop-pid {id} <pid> attest one the token alone found"
+                )
+            }));
         }
         let runs = match inner.store.read_runs() {
             Ok(runs) => runs,
@@ -2231,12 +2275,23 @@ pub(super) fn output_kept(held: Option<&str>) -> bool {
     }
 }
 
-/// Whether run `meta` is one whose processes may leave its group: a `playwright`, `knip` or
-/// `vitest` run ([`Boundary::Run`]). Its owner keeps its slot until the whole run reads empty,
-/// and no plain proof here reads the whole run, so once its claim is kept, by a held end or a
-/// restart, only the attested reconcile frees it.
+/// Whether run `meta` is one whose processes may leave its group, a `playwright`, `knip` or
+/// `vitest` run ([`Boundary::Run`]), whose kept claim no plain proof here covers. Its owner keeps
+/// its slot until the whole run reads empty, and no proof here reads the whole run, so once its
+/// claim is kept, by a held end or a restart, only the attested reconcile frees it. One kind is
+/// left out: a run that ended cancelled, by any stop, with its slot kept for exactly `cancelled`
+/// ([`run_wide_settled`]). Its owner proved the whole run empty and its output closed before it
+/// ended, and kept the claim only because a cancel never affirms that no work remains, so the
+/// group's proof frees it as it frees a cargo run's.
 pub(super) fn run_wide_claim(meta: &Meta) -> bool {
-    Boundary::of_argv(&meta.argv) == Boundary::Run
+    Boundary::of_argv(&meta.argv) == Boundary::Run && !run_wide_settled(meta)
+}
+
+/// Whether run `meta` ended cancelled with nothing but the cancel keeping its slot: its owner
+/// reports such an end only once its whole run read empty and its output closed. A restart's leftover, an owner that failed and every other held reason carry another
+/// text.
+fn run_wide_settled(meta: &Meta) -> bool {
+    meta.interrupted.is_none() && meta.held.as_deref() == Some(fixture::CANCELLED)
 }
 
 /// Why the plain reconcile of run `id`, a [`run_wide_claim`], refuses.

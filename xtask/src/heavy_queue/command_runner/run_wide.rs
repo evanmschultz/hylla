@@ -28,11 +28,19 @@
 //! ([`SHARED_DAEMONS`]) that serves other runs too neither holds the slot nor is signalled, and
 //! its children are not tracked.
 //!
-//! A stop signals each straggler by its pid alone, never by its group.
+//! A stop signals each straggler by its pid alone, never by its group. A process the token alone
+//! found is signalled only on an operator's attested act ([`RunWide::stop_asked`]): one SIGTERM,
+//! after its start time, its user and its token were read again, and never a SIGKILL.
+//!
+//! What still keeps the slot after the leader's reap is reported as it changes
+//! ([`Settling`]): each process with its pid, program, start and how it was found, so the lane and
+//! the operator can see it and stop it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::super::fixture_runner::Sys;
@@ -49,6 +57,11 @@ pub const SHARED_DAEMONS: &[&str] = &["sccache"];
 
 /// How soon a token sweep that could not read a process is taken again.
 pub(super) const TOKEN_EVERY: Duration = Duration::from_millis(500);
+
+/// How often a token sweep is taken for the view alone, while something other than the tracked
+/// set keeps the slot (the group lists members, or a process holds the output). The first comes
+/// this long after the first such look, so a run that ends at once takes none.
+pub(super) const VIEW_SWEEP_EVERY: Duration = Duration::from_secs(5);
 
 /// The first buffer of a listing of a parent's children, in pids; a full one is read again four
 /// times larger.
@@ -115,9 +128,130 @@ enum Found {
     /// Through proven links from the leader: the run's own, so it may be signalled.
     Edge,
     /// Through the token, a link the scan could not prove, or below such a process: it holds the
-    /// slot and is never signalled.
+    /// slot and is signalled only on an operator's attested act.
     HoldOnly,
 }
+
+/// How a process that still keeps a run's slot was found, as the views show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StragglerKind {
+    /// Through proven links from the leader: a stop signals it.
+    Tracked,
+    /// Through the token or an unproven link: it holds the slot, and no stop signals it.
+    TokenOnly,
+    /// A known shared daemon the run started: it neither holds the slot nor is signalled.
+    Shared,
+}
+
+impl StragglerKind {
+    /// How the views name it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Tracked => "tracked",
+            Self::TokenOnly => "token only",
+            Self::Shared => "shared, left alone",
+        }
+    }
+}
+
+/// One process of a run whose leader was reaped, as the owner last read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Straggler {
+    pub pid: i32,
+    /// Its program's file name, when it could be read.
+    pub program: Option<String>,
+    /// Its start, in microseconds since the epoch.
+    pub start_us: u64,
+    pub kind: StragglerKind,
+}
+
+/// What still keeps a run's slot after its leader's reap, as its owner last read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settling {
+    /// When the leader was reaped, in unix seconds.
+    pub reaped_at: u64,
+    pub stragglers: Vec<Straggler>,
+    /// Whether the run's process group listed empty; `None` when it could not be read whole.
+    pub group_empty: Option<bool>,
+    /// Whether a process still holds the run's held pipe or its output open.
+    pub output_open: bool,
+    /// Why the run's processes could not all be read, when they could not.
+    pub unread: Option<String>,
+}
+
+impl Settling {
+    /// The processes that keep the slot held: all but the shared daemons.
+    pub fn holding(&self) -> usize {
+        self.stragglers
+            .iter()
+            .filter(|s| s.kind != StragglerKind::Shared)
+            .count()
+    }
+
+    /// The view at unix second `now`: how long ago the main program ended, how many processes
+    /// still keep the slot, and, when `detail`, each with its pid, program, age and kind. Without
+    /// `detail` it gives counts only.
+    pub fn text(&self, now: u64, detail: bool) -> String {
+        let ended = format!(
+            "main program ended {} ago",
+            age_text(now.saturating_sub(self.reaped_at))
+        );
+        let holding = self.holding();
+        let mut parts = vec![ended];
+        parts.push(match holding {
+            0 => "no process of the run was found alive".to_string(),
+            1 => "1 process of the run still lives".to_string(),
+            n => format!("{n} processes of the run still live"),
+        });
+        if detail && !self.stragglers.is_empty() {
+            let now_us = now.saturating_mul(1_000_000);
+            let each: Vec<String> = self
+                .stragglers
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{} {} {} ({})",
+                        s.pid,
+                        s.program.as_deref().unwrap_or("?"),
+                        age_text(now_us.saturating_sub(s.start_us) / 1_000_000),
+                        s.kind.word()
+                    )
+                })
+                .collect();
+            let last = parts.len() - 1;
+            parts[last] = format!("{}: {}", parts[last], each.join(", "));
+        }
+        if self.group_empty != Some(true) {
+            parts.push(match self.group_empty {
+                Some(_) => "its process group still lists members".to_string(),
+                None => "its process group cannot be read whole".to_string(),
+            });
+        }
+        if self.output_open {
+            parts.push("a process still holds its output open".to_string());
+        }
+        if let Some(why) = &self.unread {
+            parts.push(format!("its processes cannot all be read ({why})"));
+        }
+        parts.join("; ")
+    }
+}
+
+/// `secs` as a short age: seconds under two minutes, minutes under two hours, then hours.
+pub fn age_text(secs: u64) -> String {
+    match secs {
+        0..120 => format!("{secs}s"),
+        120..7200 => format!("{}m", secs / 60),
+        _ => format!("{}h", secs / 3600),
+    }
+}
+
+/// One operator's attested ask to stop a process of the run that the token alone found: its pid
+/// and the start, in microseconds since the epoch, it was shown with.
+pub(crate) type PidAsk = (i32, u64);
+
+/// The asks the owner of a run takes at its next look ([`RunWide::stop_asked`]).
+pub(crate) type PidAsks = Arc<Mutex<Vec<PidAsk>>>;
 
 #[derive(Debug, Clone, Copy)]
 struct Member {
@@ -166,9 +300,19 @@ pub(crate) struct RunWide {
     /// `RUN_TOKEN_ENV=<value>`, as the environment carries it.
     entry: String,
     members: BTreeMap<i32, Member>,
+    /// Each member's program file name, as last read: a view names it, and a shared daemon is
+    /// known by it.
+    names: BTreeMap<i32, String>,
+    /// The operator's attested asks to stop a process the token alone found.
+    asks: PidAsks,
+    /// Set by the service's stop at `leftover_stop_secs` ([`Self::leftovers_asked`]).
+    leftovers: Arc<AtomicBool>,
     /// The last sweep that could not read a process, so the next waits [`TOKEN_EVERY`].
     unread_sweep: Option<(Instant, Look)>,
     token_every: Duration,
+    /// When the last sweep for the view alone was taken, or the first look that could take one.
+    view_sweep: Option<Instant>,
+    view_every: Duration,
     /// The SIGTERMs and SIGKILLs sent to processes outside the leader's own signals.
     pub(crate) terms: u32,
     pub(crate) kills: u32,
@@ -208,17 +352,46 @@ impl RunWide {
             own_pgrp: own.1,
             entry: format!("{RUN_TOKEN_ENV}={token}"),
             members,
+            names: BTreeMap::new(),
+            asks: PidAsks::default(),
+            leftovers: Arc::default(),
             unread_sweep: None,
             token_every: TOKEN_EVERY,
+            view_sweep: None,
+            view_every: VIEW_SWEEP_EVERY,
             terms: 0,
             kills: 0,
         }
+    }
+
+    /// This run with `asks` as the handle its operator's attested asks come through.
+    pub(crate) fn with_asks(mut self, asks: PidAsks) -> Self {
+        self.asks = asks;
+        self
+    }
+
+    /// This run with `leftovers` as the flag the service's stop at `leftover_stop_secs` sets.
+    pub(crate) fn with_leftovers(mut self, leftovers: Arc<AtomicBool>) -> Self {
+        self.leftovers = leftovers;
+        self
+    }
+
+    /// Whether the service asked to stop what this run left running after its leader's reap.
+    pub(crate) fn leftovers_asked(&self) -> bool {
+        self.leftovers.load(Ordering::SeqCst)
     }
 
     /// Another wait between sweeps that could not read, so a test need not wait.
     #[cfg(test)]
     pub(super) fn with_token_every(mut self, every: Duration) -> Self {
         self.token_every = every;
+        self
+    }
+
+    /// Another wait between sweeps for the view alone, so a test need not wait.
+    #[cfg(test)]
+    pub(super) fn with_view_every(mut self, every: Duration) -> Self {
+        self.view_every = every;
         self
     }
 
@@ -231,12 +404,15 @@ impl RunWide {
         for pid in pids {
             match self.still(sys, pid) {
                 Ok(true) => {
-                    if names && let Some(member) = self.members.get_mut(&pid) {
-                        member.shared = member.shared || is_shared(sys, pid);
+                    if names
+                        && self.read_shared(sys, pid)
+                        && let Some(member) = self.members.get_mut(&pid)
+                    {
+                        member.shared = true;
                     }
                 }
                 Ok(false) => {
-                    self.members.remove(&pid);
+                    self.leave(pid);
                 }
                 Err(why) => {
                     unread.get_or_insert(why);
@@ -291,7 +467,7 @@ impl RunWide {
                 } else {
                     Found::HoldOnly
                 };
-                let shared = is_shared(sys, kid);
+                let shared = self.read_shared(sys, kid);
                 self.members.insert(
                     kid,
                     Member {
@@ -316,13 +492,33 @@ impl RunWide {
     }
 
     /// One look at the whole run once its leader was reaped: the tracked set read again, and,
-    /// when it and the run's group read empty (`group_empty`), a sweep for the token. A sweep
-    /// that could not read a process is taken again only [`TOKEN_EVERY`] later; until then its
-    /// reading stands.
-    pub(crate) fn look(&mut self, sys: &mut dyn Sys, group_empty: bool, now: Instant) -> Look {
+    /// when it reads empty, a sweep for the token. When nothing else keeps the slot
+    /// (`sweep_ready`: the run's group lists empty and no process holds its output), the sweep
+    /// is taken now, so the last sweep comes right before the release; a sweep that could not
+    /// read a process is taken again only [`TOKEN_EVERY`] later, and until then its reading
+    /// stands. While something else keeps the slot, a sweep is taken for the view alone, the
+    /// first [`VIEW_SWEEP_EVERY`] after the first such look and then once each
+    /// [`VIEW_SWEEP_EVERY`]: so a process with the token that holds the output, out of the
+    /// group, is named and can be stopped, and the table is not swept every `GROUP_POLL`.
+    ///
+    pub(crate) fn look(&mut self, sys: &mut dyn Sys, sweep_ready: bool, now: Instant) -> Look {
         let tracked = self.scan(sys, true);
-        if tracked != Look::Empty || !group_empty {
+        if tracked != Look::Empty {
             return tracked;
+        }
+        if !sweep_ready {
+            let due = match self.view_sweep {
+                None => {
+                    self.view_sweep = Some(now);
+                    false
+                }
+                Some(at) => at.checked_add(self.view_every).is_none_or(|due| now >= due),
+            };
+            if !due {
+                return tracked;
+            }
+            self.view_sweep = Some(now);
+            return self.sweep(sys);
         }
         if let Some((at, last)) = &self.unread_sweep
             && at
@@ -341,11 +537,14 @@ impl RunWide {
     ///
     /// One listing is not enough: a process read as gone may have forked between the listing and
     /// its read, and its child is in no listing yet. So the listing is taken again, and each
-    /// process in it not read before (by pid and start time) is read, until a listing shows none
-    /// such. Every process alive at the end of the sweep then was in that last listing, or
-    /// descends from one in it that was read alive, so a token it carries was read too. A sweep
-    /// whose listings still changed after [`SWEEP_LISTINGS`] listings reads as unread, and is
-    /// taken again [`TOKEN_EVERY`] later.
+    /// process in it not read before (by pid and start time) is read, until a listing shows no
+    /// change: a process read as gone, or a new process whose parent this sweep did not read
+    /// alive. A new child of a process read alive is read, but is no change: it descends from one
+    /// read alive. Every process alive at the end of the sweep then was in that last listing, or
+    /// descends from one in it that was read alive, so a token it carries was read too. So a
+    /// busy process table, whose live processes start children all the time, still lets a sweep
+    /// end. A sweep whose listings still changed after [`SWEEP_LISTINGS`] listings reads as
+    /// unread, and is taken again [`TOKEN_EVERY`] later.
     fn sweep(&mut self, sys: &mut dyn Sys) -> Look {
         let mut read: BTreeMap<i32, Option<u64>> = BTreeMap::new();
         let mut unread: Option<String> = None;
@@ -379,13 +578,15 @@ impl RunWide {
                 if read.insert(pid, Some(proc.start)) == Some(Some(proc.start)) {
                     continue;
                 }
-                fresh = true;
+                let parent_alive = matches!(read.get(&proc.ppid), Some(Some(_)))
+                    || self.members.contains_key(&proc.ppid);
+                fresh |= proc.ppid <= 1 || !parent_alive;
                 if proc.zombie || proc.start < self.since {
                     continue;
                 }
                 match sys.has_env(pid, &self.entry) {
                     Ok(true) => {
-                        let shared = is_shared(sys, pid);
+                        let shared = self.read_shared(sys, pid);
                         self.members.insert(
                             pid,
                             Member {
@@ -519,7 +720,7 @@ impl RunWide {
                     member.killed = true;
                 }
             }
-            let tried = self.proven(sys, pid, &member).and_then(|()| {
+            let tried = self.proven(sys, pid, &member).and_then(|_| {
                 sys.signal_straggler(pid, signal)
                     .map_err(|e| format!("the send failed with errno {e}"))
             });
@@ -544,27 +745,137 @@ impl RunWide {
     }
 
     /// The proof a signal to member `pid` stands on, read now: it still shows the start time it
-    /// joined with, belongs to this user, is no zombie, is neither pid 1 nor this process, and is
-    /// not in this process's group. The signal then goes to the pid alone, never its group: a group
-    /// a member leads may hold processes no scan proved the run's, a shared daemon among them.
-    fn proven(&self, sys: &mut dyn Sys, pid: i32, member: &Member) -> Result<(), String> {
+    /// joined with, belongs to this user, is no zombie, is neither pid 1 nor this process, is not
+    /// in this process's group, and its program is no shared daemon. A member that joined between
+    /// a fork and the exec of a shared daemon is known as one here, so it is marked shared and
+    /// never signalled. The signal then goes to the pid alone, never its group: a group a member
+    /// leads may hold processes no scan proved the run's, a shared daemon among them.
+    fn proven(&mut self, sys: &mut dyn Sys, pid: i32, member: &Member) -> Result<RunProc, String> {
         if pid <= 1 || pid == self.own {
             return Err("it is pid 1 or this process".to_string());
         }
-        match sys.run_proc(pid) {
+        let proc = match sys.run_proc(pid) {
             Ok(proc)
                 if proc.start == member.start
                     && proc.uid == self.uid
                     && !proc.zombie
                     && proc.pgid != self.own_pgrp =>
             {
-                Ok(())
+                proc
             }
             Ok(_) => {
-                Err("its start time, its user or its group changed, or it is a zombie".to_string())
+                return Err(
+                    "its start time, its user or its group changed, or it is a zombie".to_string(),
+                );
             }
-            Err(e) => Err(format!("it cannot be read (errno {e})")),
+            Err(e) => return Err(format!("it cannot be read (errno {e})")),
+        };
+        if self.read_shared(sys, pid) {
+            if let Some(member) = self.members.get_mut(&pid) {
+                member.shared = true;
+            }
+            return Err("its program is a shared daemon that serves other runs too".to_string());
         }
+        Ok(proc)
+    }
+
+    /// Takes the operator's attested asks ([`Self::asks`]): each process the token alone found
+    /// that still shows the start it was shown with gets one SIGTERM, to its pid alone, once its
+    /// readings hold right before the send: the same start, this user, no zombie, started at or
+    /// after the leader, neither pid 1, this process nor in its group, no shared daemon, and its
+    /// environment still holds this run's token. Never a SIGKILL. `say` hears one line for each
+    /// ask.
+    pub(crate) fn stop_asked(&mut self, sys: &mut dyn Sys, say: &mut dyn FnMut(String)) {
+        let asked: Vec<PidAsk> =
+            std::mem::take(&mut *self.asks.lock().unwrap_or_else(PoisonError::into_inner));
+        for (pid, start) in asked {
+            let tried = self.prove_asked(sys, pid, start).and_then(|()| {
+                if let Some(member) = self.members.get_mut(&pid) {
+                    member.termed = Some(Instant::now());
+                }
+                sys.signal_straggler(pid, libc::SIGTERM)
+                    .map_err(|e| format!("the send failed with errno {e}"))
+            });
+            let line = match tried {
+                Ok(()) => {
+                    self.terms += 1;
+                    format!(
+                        "[heavy queue: an operator's attested stop sent SIGTERM to pid {pid}, a \
+                         process of the run the token alone found; no SIGKILL follows]\n"
+                    )
+                }
+                Err(why) => format!(
+                    "[heavy queue: an operator's attested stop sent no SIGTERM to pid {pid}: \
+                     {why}]\n"
+                ),
+            };
+            say(line);
+        }
+    }
+
+    /// Why ask `(pid, start)` may not be sent, or nothing when it may: see [`Self::stop_asked`].
+    fn prove_asked(&mut self, sys: &mut dyn Sys, pid: i32, start: u64) -> Result<(), String> {
+        let Some(member) = self.members.get(&pid).copied() else {
+            return Err("it is no process of this run".to_string());
+        };
+        if member.found != Found::HoldOnly {
+            return Err("it is a tracked process; a stop of the run signals it".to_string());
+        }
+        if member.start != start {
+            return Err("its start time is not the one it was shown with".to_string());
+        }
+        if member.termed.is_some() {
+            return Err("it already had its one SIGTERM".to_string());
+        }
+        let proc = self.proven(sys, pid, &member)?;
+        if proc.start < self.since {
+            return Err("it started before the run's leader".to_string());
+        }
+        match sys.has_env(pid, &self.entry) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("its environment no longer holds this run's token".to_string()),
+            Err(e) => Err(format!("its environment cannot be read (errno {e})")),
+        }
+    }
+
+    /// Every member but the leader, as a view shows it, from what the last scan read.
+    pub(crate) fn kept(&self) -> Vec<Straggler> {
+        self.members
+            .iter()
+            .filter(|(pid, _)| **pid != self.leader)
+            .map(|(pid, member)| Straggler {
+                pid: *pid,
+                program: self.names.get(pid).cloned(),
+                start_us: member.start,
+                kind: match (member.shared, member.found) {
+                    (true, _) => StragglerKind::Shared,
+                    (false, Found::Edge) => StragglerKind::Tracked,
+                    (false, Found::HoldOnly) => StragglerKind::TokenOnly,
+                },
+            })
+            .collect()
+    }
+
+    /// Reads `pid`'s program name again and keeps it; whether it is a known shared daemon. A
+    /// program that cannot be read is not one, so it holds the slot.
+    fn read_shared(&mut self, sys: &mut dyn Sys, pid: i32) -> bool {
+        match sys.program_name(pid) {
+            Ok(name) => {
+                let shared = SHARED_DAEMONS.contains(&name.as_str());
+                self.names.insert(pid, name);
+                shared
+            }
+            Err(_) => {
+                self.names.remove(&pid);
+                false
+            }
+        }
+    }
+
+    /// Member `pid` left: its pid may be another process's from now on.
+    fn leave(&mut self, pid: i32) {
+        self.members.remove(&pid);
+        self.names.remove(&pid);
     }
 
     /// The pids of the tracked set, for a test.
@@ -572,13 +883,6 @@ impl RunWide {
     pub(super) fn tracked(&self) -> Vec<i32> {
         self.members.keys().copied().collect()
     }
-}
-
-/// Whether `pid`'s program is a known shared daemon. A program that cannot be read is not one, so
-/// it holds the slot.
-fn is_shared(sys: &mut dyn Sys, pid: i32) -> bool {
-    sys.program_name(pid)
-        .is_ok_and(|name| SHARED_DAEMONS.contains(&name.as_str()))
 }
 
 /// One listing read whole through `read`, from a buffer of `start` pids that grows four times
@@ -681,8 +985,15 @@ pub(crate) fn run_proc(pid: i32) -> Result<RunProc, i32> {
 }
 
 /// Whether the environment of `pid` holds `entry` (`KEY=value`) exactly, read through
-/// `sysctl(KERN_PROCARGS2)`.
+/// `sysctl(KERN_PROCARGS2)` into a buffer of its own.
+#[cfg(test)]
 pub(crate) fn has_env(pid: i32, entry: &str) -> Result<bool, i32> {
+    has_env_into(pid, entry, &mut Vec::new())
+}
+
+/// [`has_env`] into `buf`, which the caller keeps for its next read: a sweep reads many
+/// processes, each up to the kernel's argument maximum.
+pub(crate) fn has_env_into(pid: i32, entry: &str, buf: &mut Vec<u8>) -> Result<bool, i32> {
     let mut argmax: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>();
     let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
@@ -700,7 +1011,8 @@ pub(crate) fn has_env(pid: i32, entry: &str) -> Result<bool, i32> {
     if read != 0 {
         return Err(errno());
     }
-    let mut buf = vec![0u8; usize::try_from(argmax).map_err(|_| libc::EIO)?];
+    // Kept at its full size, so a read after the first neither allocates nor clears it.
+    buf.resize(usize::try_from(argmax).map_err(|_| libc::EIO)?, 0);
     let mut len = buf.len();
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     // SAFETY: a three-word name and a live buffer whose length `len` gives.
@@ -717,8 +1029,8 @@ pub(crate) fn has_env(pid: i32, entry: &str) -> Result<bool, i32> {
     if read != 0 {
         return Err(errno());
     }
-    buf.truncate(len);
-    env_holds(&buf, entry.as_bytes()).ok_or(libc::EIO)
+    let read = buf.get(..len).ok_or(libc::EIO)?;
+    env_holds(read, entry.as_bytes()).ok_or(libc::EIO)
 }
 
 /// Whether the environment in `args`, a `KERN_PROCARGS2` reading, holds `entry` exactly: the
@@ -811,6 +1123,9 @@ pub(super) mod tests {
         forks_on_read: Option<(i32, i32, RunProc)>,
         /// Each listing of the user's processes finds one more process of this user, with no token.
         new_each_listing: bool,
+        /// Each listing of the user's processes finds one more child of this process, with no
+        /// token: a busy table whose live processes start children all the time.
+        new_child_each_listing: Option<i32>,
         /// Listings of children or of the user's processes asked of it.
         pub(in crate::heavy_queue::command_runner) listings: usize,
         pub(in crate::heavy_queue::command_runner) decision: Decision,
@@ -901,6 +1216,10 @@ pub(super) mod tests {
             if self.new_each_listing {
                 let pid = 5000 + i32::try_from(self.listings).unwrap();
                 self.procs.insert(pid, proc(1, pid, 50));
+            }
+            if let Some(parent) = self.new_child_each_listing {
+                let pid = 6000 + i32::try_from(self.listings).unwrap();
+                self.procs.insert(pid, proc(parent, parent, 60));
             }
             Ok(self
                 .procs
@@ -1278,6 +1597,235 @@ pub(super) mod tests {
         );
         table.new_each_listing = false;
         assert_eq!(run.look(&mut table, true, Instant::now()), Look::Empty);
+    }
+
+    #[test]
+    fn a_sweep_over_a_busy_table_whose_live_processes_start_children_still_ends() {
+        let (mut table, mut run) = leader_alone();
+        table.procs.remove(&LEADER);
+        // A process of this user, older than the run, whose children come and go all the time.
+        table.procs.insert(1500, proc(1, 1500, 5));
+        table.new_child_each_listing = Some(1500);
+        assert_eq!(run.look(&mut table, true, Instant::now()), Look::Empty);
+        assert!(table.listings <= 3, "{} listings", table.listings);
+    }
+
+    #[test]
+    fn a_look_takes_no_sweep_while_something_else_keeps_the_slot_and_sweeps_once_it_lets_go() {
+        let (mut table, mut run) = leader_alone();
+        table.procs.remove(&LEADER);
+        table.procs.insert(2000, proc(1, 2000, 20));
+        table.tokens.insert(2000);
+        let before = table.listings;
+        let now = Instant::now();
+        for _ in 0..3 {
+            assert_eq!(run.look(&mut table, false, now), Look::Empty);
+        }
+        assert_eq!(table.listings, before, "no sweep while the output is held");
+        assert_eq!(run.look(&mut table, true, now), Look::Live(vec![2000]));
+    }
+
+    #[test]
+    fn while_the_output_is_held_a_sweep_for_the_view_comes_only_each_view_every() {
+        let (mut table, run) = leader_alone();
+        let mut run = run.with_view_every(Duration::from_secs(5));
+        table.procs.remove(&LEADER);
+        let now = Instant::now();
+        let at = |secs: u64| now + Duration::from_secs(secs);
+        let before = table.listings;
+        assert_eq!(run.look(&mut table, false, at(0)), Look::Empty);
+        assert_eq!(run.look(&mut table, false, at(4)), Look::Empty);
+        assert_eq!(table.listings, before, "none before view_every");
+        // A process with the token that holds the output, out of the group, shows up.
+        table.procs.insert(2000, proc(1, 2000, 20));
+        table.tokens.insert(2000);
+        assert_eq!(run.look(&mut table, false, at(5)), Look::Live(vec![2000]));
+        assert!(table.listings > before, "the view's sweep came");
+        assert_eq!(run.kept().len(), 1, "the view names it");
+        table.procs.remove(&2000);
+        assert_eq!(run.look(&mut table, false, at(6)), Look::Empty);
+        let after = table.listings;
+        assert_eq!(run.look(&mut table, false, at(9)), Look::Empty);
+        assert_eq!(
+            table.listings, after,
+            "the next only view_every after the last"
+        );
+        run.look(&mut table, false, at(11));
+        assert!(table.listings > after);
+    }
+
+    #[test]
+    fn a_member_whose_program_became_a_shared_daemon_since_it_joined_gets_no_signal() {
+        let (mut table, mut run) = leader_alone();
+        // It joins between its fork and its exec, when its program reads as nothing known.
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        assert_eq!(run.scan(&mut table, false), Look::Live(vec![LEADER, 1001]));
+        table.names.insert(1001, "sccache".into());
+        let mut lines = Vec::new();
+        for _ in 0..2 {
+            run.stop(&mut table, KILL_NOW, Instant::now(), &mut |line| {
+                lines.push(line)
+            });
+        }
+        assert!(table.sent.is_empty(), "{:?}", table.sent);
+        assert!(lines[0].contains("shared daemon"), "{lines:?}");
+        assert_eq!(run.scan(&mut table, false), Look::Live(vec![LEADER]));
+    }
+
+    #[test]
+    fn kept_names_each_process_how_it_was_found_and_a_shared_daemon_apart() {
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        table.names.insert(1001, "node".into());
+        table.procs.insert(1002, proc(LEADER, 1002, 12));
+        table.names.insert(1002, "sccache".into());
+        run.scan(&mut table, false);
+        let kinds = |run: &RunWide| -> Vec<(i32, Option<String>, StragglerKind)> {
+            run.kept()
+                .into_iter()
+                .map(|s| (s.pid, s.program, s.kind))
+                .collect()
+        };
+        assert_eq!(
+            kinds(&run),
+            [
+                (1001, Some("node".into()), StragglerKind::Tracked),
+                (1002, Some("sccache".into()), StragglerKind::Shared),
+            ]
+        );
+        table.procs.remove(&LEADER);
+        table.procs.remove(&1001);
+        table.procs.insert(2000, proc(1, 2000, 20));
+        table.tokens.insert(2000);
+        table.names.insert(2000, "node".into());
+        assert_eq!(
+            run.look(&mut table, true, Instant::now()),
+            Look::Live(vec![2000])
+        );
+        assert_eq!(
+            kinds(&run),
+            [
+                (1002, Some("sccache".into()), StragglerKind::Shared),
+                (2000, Some("node".into()), StragglerKind::TokenOnly),
+            ]
+        );
+        assert_eq!(run.kept()[1].start_us, 20);
+    }
+
+    #[test]
+    fn the_view_names_each_process_to_its_own_lane_and_counts_only_to_others() {
+        let now = 10_000;
+        let view = Settling {
+            reaped_at: now - 90,
+            stragglers: vec![
+                Straggler {
+                    pid: 7,
+                    program: Some("node".into()),
+                    start_us: (now - 7_200) * 1_000_000,
+                    kind: StragglerKind::Tracked,
+                },
+                Straggler {
+                    pid: 8,
+                    program: None,
+                    start_us: (now - 30) * 1_000_000,
+                    kind: StragglerKind::Shared,
+                },
+            ],
+            group_empty: Some(false),
+            output_open: true,
+            unread: Some("pid 9 cannot be read (errno 1)".into()),
+        };
+        assert_eq!(view.holding(), 1);
+        assert_eq!(
+            view.text(now, true),
+            "main program ended 90s ago; 1 process of the run still lives: 7 node 2h (tracked), \
+             8 ? 30s (shared, left alone); its process group still lists members; a process \
+             still holds its output open; its processes cannot all be read (pid 9 cannot be read \
+             (errno 1))"
+        );
+        let counts = view.text(now, false);
+        assert!(
+            counts.starts_with("main program ended 90s ago; 1 process of the run still lives;")
+        );
+        assert!(!counts.contains("node"), "{counts}");
+        assert_eq!(age_text(119), "119s");
+        assert_eq!(age_text(120), "2m");
+        assert_eq!(age_text(7_199), "119m");
+        assert_eq!(age_text(7_200), "2h");
+    }
+
+    #[test]
+    fn an_attested_ask_sends_a_token_only_process_one_sigterm_after_its_checks_and_never_a_sigkill()
+    {
+        let (mut table, mut run) = leader_alone();
+        table.procs.remove(&LEADER);
+        table.procs.insert(2000, proc(1, 2000, 20));
+        table.procs.insert(3000, proc(1, 3000, 30));
+        table.tokens.extend([2000, 3000]);
+        assert_eq!(
+            run.look(&mut table, true, Instant::now()),
+            Look::Live(vec![2000, 3000])
+        );
+        let mut lines = Vec::new();
+        let mut ask = |run: &mut RunWide, table: &mut Table, pid: i32, start: u64| {
+            run.asks.lock().unwrap().push((pid, start));
+            run.stop_asked(table, &mut |line| lines.push(line));
+        };
+        // Shown with another start, or no process of the run: nothing is sent.
+        ask(&mut run, &mut table, 2000, 21);
+        ask(&mut run, &mut table, 4000, 40);
+        // Its token went from its environment.
+        table.tokens.remove(&3000);
+        ask(&mut run, &mut table, 3000, 30);
+        assert!(table.sent.is_empty(), "{:?}", table.sent);
+        ask(&mut run, &mut table, 2000, 20);
+        assert_eq!(table.sent, [(2000, libc::SIGTERM)]);
+        ask(&mut run, &mut table, 2000, 20);
+        stop_twice(&mut table, &mut run, KILL_NOW);
+        assert_eq!(
+            table.sent,
+            [(2000, libc::SIGTERM)],
+            "one SIGTERM, never a SIGKILL"
+        );
+        assert!(
+            lines[0].contains("not the one it was shown with"),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains("no process of this run"), "{lines:?}");
+        assert!(
+            lines[2].contains("no longer holds this run's token"),
+            "{lines:?}"
+        );
+        assert!(lines[3].contains("sent SIGTERM to pid 2000"), "{lines:?}");
+        assert!(
+            lines[4].contains("already had its one SIGTERM"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn an_attested_ask_never_reaches_a_tracked_process_or_one_older_than_the_leader() {
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        run.scan(&mut table, false);
+        run.asks.lock().unwrap().push((1001, 11));
+        let mut lines = Vec::new();
+        run.stop_asked(&mut table, &mut |line| lines.push(line));
+        assert!(table.sent.is_empty(), "{:?}", table.sent);
+        assert!(lines[0].contains("tracked process"), "{lines:?}");
+        // A process the scan could not tie to the leader by a proven link, started before it.
+        let mut early = proc(LEADER, 1002, 5);
+        early.ppid = LEADER;
+        table.procs.insert(1002, early);
+        table.tokens.insert(1002);
+        run.scan(&mut table, false);
+        run.asks.lock().unwrap().push((1002, 5));
+        run.stop_asked(&mut table, &mut |line| lines.push(line));
+        assert!(table.sent.is_empty(), "{:?}", table.sent);
+        assert!(
+            lines[1].contains("started before the run's leader"),
+            "{lines:?}"
+        );
     }
 
     #[test]
