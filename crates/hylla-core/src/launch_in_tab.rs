@@ -1,9 +1,12 @@
 //! Starts one agent in a terminal tab of its own: checks the start, writes the prompt to a file,
 //! saves the agent's record, opens the tab through the session daemon and types the launch line.
 //!
-//! The line the tab gets is `<hylla> launch --saved=<name> --prompt-file=<path> -- <extra words>`.
-//! Each value rides in its option's own word, so a name that starts with a hyphen is never read
-//! as an option. The prompt itself never goes on the line: it can hold any text, and the line
+//! The line the tab gets is
+//! `<hylla> launch --saved=<name> --prompt-file=<path> [<call words>] -- <extra words>`, where
+//! the call words are the launch's own call, each change in its option's word, in this order:
+//! `--profile=`, `--model=`, then each `--set=`, `--unset=`, `--use=`, `--word=`, `--add=` and
+//! `--drop=`. Each value rides in its option's own word, so a name that starts with a hyphen is
+//! never read as an option. The prompt itself never goes on the line: it can hold any text, and the line
 //! must be plain characters. The launched program reads it from the file.
 //!
 //! Each call runs its order once and looks up no earlier launch. The caller keeps its own receipt.
@@ -23,6 +26,7 @@ use std::time::Duration;
 
 use hylla_sessions::Open;
 use hylla_settings::launcher_arguments::VALUE_LIMIT;
+use hylla_settings::{CallEditError, LaunchCall, ProfileFaultKind};
 
 use crate::launch_line::{LaunchLineError, launch_line};
 use crate::open_and_type::{Outcome, Reason, open_and_type};
@@ -74,18 +78,21 @@ const NAME_AT: usize = 2;
 /// The place of the word that holds the prompt file's path, counted from one.
 const PATH_AT: usize = 3;
 
-/// How many words of the line come before the first extra word.
+/// How many words of the line come before the first extra word when the launch's call is
+/// empty: the call's words stand right after them, before the extra words.
 const EXTRAS_AFTER: usize = 4;
 
 /// What the caller holds of the agents' records: the settings database, or a test double.
 pub trait AgentStarts {
-    /// Whether an agent of `agent_type` can start with `prompt` and `extra_words`. A refusal
-    /// stops the launch before anything is saved or written.
+    /// Whether an agent of `agent_type` can start with `prompt`, `extra_words` and the
+    /// launch's own `call`: the start profile it asks for, or its type's own, with its changes.
+    /// A refusal stops the launch before anything is saved or written.
     fn check_start(
         &self,
         agent_type: &str,
         prompt: &str,
         extra_words: &[String],
+        call: &LaunchCall,
     ) -> Result<(), StartRefused>;
 
     /// Saves the record of an agent that is starting in terminal `session`, under `name`, or
@@ -99,8 +106,27 @@ pub trait AgentStarts {
     fn remove_unstarted(&self, short_id: &str) -> Result<(), RemovalFailed>;
 }
 
+/// Why a change the launch's call makes to its start line was refused. It shows no value and
+/// no word text the person typed, so it can go back to any caller whole.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CallRefusal {
+    /// A change is not in its flag's form, clashes with another, or names a place, a word or a
+    /// before-text name the start profile does not have.
+    #[error(transparent)]
+    Edit(#[from] CallEditError),
+    /// A change names a start component no row has.
+    #[error("no start component named {0:?}")]
+    NoComponent(String),
+    /// A name a change gives looks like a key value. The name is not shown.
+    #[error("a name a change gives looks like a key value; keys do not go into a start line")]
+    KeyLikeName,
+    /// After the changes, the line breaks a rule every start line keeps.
+    #[error("after the changes the line cannot start: {}", .0.rule())]
+    Line(ProfileFaultKind),
+}
+
 /// Why the check of a start refused it. Nothing was saved or written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StartRefused {
     /// No agent type has the launch's type id.
     #[error("no agent type has the launch's type id")]
@@ -109,6 +135,13 @@ pub enum StartRefused {
     /// line.
     #[error("the agent type has no start profile, so it has no start line")]
     NoStartLine,
+    /// The start profile the launch asks for is not stored.
+    #[error("the start profile the launch asks for is not stored")]
+    NoSuchProfile,
+    /// A change the launch's call makes to its start line does not fit the profile, names a
+    /// component no row has, or leaves a line that cannot start.
+    #[error("a change the launch asks for to its start line is refused: {0}")]
+    CallRefused(CallRefusal),
     /// The agent type's start line has no place for a prompt, and the launch gives one.
     #[error("the agent type's start line has no place for a prompt")]
     NoPromptPlace,
@@ -224,6 +257,10 @@ pub struct LaunchRequest {
     pub prompt: String,
     /// The words that follow `--` on the line, each one word.
     pub extra_words: Vec<String>,
+    /// The launch's own call: the start profile in place of its type's own, the model and the
+    /// changes to the line. The check reads it, and the line carries each part in its option's
+    /// word, so the typed launch uses it and keeps it on the record.
+    pub call: LaunchCall,
     /// How long the open and the typing may take.
     pub within: Duration,
     /// The terminal the tab runs.
@@ -260,7 +297,7 @@ pub enum WordFault {
 
 /// Why a launch stopped before any record was saved. Nothing was opened, and no prompt file
 /// was left behind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
     /// The program's path does not start at the root.
     #[error("the program is not an absolute path")]
@@ -337,6 +374,9 @@ pub enum Refusal {
     /// The prompt file's path cannot go on the line.
     #[error("the prompt file's path {0}")]
     PromptFilePath(WordFault),
+    /// A word of the launch's call cannot go on the line.
+    #[error("a word of the launch's call {0}")]
+    CallWord(WordFault),
     /// The extra word at this place among the extra words, counted from one, cannot go on the
     /// line.
     #[error("extra word {at} {fault}")]
@@ -365,7 +405,7 @@ pub enum Refusal {
 }
 
 /// Why a launch took back the record it saved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unstarted {
     /// The line could not be built with the saved name.
     LineNotBuilt(Refusal),
@@ -506,6 +546,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         hylla,
         prompt,
         extra_words,
+        call,
         within,
         terminal,
     } = request;
@@ -541,7 +582,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         return Launch::Refused(Refusal::PromptTooLarge);
     }
 
-    if let Err(why) = starts.check_start(&agent_type, &prompt, &extra_words) {
+    if let Err(why) = starts.check_start(&agent_type, &prompt, &extra_words, &call) {
         return Launch::Refused(Refusal::Start(why));
     }
 
@@ -552,7 +593,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         Some(declared) => (declared, Some(most)),
         None => (STAND_IN_NAME, None),
     };
-    if let Err(why) = line(&hylla, proven, held_to, &path, &extra_words) {
+    if let Err(why) = line(&hylla, proven, held_to, &path, &call, &extra_words) {
         return Launch::Refused(why);
     }
 
@@ -579,7 +620,14 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         session,
     };
 
-    let typed = match line(&hylla, &receipt.name, Some(most), &path, &extra_words) {
+    let typed = match line(
+        &hylla,
+        &receipt.name,
+        Some(most),
+        &path,
+        &call,
+        &extra_words,
+    ) {
         Ok(typed) => typed,
         Err(why) => return undo(starts, Unstarted::LineNotBuilt(why), receipt, file),
     };
@@ -623,7 +671,8 @@ fn undo(starts: &impl AgentStarts, why: Unstarted, receipt: Receipt, file: Promp
     })
 }
 
-/// The launch line for `name`, the prompt file at `path` and the extra words. When `most` is
+/// The launch line for `name`, the prompt file at `path`, the words of the launch's `call`,
+/// and the extra words. When `most` is
 /// given, it also refuses a name the daemon would refuse as the tab's name, longer than `most`
 /// characters or of only spaces, because the daemon refuses it only after the open is sent. A
 /// stand-in name is given no `most`, as no tab gets it.
@@ -632,6 +681,7 @@ fn line(
     name: &str,
     most: Option<u64>,
     path: &Path,
+    call: &LaunchCall,
     extra_words: &[String],
 ) -> Result<Vec<u8>, Refusal> {
     // The option's own word is never empty, so the line builder cannot name an empty name.
@@ -644,12 +694,15 @@ fn line(
         path.as_os_str().as_encoded_bytes(),
     ]
     .concat();
+    let call_words = call_words(call);
     let mut words: Vec<&[u8]> = vec![b"launch".as_slice(), &name_word, &path_word];
+    words.extend(call_words.iter().map(Vec::as_slice));
     if !extra_words.is_empty() {
         words.push(b"--");
         words.extend(extra_words.iter().map(String::as_bytes));
     }
-    let built = launch_line(hylla, &words).map_err(refusal_of)?;
+    let extras_after = EXTRAS_AFTER + call_words.len();
+    let built = launch_line(hylla, &words).map_err(|error| refusal_of(error, extras_after))?;
     let Some(most) = most else {
         return Ok(built);
     };
@@ -663,24 +716,47 @@ fn line(
     Ok(built)
 }
 
-/// The refusal for a line the line builder refused, by the place of the word it named.
-fn refusal_of(error: LaunchLineError) -> Refusal {
+/// The words of `call` on the line, each change in its option's own word, in the order the
+/// module's line names.
+fn call_words(call: &LaunchCall) -> Vec<Vec<u8>> {
+    let word = |option: &str, value: &str| [option.as_bytes(), value.as_bytes()].concat();
+    let mut words = Vec::new();
+    words.extend(call.profile.iter().map(|value| word("--profile=", value)));
+    words.extend(call.model.iter().map(|value| word("--model=", value)));
+    for (option, values) in [
+        ("--set=", &call.set),
+        ("--unset=", &call.unset),
+        ("--use=", &call.uses),
+        ("--word=", &call.words),
+        ("--add=", &call.adds),
+        ("--drop=", &call.drops),
+    ] {
+        words.extend(values.iter().map(|value| word(option, value)));
+    }
+    words
+}
+
+/// The refusal for a line the line builder refused, by the place of the word it named. The
+/// first extra word follows the first `extras_after` words.
+fn refusal_of(error: LaunchLineError, extras_after: usize) -> Refusal {
     match error {
         LaunchLineError::ProgramNotAbsolute => Refusal::ProgramNotAbsolute,
         LaunchLineError::ProgramNotPlain => Refusal::ProgramNotPlain,
-        LaunchLineError::EmptyWord(at) => word_refusal(at, WordFault::Empty),
-        LaunchLineError::WordNotPlain(at) => word_refusal(at, WordFault::NotPlain),
+        LaunchLineError::EmptyWord(at) => word_refusal(at, extras_after, WordFault::Empty),
+        LaunchLineError::WordNotPlain(at) => word_refusal(at, extras_after, WordFault::NotPlain),
     }
 }
 
 /// The refusal for the word at `at` on the line, counted from one. The fixed words are plain,
-/// so the builder only ever names the name, the path or an extra word.
-fn word_refusal(at: usize, fault: WordFault) -> Refusal {
+/// so the builder only ever names the name, the path, a word of the call or an extra word. The
+/// call's words stand right after the path, before the extra words.
+fn word_refusal(at: usize, extras_after: usize, fault: WordFault) -> Refusal {
     match at {
         NAME_AT => Refusal::Name(fault),
         PATH_AT => Refusal::PromptFilePath(fault),
+        at if at <= extras_after => Refusal::CallWord(fault),
         at => Refusal::ExtraWord {
-            at: at.saturating_sub(EXTRAS_AFTER),
+            at: at.saturating_sub(extras_after),
             fault,
         },
     }
@@ -901,55 +977,255 @@ mod tests {
         let path = Path::new("/p/f");
         let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
         assert_eq!(
-            line(hylla, "", Some(MOST), path, &[]),
+            line(hylla, "", Some(MOST), path, &LaunchCall::default(), &[]),
             Err(Refusal::Name(WordFault::Empty))
         );
         assert_eq!(
-            line(hylla, "n\u{e9}", Some(MOST), path, &[]),
+            line(
+                hylla,
+                "n\u{e9}",
+                Some(MOST),
+                path,
+                &LaunchCall::default(),
+                &[]
+            ),
             Err(Refusal::Name(WordFault::NotPlain))
         );
         assert_eq!(
-            line(hylla, "n", Some(MOST), Path::new("/p/\u{e9}"), &[]),
+            line(
+                hylla,
+                "n",
+                Some(MOST),
+                Path::new("/p/\u{e9}"),
+                &LaunchCall::default(),
+                &[]
+            ),
             Err(Refusal::PromptFilePath(WordFault::NotPlain))
         );
         assert_eq!(
-            line(hylla, "n", Some(MOST), path, &words(&["a", "", "b"])),
+            line(
+                hylla,
+                "n",
+                Some(MOST),
+                path,
+                &LaunchCall::default(),
+                &words(&["a", "", "b"])
+            ),
             Err(Refusal::ExtraWord {
                 at: 2,
                 fault: WordFault::Empty,
             })
         );
         assert_eq!(
-            line(hylla, "n", Some(MOST), path, &words(&["\t"])),
+            line(
+                hylla,
+                "n",
+                Some(MOST),
+                path,
+                &LaunchCall::default(),
+                &words(&["\t"])
+            ),
             Err(Refusal::ExtraWord {
                 at: 1,
                 fault: WordFault::NotPlain,
             })
         );
         assert_eq!(
-            line(Path::new("/b\u{e9}/hylla"), "n", Some(MOST), path, &[]),
+            line(
+                Path::new("/b\u{e9}/hylla"),
+                "n",
+                Some(MOST),
+                path,
+                &LaunchCall::default(),
+                &[]
+            ),
             Err(Refusal::ProgramNotPlain)
         );
         assert_eq!(
-            line(hylla, "   ", Some(MOST), path, &[]),
+            line(hylla, "   ", Some(MOST), path, &LaunchCall::default(), &[]),
             Err(Refusal::Name(WordFault::OnlySpaces))
         );
         assert_eq!(
-            line(hylla, "123456789", Some(MOST), path, &[]),
+            line(
+                hylla,
+                "123456789",
+                Some(MOST),
+                path,
+                &LaunchCall::default(),
+                &[]
+            ),
             Err(Refusal::Name(WordFault::TooLong))
         );
-        assert!(line(hylla, "12345678", Some(MOST), path, &[]).is_ok());
-        assert!(line(hylla, "123456789", None, path, &[]).is_ok());
-        assert!(line(hylla, "   ", None, path, &[]).is_ok());
-        assert!(line(hylla, " x ", Some(MOST), path, &[]).is_ok());
-        let built = line(hylla, "n", Some(MOST), path, &words(&["x"])).expect("plain words");
+        assert!(
+            line(
+                hylla,
+                "12345678",
+                Some(MOST),
+                path,
+                &LaunchCall::default(),
+                &[]
+            )
+            .is_ok()
+        );
+        assert!(line(hylla, "123456789", None, path, &LaunchCall::default(), &[]).is_ok());
+        assert!(line(hylla, "   ", None, path, &LaunchCall::default(), &[]).is_ok());
+        assert!(line(hylla, " x ", Some(MOST), path, &LaunchCall::default(), &[]).is_ok());
+        let built = line(
+            hylla,
+            "n",
+            Some(MOST),
+            path,
+            &LaunchCall::default(),
+            &words(&["x"]),
+        )
+        .expect("plain words");
         assert_eq!(
             String::from_utf8_lossy(&built),
             "'/bin/hylla' 'launch' '--saved=n' '--prompt-file=/p/f' '--' 'x'"
         );
-        let bare = line(hylla, "n", Some(MOST), path, &[]).expect("plain words");
+        let bare =
+            line(hylla, "n", Some(MOST), path, &LaunchCall::default(), &[]).expect("plain words");
         assert!(!String::from_utf8_lossy(&bare).contains("'--'"));
-        let hyphen = line(hylla, "-x", Some(MOST), path, &[]).expect("a name with a hyphen first");
+        let hyphen = line(hylla, "-x", Some(MOST), path, &LaunchCall::default(), &[])
+            .expect("a name with a hyphen first");
         assert!(String::from_utf8_lossy(&hyphen).contains("'--saved=-x'"));
+    }
+
+    /// It fails when the line drops a part of the launch's call, puts one after the `--` that
+    /// ends the options, or names a refused call word as an extra word or counts the extra
+    /// words from the wrong place once the call's words stand before them.
+    #[test]
+    fn the_line_carries_the_launchs_call_before_the_extra_words() {
+        let hylla = Path::new("/bin/hylla");
+        let path = Path::new("/p/f");
+        let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let profiled = LaunchCall {
+            profile: Some("codex".to_owned()),
+            ..LaunchCall::default()
+        };
+        let built =
+            line(hylla, "n", Some(MOST), path, &profiled, &words(&["x"])).expect("plain words");
+        assert_eq!(
+            String::from_utf8_lossy(&built),
+            "'/bin/hylla' 'launch' '--saved=n' '--prompt-file=/p/f' '--profile=codex' '--' 'x'"
+        );
+        let whole = LaunchCall {
+            reset: false,
+            profile: Some("codex".to_owned()),
+            model: Some("m".to_owned()),
+            set: words(&["A=1"]),
+            unset: words(&["B"]),
+            uses: words(&["2=c"]),
+            words: words(&["1.1=x"]),
+            adds: words(&["3=d"]),
+            drops: words(&["4"]),
+        };
+        let bare = line(hylla, "n", Some(MOST), path, &whole, &[]).expect("plain words");
+        assert_eq!(
+            String::from_utf8_lossy(&bare),
+            "'/bin/hylla' 'launch' '--saved=n' '--prompt-file=/p/f' '--profile=codex' \
+             '--model=m' '--set=A=1' '--unset=B' '--use=2=c' '--word=1.1=x' '--add=3=d' \
+             '--drop=4'"
+        );
+        let not_plain = LaunchCall {
+            profile: Some("codex".to_owned()),
+            set: words(&["A=c\u{e9}"]),
+            ..LaunchCall::default()
+        };
+        assert_eq!(
+            line(hylla, "n", Some(MOST), path, &not_plain, &[]),
+            Err(Refusal::CallWord(WordFault::NotPlain))
+        );
+        assert_eq!(
+            line(hylla, "n", Some(MOST), path, &whole, &words(&["a", "\t"])),
+            Err(Refusal::ExtraWord {
+                at: 2,
+                fault: WordFault::NotPlain,
+            })
+        );
+    }
+
+    /// It fails when a hostile value of any option of the launch's call is not quoted to exactly
+    /// these bytes, so that a space, a quote, `$(...)`, a backtick, a semicolon or a backslash
+    /// in it would split the word or run as shell syntax; or when a value with a line end is not
+    /// refused as a call word.
+    #[test]
+    fn each_hostile_value_of_the_call_is_quoted_to_exactly_these_bytes() {
+        let hylla = Path::new("/bin/hylla");
+        let path = Path::new("/p/f");
+        let head = "'/bin/hylla' 'launch' '--saved=n' '--prompt-file=/p/f' ";
+        type Build = fn(String) -> LaunchCall;
+        let options: [(&str, Build); 8] = [
+            ("--profile=", |value| LaunchCall {
+                profile: Some(value),
+                ..LaunchCall::default()
+            }),
+            ("--model=", |value| LaunchCall {
+                model: Some(value),
+                ..LaunchCall::default()
+            }),
+            ("--set=", |value| LaunchCall {
+                set: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--unset=", |value| LaunchCall {
+                unset: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--use=", |value| LaunchCall {
+                uses: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--word=", |value| LaunchCall {
+                words: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--add=", |value| LaunchCall {
+                adds: vec![value],
+                ..LaunchCall::default()
+            }),
+            ("--drop=", |value| LaunchCall {
+                drops: vec![value],
+                ..LaunchCall::default()
+            }),
+        ];
+        // Each value, and what follows the option's name in its quoted word, which starts
+        // with a quote and the option's name.
+        let rows: [(&str, &str); 11] = [
+            ("a b", "a b'"),
+            ("it's", r"it'\''s'"),
+            ("'", r"'\'"),
+            (r#"say "hi""#, r#"say "hi"'"#),
+            ("$(touch p)", "$(touch p)'"),
+            ("`touch p`", "`touch p`'"),
+            ("a;touch p;#", "a;touch p;#'"),
+            ("-x", "-x'"),
+            (r"x\", r"x'\\"),
+            (r"\'", r"'\\\'"),
+            ("A=it's = $(id) b", r"A=it'\''s = $(id) b'"),
+        ];
+        for (option, call) in options {
+            for (value, tail) in rows {
+                let built = line(hylla, "n", Some(MOST), path, &call(value.to_owned()), &[])
+                    .expect("plain words");
+                assert_eq!(
+                    String::from_utf8_lossy(&built),
+                    format!("{head}'{option}{tail}"),
+                    "{option} with {value:?}"
+                );
+            }
+            assert_eq!(
+                line(
+                    hylla,
+                    "n",
+                    Some(MOST),
+                    path,
+                    &call("a\ntouch p".to_owned()),
+                    &[]
+                ),
+                Err(Refusal::CallWord(WordFault::NotPlain)),
+                "{option} with a line end"
+            );
+        }
     }
 }

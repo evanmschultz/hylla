@@ -1,5 +1,5 @@
-//! `hylla settings {set,get,list,reset,review}`: the operator door onto `settings.db`
-//! rows, so no host needs a config file.
+//! `hylla settings {set,get,list,reset,review,delete,forget}`: the operator door onto
+//! `settings.db` rows, so no host needs a config file.
 //!
 //! Every write validates BEFORE it lands, through the resolver that later reads
 //! the row, and a refusal writes nothing. Read verbs never create
@@ -95,9 +95,15 @@ pub enum SettingsAction {
         /// The row key.
         key: String,
     },
-    /// Shows every component, model and provider row, and every lagom policy
-    /// and deny set by name, resolved.
-    List,
+    /// Shows every component, model and provider row, every lagom policy
+    /// and deny set by name, resolved, every start component and start profile
+    /// of your own rows, and the key of each project that keeps start rows.
+    List {
+        /// Show only the start rows the project this folder is in keeps (its
+        /// git repository, across every worktree), naming the project.
+        #[arg(long)]
+        project: bool,
+    },
     /// Deletes a row, or one field of it. A lagom policy or deny set returns to
     /// its shipped definition, and so does a `<set>/<key>` row `review` lists.
     Reset {
@@ -114,6 +120,38 @@ pub enum SettingsAction {
     /// Lists every row Hylla ships a default for that holds something else:
     /// your edit, then the new default.
     Review,
+    /// Deletes a start component or start profile you made:
+    /// `start_components/<name>` or `start_profiles/<name>`. A profile an agent
+    /// type starts with, a component a profile names, and a row Hylla ships are
+    /// refused, and nothing is written; `reset` undoes your edits to a shipped
+    /// row.
+    Delete {
+        /// `start_components/<name>` or `start_profiles/<name>`.
+        key: String,
+        /// Delete the row the project this folder is in keeps (its git
+        /// repository, across every worktree), not your own row. Your own row of
+        /// that name then stands for the project again.
+        #[arg(long)]
+        project: bool,
+    },
+    /// Removes every start row one project keeps: its start components, its
+    /// start profiles and its choice of each agent type's start profile. Your
+    /// own rows stand for it again. It asks nothing first, and it refuses a
+    /// project that keeps none.
+    #[command(group(
+        clap::ArgGroup::new("which")
+            .required(true)
+            .args(["project", "project_key"])
+    ))]
+    Forget {
+        /// The project this folder is in.
+        #[arg(long)]
+        project: bool,
+        /// The project by its key, as `hylla settings list` names it, for a
+        /// project whose folder is gone.
+        #[arg(long, value_name = "KEY")]
+        project_key: Option<String>,
+    },
     /// Moves an old desktop-settings.toml into settings.db, once.
     // Spelled out, not taken from the doc comment: clap joins a paragraph
     // into one line, and every line of this help stays within 80 characters.
@@ -210,6 +248,37 @@ pub enum SettingsReport {
     Review {
         /// Every row that differs from its shipped default.
         rows: Vec<ShippedDifference>,
+    },
+    /// `list --project`: the start rows one project keeps.
+    #[serde(rename = "list")]
+    ListProject {
+        /// The project's key: the real path of its repository's common git
+        /// folder, else of its root folder.
+        project: String,
+        /// Every start component, then every start profile, the project keeps.
+        rows: Vec<RowEntry>,
+    },
+    /// `delete`.
+    Delete {
+        /// Row key.
+        key: String,
+        /// The project whose row it was; `null` for your own rows.
+        project: Option<String>,
+        /// Whether anything was there to remove.
+        removed: bool,
+    },
+    /// `forget`: how many start rows of each kind the project kept.
+    Forget {
+        /// The project's key.
+        project: String,
+        /// Start components removed.
+        components: u64,
+        /// Start profiles removed.
+        profiles: u64,
+        /// Choices of an agent type's start profile removed.
+        type_profiles: u64,
+        /// Every row removed.
+        removed: u64,
     },
     /// `import-toml`: every value moved, and where the old file went.
     Imported {
@@ -313,6 +382,39 @@ impl SettingsReport {
                 }
             }
             Self::ResetToShipped { id } => format!("{id} now holds the shipped default"),
+            Self::ListProject { project, rows } if rows.is_empty() => {
+                format!("the project {project} keeps no start rows")
+            }
+            Self::ListProject { project, rows } => format!(
+                "start rows of the project {project}:\n{}",
+                rows.iter().map(row).collect::<Vec<_>>().join("\n")
+            ),
+            Self::Delete {
+                key,
+                project,
+                removed,
+            } => {
+                let of = project.as_ref().map_or_else(
+                    || "your own rows".to_owned(),
+                    |project| format!("the project {project}"),
+                );
+                if *removed {
+                    format!("deleted {key} of {of}")
+                } else {
+                    format!("{key} was not set in {of}; nothing was removed")
+                }
+            }
+            Self::Forget {
+                project,
+                components,
+                profiles,
+                type_profiles,
+                removed,
+            } => format!(
+                "forgot the project {project}: removed {removed} start row(s): \
+                 {components} component(s), {profiles} profile(s), \
+                 {type_profiles} agent type choice(s)"
+            ),
             Self::Review { rows } if rows.is_empty() => {
                 "every setting matches the shipped defaults".to_owned()
             }
@@ -844,7 +946,13 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             let cascade = common::build_cascade_with_settings(env).await?;
             Ok(SettingsReport::Get(get(&cascade, &key)?))
         }
-        SettingsAction::List => {
+        SettingsAction::List { project: true } => {
+            let project = folder_project()?;
+            let db = common::settings_for_read(env).await?;
+            let rows = start_rows(&db, Some(&project)).await?;
+            Ok(SettingsReport::ListProject { project, rows })
+        }
+        SettingsAction::List { project: false } => {
             let cascade = common::build_cascade_with_settings(env).await?;
             let mut rows = list(&cascade)?;
             rows.push(get_attachment_limits(env).await?);
@@ -860,7 +968,63 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             }
             let db = common::settings_for_read(env).await?;
             rows.extend(list_assets(&db).await?);
+            rows.extend(start_rows(&db, None).await?);
+            rows.push(start_row_projects(&db).await?);
             Ok(SettingsReport::List { rows })
+        }
+        SettingsAction::Delete { key, project } => {
+            let shown = settings_key_shown(&key).to_owned();
+            let (component, name) = match (
+                key.strip_prefix(START_COMPONENT_KEY_PREFIX),
+                key.strip_prefix(START_PROFILE_KEY_PREFIX),
+            ) {
+                (Some(name), _) => (true, name),
+                (None, Some(name)) => (false, name),
+                (None, None) => bail!(
+                    "`{shown}` is no start row; delete takes start_components/<name> or \
+                     start_profiles/<name>, and `hylla settings reset` takes every other row; \
+                     nothing was removed"
+                ),
+            };
+            let project = if project {
+                Some(folder_project()?)
+            } else {
+                None
+            };
+            let db = common::open_settings_db(env).await?;
+            let removed = if component {
+                db.start_component_remove(project.as_deref(), name).await
+            } else {
+                db.start_profile_remove(project.as_deref(), name).await
+            }
+            .with_context(|| format!("refused to delete `{shown}`; nothing was written"))?;
+            Ok(SettingsReport::Delete {
+                key: shown,
+                project,
+                removed,
+            })
+        }
+        SettingsAction::Forget {
+            project: _,
+            project_key,
+        } => {
+            // The argument group lets exactly one of --project and --project-key through.
+            let project = match project_key {
+                Some(key) => key,
+                None => folder_project()?,
+            };
+            let db = common::open_settings_db(env).await?;
+            let forgotten = db
+                .project_start_rows_forget_kept(&project)
+                .await
+                .context("refused to forget the project's start rows; nothing was written")?;
+            Ok(SettingsReport::Forget {
+                project,
+                components: forgotten.components,
+                profiles: forgotten.profiles,
+                type_profiles: forgotten.type_profiles,
+                removed: forgotten.rows(),
+            })
         }
         SettingsAction::ImportToml { file } => import::run(env, &file).await,
         SettingsAction::Review => {
@@ -1044,6 +1208,56 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             })
         }
     }
+}
+
+/// The key of the project this folder is in, as a launch started here finds it.
+fn folder_project() -> anyhow::Result<String> {
+    let here = std::env::current_dir().context("read this folder")?;
+    let here = here
+        .to_str()
+        .context("this folder's path is not UTF-8, so it is in no project")?;
+    hylla_runtime::start_scope(here)
+        .project_key()
+        .map(str::to_owned)
+        .context("this folder is in no project: it is not there, or its project's key is not UTF-8")
+}
+
+/// The start components and start profiles of your own rows, or of the project `project`,
+/// each as one row whose one field is its declaration, as `get` prints it.
+async fn start_rows(db: &SettingsDb, project: Option<&str>) -> anyhow::Result<Vec<RowEntry>> {
+    let declared = db
+        .start_rows_declared(project)
+        .await
+        .context("read the start rows")?;
+    Ok(declared
+        .into_iter()
+        .map(|row| RowEntry {
+            fields: vec![FieldEntry {
+                key: row.key.clone(),
+                value: Some(row.declaration),
+                source: Some(format!("settings:{}", row.key)),
+            }],
+            key: row.key,
+        })
+        .collect())
+}
+
+/// The key of every project that keeps start rows of its own, as `forget --project-key`
+/// takes it.
+async fn start_row_projects(db: &SettingsDb) -> anyhow::Result<RowEntry> {
+    let projects = db
+        .start_row_projects(None)
+        .await
+        .context("read the projects that keep start rows")?;
+    let key = "start_row_projects";
+    Ok(RowEntry {
+        key: key.to_owned(),
+        fields: vec![FieldEntry {
+            key: key.to_owned(),
+            value: Some(Json::from(projects.items)),
+            source: None,
+        }],
+    })
 }
 
 /// Validates `row` for `key` and returns what to store.

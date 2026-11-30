@@ -545,7 +545,7 @@ pub struct Refused {
 
 /// Start an agent of a type in a new tab. No `Debug`: the prompt must never
 /// reach a log line or an error's words.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentLaunchAsk {
     /// The agent type's shown name, never its id.
@@ -559,6 +559,37 @@ pub struct AgentLaunchAsk {
     /// The space the tab opens in; `None` leaves the choice to the handler.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// The start profile this launch uses in place of its type's own, by name; `None` uses
+    /// the type's. Left off the wire when `None`, so an ask without it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The model that fills the start line's `{model}` slot for this launch, before the start
+    /// profile's and the type's own. Left off the wire when `None`; the core checks its form.
+    /// No other change to the start line is part of the ask: see [`LAUNCH_EDIT_KEYS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// The keys of the start line's changes a launch ask never carries. The ask comes from the
+/// board, and a board launch may pick a start profile and a model only; a change to a word, a
+/// component or a variable stays with a person, at the command line or on the launch screen,
+/// which start their launch without this ask. An ask with one of these keys is refused with
+/// [`LAUNCH_EDIT_REFUSED_WORDS`], and nothing is started.
+pub const LAUNCH_EDIT_KEYS: [&str; 6] = ["set", "unset", "use", "word", "add", "drop"];
+
+/// The code of the refusal of an ask with a key of [`LAUNCH_EDIT_KEYS`].
+pub const LAUNCH_EDIT_REFUSED_CODE: &str = "board-launch-edit-refused";
+
+/// The words of that refusal. They name the rule and hold nothing the asker sent.
+pub const LAUNCH_EDIT_REFUSED_WORDS: &str = "a board launch may pick a start profile and a \
+     model only; a change to a word, a component or a variable stays with a person, through \
+     hylla launch or its launch screen; nothing was started";
+
+/// Whether `payload`, the body of a launch ask, is a JSON object with a key of
+/// [`LAUNCH_EDIT_KEYS`]. The parser's own words are never kept: they can quote the prompt.
+pub fn asks_a_launch_edit(payload: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(payload)
+        .is_ok_and(|keys| LAUNCH_EDIT_KEYS.iter().any(|key| keys.contains_key(*key)))
 }
 
 /// What became of an [`AgentLaunchAsk`]. It holds no prompt, so it may be
@@ -869,9 +900,49 @@ mod tests {
         let sent = serde_json::to_vec(&spaced).unwrap();
         let read: AgentLaunchAsk = parse(Tag::AgentLaunch, &sent).unwrap();
         assert_eq!(read.space.as_deref(), Some("work"));
+        assert_eq!(read.profile, None);
+
+        let profiled = AgentLaunchAsk {
+            profile: Some("codex".into()),
+            ..read
+        };
+        let sent = serde_json::to_vec(&profiled).unwrap();
+        assert!(
+            String::from_utf8_lossy(&sent).contains(r#""profile":"codex""#),
+            "{}",
+            String::from_utf8_lossy(&sent)
+        );
+        let read: AgentLaunchAsk = parse(Tag::AgentLaunch, &sent).unwrap();
+        assert_eq!(read.profile.as_deref(), Some("codex"));
 
         let unknown = br#"{"agent_type":"b","name":"n","prompt":"p","folder":"/f","Prompt":"x"}"#;
         assert!(parse::<AgentLaunchAsk>(Tag::AgentLaunch, unknown).is_err());
+        assert!(!asks_a_launch_edit(unknown));
+    }
+
+    /// It fails when an ask that changes the start line reads, or is not told apart from any
+    /// other ask that does not read; or when an ask with a start profile and a model, the
+    /// control, does not read or is taken for an edit.
+    #[test]
+    fn a_launch_ask_carries_a_profile_and_a_model_and_no_start_line_edit() {
+        let plain =
+            br#"{"agent_type":"b","name":"n","prompt":"p","folder":"/f","profile":"c","model":"m"}"#;
+        let ask: AgentLaunchAsk = parse(Tag::AgentLaunch, plain).unwrap();
+        assert_eq!(
+            (ask.profile.as_deref(), ask.model.as_deref()),
+            (Some("c"), Some("m"))
+        );
+        assert!(!asks_a_launch_edit(plain));
+        assert!(!asks_a_launch_edit(b"not json"));
+        for key in LAUNCH_EDIT_KEYS {
+            let body =
+                format!(r#"{{"agent_type":"b","name":"n","prompt":"p","folder":"/f","{key}":[]}}"#);
+            assert!(
+                parse::<AgentLaunchAsk>(Tag::AgentLaunch, body.as_bytes()).is_err(),
+                "{key} read"
+            );
+            assert!(asks_a_launch_edit(body.as_bytes()), "{key}");
+        }
     }
 
     /// It fails when an answer is not written with its outcome as a word, or

@@ -5,7 +5,9 @@
 //! settings database, a made-up account whose home holds a stand-in `hylla`, and a stand-in
 //! login shell. Asked for its PATH, the stand-in shell gives a folder of the root that holds a
 //! stand-in of the shipped type's program. As a tab's shell it writes its environment to the root
-//! and runs `/bin/sh`. The stand-in `hylla` writes the words it was started with to the root.
+//! and runs `/bin/sh`. The stand-in `hylla` writes the words it was started with and its
+//! environment to the root. One check uses the real `/bin/zsh` instead, with startup files in
+//! the made-up home, to show that a launch gets what a person's own shell exports.
 //! Each check dismisses the tabs its daemon holds, which ends their shells, before its folder is
 //! removed. Every wait is bounded and names what it waited for.
 
@@ -15,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -28,9 +31,11 @@ use hylla_core::{AccountFn, PROMPT_FOLDER, core_hook_with_account};
 use hylla_runtime::core_host::{
     CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, SystemClock,
 };
+use hylla_sessions::proto::{self, Hello, Tag};
 use hylla_sessions::serve::{Start, serve_with};
 use hylla_sessions::{
-    AgentLaunchAnswer, AgentLaunchAsk, Config, Daemon, NOT_HOSTED_CODE, agent_launch, dismiss, list,
+    AgentLaunchAnswer, AgentLaunchAsk, Config, Daemon, LAUNCH_EDIT_REFUSED_CODE,
+    LAUNCH_EDIT_REFUSED_WORDS, NOT_HOSTED_CODE, PROTOCOL, agent_launch, dismiss, list,
 };
 use hylla_settings::{AgentRecord, SettingsDb, ShortId};
 
@@ -60,6 +65,16 @@ const SECRET: &str = "SECRET-FIRST-WORDS";
 const ENV_FILE: &str = "tab-env";
 /// The file the stand-in `hylla` writes its words to, in the root.
 const ARGS_FILE: &str = "hylla-args";
+/// The file the stand-in `hylla` writes its environment to, in the root.
+const HYLLA_ENV_FILE: &str = "hylla-env";
+/// The real zsh, the login shell of most macOS accounts.
+const ZSH: &str = "/bin/zsh";
+/// What the made-up home's `.zshrc` exports, which must reach the launched `hylla`.
+const ZSHRC_MARK: &str = "HYLLA_ZSHRC_MARK=from-zshrc";
+/// What the made-up home's `.zprofile` exports, which only a login zsh reads.
+const ZPROFILE_MARK: &str = "HYLLA_ZPROFILE_MARK=from-zprofile";
+/// What the made-up home's `.zshrc` sets and does not export, which must not reach it.
+const UNEXPORTED: &str = "HYLLA_UNEXPORTED";
 /// The variables a shell running a script sets and exports by itself.
 const SHELLS_OWN: [&str; 4] = ["PWD", "SHLVL", "_", "OLDPWD"];
 /// Every variable the launch gives the tab, and no other.
@@ -80,10 +95,22 @@ fn program(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make it runnable");
 }
 
-/// The made-up account of a check, whose home and shell are in `root`.
-fn account(root: &Path) -> AccountFn {
+/// The login shell of a check's made-up account.
+#[derive(Clone, Copy)]
+enum Shell {
+    /// The stand-in shell in the root.
+    StandIn,
+    /// The real `/bin/zsh`, which reads the startup files in the made-up home.
+    Zsh,
+}
+
+/// The made-up account of a check, whose home is in `root` and whose shell is `shell`.
+fn account(root: &Path, shell: Shell) -> AccountFn {
     let home = root.join("home").to_str().expect("a utf-8 root").to_owned();
-    let shell = shell_path(root).to_str().expect("a utf-8 root").to_owned();
+    let shell = match shell {
+        Shell::StandIn => shell_path(root).to_str().expect("a utf-8 root").to_owned(),
+        Shell::Zsh => ZSH.to_owned(),
+    };
     Arc::new(move || -> Result<Account, AccountError> {
         Ok(Account {
             home: home.clone().into(),
@@ -109,6 +136,11 @@ impl Rig {
     /// A root with the stand-ins, a seeded settings database when `seeded`, and a daemon
     /// serving on its socket with the core's hook.
     fn new(seeded: bool) -> Self {
+        Self::with_shell(seeded, Shell::StandIn)
+    }
+
+    /// As [`Rig::new`], with `shell` as the account's login shell.
+    fn with_shell(seeded: bool, shell: Shell) -> Self {
         // Short: a unix socket path is capped near 104 bytes on macOS.
         let dir = tempfile::Builder::new()
             .prefix("hc")
@@ -135,11 +167,39 @@ impl Rig {
             &root.join("home").join(HYLLA_LINK_DIR).join(HYLLA_COMMAND),
             &format!(
                 "#!/bin/sh\n\
+                 /usr/bin/env > \"$HYLLA_DATA_DIR/{HYLLA_ENV_FILE}.tmp\"\n\
+                 /bin/mv \"$HYLLA_DATA_DIR/{HYLLA_ENV_FILE}.tmp\" \"$HYLLA_DATA_DIR/{HYLLA_ENV_FILE}\"\n\
                  printf '%s\\n' \"$@\" > \"$HYLLA_DATA_DIR/{ARGS_FILE}.tmp\"\n\
                  /bin/mv \"$HYLLA_DATA_DIR/{ARGS_FILE}.tmp\" \"$HYLLA_DATA_DIR/{ARGS_FILE}\"\n"
             ),
         );
         fs::create_dir(root.join("lane")).expect("make the start folder");
+        if matches!(shell, Shell::Zsh) {
+            // `.zshenv` moves zsh's other startup files into `zdot`, as a person's ZDOTDIR does.
+            // `.zprofile` is read only by a login zsh, `.zshrc` only by an interactive one.
+            // The PATH line of `.zshrc` is also what lets the start line's check find the
+            // shipped type's program.
+            fs::write(
+                root.join("home").join(".zshenv"),
+                "export ZDOTDIR=\"$HOME/zdot\"\n",
+            )
+            .expect("write .zshenv");
+            fs::create_dir(root.join("home").join("zdot")).expect("make the ZDOTDIR folder");
+            fs::write(
+                root.join("home").join("zdot").join(".zshrc"),
+                format!(
+                    "export {ZSHRC_MARK}\n\
+                     {UNEXPORTED}=1\n\
+                     export PATH='{root_text}/bin':\"$PATH\"\n"
+                ),
+            )
+            .expect("write .zshrc");
+            fs::write(
+                root.join("home").join("zdot").join(".zprofile"),
+                format!("export {ZPROFILE_MARK}\n"),
+            )
+            .expect("write .zprofile");
+        }
         let host = CoreHost::spawn(
             CoreRegistry::new(),
             HostConfig {
@@ -169,7 +229,7 @@ impl Rig {
                 .expect("seed the settings database");
             rig.settings = Some(settings);
         }
-        rig.serve(account(&root));
+        rig.serve(account(&root, shell));
         rig
     }
 
@@ -217,6 +277,7 @@ impl Rig {
             prompt: format!("{SECRET} for the agent\n"),
             folder: self.root().join("lane").to_str().expect("utf-8").to_owned(),
             space: None,
+            ..AgentLaunchAsk::default()
         }
     }
 
@@ -442,6 +503,158 @@ fn a_taken_name_opens_no_tab_and_leaves_no_prompt_file() {
     );
 }
 
+/// It fails when the start profile a board ask names does not reach the launched line, or when
+/// a profile no row has opens a tab, saves a record, uses a terminal id, or is refused with
+/// words that do not name it. The type's own profile asked for by name is the control: its program is the stand-in's.
+#[test]
+fn a_board_ask_carries_its_start_profile_and_an_unknown_one_saves_nothing() {
+    let rig = Rig::new(true);
+    let asked = AgentLaunchAsk {
+        profile: Some("claude-code".to_owned()),
+        ..rig.ask(TYPE_NAME, NAME)
+    };
+    let answer = rig.ask_hosted(&asked);
+    assert!(
+        matches!(answer, AgentLaunchAnswer::Typed { .. }),
+        "{answer:?}"
+    );
+    let words = rig.wait_for(ARGS_FILE);
+    assert!(
+        words.lines().any(|word| word == "--profile=claude-code"),
+        "{words}"
+    );
+    let tabs = list(&rig.socket, CALL).expect("a listing").len();
+    let ids = fs::read_to_string(rig.root().join("terminal-ids")).expect("the first launch's id");
+
+    let unknown = AgentLaunchAsk {
+        profile: Some("no-such-profile".to_owned()),
+        ..rig.ask(TYPE_NAME, "other-name")
+    };
+    let answer = rig.ask_hosted(&unknown);
+    assert_eq!(code_of(&answer), Some("no-such-profile"), "{answer:?}");
+    let AgentLaunchAnswer::Refused { words, .. } = &answer else {
+        panic!("not a refusal: {answer:?}");
+    };
+    assert!(words.contains("\"no-such-profile\""), "{words}");
+    assert_eq!(list(&rig.socket, CALL).expect("a listing").len(), tabs);
+    assert_eq!(
+        fs::read_to_string(rig.root().join("terminal-ids")).expect("the id file"),
+        ids,
+        "the refused launch used a terminal id"
+    );
+    let settings = rig.settings.clone().expect("a seeded database");
+    let given = rig
+        .block(async move { settings.agent_short_ids_given().await })
+        .expect("read the given short ids");
+    assert_eq!(given.len(), 1, "only the first launch saved a record");
+}
+
+/// It fails when the start profile and the model a board ask picks do not both reach the
+/// launched line, each in its option's word; when a model not in its form opens a tab, saves a
+/// record or uses a terminal id; or when a board ask that changes a word, a component or a
+/// variable of the start line (a set, an unset, a use, a word, an add or a drop) starts
+/// anything, uses a terminal id, saves a record, or is refused without the words of the rule.
+/// A board launch may pick a start profile and a model only.
+#[test]
+fn a_board_ask_picks_a_profile_and_a_model_and_a_start_line_edit_starts_nothing() {
+    let rig = Rig::new(true);
+    let asked = AgentLaunchAsk {
+        profile: Some("claude-code".to_owned()),
+        model: Some("claude-made-up-1".to_owned()),
+        ..rig.ask(TYPE_NAME, NAME)
+    };
+    let answer = rig.ask_hosted(&asked);
+    assert!(
+        matches!(answer, AgentLaunchAnswer::Typed { .. }),
+        "{answer:?}"
+    );
+    let words = rig.wait_for(ARGS_FILE);
+    assert!(
+        words.lines().any(|word| word == "--profile=claude-code"),
+        "{words}"
+    );
+    assert!(
+        words.lines().any(|word| word == "--model=claude-made-up-1"),
+        "{words}"
+    );
+    let tabs = list(&rig.socket, CALL).expect("a listing").len();
+    let ids = fs::read_to_string(rig.root().join("terminal-ids")).expect("the first launch's id");
+    let unchanged = |what: &str| {
+        assert_eq!(
+            list(&rig.socket, CALL).expect("a listing").len(),
+            tabs,
+            "{what} opened a tab"
+        );
+        assert_eq!(
+            fs::read_to_string(rig.root().join("terminal-ids")).expect("the id file"),
+            ids,
+            "{what} used a terminal id"
+        );
+    };
+
+    let empty_model = AgentLaunchAsk {
+        model: Some(String::new()),
+        ..rig.ask(TYPE_NAME, "other-name")
+    };
+    let answer = rig.ask_hosted(&empty_model);
+    assert_eq!(code_of(&answer), Some("call-refused"), "{answer:?}");
+    unchanged("an empty model");
+
+    // A temporary folder's path holds no sign JSON must escape.
+    let folder = rig.root().join("lane").to_str().expect("utf-8").to_owned();
+    assert!(
+        !folder.contains(['"', '\\']) && !folder.chars().any(char::is_control),
+        "{folder}"
+    );
+    for (key, value) in [
+        ("set", "A=1"),
+        ("unset", "B"),
+        ("use", "2=claude-code"),
+        ("word", "6.2=plan"),
+        ("add", "3=claude-code"),
+        ("drop", "4"),
+    ] {
+        let body = format!(
+            r#"{{"agent_type":"{TYPE_NAME}","name":"other-name","prompt":"{SECRET}","folder":"{folder}","profile":"claude-code","model":"claude-made-up-1","{key}":["{value}"]}}"#
+        );
+        let answer = raw_ask(&rig.socket, body.as_bytes());
+        assert_eq!(
+            answer,
+            AgentLaunchAnswer::Refused {
+                code: LAUNCH_EDIT_REFUSED_CODE.to_owned(),
+                words: LAUNCH_EDIT_REFUSED_WORDS.to_owned(),
+            },
+            "{key}"
+        );
+        unchanged(key);
+    }
+    let rule = "a board launch may pick a start profile and a model only";
+    assert!(
+        LAUNCH_EDIT_REFUSED_WORDS.contains(rule),
+        "{LAUNCH_EDIT_REFUSED_WORDS}"
+    );
+    let settings = rig.settings.clone().expect("a seeded database");
+    let given = rig
+        .block(async move { settings.agent_short_ids_given().await })
+        .expect("read the given short ids");
+    assert_eq!(given.len(), 1, "only the first launch saved a record");
+}
+
+/// Sends `body` as a launch ask on a connection of its own, as no client of this workspace
+/// sends it, and reads the one answer frame.
+fn raw_ask(socket: &Path, body: &[u8]) -> AgentLaunchAnswer {
+    let mut stream = UnixStream::connect(socket).expect("connect");
+    stream.set_read_timeout(Some(CALL)).expect("a read timeout");
+    proto::write_json(&mut stream, Tag::Hello, &Hello { protocol: PROTOCOL }).expect("hello");
+    proto::write_frame(&mut stream, Tag::AgentLaunch, body).expect("the ask");
+    match proto::read_frame(&mut stream).expect("an answer frame") {
+        Some((Tag::AgentLaunched, answer)) => {
+            proto::parse(Tag::AgentLaunched, &answer).expect("an answer that reads")
+        }
+        other => panic!("not a launch answer: {other:?}"),
+    }
+}
+
 /// It fails when a type name no stored type has is looked up after a terminal id is handed out,
 /// or when the refusal repeats the asked name.
 #[test]
@@ -477,4 +690,56 @@ fn the_tab_opens_in_the_asked_space_or_in_default() {
         panic!("the launch in a space was not typed: {spaced:?}");
     };
     assert_eq!(rig.space_of(&session).as_deref(), Some("work"));
+}
+
+/// It fails when a launch from the board does not get what the user's `.zprofile` and `.zshrc`
+/// export, as a launch typed into a zsh tab does: when the tab's shell is not a login shell,
+/// when it loses its terminal, or when a variable the startup files set but do not export gets
+/// through. Its control shows that a zsh with no terminal does not read `.zshrc`, so the check
+/// tells the two apart. It reads the environment of the `hylla` the typed line starts; that
+/// the agent's program inherits it is checked in `hylla-runtime`'s launch tests.
+///
+/// Red: drop `"-l"` from the tab's argv in `Asks`, and the `.zprofile` mark is missing.
+#[test]
+fn a_board_launch_gets_what_the_users_zshrc_exports_as_a_zsh_tab_does() {
+    if !Path::new(ZSH).is_file() {
+        println!("SKIP: {ZSH} is not on this machine");
+        return;
+    }
+    let rig = Rig::with_shell(true, Shell::Zsh);
+    let root = rig.root().to_str().expect("utf-8").to_owned();
+    let home = format!("{root}/home");
+
+    let control = std::process::Command::new(ZSH)
+        .args(["-l", "-c", "/usr/bin/env"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("USER", "tester")
+        .env("SHELL", ZSH)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run zsh with no terminal");
+    let control = String::from_utf8_lossy(&control.stdout);
+    assert!(
+        !control.lines().any(|line| line == ZSHRC_MARK),
+        "a zsh with no terminal read .zshrc, so this check proves nothing: {control}"
+    );
+
+    let answer = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
+    assert!(
+        matches!(answer, AgentLaunchAnswer::Typed { .. }),
+        "{answer:?}"
+    );
+    let env = rig.wait_for(HYLLA_ENV_FILE);
+    let pairs: BTreeMap<&str, &str> = env
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    assert!(env.lines().any(|line| line == ZSHRC_MARK), "{env}");
+    assert!(env.lines().any(|line| line == ZPROFILE_MARK), "{env}");
+    assert!(!pairs.contains_key(UNEXPORTED), "{env}");
+    let zdotdir = format!("{home}/zdot");
+    assert_eq!(pairs.get("ZDOTDIR").copied(), Some(zdotdir.as_str()));
+    let path = pairs.get("PATH").copied().unwrap_or_default();
+    assert!(path.starts_with(&format!("{root}/bin:")), "PATH={path}");
 }

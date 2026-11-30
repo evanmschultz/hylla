@@ -16,6 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hylla_sessions::launch::responsible_for;
 use hylla_sessions::serve::{APP_ARG, PROGRAM};
 use hylla_sessions::{Client, ClientError, Handover, Open, identify, list};
 
@@ -324,6 +325,16 @@ fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
     );
     assert!(listed[0].exited.is_none(), "{listed:?}");
     assert!(alive(shell_pid), "the shell died in the move");
+    // The old daemon started the new one disclaimed and the new one then
+    // became its own program by exec, so it answers for itself, and a shell
+    // it opens answers to it.
+    let opened = Client::open(&socket, &shell("after"), TIMEOUT).expect("open a shell");
+    let opened_pid = opened.attached().pid;
+    drop(opened);
+    assert_eq!(
+        (responsible_for(after.pid), responsible_for(opened_pid)),
+        (Some(after.pid), Some(after.pid))
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     while old.0.try_wait().expect("try_wait").is_none() {
         assert!(Instant::now() < deadline, "the old daemon never left");
