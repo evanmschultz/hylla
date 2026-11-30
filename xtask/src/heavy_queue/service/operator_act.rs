@@ -14,6 +14,10 @@
 //! still has its recorded start time, once while this service runs, and never a SIGKILL; it
 //! frees nothing. Its limit is the console's: this service is not that run's parent, so between
 //! the reading and the signal the leader could end and its number go to a new group.
+//! `stop-pid-attest`, the console's `stop-pid <run id> <pid> attest`
+//! ([`Shared::stop_pid_attest`]): one SIGTERM, on the operator's word, to one process of a live
+//! `playwright`, `knip` or `vitest` run that the run's token alone found, which no stop of the
+//! run signals; the run's owner reads it again first, and never sends a SIGKILL.
 //! Two acts have no console command. `cancel-run` ends a queued ordinary run of any holder
 //! cancelled, as its submitter's own cancel does: it has no process, so nothing is signalled.
 //! `stop-run` asks the runner to cancel a running ordinary run ([`Runner::cancel`]); the runner
@@ -64,6 +68,8 @@ pub(super) struct Ask<'a> {
     pub(super) action: OperatorAction,
     pub(super) id: RunId,
     pub(super) reason: &'a str,
+    /// The process `stop-pid-attest` names; no other action takes one.
+    pub(super) pid: Option<crate::heavy_queue::protocol::PidStart>,
 }
 
 /// What an act came to.
@@ -113,6 +119,18 @@ impl Shared {
             return not_operator(denied.detail.unwrap_or(denied.reason));
         }
         if let Err(why) = check_reason(ask.reason) {
+            return self.deny(&fields, why);
+        }
+        if ask.pid.is_some() != (action == OperatorAction::StopPidAttest) {
+            let why = format!(
+                "stop-pid-attest names one process of the run, and no other act names one; {} {}",
+                action.word(),
+                if ask.pid.is_some() {
+                    "takes no process"
+                } else {
+                    "needs --pid <pid> --start <start>"
+                }
+            );
             return self.deny(&fields, why);
         }
         let asker = Asker {
@@ -175,6 +193,10 @@ impl Shared {
                 };
                 (acted, stopped.line)
             }
+            OperatorAction::StopPidAttest => match ask.pid {
+                Some(named) => self.stop_pid_attest(id, named, actor),
+                None => (Acted::Refused, format!("{id}: no process was named")),
+            },
         };
         if acted == Acted::Changed {
             self.notice_act(&principal, action, id, &line, ask.reason);
@@ -363,17 +385,18 @@ impl Shared {
         (Acted::Changed, line)
     }
 
-    /// The first audit line of a `cancel-run` or `stop-run` (`what` is `run-cancel` or
-    /// `run-stop`): who asked. The credential and the reason confirm it.
-    fn run_act_intent(&self, what: &str, id: RunId, actor: Actor<'_>) {
+    /// The first audit line of a `cancel-run`, a `stop-run` or the service's leftover stop
+    /// (`what` is `run-cancel`, `run-stop` or `leftover-stop`): who asked. The credential and the reason confirm it.
+    pub(super) fn run_act_intent(&self, what: &str, id: RunId, actor: Actor<'_>) {
         let fields = json!({ "id": id.to_string(), "confirmed": true });
         self.audit
             .write(&format!("{what}-intent"), actor.intent(fields));
     }
 
-    /// Run `id`'s record for a `cancel-run` or `stop-run`, or why there is none, with the
+    /// Run `id`'s record for a `cancel-run`, a `stop-run` or the service's leftover stop, or why
+    /// there is none, with the
     /// evidence line that says no record was read.
-    fn run_act_meta(
+    pub(super) fn run_act_meta(
         &self,
         what: &str,
         inner: &Inner,
@@ -391,8 +414,14 @@ impl Shared {
         Err(why)
     }
 
-    /// The outcome line of a `cancel-run` or `stop-run`.
-    fn run_act_outcome(&self, what: &str, id: RunId, outcome: &str, reason: Option<&str>) {
+    /// The outcome line of a `cancel-run`, a `stop-run` or the service's leftover stop.
+    pub(super) fn run_act_outcome(
+        &self,
+        what: &str,
+        id: RunId,
+        outcome: &str,
+        reason: Option<&str>,
+    ) {
         self.audit.write(
             &format!("{what}-outcome"),
             json!({
@@ -403,8 +432,9 @@ impl Shared {
         );
     }
 
-    /// A `cancel-run` or `stop-run` that changed nothing, with why, audited.
-    fn run_act_refused(&self, what: &str, id: RunId, why: String) -> (Acted, String) {
+    /// A `cancel-run`, a `stop-run` or the service's leftover stop that changed nothing, with
+    /// why, audited.
+    pub(super) fn run_act_refused(&self, what: &str, id: RunId, why: String) -> (Acted, String) {
         self.run_act_outcome(what, id, "refused", Some(&why));
         let nothing = if what == "run-stop" {
             "nothing sent"
