@@ -1839,7 +1839,7 @@ export function GraphCanvas({
         tabIndex={0}
         aria-label="Graph"
         aria-describedby={keyHintId}
-        className="absolute inset-0 bg-background focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+        className="absolute inset-0 bg-background focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         data-testid="cosmos-graph"
       />
       <p id={keyHintId} className="sr-only">
