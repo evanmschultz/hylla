@@ -36,7 +36,9 @@
       "DesignSync",
       "NotebookEdit",
       "PushNotification",
-      "RemoteTrigger"
+      "RemoteTrigger",
+      "SendMessage",
+      "ListAgents"
     ]
   },
   "disableWorkflows": false,
