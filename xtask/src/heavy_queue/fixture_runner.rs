@@ -186,6 +186,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use super::command_runner::{RunProc, run_wide};
 use super::config::{Config, personal_tool_state_in, valid_sha256};
 use super::request::{JOBS_ENV, JOBS_MAX, argv_jobs};
 use super::service::{Completion, Runner, StartError, StartRun};
@@ -1738,6 +1739,35 @@ pub(crate) trait Sys {
     fn children_kept(&mut self) -> Result<bool, i32>;
     /// `kill(pid, SIGTERM)`.
     fn terminate(&mut self, pid: i32) -> Result<(), i32>;
+    /// The pids whose parent is `ppid`, into a buffer of `capacity` pids: as many as `capacity`
+    /// may mean the buffer cut the list short. Only a whole-run scan calls it
+    /// ([`super::command_runner::Boundary::Run`]); with no kernel behind it the default fails, so
+    /// such a run keeps its slot held.
+    fn child_pids(&mut self, _ppid: i32, _capacity: usize) -> Result<Vec<i32>, i32> {
+        Err(libc::ENOTSUP)
+    }
+    /// The pids of effective user `uid`, into a buffer of `capacity` pids, as
+    /// [`Sys::child_pids`] has it.
+    fn uid_pids(&mut self, _uid: u32, _capacity: usize) -> Result<Vec<i32>, i32> {
+        Err(libc::ENOTSUP)
+    }
+    /// What the process table says of `pid`, a zombie too, for a whole-run scan.
+    fn run_proc(&mut self, _pid: i32) -> Result<RunProc, i32> {
+        Err(libc::ENOTSUP)
+    }
+    /// Whether the environment of `pid` holds `entry` (`KEY=value`) exactly.
+    fn has_env(&mut self, _pid: i32, _entry: &str) -> Result<bool, i32> {
+        Err(libc::ENOTSUP)
+    }
+    /// The file name of `pid`'s program.
+    fn program_name(&mut self, _pid: i32) -> Result<String, i32> {
+        Err(libc::ENOTSUP)
+    }
+    /// `signal` to `pid` alone, never its group: a whole-run stop's send to a process its checks
+    /// proved the run's own.
+    fn signal_straggler(&mut self, _pid: i32, _signal: i32) -> Result<(), i32> {
+        Err(libc::ENOTSUP)
+    }
 }
 
 /// Who the spawned child is, as the process table said right after the spawn.
@@ -2225,13 +2255,20 @@ pub(crate) struct RealSys {
     kq: Arc<Kqueue>,
     decision: Arc<Decision>,
     own: i32,
+    /// The buffer a whole-run sweep reads each process's environment into, kept between reads.
+    env_buf: Vec<u8>,
 }
 
 impl RealSys {
     pub(crate) fn new(kq: Arc<Kqueue>, decision: Arc<Decision>) -> Self {
         // SAFETY: getpid takes no arguments.
         let own = unsafe { libc::getpid() };
-        Self { kq, decision, own }
+        Self {
+            kq,
+            decision,
+            own,
+            env_buf: Vec::new(),
+        }
     }
 }
 
@@ -2407,6 +2444,30 @@ impl Sys for RealSys {
         } else {
             Err(errno())
         }
+    }
+
+    fn child_pids(&mut self, ppid: i32, capacity: usize) -> Result<Vec<i32>, i32> {
+        run_wide::child_pids(ppid, capacity)
+    }
+
+    fn uid_pids(&mut self, uid: u32, capacity: usize) -> Result<Vec<i32>, i32> {
+        run_wide::uid_pids(uid, capacity)
+    }
+
+    fn run_proc(&mut self, pid: i32) -> Result<RunProc, i32> {
+        run_wide::run_proc(pid)
+    }
+
+    fn has_env(&mut self, pid: i32, entry: &str) -> Result<bool, i32> {
+        run_wide::has_env_into(pid, entry, &mut self.env_buf)
+    }
+
+    fn program_name(&mut self, pid: i32) -> Result<String, i32> {
+        run_wide::program_name(pid)
+    }
+
+    fn signal_straggler(&mut self, pid: i32, signal: i32) -> Result<(), i32> {
+        run_wide::signal_straggler(pid, signal)
     }
 }
 
