@@ -107,7 +107,11 @@ impl Fixture {
         );
         fs::write(fx.seed.join("a.txt"), "one\ntwo\nthree\n").expect("a");
         fs::write(fx.seed.join("b.txt"), "b\n").expect("b");
-        fs::write(fx.seed.join(".gitignore"), "/.hylla/\n").expect("ignore");
+        fs::write(
+            fx.seed.join(".gitignore"),
+            "/.hylla/*\n!/.hylla/constitutions.json\n",
+        )
+        .expect("ignore");
         fx.git(&fx.seed, &["add", "."]);
         fx.git(&fx.seed, &["commit", "-q", "-m", "init"]);
         fx.git(&fx.seed, &["push", "-q", "origin", "main"]);

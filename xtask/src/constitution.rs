@@ -1,5 +1,5 @@
 //! `cargo xtask constitution <check|seal|install|hook> [--root <dir>]`: the contributor
-//! constitutions and skills from one tracked document, `constitutions/hylla.json`, into the files
+//! constitutions and skills from one tracked document, `.hylla/constitutions.json`, into the files
 //! Claude Code loads.
 //!
 //! - `check` refuses a document that does not parse exactly, whose digest is not its content's,

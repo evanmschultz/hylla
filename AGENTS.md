@@ -21,7 +21,7 @@ you ("Talking").
 ## Where things live
 
 - The order of work is the queue: its ranked rows. No file holds it.
-- Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
+- Lasting rules and procedures live in `.hylla/constitutions.json`. `cargo xtask constitution
   install` writes the shared rules into this file between its marker lines, and the role files
   and the skills, from it. Edit the JSON, then run the install. Never edit a written file.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
@@ -277,7 +277,7 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane.
   `lane sync --all` merges into every lane whose uncommitted and untracked files sit at no path
   main brings, and exits 3 when it skipped or aborted one. `lane land`, after its merge, runs the
-  same sync on every other lane and, when the merge changed `constitutions/hylla.json`, the rules install in the main
+  same sync on every other lane and, when the merge changed `.hylla/constitutions.json`, the rules install in the main
   checkout and each lane it merged into; what is left undone it prints and exits 3. The
   tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
   and git for these itself: where a line below has orch run a `wt` or git command for one of them, read
@@ -492,7 +492,7 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 - Never run `graphify hook install`. Before a graphify query, if `graphify-out/graph.json` is older
   than HEAD's commit, run `graphify update <absolute checkout>`.
 
-<!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->
+<!-- constitution:shared:begin. Written by cargo xtask constitution install from .hylla/constitutions.json. Edit the JSON, never these lines. -->
 
 # shared contributor rules
 
@@ -586,7 +586,7 @@ PLANNING.md remains the developer/planner prototype until they approve its move.
 
 ## shared: keep lasting knowledge on the board, not in agent memory
 
-Board constitutions, skills and work cards take priority over agent memory. A rule enters `constitutions/hylla.json` or AGENTS.md only with the developer's yes. Put each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
+Board constitutions, skills and work cards take priority over agent memory. A rule enters `.hylla/constitutions.json` or AGENTS.md only with the developer's yes. Put each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
 
 Use memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.
 

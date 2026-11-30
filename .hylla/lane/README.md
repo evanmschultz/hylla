@@ -102,7 +102,7 @@ Nobody commits on `main` or in the main checkout.
      build folder refuses too, since its mark cannot be found. With `--docs-only` it answers during the e2e job too, as
      AGENTS.md lands docs and rules also while a gate round runs. With `--docs-only`, every
      path that differs from `origin/main` must be a docs or rules path: `AGENTS.md`,
-     `constitutions/hylla.json`, a skill's `SKILL.md`, or a prose `.md` no test reads (xtask's
+     `.hylla/constitutions.json`, a skill's `SKILL.md`, or a prose `.md` no test reads (xtask's
      `receipt_docs_path`). No changed path is not docs only. The install script alone
      (`scripts/stable-install.sh` and its test file) has no route through `lane land` yet: it is
      refused as not docs only, and lands by hand as AGENTS.md says.
@@ -126,7 +126,7 @@ Nobody commits on `main` or in the main checkout.
      later. Print `landed H as M (#N)`.
   7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, and each
      lane gets one line. The lane that landed keeps H, so a second run still finds its pull
-     request; `lane cut --slot` starts its next branch. When M changed `constitutions/hylla.json` (against its first parent), run the
+     request; `lane cut --slot` starts its next branch. When M changed `.hylla/constitutions.json` (against its first parent), run the
      rules install for the main checkout and for each lane the sync merged into:
      `cargo run --locked --quiet --package xtask -- constitution install --root <checkout>` in the
      main checkout, with the same environment as the proof. It reads the install's list and answers
