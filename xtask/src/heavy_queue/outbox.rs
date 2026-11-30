@@ -103,6 +103,12 @@ pub enum EventKind {
     Ended,
     /// An operator's act on the run, noticed to that operator.
     OperatorAct,
+    /// The run still runs past the config's `run_warn_secs`, or an operator job past its
+    /// `operator_warn_secs`.
+    Overdue,
+    /// Past the config's `leftover_warn_secs` after the run's main program ended, processes of
+    /// the run still keep its slot.
+    Leftover,
 }
 
 impl EventKind {
@@ -111,6 +117,8 @@ impl EventKind {
             EventKind::Submitted => "submitted",
             EventKind::Ended => "ended",
             EventKind::OperatorAct => "operator-act",
+            EventKind::Overdue => "overdue",
+            EventKind::Leftover => "leftover",
         }
     }
 }
@@ -636,12 +644,67 @@ impl Outbox {
         Ok(done)
     }
 
+    /// Records the warning `kind` ([`EventKind::Overdue`] or [`EventKind::Leftover`]) of
+    /// `meta`'s run, with `body`, the service's own text of what the run's lane may see of it:
+    /// to the lane's addresses as [`Self::enqueue`] has them, and to every operator's session
+    /// besides, one notice for each session. Whether the notice is new: a run's warning of each
+    /// kind is written once, across restarts too.
+    pub fn enqueue_warning(
+        &mut self,
+        config: &Config,
+        meta: &Meta,
+        kind: EventKind,
+        body: &str,
+        now: u64,
+    ) -> Result<(EventId, bool)> {
+        if !matches!(kind, EventKind::Overdue | EventKind::Leftover) {
+            bail!("{} is no warning", kind.as_str());
+        }
+        let mut to = self.addresses(config, meta);
+        for assignment in config.operators.values() {
+            if !to.iter().any(|seen| seen.session == assignment.session) {
+                to.push(assignment.clone());
+            }
+        }
+        self.add_to(meta, kind, to, Some(body), now)
+    }
+
+    /// Where `meta`'s run's notices go: its submitting session on its grant's card; with no
+    /// grant, an operator's assignment for an operator's run, or for a lane
+    /// [`Config::lane_assignments`] with the owner its folder's branch has now.
+    fn addresses(&self, config: &Config, meta: &Meta) -> Vec<Assignment> {
+        match (&meta.grant, &meta.session) {
+            (Some(grant), Some(session)) => vec![Assignment {
+                session: session.clone(),
+                card: grant.card.clone(),
+            }],
+            _ if config.operators.contains_key(&meta.holder) => {
+                vec![config.assignment(&meta.holder)]
+            }
+            _ => config.lane_assignments(&meta.holder, lane_owner::owner(&meta.checkout)),
+        }
+    }
+
     /// [`Self::enqueue`], also saying whether the notice is new.
     fn add(
         &mut self,
         config: &Config,
         meta: &Meta,
         kind: EventKind,
+        now: u64,
+    ) -> Result<(EventId, bool)> {
+        let to = self.addresses(config, meta);
+        self.add_to(meta, kind, to, None, now)
+    }
+
+    /// Records the `kind` notice of `meta`'s run to each of `to`, with `body` when the service
+    /// built one, or else the stored body of its kind; whether it is new.
+    fn add_to(
+        &mut self,
+        meta: &Meta,
+        kind: EventKind,
+        to: Vec<Assignment>,
+        body: Option<&str>,
         now: u64,
     ) -> Result<(EventId, bool)> {
         let (Some(epoch), Some(session)) = (&meta.epoch, &meta.session) else {
@@ -694,16 +757,6 @@ impl Outbox {
         if kind == EventKind::Ended && !meta.state.is_finished() {
             bail!("run {} has not ended; it is {}", meta.id, meta.state);
         }
-        let to = match &meta.grant {
-            Some(grant) => vec![Assignment {
-                session: session.clone(),
-                card: grant.card.clone(),
-            }],
-            None if config.operators.contains_key(&meta.holder) => {
-                vec![config.assignment(&meta.holder)]
-            }
-            None => config.lane_assignments(&meta.holder, lane_owner::owner(&meta.checkout)),
-        };
         for (i, Assignment { session: to, card }) in to.into_iter().enumerate() {
             let copy = match i {
                 0 => id.clone(),
@@ -717,7 +770,7 @@ impl Outbox {
                     holder: meta.holder.clone(),
                     session: to,
                     card,
-                    body: stored_body(meta, kind),
+                    body: body.map_or_else(|| stored_body(meta, kind), str::to_string),
                 },
                 delivery: Delivery::Pending {
                     attempts: 0,
@@ -1262,6 +1315,11 @@ pub fn body_of(run: RunId, kind: EventKind, holder: &str, end: Option<EndShown<'
     match (kind, end) {
         (EventKind::Submitted, _) => format!("{run} submitted by {holder}"),
         (EventKind::OperatorAct, _) => format!("{run}: an act of operator {holder}"),
+        (EventKind::Overdue, _) => format!("{run} of {holder} still runs past its warning time"),
+        (EventKind::Leftover, _) => format!(
+            "{run} of {holder}: processes of the run still keep its slot after its main program \
+             ended"
+        ),
         (EventKind::Ended, None) => format!("{run} ended"),
         (
             EventKind::Ended,
@@ -1328,12 +1386,15 @@ fn sendable(notices: &RunNotices, i: usize) -> Event {
 }
 
 /// The body `event` of `notices` is shown and sent with: built from the run's number and the
-/// file's holder, except an act's in an acts file this service made, whose stored body is the
-/// fixed-form text the service built for the act.
+/// file's holder, except an act's in an acts file this service made, and a warning's in a file
+/// this service made, whose stored body is the fixed-form text the service built for it.
 fn body_for(notices: &RunNotices, event: &Event) -> String {
     let act =
         event.kind == EventKind::OperatorAct && notices.acts_by.is_some() && notices.texts >= TEXTS;
-    if act {
+    let warning = matches!(event.kind, EventKind::Overdue | EventKind::Leftover)
+        && notices.acts_by.is_none()
+        && notices.texts >= TEXTS;
+    if act || warning {
         return event.body.clone();
     }
     body_of(event.run, event.kind, &notices.holder, None)
@@ -1599,6 +1660,42 @@ mod tests {
         // A second enqueue keeps the one notice and its id.
         assert_eq!(submitted(&mut outbox, &meta), id);
         assert_eq!(outbox.records().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_warning_is_written_once_per_run_and_kind_with_its_body_across_a_restart_too() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = run(&mut store, "ada", "k1");
+        for kind in [EventKind::Overdue, EventKind::Leftover] {
+            let line = serde_json::to_string(&kind).unwrap();
+            assert_eq!(line, format!("{:?}", kind.as_str()));
+            assert_eq!(serde_json::from_str::<EventKind>(&line).unwrap(), kind);
+        }
+        let config = config();
+        let (id, new) = outbox
+            .enqueue_warning(&config, &meta, EventKind::Overdue, "r1 has run 1h", T0)
+            .unwrap();
+        assert!(new);
+        assert_eq!(id, EventId::of(store.epoch(), meta.id, EventKind::Overdue));
+        assert!(
+            outbox
+                .enqueue_warning(&config, &meta, EventKind::Submitted, "no", T0)
+                .is_err(),
+            "only a warning kind"
+        );
+        drop(outbox);
+        let mut outbox = reopen(&store, T0 + 1);
+        let again = outbox
+            .enqueue_warning(&config, &meta, EventKind::Overdue, "r1 has run 2h", T0 + 1)
+            .unwrap();
+        assert_eq!(again, (id, false), "once per run and kind");
+        let records = outbox.records().unwrap();
+        let warned: Vec<&Record> = records
+            .iter()
+            .filter(|r| r.event.kind == EventKind::Overdue)
+            .collect();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert_eq!(warned[0].event.body, "r1 has run 1h");
     }
 
     #[test]

@@ -7,7 +7,9 @@
 //! arguments, its working directory and its whole cleared environment. The runner adds stdin
 //! null, gives the child the run's output file itself as its stdout and stderr, and spawns the
 //! child as the leader of a new session, and so of a new process group, with no controlling
-//! terminal. No sandbox profile applies: the job runs as the service's user.
+//! terminal. No sandbox profile applies: the job runs as the service's user. A
+//! [`Boundary::Run`] run's environment gets one more entry, last, beside what the check admitted:
+//! [`RUN_TOKEN_ENV`], a random value of that run alone, which no request may name.
 //!
 //! The service opens the output file before the spawn, to append, and creates it new with mode
 //! 0600 (other users are kept out; every session is this same user, so any session can read it).
@@ -120,13 +122,15 @@
 //! # The end
 //!
 //! One owner thread per run waits on the run's kqueue for the child's exit and reaps it with its
-//! own `waitpid`. Then, for at most the group bound ([`GROUP_BOUND`] unless
-//! [`CommandRunner::with_group_bound`] sets another), it reads the run's process group through
-//! `proc_listpgrppids` every [`GROUP_POLL`] and waits for end of file on the held pipe. The slot
+//! own `waitpid`. Then, for a [`Boundary::Group`] run, for at most the group bound
+//! ([`GROUP_BOUND`] unless [`CommandRunner::with_group_bound`] sets another), it reads the run's
+//! process group through `proc_listpgrppids` every [`GROUP_POLL`] and waits for end of file on
+//! the held pipe. The slot
 //! is freed only when the child was reaped, a listing of its group read empty, and the held pipe
 //! reached end of file. A group with a member left at the bound ends the run with its own exit
 //! code, but the slot stays held (`group-live`); a held pipe still open at the bound does the
-//! same (`no-eof`). A death by signal reports 128 plus the signal, as a shell does.
+//! same (`no-eof`). A death by signal reports 128 plus the signal, as a shell does. A
+//! [`Boundary::Run`] run waits for its whole run instead, with no bound (below).
 //!
 //! A run that ends `no-eof` while its watch read no error hands a read end of its held pipe to
 //! the service ([`KeptPipe`], through [`RunReport::keep_held_pipe`]) before it reports its end. So
@@ -160,9 +164,12 @@
 //! run's own process group, and only while every check holds: the leader is not yet reaped and no
 //! exit is pending, its pid is above 1 and not ours, its group is its own pid and not ours, and the
 //! process table still names us its parent, with the recorded start time and group. Once the
-//! leader is reaped, nothing is signalled, so a cancel that comes after the leader's exit still
-//! ends the run cancelled, its slot held, and sends nothing. A cancel, the output bound and the run
-//! limit are the only causes of a SIGTERM, and a run gets one SIGTERM at most. A run whose spawn
+//! leader is reaped, its group is never signalled, so a cancel that comes after the leader's exit
+//! still ends the run cancelled and sends the group nothing. A cancel (an operator's `stop-run`, a
+//! lane's own `heavy stop`, or the service at `leftover_stop_secs`), the output bound and the run
+//! limit are the only causes of a SIGTERM to a run, and a run's group gets one SIGTERM at most. A
+//! [`Boundary::Run`] run's stragglers get their own, as "What this proves" says, and one process
+//! of such a run that the token alone found gets one on an operator's attested act. A run whose spawn
 //! could not be recorded is not signalled, by a cancel or anything else: it runs to its own end and
 //! ends held (`spawn-unrecorded`).
 //!
@@ -175,13 +182,18 @@
 //! its reason. A run that already had its SIGTERM, from the bound or a cancel, gets no second one.
 //!
 //! These are the only places the service sends SIGKILL, one per run or operator job at most:
-//! - an accepted cancel, which only an operator's `stop-run` asks for, whatever the limit says;
+//! - an accepted cancel, which an operator's `stop-run` or a lane's own `heavy stop` asks for,
+//!   whatever the limit says;
 //! - the run limit, and only when the config sets one;
 //! - an operator job's thread, after an operator's `stop-job`, through [`kill_proven_child`],
 //!   audited in one `job-kill` line; a job it kills ends with
 //!   [`super::operator_job::KILLED_BY_OPERATOR`] (see the operator job module's "A stop");
 //! - a reading of who holds a run's output, to its own `lsof` child's process group and that
-//!   child alone, while the child is unreaped, once it outlives [`HOLDERS_BOUND`].
+//!   child alone, while the child is unreaped, once it outlives [`HOLDERS_BOUND`];
+//! - a [`Boundary::Run`] run's straggler, one each, after its own SIGTERM and the grace, for the
+//!   first two causes, and for the output bound once the output still grows after the bound
+//!   passed after the leader's reap, as "What this proves" says. It goes through
+//!   [`Sys::signal_straggler`], not the [`SendKill`] below.
 //!
 //! The first two each wait [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit,
 //! after it found that SIGTERM already sent. Then the owner thread, which holds the child and alone
@@ -202,20 +214,57 @@
 //!
 //! # What this proves, and what it does not
 //!
-//! The evidence covers only processes that stay in the run's process group or keep a descriptor
-//! of the held pipe or of the run's output open. A background process a script forgot, or a
-//! process that left the group but still holds either of them, keeps the slot held. That fits a
-//! cargo build, whose processes stay in the group.
+//! Each run is started with one of two boundaries ([`Boundary`]), set at its admission from the
+//! request's first word ([`Boundary::of_argv`]).
 //!
-//! Honest tools can leave the group and close or replace all they inherited, stdout and stderr
-//! among them, and then nothing here sees them, so the slot is freed while they still run. Known
-//! cases: a Node program that starts children with `detached: true` and stdio not inherited
-//! (Playwright starts its browsers and its web server detached), a daemon that calls `setsid`
-//! and points every descriptor elsewhere, and an app opened through launchd (`open`), which
-//! launchd starts outside the group. A run of such a tool is released on evidence that does
-//! not cover all its work. Each run leads a session of its own, but nothing scans that session:
-//! the scan is still the process group. Whether such runs keep their slot, or are scanned and
-//! released by their session, is a ruling still owed.
+//! [`Boundary::Group`], a cargo run's: the evidence covers only processes that stay in the run's
+//! process group or keep a descriptor of the held pipe or of the run's output open. A background
+//! process a script forgot, or a process that left the group but still holds either of them,
+//! keeps the slot held. That fits a cargo build, whose processes stay in the group. A cargo run's
+//! owner reads nothing more than that; a `cargo xtask ci-job` that starts Node programs keeps
+//! this boundary too.
+//!
+//! [`Boundary::Run`], a `playwright`, `knip` or `vitest` run's: Node programs start children
+//! with `detached: true` and stdio not inherited, which leave the group and close all they
+//! inherited. The owner also keeps the run's whole set of processes (`run_wide`): while the run
+//! lives it reads the tracked set every [`GROUP_POLL`] and adds each child of a member, and once
+//! the group and that set read empty it sweeps this user's processes for the run's token
+//! ([`RUN_TOKEN_ENV`]), listing them again until a listing shows no change it cannot explain,
+//! so a process that forks and exits while it reads leaves its child found. After the reap the
+//! sweep for the release waits too until no process holds the output, so the last sweep comes
+//! right before the release; meanwhile a sweep for the view alone comes once every
+//! `VIEW_SWEEP_EVERY`, so a process with the token that holds the output is named. After the reap the owner waits with no bound: the slot is freed only once the held
+//! pipe reached end of file, the output's lock is free, the group lists empty and the whole run
+//! reads empty. A reading that fails keeps it waiting. Past [`GROUP_BOUND`] the run's output
+//! gets one line that names what still keeps it, and the run goes on counting as running until
+//! that ends. Each time what keeps it changes, the owner reports each process with its pid,
+//! program, start and how it was found ([`Settling`]), which the lane's `list` and `wait` and the
+//! console's `held` show. The owner still reads the output's size every `OUTPUT_POLL` after the
+//! reap, and still keeps the run limit: past either, the run ends as the bound or the limit stops
+//! it. Past the bound it reads the size on: when the output still grows after that, the
+//! stragglers' stop asks for a SIGKILL too, so a writer that ignores its SIGTERM cannot fill the
+//! disk. A stop (an accepted cancel, the output bound, the run limit) sends each straggler that a
+//! proven parent link ties to the leader its own one SIGTERM, to its pid alone and never its group,
+//! and its one SIGKILL after the grace when the stop asks for one, each checked right before the
+//! send, a shared daemon's name among the checks; the stragglers are stopped even when the
+//! group's own SIGTERM could not be sent, the stop of a straggler goes on after the leader's reap,
+//! and a cancel accepted after the reap stops the stragglers too. A process the token alone found
+//! holds the slot and no stop signals it: only an operator's attested `stop-pid-attest` sends it
+//! one SIGTERM, never a SIGKILL, once the owner read it again ([`RunWide::stop_asked`]). A known
+//! shared daemon ([`SHARED_DAEMONS`]) neither holds the slot nor is signalled. A claim of such a
+//! run kept past its owner, by a held end or a restart, is freed only by the operator's attested
+//! reconcile, since no plain proof the service reads covers the whole run, with one exception: a
+//! run that ended cancelled with nothing else keeping its slot (`cancelled` alone) was proven
+//! empty by its owner first, so the group's proof frees it.
+//!
+//! What the whole run still misses: a grandchild orphaned between two reads of the tracked set
+//! whose environment was rebuilt without the token, or that runs one of Apple's platform
+//! binaries, whose environment the kernel does not show; and an app or a service that launchd
+//! starts for the run (`open`, an XPC service), which has launchd for its parent and launchd's
+//! environment, so neither the links nor the token reach it. Between the check of a straggler and
+//! its signal the straggler can end and its pid be reused: macOS has no descriptor for a process
+//! that would close that window. A stop sends nothing to a process the token found, so a cancel
+//! cannot end one: its slot is held until it ends or an operator's attested act stops it.
 //!
 //! It is no defence against a hostile process of the same user either: such a process can leave
 //! the group, close the held pipe, drop the output's lock with `flock` on its own stdout, signal
@@ -252,11 +301,21 @@ use super::fixture_runner::{
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::{self, RunId};
 
+pub(crate) mod run_wide;
+
+pub(crate) use run_wide::RunProc;
+pub use run_wide::{
+    Boundary, RUN_TOKEN_ENV, SHARED_DAEMONS, Settling, Straggler, StragglerKind, age_text,
+};
+use run_wide::{Look, PidAsks, RunWide, Stop};
+
 /// How long an owner waits, after the reap, for the run's process group to empty and its output
 /// to close. A cargo build leaves nothing behind, so a group still live this long after its
-/// leader is a leftover the slot must not forget.
+/// leader is a leftover the slot must not forget. A [`Boundary::Run`] run's owner waits past it
+/// and only writes one line into the run's output there.
 pub const GROUP_BOUND: Duration = Duration::from_secs(10);
-/// How often an owner reads the group while it waits.
+/// How often an owner reads the group while it waits, and how often a [`Boundary::Run`] run's
+/// owner reads its tracked set.
 pub const GROUP_POLL: Duration = Duration::from_millis(20);
 /// The most bytes a run's output file may hold before its owner stops the run.
 pub const OUTPUT_MAX: u64 = 256 << 20;
@@ -388,6 +447,32 @@ pub fn run_limited_reason(killed: bool) -> &'static str {
     }
 }
 
+/// The start of the end reason of a run whose leftovers the service stopped at
+/// `leftover_stop_secs` ([`Runner::stop_leftovers`]): the program's own exit stands.
+pub const LEFTOVERS_STOPPED: &str = "its program ended by itself with the exit shown; the \
+                                     service's leftover_stop_secs stop sent what it left running \
+                                     one SIGTERM, and one SIGKILL after the grace";
+
+/// The end reason of a run whose leftovers the service stopped: [`LEFTOVERS_STOPPED`], then the
+/// tracked processes that stop reached, at most [`HOLDERS_SHOWN`] of them.
+pub fn leftovers_stopped_reason(pids: &[i32]) -> String {
+    if pids.is_empty() {
+        return format!("{LEFTOVERS_STOPPED}; no tracked process was left by then");
+    }
+    let shown: Vec<String> = pids
+        .iter()
+        .take(HOLDERS_SHOWN)
+        .map(i32::to_string)
+        .collect();
+    let more = pids.len().saturating_sub(HOLDERS_SHOWN);
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!("{LEFTOVERS_STOPPED}: pids {}{more}", shown.join(", "))
+}
+
 /// Who asked for a run's one SIGKILL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KillCause {
@@ -487,9 +572,25 @@ pub(crate) trait RunReport: Report {
     /// Keeps `pipe`, the read end of the held pipe of a run that ends `no-eof`, beside the run,
     /// so a later reading can see its end of file. Heard at most once per run, before its end.
     fn keep_held_pipe(&self, pipe: KeptPipe);
+    /// What still keeps a [`Boundary::Run`] run's slot after its leader's reap, each time that
+    /// changes. A report that shows nothing ignores it.
+    fn settling(&self, _view: Settling) {}
     /// What one reading found holding the output of a run that ends `no-eof`. Heard at most once
     /// per run, before its end.
     fn holders_read(&self, reading: HoldersRead);
+    /// Reports the end of a [`Boundary::Run`] run whose leftovers the service's own stop
+    /// reached after its leader's reap ([`Runner::stop_leftovers`]): `end` keeps the
+    /// program's own exit, and `pids` are the tracked processes that stop was sent to, so the
+    /// run's requester reads why its run took that long.
+    fn finish_leftovers_stopped(
+        self: Box<Self>,
+        end: Final,
+        held: Option<HeldReason>,
+        pids: &[i32],
+    ) {
+        let _ = pids;
+        self.finish(end, held);
+    }
 }
 
 impl RunReport for Completion {
@@ -532,6 +633,10 @@ impl RunReport for Completion {
         Completion::holders_read(self, reading);
     }
 
+    fn settling(&self, view: Settling) {
+        Completion::settling(self, view);
+    }
+
     fn finish_run_limited(
         self: Box<Self>,
         code: Option<i32>,
@@ -539,6 +644,20 @@ impl RunReport for Completion {
         killed: bool,
     ) {
         (*self).run_limited_held(code, killed, cancelled_reason(held.map(HeldReason::text)));
+    }
+
+    fn finish_leftovers_stopped(
+        self: Box<Self>,
+        end: Final,
+        held: Option<HeldReason>,
+        pids: &[i32],
+    ) {
+        let why = leftovers_stopped_reason(pids);
+        match end {
+            Final::Released(code) => (*self).exited_noted(code, why, None),
+            Final::ExitHeld(code, kept) => (*self).exited_noted(code, why, Some(kept.text())),
+            end => self.finish(end, held),
+        }
     }
 }
 
@@ -708,7 +827,12 @@ impl CommandRunner {
     /// Every error up to the output open affirms no spawn was attempted: none of those steps starts
     /// a process or makes a file, and what they made is dropped on return, `report` with it. Every
     /// later error is uncertain.
-    fn launch(&self, run: StartRun, report: Box<dyn RunReport>) -> Result<(), StartError> {
+    fn launch_as(
+        &self,
+        run: StartRun,
+        report: Box<dyn RunReport>,
+        boundary: Boundary,
+    ) -> Result<(), StartError> {
         let StartRun {
             id,
             admitted,
@@ -722,6 +846,8 @@ impl CommandRunner {
         })?);
         let decision = Arc::new(Decision::default());
         let stop_run = Arc::new(AtomicBool::new(false));
+        let asks = (boundary == Boundary::Run).then(PidAsks::default);
+        let leftovers = (boundary == Boundary::Run).then(Arc::<AtomicBool>::default);
         let mut sys = RealSys::new(Arc::clone(&kq), Arc::clone(&decision));
         // Before the spawn, so a kernel that would reap the child for us refuses with nothing
         // started.
@@ -757,6 +883,11 @@ impl CommandRunner {
         own_session(&mut cmd);
         hold_in_child(&mut cmd, write.as_fd());
         hold_in_child(&mut cmd, hold.as_fd());
+        // Last, beside what the check admitted: the request can never name this key.
+        let token = (boundary == Boundary::Run).then(run_wide::new_token);
+        if let Some(token) = &token {
+            cmd.env(RUN_TOKEN_ENV, token);
+        }
         #[cfg(test)]
         if self.term_ignored {
             ignore_term(&mut cmd);
@@ -817,6 +948,8 @@ impl CommandRunner {
                     kq: Arc::clone(&kq),
                     decision,
                     stop_run: Arc::clone(&stop_run),
+                    asks: asks.clone(),
+                    leftovers: leftovers.clone(),
                 },
             );
         // A failed record still returns ok: the owner then ends the run held, so no early end
@@ -824,6 +957,20 @@ impl CommandRunner {
         let recorded = match identity {
             Identity::Proven(info) => report.spawned(pid, info.pgid, info.start).is_ok(),
             Identity::Mismatch | Identity::Unreadable => false,
+        };
+        // A run whose leader is not proven, or whose spawn is not recorded, ends held whatever is
+        // read and is never signalled, so it tracks nothing.
+        let run_wide = match (&token, identity, asks) {
+            (Some(token), Identity::Proven(info), Some(asks)) if recorded => {
+                // SAFETY: geteuid and getpgrp take no arguments.
+                let (uid, pgrp) = unsafe { (libc::geteuid(), libc::getpgrp()) };
+                Some(
+                    RunWide::new(pid, info.start, info.pgid, uid, (own, pgrp), token)
+                        .with_asks(asks)
+                        .with_leftovers(leftovers.unwrap_or_default()),
+                )
+            }
+            _ => None,
         };
         let task = OwnerTask {
             id,
@@ -850,6 +997,7 @@ impl CommandRunner {
                 unenforced_retry: UNENFORCED_RETRY,
             },
             read_holders: self.read_holders,
+            run_wide,
             live: Arc::clone(&self.live),
             stop_run,
             detached: Arc::clone(&self.detached),
@@ -891,8 +1039,53 @@ impl CommandRunner {
 }
 
 impl Runner for CommandRunner {
+    /// Starts `run` with the evidence its boundary names for its slot's release
+    /// ([`StartRun::boundary`]).
     fn start(&self, run: StartRun, done: Completion) -> Result<(), StartError> {
-        self.launch(run, Box::new(done))
+        let boundary = run.boundary;
+        self.launch_as(run, Box::new(done), boundary)
+    }
+
+    /// Hands the run's owner an operator's attested ask to stop `pid`, a process of the run the
+    /// token alone found, which a view showed with start `start_us`. The owner takes it at its
+    /// next look, reads the process again and sends one SIGTERM only when every check holds
+    /// ([`RunWide::stop_asked`]); the run's output says what it did.
+    fn stop_pid(&self, id: RunId, pid: i32, start_us: u64) -> Result<(), String> {
+        let live = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("run {id} is not live here"))?;
+        let asks = live
+            .asks
+            .ok_or_else(|| format!("run {id} keeps no whole run, so no process of it is asked"))?;
+        asks.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((pid, start_us));
+        Ok(())
+    }
+
+    /// Hands the run's owner the service's ask to stop what the run left running at
+    /// `leftover_stop_secs`. The owner takes it at its next look after its leader's reap: each
+    /// tracked process gets one SIGTERM and, after the grace, one SIGKILL, under the same checks as
+    /// every other straggler's stop, and the run keeps its program's own exit, with a reason that
+    /// names this stop and those pids. The run's decision is left alone, so it does not end
+    /// cancelled.
+    fn stop_leftovers(&self, id: RunId) -> Result<(), String> {
+        let live = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("run {id} is not live here"))?;
+        let flag = live
+            .leftovers
+            .ok_or_else(|| format!("run {id} keeps no whole run, so nothing of it is left"))?;
+        flag.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     /// Ok only when the cancel won the run's decision, or found the run already decided
@@ -1931,6 +2124,10 @@ struct Live {
     kq: Arc<Kqueue>,
     decision: Arc<Decision>,
     stop_run: Arc<AtomicBool>,
+    /// A [`Boundary::Run`] run's operator asks to stop a process the token alone found.
+    asks: Option<PidAsks>,
+    /// A [`Boundary::Run`] run's flag the service sets at `leftover_stop_secs`.
+    leftovers: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Debug, Default)]
@@ -1942,6 +2139,10 @@ struct Seen {
     kill_at: Option<(Instant, KillCause)>,
     /// The owner tried the run's SIGKILL, sent or not, so it never tries again.
     kill_tried: bool,
+    /// The moment right after the run's group got its SIGTERM, and its SIGKILL: a whole run's
+    /// member read in the group before it had that signal ([`RunWide::group_signalled`]).
+    termed_at: Option<Instant>,
+    killed_at: Option<Instant>,
     /// Set once an operator's `stop-run` was accepted ([`Runner::cancel`]), so an owner that
     /// polls, or one whose post of that cancel was lost, tells it from a decision the output bound
     /// or the run limit made itself.
@@ -1964,10 +2165,16 @@ struct Ended {
     pipe_readable: bool,
     signals: u32,
     kills: u32,
-    /// The output bound sent the run's one SIGTERM.
+    /// A [`Boundary::Run`] run's stop sent one of its stragglers a SIGKILL.
+    stragglers_killed: bool,
+    /// The output bound stopped the run: it sent the run's one SIGTERM, or, after the leader's
+    /// reap, decided the run cancelled and stopped its stragglers.
     bounded: bool,
-    /// The run limit sent the run's one SIGTERM.
+    /// The run limit stopped the run, as the output bound does.
     limited: bool,
+    /// After the leader's reap the service's `leftover_stop_secs` stop reached the run: the
+    /// tracked processes it was sent to.
+    leftovers: Option<Vec<i32>>,
     /// The signal that ended the reaped leader; `None` for an exit or no reap.
     #[cfg(test)]
     signal: Option<i32>,
@@ -2004,6 +2211,8 @@ struct OwnerTask {
     limits: Limits,
     /// Reads who holds the run's output at a `no-eof` end.
     read_holders: ReadHolders,
+    /// The whole-run evidence of a [`Boundary::Run`] run whose leader was proven.
+    run_wide: Option<RunWide>,
     live: Arc<Mutex<HashMap<RunId, Live>>>,
     /// The run's [`Live::stop_run`].
     stop_run: Arc<AtomicBool>,
@@ -2023,7 +2232,7 @@ impl OwnerTask {
         let limit = self.limits.run.unwrap_or_default();
         let mut heard = |note: Note| tell(&**report, max, limit, &noted, note);
         let caught = panic::catch_unwind(AssertUnwindSafe(|| {
-            own(
+            own_in(
                 &mut self.sys,
                 &self.watch,
                 &self.output_end,
@@ -2031,6 +2240,7 @@ impl OwnerTask {
                 self.limits,
                 &self.stop_run,
                 &mut heard,
+                self.run_wide.as_mut(),
             )
         }));
         let ended = match caught {
@@ -2047,8 +2257,10 @@ impl OwnerTask {
                 pipe_readable: false,
                 signals: 0,
                 kills: 0,
+                stragglers_killed: false,
                 bounded: false,
                 limited: false,
+                leftovers: None,
                 #[cfg(test)]
                 signal: None,
             },
@@ -2092,16 +2304,19 @@ impl OwnerTask {
         {
             self.report.keep_held_pipe(pipe);
         }
-        match ended.end {
-            Final::Cancelled(code) if ended.bounded => {
-                let killed = ended.kills > 0;
+        let killed = ended.kills > 0 || ended.stragglers_killed;
+        match (ended.end, ended.leftovers) {
+            (Final::Cancelled(code), _) if ended.bounded => {
                 self.report.finish_output_stopped(code, ended.held, killed);
             }
-            Final::Cancelled(code) if ended.limited => {
-                let killed = ended.kills > 0;
+            (Final::Cancelled(code), _) if ended.limited => {
                 self.report.finish_run_limited(code, ended.held, killed);
             }
-            end => self.report.finish(end, ended.held),
+            // A cancel, the bound or the limit that decided the run keeps its own end.
+            (end @ (Final::Released(_) | Final::ExitHeld(..)), Some(pids)) => {
+                self.report.finish_leftovers_stopped(end, ended.held, &pids);
+            }
+            (end, _) => self.report.finish(end, ended.held),
         }
     }
 }
@@ -2119,12 +2334,15 @@ fn tell(report: &dyn RunReport, max: u64, limit: Duration, noted: &Cell<Option<i
         }
         Note::Kill(cause, tried) => report.killed(cause, tried.map_err(Signal::withheld)),
         Note::Unenforced(stop, tries) => report.unenforced(stop, tries),
+        Note::Settling(view) => report.settling(view),
     }
 }
 
 /// What an owner hears besides the end: the reap's exit code, the output bound's act with its
-/// size, the run limit's act, and the try at the run's SIGKILL, each at most once per run; and
-/// each stop that reached its cap of unread tries with that count, at most once per stop.
+/// size, the run limit's act, and the try at the run's SIGKILL, each at most once per run; each
+/// stop that reached its cap of unread tries with that count, at most once per stop; and, for a
+/// [`Boundary::Run`] run after its leader's reap, what still keeps its slot, each time that
+/// changes.
 enum Note {
     Reaped(Option<i32>),
     OutputPassed(u64, Signal),
@@ -2135,6 +2353,7 @@ enum Note {
     },
     Kill(KillCause, Result<KillProof, Signal>),
     Unenforced(Unenforced, u32),
+    Settling(Settling),
 }
 
 impl Note {
@@ -2149,7 +2368,7 @@ impl Note {
                 earlier: false,
             } => *signal != Signal::Unread,
             Note::RunLimit { earlier: true, .. } | Note::Unenforced(..) => true,
-            Note::Reaped(_) | Note::Kill(..) => false,
+            Note::Reaped(_) | Note::Kill(..) | Note::Settling(_) => false,
         }
     }
 }
@@ -2228,7 +2447,8 @@ impl Due {
 /// output, and says how the run ends.
 /// `stop_run` is the run's [`Live::stop_run`]. `note` hears the exit code as soon as the reap
 /// gives it, so an owner that panics after still reports it, and the bound's act, the limit's act
-/// and the SIGKILL's try.
+/// and the SIGKILL's try. This is a [`Boundary::Group`] run's owner.
+#[cfg(test)]
 fn own(
     sys: &mut dyn Sys,
     w: &Watch,
@@ -2237,6 +2457,24 @@ fn own(
     limits: Limits,
     stop_run: &Arc<AtomicBool>,
     note: &mut dyn FnMut(Note),
+) -> Ended {
+    own_in(sys, w, output_end, output, limits, stop_run, note, None)
+}
+
+/// `own` for either boundary: with `run`, the whole-run evidence of a [`Boundary::Run`] run,
+/// the owner also wakes every [`GROUP_POLL`] while the run lives to grow the tracked set and to
+/// stop its stragglers, and after the reap it waits for the whole run ([`settle_run`]). With
+/// none it does exactly what a cargo run's owner does.
+#[allow(clippy::too_many_arguments)]
+fn own_in(
+    sys: &mut dyn Sys,
+    w: &Watch,
+    output_end: &mpsc::Receiver<io::Result<()>>,
+    output: &HeldOutput,
+    limits: Limits,
+    stop_run: &Arc<AtomicBool>,
+    note: &mut dyn FnMut(Note),
+    mut run: Option<&mut RunWide>,
 ) -> Ended {
     let mut seen = Seen {
         stop_run: Arc::clone(stop_run),
@@ -2253,7 +2491,14 @@ fn own(
         let event = if std::mem::take(&mut seen.cancel_heard) {
             Ok(Some(Event::Cancel))
         } else {
-            sys.next_event(due.wait(&seen))
+            let wait = due.wait(&seen);
+            // A whole-run scan needs a look every poll; a cargo run's wait stays as it is.
+            let wait = if run.is_some() {
+                Some(wait.map_or(GROUP_POLL, |left| left.min(GROUP_POLL)))
+            } else {
+                wait
+            };
+            sys.next_event(wait)
         };
         match event {
             Ok(Some(Event::Exit)) => seen.exit = true,
@@ -2268,12 +2513,24 @@ fn own(
         }
         if !seen.exit && !uncertain {
             act_when_due(sys, w, &mut seen, output, limits, &mut due, note);
+            if let Some(run) = run.as_deref_mut() {
+                watch_run(sys, run, &seen, &due, output, limits);
+            }
         }
     }
     // A wait the kqueue cannot tell polls for the exit, so the bound, the limit and a cancel
     // still act.
     let waited = if uncertain {
-        poll_exit(sys, w, &mut seen, output, limits, &mut due, note)
+        poll_exit(
+            sys,
+            w,
+            &mut seen,
+            output,
+            limits,
+            &mut due,
+            note,
+            run.as_deref_mut(),
+        )
     } else {
         sys.reap(w.pid)
     };
@@ -2284,7 +2541,16 @@ fn own(
         Identity::Proven(info) if waited.is_ok() => Some(info.pgid),
         Identity::Proven(_) | Identity::Mismatch | Identity::Unreadable => None,
     };
-    let settled = settle(sys, pgid, output_end, output, limits.group);
+    let settled = match (run, pgid) {
+        (Some(run), Some(pgid)) => {
+            let at = Watched {
+                seen: &seen,
+                due: &due,
+            };
+            settle_run(sys, pgid, output_end, output, limits, run, at, &mut *note)
+        }
+        _ => settle(sys, pgid, output_end, output, limits.group),
+    };
     let completed = completion(
         w,
         waited.is_ok(),
@@ -2306,8 +2572,10 @@ fn own(
         pipe_readable: settled.readable,
         signals: seen.signals,
         kills: seen.kills,
-        bounded: due.bounded,
-        limited: due.limited,
+        stragglers_killed: settled.stragglers_killed,
+        bounded: due.bounded || settled.bounded,
+        limited: due.limited || settled.limited,
+        leftovers: settled.leftovers,
         #[cfg(test)]
         signal: match waited {
             Ok(Wait::NotExited { signal, .. }) => signal,
@@ -2323,6 +2591,7 @@ fn own(
 /// Only this poll reaps, so the pid stays the run's while a signal's checks run, and once it has
 /// reaped, or its reap failed, the run counts as exited, so nothing after it signals. The reap's
 /// result.
+#[allow(clippy::too_many_arguments)]
 fn poll_exit(
     sys: &mut dyn Sys,
     w: &Watch,
@@ -2331,6 +2600,7 @@ fn poll_exit(
     limits: Limits,
     due: &mut Due,
     note: &mut dyn FnMut(Note),
+    mut run: Option<&mut RunWide>,
 ) -> Result<Wait, i32> {
     let mut cancel_tried = false;
     loop {
@@ -2347,8 +2617,46 @@ fn poll_exit(
             signal_for_cancel(sys, w, seen, limits.grace);
         }
         act_when_due(sys, w, seen, output, limits, due, note);
+        if let Some(run) = run.as_deref_mut() {
+            watch_run(sys, run, seen, due, output, limits);
+        }
         thread::sleep(GROUP_POLL);
     }
+}
+
+/// One look of a [`Boundary::Run`] run's owner while its leader lives: the tracked set grows,
+/// what the leader's group signals already reached is noted from that reading, and once the run is
+/// being stopped each straggler gets its own SIGTERM, and its SIGKILL after the grace when a
+/// SIGKILL of the run is armed or was tried, an operator's stop was accepted, or the run limit
+/// passed. A run is being stopped once its group had its SIGTERM, a cancel was accepted, or the
+/// output bound or the run limit acted, so its stragglers are stopped even when the group's
+/// SIGTERM could not be sent. An operator's attested asks are taken here too. A reading that fails
+/// here only waits for the next look: the release reads again.
+fn watch_run(
+    sys: &mut dyn Sys,
+    run: &mut RunWide,
+    seen: &Seen,
+    due: &Due,
+    output: &HeldOutput,
+    limits: Limits,
+) {
+    let _ = run.scan(sys, false);
+    run.group_signalled(seen.termed_at, seen.killed_at);
+    let now = Instant::now();
+    let limit = due.limited || due.limit_tried;
+    let stop = Stop {
+        active: seen.signals > 0 || sys.decision().cancelled() || due.bound_tried || limit,
+        kill: seen.kill_at.is_some()
+            || seen.kill_tried
+            || seen.stop_run.load(Ordering::SeqCst)
+            || limit,
+        grace: limits.grace,
+    };
+    let mut say = |line: String| {
+        let _ = output.append(&line);
+    };
+    run.stop(sys, stop, now, &mut say);
+    run.stop_asked(sys, &mut say);
 }
 
 /// Takes each of the owner's timed acts that is due, in order: the output's size read against the
@@ -2600,6 +2908,15 @@ struct Settled {
     group_empty: bool,
     /// The held-pipe watch read no error.
     readable: bool,
+    /// After the leader's reap, the output passed its bound and that decided the run cancelled.
+    bounded: bool,
+    /// After the leader's reap, the run limit passed and that decided the run cancelled.
+    limited: bool,
+    /// A straggler got a SIGKILL.
+    stragglers_killed: bool,
+    /// The service's `leftover_stop_secs` stop reached the run after the reap: the tracked
+    /// processes it was sent to.
+    leftovers: Option<Vec<i32>>,
 }
 
 /// Waits up to `bound` for no process to hold the output: the held pipe's end of file, then the
@@ -2632,6 +2949,10 @@ fn settle(
                 reader_done: true,
                 group_empty: empty,
                 readable: reading,
+                bounded: false,
+                limited: false,
+                stragglers_killed: false,
+                leftovers: None,
             };
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -2641,12 +2962,252 @@ fn settle(
                 reader_done: closed || !reading,
                 group_empty: empty,
                 readable: reading,
+                bounded: false,
+                limited: false,
+                stragglers_killed: false,
+                leftovers: None,
             };
         }
         if closed || !reading {
             thread::sleep(left.min(GROUP_POLL));
         }
     }
+}
+
+/// What a [`Boundary::Run`] run's owner knew of its stop at the reap: the run's signals and
+/// SIGKILL, and its timed acts.
+struct Watched<'a> {
+    seen: &'a Seen,
+    due: &'a Due,
+}
+
+/// [`settle`] for a [`Boundary::Run`] run whose reaped leader led group `pgid`: it returns only
+/// once the held pipe reached end of file, the output's lock is free, the group lists empty, and
+/// the whole run reads empty ([`RunWide::look`]), so its `group_empty` is the whole run's. A
+/// held pipe whose watch failed cannot show its end of file again, so once the rest reads empty
+/// it returns with no end of file, and the run ends held (`no-eof`). A reading that fails keeps
+/// it waiting: unsure means held. It has no bound: at `limits.group` the run's output gets one
+/// line that says what still keeps the slot, and the slot stays held until that ends. The token
+/// is swept only once the group lists empty and no process holds the output, so the last sweep
+/// comes right before the release.
+///
+/// The run's stragglers are stopped here too: once the run had its SIGTERM, a cancel was
+/// accepted, the output bound or the run limit acted, or either passes here, each straggler gets
+/// its one SIGTERM, and its SIGKILL after `limits.grace` when an operator's stop or the run limit
+/// asked for one. The output's size is still read every `limits.output.poll`: a straggler that
+/// writes past the bound stops the run as the bound does before the reap, and a run limit that
+/// passes here does the same; when that decides the run cancelled, `note` hears the act and the
+/// run ends with the bound's or the limit's reason. An operator's attested asks are taken here
+/// too. `note` hears what still keeps the slot each time that changes ([`Note::Settling`]).
+///
+/// The service's `leftover_stop_secs` stop ([`Runner::stop_leftovers`]) stops the
+/// stragglers the same way, with a SIGKILL after the grace, and leaves the run's decision alone:
+/// the tracked processes it reached first are returned, so the run keeps its program's own exit
+/// and its reason names them.
+#[allow(clippy::too_many_arguments)]
+fn settle_run(
+    sys: &mut dyn Sys,
+    pgid: i32,
+    output_end: &mpsc::Receiver<io::Result<()>>,
+    output: &HeldOutput,
+    limits: Limits,
+    run: &mut RunWide,
+    at: Watched<'_>,
+    note: &mut dyn FnMut(Note),
+) -> Settled {
+    let reaped_at = unix_secs();
+    let tell_at = Instant::now().checked_add(limits.group);
+    let mut told = false;
+    let mut closed = false;
+    let mut reading = true;
+    let mut next_read = Some(Instant::now());
+    let (mut bound_passed, mut bounded) = (false, false);
+    // The output's size when the bound passed here, and whether it grew past that since.
+    let (mut bound_size, mut bound_grows): (Option<u64>, bool) = (None, false);
+    let (mut limit_heard, mut limited) = (false, false);
+    let mut shown: Option<Settling> = None;
+    let mut leftovers: Option<Vec<i32>> = None;
+    loop {
+        if reading && !closed {
+            match output_end.try_recv() {
+                Ok(Ok(())) => closed = true,
+                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => reading = false,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let now = Instant::now();
+        let eof = closed && output.is_free();
+        let output_done = eof || !reading;
+        let group = group_empty(sys, pgid);
+        let look = run.look(sys, group == Some(true) && output_done, now);
+        // The group's signals sent before the reap, noted here too when no look came between.
+        run.group_signalled(at.seen.termed_at, at.seen.killed_at);
+        if group == Some(true) && look == Look::Empty && output_done {
+            return Settled {
+                eof,
+                reader_done: true,
+                group_empty: true,
+                readable: reading,
+                bounded,
+                limited,
+                stragglers_killed: run.kills > 0,
+                leftovers,
+            };
+        }
+        let decided_before = at.seen.signals > 0 || at.due.bounded || at.due.limited;
+        if !bound_grows && next_read.is_some_and(|due| now >= due) {
+            next_read = now.checked_add(limits.output.poll);
+            let size = output.size();
+            if let (Some(at), Some(size)) = (bound_size, size)
+                && size > at
+            {
+                bound_grows = true;
+            }
+            if let Some(size) = size
+                && !bound_passed
+                && size > limits.output.max
+            {
+                bound_passed = true;
+                if !decided_before && sys.decision().cancel_if_open() {
+                    bounded = true;
+                    // The run is stopped either way; a line that cannot be written leaves the file.
+                    let _ = output.append(&bound_line(limits.output.max));
+                    note(Note::OutputPassed(size, Signal::Exited));
+                }
+            }
+        }
+        let limit_passed = at.due.term_at.is_some_and(|due| now >= due);
+        if limit_passed && !limit_heard && !at.due.limited {
+            limit_heard = true;
+            if bounded {
+                note(Note::RunLimit {
+                    signal: Signal::Refused,
+                    earlier: true,
+                });
+            } else if !decided_before && sys.decision().cancel_if_open() {
+                limited = true;
+                note(Note::RunLimit {
+                    signal: Signal::Exited,
+                    earlier: false,
+                });
+            }
+        }
+        let limit = limit_passed || at.due.limited || at.due.limit_tried;
+        if leftovers.is_none() && run.leftovers_asked() {
+            leftovers = Some(
+                run.kept()
+                    .iter()
+                    .filter(|s| s.kind == StragglerKind::Tracked)
+                    .map(|s| s.pid)
+                    .collect(),
+            );
+        }
+        let stop = Stop {
+            active: at.seen.signals > 0
+                || sys.decision().cancelled()
+                || at.due.bound_tried
+                || bound_passed
+                || limit
+                || leftovers.is_some(),
+            kill: at.seen.stop_run.load(Ordering::SeqCst)
+                || at.seen.kill_at.is_some()
+                || at.seen.kill_tried
+                || limit
+                || bound_grows
+                || leftovers.is_some(),
+            grace: limits.grace,
+        };
+        let mut say = |line: String| {
+            let _ = output.append(&line);
+        };
+        run.stop(sys, stop, now, &mut say);
+        run.stop_asked(sys, &mut say);
+        let view = Settling {
+            reaped_at,
+            stragglers: run.kept(),
+            group_empty: group,
+            output_open: !output_done,
+            unread: match &look {
+                Look::Unread(why) => Some(why.clone()),
+                Look::Empty | Look::Live(_) => None,
+            },
+        };
+        if shown.as_ref() != Some(&view) {
+            shown = Some(view.clone());
+            note(Note::Settling(view));
+        }
+        if !told && tell_at.is_some_and(|due| now >= due) {
+            told = true;
+            let _ = output.append(&run_kept_line(group, &look, (reading, closed, eof)));
+        }
+        if bound_passed && !bound_grows {
+            // Read after this owner's own lines, so only another writer's bytes count as growth.
+            bound_size = output.size().or(bound_size);
+        }
+        if reading && !closed {
+            match output_end.recv_timeout(GROUP_POLL) {
+                Ok(Ok(())) => closed = true,
+                Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => reading = false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        } else {
+            thread::sleep(GROUP_POLL);
+        }
+    }
+}
+
+/// This moment in unix seconds; 0 on a clock set before 1970.
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The line a [`Boundary::Run`] run's output gets once its leader is reaped and the group bound
+/// passed while something still keeps its slot: what that is, as the last look read it.
+/// `output` is whether the held pipe's watch reads, whether it reached end of file, and whether
+/// the output's lock was free.
+fn run_kept_line(group: Option<bool>, look: &Look, output: (bool, bool, bool)) -> String {
+    let (reading, closed, eof) = output;
+    let mut why = Vec::new();
+    match group {
+        Some(true) => {}
+        Some(false) => why.push("its process group still lists members".to_string()),
+        None => why.push("its process group cannot be read whole".to_string()),
+    }
+    match look {
+        Look::Empty => {}
+        Look::Live(pids) => {
+            let shown: Vec<String> = pids
+                .iter()
+                .take(HOLDERS_SHOWN)
+                .map(i32::to_string)
+                .collect();
+            let more = pids.len().saturating_sub(HOLDERS_SHOWN);
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            why.push(format!(
+                "its processes {}{more} still run",
+                shown.join(", ")
+            ));
+        }
+        Look::Unread(reason) => why.push(format!("its processes cannot be read ({reason})")),
+    }
+    if !reading {
+        why.push("its held pipe cannot be read".to_string());
+    } else if !closed {
+        why.push("a process still holds its held pipe".to_string());
+    } else if !eof {
+        why.push("a process still holds its output open".to_string());
+    }
+    format!(
+        "[heavy queue: the run's leader ended, but its slot stays held: {}; it is freed once \
+         they end]\n",
+        why.join("; ")
+    )
 }
 
 /// Whether one whole listing of the process group `pgid` reads empty, `None` when none could
@@ -2838,6 +3399,7 @@ fn signal_group(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Signal {
     match terminate_group(proof.pgid) {
         Ok(()) => {
             seen.signals += 1;
+            seen.termed_at = Some(Instant::now());
             Signal::Sent
         }
         Err(e) => Signal::KillFailed(e),
@@ -2859,6 +3421,7 @@ fn kill_group(
     let proof = prove_leader(sys, w, seen)?;
     send(proof.pgid).map_err(Signal::KillFailed)?;
     seen.kills += 1;
+    seen.killed_at = Some(Instant::now());
     Ok(proof)
 }
 
@@ -3136,6 +3699,8 @@ pub(crate) mod tests {
         stopped_end: Option<&'static str>,
         /// Each reading of who held the output at a `no-eof` end.
         holders: Vec<HoldersRead>,
+        /// Each view of what kept a whole run's slot after its leader's reap.
+        settling: Vec<Settling>,
     }
 
     /// Stands in for the service's [`Completion`]: it keeps the spawn record and what the output
@@ -3216,6 +3781,10 @@ pub(crate) mod tests {
         fn holders_read(&self, reading: HoldersRead) {
             self.notes.lock().unwrap().holders.push(reading);
         }
+
+        fn settling(&self, view: Settling) {
+            self.notes.lock().unwrap().settling.push(view);
+        }
     }
 
     /// What a test reads of one started run.
@@ -3268,6 +3837,17 @@ pub(crate) mod tests {
         args: &[&str],
         refuse: bool,
     ) -> Started {
+        start_program_as(runner, dir, program, args, refuse, Boundary::Group)
+    }
+
+    fn start_program_as(
+        runner: &CommandRunner,
+        dir: &TempDir,
+        program: PathBuf,
+        args: &[&str],
+        refuse: bool,
+        boundary: Boundary,
+    ) -> Started {
         let output = dir.path().join("run").join("output.log");
         let run = StartRun {
             id: ID,
@@ -3275,6 +3855,7 @@ pub(crate) mod tests {
             admitted: admitted(dir.path(), program, args),
             output: output.clone(),
             slot: dir.path().join("slot"),
+            boundary,
         };
         let spawned = Record::default();
         let bounded = Bounded::default();
@@ -3289,7 +3870,7 @@ pub(crate) mod tests {
             notes: Arc::clone(&notes),
             pipe: Arc::clone(&pipe),
         };
-        let result = runner.launch(run, Box::new(probe));
+        let result = runner.launch_as(run, Box::new(probe), boundary);
         Started {
             result,
             spawned,
@@ -3741,7 +4322,10 @@ pub(crate) mod tests {
 
     impl Drop for LeftHelper {
         fn drop(&mut self) {
-            if let Some(pid) = self.written() {
+            // A helper already gone may have its pid reused: nothing is sent then.
+            if let Some(pid) = self.written()
+                && !gone_or_zombie(pid)
+            {
                 let _ = terminate_group(pid);
             }
         }
@@ -3765,6 +4349,279 @@ pub(crate) mod tests {
             ready = ready.display(),
             pid = pid_file.display(),
         )
+    }
+
+    /// The key whose value, a path, makes this test binary play the child that leaves its run
+    /// ([`leaving_child_role`]). This binary is no Apple platform binary, so the kernel shows its
+    /// environment, the run's token among it, as it shows Node's.
+    const LEAVING_CHILD: &str = "HQ_TEST_LEAVING_CHILD_READY";
+    /// The key whose value is how long [`leaving_child_role`] lives, in milliseconds; 1500 unset.
+    const LEAVING_CHILD_MS: &str = "HQ_TEST_LEAVING_CHILD_MS";
+
+    /// Run alone, a test that passes. Run by a test's script with [`LEAVING_CHILD`] set, the child
+    /// that leaves its run: it leads a session of its own, closes every descriptor above 2, points
+    /// its stdout and stderr at /dev/null, notes the ready file the key names, lives as long as
+    /// [`LEAVING_CHILD_MS`] says and exits, so neither the group, the held pipe nor the output sees it.
+    #[test]
+    fn leaving_child_role() {
+        let Some(ready) = std::env::var_os(LEAVING_CHILD) else {
+            return;
+        };
+        // SAFETY: setsid takes no arguments; close and dup2 take descriptor numbers only, and this
+        // process holds nothing it reads again past them.
+        unsafe {
+            libc::setsid();
+            for fd in 3..1024 {
+                libc::close(fd);
+            }
+        }
+        let null = File::options().write(true).open("/dev/null").unwrap();
+        // SAFETY: as above; `null` is a live descriptor.
+        unsafe {
+            libc::dup2(null.as_raw_fd(), 1);
+            libc::dup2(null.as_raw_fd(), 2);
+        }
+        drop(null);
+        File::create(ready).unwrap();
+        let life = std::env::var(LEAVING_CHILD_MS)
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or(1500);
+        thread::sleep(Duration::from_millis(life));
+        std::process::exit(0);
+    }
+
+    /// The shell words that start [`leaving_child_role`] in the background for `life_ms`, its pid
+    /// to `pid_file`. With `clear_env` it starts with no environment but its own keys, so the
+    /// run's token is not in it and only the tracked set can find it.
+    fn leaving_child_start(ready: &Path, pid_file: &Path, clear_env: bool, life_ms: u64) -> String {
+        let exe = std::env::current_exe().unwrap();
+        let env = if clear_env { "/usr/bin/env -i " } else { "" };
+        format!(
+            "{env}{LEAVING_CHILD}='{ready}' {LEAVING_CHILD_MS}={life_ms} '{exe}' --exact \
+             heavy_queue::command_runner::tests::leaving_child_role --nocapture \
+             --test-threads=1 >/dev/null 2>&1 & echo $! > '{pid}'; ",
+            ready = ready.display(),
+            exe = exe.display(),
+            pid = pid_file.display(),
+        )
+    }
+
+    /// Shell words that wait, at most 20 s, for `ready` to exist.
+    fn wait_ready(ready: &Path) -> String {
+        format!(
+            "i=0; while [ ! -e '{ready}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; ",
+            ready = ready.display()
+        )
+    }
+
+    /// A run's script that starts [`leaving_child_role`] in the background, its pid to
+    /// `pid_file`. With `wait` the script waits for `ready` and lives 0.2 s more, so the child is
+    /// tracked while its parent lives; without it the script exits at once, so the child may lose
+    /// its parent before any read and only the token finds it. `clear_env` is as
+    /// [`leaving_child_start`] has it.
+    fn leaving_child_script(ready: &Path, pid_file: &Path, wait: bool, clear_env: bool) -> String {
+        let then = if wait {
+            format!("{}sleep 0.2; ", wait_ready(ready))
+        } else {
+            String::new()
+        };
+        format!(
+            "{}{then}exit 0",
+            leaving_child_start(ready, pid_file, clear_env, 1500)
+        )
+    }
+
+    /// Whether `pid` is gone from the table, or a zombie.
+    fn gone_or_zombie(pid: i32) -> bool {
+        matches!(
+            run_wide::run_proc(pid),
+            Err(libc::ESRCH) | Ok(RunProc { zombie: true, .. })
+        )
+    }
+
+    #[test]
+    fn a_whole_run_keeps_its_slot_while_a_child_that_left_its_session_lives() {
+        // With its environment cleared, the child is found by the tracked set alone.
+        for (wait, clear_env) in [(true, false), (false, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("ready");
+            let pid_file = dir.path().join("pid");
+            let helper = LeftHelper::new(pid_file.clone());
+            let runner = CommandRunner::new().with_group_bound(Duration::from_millis(100));
+            let script = leaving_child_script(&ready, &pid_file, wait, clear_env);
+            let begun = Instant::now();
+            let started = start_program_as(
+                &runner,
+                &dir,
+                PathBuf::from(SH),
+                &["-c", &script],
+                false,
+                Boundary::Run,
+            );
+            started.result.as_ref().unwrap();
+            let end = started.end();
+            let took = begun.elapsed();
+            let child = helper.pid();
+            assert_eq!(
+                end,
+                (Final::Released(0), None),
+                "wait {wait} clear {clear_env}"
+            );
+            assert!(
+                gone_or_zombie(child),
+                "wait {wait} clear {clear_env}: the run ended before its child"
+            );
+            assert!(
+                took >= Duration::from_millis(1400),
+                "wait {wait} clear {clear_env}: it ended after {took:?}"
+            );
+            let output = started.output();
+            assert_eq!(
+                output.matches("slot stays held").count(),
+                1,
+                "wait {wait} clear {clear_env}: {output}"
+            );
+            runner.join_owners(PATIENCE).unwrap();
+            assert_eq!(runner.unproven_ends(), 0, "wait {wait} clear {clear_env}");
+            drop(helper);
+        }
+    }
+
+    #[test]
+    fn a_whole_runs_view_names_its_tracked_child_after_the_reap_and_a_cancel_then_ends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        let helper = LeftHelper::new(pid_file.clone());
+        let runner = CommandRunner::new();
+        // Tracked while its parent waits for it, then left alone for 30 s.
+        let script = format!(
+            "{}{}sleep 0.2; exit 0",
+            leaving_child_start(&ready, &pid_file, false, 30_000),
+            wait_ready(&ready)
+        );
+        let begun = Instant::now();
+        let started = start_program_as(
+            &runner,
+            &dir,
+            PathBuf::from(SH),
+            &["-c", &script],
+            false,
+            Boundary::Run,
+        );
+        started.result.as_ref().unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        let child = loop {
+            let found = started
+                .notes
+                .lock()
+                .unwrap()
+                .settling
+                .iter()
+                .flat_map(|view| &view.stragglers)
+                .find(|s| s.kind == StragglerKind::Tracked)
+                .map(|s| s.pid);
+            if let Some(pid) = found {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "no view named a tracked child");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(child, helper.pid());
+        runner.cancel(ID).unwrap();
+        let (end, held) = started.end();
+        assert_eq!((end, held), (Final::Cancelled(Some(0)), None));
+        assert!(gone_or_zombie(child), "the cancel ended the child");
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "it did not live out its 30 s"
+        );
+        let output = started.output();
+        assert!(
+            output.contains(&format!("sent SIGTERM to pid {child}")),
+            "{output}"
+        );
+        runner.join_owners(PATIENCE).unwrap();
+        drop(helper);
+    }
+
+    #[test]
+    fn a_group_run_frees_its_slot_while_such_a_child_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        let helper = LeftHelper::new(pid_file.clone());
+        let runner = CommandRunner::new().with_group_bound(Duration::from_millis(100));
+        let started = start(
+            &runner,
+            &dir,
+            &leaving_child_script(&ready, &pid_file, true, false),
+        );
+        started.result.as_ref().unwrap();
+        let end = started.end();
+        let child = helper.pid();
+        let lives = !gone_or_zombie(child);
+        drop(helper);
+        assert_eq!(end, (Final::Released(0), None));
+        assert!(lives, "the child the group cannot see still ran at the end");
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(child);
+    }
+
+    #[test]
+    fn a_cancel_ends_a_whole_runs_child_that_left_its_session_and_spares_a_bystander() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        let helper = LeftHelper::new(pid_file.clone());
+        // A process of this user that the run did not start, in a group of its own.
+        let mut bystander = std::process::Command::new("/bin/sleep");
+        std::os::unix::process::CommandExt::process_group(bystander.arg("30"), 0);
+        let mut bystander = bystander.spawn().unwrap();
+        let runner = CommandRunner::new();
+        let script = format!(
+            "{}{}sleep 12",
+            leaving_child_start(&ready, &pid_file, false, 30_000),
+            wait_ready(&ready)
+        );
+        let begun = Instant::now();
+        let started = start_program_as(
+            &runner,
+            &dir,
+            PathBuf::from(SH),
+            &["-c", &script],
+            false,
+            Boundary::Run,
+        );
+        started.result.as_ref().unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        while !ready.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Long enough for the owner's scans to read the child while its parent lives.
+        thread::sleep(Duration::from_millis(300));
+        let child = helper.pid();
+        runner.cancel(ID).unwrap();
+        let (end, _) = started.end();
+        let took = begun.elapsed();
+        let bystander_lived = bystander.try_wait().unwrap().is_none();
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+        assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGTERM)));
+        assert!(gone_or_zombie(child), "the cancel ended the child");
+        assert!(
+            took < Duration::from_secs(20),
+            "the child did not live out its 30 s: {took:?}"
+        );
+        assert!(bystander_lived, "a process the run did not start is spared");
+        let output = started.output();
+        assert!(
+            output.contains(&format!("sent SIGTERM to pid {child}")),
+            "{output}"
+        );
+        runner.join_owners(PATIENCE).unwrap();
+        drop(helper);
     }
 
     /// Starts `helper_script` on `runner` and waits for its end: the run, its end, and its
@@ -4502,6 +5359,360 @@ pub(crate) mod tests {
     /// A pid no process has: above the highest pid macOS gives.
     const NO_PID: i32 = 0x3fff_fff0;
 
+    use super::run_wide::tests::{LEADER, leader_alone, proc};
+
+    #[test]
+    fn after_the_reap_a_whole_run_waits_past_the_group_bound_for_its_straggler_then_is_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, output, output_end) = held_file(&dir, 0);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        run.scan(&mut table, false);
+        // The leader was reaped and launchd took its child, which ends after a few more reads.
+        table.procs.remove(&LEADER);
+        table.procs.insert(1001, proc(1, 1001, 11));
+        table.reads_left.insert(1001, 5);
+        let limits = Limits {
+            group: Duration::ZERO,
+            ..KILL_ONLY
+        };
+        let (seen, due) = (Seen::default(), kill_due_only());
+        let at = Watched {
+            seen: &seen,
+            due: &due,
+        };
+        let settled = settle_run(
+            &mut table,
+            LEADER,
+            &output_end,
+            &output,
+            limits,
+            &mut run,
+            at,
+            &mut |_| {},
+        );
+        assert!(settled.eof && settled.group_empty && settled.reader_done && settled.readable);
+        assert!(!table.procs.contains_key(&1001), "it ended first");
+        assert!(
+            table.sent.is_empty(),
+            "no stop, no signal: {:?}",
+            table.sent
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("slot stays held").count(), 1, "{text}");
+        assert!(text.contains("its processes 1001 still run"), "{text}");
+    }
+
+    #[test]
+    fn after_the_reap_a_whole_runs_view_is_heard_each_time_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_path, output, output_end) = held_file(&dir, 0);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        table.procs.insert(1002, proc(LEADER, 1002, 12));
+        run.scan(&mut table, false);
+        table.procs.remove(&LEADER);
+        table.reads_left.insert(1001, 3);
+        table.reads_left.insert(1002, 9);
+        let (seen, due) = (Seen::default(), kill_due_only());
+        let at = Watched {
+            seen: &seen,
+            due: &due,
+        };
+        let mut views = Vec::new();
+        let settled = settle_run(
+            &mut table,
+            LEADER,
+            &output_end,
+            &output,
+            KILL_ONLY,
+            &mut run,
+            at,
+            &mut |note| {
+                if let Note::Settling(view) = note {
+                    views.push(view);
+                }
+            },
+        );
+        assert!(settled.group_empty && !settled.bounded && !settled.limited);
+        let pids: Vec<Vec<i32>> = views
+            .iter()
+            .map(|view| view.stragglers.iter().map(|s| s.pid).collect())
+            .collect();
+        assert_eq!(pids, [vec![1001, 1002], vec![1002]], "once per change");
+        assert!(
+            views[0]
+                .stragglers
+                .iter()
+                .all(|s| s.kind == StragglerKind::Tracked)
+        );
+        assert!(!views[0].output_open && views[0].group_empty == Some(true));
+    }
+
+    #[test]
+    fn a_run_limit_that_passes_after_the_reap_stops_the_stragglers_and_ends_the_run_as_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_path, output, output_end) = held_file(&dir, 0);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        run.scan(&mut table, false);
+        table.procs.remove(&LEADER);
+        table.reads_left.insert(1001, 8);
+        let seen = Seen::default();
+        let mut due = kill_due_only();
+        due.term_at = Some(Instant::now());
+        let limits = Limits {
+            grace: Duration::ZERO,
+            ..KILL_ONLY
+        };
+        let at = Watched {
+            seen: &seen,
+            due: &due,
+        };
+        let mut heard = Vec::new();
+        let settled = settle_run(
+            &mut table,
+            LEADER,
+            &output_end,
+            &output,
+            limits,
+            &mut run,
+            at,
+            &mut |note| {
+                if let Note::RunLimit { signal, earlier } = note {
+                    heard.push((signal, earlier));
+                }
+            },
+        );
+        assert!(settled.limited && settled.stragglers_killed && !settled.bounded);
+        assert_eq!(heard, [(Signal::Exited, false)], "heard once");
+        assert_eq!(table.sent, [(1001, libc::SIGTERM), (1001, libc::SIGKILL)]);
+        assert!(table.decision.cancelled(), "the limit decided the run");
+    }
+
+    #[test]
+    fn output_past_the_bound_after_the_reap_stops_the_stragglers_and_ends_the_run_as_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, output, output_end) = held_file(&dir, 100);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        run.scan(&mut table, false);
+        table.procs.remove(&LEADER);
+        table.reads_left.insert(1001, 8);
+        let (seen, due) = (Seen::default(), kill_due_only());
+        let limits = Limits {
+            output: OutputBound {
+                max: 10,
+                poll: Duration::ZERO,
+            },
+            grace: Duration::ZERO,
+            ..KILL_ONLY
+        };
+        let at = Watched {
+            seen: &seen,
+            due: &due,
+        };
+        let mut sizes = Vec::new();
+        let settled = settle_run(
+            &mut table,
+            LEADER,
+            &output_end,
+            &output,
+            limits,
+            &mut run,
+            at,
+            &mut |note| {
+                if let Note::OutputPassed(size, _) = note {
+                    sizes.push(size);
+                }
+            },
+        );
+        assert!(settled.bounded && !settled.limited && !settled.stragglers_killed);
+        assert_eq!(sizes.len(), 1, "heard once: {sizes:?}");
+        assert_eq!(
+            table.sent,
+            [(1001, libc::SIGTERM)],
+            "the bound alone asks no SIGKILL"
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches(&bound_line(10)).count(), 1, "{text}");
+    }
+
+    #[test]
+    fn output_that_still_grows_after_the_bound_passed_after_the_reap_arms_the_stragglers_sigkill() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, output, output_end) = held_file(&dir, 100);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        run.scan(&mut table, false);
+        table.procs.remove(&LEADER);
+        table.reads_left.insert(1001, 12);
+        let (seen, due) = (Seen::default(), kill_due_only());
+        let limits = Limits {
+            output: OutputBound {
+                max: 10,
+                poll: Duration::ZERO,
+            },
+            grace: Duration::ZERO,
+            ..KILL_ONLY
+        };
+        let at = Watched {
+            seen: &seen,
+            due: &due,
+        };
+        // A straggler that ignores its SIGTERM and writes on.
+        let stop_writing = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (path, stop_writing) = (path.clone(), Arc::clone(&stop_writing));
+            thread::spawn(move || {
+                let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+                while !stop_writing.load(Ordering::SeqCst) {
+                    file.write_all(b"more\n").unwrap();
+                    thread::sleep(Duration::from_millis(2));
+                }
+            })
+        };
+        let settled = settle_run(
+            &mut table,
+            LEADER,
+            &output_end,
+            &output,
+            limits,
+            &mut run,
+            at,
+            &mut |_| {},
+        );
+        stop_writing.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+        assert!(settled.bounded && settled.stragglers_killed);
+        assert_eq!(table.sent, [(1001, libc::SIGTERM), (1001, libc::SIGKILL)]);
+    }
+
+    #[test]
+    fn a_cancel_whose_group_sigterm_was_not_sent_still_stops_the_stragglers_before_the_reap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_path, output, _output_end) = held_file(&dir, 0);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        let (seen, due) = (Seen::default(), kill_due_only());
+        let limits = Limits {
+            grace: Duration::from_secs(3600),
+            ..KILL_ONLY
+        };
+        watch_run(&mut table, &mut run, &seen, &due, &output, limits);
+        assert!(table.sent.is_empty(), "no stop, no signal");
+        // The cancel was accepted, but the leader could not be read, so its group got nothing.
+        table.decision.cancel(|| Ok(())).unwrap();
+        assert_eq!(seen.signals, 0);
+        watch_run(&mut table, &mut run, &seen, &due, &output, limits);
+        assert_eq!(table.sent, [(1001, libc::SIGTERM)]);
+    }
+
+    #[test]
+    fn a_cancel_after_the_reap_sends_a_straggler_one_sigterm_and_one_sigkill_and_the_group_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_path, output, output_end) = held_file(&dir, 0);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        run.scan(&mut table, false);
+        table.procs.remove(&LEADER);
+        table.procs.insert(1001, proc(1, 1001, 11));
+        table.reads_left.insert(1001, 8);
+        table.decision.cancel(|| Ok(())).unwrap();
+        let seen = Seen {
+            stop_run: Arc::new(AtomicBool::new(true)),
+            ..Seen::default()
+        };
+        let due = kill_due_only();
+        let limits = Limits {
+            group: Duration::from_secs(3600),
+            grace: Duration::ZERO,
+            ..KILL_ONLY
+        };
+        let at = Watched {
+            seen: &seen,
+            due: &due,
+        };
+        let settled = settle_run(
+            &mut table,
+            LEADER,
+            &output_end,
+            &output,
+            limits,
+            &mut run,
+            at,
+            &mut |_| {},
+        );
+        assert!(settled.group_empty);
+        assert_eq!(table.sent, [(1001, libc::SIGTERM), (1001, libc::SIGKILL)]);
+        assert!(
+            counted_kills::sent().is_empty(),
+            "the reaped leader's group gets nothing"
+        );
+    }
+
+    #[test]
+    fn the_services_leftover_stop_after_the_reap_stops_a_straggler_and_leaves_the_decision_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_path, output, output_end) = held_file(&dir, 0);
+        let (mut table, run) = leader_alone();
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut run = run.with_leftovers(Arc::clone(&flag));
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        run.scan(&mut table, false);
+        table.procs.remove(&LEADER);
+        table.procs.insert(1001, proc(1, 1001, 11));
+        table.reads_left.insert(1001, 8);
+        // Asked as the service asks it, once the leader was reaped.
+        flag.store(true, Ordering::SeqCst);
+        let (seen, due) = (Seen::default(), kill_due_only());
+        let limits = Limits {
+            group: Duration::from_secs(3600),
+            grace: Duration::ZERO,
+            ..KILL_ONLY
+        };
+        let at = Watched {
+            seen: &seen,
+            due: &due,
+        };
+        let settled = settle_run(
+            &mut table,
+            LEADER,
+            &output_end,
+            &output,
+            limits,
+            &mut run,
+            at,
+            &mut |_| {},
+        );
+        assert!(settled.group_empty && settled.stragglers_killed);
+        assert!(!settled.bounded && !settled.limited);
+        assert_eq!(settled.leftovers, Some(vec![1001]), "the pids it reached");
+        assert_eq!(table.sent, [(1001, libc::SIGTERM), (1001, libc::SIGKILL)]);
+        assert!(
+            !table.decision.cancelled(),
+            "the run is not cancelled, so its program's exit stands"
+        );
+        assert!(
+            counted_kills::sent().is_empty(),
+            "the reaped leader's group gets nothing"
+        );
+    }
+
+    #[test]
+    fn the_leftover_stops_reason_names_the_stop_and_at_most_the_shown_pids() {
+        let none = leftovers_stopped_reason(&[]);
+        assert!(none.starts_with(LEFTOVERS_STOPPED) && none.contains("no tracked process"));
+        let two = leftovers_stopped_reason(&[11, 12]);
+        assert_eq!(two, format!("{LEFTOVERS_STOPPED}: pids 11, 12"));
+        let many: Vec<i32> = (1..=10).collect();
+        let cut = leftovers_stopped_reason(&many);
+        assert!(
+            cut.ends_with("pids 1, 2, 3, 4, 5, 6, 7, 8 and 2 more"),
+            "{cut}"
+        );
+    }
+
     /// A stand-in kernel for one owner: its events come in order, and it counts its timed waits.
     /// Its process table gives `first_table` at its first read when set, then `table` for every
     /// pid (none by default), its child runs for `running` reaps that do not wait, and it never
@@ -4517,6 +5728,8 @@ pub(crate) mod tests {
         table: Result<ProcInfo, i32>,
         running: usize,
         operator: bool,
+        /// Reads a whole-run scan takes; a cargo run's owner takes none.
+        scans: usize,
     }
 
     impl Kernel {
@@ -4529,6 +5742,7 @@ pub(crate) mod tests {
                 table: Err(libc::ESRCH),
                 running: 0,
                 operator: false,
+                scans: 0,
             }
         }
     }
@@ -4584,6 +5798,30 @@ pub(crate) mod tests {
 
         fn terminate(&mut self, _pid: i32) -> Result<(), i32> {
             panic!("the command runner's owner never signals through terminate");
+        }
+
+        fn child_pids(&mut self, _ppid: i32, _capacity: usize) -> Result<Vec<i32>, i32> {
+            self.scans += 1;
+            Ok(Vec::new())
+        }
+
+        fn uid_pids(&mut self, _uid: u32, _capacity: usize) -> Result<Vec<i32>, i32> {
+            self.scans += 1;
+            Ok(Vec::new())
+        }
+
+        fn run_proc(&mut self, _pid: i32) -> Result<RunProc, i32> {
+            self.scans += 1;
+            Err(libc::ESRCH)
+        }
+
+        fn has_env(&mut self, _pid: i32, _entry: &str) -> Result<bool, i32> {
+            self.scans += 1;
+            Ok(false)
+        }
+
+        fn signal_straggler(&mut self, _pid: i32, _signal: i32) -> Result<(), i32> {
+            panic!("a cargo run's owner never signals a straggler");
         }
     }
 
@@ -4684,6 +5922,60 @@ pub(crate) mod tests {
         assert!(!ended.bounded);
         assert_eq!(fs::read(&path).unwrap(), [b'x'; 100], "no line was added");
         ended
+    }
+
+    #[test]
+    fn a_cargo_runs_owner_reads_nothing_beyond_its_group_and_waits_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_path, output, output_end) = held_file(&dir, 100);
+        let mut sys = Kernel::new(&[None, None, Some(Event::Exit)]);
+        let w = Watch {
+            pid: NO_PID,
+            identity: Identity::Proven(INFO),
+            recorded: true,
+            watch: Ok(()),
+        };
+        let (ended, _) = own_fake(&mut sys, &w, &output, &output_end, u64::MAX);
+        assert_eq!(ended.end, Final::Released(0));
+        assert_eq!(sys.scans, 0, "no whole-run read");
+        assert_eq!(sys.timed_waits, 3, "every wait is the output's, as before");
+    }
+
+    #[test]
+    fn a_whole_runs_owner_reads_its_tracked_set_while_the_leader_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_path, output, output_end) = held_file(&dir, 100);
+        let mut sys = Kernel::new(&[None, None, Some(Event::Exit)]);
+        let w = Watch {
+            pid: NO_PID,
+            identity: Identity::Proven(INFO),
+            recorded: true,
+            watch: Ok(()),
+        };
+        let mut run = RunWide::new(NO_PID, INFO.start, NO_PID, 1, (100, 100), "t");
+        let limits = Limits {
+            output: OutputBound {
+                max: u64::MAX,
+                poll: Duration::from_secs(3600),
+            },
+            ..KILL_ONLY
+        };
+        let stop_run = Arc::default();
+        // The stand-in's group listing reads empty and its table has no process, so the whole
+        // run reads empty once its token sweep reads nothing.
+        let ended = own_in(
+            &mut sys,
+            &w,
+            &output_end,
+            &output,
+            limits,
+            &stop_run,
+            &mut |_| {},
+            Some(&mut run),
+        );
+        assert_eq!(ended.end, Final::Released(0));
+        assert!(sys.scans >= 2, "{} reads", sys.scans);
+        assert_eq!(sys.timed_waits, 3, "each wait is capped at the poll");
     }
 
     #[test]
@@ -5023,7 +6315,7 @@ pub(crate) mod tests {
         };
         let mut hear = |_: Note| {};
         let waited = poll_exit(
-            &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+            &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear, None,
         );
         assert_eq!(waited, Ok(Wait::Exited(0)));
         assert!(seen.kill_at.is_none(), "no SIGKILL was armed: {seen:?}");
@@ -5067,7 +6359,7 @@ pub(crate) mod tests {
             }
         };
         let waited = poll_exit(
-            &mut sys, &PROVEN, &mut seen, &output, limits, &mut due, &mut hear,
+            &mut sys, &PROVEN, &mut seen, &output, limits, &mut due, &mut hear, None,
         );
         assert_eq!(waited, Ok(Wait::Exited(0)));
         assert_eq!(seen.signals, 1, "no second SIGTERM");
@@ -5335,7 +6627,7 @@ pub(crate) mod tests {
         {
             let mut hear = |note: Note| match note {
                 Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => heard.push(signal),
-                Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
+                Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) | Note::Settling(_) => {}
             };
             for _ in 0..times {
                 act_when_due(&mut sys, w, &mut seen, output, limits, due, &mut hear);
@@ -5500,7 +6792,7 @@ pub(crate) mod tests {
                     note @ Note::Unenforced(..) => {
                         tell(&probe, limits.output.max, Duration::ZERO, &noted, note);
                     }
-                    Note::Reaped(_) | Note::Kill(..) => {}
+                    Note::Reaped(_) | Note::Kill(..) | Note::Settling(_) => {}
                 };
                 for _ in 0..CAP * 2 {
                     act_when_due(
@@ -5715,7 +7007,10 @@ pub(crate) mod tests {
                         Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => {
                             heard.push(signal);
                         }
-                        Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
+                        Note::Reaped(_)
+                        | Note::Kill(..)
+                        | Note::Unenforced(..)
+                        | Note::Settling(_) => {}
                     };
                     for _ in 0..3 {
                         act_when_due(
@@ -5766,7 +7061,7 @@ pub(crate) mod tests {
             let mut hear = |note: Note| match note {
                 Note::OutputPassed(_, signal) => heard.push(("bound", signal, false)),
                 Note::RunLimit { signal, earlier } => heard.push(("limit", signal, earlier)),
-                Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
+                Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) | Note::Settling(_) => {}
             };
             act_when_due(
                 &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
@@ -5833,7 +7128,7 @@ pub(crate) mod tests {
         let mut notes = 0;
         let mut hear = |_: Note| notes += 1;
         let waited = poll_exit(
-            &mut sys, &PROVEN, &mut seen, &output, KILL_ONLY, &mut due, &mut hear,
+            &mut sys, &PROVEN, &mut seen, &output, KILL_ONLY, &mut due, &mut hear, None,
         );
         assert_eq!(waited, Ok(Wait::Exited(0)));
         assert_eq!(notes, 0, "nothing is heard after the reap");
