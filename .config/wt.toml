@@ -10,11 +10,35 @@
 # whose folder is named `wt-batch3`, gets no cap. Its path is matched here because this hook runs
 # before anything is in the worktree: the gate's other mark, `.hylla/gate-checkout` (made by hand,
 # read by xtask for nextest and vitest, `xtask/src/gate_checkout.rs`), cannot exist yet.
-# `.hylla/MACHINE.md` names the checkout. No hook runs for the main checkout: its file is written by hand.
-# `.hylla/build-clean/tests/hook_config.rs` runs this hook.
+# The gate case stays until the jobs cap leaves this file; the gate's checkout is never made again,
+# so it only guards a rebuild. No hook runs for the main checkout: its file is written by hand.
+#
+# `copy` copies the ignored files `.worktreeinclude` lists, so a new worktree has them at its first
+# command. worktrunk runs the keys at once: each makes `.hylla` itself, and no two write the same
+# file (copy-ignored skips a file that exists, and `.worktreeinclude` does not name
+# `cargo-build.toml`).
+#
+# pre-remove blocks, and a failing pre-remove hook stops `wt remove` before anything is removed.
+# check-free fails while `lsof +D` shows a file open in the lane's build folder or in a -tauri or
+# -mobile sibling, or cannot be run; it names only the pids, and a running language server that
+# maps files from the folder counts. On a large build folder that lsof walk can take seconds. A
+# run that starts after the check is still caught: post-remove's release refuses a folder in use.
+# Only the build folders are checked: a run that holds files only in the worktree (vite or vitest
+# in node_modules) does not stop the removal. When check-free cannot run (no scratch root, lsof
+# fails), `wt remove --no-hooks` gets past it, but it skips release too: `hylla-build sweep`
+# then deletes the folder.
+#
+# claim adds the lane's checkout, its build folder and the two siblings to sccache's basedirs
+# list (`~/Library/Application Support/Mozilla.sccache/config`, or $SCCACHE_CONF), and release
+# takes them out. The sccache server reads that list only when it starts.
+# `.hylla/build-clean/tests/hook_config.rs` runs these hooks.
 
 [pre-start]
 hylla-build = '''dir="$(hylla-build claim {{ worktree_path }})" && dir="${dir#CARGO_TARGET_DIR=}" && mkdir -p {{ worktree_path }}/.hylla && { printf '[build]\ntarget-dir = "%s"\n' "$dir"; case {{ worktree_path }} in */wt-batch3) ;; *) printf 'jobs = %s\n' "$(( ($(getconf _NPROCESSORS_ONLN) + 1) / 2 ))" ;; esac; } > {{ worktree_path }}/.hylla/cargo-build.toml && echo "CARGO_TARGET_DIR=$dir"'''
+copy = "wt step copy-ignored --require-include"
+
+[pre-remove]
+hylla-build = "hylla-build check-free {{ worktree_path }} --repo {{ repo_path }}"
 
 [post-remove]
 hylla-build = "hylla-build release {{ worktree_path }} --repo {{ repo_path }}"

@@ -298,11 +298,6 @@ pub const RULES: &[Rule] = &[
         why: "the checkout's ignore rules; no build or test reads the root file",
     },
     Rule {
-        pat: Pat::File(".worktreeinclude"),
-        effects: &[Prose],
-        why: "which ignored files a new worktree copies; no build or test reads it",
-    },
-    Rule {
         pat: Pat::File("rustfmt.toml"),
         effects: &[T(Tier::Lint)],
         why: "rustfmt's configuration, which lint's format checks read",
@@ -365,6 +360,11 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File(".config/wt.toml"),
         effects: &[PackageAt(".hylla/build-clean/")],
         why: "worktrunk's hooks, which run the build-folder cleaner",
+    },
+    Rule {
+        pat: Pat::File(".worktreeinclude"),
+        effects: &[PackageAt(".hylla/build-clean/")],
+        why: "which ignored files a new worktree copies; the cleaner's hook tests read it",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
     Rule {
@@ -2632,7 +2632,6 @@ mod tests {
             "SECURITY.md",
             "CONNECTIONS_PARADOX_KICKOFF.md",
             ".gitignore",
-            ".worktreeinclude",
         ] {
             assert!(is_prose(rule_for(f).unwrap()), "{f}");
             let p = of(&pkgs, &[f]);
@@ -2643,8 +2642,9 @@ mod tests {
         }
     }
 
-    /// The contributor tools are workspace packages: a change to one, or to the worktrunk hooks
-    /// that run the cleaner, reaches that package and its dependents, never every tier.
+    /// The contributor tools are workspace packages: a change to one, to the worktrunk hooks that
+    /// run the cleaner, or to the include list those hooks copy, reaches that package and its
+    /// dependents, never every tier.
     #[test]
     fn contributor_tool_paths_select_their_own_package() {
         let pkgs = real();
@@ -2659,6 +2659,7 @@ mod tests {
             (".hylla/build-clean/src/lib.rs", "hylla-build-clean"),
             (".hylla/build-clean/wt.toml.example", "hylla-build-clean"),
             (".config/wt.toml", "hylla-build-clean"),
+            (".worktreeinclude", "hylla-build-clean"),
         ] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);

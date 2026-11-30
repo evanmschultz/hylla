@@ -41,6 +41,13 @@ pub fn isolate<'a>(cmd: &'a mut Command, home: &Utf8Path) -> &'a mut Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("CASCADE_SCRATCH_ROOT")
+        .env("SCCACHE_CONF", sccache_config(home))
+        .env_remove("SCCACHE_BASEDIRS")
+}
+
+/// The sccache settings file every isolated command reads; it exists only when a test writes it.
+pub fn sccache_config(home: &Utf8Path) -> Utf8PathBuf {
+    home.join("sccache-config")
 }
 
 pub fn run_ok(cmd: &mut Command) -> Output {
@@ -70,7 +77,7 @@ impl Fixture {
         fs::create_dir_all(&root).expect("root");
         fs::write(root.join(ROOT_MARKER), b"").expect("root marker");
         fs::write(home.join("wt-user.toml"), b"").expect("wt user config");
-        // The same hook shape as wt.toml.example, with this build's binary and the temp root.
+        // The pre-start hook of wt.toml.example, with this build's binary and the temp root.
         let hook = format!(
             "[pre-start]\nhylla-build = \"'{BIN}' --root '{root}' claim {{{{ worktree_path }}}} > '{hook_out}'\"\n"
         );
@@ -97,13 +104,23 @@ impl Fixture {
     }
 
     pub fn wt(&self, args: &[&str]) -> Output {
+        run_ok(&mut self.wt_cmd(args))
+    }
+
+    /// Runs worktrunk and returns its output whatever the exit code.
+    pub fn wt_output(&self, args: &[&str]) -> Output {
+        self.wt_cmd(args).output().expect("spawn wt")
+    }
+
+    fn wt_cmd(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(WT);
         cmd.arg("-C")
             .arg(&self.repo)
             .arg("--config")
             .arg(self.home.join("wt-user.toml"))
             .args(args);
-        run_ok(isolate(&mut cmd, &self.home))
+        isolate(&mut cmd, &self.home);
+        cmd
     }
 
     /// Creates a worktree through worktrunk, running the pre-start hook, and returns its path.
