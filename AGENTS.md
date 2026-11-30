@@ -117,9 +117,7 @@ Developer's order, 2026-11-15 and 2026-11-19.
 - Say in the report which model each helper ran on. (His order on card
   find-agent-rules-and-workflows-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29; B to Rules 1 on card
   q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
-- An agent of a Claude Code workflow calls a tool from `node_modules/.bin`, never through `pnpm exec`.
 - An agent of a Claude Code workflow runs no test unless its brief names it.
-  (Orch removes these two lines once every agent's commands run through Hylla.)
 
 ## Bad code found on the way: report it, do not fix it alone
 
