@@ -1399,9 +1399,8 @@ fn a_queued_client_hears_why_its_run_waits() {
     );
     let heard = holds_heard(&h, "cy", c);
     assert!(
-        heard
-            .iter()
-            .any(|hold| hold.as_deref() == Some("queued behind 1 runs")),
+        heard.iter().any(|hold| hold.as_deref()
+            == Some("queued behind 1 run; the first waits: all 1 slots busy")),
         "{heard:?}"
     );
 
@@ -1917,7 +1916,7 @@ fn the_heavy_client_takes_the_attested_stops_and_its_usage_names_them() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("stop-job-attest, stop-run-attest)"),
+        stderr.contains("stop-job-attest, stop-run-attest, stop-pid-attest;"),
         "{stderr}"
     );
     assert!(!socket.exists(), "nothing made a socket");
