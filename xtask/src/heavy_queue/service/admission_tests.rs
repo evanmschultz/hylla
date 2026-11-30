@@ -34,9 +34,11 @@ use crate::heavy_queue::outbox::NOTICES_DIR;
 use crate::heavy_queue::owned::tests::once_free;
 use crate::heavy_queue::protocol::{CAPACITY_HELD, Client};
 use crate::heavy_queue::request::{
-    CUT_MARK, JobEnv, JobsCap, UNREADABLE_ENTRY_MAX, UNREADABLE_FACTS, own_build_folder,
+    CI_JOB_REFUSED, CUT_MARK, JobEnv, JobsCap, UNREADABLE_ENTRY_MAX, UNREADABLE_FACTS,
+    own_build_folder,
 };
 use crate::heavy_queue::store::{FailWrite, WriteStep};
+use crate::tauri_crates::TAURI_MANIFESTS;
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -656,8 +658,8 @@ impl FactsReader for LaneFacts {
             gate_marked: false,
             build_folder,
             build_folder_is_dir,
-            // No Tauri crate is read, so a Tauri run is denied.
-            tauri_crates: Vec::new(),
+            // Every Tauri crate reads as fit, so a Tauri run's admission turns on the service.
+            tauri_crates: TAURI_MANIFESTS.iter().map(|(m, _)| (*m, Ok(()))).collect(),
             config_jobs: Ok(JobsCap {
                 jobs: *self.jobs.lock().unwrap(),
                 from: PathBuf::from(".hylla/cargo-build.toml"),
@@ -666,6 +668,8 @@ impl FactsReader for LaneFacts {
             identity_unreadable: false,
             service_env,
             job,
+            // No harness run is a playwright run, so its program is never looked for.
+            playwright: Err("not read".into()),
             bound,
             holder_unproven: None,
             // The stand-in runner starts nothing, so nothing needs a dependency.
@@ -2978,4 +2982,58 @@ fn a_claim_whose_take_panicked_is_named_once_by_the_next_start() {
         shown.contains(&format!("{a} ada cancelled slot unknown")),
         "{shown}"
     );
+}
+
+/// A lane's `cargo xtask ci-job <name>` under `run_env = "operator"` starts the service's own
+/// argv, on the config's cargo, for a name on `ci_jobs`. `all`, a checkout job and a name the
+/// list lacks each get the one unlisted text, and nothing starts for them.
+#[test]
+fn a_listed_ci_job_is_admitted_through_the_service_and_all_or_an_unlisted_name_is_refused() {
+    let h = Harness::start_edited(&["ada"], |_, config| config.run_env = RunEnv::Operator);
+    let submit = |key: &str, job: &str| {
+        let op = Op::Submit {
+            key: key.into(),
+            checkout: h.lanes["ada"].clone(),
+            argv: ["cargo", "xtask", "ci-job", job].map(String::from).to_vec(),
+            env: BTreeMap::new(),
+        };
+        h.client().call(&op).unwrap()
+    };
+    for (key, job) in [
+        ("k1", "all"),
+        ("k2", "tauri-suites"),
+        ("k3", "frontend-static"),
+    ] {
+        match submit(key, job) {
+            Reply::Denied { reason } => assert_eq!(reason, CI_JOB_REFUSED, "{job}"),
+            other => panic!("{job} was not denied: {other:?}"),
+        }
+    }
+    assert!(h.runner.starts().is_empty());
+    let id = match submit("k4", "lint") {
+        Reply::Submitted { id, .. } => id,
+        other => panic!("lint was not submitted: {other:?}"),
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while h.runner.starts() != [id] {
+        assert!(Instant::now() < deadline, "starts: {:?}", h.runner.starts());
+        thread::sleep(Duration::from_millis(10));
+    }
+    let runs = h.runner.runs.lock().unwrap();
+    let admitted = &runs[0].admitted;
+    assert_eq!(admitted.program, h.config.cargo);
+    assert_eq!(
+        admitted.args,
+        [
+            "run",
+            "--locked",
+            "--quiet",
+            "--package",
+            "xtask",
+            "--",
+            "ci-job",
+            "lint"
+        ]
+    );
+    assert_eq!(admitted.cwd, h.lanes["ada"]);
 }

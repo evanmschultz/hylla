@@ -138,7 +138,9 @@
 //! part of what they measure. The job still takes no slot and is not counted in the run limit.
 //! Everything else is as for any job: one at a time, a second request refused while it waits, runs
 //! or keeps its hold, and a kept hold still needs its evidence or the console's clear before the
-//! job can be asked for again; only the marker of that kept hold holds new ordinary runs. When its
+//! job can be asked for again; only the marker of that kept hold holds new ordinary runs. A run on
+//! a Tauri crate is the one exception: while a job of [`GATE_JOBS`] waits, runs or keeps its hold,
+//! up to the limit of a hold, such a run waits with [`TAURI_WAITS_FOR_GATE`]. When its
 //! marker is also the config's `gate_marker`, both would hold: the operator job's hold is asked
 //! first, so [`JOB_MARKER_HOLDS`] is the text every session sees until the job's limit lifts its
 //! hold; then the slots' text is.
@@ -318,6 +320,13 @@ pub const NO_SUCH_JOB: &str = "no such operator job for this requester";
 /// marker still stands.
 pub const JOB_BUSY: &str = "an operator job waits, runs or keeps its hold, or its marker still \
      stands; a second job is never queued";
+/// The operator jobs that run the app's test suites: while one waits, runs or keeps its hold, a
+/// run on a Tauri crate waits, since its test apps would share ids with the job's.
+pub const GATE_JOBS: [&str; 2] = ["gate", "gate-e2e"];
+/// What a session's run on a Tauri crate is held with while one of [`GATE_JOBS`] waits, runs or
+/// keeps its hold. It names no job, as no answer to a session tells which jobs exist.
+pub const TAURI_WAITS_FOR_GATE: &str = "a run on a Tauri crate waits while an operator job runs \
+     the app's test suites, since their test apps would share ids";
 /// What every session's admission is held with while a strict operator job waits, runs or keeps
 /// its hold.
 pub const JOB_RUNS: &str = "an operator job runs";
