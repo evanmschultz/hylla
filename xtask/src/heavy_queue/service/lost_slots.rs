@@ -1369,13 +1369,13 @@ impl Shared {
                             "waiting_limit_secs": limit,
                         }),
                     );
-                    eprintln!(
+                    warn(format_args!(
                         "heavy: the service cannot read its slot claims: {why}; runs already \
                          queued stay queued, a new submit may fail until they read again, and \
                          once the claims are unread for {limit}s while every slot is busy, no \
                          run this service started is live and no run it waits for is within \
                          that limit, every session's runs are denied"
-                    );
+                    ));
                     inner.claims_unread = Some(Unread {
                         since: now,
                         refused: false,
@@ -1487,12 +1487,12 @@ impl Shared {
                 "slot-claims-unread-refused",
                 json!({ "since": since, "waiting_limit_secs": limit }),
             );
-            eprintln!(
+            warn(format_args!(
                 "heavy: the slot claims have been unread since unix second {since}, past the \
                  {limit}s waiting limit, while every slot is busy, no run this service started \
                  is live and no run it waits for is within that limit; every session's runs are \
                  denied until the claims read again"
-            );
+            ));
         }
         unread.refused = refused;
         refused
@@ -1562,7 +1562,7 @@ impl Shared {
                         "waiting_limit_secs": lost.limit_secs,
                     }),
                 );
-                eprintln!("{}", lost.line());
+                warn(lost.line());
             }
             inner.all_lost = Some(lost.clone());
             return Some(lost);
@@ -1811,7 +1811,7 @@ impl Shared {
                     "old_route": lost.old_route,
                 }),
             );
-            eprintln!("{}", lost.line());
+            warn(lost.line());
         }
         let reason = lost.reason();
         inner.others_lost = Some(lost);

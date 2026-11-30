@@ -5,7 +5,7 @@ use std::time::{Instant, SystemTime};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Parser, Subcommand};
-use hylla_lane::cmd::{commit, cut, own, release, status, sync};
+use hylla_lane::cmd::{commit, cut, land, own, release, status, sync};
 use hylla_lane::{Done, EXIT_PARTIAL, Error, TOOL, log};
 
 const ABOUT: &str = "The one route for git writes in this repository's worktrees.
@@ -21,7 +21,13 @@ Every call that parses appends one JSON line to the main checkout's \
 .hylla/logs/lane/<UTC date>.jsonl. A line that cannot be written is one warning on stderr and \
 never changes the result.
 
-Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped or aborted a lane; 77 refused by a rule.";
+lane land runs the main checkout's xtask (cargo run --locked --quiet --package xtask -- \
+gate-proof) for \
+the proof, then pushes, opens or reuses the pull request and merges it with gh. It never deletes \
+a branch, never forces a push and never passes --admin or --auto.
+
+Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane; 77 \
+refused by a rule.";
 
 #[derive(Parser)]
 #[command(name = TOOL, version = version(), about = ABOUT)]
@@ -37,14 +43,24 @@ enum Command {
     /// Commit in your own lane: one lowercase conventional subject, no body, no trailer.
     ///
     /// With paths, stages only those paths. With none, stages changes to tracked files and
-    /// refuses when untracked files exist. Never on main or in the main checkout.
+    /// refuses when untracked files exist. Never on main or in the main checkout. A lane in the
+    /// middle of a merge refuses; an orch finishes the merge with --conclude-merge.
     Commit {
         /// Your board session name (a claim, not a proof).
         #[arg(long = "as", value_name = "NAME")]
         name: String,
         /// The subject, like "fix(board): the move keeps its rank".
-        #[arg(short = 'm', long = "message", value_name = "SUBJECT")]
-        subject: String,
+        #[arg(
+            short = 'm',
+            long = "message",
+            value_name = "SUBJECT",
+            required_unless_present = "conclude_merge"
+        )]
+        subject: Option<String>,
+        /// Orch only: finish the merge in progress here with git's own merge message, once every
+        /// conflict is resolved and staged. Takes no -m and no paths.
+        #[arg(long, conflicts_with_all = ["subject", "paths"])]
+        conclude_merge: bool,
         /// Paths to stage, relative to where you run lane or absolute inside the lane.
         #[arg(value_name = "PATH")]
         paths: Vec<String>,
@@ -81,7 +97,8 @@ enum Command {
     /// Orch only: fetch origin once, then merge origin/main into lanes.
     ///
     /// A dirty, busy or detached lane is skipped and named, and so is the gate's checkout while
-    /// its round runs. A conflict is aborted and named. The main checkout only fast-forwards.
+    /// its round runs. A conflict is aborted and named, unless --keep-conflict names the lane.
+    /// The main checkout only fast-forwards.
     Sync {
         /// Your board session name (a claim, not a proof).
         #[arg(long = "as", value_name = "NAME")]
@@ -92,6 +109,11 @@ enum Command {
         /// Every lane.
         #[arg(long)]
         all: bool,
+        /// The absolute path of one lane to merge into; on a conflict the merge stays in
+        /// progress and the conflicting files are named. Finish it with lane commit
+        /// --conclude-merge.
+        #[arg(long, value_name = "LANE", conflicts_with_all = ["lane", "all"])]
+        keep_conflict: Option<Utf8PathBuf>,
     },
     /// Orch only: remove a clean lane through worktrunk. Never the main or the gate checkout.
     Release {
@@ -100,6 +122,19 @@ enum Command {
         name: String,
         /// The lane's absolute path.
         path: Utf8PathBuf,
+    },
+    /// Orch only: land this lane's HEAD on main through a pull request, once it carries its proof.
+    ///
+    /// The main checkout's xtask judges the proof: a changed-job receipt for the exact commit, or
+    /// with --docs-only, only docs or rules paths changed. The lane must be clean. A second run
+    /// after a lost reply repeats no write.
+    Land {
+        /// Your board session name (a claim, not a proof).
+        #[arg(long = "as", value_name = "NAME")]
+        name: String,
+        /// Land a docs or rules change with no gate round.
+        #[arg(long)]
+        docs_only: bool,
     },
 }
 
@@ -119,7 +154,15 @@ impl Command {
     fn call(&self) -> log::Call {
         let (name, command, target) = match self {
             Self::Status => (None, "status", None),
-            Self::Commit { name, .. } => (Some(name), "commit", None),
+            Self::Commit {
+                name,
+                conclude_merge,
+                ..
+            } => (
+                Some(name),
+                "commit",
+                conclude_merge.then(|| "conclude-merge".to_owned()),
+            ),
             Self::Cut {
                 name,
                 builder,
@@ -137,15 +180,26 @@ impl Command {
                 builder,
                 path,
             } => (Some(name), "own", Some(format!("{path} for {builder}"))),
-            Self::Sync { name, lane, all } => {
-                let target = match (lane, all) {
-                    (Some(p), _) => Some(p.to_string()),
-                    (None, true) => Some("all".to_owned()),
-                    (None, false) => None,
+            Self::Sync {
+                name,
+                lane,
+                all,
+                keep_conflict,
+            } => {
+                let target = match (keep_conflict, lane, all) {
+                    (Some(p), _, _) => Some(format!("{p} keep-conflict")),
+                    (None, Some(p), _) => Some(p.to_string()),
+                    (None, None, true) => Some("all".to_owned()),
+                    (None, None, false) => None,
                 };
                 (Some(name), "sync", target)
             }
             Self::Release { name, path } => (Some(name), "release", Some(path.to_string())),
+            Self::Land { name, docs_only } => (
+                Some(name),
+                "land",
+                docs_only.then(|| "docs-only".to_owned()),
+            ),
         };
         log::Call {
             name: name.cloned(),
@@ -164,26 +218,45 @@ fn current_dir() -> Result<Utf8PathBuf, Error> {
         .map_err(|p| Error::Failed(format!("the current folder {} is not UTF-8", p.display())))
 }
 
-/// Runs `command` in `cwd`; the second value is the commit `commit` made or found.
-fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Option<String>) {
+/// What a command made or found, for the log: the commit `commit` made or `land`'s merge
+/// commit, and `land`'s pull request.
+#[derive(Default)]
+struct Made {
+    commit: Option<String>,
+    pr: Option<u64>,
+}
+
+/// Runs `command` in `cwd`.
+fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
     let done = match command {
         Command::Status => status::run(cwd),
         Command::Commit {
             name,
             subject,
+            conclude_merge,
             paths,
         } => {
-            let made = commit::run(
-                cwd,
-                &commit::Args {
-                    name: &name,
-                    subject: &subject,
-                    paths: &paths,
-                },
-            );
+            let made = match (conclude_merge, subject) {
+                (true, _) => commit::conclude(cwd, &name),
+                (false, Some(subject)) => commit::run(
+                    cwd,
+                    &commit::Args {
+                        name: &name,
+                        subject: &subject,
+                        paths: &paths,
+                    },
+                ),
+                (false, None) => Err(Error::Failed("pass the subject with -m".into())),
+            };
             return match made {
-                Ok((done, id)) => (Ok(done), Some(id)),
-                Err(e) => (Err(e), None),
+                Ok((done, id)) => (
+                    Ok(done),
+                    Made {
+                        commit: Some(id),
+                        pr: None,
+                    },
+                ),
+                Err(e) => (Err(e), Made::default()),
             };
         }
         Command::Cut {
@@ -205,17 +278,39 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Option<String>
             builder,
             path,
         } => own::run(cwd, &name, &builder, &path),
-        Command::Sync { name, lane, all } => {
-            let target = match (&lane, all) {
-                (Some(p), _) => sync::Target::Lane(p),
-                (None, true) => sync::Target::All,
-                (None, false) => sync::Target::Here,
+        Command::Sync {
+            name,
+            lane,
+            all,
+            keep_conflict,
+        } => {
+            let target = match (&keep_conflict, &lane, all) {
+                (Some(p), _, _) | (None, Some(p), _) => sync::Target::Lane(p),
+                (None, None, true) => sync::Target::All,
+                (None, None, false) => sync::Target::Here,
             };
-            sync::run(cwd, &name, &target)
+            sync::run(cwd, &name, &target, keep_conflict.is_some())
         }
         Command::Release { name, path } => release::run(cwd, &name, &path),
+        Command::Land { name, docs_only } => {
+            let mode = if docs_only {
+                land::Mode::DocsOnly
+            } else {
+                land::Mode::Gate
+            };
+            return match land::run(cwd, &name, mode) {
+                Ok((done, landed)) => (
+                    Ok(done),
+                    Made {
+                        commit: landed.merge,
+                        pr: landed.pr,
+                    },
+                ),
+                Err(e) => (Err(e), Made::default()),
+            };
+        }
     };
-    (done, None)
+    (done, Made::default())
 }
 
 fn main() -> ExitCode {
@@ -224,15 +319,16 @@ fn main() -> ExitCode {
     let at = SystemTime::now();
     let started = Instant::now();
     let call = cli.command.call();
-    let (result, commit, cwd) = match current_dir() {
+    let (result, made, cwd) = match current_dir() {
         Ok(cwd) => {
-            let (result, commit) = run(cli.command, &cwd);
-            (result, commit, Some(cwd))
+            let (result, made) = run(cli.command, &cwd);
+            (result, made, Some(cwd))
         }
-        Err(e) => (Err(e), None, None),
+        Err(e) => (Err(e), Made::default(), None),
     };
     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let entry = log::Entry::new(call, at, cwd.as_deref(), &result, commit, ms);
+    let mut entry = log::Entry::new(call, at, cwd.as_deref(), &result, made.commit, ms);
+    entry.pr = made.pr;
     log::record(cwd.as_deref(), &entry);
     match result {
         Ok(Done::All) => ExitCode::SUCCESS,
