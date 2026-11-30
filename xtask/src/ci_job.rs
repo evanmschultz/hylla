@@ -7075,6 +7075,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// The run service's config refuses exactly the runs that hold the gate's checkout, so no
+    /// lane runs one through the heavy queue beside a gate round.
+    #[test]
+    fn the_heavy_queue_config_refuses_every_checkout_job() {
+        let refused = xtask::heavy_queue::config::EXCLUDED_CI_JOBS;
+        let names = JOBS
+            .iter()
+            .map(|job| job.name)
+            .chain(["all", "changed", "release-check"]);
+        for name in names.chain([NIGHTLY]).chain(CHECKOUT_JOBS).chain(refused) {
+            let holds = checkout_holder(&[name.to_string()]).is_some();
+            assert_eq!(
+                refused.contains(&name),
+                holds,
+                "{name}: refused {refused:?}"
+            );
+        }
+    }
+
     /// A red real-app job does not stop the nightly: the timing job still runs its group after it.
     #[cfg(target_os = "macos")]
     #[test]
