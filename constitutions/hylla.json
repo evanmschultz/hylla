@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "427dec044a131375349be789974ec479c560ec1c53a9cb23ca6641a0096b5854",
+  "digest": "a3a25e5a320768bc9b9f37026626628627f573d3078190bd9a591bb054ffa20e",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -171,7 +171,7 @@
         {
           "id": "shared-read-only-work-never-waits-for-load",
           "title": "shared: read-only work never waits for load",
-          "body": "Only heavy runs wait: the machine file lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.\n\nA real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.",
+          "body": "Only heavy runs wait: AGENTS.md \"This Mac: build folders and heavy runs\" lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.\n\nA real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.",
           "source": "developer, 2026-10-24"
         },
         {
@@ -224,7 +224,7 @@
         {
           "id": "orch-pool-lanes-and-queue-heavy-work",
           "title": "Orch: pool lanes and limit heavy runs",
-          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results.\n\nNo cold builds: a worktree is standing and keeps its warm build folder for the next branch. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.\n\nWhen the developer's window manager stops parking test apps, launch every test app in the background at once, never in focus. Do not wait for an answer. Tell the developer on the board to restart it. After he says it is restarted, run one parked control launch, then park again in every lane. Never restart or change it yourself. The manager's name and the launch command are in the machine file.\n\nBefore and after every gate round, read the free space of the build volume and the gate volume and write both numbers on the progress card.",
+          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results.\n\nNo cold builds: a worktree is standing and keeps its warm build folder for the next branch. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.\n\nWhen the developer's window manager stops parking test apps, launch every test app in the background at once, never in focus. Do not wait for an answer. Tell the developer on the board to restart it. After he says it is restarted, run one parked control launch, then park again in every lane. Never restart or change it yourself. The manager's name and the launch command are in AGENTS.md \"This Mac: build folders and heavy runs\".\n\nBefore and after every gate round, read the free space of the build volume and the gate volume and write both numbers on the progress card.",
           "source": "card constitution-orch-capacity-draft"
         },
         {
@@ -313,7 +313,7 @@
         {
           "id": "builder-run-the-gates-lint-job-before-a-ready-call",
           "title": "Builder: run the gate's lint job and the touched tests before a ready call",
-          "body": "Before you tell orch your branch is ready (the ready call), commit everything, then run the gate's lint job on that commit as a heavy run, started the way the machine file says: `cargo xtask ci-job lint`, and the tests of the code you touched. If you commit again, run them again. In the ready call, name the commit they passed on and which tests ran. The gate runs the heavier jobs.",
+          "body": "Before you tell orch your branch is ready (the ready call), commit everything, then run the gate's lint job on that commit as a heavy run, started the way AGENTS.md \"This Mac: build folders and heavy runs\" says: `cargo xtask ci-job lint`, and the tests of the code you touched. If you commit again, run them again. In the ready call, name the commit they passed on and which tests ran. The gate runs the heavier jobs.",
           "source": "developer's yes to retro.3 on card q-retro-fable4-one-proposal-2026-11-21"
         },
         {
@@ -424,7 +424,7 @@
         {
           "id": "verifier-stay-read-only",
           "title": "Verifier: stay read-only",
-          "body": "A verifier changes no file, git state, app or user data, and uses read-only git. One exception: a mutation or hand break its duty names, in a lane orch gave it, as a heavy run sent the way `.hylla/MACHINE.md` says, restored and shown restored before it reports. On the board it writes only its own verdicts, finding cards, comments, Q cards and acks. A review never grants cleanup or delete authority.",
+          "body": "A verifier changes no file, git state, app or user data, and uses read-only git. One exception: a mutation or hand break its duty names, in a lane orch gave it, as a heavy run sent the way AGENTS.md \"This Mac: build folders and heavy runs\" says, restored and shown restored before it reports. On the board it writes only its own verdicts, finding cards, comments, Q cards and acks. A review never grants cleanup or delete authority.",
           "source": "developer, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca, question 3: \"Verifiers are their own type with their own constitutions\"; shared rule \"non-orch agents use read-only git\""
         },
         {

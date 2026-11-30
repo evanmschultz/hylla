@@ -1,6 +1,6 @@
 ---
 name: writing-for-agents
-description: Use when writing or editing text an agent loads: a rule in `constitutions/hylla.json`, a skill file, `AGENTS.md`, `CLAUDE.md` or `.hylla/MACHINE.md`.
+description: Use when writing or editing text an agent loads: a rule in `constitutions/hylla.json`, a skill file, `AGENTS.md` or `CLAUDE.md`.
 ---
 
 # writing-for-agents
@@ -10,7 +10,7 @@ constitution and your role's limits still apply.
 
 **writing-for-agents: one way of writing.**
 This applies to any text an agent loads: a rule or skill, `AGENTS.md`, `CLAUDE.md`,
-`.hylla/MACHINE.md`, or a card a rule points to. Each one should make the agent take the same
+or a card a rule points to. Each one should make the agent take the same
 process every run. Edit a rule in `constitutions/hylla.json`, then run
 `cargo xtask constitution install`; never edit a file the install writes. Edit a skill in its own
 file under `.claude/skills`.
