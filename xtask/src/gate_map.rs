@@ -1,5 +1,5 @@
-//! `cargo xtask gate-plan`: which tiers a change set can affect, for the local gate AND for hosted
-//! CI. This is the one change map.
+//! `cargo xtask gate-plan`: which tiers a change set can affect, for both local checkpoints: the
+//! gate recipe and `ci-job changed`. This is the one change map.
 //!
 //! The map is declared here and nowhere else: [`RULES`], an ordered path table, plus [`READS`],
 //! the files a package's tests read from outside its own directory. The Cargo half comes from
@@ -12,9 +12,10 @@
 //! skipped only when the map says so, and the plan names every skipped tier with its reason.
 //!
 //! The local gate recipe (`docs/constitution/gate.md`) evaluates `--shell` and runs only what
-//! the plan selects, minus the heavy tiers a hosted job runs on the pull request ([`HEAVY`]).
-//! Hosted CI's `changes` job reads `--github-output`: each job of [`HOSTED`]
-//! runs when one of its tiers is selected.
+//! the plan selects, minus the heavy tiers a `ci-job changed` job carries ([`HEAVY`]).
+//! `ci-job changed` runs each job of [`TIER_JOBS`] when one of its tiers is selected, and each
+//! job of [`PATH_JOBS`] when its paths change. Hosted CI ([`GITHUB_JOBS`]) runs no tier: it runs
+//! the format check and the dependency scans on every pull request and holds no merge.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -217,7 +218,7 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::GateTests)],
         why: "xtask's tests read and run the gate recipe out of it",
     },
-    // The scanners' configuration: lint's advisory-ignores check reads both, and the hosted
+    // The scanners' configuration: lint's advisory-ignores check reads both, and the
     // deps-security job selects itself by path (`PATH_JOBS`).
     Rule {
         pat: Pat::File("deny.toml"),
@@ -342,7 +343,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         pat: Pat::Under("scripts/"),
         effects: &[T(Tier::GateTests)],
-        why: "the hosted-CI budget script, whose suite is an xtask test",
+        why: "the scripts, whose suites are xtask tests",
     },
     Rule {
         pat: Pat::Under(".claude/"),
@@ -1052,9 +1053,9 @@ const SUITES: [Tier; 11] = [
     Tier::E2e,
 ];
 
-/// Each hosted CI job the map selects, and the tiers whose selection runs it. A pull request runs
-/// the job when any of its tiers is selected.
-pub const HOSTED: &[(&str, &[Tier])] = &[
+/// Each per-push `ci-job` job the map selects, and the tiers whose selection runs it.
+/// `ci-job changed` runs the job when any of its tiers is selected. No hosted job runs these.
+pub const TIER_JOBS: &[(&str, &[Tier])] = &[
     ("lint", &[Tier::Lint, Tier::Clippy]),
     ("test", &[Tier::Tests, Tier::GateTests, Tier::Foundation]),
     (
@@ -1068,15 +1069,15 @@ pub const HOSTED: &[(&str, &[Tier])] = &[
     ),
     ("frontend-static", &[Tier::FrontendStatic]),
     ("frontend-unit", &[Tier::VitestApp, Tier::VitestMobile]),
-    // The browser tier on a Linux runner against the real devserver: on a pull
-    // request one WebKit project (`ci_job::E2E_PR_PROJECT`). One job id for all its
-    // shards (`ci_job::E2E_SHARDS`): the map selects or skips them together.
+    // The browser tier against the real devserver: one WebKit project
+    // (`ci_job::E2E_PR_PROJECT`). One job id for all its shards (`ci_job::E2E_SHARDS`): the map
+    // selects or skips them together.
     ("e2e", &[Tier::E2e]),
 ];
 
-/// A hosted job the changed paths select by themselves, with no tier between: the security scans
-/// judge manifests, lockfiles and their own configuration, which no gate tier models. A change the
-/// map cannot place still runs it, since every job runs then.
+/// A per-push `ci-job` job the changed paths select by themselves, with no tier between: the
+/// security scans judge manifests, lockfiles and their own configuration, which no gate tier
+/// models. A change the map cannot place still runs it, since every job runs then.
 pub struct PathJob {
     pub job: &'static str,
     /// A file with one of these names, in any directory.
@@ -1098,9 +1099,9 @@ impl PathJob {
     }
 }
 
-/// A pull request whose paths cannot change what the scans read does not run them.
-/// The scheduled daily run is any other event, so it selects every job and still catches an
-/// advisory published with no change.
+/// A change whose paths cannot change what the scans read does not run them in `ci-job changed`.
+/// Hosted CI's `deps` job runs the same scans on every pull request and once a day, whatever
+/// changed ([`GITHUB_JOBS`]).
 pub const PATH_JOBS: &[PathJob] = &[PathJob {
     job: "deps-security",
     names: &[
@@ -1114,48 +1115,74 @@ pub const PATH_JOBS: &[PathJob] = &[PathJob {
     why: "a dependency manifest, a lockfile, the scanners' configuration or a workflow",
 }];
 
-/// The hosted jobs the map does not select, each with when it runs instead.
+/// The `ci-job` jobs the map does not select, each with when it runs instead. None is per push,
+/// and no hosted job runs any of them.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
-    ("coverage", "weekly and on dispatch"),
+    ("coverage", "by name only"),
     (
         "cache-warm",
-        "every merge into main, weekly, and on dispatch, building the test artifacts only when \
-         its cache key misses; it runs no test",
+        "by name only, building the test artifacts only when its cache key misses; it runs no \
+         test",
     ),
     (
         "e2e-full",
-        "every other night, on dispatch, and before a release publishes: the whole \
-         browser matrix",
+        "by name only: the whole browser matrix, which the recipe's GATE_HEAVY=e2e also runs",
+    ),
+    (
+        "real-app",
+        "no hosted job: in a local round as the real-app tier, which calls this job, and in \
+         `ci-job nightly`, which runs the whole filter whatever changed",
+    ),
+    (
+        "timing",
+        "no hosted job and never in a round: by name, and in `ci-job nightly`",
     ),
 ];
 
-/// The tiers no hosted job runs, each with why: the local gate is their only gate.
+/// The jobs hosted CI runs on GitHub, each with the local `ci-job` job it mirrors and how much of
+/// it. Both run on every pull request, whatever changed, and hold no merge: the map selects
+/// neither, and no tier is left to them. `.github/workflows/ci.yml` defines them.
+pub const GITHUB_JOBS: &[(&str, &str, &str)] = &[
+    (
+        "fmt",
+        "lint",
+        "lint's format checks, cargo fmt --check for the three cargo workspaces",
+    ),
+    (
+        "deps",
+        "deps-security",
+        "the same osv-scanner and cargo-deny scans, also once a day",
+    ),
+];
+
+/// The tiers no `ci-job` job carries, each with why: the gate recipe is their only gate.
 pub const LOCAL_ONLY: &[(Tier, &str)] = &[
     (
         Tier::OwnedPins,
         "network-bound against our owned packages' remotes",
     ),
-    (Tier::Discovery, "the hosted test job builds before it runs"),
-    (Tier::Doctests, "no hosted job runs doctests"),
+    (Tier::Discovery, "the test job builds before it runs"),
+    (Tier::Doctests, "no ci-job job runs doctests"),
     (
         Tier::Coverage,
-        "the nightly coverage workflow, not a pull request",
+        "the coverage job runs by name, not per push",
     ),
     (
         Tier::FeatureChecks,
         "one crate's feature gates, which no shipped build narrows to",
     ),
     (Tier::RealApp, REAL_APP_LOCAL),
-    (Tier::TreeLeaks, "every hosted suite job ends with its own"),
+    (Tier::TreeLeaks, "every suite job ends with its own"),
 ];
 
-/// Why real-app stays in the local gate though it is heavy: it launches the macOS desktop app and
-/// drives it through AppKit, which no hosted Linux job can do.
+/// Why real-app stays in the gate recipe though it is heavy: no `ci-job` job carries it, since it
+/// launches the macOS desktop app and drives it through AppKit.
 pub const REAL_APP_LOCAL: &str = "it drives the macOS desktop app, so it stays local";
 
-/// The tiers too heavy for the local gate. One a hosted job runs is skipped
-/// locally and left to the pull request's CI; one no hosted job runs stays local, since a check no
-/// gate runs is not one. `--heavy` runs any of them here on demand.
+/// The tiers too heavy for the gate recipe. One a `ci-job` job carries ([`TIER_JOBS`]) is
+/// skipped in the recipe and left to `ci-job changed`, the other local checkpoint; one no job
+/// carries stays in the recipe, since a check no gate runs is not one. No tier is left to hosted
+/// CI, which runs none ([`GITHUB_JOBS`]). `--heavy` runs any of them here on demand.
 pub const HEAVY: &[Tier] = &[
     Tier::TauriTest,
     Tier::MobileTest,
@@ -1165,9 +1192,9 @@ pub const HEAVY: &[Tier] = &[
     Tier::Coverage,
 ];
 
-/// The hosted job that runs `t`, if one does.
-pub fn hosted_job(t: Tier) -> Option<&'static str> {
-    HOSTED
+/// The `ci-job` job that carries `t`, if one does.
+pub fn tier_job(t: Tier) -> Option<&'static str> {
+    TIER_JOBS
         .iter()
         .find(|(_, tiers)| tiers.contains(&t))
         .map(|(job, _)| *job)
@@ -1197,8 +1224,8 @@ pub fn parse_heavy(s: &str) -> Result<BTreeSet<Tier>> {
     Ok(out)
 }
 
-/// What the local gate runs: the map's decisions, minus each heavy tier a hosted job runs on the
-/// pull request unless `heavy` asks for it here, and minus each tier `stamp` says a passing gate
+/// What the gate recipe runs: the map's decisions, minus each heavy tier a `ci-job changed` job
+/// carries unless `heavy` asks for it here, and minus each tier `stamp` says a passing gate
 /// already ran on this exact tree. Tree-leaks follows the suites that remain.
 pub fn local_decisions(
     p: &Plan,
@@ -1230,13 +1257,13 @@ pub fn local_decisions(
             } else if !HEAVY.contains(t) {
                 r.clone()
             } else {
-                match (r, hosted_job(*t)) {
+                match (r, tier_job(*t)) {
                     (Ok(w), Some(job)) => Err(format!(
-                        "on the pull request's CI ({job}): {w}{}; GATE_HEAVY={} runs it here",
+                        "left to ci-job changed ({job}): {w}{}; GATE_HEAVY={} runs it here",
                         if job == ci_job::E2E {
                             format!(
-                                "; the pull request runs {} only, and the whole matrix runs \
-                                 locally once per batch and every other night in {}",
+                                "; ci-job {job} runs {} only, and the whole matrix runs \
+                                 locally once per batch (GATE_HEAVY=e2e or ci-job {})",
                                 ci_job::E2E_PR_PROJECT,
                                 ci_job::E2E_FULL
                             )
@@ -1250,7 +1277,7 @@ pub fn local_decisions(
                         LOCAL_ONLY
                             .iter()
                             .find(|(l, _)| l == t)
-                            .map_or("no hosted job runs it", |(_, why)| *why)
+                            .map_or("no ci-job job carries it", |(_, why)| *why)
                     )),
                     (Err(w), _) => Err(w.clone()),
                 }
@@ -1276,10 +1303,10 @@ pub fn local_decisions(
     out
 }
 
-/// Each hosted job the map selects ([`HOSTED`], then [`PATH_JOBS`]): whether the plan runs it, and
-/// why.
-pub fn hosted_selection(p: &Plan) -> Vec<(&'static str, Result<String, String>)> {
-    let by_tier = HOSTED.iter().map(|(job, tiers)| {
+/// Each `ci-job` job the map selects ([`TIER_JOBS`], then [`PATH_JOBS`]): whether the plan runs
+/// it, and why.
+pub fn job_selection(p: &Plan) -> Vec<(&'static str, Result<String, String>)> {
+    let by_tier = TIER_JOBS.iter().map(|(job, tiers)| {
         let hit = p
             .decisions
             .iter()
@@ -1308,8 +1335,8 @@ pub fn hosted_selection(p: &Plan) -> Vec<(&'static str, Result<String, String>)>
     by_tier.chain(by_path).collect()
 }
 
-/// The packages the hosted `test` job runs, space-separated, or `--workspace` when every tier
-/// runs. Its own selection decides whether it runs at all.
+/// The packages `ci-job changed`'s `test` job runs, space-separated, or `--workspace` when every
+/// tier runs. Its own selection decides whether it runs at all.
 pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     if p.everything.is_some() {
         return "--workspace".to_owned();
@@ -1333,10 +1360,10 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     names.into_iter().collect::<Vec<_>>().join(" ")
 }
 
-/// The compatibility output for `gate-plan --github`: `<job>=true|false` per mapped job,
-/// with hyphens replaced by underscores, then `test_packages`.
+/// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
+/// underscores, then `test_packages`. No workflow reads it: hosted CI selects no job by path.
 pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
-    let mut out: Vec<String> = hosted_selection(p)
+    let mut out: Vec<String> = job_selection(p)
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
@@ -1826,6 +1853,32 @@ pub fn package_filterset<S: AsRef<str>>(names: &[S]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" | "))
 }
 
+/// The nextest test group a gate round leaves out: the root workspace's `timing` group, the board
+/// cost and speed tests and the `hylla` program's three measures (`.config/nextest.toml` names
+/// each with its reason). `cargo xtask ci-job timing` and `cargo xtask ci-job nightly` run it by
+/// name. The `deadline` group, the tests of behaviour with a time limit, stays in every round.
+pub const OFF_GATE_GROUP: &str = "timing";
+
+/// The filterset a gate round's nextest runs take: the packages `names` holds, or every package
+/// when it is empty, less [`OFF_GATE_GROUP`]. nextest intersects it with the profile's
+/// `default-filter`, so the foundation stays out as well.
+pub fn gate_filterset<S: AsRef<str>>(names: &[S]) -> String {
+    let off = format!("not group(={OFF_GATE_GROUP})");
+    match package_filterset(names) {
+        Some(packages) => format!("({packages}) & {off}"),
+        None => off,
+    }
+}
+
+/// The real-app tier's filterset over the Tauri crate's ignored tests. It runs every real-app
+/// suite but three standalone board diagnostics, whose cases the six-spec board loop already runs,
+/// and one declared skip: `real_app_quit_at_once_keeps_a_burst_of_stored_writes` measures WebKit's
+/// own localStorage flush, which drafts no longer rely on; turn back on and fix once the feature
+/// is built; card quitflush-webkit-localstorage-flush-2026-11-09. The tier runs ignored tests on
+/// purpose, so an `#[ignore]` alone would not keep a test out. `cargo xtask ci-job real-app`
+/// runs it whole, whatever changed.
+pub const REAL_APP_FILTER: &str = "test(real_app_files) | binary(=real_app_card_text) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_search_setup) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) & not test(=real_app_quit_at_once_keeps_a_burst_of_stored_writes) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)";
+
 /// How many nextest partitions a whole-workspace test run is split into: the gate recipe's
 /// `GATE_PARTITIONS`, and the runs `ci-job changed` makes of its test job one after another.
 /// nextest's run ceiling (`global-timeout`) is per run, and one run of every test does not fit it.
@@ -1835,22 +1888,24 @@ pub const TEST_PARTITIONS: u32 = 6;
 /// discovery step's own configuration, so only what the change touched compiles; the filterset
 /// runs only the reached packages. A narrowed run can reach a package with no tests of its own;
 /// that is the truth about the package, so nextest says so and passes. No reached package is no
-/// arguments at all, never an empty filter: the tests tier is skipped then.
+/// arguments at all, never an empty filter: the tests tier is skipped then. Every selection leaves
+/// out [`OFF_GATE_GROUP`] ([`gate_filterset`]).
 fn test_scope(p: &Plan, ws: &[&Package]) -> Vec<String> {
+    let whole = |filter: String| vec!["--workspace".to_owned(), "-E".to_owned(), filter];
     if p.everything.is_some() {
-        return vec!["--workspace".to_owned()];
+        return whole(gate_filterset::<&str>(&[]));
     }
     let names: Vec<&str> = ws
         .iter()
         .map(|x| x.name.as_str())
         .filter(|n| *n != FOUNDATION)
         .collect();
-    match package_filterset(&names) {
-        Some(filter) => ["--workspace", "-E", &filter, "--no-tests=warn"]
-            .map(str::to_owned)
-            .to_vec(),
-        None => Vec::new(),
+    if names.is_empty() {
+        return Vec::new();
     }
+    let mut args = whole(gate_filterset(&names));
+    args.push("--no-tests=warn".to_owned());
+    args
 }
 
 type Decisions = [(Tier, Result<String, String>)];
@@ -1961,7 +2016,7 @@ pub fn shell(
 }
 
 /// The human report, for stderr and for a lane reading what it owes: each tier as `decisions`
-/// decides it, then what hosted CI runs on a pull request with this change.
+/// decides it, then what `ci-job changed` runs with this change, then what hosted CI runs.
 pub fn report(
     pkgs: &Packages,
     p: &Plan,
@@ -1994,8 +2049,8 @@ pub fn report(
             Err(w) => out.push(format!("  SKIP  {:<16} {w}", t.name())),
         }
     }
-    out.push("gate-plan: hosted CI on a pull request:".to_owned());
-    for (job, r) in hosted_selection(p) {
+    out.push("gate-plan: ci-job changed:".to_owned());
+    for (job, r) in job_selection(p) {
         match r {
             Ok(w) => out.push(format!("  RUN   {job:<16} {w}")),
             Err(w) => out.push(format!("  SKIP  {job:<16} {w}")),
@@ -2005,6 +2060,10 @@ pub fn report(
         out.push(format!("  ALSO  {job:<16} {when}"));
     }
     out.push(format!("  test packages: {}", test_packages(pkgs, p)));
+    out.push("gate-plan: hosted CI, every pull request, holds no merge:".to_owned());
+    for (job, mirrors, what) in GITHUB_JOBS {
+        out.push(format!("  ALSO  {job:<16} mirrors {mirrors}: {what}"));
+    }
     out
 }
 
@@ -2082,7 +2141,8 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// for reading the map, never for gating, which is why the recipe never passes it; with `--base`
 /// as well, the root lock and manifest are compared against that revision. `--shell` prints the
 /// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
-/// prints hosted CI's selection; `--event` other than `pull_request` selects every job.
+/// prints the job selection as `key=value` lines; `--event` other than `pull_request` selects
+/// every job.
 /// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths: `shared` when no
 /// byte any binary is built from differs, so a base's prebuilt binaries could serve them.
 /// `--shell` skips a tier a passing gate ran on this exact tree unless `--no-stamps`; `--record`
@@ -2223,7 +2283,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         bail!("gate-plan: --heavy shapes the local gate's --shell plan\n{USAGE}");
     }
     if event.is_some() && !github {
-        bail!("gate-plan: --event selects hosted jobs, with --github-output\n{USAGE}");
+        bail!("gate-plan: --event selects jobs, with --github-output\n{USAGE}");
     }
     if backend {
         if base_arg.is_some() || shell_out {
@@ -2345,7 +2405,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     .context("gate-plan: no shell backend commit")?
             )
         );
-        let hosted = hosted_selection(&p);
+        let hosted = job_selection(&p);
         let selected_jobs: Vec<_> = ci_job::per_push_jobs()
             .into_iter()
             .filter(|job| {
@@ -2606,9 +2666,11 @@ mod tests {
             assert!(!runs.contains("gate-tests") && runs.contains("tests"));
             assert_eq!(p.app, Vitest::Full);
             let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
-            for var in ["GATE_TEST_SCOPE", "GATE_DOC_SCOPE"] {
-                let line = format!("{var}=('--workspace')");
-                assert!(sh.contains(&line), "{line}: {sh:?}");
+            for line in [
+                "GATE_TEST_SCOPE=('--workspace' '-E' 'not group(=timing)')",
+                "GATE_DOC_SCOPE=('--workspace')",
+            ] {
+                assert!(sh.contains(&line.to_owned()), "{line}: {sh:?}");
             }
             assert!(!sh.iter().any(|l| l.contains("package(")), "{sh:?}");
             assert!(sh.contains(&"GATE_PARTITIONS=6".to_owned()), "{sh:?}");
@@ -2965,20 +3027,6 @@ mod tests {
         }
     }
 
-    /// The budget script's suite is an xtask test, so a script edit runs xtask's tests, not every
-    /// tier, and the hosted test job runs xtask alone.
-    #[test]
-    fn a_budget_script_change_runs_the_gate_tests_alone() {
-        let pkgs = real();
-        let p = of(&pkgs, &["scripts/ci-budget.sh"]);
-        assert!(p.everything.is_none(), "{:?}", p.everything);
-        let runs = run_set(&p);
-        assert!(runs.contains("gate-tests"), "{runs:?}");
-        assert!(!runs.contains("tests"), "{runs:?}");
-        assert_eq!(outputs(&pkgs, &p)["test"], "true");
-        assert_eq!(outputs(&pkgs, &p)["test_packages"], XTASK);
-    }
-
     /// xtask's own tests read and run the recipe in gate.md, so a recipe edit runs them, and
     /// only them among the Rust tiers.
     #[test]
@@ -3033,6 +3081,7 @@ mod tests {
             .collect();
         let filter = package_filterset(&tested).expect("mapeq is reached");
         assert!(filter.contains("package(=mapeq)"), "{filter}");
+        let filter = gate_filterset(&tested);
         assert_eq!(
             &lines[3..7],
             ["--workspace", "-E", filter.as_str(), "--no-tests=warn"],
@@ -3041,6 +3090,85 @@ mod tests {
         assert_eq!(lines[7], "--", "{out}");
         let odd = root().join("app/src/it's $(odd).ts");
         assert!(lines.contains(&odd.to_str().unwrap()), "{out}");
+    }
+
+    /// Every selection the recipe's partitions run leaves the timing group out, for a change that
+    /// runs everything and for a narrowed one; the run by name is `ci-job timing`.
+    #[test]
+    fn the_recipe_partitions_leave_the_timing_group_out() {
+        let pkgs = real();
+        for files in [&["Cargo.lock"][..], &["crates/mapeq/src/lib.rs"]] {
+            let p = of(&pkgs, files);
+            let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
+            let line = sh
+                .iter()
+                .find(|l| l.starts_with("GATE_TEST_SCOPE="))
+                .expect("a test scope line");
+            assert!(
+                line.contains(&format!("not group(={OFF_GATE_GROUP})")),
+                "{files:?}: {line}"
+            );
+        }
+        assert_eq!(OFF_GATE_GROUP, "timing");
+        assert_eq!(
+            gate_filterset(&["a", "b"]),
+            "(package(=a) | package(=b)) & not group(=timing)"
+        );
+        assert_eq!(gate_filterset::<&str>(&[]), "not group(=timing)");
+    }
+
+    /// The groups a filterset leaves out: each `not group(=<name>)` term in it.
+    fn left_out_groups(filter: &str) -> Vec<&str> {
+        filter
+            .match_indices("not group(=")
+            .map(|(at, call)| {
+                let rest = &filter[at + call.len()..];
+                &rest[..rest.find(')').expect("a closed call")]
+            })
+            .collect()
+    }
+
+    /// A round leaves out the off-gate group and no other: every test the root config puts in
+    /// `timing` is out of the round, and every test it puts in `deadline` is in it. Each group the
+    /// config declares is checked against the filterset a whole round and a narrowed round take.
+    #[test]
+    fn a_round_leaves_out_the_timing_group_and_keeps_the_deadline_group() {
+        let text = std::fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
+        let config: toml::Table = text.parse().expect("the nextest config parses");
+        let groups: Vec<&str> = config["test-groups"]
+            .as_table()
+            .expect("[test-groups]")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(groups.contains(&OFF_GATE_GROUP), "{groups:?}");
+        assert!(groups.contains(&"deadline"), "{groups:?}");
+        let members = |group: &str| {
+            config["profile"]["default"]["overrides"]
+                .as_array()
+                .expect("overrides")
+                .iter()
+                .filter(|o| o.get("test-group").and_then(toml::Value::as_str) == Some(group))
+                .count()
+        };
+        assert!(
+            members(OFF_GATE_GROUP) > 0,
+            "no test is in {OFF_GATE_GROUP}"
+        );
+        assert!(members("deadline") > 0, "no test is in deadline");
+        for filter in [
+            gate_filterset::<&str>(&[]),
+            gate_filterset(&["hylla-work", "hylla-cli"]),
+        ] {
+            let out = left_out_groups(&filter);
+            for group in &groups {
+                assert_eq!(
+                    out.contains(group),
+                    *group == OFF_GATE_GROUP,
+                    "group {group} in the round's filter {filter}"
+                );
+            }
+        }
     }
 
     /// The partitions build what the seed and discovery build (`--workspace`) and run exactly the
@@ -3071,7 +3199,7 @@ mod tests {
                 *line,
                 format!(
                     "GATE_TEST_SCOPE=('--workspace' '-E' {} '--no-tests=warn')",
-                    sh_quote(&filter)
+                    sh_quote(&gate_filterset(&want.iter().collect::<Vec<_>>()))
                 ),
                 "{files:?}"
             );
@@ -3212,11 +3340,6 @@ mod tests {
             }
             if line.contains("--no-run") {
                 assert!(!line.contains(profile), "a build takes no profile: {line}");
-            } else if line.contains("gate-flakes real-app") {
-                assert!(
-                    !line.contains(profile),
-                    "the real-app tier runs `gate-flakes`'s profile alone: {line}"
-                );
             } else {
                 runs += 1;
                 let run = line.find("nextest run").unwrap();
@@ -3226,8 +3349,9 @@ mod tests {
                 );
             }
         }
-        // The partitions, gate-tests, tauri-test, mobile-test and real-app-policy.
-        assert_eq!(runs, 5, "{recipe}");
+        // The partitions, gate-tests, tauri-test and mobile-test. The real-app tier's runs are
+        // `ci-job real-app`'s.
+        assert_eq!(runs, 4, "{recipe}");
     }
 
     /// The recipe's partitions, run under bash with the plan of a marked and an unmarked
@@ -3442,7 +3566,7 @@ mod tests {
         recipe[0].to_owned()
     }
 
-    /// The recipe's rustdoc check runs under the flags hosted CI's lint job uses, with the doctests
+    /// The recipe's rustdoc check runs under the flags `ci-job lint` uses, with the doctests
     /// over the reached libraries, and beside each Tauri crate's clippy in that crate's own dir.
     /// Each tier is asked once, since every `runs` call records its tier as run.
     #[test]
@@ -3563,14 +3687,21 @@ mod tests {
         }
     }
 
-    /// The real-app tier's executed command carries the card-text binary in its filter.
+    /// The recipe runs the real-app tier as one call of its job, `ci-job real-app`, which holds
+    /// the tier's steps and its filter: the recipe holds neither, so no second copy can drift.
+    /// The command is captured, not matched in a comment: a step runs only when it is an `env`
+    /// command, and `env` only prints its arguments.
     #[test]
-    fn the_real_app_gate_executes_the_card_text_binary() {
+    fn the_recipe_runs_the_real_app_tier_through_its_one_job() {
         let recipe = recipe();
-        let assignment = recipe
-            .lines()
-            .find(|line| line.starts_with("GATE_REALAPP_FILTER="))
-            .expect("the real-app filter is assigned");
+        assert!(
+            !recipe.contains("GATE_REALAPP_FILTER"),
+            "a second home of the filter"
+        );
+        assert!(
+            !recipe.contains("gate-flakes real-app"),
+            "a second home of the tier's steps"
+        );
         let block = recipe
             .split_once("if runs real-app; then\n")
             .expect("the real-app tier is gated")
@@ -3578,24 +3709,15 @@ mod tests {
             .split_once("\nfi\n")
             .expect("the real-app tier ends")
             .0;
-        // Capture the command's arguments, not a matching word in a comment or unused filter.
-        // No app, build or user data is reached by these shell functions: a step runs only when
-        // it is an `env` command, and `env` only prints its arguments.
         let script = format!(
             r#"
 set -eu
-runs() {{ return 0; }}
 step() {{ shift; if [ "$1" = env ]; then "$@"; fi; }}
 env() {{ printf '%s\n' COMMAND "$@" END; }}
-GATE_TARGET=unused
-GATE_TAURI=unused
-GATE_XTASK=unused
-GATE_ROOT=unused
-GATE_NAME=unused
-GATE_FLAKES=/nonexistent-gate-flakes
-GATE_NEXTEST_PROFILE=()
-GATE_FAILURES=''
-{assignment}
+GATE_TARGET=/owned/workspace
+GATE_XTASK=/owned/xtask
+GATE_ROOT=/owned
+GATE_FLAKES=/owned/flakes
 {block}
 "#
         );
@@ -3614,78 +3736,35 @@ GATE_FAILURES=''
             .skip(1)
             .map(|command| command.split("\nEND\n").next().unwrap().lines().collect())
             .collect();
-        // The tier also runs a policy proof through `cargo nextest run`; the load-flake step is
-        // the one command that carries the real-app filter.
-        let runner: &[&str] = &["gate-flakes", "real-app"];
-        let runners: Vec<_> = commands
-            .iter()
-            .filter(|args| args.windows(runner.len()).any(|part| part == runner))
-            .collect();
-        assert_eq!(runners.len(), 1, "{stdout}");
-        let filters: Vec<&str> = runners[0]
-            .windows(2)
-            .filter(|args| args[0] == "--filter")
-            .map(|args| args[1])
-            .collect();
-        assert_eq!(filters.len(), 1, "{stdout}");
-        assert!(
-            filters[0].split(" | ").any(|term| matches!(
-                term.trim(),
-                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
-            )),
-            "the executed real-app command excludes real_app_card_text: {}",
-            filters[0]
+        assert_eq!(
+            commands,
+            [vec![
+                "CARGO_TARGET_DIR=/owned/workspace",
+                "CASCADE_SCRATCH_ROOT=/owned",
+                "GATE_FLAKES=/owned/flakes",
+                "/owned/xtask",
+                "ci-job",
+                "real-app",
+            ]],
+            "{stdout}"
         );
     }
 
-    /// The real-app tier proves the app host's board gate beside the real-app files.
+    /// The real-app filter carries the card-text binary.
     #[test]
-    fn the_policy_host_proof_runs_with_the_real_app_tier() {
-        let recipe = recipe();
-        let tier = recipe
-            .split_once("if runs real-app; then\n")
-            .unwrap()
-            .1
-            .split("\nfi\n")
-            .next()
-            .unwrap();
-        let script = format!(
-            "set -eu\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_NAME=hylla-gate\nGATE_REALAPP_FILTER=fixture\nGATE_NEXTEST_PROFILE=()\nGATE_FAILURES=''\nif true; then\n{tier}\nfi\n"
-        );
-        let output = Command::new("bash")
-            .args(["-c", &script])
-            .output()
-            .expect("bash");
+    fn the_real_app_filter_runs_the_card_text_binary() {
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            REAL_APP_FILTER.split(" | ").any(|term| matches!(
+                term.trim(),
+                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
+            )),
+            "the real-app filter leaves out real_app_card_text: {REAL_APP_FILTER}"
         );
-        let out = String::from_utf8(output.stdout).unwrap();
-        let steps: Vec<&str> = out.lines().collect();
-        assert_eq!(
-            steps,
-            [
-                "real-app-evidence",
-                "real-app-frontend",
-                "real-app-files",
-                "real-app-policy"
-            ],
-            "{out}"
-        );
-        assert!(tier.contains("env CARGO_TARGET_DIR=\"$GATE_TARGET\" \\\n    HYLLA_POLICY_APP_BIN=\"$GATE_TAURI/debug/hylla-app\""));
-        assert!(tier.contains("-p hylla-cli --test policy_mint_board --run-ignored only"));
-        assert!(tier.contains("test(=the_app_host_serves_the_board_gate_and_channel)"));
     }
 
     #[test]
     fn the_real_app_filter_does_not_repeat_cases_in_the_board_suite() {
-        let recipe = recipe();
-        let filter = recipe
-            .lines()
-            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
-            .and_then(|line| line.strip_suffix('\''))
-            .expect("one declared real-app filter");
+        let filter = REAL_APP_FILTER;
         for diagnostic in [
             "real_app_board_column_readiness_passes_against_the_real_desktop",
             "real_app_links_pass_against_the_real_desktop",
@@ -3703,12 +3782,7 @@ GATE_FAILURES=''
     /// selects stays out only by name in the filter.
     #[test]
     fn the_real_app_filter_leaves_out_each_declared_skip() {
-        let recipe = recipe();
-        let filter = recipe
-            .lines()
-            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
-            .and_then(|line| line.strip_suffix('\''))
-            .expect("one declared real-app filter");
+        let filter = REAL_APP_FILTER;
         let board = filter
             .split(" | ")
             .find(|term| term.starts_with("binary(real_app_board_specs)"))
@@ -3726,45 +3800,11 @@ GATE_FAILURES=''
 
     #[test]
     fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
-        let recipe = recipe();
-        let filter = recipe
-            .lines()
-            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
-            .and_then(|line| line.strip_suffix('\''))
-            .expect("one declared real-app filter");
-        let inventory: BTreeSet<&str> = filter.split(" | ").collect();
+        let inventory: BTreeSet<&str> = REAL_APP_FILTER.split(" | ").collect();
         assert!(
             inventory.contains("binary(real_app_exit_failure_visual)"),
-            "the exit-failure visual tests must run: {filter}"
+            "the exit-failure visual tests must run: {REAL_APP_FILTER}"
         );
-        // The filter runs through the load-flake step, which alone re-runs a timeout by id;
-        // a bare nextest run of it would fail the gate on one.
-        assert_eq!(
-            recipe.matches("--filter \"$GATE_REALAPP_FILTER\"").count(),
-            1,
-            "{recipe}"
-        );
-        assert_eq!(
-            recipe
-                .matches("\"$GATE_XTASK\" gate-flakes real-app")
-                .count(),
-            1,
-            "{recipe}"
-        );
-        assert!(!recipe.contains("-E \"$GATE_REALAPP_FILTER\""), "{recipe}");
-        let tier = recipe
-            .split_once("if runs real-app; then\n")
-            .unwrap()
-            .1
-            .split("\nfi\n")
-            .next()
-            .unwrap();
-        let evidence = tier.find("export HYLLA_REALAPP_SHOT_DIR=").unwrap();
-        let create = tier
-            .find("step real-app-evidence mkdir -p \"$HYLLA_REALAPP_SHOT_DIR\"")
-            .unwrap();
-        let run = tier.find("step real-app-files ").unwrap();
-        assert!(evidence < create && create < run, "{tier}");
     }
 
     /// Real-app suites no gate runs, each with why. A suite left out of the tier goes stale
@@ -3785,16 +3825,11 @@ GATE_FAILURES=''
         ),
     ];
 
-    /// The recipe's real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or
-    /// the suite is in `REAL_APP_OUTSIDE_THE_GATE`; never both.
+    /// The real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or the suite is in
+    /// `REAL_APP_OUTSIDE_THE_GATE`; never both.
     #[test]
     fn the_real_app_filter_names_every_real_app_suite() {
-        let recipe = recipe();
-        let filter = recipe
-            .lines()
-            .find_map(|l| l.strip_prefix("GATE_REALAPP_FILTER='"))
-            .and_then(|l| l.strip_suffix('\''))
-            .expect("the recipe assigns GATE_REALAPP_FILTER on one line");
+        let filter = REAL_APP_FILTER;
         let named: Vec<&str> = filter
             .split(" | ")
             .map(|term| {
@@ -3831,7 +3866,7 @@ GATE_FAILURES=''
             assert!(
                 in_filter != outside,
                 "{suite}: in the filter {in_filter}, listed outside the gate {outside}; \
-                 add it to GATE_REALAPP_FILTER in gate.md or to REAL_APP_OUTSIDE_THE_GATE"
+                 add it to REAL_APP_FILTER in xtask/src/gate_map.rs or to REAL_APP_OUTSIDE_THE_GATE"
             );
         }
         for name in named
@@ -4031,7 +4066,7 @@ GATE_FAILURES=''
             }
             if p.dir == "xtask/" {
                 // The gate-tests tier runs xtask's suite for every change that is neither prose
-                // nor front end, which run no cargo test, and the pull request's test job
+                // nor front end, which run no cargo test, and `ci-job changed`'s test job
                 // runs only the packages the map reaches. So a front-end file xtask's TESTS read is
                 // not re-read on a front-end-only change; a check that must hold on one belongs in
                 // `ci-job lint`, which runs for every change that is not prose (as
@@ -4141,15 +4176,15 @@ GATE_FAILURES=''
         ),
     ];
 
-    /// One map: every hosted job is either selected by the map or named as not selected, never
-    /// both, and every tier either selects a hosted job or is named as local only. A job or a tier
+    /// One map: every `ci-job` job is either selected by the map or named as not selected, never
+    /// both, and every tier either selects a job or is named as local only. A job or a tier
     /// added without a place here is red.
     #[test]
-    fn every_hosted_job_and_every_tier_has_one_place_in_the_map() {
+    fn every_ci_job_and_every_tier_has_one_place_in_the_map() {
         let mapped: BTreeSet<&str> = mapped_jobs().into_iter().collect();
         assert_eq!(
             mapped.len(),
-            HOSTED.len() + PATH_JOBS.len(),
+            TIER_JOBS.len() + PATH_JOBS.len(),
             "a job mapped twice"
         );
         let unmapped: BTreeSet<&str> = NOT_MAPPED.iter().map(|(j, _)| *j).collect();
@@ -4158,28 +4193,57 @@ GATE_FAILURES=''
         let all: BTreeSet<&str> = mapped.union(&unmapped).copied().collect();
         assert_eq!(
             all, jobs,
-            "HOSTED + PATH_JOBS + NOT_MAPPED against ci_job::JOBS"
+            "TIER_JOBS + PATH_JOBS + NOT_MAPPED against ci_job::JOBS"
         );
         for j in &mapped {
             let job = ci_job::job(j).unwrap();
             assert!(job.per_push, "{j} is selected per change but not per push");
         }
         for t in Tier::ALL {
-            let hosted = HOSTED.iter().filter(|(_, ts)| ts.contains(&t)).count();
+            let carried = TIER_JOBS.iter().filter(|(_, ts)| ts.contains(&t)).count();
             let local = LOCAL_ONLY.iter().filter(|(l, _)| *l == t).count();
             assert_eq!(
-                hosted + local,
+                carried + local,
                 1,
-                "{} has {hosted} hosted and {local} local places",
+                "{} has {carried} job and {local} local places",
                 t.name()
             );
         }
     }
 
-    /// A heavy tier a hosted job runs is skipped locally and named as the pull
-    /// request's; `--heavy` brings it back; a heavy tier no hosted job runs stays local.
+    /// `GITHUB_JOBS` is what `.github/workflows/ci.yml` runs: the same job ids, each mirroring a
+    /// real `ci-job` job, and none of them a job the map selects, so no tier is left to GitHub.
     #[test]
-    fn the_local_gate_leaves_hosted_heavy_tiers_to_the_pull_request() {
+    fn the_github_jobs_are_the_workflows_jobs() {
+        let yml = std::fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+        let (_, jobs) = yml
+            .split_once("\njobs:\n")
+            .expect("ci.yml has a jobs: block");
+        let ids: BTreeSet<&str> = jobs
+            .lines()
+            .filter(|l| l.starts_with("    ") && !l.starts_with("     ") && l.ends_with(':'))
+            .map(|l| l.trim().trim_end_matches(':'))
+            .collect();
+        let named: BTreeSet<&str> = GITHUB_JOBS.iter().map(|(j, _, _)| *j).collect();
+        assert_eq!(ids, named, "the jobs in ci.yml against GITHUB_JOBS");
+        let mapped: BTreeSet<&str> = mapped_jobs().into_iter().collect();
+        for (job, mirrors, _) in GITHUB_JOBS {
+            assert!(
+                ci_job::job(mirrors).is_some(),
+                "{job} mirrors no ci-job job {mirrors}"
+            );
+            assert!(
+                !mapped.contains(job),
+                "{job} is a GitHub job the map selects"
+            );
+        }
+    }
+
+    /// A heavy tier a `ci-job` job carries is skipped in the recipe and named as `ci-job
+    /// changed`'s; `--heavy` brings it back; a heavy tier no job carries stays in the recipe. No
+    /// skip names hosted CI, which runs no tier.
+    #[test]
+    fn the_recipe_leaves_carried_heavy_tiers_to_ci_job_changed() {
         let pkgs = real();
         let p = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
         let local = local_decisions(&p, &BTreeSet::new(), None);
@@ -4188,7 +4252,7 @@ GATE_FAILURES=''
         assert!(
             tauri
                 .as_ref()
-                .is_err_and(|w| w.starts_with("on the pull request's CI (tauri-suites)")
+                .is_err_and(|w| w.starts_with("left to ci-job changed (tauri-suites)")
                     && w.contains("GATE_HEAVY=tauri-test")),
             "{tauri:?}"
         );
@@ -4198,7 +4262,7 @@ GATE_FAILURES=''
         );
         assert!(
             of_tier(&local, Tier::RealApp).is_ok(),
-            "no hosted job runs real-app"
+            "no ci-job job carries real-app"
         );
         assert!(
             of_tier(&p.decisions, Tier::TauriTest).is_ok(),
@@ -4214,7 +4278,7 @@ GATE_FAILURES=''
             parse_heavy("clippy").is_err(),
             "only a heavy tier may be asked for"
         );
-        // A foundation change leaves its ratchet to the hosted test job.
+        // A foundation change leaves its ratchet to ci-job changed's test job.
         let f = local_decisions(
             &of(&pkgs, &["crates/hylla-foundation/src/lib.rs"]),
             &BTreeSet::new(),
@@ -4222,8 +4286,8 @@ GATE_FAILURES=''
         );
         assert!(of_tier(&f, Tier::Foundation).is_err());
         assert!(of_tier(&f, Tier::Tests).is_ok() || of_tier(&f, Tier::GateTests).is_ok());
-        // The e2e matrix is the pull request's; real-app needs the macOS desktop
-        // app, so it stays local and says why.
+        // The e2e tier is ci-job changed's; real-app needs the macOS desktop
+        // app, so it stays in the recipe and says why.
         let fe = local_decisions(
             &of(&pkgs, &["app/src/lib/hylla/transport.ts"]),
             &BTreeSet::new(),
@@ -4232,10 +4296,10 @@ GATE_FAILURES=''
         let e2e = of_tier(&fe, Tier::E2e);
         assert!(
             e2e.as_ref()
-                .is_err_and(|w| w.starts_with("on the pull request's CI (e2e)")),
+                .is_err_and(|w| w.starts_with("left to ci-job changed (e2e)")),
             "{e2e:?}"
         );
-        // The pull request runs one project, so the skip says where the rest runs.
+        // ci-job e2e runs one project, so the skip says where the rest runs.
         assert!(
             e2e.as_ref()
                 .is_err_and(|w| w.contains(ci_job::E2E_PR_PROJECT)
@@ -4248,18 +4312,25 @@ GATE_FAILURES=''
             real.as_ref().is_ok_and(|w| w.contains(REAL_APP_LOCAL)),
             "{real:?}"
         );
-        assert_eq!(hosted_job(Tier::RealApp), None);
+        assert_eq!(tier_job(Tier::RealApp), None);
         assert!(LOCAL_ONLY.iter().any(|(t, _)| *t == Tier::RealApp));
-        // Every heavy tier skipped locally has a hosted job that runs it.
+        // Every heavy tier skipped in the recipe has a ci-job job that carries it.
         for t in HEAVY {
-            if hosted_job(*t).is_none() {
+            if tier_job(*t).is_none() {
                 assert!(LOCAL_ONLY.iter().any(|(l, _)| l == t), "{}", t.name());
+            }
+        }
+        // No skip leaves a tier to hosted CI.
+        for d in [&local, &f, &fe] {
+            for (t, r) in d.iter() {
+                let left = r.as_ref().is_err_and(|w| w.contains("pull request's CI"));
+                assert!(!left, "{}: {r:?}", t.name());
             }
         }
     }
 
     fn mapped_jobs() -> Vec<&'static str> {
-        HOSTED
+        TIER_JOBS
             .iter()
             .map(|(job, _)| *job)
             .chain(PATH_JOBS.iter().map(|job| job.job))
@@ -4276,7 +4347,8 @@ GATE_FAILURES=''
             .collect()
     }
 
-    /// Every hosted job the map selects is one `changes` outputs, keyed as the workflow reads it.
+    /// `--github-output` names every job the map selects, keyed with underscores, and the test
+    /// packages.
     #[test]
     fn the_github_output_names_every_mapped_job_and_the_test_packages() {
         let pkgs = real();
@@ -4317,7 +4389,8 @@ GATE_FAILURES=''
 
     /// The Tauri contract tests run vitest's `desktop-link` and `phone-markup` projects in app/:
     /// the config declaring them and the dependencies they run on change what those suites test,
-    /// so each selects both Tauri crates, hosted and local. An app file no contract reads does not.
+    /// so each selects both Tauri crates, in the recipe and in `ci-job changed`. An app file no
+    /// contract reads does not.
     #[test]
     fn the_app_config_the_contract_projects_run_on_selects_both_tauri_crates() {
         let pkgs = real();
@@ -4443,8 +4516,8 @@ GATE_FAILURES=''
         }
     }
 
-    /// The security scans: a pull request runs them only when it changes what
-    /// they read, or when the map cannot place a path; the daily run is another event and runs them.
+    /// The security scans: `ci-job changed` runs them only when a change touches what they read,
+    /// or when the map cannot place a path; an `--event` other than `pull_request` runs them too.
     #[test]
     fn deps_security_runs_only_on_what_the_scanners_read() {
         let pkgs = real();
@@ -4460,7 +4533,7 @@ GATE_FAILURES=''
             "mobile/pnpm-lock.yaml",
             "osv-scanner.toml",
             "deny.toml",
-            ".github/workflows/security.yml",
+            ".github/workflows/ci.yml",
             "xtask/src/ci_job.rs",
             "some/unknown/path",
         ] {
@@ -4481,7 +4554,7 @@ GATE_FAILURES=''
         for f in ["deny.toml", "osv-scanner.toml"] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
-            let (_, why) = hosted_selection(&p)
+            let (_, why) = job_selection(&p)
                 .into_iter()
                 .find(|(j, _)| *j == "deps-security")
                 .unwrap();
@@ -4506,7 +4579,7 @@ GATE_FAILURES=''
         assert_eq!(outputs(&pkgs, &daily)["deps_security"], "true");
     }
 
-    /// The e2e tier is a hosted job's, selected like the local tier.
+    /// The e2e tier is the e2e `ci-job` job's, selected like the local tier.
     #[test]
     fn the_e2e_job_runs_when_the_map_selects_the_e2e_tier() {
         let pkgs = real();
@@ -4516,7 +4589,7 @@ GATE_FAILURES=''
         assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
         assert_eq!(sel("docs/notes.md"), "false");
         assert_eq!(sel(".claude/hooks/signal_guard.py"), "false");
-        assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
+        assert_eq!(tier_job(Tier::E2e), Some("e2e"));
     }
 
     const LEDGER_SPEC: &str = "app/tests/e2e/settled-summary.spec.ts";

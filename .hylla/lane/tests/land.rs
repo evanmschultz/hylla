@@ -1,0 +1,768 @@
+//! `lane land`: push the proven commit, open or reuse its pull request, merge it, and check main.
+//!
+//! `gh` and `cargo` are stubs on PATH, and every test first proves they are the ones found. The
+//! stub `gh` keeps pull requests as files and merges into the bare `origin` through the seed clone;
+//! the stub `cargo` prints the proof line a test wrote. Nothing reaches the network or the real gh.
+//! Origin's URL reads as a GitHub repository, rewritten by `insteadOf` to the bare `origin`, so the
+//! stub can check that every call names it with `--repo`.
+
+mod common;
+
+use std::fs;
+
+use camino::Utf8PathBuf;
+use common::{Fixture, REFUSED, code, run_ok, stderr, stdout};
+
+const FIELDS: &str = "number,state,headRefOid,baseRefName,baseRefOid,isCrossRepository,mergeCommit";
+
+/// The repository origin's URL names, as `lane land` passes it to gh.
+const REPO: &str = "github.invalid/o/r";
+const URL: &str = "https://github.invalid/o/r.git";
+
+/// The stub gh. `__ORIGIN__` and `__SEED__` are filled in by the fixture. Knobs, as files in
+/// `$STUB_DIR`: `merge-fails`, `base-oid` (the base every read shows), `view-head` (the head
+/// `pr view` shows), `main-moves` (main gets a commit just before the merge), `merge-swapped`
+/// (the merge has H as first parent), `merge-arms-auto` (the merge only arms auto-merge); and
+/// `prs/<n>/pinned` keeps a pull request's head from following its branch.
+const GH: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
+case "$*" in *" --repo=github.invalid/o/r") ;; *) echo "stub gh: the last argument is not --repo" >&2; exit 2;; esac
+G=/opt/homebrew/bin/git
+ORIGIN='__ORIGIN__'
+SEED='__SEED__'
+store="$STUB_DIR/prs"
+mkdir -p "$store"
+field() { cat "$store/$1/$2" 2>/dev/null; }
+opt() { key="$1"; shift; for a in "$@"; do case "$a" in --"$key"=*) printf '%s' "${a#--"$key"=}";; esac; done; }
+live_head() {
+  if [ "$(field "$1" state)" = OPEN ] && [ ! -f "$store/$1/pinned" ]; then
+    h=$("$G" --git-dir="$ORIGIN" rev-parse --verify -q "refs/heads/$(field "$1" branch)") && printf '%s\n' "$h" > "$store/$1/head"
+  fi
+  field "$1" head
+}
+json() {
+  m=$(field "$1" merge)
+  if [ -n "$m" ]; then mc="{\"oid\":\"$m\"}"; else mc=null; fi
+  b=$("$G" --git-dir="$ORIGIN" rev-parse -q --verify "refs/heads/$(field "$1" base)")
+  [ -f "$STUB_DIR/base-oid" ] && b=$(cat "$STUB_DIR/base-oid")
+  h=$(live_head "$1")
+  [ -n "$2" ] && [ -f "$STUB_DIR/view-head" ] && h=$(cat "$STUB_DIR/view-head")
+  printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","baseRefOid":"%s","isCrossRepository":%s,"mergeCommit":%s}' \
+    "$1" "$(field "$1" state)" "$(field "$1" branch)" "$h" "$(field "$1" base)" "$b" "$(field "$1" cross)" "$mc"
+}
+numbers() { ls "$store" | sort -n; }
+case "$1 $2" in
+"pr list")
+  shift 2
+  want=$(opt head "$@"); state=$(opt state "$@")
+  sep=''; printf '['
+  for n in $(numbers); do
+    [ "$(field "$n" branch)" = "$want" ] || continue
+    s=$(field "$n" state)
+    case "$state" in all) ;; merged) [ "$s" = MERGED ] || continue;; open) [ "$s" = OPEN ] || continue;; esac
+    printf '%s' "$sep"; json "$n"; sep=','
+  done
+  printf ']\n';;
+"pr create")
+  shift 2
+  branch=$(opt head "$@")
+  for n in $(numbers); do
+    if [ "$(field "$n" branch)" = "$branch" ] && [ "$(field "$n" state)" = OPEN ] && [ "$(field "$n" cross)" = false ]; then echo "a pull request already exists" >&2; exit 1; fi
+  done
+  h=$("$G" --git-dir="$ORIGIN" rev-parse --verify -q "refs/heads/$branch") || { echo "no remote branch" >&2; exit 1; }
+  n=$(( $(numbers | tail -n 1) + 1 ))
+  mkdir -p "$store/$n"
+  printf 'OPEN\n' > "$store/$n/state"; printf '%s\n' "$branch" > "$store/$n/branch"
+  opt base "$@" > "$store/$n/base"; printf 'false\n' > "$store/$n/cross"; printf '%s\n' "$h" > "$store/$n/head"
+  echo "https://github.invalid/o/r/pull/$n";;
+"pr view")
+  case "$*" in
+  *--json=autoMergeRequest*)
+    if [ -f "$store/$3/auto" ]; then echo '{"autoMergeRequest":{"mergeMethod":"MERGE"}}'; else echo '{"autoMergeRequest":null}'; fi;;
+  *) json "$3" view; echo;;
+  esac;;
+"pr merge")
+  n="$3"; shift 3
+  case "$*" in *--disable-auto*) rm -f "$store/$n/auto"; echo "auto-merge off"; exit 0;; esac
+  [ -f "$STUB_DIR/merge-fails" ] && { echo "merge refused" >&2; exit 1; }
+  if [ -f "$STUB_DIR/merge-arms-auto" ]; then printf 'MERGE\n' > "$store/$n/auto"; echo "auto-merge armed"; exit 0; fi
+  [ "$(field "$n" state)" = OPEN ] || { echo "not open" >&2; exit 1; }
+  [ "$(live_head "$n")" = "$(opt match-head-commit "$@")" ] || { echo "head moved" >&2; exit 1; }
+  h=$(field "$n" head)
+  if [ -f "$STUB_DIR/main-moves" ]; then
+    ( cd "$SEED" && "$G" fetch -q origin && "$G" checkout -q main && "$G" reset -q --hard origin/main \
+      && echo moved > moved.txt && "$G" add moved.txt && "$G" -c commit.gpgsign=false commit -qm "chore: main moves" \
+      && "$G" push -q origin main ) >&2 || exit 1
+  fi
+  if [ -f "$STUB_DIR/merge-swapped" ]; then
+    ( cd "$SEED" && "$G" fetch -q origin && "$G" checkout -q --detach "$h" \
+      && "$G" -c commit.gpgsign=false merge -q --no-ff -m "Merge pull request #$n" origin/main && "$G" push -q origin HEAD:main ) >&2 || exit 1
+  else
+    ( cd "$SEED" && "$G" fetch -q origin && "$G" checkout -q main && "$G" reset -q --hard origin/main \
+      && "$G" -c commit.gpgsign=false merge -q --no-ff -m "Merge pull request #$n" "$h" && "$G" push -q origin main ) >&2 || exit 1
+  fi
+  "$G" -C "$SEED" rev-parse HEAD > "$store/$n/merge"
+  printf 'MERGED\n' > "$store/$n/state"
+  echo "merged #$n";;
+*)
+  echo "stub gh: unknown call $*" >&2; exit 2;;
+esac
+"#;
+
+/// The stub cargo: logs its folder and argv, then prints the proof the test wrote for this call
+/// (`proof.<n>` for the n-th call when present, else `proof`). With `origin-moves.<n>`, the
+/// n-th call puts a new commit on origin's main through the seed clone and fetches it into the
+/// main checkout, as another session's landing and fetch would while the proof runs.
+const CARGO: &str = r#"#!/bin/sh
+n=$(( $(cat "$STUB_DIR/cargo.count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_DIR/cargo.count"
+printf '%s|%s\n' "$PWD" "$*" >> "$STUB_DIR/cargo.log"
+if [ -f "$STUB_DIR/origin-moves.$n" ]; then
+  G=/opt/homebrew/bin/git
+  ( cd '__SEED__' && "$G" fetch -q origin && "$G" checkout -q main && "$G" reset -q --hard origin/main \
+    && echo moved > moved.txt && "$G" add moved.txt && "$G" -c commit.gpgsign=false commit -qm "chore: main moves" \
+    && "$G" push -q origin main ) >&2 || exit 3
+  "$G" fetch -q origin >&2 || exit 3
+fi
+f="$STUB_DIR/proof.$n"
+[ -f "$f.out" ] || f="$STUB_DIR/proof"
+cat "$f.out"
+exit "$(cat "$f.code")"
+"#;
+
+struct Land {
+    fx: Fixture,
+    lane: Utf8PathBuf,
+    head: String,
+}
+
+fn install(fx: &Fixture, name: &str, text: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = fx.bin.join(name);
+    fs::write(&path, text).expect("stub");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+impl Land {
+    /// A lane `feat-l` with one commit, the stubs in place and proven to be what PATH finds.
+    fn new() -> Self {
+        let fx = Fixture::new();
+        install(
+            &fx,
+            "gh",
+            &GH.replace("__ORIGIN__", fx.origin.as_str())
+                .replace("__SEED__", fx.seed.as_str()),
+        );
+        install(&fx, "cargo", &CARGO.replace("__SEED__", fx.seed.as_str()));
+        let found = stdout(&run_ok(
+            fx.cmd("/bin/sh", &fx.base)
+                .args(["-c", "command -v gh; command -v cargo"]),
+        ));
+        assert_eq!(
+            found,
+            format!("{}\n{}\n", fx.bin.join("gh"), fx.bin.join("cargo")),
+            "gh and cargo must be the stubs"
+        );
+        fx.git(&fx.origin, &["config", "core.logAllRefUpdates", "always"]);
+        fx.git(&fx.root, &["config", "remote.origin.url", URL]);
+        let rewrite = format!("url.{}.insteadOf", fx.origin);
+        fx.git(&fx.root, &["config", &rewrite, URL]);
+        let lane = fx.make_lane("feat-l");
+        let head = fx.commit_in(&lane, "c.txt", "c\n");
+        let land = Self { fx, lane, head };
+        land.proof(
+            &format!("gate-proof: landable {} receipt /r base /b", land.head),
+            0,
+        );
+        land
+    }
+
+    fn proof(&self, line: &str, exit: i32) {
+        self.proof_file("proof", line, exit);
+    }
+
+    /// The proof the n-th cargo call prints.
+    fn proof_at(&self, n: u32, line: &str, exit: i32) {
+        self.proof_file(&format!("proof.{n}"), line, exit);
+    }
+
+    fn proof_file(&self, stem: &str, line: &str, exit: i32) {
+        let dir = &self.fx.stub;
+        fs::write(dir.join(format!("{stem}.out")), format!("{line}\n")).expect("proof");
+        fs::write(dir.join(format!("{stem}.code")), format!("{exit}\n")).expect("code");
+    }
+
+    fn land(&self, args: &[&str]) -> std::process::Output {
+        let mut all = vec!["land"];
+        all.extend_from_slice(args);
+        self.fx.lane(&self.lane, &all)
+    }
+
+    fn lines(&self, file: &str) -> Vec<String> {
+        fs::read_to_string(self.fx.stub.join(file))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Every gh argv, each checked to end with `--repo` and shown without it.
+    fn gh_calls(&self) -> Vec<String> {
+        let tail = format!(" --repo={REPO}");
+        self.lines("gh.log")
+            .into_iter()
+            .map(|c| {
+                c.strip_suffix(&tail)
+                    .unwrap_or_else(|| panic!("gh call without {tail}: {c}"))
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn knob(&self, name: &str, text: &str) {
+        fs::write(self.fx.stub.join(name), text).expect("knob");
+    }
+
+    fn cargo_calls(&self) -> Vec<String> {
+        self.lines("cargo.log")
+    }
+
+    /// Every update origin's ref `name` saw, from its reflog.
+    fn ref_updates(&self, name: &str) -> usize {
+        fs::read_to_string(self.fx.origin.join("logs/refs/heads").join(name))
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    }
+
+    fn origin_ref(&self, name: &str) -> Option<String> {
+        let out = self
+            .fx
+            .cmd("/opt/homebrew/bin/git", &self.fx.origin)
+            .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+            .output()
+            .expect("git");
+        out.status.success().then(|| stdout(&out).trim().to_owned())
+    }
+
+    fn in_origin_main(&self, commit: &str) -> bool {
+        self.fx.git_code(
+            &self.fx.origin,
+            &["merge-base", "--is-ancestor", commit, "refs/heads/main"],
+        ) == 0
+    }
+
+    /// A pull request the stub gh already holds.
+    fn pr(&self, n: u32, state: &str, head: &str, base: &str) {
+        self.pr_from(n, state, head, base, false);
+    }
+
+    /// A pull request, from a fork when `cross`.
+    fn pr_from(&self, n: u32, state: &str, head: &str, base: &str, cross: bool) {
+        let dir = self.fx.stub.join("prs").join(n.to_string());
+        fs::create_dir_all(&dir).expect("pr");
+        for (file, text) in [
+            ("state", state),
+            ("branch", "feat-l"),
+            ("base", base),
+            ("cross", if cross { "true" } else { "false" }),
+            ("head", head),
+        ] {
+            fs::write(dir.join(file), format!("{text}\n")).expect("pr field");
+        }
+    }
+
+    /// Keeps pull request n's head where the test set it.
+    fn pin(&self, n: u32) {
+        fs::write(self.fx.stub.join(format!("prs/{n}/pinned")), "").expect("pin");
+    }
+
+    fn pr_state(&self, n: u32) -> String {
+        fs::read_to_string(self.fx.stub.join(format!("prs/{n}/state")))
+            .expect("state")
+            .trim()
+            .to_owned()
+    }
+
+    fn push_by_hand(&self, commit: &str) {
+        let spec = format!("{commit}:refs/heads/feat-l");
+        self.fx.git(&self.lane, &["push", "-q", "origin", &spec]);
+    }
+
+    fn merged(&self, n: u32) -> String {
+        fs::read_to_string(self.fx.stub.join(format!("prs/{n}/merge")))
+            .expect("merged")
+            .trim()
+            .to_owned()
+    }
+}
+
+fn assert_refused(out: &std::process::Output, words: &str) {
+    assert_eq!(code(out), REFUSED, "{}\n{}", stdout(out), stderr(out));
+    assert!(stderr(out).contains(words), "{}", stderr(out));
+}
+
+#[test]
+fn refusals_before_the_proof_push_nothing_and_call_neither_gh_nor_cargo() {
+    let l = Land::new();
+    assert_refused(
+        &l.land(&["--as", "astra5c"]),
+        "Only an orch may run lane land",
+    );
+    assert_refused(
+        &l.fx.lane(&l.fx.main, &["land", "--as", "orch"]),
+        "never go on main",
+    );
+    l.fx.write(&l.lane, "scratch.txt", "x\n");
+    assert_refused(&l.land(&["--as", "orch"]), "uncommitted changes");
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+    assert_eq!(l.origin_ref("feat-l"), None);
+}
+
+#[test]
+fn a_missing_or_wrong_proof_refuses_before_any_write() {
+    let l = Land::new();
+    l.proof(
+        &format!(
+            "gate-proof: missing {}: no changed-job receipt at /x",
+            l.head
+        ),
+        1,
+    );
+    assert_refused(&l.land(&["--as", "orch"]), "no changed-job receipt at /x");
+    l.proof(
+        &format!(
+            "gate-proof: not-docs-only {}: src/a.rs: not a docs or rules path",
+            l.head
+        ),
+        1,
+    );
+    assert_refused(
+        &l.land(&["--as", "orch", "--docs-only"]),
+        "src/a.rs: not a docs or rules path",
+    );
+    l.proof(&format!("gate-proof: docs-only {} 0 path(s)", l.head), 0);
+    assert_refused(
+        &l.land(&["--as", "orch", "--docs-only"]),
+        "not docs or rules only",
+    );
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+    assert_eq!(l.origin_ref("feat-l"), None);
+}
+
+#[test]
+fn a_proof_line_for_another_commit_or_no_line_is_a_failure_not_a_landing() {
+    let l = Land::new();
+    l.proof(
+        &format!("gate-proof: landable {} receipt /r base /b", "0".repeat(40)),
+        0,
+    );
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    l.proof("", 0);
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+    assert_eq!(l.origin_ref("feat-l"), None);
+}
+
+#[test]
+fn a_remote_branch_with_other_commits_refuses_and_is_not_forced() {
+    let l = Land::new();
+    let other = l.fx.make_lane("other-l");
+    let theirs = l.fx.commit_in(&other, "d.txt", "d\n");
+    let spec = format!("{theirs}:refs/heads/feat-l");
+    l.fx.git(&other, &["push", "-q", "origin", &spec]);
+    assert_refused(&l.land(&["--as", "orch"]), "never force a push");
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(theirs.as_str()));
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+}
+
+#[test]
+fn the_proven_commit_is_pushed_opened_merged_and_checked() {
+    let l = Land::new();
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    let h = &l.head;
+    let m = l.merged(1);
+    assert_eq!(stdout(&out), format!("landed {h} as {m} (#1)\n"));
+    assert!(l.in_origin_main(h));
+    let second =
+        l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+    assert_eq!(second.trim(), h);
+
+    let list = format!("pr list --head=feat-l --state=all --json={FIELDS}");
+    let view = format!("pr view 1 --json={FIELDS}");
+    assert_eq!(
+        l.gh_calls(),
+        vec![
+            list.clone(),
+            format!(
+                "pr create --base=main --head=feat-l --title=test: set-up --body=Lands {h}: its gate receipt was checked by lane land."
+            ),
+            list,
+            view.clone(),
+            view.clone(),
+            format!("pr merge 1 --merge --match-head-commit={h}"),
+            view,
+        ]
+    );
+    let main = l.fx.main.as_str();
+    let proof = format!("{main}|run --locked --quiet --package xtask -- gate-proof {h}");
+    assert_eq!(l.cargo_calls(), vec![proof.clone(), proof]);
+    for call in l.gh_calls() {
+        for bad in ["--admin", "--auto", "--delete-branch", " -d", "--force"] {
+            assert!(!call.contains(bad), "{call}");
+        }
+    }
+    assert_eq!(l.ref_updates("feat-l"), 1, "one push, never forced");
+    assert_eq!(
+        l.origin_ref("feat-l").as_deref(),
+        Some(h.as_str()),
+        "the branch stays"
+    );
+
+    let logs = l.fx.main.join(".hylla/logs/lane");
+    let day = fs::read_dir(&logs)
+        .expect("log")
+        .next()
+        .expect("day")
+        .expect("entry");
+    let text = fs::read_to_string(day.path()).expect("read");
+    let last: serde_json::Value =
+        serde_json::from_str(text.lines().last().expect("line")).expect("json");
+    assert_eq!(last["command"], "land");
+    assert_eq!(last["result"], "done");
+    assert_eq!(last["commit"], m.as_str());
+    assert_eq!(last["pr"], 1);
+}
+
+#[test]
+fn a_second_run_after_success_writes_nothing() {
+    let l = Land::new();
+    assert_eq!(code(&l.land(&["--as", "orch"])), 0);
+    let m = l.merged(1);
+    let (gh, cargo) = (l.gh_calls().len(), l.cargo_calls().len());
+    let main_updates = l.ref_updates("main");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("already landed {} as {m} (#1)\n", l.head)
+    );
+    let calls = l.gh_calls();
+    assert_eq!(calls.len(), gh + 1);
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some(format!("pr list --head=feat-l --state=merged --json={FIELDS}").as_str())
+    );
+    assert_eq!(l.cargo_calls().len(), cargo);
+    assert_eq!(l.ref_updates("main"), main_updates);
+    assert_eq!(l.ref_updates("feat-l"), 1);
+}
+
+#[test]
+fn a_branch_pushed_already_is_not_pushed_again() {
+    let l = Land::new();
+    l.push_by_hand(&l.head);
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(l.ref_updates("feat-l"), 1);
+    assert!(l.in_origin_main(&l.head));
+}
+
+#[test]
+fn a_merge_that_failed_reuses_its_pull_request_on_the_next_run() {
+    let l = Land::new();
+    fs::write(l.fx.stub.join("merge-fails"), "").expect("knob");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    assert!(!l.in_origin_main(&l.head));
+    fs::remove_file(l.fx.stub.join("merge-fails")).expect("knob");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let creates = l
+        .gh_calls()
+        .iter()
+        .filter(|c| c.starts_with("pr create"))
+        .count();
+    assert_eq!(creates, 1, "{:?}", l.gh_calls());
+    assert_eq!(l.ref_updates("feat-l"), 1);
+    assert!(l.in_origin_main(&l.head));
+}
+
+#[test]
+fn a_closed_pull_request_for_the_commit_refuses() {
+    let l = Land::new();
+    l.push_by_hand(&l.head);
+    l.pr(1, "CLOSED", &l.head, "main");
+    assert_refused(&l.land(&["--as", "orch"]), "was closed");
+    assert!(
+        !l.gh_calls()
+            .iter()
+            .any(|c| c.starts_with("pr create") || c.starts_with("pr merge")),
+        "{:?}",
+        l.gh_calls()
+    );
+    assert!(!l.in_origin_main(&l.head));
+}
+
+#[test]
+fn an_open_pull_request_on_another_base_refuses() {
+    let l = Land::new();
+    l.push_by_hand(&l.head);
+    l.pr(1, "OPEN", &l.head, "release");
+    assert_refused(&l.land(&["--as", "orch"]), "not main");
+    assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge")));
+}
+
+#[test]
+fn a_proof_that_goes_stale_before_the_merge_refuses_the_merge() {
+    let l = Land::new();
+    l.proof_at(
+        2,
+        &format!("gate-proof: missing {}: origin/main moved", l.head),
+        1,
+    );
+    assert_refused(&l.land(&["--as", "orch"]), "origin/main moved");
+    assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge")));
+    assert!(!l.in_origin_main(&l.head));
+}
+
+#[test]
+fn an_origin_main_that_moves_while_the_proof_runs_refuses_the_merge() {
+    let l = Land::new();
+    l.knob("origin-moves.2", "");
+    assert_refused(
+        &l.land(&["--as", "orch"]),
+        "origin/main moved during the proof",
+    );
+    assert_eq!(l.cargo_calls().len(), 2, "{:?}", l.cargo_calls());
+    assert!(
+        !l.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+        "{:?}",
+        l.gh_calls()
+    );
+    assert!(!l.in_origin_main(&l.head));
+}
+
+#[test]
+fn docs_only_asks_for_the_docs_proof_and_says_so_on_the_pull_request() {
+    let l = Land::new();
+    l.proof(&format!("gate-proof: docs-only {} 1 path(s)", l.head), 0);
+    let out = l.land(&["--as", "orch", "--docs-only"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let h = &l.head;
+    let main = l.fx.main.as_str();
+    let proof =
+        format!("{main}|run --locked --quiet --package xtask -- gate-proof --docs-only {h}");
+    assert_eq!(l.cargo_calls(), vec![proof.clone(), proof]);
+    let body =
+        format!("--body=Lands {h}: docs or rules only, with no gate round, checked by lane land.");
+    assert!(
+        l.gh_calls().iter().any(|c| c.ends_with(&body)),
+        "{:?}",
+        l.gh_calls()
+    );
+    assert!(l.in_origin_main(h));
+}
+
+#[test]
+fn a_commit_already_in_main_with_no_pull_request_is_done() {
+    let l = Land::new();
+    l.fx.git(&l.lane, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("already in origin/main: {}\n", l.head)
+    );
+    assert!(l.cargo_calls().is_empty());
+}
+
+#[test]
+fn every_gh_call_names_origins_repository() {
+    let l = Land::new();
+    assert_eq!(code(&l.land(&["--as", "orch"])), 0);
+    let raw = l.lines("gh.log");
+    assert!(!raw.is_empty());
+    for call in raw {
+        assert!(call.ends_with(&format!(" --repo={REPO}")), "{call}");
+    }
+}
+
+#[test]
+fn a_base_github_shows_other_than_the_proven_tip_refuses_the_merge() {
+    let l = Land::new();
+    l.knob("base-oid", &"0".repeat(40));
+    assert_refused(&l.land(&["--as", "orch"]), "another tip of main");
+    l.knob("base-oid", "");
+    assert_refused(&l.land(&["--as", "orch"]), "another tip of main");
+    assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge")));
+    assert!(!l.in_origin_main(&l.head));
+}
+
+#[test]
+fn several_open_pull_requests_for_the_commit_refuse() {
+    let l = Land::new();
+    l.push_by_hand(&l.head);
+    l.pr(1, "OPEN", &l.head, "main");
+    l.pr(2, "OPEN", &l.head, "main");
+    assert_refused(
+        &l.land(&["--as", "orch"]),
+        "2 open pull requests come from feat-l",
+    );
+    assert!(
+        !l.gh_calls()
+            .iter()
+            .any(|c| c.starts_with("pr create") || c.starts_with("pr merge")),
+        "{:?}",
+        l.gh_calls()
+    );
+}
+
+#[test]
+fn an_open_pull_request_from_the_branch_with_another_head_refuses() {
+    let l = Land::new();
+    let other = "e".repeat(40);
+    l.pr(1, "OPEN", &other, "main");
+    l.pin(1);
+    assert_refused(&l.land(&["--as", "orch"]), &format!("shows head {other}"));
+    assert!(
+        !l.gh_calls()
+            .iter()
+            .any(|c| c.starts_with("pr create") || c.starts_with("pr merge")),
+        "{:?}",
+        l.gh_calls()
+    );
+}
+
+#[test]
+fn a_pull_request_that_reads_another_head_before_the_merge_refuses() {
+    let l = Land::new();
+    let other = "e".repeat(40);
+    l.knob("view-head", &other);
+    assert_refused(&l.land(&["--as", "orch"]), &format!("shows head {other}"));
+    assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge")));
+    assert!(!l.in_origin_main(&l.head));
+}
+
+#[test]
+fn a_fork_pull_request_with_the_same_branch_and_head_is_never_used() {
+    let l = Land::new();
+    l.pr_from(1, "OPEN", &l.head, "main", true);
+    l.pin(1);
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let m = l.merged(2);
+    assert_eq!(stdout(&out), format!("landed {} as {m} (#2)\n", l.head));
+    assert_eq!(l.pr_state(1), "OPEN");
+    assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge 1")));
+}
+
+#[test]
+fn a_remote_branch_behind_the_commit_is_pushed_forward_not_forced() {
+    let l = Land::new();
+    let behind = l.fx.git_text(&l.lane, &["rev-parse", "HEAD^"]);
+    l.push_by_hand(behind.trim());
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        l.ref_updates("feat-l"),
+        2,
+        "the hand push and one fast-forward"
+    );
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(l.head.as_str()));
+    assert!(l.in_origin_main(&l.head));
+}
+
+#[test]
+fn a_merge_whose_second_parent_is_not_the_commit_fails() {
+    let l = Land::new();
+    // Main must move first, or merging it into H changes nothing.
+    l.knob("main-moves", "");
+    l.knob("merge-swapped", "");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("has second parent"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_merge_on_a_main_that_moved_during_it_fails_loudly() {
+    let l = Land::new();
+    l.knob("main-moves", "");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("not the proven base"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(l.in_origin_main(&l.head));
+}
+
+#[test]
+fn a_merge_that_only_arms_auto_merge_is_turned_off_and_fails() {
+    let l = Land::new();
+    l.knob("merge-arms-auto", "");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    assert!(stderr(&out).contains("auto-merge"), "{}", stderr(&out));
+    assert!(
+        l.gh_calls()
+            .contains(&"pr merge 1 --disable-auto".to_owned()),
+        "{:?}",
+        l.gh_calls()
+    );
+    assert!(!l.fx.stub.join("prs/1/auto").exists());
+    assert!(!l.in_origin_main(&l.head));
+}
+
+#[test]
+fn a_main_checkout_with_a_tracked_change_outside_xtask_refuses_before_the_proof() {
+    let l = Land::new();
+    l.fx.write(&l.fx.main, "a.txt", "changed\n");
+    assert_refused(
+        &l.land(&["--as", "orch"]),
+        "The main checkout has uncommitted changes",
+    );
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+}
+
+#[test]
+fn a_main_checkout_with_an_untracked_file_where_xtask_builds_from_refuses() {
+    let l = Land::new();
+    l.fx.write(&l.fx.main, "crates/hylla-config/src/x.rs", "fn x() {}\n");
+    assert_refused(
+        &l.land(&["--as", "orch"]),
+        "The main checkout has uncommitted changes",
+    );
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+}
+
+#[test]
+fn an_untracked_file_at_the_main_checkouts_root_does_not_refuse() {
+    let l = Land::new();
+    l.fx.write(&l.fx.main, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(l.in_origin_main(&l.head));
+}
+
+#[test]
+fn a_main_checkout_with_changed_xtask_refuses_before_the_proof() {
+    let l = Land::new();
+    l.fx.write(&l.fx.main, "xtask/src/x.rs", "fn x() {}\n");
+    assert_refused(
+        &l.land(&["--as", "orch"]),
+        "The main checkout has uncommitted changes",
+    );
+    assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
+    assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
+    assert_eq!(l.origin_ref("feat-l"), None);
+}
