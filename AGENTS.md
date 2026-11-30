@@ -28,12 +28,10 @@ you ("Talking").
   and the skills, from it. Edit the JSON, then run the install. Never edit a written file.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
   off. At every start, read the titles of the Memory column's cards and open the ones your work
-  touches. (The launcher will put those titles into the first prompt; this line goes then.)
-  Write a memory card rarely.
+  touches. Write a memory card rarely.
 - At every start, read the glossary on the board: card `glossary-2026-11-16` and the cards it
   links. Use its words. If it has no word for a thing you must name, ask the developer on your own
-  Q card. (The launcher will put the glossary's titles and summaries into the first prompt; this
-  line goes then.)
+  Q card.
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
@@ -113,12 +111,16 @@ Developer's order, 2026-11-15 and 2026-11-19.
   read, Opus for building, judging, refuting and synthesis. Size, complexity and risk decide. When
   unsure, go one step up. A session of another family picks the matching tier of its own family.
 - Try a workflow on a slice first. Keep it under 10 helpers unless the work is wider; then say why.
+- A research workflow compares independent alternatives on the same criteria and ends with a
+  refuter. (His answer C to Skills 4, follow-up 1, on card
+  q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
+- Every verifier read uses Claude Code's `/code-review` skill, in its workflows too. (His answer
+  to Skills 3 on card
+  q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
 - Say in the report which model each helper ran on. (His order on card
   find-agent-rules-and-workflows-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29; B to Rules 1 on card
   q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
-- An agent of a Claude Code workflow calls a tool from `node_modules/.bin`, never through `pnpm exec`.
 - An agent of a Claude Code workflow runs no test unless its brief names it.
-  (Orch removes these two lines once every agent's commands run through Hylla.)
 
 ## Bad code found on the way: report it, do not fix it alone
 
@@ -152,7 +154,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
   sees its next piece at once; orch still cuts its branch.
 - Before the work of a queued piece starts, its assignee checks that the ticket is still right and
-  good, and asks him where needed. A large or risky piece gets a full research and debate pass. A
+  good, and asks him where needed. A large or risky piece gets a full research workflow. A
   small or mechanical piece gets a short check: one Sonnet helper reads the ticket against the code
   and the board. (His answers: card bc-performance-keep-1-2026-11-23; A to Rules 3 on card
   q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
@@ -193,8 +195,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 ## Talking
 
-- Chat is three to five words plus a card's title and
-  column, unless the developer asks in chat.
+- Chat is one short line: a card's title and column and a few words. The board holds the rest.
+  Write more in chat only when the developer asks there.
 - One exception: if your connection to the board is lost, say so at once in chat, in one line that
   ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
   connection is back, put what you did meanwhile on the progress card. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
@@ -272,10 +274,13 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
   words, with a link to his answer. A "settled" list holds nothing. The orch that owns the audit row runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
-- Before a compaction, a restart or a close, write the hand-off card the `handoff-guard:handoff`
-  skill asks for. After a compaction, a resume or a start under an earlier session's name, read
-  your newest hand-off card, check it against git and the board, then archive it.
-- A session may read every hand-off card written under its name, archived or not, and every card
+- Before a restart or a close, use the handoff skill: one hand-off card that names the session
+  that gets it. No hand-off is written for a compaction. A session that starts or resumes reads the
+  hand-off card for its name, checks it against git and the board, then archives it. If the board
+  sent it none, it searches the board for `HANDOFF` and its name. (His answer on
+  hand-offs on card
+  q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
+- A session may read every hand-off card written under or addressed to its name, archived or not, and every card
   assigned or reassigned to it. Orch may read any hand-off card it needs. None of this needs the
   developer's yes. (Developer, 2026-11-21.)
 - The board queue holds who owns what. A session reads it before starting, asking or creating.
@@ -376,7 +381,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 # shared contributor rules
 
-Shared contributor authority, safety and communication. Task procedures belong in plan/build/review/test/FE/research-and-debate; Orch authority belongs in its constitution.
+Shared contributor authority, safety and communication. Task procedures belong in the role texts and the skills; Orch authority belongs in its constitution.
 
 Sources: approved map on 9aba3981; developer decisions on 31106d4e.
 
@@ -514,9 +519,19 @@ Current sequence and staffing live in the board queue.
 
 MVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, "turn back on and fix once the feature is built; card <key>"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.
 
+The skip forms of the MVP order: Rust `#[ignore = "…"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. A declared skip counts as SKIP, never PASS. Some gate jobs fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL (the setting that makes a suite require its real tool) fail a skip. There, stop and tell your orch; never bypass the tier. If the fix needs a cut, you and your orch bring it to the developer on your Q card. Never turn off a test of normal core behaviour.
+
 ## shared: dependency authority remains explicit
 
 A new external dependency needs developer approval on written justification. Only orch runs cargo add or cargo update. A builder may add a workspace-internal path dependency. Moving an existing dependency within the ruled pin/freshness/licence policy needs no new approval.
+
+Pin every manifest exactly.
+
+A dependency deviation requires a card with the evidence, linked from a WHY at the pin. Record the failure or security evidence, rejected alternatives and reevaluation trigger. Never downgrade silently.
+
+For a dependency update, orch selects the latest stable release older than 72 hours, except a named security patch. Verify the release and its files, its date, whether it was yanked, and its advisories; do not infer freshness from green CI. A held pin has a WHY comment beside it, with the condition for looking again.
+
+Prefer Rust and MIT/Apache dependencies with current credit; justify non-Rust. No strong copyleft in the shipped binary and no licence violation. Permitted weak copyleft is not itself a blocker; do not modify its files.
 
 ## shared: keep developer questions and answers in their true state
 

@@ -201,12 +201,12 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
         println!("{:>12}  {}", gib(bytes), path.display());
     }
 
-    // Gate dirs. STANDING ones are sized + reported but NEVER offered for deletion: DL-167
-    // ruled they are reused, and churning them re-creates the 166-dir sprawl. An active
+    // Gate dirs. STANDING ones are sized + reported but NEVER offered for deletion: they
+    // are reused, and churning them re-creates the 166-dir sprawl. An active
     // `CARGO_TARGET_DIR` is itemized above already, so it is not re-sized (double count).
     // An undeclared root is said on one line and the rest of the report still runs: measuring
     // is never worth failing, and a guessed path would measure the wrong disk.
-    let measured = match crate::prepush::declared_scratch_root(workspace_root) {
+    let measured = match crate::scratch::declared_root() {
         Some(scratch) => gate_dirs(&scratch),
         None => {
             println!(

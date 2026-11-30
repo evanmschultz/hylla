@@ -120,7 +120,8 @@ impl Tier {
             Tier::TauriClippy | Tier::TauriTest => "no changed path reaches app/src-tauri",
             Tier::MobileClippy | Tier::MobileTest => "no changed path reaches mobile/src-tauri",
             Tier::RealApp => {
-                "no changed path reaches app/src-tauri, the app front end or the real-app specs"
+                "no changed path reaches app/src-tauri, reaches native code (Tauri, the clipboard, \
+                 drag and drop) now or at the base, or is a real-app spec or a file one imports"
             }
             Tier::E2e => "no changed path reaches hylla-fe-api, the app front end or its specs",
             Tier::TreeLeaks => "no suite ran",
@@ -189,6 +190,9 @@ pub enum Effect {
     RootManifest,
     /// This one Playwright spec: the e2e tier runs it with the ledger spec, not the whole folder.
     E2eSpec,
+    /// The real-app tier, only for a file that reaches native code: its text holds a native sign
+    /// now or at the base, or a real-app spec imports it (`ts_imports::real_app_reads`).
+    RealAppIfNative,
     Everything,
 }
 
@@ -199,8 +203,8 @@ pub struct Rule {
 }
 
 use Effect::{
-    E2eSpec, Everything, Owner, PackageAt, Prose, RootLock, RootManifest, Tier as T, VitestFull,
-    VitestRelated,
+    E2eSpec, Everything, Owner, PackageAt, Prose, RealAppIfNative, RootLock, RootManifest,
+    Tier as T, VitestFull, VitestRelated,
 };
 
 /// The map. The FIRST matching rule decides; a path no rule matches selects every tier.
@@ -298,11 +302,6 @@ pub const RULES: &[Rule] = &[
         why: "the checkout's ignore rules; no build or test reads the root file",
     },
     Rule {
-        pat: Pat::File(".worktreeinclude"),
-        effects: &[Prose],
-        why: "which ignored files a new worktree copies; no build or test reads it",
-    },
-    Rule {
         pat: Pat::File("rustfmt.toml"),
         effects: &[T(Tier::Lint)],
         why: "rustfmt's configuration, which lint's format checks read",
@@ -370,6 +369,11 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File(".config/wt.toml"),
         effects: &[PackageAt(".hylla/build-clean/")],
         why: "worktrunk's hooks, which run the build-folder cleaner",
+    },
+    Rule {
+        pat: Pat::File(".worktreeinclude"),
+        effects: &[PackageAt(".hylla/build-clean/")],
+        why: "which ignored files a new worktree copies; the cleaner's hook tests read it",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
     Rule {
@@ -504,13 +508,15 @@ pub const RULES: &[Rule] = &[
         ],
         why: "the setting names hylla-settings writes; its test holds the file equal to its table",
     },
+    // The real app runs only where a change reaches native code: the browser tier and vitest
+    // judge the rest.
     Rule {
         pat: Pat::Under("app/src/"),
         effects: &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             T(Tier::E2e),
-            T(Tier::RealApp),
+            RealAppIfNative,
         ],
         why: "app front-end source, which the desktop app embeds and the browser tier serves",
     },
@@ -522,9 +528,10 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::FrontendStatic), E2eSpec],
         why: "one Playwright spec",
     },
+    // The real-app specs import some of the e2e helpers.
     Rule {
         pat: Pat::Under("app/tests/e2e/"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        effects: &[T(Tier::FrontendStatic), T(Tier::E2e), RealAppIfNative],
         why: "the Playwright specs",
     },
     Rule {
@@ -608,8 +615,12 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::Under("app/tests/"),
-        effects: &[T(Tier::FrontendStatic), VitestRelated(Project::App)],
-        why: "app tests run by vitest",
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            RealAppIfNative,
+        ],
+        why: "app tests run by vitest; the real-app specs import some of the helpers",
     },
     Rule {
         pat: Pat::Under("app/"),
@@ -726,9 +737,14 @@ pub struct Package {
     pub deps: Vec<String>,
 }
 
-/// Every package of the three graphs, and the front-end files a Tauri suite runs mapped to that
-/// crate's directory (`ts_imports::contract_reads`).
-pub struct Packages(pub Vec<Package>, pub BTreeMap<String, BTreeSet<String>>);
+/// Every package of the three graphs; the front-end files a Tauri suite runs mapped to that
+/// crate's directory (`ts_imports::contract_reads`); and the files that reach native code in the
+/// tree (`ts_imports::real_app_reads`).
+pub struct Packages(
+    pub Vec<Package>,
+    pub BTreeMap<String, BTreeSet<String>>,
+    pub BTreeSet<String>,
+);
 
 impl Packages {
     /// Every package of the three graphs, from `cargo metadata --no-deps`.
@@ -761,7 +777,11 @@ impl Packages {
                 .with_context(|| format!("parsing cargo metadata for {manifest}"))?;
             out.extend(packages_from_metadata(&root, *graph, &doc)?);
         }
-        Ok(Packages(out, ts_imports::contract_reads(&root)?))
+        Ok(Packages(
+            out,
+            ts_imports::contract_reads(&root)?,
+            ts_imports::real_app_reads(&root)?,
+        ))
     }
 
     /// The package whose directory holds `path`: the deepest one, since packages may nest.
@@ -880,6 +900,7 @@ pub fn is_front_end(rule: &Rule) -> bool {
                     | VitestRelated(_)
                     | VitestFull(_)
                     | E2eSpec
+                    | RealAppIfNative
                     | T(Tier::FrontendStatic | Tier::E2e | Tier::RealApp)
             )
         })
@@ -1323,11 +1344,14 @@ pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
     out
 }
 
-/// What a root `Cargo.lock` and `Cargo.toml` change reaches, compared against the base. Each half
+/// What only a comparison with the base can say. Each root half, `Cargo.lock` and `Cargo.toml`,
 /// is the package names it reaches, or why it reaches everything.
 pub struct RootDelta {
     pub lock: Result<BTreeSet<String>, String>,
     pub manifest: Result<BTreeSet<String>, String>,
+    /// The front-end files whose base text called native code (`ts_imports::native_at`), or why
+    /// the base cannot be read; `None` when no base was read, so the tree's text alone decides.
+    pub native_at_base: Option<Result<BTreeSet<String>, String>>,
 }
 
 pub const ROOT_LOCK: &str = "Cargo.lock";
@@ -1339,6 +1363,7 @@ impl RootDelta {
         RootDelta {
             lock: Err(why.to_owned()),
             manifest: Err(why.to_owned()),
+            native_at_base: None,
         }
     }
 
@@ -1372,7 +1397,11 @@ impl RootDelta {
             }
             Ok(out)
         });
-        RootDelta { lock, manifest }
+        RootDelta {
+            lock,
+            manifest,
+            native_at_base: None,
+        }
     }
 }
 
@@ -1559,6 +1588,32 @@ pub fn plan_with(
                         mobile = Vitest::Full;
                     }
                     said.push(format!("vitest-{} whole", proj.dir()));
+                }
+                RealAppIfNative => {
+                    let why = if pkgs.2.contains(path) {
+                        Some(format!(
+                            "{path}: it reaches native code (Tauri, the bridge, a window, drag and \
+                             drop or the clipboard), or a real-app spec imports it"
+                        ))
+                    } else {
+                        match &delta.native_at_base {
+                            Some(Ok(base)) if base.contains(path) => Some(format!(
+                                "{path}: its text at the base reached native code (Tauri, \
+                                     the clipboard, drag and drop)"
+                            )),
+                            Some(Err(e)) => Some(format!(
+                                "{path}: the base cannot be read for native calls: {e}"
+                            )),
+                            _ => None,
+                        }
+                    };
+                    match why {
+                        Some(w) => {
+                            hit.entry(Tier::RealApp).or_insert(w);
+                            said.push("real-app".to_owned());
+                        }
+                        None => said.push("no real-app: no native call".to_owned()),
+                    }
                 }
             }
         }
@@ -2009,13 +2064,18 @@ pub fn plan_since(
     Ok((format!("{rev} (merge-base {})", short(&mb)), changed, p))
 }
 
-/// The root delta, computed only when the root lock or manifest is among `changed`.
+/// The root delta, computed only when the root lock or manifest is among `changed`; and the base's
+/// native front-end files, read only when a front-end code file is.
 pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[String]) -> RootDelta {
-    if changed.iter().any(|c| c == ROOT_LOCK || c == ROOT_MANIFEST) {
+    let mut d = if changed.iter().any(|c| c == ROOT_LOCK || c == ROOT_MANIFEST) {
         RootDelta::compute(root, base, pkgs)
     } else {
         RootDelta::unknown("not changed")
+    };
+    if changed.iter().any(|c| ts_imports::scanned_for_signs(c)) {
+        d.native_at_base = Some(ts_imports::native_at(root, base));
     }
+    d
 }
 
 /// `cargo xtask gate-plan`. `--path` asks the map about named paths instead of the change set:
@@ -2637,7 +2697,6 @@ mod tests {
             "SECURITY.md",
             "CONNECTIONS_PARADOX_KICKOFF.md",
             ".gitignore",
-            ".worktreeinclude",
         ] {
             assert!(is_prose(rule_for(f).unwrap()), "{f}");
             let p = of(&pkgs, &[f]);
@@ -2648,8 +2707,9 @@ mod tests {
         }
     }
 
-    /// The contributor tools are workspace packages: a change to one, or to the worktrunk hooks
-    /// that run the cleaner, reaches that package and its dependents, never every tier.
+    /// The contributor tools are workspace packages: a change to one, to the worktrunk hooks that
+    /// run the cleaner, or to the include list those hooks copy, reaches that package and its
+    /// dependents, never every tier.
     #[test]
     fn contributor_tool_paths_select_their_own_package() {
         let pkgs = real();
@@ -2666,6 +2726,7 @@ mod tests {
             (".hylla/lane/src/lib.rs", "hylla-lane"),
             (".hylla/lane/tests/commit.rs", "hylla-lane"),
             (".config/wt.toml", "hylla-build-clean"),
+            (".worktreeinclude", "hylla-build-clean"),
         ] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
@@ -2779,7 +2840,7 @@ mod tests {
     #[test]
     fn a_front_end_only_change_runs_no_cargo_test_tier() {
         let pkgs = real();
-        let p = of(&pkgs, &["app/src/App.tsx"]);
+        let p = of(&pkgs, &["app/src/app/App.tsx"]);
         let runs = run_set(&p);
         for t in [
             "clippy",
@@ -2799,8 +2860,63 @@ mod tests {
         }
         assert_eq!(
             p.app,
-            Vitest::Related(BTreeSet::from(["app/src/App.tsx".to_owned()]))
+            Vitest::Related(BTreeSet::from(["app/src/app/App.tsx".to_owned()]))
         );
+    }
+
+    /// A front-end change runs the real app only when it reaches native code: a file that calls
+    /// into Tauri, a file a real-app spec imports, or a file the desktop crate's tests read. The
+    /// browser tier and vitest still run for every front-end change.
+    #[test]
+    fn a_front_end_change_runs_real_app_only_when_it_reaches_native_code() {
+        let pkgs = real();
+        // It calls nothing native itself; it reaches native code only through its imports,
+        // which the tier does not follow.
+        let plain = "app/src/features/kanban/BoardColumns.tsx";
+        let p = of(&pkgs, &[plain]);
+        let runs = run_set(&p);
+        for t in ["frontend-static", "vitest-app", "e2e"] {
+            assert!(runs.contains(t), "{plain}: {t}: {runs:?}");
+        }
+        let real = p
+            .decisions
+            .iter()
+            .find(|(t, _)| *t == Tier::RealApp)
+            .unwrap();
+        assert_eq!(
+            real.1,
+            Err(Tier::RealApp.selected_by().to_owned()),
+            "{plain}"
+        );
+        for f in [
+            // The bridge, windows, drag and drop and the clipboard.
+            "app/src/lib/hylla/transport.ts",
+            "app/src/lib/hylla/client.ts",
+            "app/src/components/WindowControls.tsx",
+            "app/src/modules/header/Header.tsx",
+            "app/src/modules/tabs/TabBar.tsx",
+            "app/src/modules/explorer/lib/useExplorerDnd.ts",
+            "app/src/features/kanban/CopyText.tsx",
+            // The app's own bridge module, imported with no other sign.
+            "app/src/modules/spaces/lib/useSpacesBoot.ts",
+            "app/src/modules/source-control/useSourceControlPanel.ts",
+            // The real-app harness: what the specs import, in the app and beside the e2e specs.
+            "app/src/modules/explorer/fsBoundary.test-support.ts",
+            "app/src/features/attachments/attachmentBoundary.test-support.ts",
+            "app/src/features/kanban/markup/desktopMarkup.test-support.ts",
+            "app/src/modules/explorer/lib/searchMatch.ts",
+            "app/tests/e2e/work-writes.ts",
+            "app/tests/e2e/typed-line.ts",
+            "app/tests/e2e/fixtures/standard14Pdf.ts",
+            "app/tests/checkout-own.ts",
+            // Read by the desktop crate's tests.
+            "app/src/lib/appStore.ts",
+        ] {
+            let runs = run_set(&of(&pkgs, &[f]));
+            assert!(runs.contains("real-app"), "{f}: {runs:?}");
+        }
+        // The e2e helpers keep the browser tier.
+        assert!(run_set(&of(&pkgs, &["app/tests/e2e/work-writes.ts"])).contains("e2e"));
     }
 
     /// A storage change runs the browser tier, whose server sits on storage.
@@ -4108,7 +4224,11 @@ GATE_FAILURES=''
         assert!(of_tier(&f, Tier::Tests).is_ok() || of_tier(&f, Tier::GateTests).is_ok());
         // The e2e matrix is the pull request's; real-app needs the macOS desktop
         // app, so it stays local and says why.
-        let fe = local_decisions(&of(&pkgs, &["app/src/App.tsx"]), &BTreeSet::new(), None);
+        let fe = local_decisions(
+            &of(&pkgs, &["app/src/lib/hylla/transport.ts"]),
+            &BTreeSet::new(),
+            None,
+        );
         let e2e = of_tier(&fe, Tier::E2e);
         assert!(
             e2e.as_ref()
@@ -4519,6 +4639,7 @@ GATE_FAILURES=''
         RootDelta {
             lock: Ok(set(lock)),
             manifest: manifest.map(set).map_err(str::to_owned),
+            native_at_base: None,
         }
     }
 
@@ -4601,7 +4722,11 @@ GATE_FAILURES=''
             lib: true,
             deps: Vec::new(),
         };
-        let pkgs = Packages(vec![package("a"), package("b")], BTreeMap::new());
+        let pkgs = Packages(
+            vec![package("a"), package("b")],
+            BTreeMap::new(),
+            BTreeSet::new(),
+        );
         let a = of(&pkgs, &["crates/a/src/lib.rs"]);
         let ab = of(&pkgs, &["crates/a/src/lib.rs", "crates/b/src/lib.rs"]);
         let scope = stamp_scope(&pkgs, &a, &"a".repeat(40));
@@ -4626,7 +4751,11 @@ GATE_FAILURES=''
         match_scope(&mut candidate, &scope);
         assert!(candidate.unwrap().passed("tests").is_some());
         assert_ne!(scope, stamp_scope(&pkgs, &a, &"b".repeat(40)));
-        let reversed = Packages(vec![package("b"), package("a")], BTreeMap::new());
+        let reversed = Packages(
+            vec![package("b"), package("a")],
+            BTreeMap::new(),
+            BTreeSet::new(),
+        );
         let same = of(&reversed, &["crates/a/src/lib.rs", "crates/b/src/lib.rs"]);
         assert_eq!(
             stamp_scope(&pkgs, &ab, "base"),
@@ -5140,6 +5269,60 @@ GATE_FAILURES=''
         git(&["commit", "-q", "-m", "one"]);
         git(&["checkout", "-q", "-b", "work"]);
         (d, git)
+    }
+
+    /// The real-app tier reads a changed front-end file on both sides: an edit that removes the
+    /// last native call, or deletes a file that held one, changes native behaviour too.
+    #[test]
+    fn a_change_that_removes_a_native_call_still_runs_real_app() {
+        let native = "import { invoke } from \"@tauri-apps/api/core\";\nexport const a = invoke;\n";
+        let plain = "export const a = 1;\n";
+        let real_app = |change: &dyn Fn(&Path)| -> Result<String, String> {
+            let (d, git) = branch_repo();
+            let repo = d.path();
+            git(&["checkout", "-q", "main"]);
+            std::fs::create_dir_all(repo.join("app/src")).unwrap();
+            std::fs::write(repo.join("app/src/native.ts"), native).unwrap();
+            std::fs::write(repo.join("app/src/plain.ts"), plain).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "app"]);
+            git(&["checkout", "-q", "-B", "work"]);
+            change(repo);
+            let pkgs = Packages(
+                Vec::new(),
+                BTreeMap::new(),
+                ts_imports::real_app_reads(repo).unwrap(),
+            );
+            let (_, _, p) = plan_since(repo, &pkgs, Some("main")).unwrap();
+            p.decisions
+                .into_iter()
+                .find(|(t, _)| *t == Tier::RealApp)
+                .unwrap()
+                .1
+        };
+        // The control: a plain file's edit runs no real app; an added call does.
+        let edit = |f: &'static str, text: &'static str| {
+            move |repo: &Path| std::fs::write(repo.join(f), text).unwrap()
+        };
+        assert!(real_app(&edit("app/src/plain.ts", "export const a = 2;\n")).is_err());
+        let added = real_app(&edit("app/src/plain.ts", native));
+        assert!(
+            added
+                .as_ref()
+                .is_ok_and(|w| w.contains("reaches native code")),
+            "{added:?}"
+        );
+        let removed = real_app(&edit("app/src/native.ts", plain));
+        assert!(
+            removed.as_ref().is_ok_and(|w| w.contains("at the base")),
+            "{removed:?}"
+        );
+        let deleted =
+            real_app(&|repo: &Path| std::fs::remove_file(repo.join("app/src/native.ts")).unwrap());
+        assert!(
+            deleted.as_ref().is_ok_and(|w| w.contains("at the base")),
+            "{deleted:?}"
+        );
     }
 
     /// The guide no map rule names: tracked, it alone runs every tier.

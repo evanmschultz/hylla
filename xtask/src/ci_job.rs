@@ -17,7 +17,7 @@ use crate::gate_flakes::RERUNS;
 use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, incremental_cap, job_log, job_times, licences, prepush,
+    foundation, gate_checkout, gate_map, incremental_cap, job_log, job_times, licences,
     test_doubles_guard, tree_leaks,
 };
 
@@ -1738,7 +1738,6 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             &|s| !is_workspace_build(s),
             false,
         ),
-        Some("pre-push") => prepush::run(root),
         Some("release-check") => release_check(root, keep_going_flag("release-check", &args[1..])?),
         Some("list") => {
             for j in JOBS {
@@ -1763,7 +1762,7 @@ fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
         "usage: cargo xtask ci-job <{}|all [{KEEP_GOING}]\
-         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|lint-no-clippy|pre-push\
+         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|lint-no-clippy\
          |release-check [{KEEP_GOING}]|list>",
         names.join("|")
     )
@@ -3678,7 +3677,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pass_without_required_pdfium_is_not_reused_once_it_is_required() {
         let d = tempfile::tempdir().unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let plan = gate_map::plan(&pkgs, &[]);
         let open = |required: Option<&str>| {
             let var = |key: &str| {
@@ -4027,7 +4026,7 @@ pub(crate) mod tests {
         std::fs::write(root.join("README.md"), "changed receipt fixture\n").unwrap();
         git(&["commit", "-qam", "changed fixture"]);
         let before = crate::gate_stamp::completion_identity(root).unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
         assert_eq!(files, vec!["README.md"]);
         let decisions = gate_map::local_decisions(&plan, &Default::default(), None);
@@ -4204,7 +4203,7 @@ pub(crate) mod tests {
         git(&["config", "core.excludesFile", "/dev/null"]);
         std::fs::write(root.join(".git/info/exclude"), "app/node_modules/\n").unwrap();
         let before = crate::gate_stamp::completion_identity(root).unwrap();
-        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let pkgs = gate_map::Packages(Vec::new(), Default::default(), Default::default());
         let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
         assert_eq!(files, ["app/src/App.tsx"]);
         let (selected, _) = partition(&plan);
@@ -4719,14 +4718,7 @@ pub(crate) mod tests {
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 6] = [
-        "all",
-        "changed",
-        LINT_NO_CLIPPY,
-        "pre-push",
-        "release-check",
-        "list",
-    ];
+    const MODES: [&str; 5] = ["all", "changed", LINT_NO_CLIPPY, "release-check", "list"];
 
     fn test_labels(scope: Option<&str>) -> Vec<String> {
         sharded_test_labels(scope, None)
