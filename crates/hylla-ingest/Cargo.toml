@@ -37,7 +37,7 @@ sha2 = { workspace = true }
 gix = { workspace = true, features = ["revision", "status", "sha1"] }
 csv = "=1.4.0"
 reqwest = { workspace = true }
-hylla-llm = { version = "=0.0.14", path = "../hylla-llm" }
+hylla-llm = { version = "=0.0.15", path = "../hylla-llm" }
 # Test fixtures ingest under the shipped unit declaration a fresh settings.db
 # holds; production ingest reads no settings and takes it from its host.
 hylla-settings = { path = "../hylla-settings", optional = true }
@@ -48,6 +48,11 @@ hylla-test-support = { path = "../hylla-test-support", optional = true }
 # WHY: a plain-text split must never cut inside a grapheme cluster; UAX #29
 # boundaries are not something to hand-roll.
 unicode-segmentation = "=1.13.3"
+
+# WHY: the locate command's group is signalled by one direct, synchronous
+# `kill`, made while its leader is held; an external utility can signal late.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.186"
 
 # Gates `src/testing.rs`. Enabled ONLY through dev-dependencies, so a
 # `cargo build` of any binary never compiles it.
