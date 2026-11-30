@@ -41,6 +41,8 @@ function GraphBody(): React.ReactElement {
   const selection = useGraphStore((s) => s.selection);
   const [rendererReady, setRendererReady] = React.useState(false);
   const markRendererReady = React.useCallback(() => setRendererReady(true), []);
+  /** The node's info box while it is mounted, handed to the canvas. */
+  const [sheet, setSheet] = React.useState<HTMLElement | null>(null);
 
   // Build the graphology model from the current view OFF a single frame: at
   // dogfood scale (~65k nodes) a synchronous `toGraphology` froze the main thread
@@ -180,6 +182,7 @@ function GraphBody(): React.ReactElement {
           fold={fold}
           selectedFold={selectedFold}
           onReady={markRendererReady}
+          sheet={sheet}
         />
         {/* FE1b data-layer acceptance testids retained sr-only (screen-reader +
             Playwright assertable) — the visible HUD lives in GraphCanvas. */}
@@ -213,7 +216,7 @@ function GraphBody(): React.ReactElement {
           scrollbar. Below md the wrapper has no classes and the panel escapes
           through `fixed`. */}
       <div className="md:absolute md:inset-y-0 md:right-0 md:z-30 md:overflow-y-auto">
-        <NodeDetailPanel selectedFold={selectedFold} />
+        <NodeDetailPanel selectedFold={selectedFold} sheetRef={setSheet} />
       </div>
     </div>
   );

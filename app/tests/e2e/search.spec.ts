@@ -1,3 +1,7 @@
+import {
+  PHONE_SHEET_SHARE,
+  SHEET_MARGIN_PX,
+} from "../../src/features/graph/stage";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import {
   collectBrowserErrors,
@@ -302,8 +306,8 @@ test.describe("FE2 search pane vs live corpus", () => {
       styleBeforeCameraSettle.style?.unrelatedLink?.color[3] ?? 1,
     );
 
-    // GraphCanvas calls Cosmos `zoomToPointByIndex` with FOCUS_SCALE=3 and a
-    // 500ms duration. Poll the data-only camera transform through completion.
+    // GraphCanvas's focus glides to FOCUS_SCALE=3 over 500ms. Poll the
+    // data-only camera transform through completion.
     await expect
       .poll(
         () =>
@@ -317,14 +321,32 @@ test.describe("FE2 search pane vs live corpus", () => {
       .toBeCloseTo(FOCUS_SCALE, 1);
 
     // `spaceToScreenPosition` is canvas-local and top-left-oriented. The target,
-    // not merely the camera scale, must land at the canvas center.
+    // not merely the camera scale, must land where the focus puts it: the
+    // canvas centre, or on the phone, when the centre lies under the info
+    // sheet or within SHEET_MARGIN_PX of its top, the least pan above it at
+    // the same x. The sheet covers its own height, at most PHONE_SHEET_SHARE
+    // of the screen.
     const canvasBox = await page
       .getByTestId("cosmos-graph")
       .locator("canvas")
       .boundingBox();
     expect(canvasBox).not.toBeNull();
     if (!canvasBox) throw new Error("Cosmos canvas has no bounding box");
-    const center = { x: canvasBox.width / 2, y: canvasBox.height / 2 };
+    const viewport = page.viewportSize();
+    expect(viewport).not.toBeNull();
+    if (!viewport) throw new Error("the page has no viewport size");
+    const phone = testInfo.project.name === "mobile-375x667";
+    const expectedAt = async (): Promise<{ x: number; y: number }> => {
+      const centre = { x: canvasBox.width / 2, y: canvasBox.height / 2 };
+      if (!phone) return centre;
+      const sheet = await page.getByTestId("node-detail-panel").boundingBox();
+      if (!sheet) return centre;
+      const sheetTop =
+        viewport.height -
+        Math.min(sheet.height, viewport.height * PHONE_SHEET_SHARE);
+      const highest = sheetTop - canvasBox.y - SHEET_MARGIN_PX;
+      return { x: centre.x, y: Math.min(centre.y, highest) };
+    };
     await expect
       .poll(
         async () => {
@@ -336,9 +358,10 @@ test.describe("FE2 search pane vs live corpus", () => {
             targetId,
           );
           if (!point) return Number.POSITIVE_INFINITY;
+          const expected = await expectedAt();
           return Math.max(
-            Math.abs(point.x - center.x),
-            Math.abs(point.y - center.y),
+            Math.abs(point.x - expected.x),
+            Math.abs(point.y - expected.y),
           );
         },
         { timeout: 3000 },
@@ -354,8 +377,9 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(targetPosition).not.toBeNull();
     if (!targetPosition)
       throw new Error("focused point position is unavailable");
-    expect(Math.abs(targetPosition.x - center.x)).toBeLessThanOrEqual(2);
-    expect(Math.abs(targetPosition.y - center.y)).toBeLessThanOrEqual(2);
+    const expected = await expectedAt();
+    expect(Math.abs(targetPosition.x - expected.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(targetPosition.y - expected.y)).toBeLessThanOrEqual(2);
     await expect(page.getByTestId("graph-selection")).toHaveText(
       `selected: ${targetId}`,
     );

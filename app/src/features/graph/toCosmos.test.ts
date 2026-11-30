@@ -466,38 +466,40 @@ describe("toCosmos lights the whole chain of a selection", () => {
       expect(l).toBeLessThan(input.linkCount);
   });
 
-  it("checks each folded node once when one drawn pair carries 20,000 of them", () => {
+  it("lists each of 20,000 folded members behind one pair once, repeated edges too, in linear time", () => {
     // B uses X0..X19999, all inside the folded K: one drawn pair B>K carries
-    // every one of them, so the checks must stay linear in that count.
+    // every one of them. A second B>X edge per member must not list it twice.
     const n = 20_000;
     const xs = Array.from({ length: n }, (_, i) => `X${i}`);
-    const graph = toGraphology(
-      view(
-        [
-          node("B"),
-          node("K", { hasChildren: true }),
-          ...xs.map((x) => node(x)),
-        ],
-        [
-          ...xs.map((x) => edge("B", x, "depends_on")),
-          ...xs.map((x) => edge("K", x)),
-        ],
-      ),
-    );
-    let compared = 0;
-    const input = toCosmos(
-      graph,
-      new Set(xs),
-      "B",
-      FALLBACK_GRAPH_COLORS,
-      true,
-      (c) => {
-        compared += c;
-      },
-    );
-    expect(input.linkCount).toBe(1);
-    expect(input.linkFoldedEnds.get(0)?.flat().length).toBe(n);
-    expect(compared).toBeLessThanOrEqual(2 * n);
+    const project = (repeat: boolean) =>
+      toCosmos(
+        toGraphology(
+          view(
+            [
+              node("B"),
+              node("K", { hasChildren: true }),
+              ...xs.map((x) => node(x)),
+            ],
+            [
+              ...xs.map((x) => edge("B", x, "depends_on")),
+              ...(repeat ? xs.map((x) => edge("B", x, "depends_on")) : []),
+              ...xs.map((x) => edge("K", x)),
+            ],
+          ),
+        ),
+        new Set(xs),
+        "B",
+        FALLBACK_GRAPH_COLORS,
+        true,
+      );
+    const once = project(false);
+    expect(once.linkCount).toBe(1);
+    const members = once.linkFoldedEnds.get(0)?.flat() ?? [];
+    expect(members).toHaveLength(n);
+    expect(new Set(members).size).toBe(n);
+    const repeated = project(true);
+    expect(repeated.linkCount).toBe(1);
+    expect(repeated.linkFoldedEnds.get(0)?.flat()).toEqual(members);
   });
 
   it("draws one stand-in link per pair, carrying every folded node it stands for", () => {

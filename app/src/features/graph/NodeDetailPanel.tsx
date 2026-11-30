@@ -142,6 +142,9 @@ export interface NodeDetailPanelProps {
   client?: HyllaClient;
   /** GraphPage-owned action shared with GraphCanvas's mutually exclusive control. */
   selectedFold: SelectedFoldControl;
+  /** Takes the panel's element while it is mounted: below `md` the canvas keeps
+   * the selection clear of it. */
+  sheetRef?: React.Ref<HTMLElement>;
 }
 
 /**
@@ -153,6 +156,7 @@ export interface NodeDetailPanelProps {
 export function NodeDetailPanel({
   client,
   selectedFold,
+  sheetRef,
 }: NodeDetailPanelProps): React.ReactElement | null {
   const selection = useGraphStore((s) => s.selection);
   const scope = useGraphStore((s) => s.scope);
@@ -208,6 +212,7 @@ export function NodeDetailPanel({
 
   return (
     <section
+      ref={sheetRef}
       aria-label="Node detail"
       data-testid="node-detail-panel"
       data-pinned={pinned}

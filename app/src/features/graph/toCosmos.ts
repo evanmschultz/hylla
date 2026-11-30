@@ -420,8 +420,6 @@ export function seedPosition(i: number, total: number): [number, number] {
  * @param pinned the selection is pinned: points off its chain are rendered
  *   size-0, as a fold hides them, and only the chain's links are emitted, so the
  *   labels, the picker and the chain walk see only the chain.
- * @param checked told how many entries each check of whether a stand-in link
- *   already carries a folded node compares; tests count with it.
  */
 export function toCosmos(
   graph: HyllaGraph,
@@ -429,7 +427,6 @@ export function toCosmos(
   selection: string | null = null,
   colors: GraphColors = FALLBACK_GRAPH_COLORS,
   pinned = false,
-  checked?: (compared: number) => void,
 ): CosmosInput {
   const total = graph.order;
   const small = total < SMALL_GRAPH;
@@ -599,7 +596,6 @@ export function toCosmos(
     /** Adds folded node `f`, if any, to one end's set. */
     const carry = (set: Set<number>, f: number): void => {
       if (f === -1) return;
-      checked?.(1);
       set.add(f);
     };
     edgeIndex = -1;

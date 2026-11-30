@@ -9,11 +9,15 @@ import {
   fitTarget,
   frameBox,
   outsidePick,
+  PHONE_PINNED_SHARE,
+  PHONE_SHEET_SHARE,
   SHEET_MARGIN_PX,
   type Stage,
   type StageNav,
   type StepItem,
+  sheetCheck,
   sheetPan,
+  sheetViewFor,
   stageKey,
   togglePin,
 } from "./stage";
@@ -443,12 +447,11 @@ describe("fitTarget", () => {
     ]);
   });
 
-  it("frames a selection's lit chain above the phone's sheet", () => {
-    const sheet = { ...view, reserveBelow: 1 as const, reserveShare: 0.45 };
-    // The lit mask stands in for the sizes: only the lit points are framed.
+  it("keeps a chain's lower edge at the top of the share a box covers", () => {
+    const covered = { ...view, reserveBelow: 1 as const, reserveShare: 0.45 };
     const [, y0, , y1] = fitTarget(
-      scene([0, 0, 1000, 800, 9000, 9000], [1, 1, 0], true),
-      sheet,
+      scene([0, 0, 1000, 800, 9000, 9000], [5, 5, 0], true),
+      covered,
     );
     expect(y0).toBe(0);
     expect(800 / (y1 - y0)).toBeCloseTo(0.55);
@@ -473,5 +476,106 @@ describe("a pin holds only a selection whose chain is lit", () => {
 
   it("an unpin is never refused", () => {
     expect(togglePin(pinned("B"), "filtered")).toEqual(selected("B"));
+  });
+});
+
+describe("frameBox on a canvas with no size", () => {
+  it("gives no fit for a canvas 0 wide or 0 high", () => {
+    const view = {
+      width: 800,
+      height: 600,
+      pxPerUnitAtZoom1: 1,
+      maxZoom: MAX_ZOOM,
+    };
+    for (const v of [
+      { ...view, width: 0 },
+      { ...view, height: 0 },
+      {
+        ...view,
+        width: 0,
+        height: 0,
+        reserveBelow: 1 as const,
+        reserveShare: 0.6,
+      },
+    ]) {
+      expect(frameBox([0, 0, 400, 300], v)).toEqual([]);
+      expect(
+        fitTarget({ positions: [0, 0], pointSizes: [5], chain: true }, v),
+      ).toEqual([]);
+    }
+  });
+});
+
+describe("the phone's camera checks a selection against the sheet once it is drawn", () => {
+  it("waits while the node is not drawn, then checks once it is", () => {
+    const waiting = sheetCheck(null, "X", false, false);
+    expect(waiting).toEqual({ checked: null, run: false });
+    const drawn = sheetCheck(waiting.checked, "X", false, true);
+    expect(drawn).toEqual({ checked: "X", run: true });
+    expect(sheetCheck(drawn.checked, "X", false, true)).toEqual({
+      checked: "X",
+      run: false,
+    });
+  });
+
+  it("checks again after a pin or a deselect, and never under a pin", () => {
+    expect(sheetCheck("X", "X", true, true)).toEqual({
+      checked: null,
+      run: false,
+    });
+    expect(sheetCheck("X", null, false, false)).toEqual({
+      checked: null,
+      run: false,
+    });
+    expect(sheetCheck(null, "X", false, true)).toEqual({
+      checked: "X",
+      run: true,
+    });
+  });
+});
+
+describe("the share of the phone's canvas the shown info box covers", () => {
+  const canvas = { width: 375, height: 600, bottom: 667 };
+  const viewport = 667;
+  beforeEach(() => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("covers nothing when no box is shown", () => {
+    expect(sheetViewFor(canvas, viewport, null)).toEqual({
+      width: 375,
+      height: 600,
+      coveredShare: 0,
+    });
+    expect(sheetViewFor({ ...canvas, height: 0 }, viewport, null)).toBeNull();
+  });
+
+  it("takes the pinned box's share, so a pinned node at the centre is lifted above it", () => {
+    const pinned = sheetViewFor(canvas, viewport, { pinned: true, height: 10 });
+    expect(pinned?.coveredShare).toBeCloseTo(
+      (canvas.bottom - viewport * (1 - PHONE_PINNED_SHARE)) / canvas.height,
+    );
+    if (pinned === null) return;
+    expect(sheetPan({ x: 187, y: 300 }, pinned, 0)).not.toBeNull();
+  });
+
+  it("takes a short sheet's own height, so it causes no needless pan", () => {
+    const short = sheetViewFor(canvas, viewport, {
+      pinned: false,
+      height: 120,
+    });
+    expect(short?.coveredShare).toBeCloseTo(120 / canvas.height);
+    if (short === null) return;
+    expect(sheetPan({ x: 187, y: 300 }, short, 0)).toBeNull();
+  });
+
+  it("caps a tall sheet at its largest share", () => {
+    const tall = sheetViewFor(canvas, viewport, { pinned: false, height: 900 });
+    expect(tall?.coveredShare).toBeCloseTo(
+      (canvas.bottom - viewport * (1 - PHONE_SHEET_SHARE)) / canvas.height,
+    );
   });
 });

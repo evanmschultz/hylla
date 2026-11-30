@@ -287,12 +287,13 @@ export function fitPadding(padding: number, view: FrameView): number {
  * The space box the camera fits to frame points: their own bounds, widened around their centre to at least what the canvas shows at the
  * zoom ceiling, so a chain of one point or a few close ones never takes the
  * camera past it. `positions` is flat `[x0, y0, x1, y1, …]` in space units.
- * Returns `[minX, minY, maxX, maxY]`.
+ * Returns `[minX, minY, maxX, maxY]`, or no box for a canvas with no size.
  */
 export function frameBox(
   positions: readonly number[],
   view: FrameView,
-): [number, number, number, number] {
+): number[] {
+  if (!(view.width > 0 && view.height > 0)) return [];
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
@@ -371,6 +372,67 @@ export interface SheetView {
   readonly height: number;
   /** The share of the canvas height the sheet covers from its bottom edge. */
   readonly coveredShare: number;
+}
+
+/** The most of the phone's screen height the info sheet covers from the
+ * bottom, as NodeDetailPanel draws it. */
+export const PHONE_SHEET_SHARE = 0.45;
+/** The share the pinned info box covers: the lower half. */
+export const PHONE_PINNED_SHARE = 0.5;
+
+/** The phone's info box as it is shown: pinned or a sheet, and its height in
+ * pixels. */
+export interface ShownBox {
+  readonly pinned: boolean;
+  readonly height: number;
+}
+
+/**
+ * The phone's canvas as the shown info box covers it: the pinned box its
+ * share, a sheet its own height up to {@link PHONE_SHEET_SHARE}, no box
+ * nothing. `canvas.bottom` and `viewportHeight` are in viewport pixels. Null
+ * for a canvas with no height.
+ */
+export function sheetViewFor(
+  canvas: {
+    readonly width: number;
+    readonly height: number;
+    readonly bottom: number;
+  },
+  viewportHeight: number,
+  box: ShownBox | null,
+): SheetView | null {
+  if (!(canvas.height > 0)) return null;
+  let covered = 0;
+  if (box !== null && box.height > 0) {
+    const top = box.pinned
+      ? viewportHeight * (1 - PHONE_PINNED_SHARE)
+      : viewportHeight -
+        Math.min(box.height, viewportHeight * PHONE_SHEET_SHARE);
+    covered = Math.min(Math.max(canvas.bottom - top, 0), canvas.height);
+  }
+  return {
+    width: canvas.width,
+    height: canvas.height,
+    coveredShare: covered / canvas.height,
+  };
+}
+
+/**
+ * Whether the phone's camera checks the selection against the sheet now, and
+ * the selection it has then checked. A selection counts as checked only once
+ * its node is drawn, so a node a fold hid is checked when it opens; a pin or a
+ * deselect clears it, so the same node is checked again afterwards.
+ */
+export function sheetCheck(
+  checked: string | null,
+  selection: string | null,
+  pinned: boolean,
+  drawn: boolean,
+): { readonly checked: string | null; readonly run: boolean } {
+  if (pinned || selection === null) return { checked: null, run: false };
+  if (checked === selection || !drawn) return { checked, run: false };
+  return { checked: selection, run: true };
 }
 
 /** How near, in pixels, a selected node may come to the sheet's top edge or
