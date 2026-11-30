@@ -62,7 +62,7 @@ pub enum SettingsAction {
     /// with them. `start_profiles/<name>` makes a start profile or replaces it
     /// whole, after its line is checked. Each says "made", "no change" when the row equals
     /// the stored one, or "replaced" with each field that changed: its stored value, then
-    /// its new value.
+    /// its new value, or that the stored row did not read.
     /// In `board.queue`, `holds_by` is one board name or a list of name
     /// patterns (`["orch", "orch{n}"]`); a build from before lists cannot
     /// read a stored list, and a reset replaces the whole row, so to keep the
@@ -267,10 +267,12 @@ pub enum SettingsReport {
         stored: Json,
         /// Whether the set made the row; `false` when it replaced one of that name.
         made: bool,
-        /// The row the set replaced, as it was stored; `null` when the set made the row.
+        /// The row the set replaced, as it was stored; `null` when the set made the row, or
+        /// when the row it replaced did not read.
         previous: Option<Json>,
         /// Each top-level field whose value differs between [`Self::SetStartRow::previous`]
-        /// and the stored row. Empty when the set made the row or changed nothing.
+        /// and the stored row. Empty when the set made the row, changed nothing, or replaced a
+        /// row that did not read.
         changes: Vec<FieldChange>,
     },
     /// `get`.
@@ -412,6 +414,12 @@ impl SettingsReport {
             Self::SetStartRow {
                 key, stored, made, ..
             } if *made => format!("made {key}: {stored}"),
+            Self::SetStartRow {
+                key,
+                stored,
+                previous: None,
+                ..
+            } => format!("replaced {key}: {stored}\n  the stored row did not read"),
             Self::SetStartRow {
                 key,
                 stored,
@@ -2142,6 +2150,29 @@ async fn list_assets(db: &SettingsDb) -> anyhow::Result<Vec<RowEntry>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A set that replaced a stored row that did not read says so, and lists no field.
+    ///
+    /// Red: in `SettingsReport::human`, drop the `previous: None` arm of `SetStartRow`.
+    #[test]
+    fn a_replace_of_a_row_that_did_not_read_says_so() {
+        let stored = json!({ "words": [[{ "text": "claude" }]] });
+        let report = start_row_report(
+            "start_components/tool".to_owned(),
+            StartRowSet {
+                stored: stored.clone(),
+                made: false,
+                previous: None,
+            },
+        );
+        assert_eq!(
+            report.human(),
+            format!("replaced start_components/tool: {stored}\n  the stored row did not read")
+        );
+        let shown = serde_json::to_value(&report).expect("JSON");
+        assert_eq!(shown["previous"], Json::Null, "{shown}");
+        assert_eq!(shown["made"], json!(false), "{shown}");
+    }
 
     #[test]
     fn classification_distinguishes_unknown_and_special_rows() {

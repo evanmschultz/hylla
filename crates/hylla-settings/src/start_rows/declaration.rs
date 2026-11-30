@@ -10,8 +10,8 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use super::{
-    ProfileDeclaration, StartComponent, StartEntry, StartProfile, StartRowsError, StartWord,
-    check_profile_model, stored_entries,
+    ProfileDeclaration, StartEntry, StartProfile, StartRowsError, StartWord, check_profile_model,
+    stored_entries,
 };
 use crate::key_shape::key_like;
 use crate::{ProfileName, SettingsDb};
@@ -106,7 +106,7 @@ pub struct StartRowSet {
     /// Whether the set made the row; `false` when it replaced one of that name.
     pub made: bool,
     /// The declaration the set replaced, read in the write's own transaction; `None` when
-    /// the set made the row.
+    /// the set made the row, or when the row it replaced did not read.
     pub previous: Option<Json>,
 }
 
@@ -198,11 +198,7 @@ impl SettingsDb {
         // A rival can create or delete the component between two calls, so each miss tries
         // the other call once.
         let mut made = false;
-        let replaced = |set: (StartComponent, StartComponent)| (Some(set.0), set.1);
-        let mut stored = self
-            .start_component_replace(&name, &words)
-            .await
-            .map(replaced);
+        let mut stored = self.start_component_replace(&name, &words).await;
         if matches!(stored, Err(StartRowsError::ComponentNotFound { .. })) {
             made = true;
             stored = self
@@ -212,10 +208,7 @@ impl SettingsDb {
         }
         if matches!(stored, Err(StartRowsError::ComponentExists { .. })) {
             made = false;
-            stored = self
-                .start_component_replace(&name, &words)
-                .await
-                .map(replaced);
+            stored = self.start_component_replace(&name, &words).await;
         }
         let (previous, stored) = stored?;
         Ok(StartRowSet {
@@ -276,11 +269,9 @@ impl SettingsDb {
         // calls, so each miss tries the other call once.
         let model = Some(typed.model.as_str());
         let mut made = false;
-        let replaced = |set: (StartProfile, StartProfile)| (Some(set.0), set.1);
         let mut stored = self
             .start_profile_update_with(&name, &before, &places, model)
-            .await
-            .map(replaced);
+            .await;
         if matches!(stored, Err(StartRowsError::ProfileNotFound { .. })) {
             made = true;
             stored = self
@@ -292,8 +283,7 @@ impl SettingsDb {
             made = false;
             stored = self
                 .start_profile_update_with(&name, &before, &places, model)
-                .await
-                .map(replaced);
+                .await;
         }
         let (previous, stored) = stored?;
         Ok(StartRowSet {
@@ -359,7 +349,8 @@ mod tests {
     /// whole, in the shape it was given: here a wrapper word before the program word.
     ///
     /// Red: in `SettingsDb::start_component_set_declaration`, change
-    /// `(Some(set.0), set.1)` to `(Some(set.0.clone()), set.0)`.
+    /// `stored: declared(&stored.words),` to
+    /// `stored: previous.clone().map_or(Json::Null, |row| declared(&row.words)),`.
     #[tokio::test]
     async fn a_set_declaration_is_stored_and_read_back_whole() {
         let db = seeded().await;
@@ -385,6 +376,68 @@ mod tests {
             .await
             .expect("the declaration");
         assert_eq!(read, wrapped);
+    }
+
+    /// A set replaces a stored row that does not read and reports no row it replaced, for a
+    /// component and for a profile.
+    ///
+    /// Red: in `replaced_row`, change
+    /// `Err(StartRowsError::Storage(SettingsError::CorruptRow(_))) => Ok(None),` to
+    /// `Err(e @ StartRowsError::Storage(SettingsError::CorruptRow(_))) => Err(e),`.
+    #[tokio::test]
+    async fn a_set_replaces_a_stored_row_that_does_not_read_and_reports_no_previous_row() {
+        let db = seeded().await;
+        let program = db
+            .start_component_declaration("claude-program")
+            .await
+            .expect("the shipped component");
+        let profile = db
+            .start_profile_declaration("claude-code")
+            .await
+            .expect("the shipped profile");
+
+        db.conn()
+            .execute(
+                r#"UPDATE start_components SET words = '[[{"text":"a","slot":"b"}]]'
+                   WHERE name = 'claude-program'"#,
+                (),
+            )
+            .await
+            .expect("raw write");
+        let set = db
+            .start_component_set_declaration("claude-program", &program.to_string())
+            .await
+            .expect("a component row that does not read is replaced");
+        assert_eq!(
+            set,
+            StartRowSet {
+                stored: program,
+                made: false,
+                previous: None,
+            }
+        );
+
+        db.conn()
+            .execute(
+                r#"UPDATE start_profiles
+                      SET components = '[{"component":"claude-program","optional":false,"extra":1}]'
+                    WHERE name = 'claude-code'"#,
+                (),
+            )
+            .await
+            .expect("raw write");
+        let set = db
+            .start_profile_set_declaration("claude-code", &profile.to_string())
+            .await
+            .expect("a profile row that does not read is replaced");
+        assert_eq!(
+            set,
+            StartRowSet {
+                stored: profile,
+                made: false,
+                previous: None,
+            }
+        );
     }
 
     /// A declaration with an unknown field, or of another shape, is refused and writes

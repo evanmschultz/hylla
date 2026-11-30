@@ -1051,6 +1051,16 @@ fn component_row(tx: &Transaction, name: &ProfileName) -> Result<StartComponent,
     }
 }
 
+/// The row a replace overwrites, or `None` when it does not read: a replace repairs such a
+/// row, so it stays reachable.
+fn replaced_row<T>(read: Result<T, StartRowsError>) -> Result<Option<T>, StartRowsError> {
+    match read {
+        Ok(row) => Ok(Some(row)),
+        Err(StartRowsError::Storage(SettingsError::CorruptRow(_))) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The profile row as stored, read in the caller's transaction.
 fn profile_row(tx: &Transaction, name: &ProfileName) -> Result<StartProfile, StartRowsError> {
     let mut rows = tx
@@ -1988,12 +1998,13 @@ impl SettingsDb {
     }
 
     /// As [`Self::start_component_update`], and gives the row as it was before the write
-    /// too, read in the same transaction, then the row as stored.
+    /// too, read in the same transaction (`None` when it does not read), then the row as
+    /// stored.
     async fn start_component_replace(
         &self,
         name: &ProfileName,
         words: &[StartWord],
-    ) -> Result<(StartComponent, StartComponent), StartRowsError> {
+    ) -> Result<(Option<StartComponent>, StartComponent), StartRowsError> {
         screen_names([name])?;
         let now = util::now_rfc3339()?;
         let (updated, words) = (name.clone(), words.to_vec());
@@ -2004,7 +2015,7 @@ impl SettingsDb {
                 if !component_present(&tx, name)? {
                     return Err(component_not_found(name));
                 }
-                let previous = component_row(&tx, name)?;
+                let previous = replaced_row(component_row(&tx, name))?;
                 check_component(name, &words)?;
                 let changed = Some(words.as_slice());
                 for (profile, before, entries) in profiles_naming(&tx, name)? {
@@ -2171,14 +2182,15 @@ impl SettingsDb {
 
     /// As [`Self::start_profile_update`], with the default model `model` written in the same
     /// transaction when it is given. The caller has checked the model. Gives the row as it
-    /// was before the write, read in the same transaction, then the row as stored.
+    /// was before the write, read in the same transaction (`None` when it does not read),
+    /// then the row as stored.
     async fn start_profile_update_with(
         &self,
         name: &ProfileName,
         before: &str,
         components: &[StartEntry],
         model: Option<&str>,
-    ) -> Result<(StartProfile, StartProfile), StartRowsError> {
+    ) -> Result<(Option<StartProfile>, StartProfile), StartRowsError> {
         screen_names(profile_names(name, components))?;
         let now = util::now_rfc3339()?;
         let (updated, before, components) = (name.clone(), before.to_owned(), components.to_vec());
@@ -2190,7 +2202,7 @@ impl SettingsDb {
                 if !profile_present(&tx, name)? {
                     return Err(profile_not_found(name));
                 }
-                let previous = profile_row(&tx, name)?;
+                let previous = replaced_row(profile_row(&tx, name))?;
                 check_profile(&tx, name, &before, &components)?;
                 replace_profile(&tx, name, before, &components, now.clone())?;
                 if let Some(model) = model {
@@ -2436,6 +2448,29 @@ impl SettingsDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A replace lets through only a stored row that does not read; any other failure of the
+    /// read of the previous row still fails the replace.
+    #[test]
+    fn a_replace_lets_through_only_a_row_that_does_not_read() {
+        let corrupt: Result<(), StartRowsError> = Err(StartRowsError::Storage(
+            SettingsError::CorruptRow("words".into()),
+        ));
+        assert!(matches!(replaced_row(corrupt), Ok(None)));
+        assert!(matches!(replaced_row(Ok(7)), Ok(Some(7))));
+        let newer: Result<(), StartRowsError> = Err(StartRowsError::Storage(
+            SettingsError::UnsupportedSchemaVersion {
+                found: 2,
+                supported: 1,
+            },
+        ));
+        assert!(matches!(
+            replaced_row(newer),
+            Err(StartRowsError::Storage(
+                SettingsError::UnsupportedSchemaVersion { .. }
+            ))
+        ));
+    }
 
     fn name(raw: &str) -> ProfileName {
         ProfileName::parse(raw).expect("name")
