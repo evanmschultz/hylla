@@ -2,8 +2,8 @@
 
 Hylla quits for an update when a program of the user's asks on `app-control.sock` with this
 launch's token from `app-control.token` (`app/src-tauri/src/update_now.rs`). Any program the user
-runs may ask, and the app names who asked; no agent route asks (DL-645 item 2), so an update of
-the stable app is the developer's to start. The data directory is any directory holding either
+runs may ask, and the app names who asked; no agent route asks, so an update of the stable app is
+the developer's to start. The data directory is any directory holding either
 file.
 
 WHAT IT REFUSES:
@@ -50,6 +50,11 @@ WHAT IT DOES NOT SEE. A CONVENIENCE, LIKE signal_guard.py, NOT A BOUNDARY:
 
 The boundary is the app's own record of every request, with the asker's pid and program, in
 `app-control-audit.jsonl`.
+
+THE LAUNCH RULES. For Bash it also runs the rules of launch_guard.py, and their refusal is the
+whole reason given: the settings' Bash chain does not name that file. They are imported on the
+Bash path only, so a fault in them never reaches the file tools this guard also judges, and that
+fault gets a reason of its own.
 """
 
 import glob
@@ -244,15 +249,49 @@ def offending(event: dict) -> str | None:
     return None
 
 
+def update_reason(why: str) -> str:
+    return (
+        f"Refused: {why}. Asking Hylla to update now quits it, so no agent "
+        "asks; updating the stable app is the developer's to start. Who "
+        "asked, and what came of it, is in app-control-audit.jsonl. "
+        "To search the source for these names, search for `SOCKET_FILE` or "
+        "`TOKEN_FILE` in update_now.rs instead."
+    )
+
+
+def launch_refusal(event: dict) -> str | None:
+    """The launch rules' whole deny reason for a Bash call, or None."""
+    args = event.get("tool_input")
+    command = args.get("command") if isinstance(args, dict) else None
+    if event.get("tool_name") != "Bash" or not isinstance(command, str):
+        return None
+    try:
+        from launch_guard import refusal
+        return refusal(command, event.get("cwd") or os.getcwd())
+    except Exception as e:  # noqa: BLE001 - a call the launch rules cannot judge is refused
+        return (f"Refused: the launch rules in launch_guard.py could not judge this command "
+                f"({type(e).__name__}: {e}). Write the command plainly, or report the fault "
+                "on your card.")
+
+
+def deny_reason(event: dict) -> str | None:
+    """The whole reason this tool call is refused, or None."""
+    launch = launch_refusal(event)
+    if launch is not None:
+        return launch
+    why = offending(event)
+    return None if why is None else update_reason(why)
+
+
 def main() -> int:
     try:
         event = json.load(sys.stdin)
         if not isinstance(event, dict):
             raise ValueError("the hook input is not an object")
-        why = offending(event)
+        reason = deny_reason(event)
     except Exception as e:  # noqa: BLE001 - a call this guard cannot judge is refused
-        why = f"the call could not be judged ({type(e).__name__}: {e})"
-    if why is None:
+        reason = update_reason(f"the call could not be judged ({type(e).__name__}: {e})")
+    if reason is None:
         return 0
     print(
         json.dumps(
@@ -260,13 +299,7 @@ def main() -> int:
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
-                    "permissionDecisionReason": (
-                        f"Refused: {why}. Asking Hylla to update now quits it, so no agent "
-                        "asks; updating the stable app is the developer's to start. Who "
-                        "asked, and what came of it, is in app-control-audit.jsonl (DL-645). "
-                        "To search the source for these names, search for `SOCKET_FILE` or "
-                        "`TOKEN_FILE` in update_now.rs instead."
-                    ),
+                    "permissionDecisionReason": reason,
                 }
             }
         )
