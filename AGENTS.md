@@ -336,9 +336,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
 - Land through a pull request. The local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI runs only the
-  format check and the dependency scans and holds no merge, so the local gate stands alone.
-- Two changes need no gate round: docs or rules only, and the install script alone
-  (`scripts/stable-install.sh` and its test file). Each lands by its own pull request. The install
+  format check and the dependency scans and holds no merge, so the local gate stands alone. A docs
+  or rules change, the install script and a tooling change land with no round, as the bullets
+  below say.
+- A docs-only or rules-only change needs no gate round, and neither does a change to the install
+  script alone (`scripts/stable-install.sh` and its test file). Each lands by its own pull
+  request. The install
   script's own tests run first, and a verifier reads it. (Developer, 2026-11-21.)
 - A docs or rules change (AGENTS.md, the constitutions, a skill) is merged into main at once,
   also while a gate round runs. A round that was
@@ -353,13 +356,19 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   on the rules change's card the list of checkouts whose start hook loads the new rules.
   (Developer, 2026-11-24, "Yes" on card
   rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.)
-- A tooling change lands through its gate round: `xtask/`, `.claude/hooks/`, and `scripts/` other
-  than the install script named above. After it lands, orch merges main into every open worktree
-  in the same turn, so every session has the fix at once. (Developer, 2026-11-23, on card
-  answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23,
-  asked whether tooling may land without a gate round: "B. But we need to get those fixes super
-  fast! And they always need to go into main and pulled to open worktrees so they get the benefit
-  immediately." B was: keep the gate round.)
+- A tooling change needs no gate round and never waits for one: `xtask/`, `.claude/hooks/`, the
+  contributor tools under `.hylla/` (the `lane` tool, the launcher, `build-clean`), and `scripts/`
+  other than the install script named above. Orch lands it at once, by its own pull request, when
+  `cargo xtask ci-job lint` and the tool's own tests pass on the exact commit: xtask's tests for
+  `xtask/`, the hook test files for `.claude/hooks/`, the crate's tests for a tool under `.hylla/`,
+  the script's test file where it has one. Orch names both results on the piece's card. A pull
+  request that also holds app or core code takes a gate round. After it lands, orch merges main
+  into every open worktree in the same turn, except the gate's checkout while its round runs, so
+  every session has the fix at once. (Developer, 2026-11-29, on card
+  agent-starts-every-start-line-and-prompt-to-pick-back-up-2026-11-29-3-profiles: "toooling does NOT
+  need to gate and should NOT run through gate. they are local fucking things and we need them
+  immediately they are not run through or wait for fucking gate!" This replaces his answer B of
+  2026-11-23, which kept the gate round.)
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
@@ -707,6 +716,6 @@ This is the crate map's target, which only the developer rules. It starts no pie
 
 ## shared: verifiers read main as work goes on
 
-Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A change to a stored data format, or to code that signals processes, is read by a verifier before it lands. Everything else lands on a green gate and is read after. Where AGENTS.md names its own read or no gate round (a crate move, the install script, docs only), that rule holds. A read after landing holds an install or a merge only when it finds something unsafe.
+Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A change to a stored data format, or to code that signals processes, is read by a verifier before it lands. Everything else lands on a green gate and is read after. Where AGENTS.md names its own read or no gate round (a crate move, the install script, docs only, a tooling change), that rule holds. A read after landing holds an install or a merge only when it finds something unsafe.
 
 <!-- constitution:shared:end -->
