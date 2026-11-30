@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "db1bcaf126894a8432899aedeab353c7d0118830d24854ab3d027faf526ad4a6",
+  "digest": "427dec044a131375349be789974ec479c560ec1c53a9cb23ca6641a0096b5854",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -22,7 +22,7 @@
       "title": "shared contributor rules",
       "shared": true,
       "roles": [],
-      "index": "Shared contributor authority, safety and communication. Task procedures belong in build/test; Orch authority belongs in its constitution.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e.",
+      "index": "Shared contributor authority, safety and communication. Task procedures belong in the role texts and the skills; Orch authority belongs in its constitution.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e.",
       "rules": [
         {
           "id": "shared-preserve-authority-and-ruled-scope",
@@ -153,13 +153,13 @@
         {
           "id": "shared-preserve-explicit-temporary-order-homes",
           "title": "shared: preserve explicit temporary-order homes",
-          "body": "The KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report as you go on to the next step. Its stated stops remain: a hard blocker, a fork, an approval, completion. Making or approving the card of one does not end it.\n\nCurrent sequence and staffing live in the board queue.\n\nMVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, \"turn back on and fix once the feature is built; card <key>\"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.",
+          "body": "The KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report as you go on to the next step. Its stated stops remain: a hard blocker, a fork, an approval, completion. Making or approving the card of one does not end it.\n\nCurrent sequence and staffing live in the board queue.\n\nMVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, \"turn back on and fix once the feature is built; card <key>\"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.\n\nThe skip forms of the MVP order: Rust `#[ignore = \"…\"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. A declared skip counts as SKIP, never PASS. Some gate jobs fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL (the setting that makes a suite require its real tool) fail a skip. There, stop and tell your orch; never bypass the tier. If the fix needs a cut, you and your orch bring it to the developer on your Q card. Never turn off a test of normal core behaviour.",
           "source": "card constitution-shared-temporary-draft; order-mvp-edge-cases-never-block-2026-11-04"
         },
         {
           "id": "shared-dependency-authority-remains-explicit",
           "title": "shared: dependency authority remains explicit",
-          "body": "A new external dependency needs developer approval on written justification. Only orch runs cargo add or cargo update. A builder may add a workspace-internal path dependency. Moving an existing dependency within the ruled pin/freshness/licence policy needs no new approval.",
+          "body": "A new external dependency needs developer approval on written justification. Only orch runs cargo add or cargo update. A builder may add a workspace-internal path dependency. Moving an existing dependency within the ruled pin/freshness/licence policy needs no new approval.\n\nPin every manifest exactly.\n\nA dependency deviation requires a card with the evidence, linked from a WHY at the pin. Record the failure or security evidence, rejected alternatives and reevaluation trigger. Never downgrade silently.\n\nFor a dependency update, orch selects the latest stable release older than 72 hours, except a named security patch. Verify the release and its files, its date, whether it was yanked, and its advisories; do not infer freshness from green CI. A held pin has a WHY comment beside it, with the condition for looking again.\n\nPrefer Rust and MIT/Apache dependencies with current credit; justify non-Rust. No strong copyleft in the shipped binary and no licence violation. Permitted weak copyleft is not itself a blocker; do not modify its files.",
           "source": "card constitution-shared-dependency-authority-draft"
         },
         {
@@ -315,6 +315,42 @@
           "title": "Builder: run the gate's lint job and the touched tests before a ready call",
           "body": "Before you tell orch your branch is ready (the ready call), commit everything, then run the gate's lint job on that commit as a heavy run, started the way the machine file says: `cargo xtask ci-job lint`, and the tests of the code you touched. If you commit again, run them again. In the ready call, name the commit they passed on and which tests ran. The gate runs the heavier jobs.",
           "source": "developer's yes to retro.3 on card q-retro-fable4-one-proposal-2026-11-21"
+        },
+        {
+          "id": "builder-test-at-agreed-seams-through-the-public-interface",
+          "title": "Builder: test at agreed seams, through the public interface",
+          "body": "A seam is the public place where you observe behaviour without reaching inside. Before any test, write the seams under test on the piece's card, each with one line on what it catches and what it misses. If the card names none, propose them there and get the planner's agreement. Write no test at a seam not on the card.\n\nWork in vertical slices: one seam, one failing test, the least code that passes it, then the next. Do not write all tests first: bulk tests check imagined behaviour. Refactoring is not part of red-green: it is its own commit after green, with no behaviour change, and the unchanged tests prove it.\n\nTest behaviour through the public interface: a test calls what a caller calls and checks what a caller sees. An implementation-coupled test stubs one of our own modules, tests a private function, asserts call counts or call order, or checks through a side channel such as a direct SQL read; its tell is that it breaks on a refactor that kept behaviour. A tautological test computes the expected value the way the code computes it, so it passes by construction; take expected values from a known literal, a worked example or the card's stated behaviour.\n\nFixture bytes come from exact locked revisions through the declared preparation steps and config; missing fails loud, no local-folder fallback.",
+          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15; card skill-test-oracles-draft; card skill-test-boundaries-draft; developer's answer A on card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29, question \"Skills build and test: which rules stay?\""
+        },
+        {
+          "id": "builder-report-skips-and-name-what-ran",
+          "title": "Builder: report skips and name what ran",
+          "body": "Unable to run means SKIP, not PASS. Required real prerequisites fail when missing. Report actual counts, logs and omitted coverage. Check the counts actually selected and run; zero selected is not a pass.\n\nA name filter matches test names, not files. To run a test file, name it with `--test <file>`, and say in the ready call which form ran and how many tests.",
+          "source": "developer, yes on card q-retro-fable4-2026-11-19-two-proposals, question retro.1; card skill-test-skip-draft; developer's answer A on card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29, question \"Skills build and test: which rules stay?\""
+        },
+        {
+          "id": "builder-run-mutation-tools-and-explain-survivors",
+          "title": "Builder: run mutation tools and explain survivors",
+          "body": "Before the ready call, the builder runs cargo-mutants for changed Rust code or StrykerJS for changed TypeScript code. Mark every surviving mutant “test added”, “equivalent, because …” or “no test, because …”, with its reason. Write only tests that guard behaviour a person or caller relies on; never add a test just because a mutant survived, unless it is clear, obvious and not an anti-pattern. Use your own lane and restore mutated state.",
+          "source": "card skill-test-mutation-draft; developer's answer A on card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29, question \"Skills build and test: which rules stay?\""
+        },
+        {
+          "id": "builder-prove-ios-changes-on-the-right-device",
+          "title": "Builder: prove iOS changes on the right device",
+          "body": "Simulator before a physical device. Physical iPhone/iPad testing needs a time window the developer agreed, or his specific request; touch only Hylla screens. By default an iOS change is proved by the Rust tests on the Mac and the phone-sized browser specs. Use the simulator for a change to a native plugin or the Keychain. Check the iPad simulator for a layout change and before each TestFlight upload.",
+          "source": "card skill-test-devices-draft; developer's answer A on card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29, question \"Skills build and test: which rules stay?\""
+        },
+        {
+          "id": "builder-bound-every-wait-and-test-restart-states",
+          "title": "Builder: bound every wait and test restart states",
+          "body": "A wait or hold that can stop every agent session's work has a time limit, and a test of that limit. An operator's console command may be added to lift it, never instead of the limit. A service that keeps state across a restart has a test that lists each state its own code can leave at a restart and walks each one.",
+          "source": "card skill-build-code-draft; developer's answer A on card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29, question \"Skills build and test: which rules stay?\""
+        },
+        {
+          "id": "builder-fix-owned-dependencies-at-their-source",
+          "title": "Builder: fix owned dependencies at their source",
+          "body": "Fix owned-package defects at the package, prove it, and have orch release it by the orch rule \"follow current owned-package release definitions\"; then orch updates Hylla's pins. Do not work around it in Hylla. Owned releases are exempt from the 72-hour wait.\n\nCheck upstream before a fork fix, adopt selectively and keep credits. Outward contributions follow the shared rule \"require scoped approval for outward or destructive acts\".",
+          "source": "card skill-build-owned-deps-draft; developer's answer A on card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29, question \"Skills build and test: which rules stay?\""
         }
       ]
     },
@@ -414,165 +450,15 @@
           "title": "Verifier: send each finding to its party",
           "body": "Post a verdict on the piece's card, to the builder and orch. A finding the builder or orch can settle stays there. A finding only the developer can rule goes on your own Q card, linked on the piece's card; your orch adds its view there. A slow, unsafe or core-breaking finding blocks the piece.",
           "source": "developer, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca (answers 3 and 5); shared rule \"verifiers read main as work goes on\"; the MVP order"
+        },
+        {
+          "id": "verifier-judge-mutation-survivors",
+          "title": "Verifier: judge mutation survivors",
+          "body": "Judge the survivors of a builder's mutation run. Tool limits do not become proof; report unexercised coverage. Mutation score is not a gate veto.",
+          "source": "card skill-test-mutation-draft; developer's answer A on card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29, question \"Skills build and test: which rules stay?\""
         }
       ]
     }
   ],
-  "skills": [
-    {
-      "name": "build",
-      "title": "build",
-      "trigger": "Implementation, dependency or build-resource work.",
-      "index": "Owner: planner. Type: skill. Trigger: implementation, dependency or build-resource work.\n\nRequired: shared constitution, role limits and test skill. Graphify is never implementation proof. Source: quality/dependencies. This skill grants no git authority.",
-      "requires": [
-        "shared",
-        "test"
-      ],
-      "roles": [
-        "builder"
-      ],
-      "rules": [
-        {
-          "id": "build-isolate-work-and-map-consumers",
-          "title": "build: isolate work and map consumers",
-          "body": "Each builder works its whole independent queue as a pool, one owned lane per card. Never edit main or another lane's mutable tree. Confirm your worktree's actual base before you start.\n\nMap consumers through graphify and current bytes before implementation and again in check. When you need the graph, run `graphify update` on your own worktree, on demand, never on every HEAD move. Include desktop/phone and realistic transport sizes. Check concurrent script executors before edits; reuse suitable components without merging unrelated concerns.",
-          "source": "card skill-build-scope-draft"
-        },
-        {
-          "id": "build-implement-the-real-behaviour-with-typed-failures",
-          "title": "build: implement the real behaviour with typed failures",
-          "body": "Put behaviour in production modules, not only cfg(test) substitutes. Bring whole touched packages to ecosystem practice and fix newly exposed defects.\n\nUse thiserror in libraries, anyhow at binary edges, contextual typed variants; no string branching or swallowed errors without why. Keep concurrency bounded/cancellable, drop cleanup explicit, HTTP timeout and connect_timeout. A wait or hold that can stop every agent session's work has a time limit, and a test of that limit. An operator's console command may be added to lift it, never instead of the limit. A service that keeps state across a restart has a test that lists each state its own code can leave at a restart and walks each one. Choose the smallest complete concrete design; traits only at real seams. Missing/unparseable guard input fails loud, not empty-success or guessed fallback.",
-          "source": "card skill-build-code-draft"
-        },
-        {
-          "id": "build-verify-exact-dependencies-and-licence-authority",
-          "title": "build: verify exact dependencies and licence authority",
-          "body": "Pin every manifest exactly. Use the shared dependency-approval rule before additions or dependency commands.\n\nA dependency deviation requires a card with the evidence, linked from a WHY at the pin. Record the failure/security evidence, rejected alternatives and reevaluation trigger. Never downgrade silently. Manifests and lockfiles own dependency state, not a prose ledger.",
-          "source": "card skill-build-deps-draft"
-        },
-        {
-          "id": "build-preserve-declared-scratch-warm-caches-and-ownership",
-          "title": "build: preserve declared scratch, warm caches and ownership",
-          "body": "Use marker-verified declared scratch and matched toolchain; undeclared scratch fails loud, never system temp. Isolate lane targets and owned mutable test copies. Keep caches warm; do not clean/rebuild merely for safety. Targeted clean of surprising artifacts obeys active-holder checks.\n\nWait for terminal result. Use approved resource mint/release and fresh exact PID/UDID/lock checks. Preserve live/dirty/unstamped worktrees, held locks, running containers/attached volumes and live-linked evidence. No broad volume prune or `simctl delete unavailable`.\n\nPaths, slots and limits are in `.hylla/MACHINE.md`.",
-          "source": "card skill-build-resources-draft"
-        },
-        {
-          "id": "build-hand-back-proof-and-scoped-cleanup",
-          "title": "build: hand back proof and scoped cleanup",
-          "body": "Use the test skill for mutation and mapped checks. Independent judgement is the verifier's. Report survivors, counts, skips, exact failures and actual model. Surface work gets its real-app check. FE-only classification requires no Rust change.\n\nClean owned resources through approved lifecycle. Saved literal-argv components preserve shared caller authority and lost-response controls. Keep incumbent Python guards until replacement enforcement is proved.\n\nCommit on your branch, as the shared git rule allows. Hand back the commit hash, the base and the evidence on the piece's card. Shared git/approval rules govern landing and publication.",
-          "source": "card skill-build-handoff-draft"
-        },
-        {
-          "id": "build-verify-dependency-freshness",
-          "title": "build: verify dependency freshness",
-          "body": "Select the latest stable release older than 72 hours, except a named security patch. Verify the actual release/artifact, date, yank and advisory status; do not infer freshness from green CI. Held pins carry adjacent WHY and reevaluation condition.",
-          "source": "card skill-build-freshness-draft"
-        },
-        {
-          "id": "build-preserve-licence-and-attribution-constraints",
-          "title": "build: preserve licence and attribution constraints",
-          "body": "Prefer Rust and MIT/Apache dependencies with current credit; justify non-Rust. No strong copyleft in the shipped binary and no licence violation. Permitted weak copyleft is not itself a blocker; do not modify its files.",
-          "source": "card skill-build-licences-draft"
-        },
-        {
-          "id": "build-fix-owned-dependencies-at-their-source",
-          "title": "build: fix owned dependencies at their source",
-          "body": "Fix owned-package defects at the package, prove and release the fix through Orch's owned-release rule, then update Hylla's pins. Do not work around it in Hylla. Owned releases are exempt from the 72-hour wait.\n\nCheck upstream before a fork fix, adopt selectively and keep credits. Outward contributions follow shared approval.",
-          "source": "card skill-build-owned-deps-draft"
-        }
-      ]
-    },
-    {
-      "name": "test",
-      "title": "test",
-      "trigger": "Test design, execution, acceptance or test-resource cleanup.",
-      "index": "Owner: planner. Type: skill. Trigger: test design, execution, acceptance or test-resource cleanup.\n\nRequired: shared constitution and role limits; build for resources/dependencies. Use graphify to locate cross-surface consumers, then actual executable tier definitions. Source: quality/gate. Special acceptance specs remain required references, not copied wholesale.",
-      "requires": [
-        "shared"
-      ],
-      "roles": [
-        "builder"
-      ],
-      "rules": [
-        {
-          "id": "test-prove-real-boundaries-with-real-data",
-          "title": "test: prove real boundaries with real data",
-          "body": "Follow pinned ecosystem practice. Use real storage adapter/bage/data; real configured models where model semantics are tested. A stand-in belongs at a true external boundary with an actually-run real tier. Nothing Hylla builds is accepted only through its substitute.\n\nWire fixtures prove protocol/errors/timeouts, not model quality. Fixture bytes come from exact locked revisions through declared preparation/config; missing fails loud, no local-folder fallback. Preserve graph identities, relative layout and expected keys.\n\nDesign a true external boundary for stubbing: pass the dependency in, do not build it inside; give each external operation its own method, not one generic request call; add the trait only where a real and a test implementation both exist.",
-          "source": "card skill-test-boundaries-draft"
-        },
-        {
-          "id": "test-make-the-oracle-discriminate",
-          "title": "test: make the oracle discriminate",
-          "body": "Use real caller/edge inputs, absent versus malformed and meaningful partial states. Test a wrong-but-passing implementation. Prove the intended assertion, not setup failure; include an accepted control and observed guard firing.\n\nUniversal behaviour ranges over the actual producer domain with liveness. Membership expectations are independent of the implementation/query. Vary offender positions/names/grammar; use parsed/exact token boundaries, not substring coincidence. Try constructing forbidden type states before claiming impossibility. Verify actual selected/executed counts; zero selected is not a pass.\n\nTest behaviour through the public interface: a test calls what a caller calls and checks what a caller sees. An implementation-coupled test stubs one of our own modules, tests a private function, asserts call counts or call order, or checks through a side channel such as a direct SQL read; its tell is that it breaks on a refactor that kept behaviour. A tautological test computes the expected value the way the code computes it, so it passes by construction; take expected values from a known literal, a worked example or the contract.",
-          "source": "card skill-test-oracles-draft"
-        },
-        {
-          "id": "test-drive-the-loop-in-vertical-slices-at-agreed-seams",
-          "title": "test: drive the loop in vertical slices at agreed seams",
-          "body": "A seam is the public place where you observe behaviour without reaching inside. Before any test, write the seams under test on the piece's card, each with one line on what it catches and what it misses. Take them from the contract card; if it has none, propose them there and get the planner's agreement. Write no test at a seam not on the card.\n\nWork in vertical slices: one seam, one failing test, the least code that passes it, then the next. Do not write all tests first: bulk tests check imagined behaviour. Refactoring is not part of red-green: it is its own commit after green, with no behaviour change, and the unchanged tests prove it.",
-          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15"
-        },
-        {
-          "id": "test-run-the-tiers-the-change-actually-reaches",
-          "title": "test: run the tiers the change actually reaches",
-          "body": "Use one change/consumer map with transitive edges. Unknown paths run all; name each skipped tier and reason. Derive reach from the executable definitions: `.github/workflows` and xtask.\n\nFE-only first proves no Rust changed, yet reaches real app/backend/e2e. Workspace compile does not replace excluded Tauri/mobile/native, doctest, browser or separate FE projects.",
-          "source": "card skill-test-gates-draft"
-        },
-        {
-          "id": "test-preserve-fresh-g12-identity-and-audit-proof",
-          "title": "test: preserve fresh G12 identity and audit proof",
-          "body": "Use new empty dedicated current-schema state, blob/WAL/settings roots with resolved provenance, not reused/migrated dogfood state. Use deterministic hashed real fixtures and prove current prompt bodies are consumed in production. Required durable native call/result audit, tool inventory, denials/canaries and zero forbidden successful mutation remain prerequisites even if unbuilt.\n\nLegacy deletion is a separate governed operation: read its exact identity manifest, quiesce and verify paths/type/device/inode/links/size/hash and sidecars before authorized action. A previous yes never waives preflight. The governance manifest is not downloadable deletion authority.\n\nRead \"G12 fresh-dogfood acceptance\" in `docs/constitution/quality.md` and its live prerequisite records before running; this summary is not the full preflight.",
-          "source": "card skill-test-g12-draft"
-        },
-        {
-          "id": "test-own-test-state-and-clean-only-that-state",
-          "title": "test: own test state and clean only that state",
-          "body": "Own each run's ports, processes, cache/home, DOM and data; use unique scopes and restore between tests. Release only owned resources through approved lifecycle. Follow shared process safety and build resource controls.",
-          "source": "card skill-test-cleanup-draft"
-        },
-        {
-          "id": "test-run-builder-mutation-tools-and-explain-survivors",
-          "title": "test: run builder mutation tools and explain survivors",
-          "body": "Before handback, the builder runs cargo-mutants for changed Rust code or StrykerJS for changed TypeScript code. Mark every surviving mutant “test added”, “equivalent, because …” or “no test, because …”, with its reason. Write only tests that guard behaviour a person or caller relies on; never add a test just because a mutant survived, unless it is clear, obvious and not an anti-pattern. Use the isolated lane and restore mutated state.\n\nThe verifier judges the survivors. Tool limits do not become proof; report unexercised coverage. Mutation score is not a gate veto.",
-          "source": "card skill-test-mutation-draft"
-        },
-        {
-          "id": "test-use-only-allowed-capture-and-probe-surfaces",
-          "title": "test: use only allowed capture and probe surfaces",
-          "body": "No debugger attachment or host-screen capture workaround. Use allowed real-app/simulator capture and headless tools where configured. Never touch the real clipboard, user keychain/private databases or real caches to make a test pass.",
-          "source": "card skill-test-capture-draft"
-        },
-        {
-          "id": "test-use-physical-devices-only-in-an-agreed-window",
-          "title": "test: use physical devices only in an agreed window",
-          "body": "Simulator before a physical device. Physical iPhone/iPad testing needs the agreed bounded window or a specific request; touch only Hylla screens. By default an iOS change is proved by the Rust tests on the Mac and the phone-sized browser specs. Use the simulator for a change to a native plugin or the Keychain. Check the iPad simulator for a layout change and before each TestFlight upload.",
-          "source": "card skill-test-devices-draft"
-        },
-        {
-          "id": "test-end-identified-throwaway-sessions",
-          "title": "test: end identified throwaway sessions",
-          "body": "When a test ends, end its identified throwaway Claude sessions and delete their identified transcripts through authorized lifecycle cleanup. Never guess identity or touch real user sessions. Follow shared stable/process safety.",
-          "source": "card skill-test-sessions-draft"
-        },
-        {
-          "id": "test-preserve-exact-tree-preflight-and-verdict",
-          "title": "test: preserve exact-tree preflight and verdict",
-          "body": "Reuse a stamp only for its exact clean tree and resolved inputs. Only GATE_RESULT: PASS plus exit 0 passes; no pipeline/trailing-command laundering. Own the run through its terminal result.\n\nThe light local gate and the full local e2e before the PR are separate required checkpoints. Hosted checks are a third only while hosted CI is on.",
-          "source": "card skill-test-preflight-draft"
-        },
-        {
-          "id": "test-report-skips-and-measurement-limits-honestly",
-          "title": "test: report skips and measurement limits honestly",
-          "body": "Unable to run means SKIP, not PASS. Required real prerequisites fail when missing. Report actual counts, logs and omitted coverage. Report binary size without a size veto; unused or duplicate dependencies require recorded reasons.\n\nUntil MVP (card order-mvp-edge-cases-never-block-2026-11-04), a rare-edge test is turned off only as a declared skip with the reason \"turn back on and fix once the feature is built; card <key>\": Rust `#[ignore = \"…\"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. It counts as SKIP, never PASS. Some tiers fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL fail a skip. There, stop and tell your orch; never bypass the tier. If the fix needs a cut, you and your orch bring it to the developer on your Q card. Never turn off a foundation test or a test of normal core behaviour. Never hide an unlikely race by raising a timeout. Run the mapped tier and show the gate stays green.",
-          "source": "card skill-test-skip-draft"
-        },
-        {
-          "id": "test-a-name-filter-matches-names-not-files",
-          "title": "test: a name filter matches names, not files",
-          "body": "A name filter matches test names, not files. To run a test file, name it with `--test <file>`, and say in the ready call which form ran and how many tests.",
-          "source": "developer, yes on card q-retro-fable4-2026-11-19-two-proposals, question retro.1"
-        }
-      ]
-    }
-  ]
+  "skills": []
 }
