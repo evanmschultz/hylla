@@ -40,7 +40,7 @@ the goal.
 **diagnosing-bugs: raise the rate of a flaky bug.**
 Do not wait for a clean repro. Run the trigger many times, in parallel, under stress; narrow the
 timing window; add tagged sleeps. 50% is debuggable; 1% is not. A repeated cargo or e2e run is a
-heavy run, sent the way `.hylla/MACHINE.md` says.
+heavy run, sent the way AGENTS.md "This Mac: build folders and heavy runs" says.
 
 **diagnosing-bugs: say so when no loop is possible.**
 Stop. List what you tried on the card. Ask the developer on a `Q:` card for one of: access to the
