@@ -348,7 +348,7 @@ pub struct CommitDate {
     pub committed: i64,
 }
 
-/// What [`CorrectedDates`] keeps for each commit it has dated.
+/// What [`CommitDates`] keeps for each commit it has dated.
 #[derive(Debug, Clone, Copy)]
 struct Dated {
     corrected: i64,
@@ -365,28 +365,107 @@ struct Pending {
     next: usize,
 }
 
-/// Corrected commit dates over one repository, memoised: each commit is
-/// read once however many descendants ask for it. The walk keeps its own
-/// stack, so a deep history costs heap, never the thread's stack.
+/// Corrected commit dates over one opened repository, memoised: each commit
+/// is read once however many descendants, or later questions, ask for it.
+/// Open one to date many commits; the free functions each open their own.
+/// The walk keeps its own stack, so a deep history costs heap, never the
+/// thread's stack.
 ///
-/// Parents are read from each commit object as written. gix applies
-/// `refs/replace/` only when it finds `core.useReplaceRefs` set, and the
-/// hardened open admits no repository-local config, so no replacement
-/// applies; gix never reads `info/grafts`. A test holds both.
-struct CorrectedDates<'r> {
-    repo: &'r gix::Repository,
+/// Parents are read from each commit object as written. The hardened open
+/// admits no repository-local config, so no `refs/replace/` replacement
+/// applies whether `core.useReplaceRefs` is absent or set; gix never reads
+/// `info/grafts`. Tests hold each.
+pub struct CommitDates {
+    repo: gix::Repository,
     memo: std::collections::HashMap<gix::ObjectId, Dated>,
     /// Commit objects read so far.
     reads: usize,
+    /// First-parent steps [`Self::is_on_first_parent_line`] has taken.
+    line_steps: usize,
 }
 
-impl<'r> CorrectedDates<'r> {
-    fn new(repo: &'r gix::Repository) -> Self {
-        Self {
-            repo,
+impl std::fmt::Debug for CommitDates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommitDates")
+            .field("dated", &self.memo.len())
+            .field("reads", &self.reads)
+            .field("line_steps", &self.line_steps)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CommitDates {
+    /// Opens `repo_root` as [`open_worktree`] opens it, refused when
+    /// shallow: a cut history gives a wrong date.
+    ///
+    /// # Errors
+    /// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root.
+    pub fn open(repo_root: &Utf8Path) -> Result<Self, GitError> {
+        Ok(Self {
+            repo: open_full_history(repo_root)?,
             memo: std::collections::HashMap::new(),
             reads: 0,
+            line_steps: 0,
+        })
+    }
+
+    /// The corrected commit date of `rev`: see [`corrected_commit_date`].
+    ///
+    /// # Errors
+    /// [`GitError::CommitTime`] when a committer time cannot be read as i64
+    /// seconds or a date overflows; [`GitError::Command`] for an unknown
+    /// `rev` or an unreadable commit.
+    pub fn corrected(&mut self, rev: &str) -> Result<i64, GitError> {
+        let id = resolve_commit(&self.repo, rev)?;
+        Ok(self.date(id)?.corrected)
+    }
+
+    /// Every commit on the first-parent line of `tip`, oldest first: see
+    /// [`first_parent_dates`].
+    ///
+    /// # Errors
+    /// As [`Self::corrected`].
+    pub fn first_parent_dates(&mut self, tip: &str) -> Result<Vec<CommitDate>, GitError> {
+        let mut next = Some(resolve_commit(&self.repo, tip)?);
+        let mut line = Vec::new();
+        while let Some(id) = next {
+            let dated = self.date(id)?;
+            line.push(CommitDate {
+                hash: id.to_string(),
+                corrected: dated.corrected,
+                committed: dated.committed,
+            });
+            next = dated.first_parent;
         }
+        line.reverse();
+        Ok(line)
+    }
+
+    /// Whether `commit` is on the first-parent line of `tip`, `tip` itself
+    /// included.
+    ///
+    /// Corrected dates rise strictly along the line, so the walk down from
+    /// `tip` stops at the first commit that is not `commit` and is dated at
+    /// or below it: every commit past that one is dated lower still.
+    ///
+    /// # Errors
+    /// As [`Self::corrected`], for either rev.
+    pub fn is_on_first_parent_line(&mut self, tip: &str, commit: &str) -> Result<bool, GitError> {
+        let wanted = resolve_commit(&self.repo, commit)?;
+        let mut next = Some(resolve_commit(&self.repo, tip)?);
+        let target = self.date(wanted)?.corrected;
+        while let Some(id) = next {
+            if id == wanted {
+                return Ok(true);
+            }
+            self.line_steps += 1;
+            let dated = self.date(id)?;
+            if dated.corrected <= target {
+                return Ok(false);
+            }
+            next = dated.first_parent;
+        }
+        Ok(false)
     }
 
     /// The raw committer time and the parents of `id`, in their written order.
@@ -507,9 +586,7 @@ fn resolve_commit(repo: &gix::Repository, rev: &str) -> Result<gix::ObjectId, Gi
 /// seconds or a date overflows; [`GitError::Command`] for an unknown `rev`
 /// or an unreadable commit.
 pub fn corrected_commit_date(repo_root: &Utf8Path, rev: &str) -> Result<i64, GitError> {
-    let repo = open_full_history(repo_root)?;
-    let tip = resolve_commit(&repo, rev)?;
-    Ok(CorrectedDates::new(&repo).date(tip)?.corrected)
+    CommitDates::open(repo_root)?.corrected(rev)
 }
 
 /// Every commit on the first-parent line of `rev`, oldest first, with its
@@ -519,51 +596,21 @@ pub fn corrected_commit_date(repo_root: &Utf8Path, rev: &str) -> Result<i64, Git
 /// # Errors
 /// As [`corrected_commit_date`].
 pub fn first_parent_dates(repo_root: &Utf8Path, rev: &str) -> Result<Vec<CommitDate>, GitError> {
-    let repo = open_full_history(repo_root)?;
-    let tip = resolve_commit(&repo, rev)?;
-    let mut dates = CorrectedDates::new(&repo);
-    let mut line = Vec::new();
-    let mut next = Some(tip);
-    while let Some(id) = next {
-        let dated = dates.date(id)?;
-        line.push(CommitDate {
-            hash: id.to_string(),
-            corrected: dated.corrected,
-            committed: dated.committed,
-        });
-        next = dated.first_parent;
-    }
-    line.reverse();
-    Ok(line)
+    CommitDates::open(repo_root)?.first_parent_dates(rev)
 }
 
 /// Whether `commit` is on the first-parent line of `tip`, `tip` itself
-/// included. Parents are read as [`corrected_commit_date`] reads them.
+/// included: see [`CommitDates::is_on_first_parent_line`]. It dates both
+/// revs, so it reads the history below `tip`.
 ///
 /// # Errors
-/// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root;
-/// [`GitError::Command`] when either rev is unknown or a commit is unreadable.
+/// As [`corrected_commit_date`], for either rev.
 pub fn is_on_first_parent_line(
     repo_root: &Utf8Path,
     tip: &str,
     commit: &str,
 ) -> Result<bool, GitError> {
-    let repo = open_full_history(repo_root)?;
-    let wanted = resolve_commit(&repo, commit)?;
-    let mut next = Some(resolve_commit(&repo, tip)?);
-    while let Some(id) = next {
-        if id == wanted {
-            return Ok(true);
-        }
-        next = repo
-            .find_commit(id)
-            .map_err(|e| op_failed(format!("read commit {id}"), e))?
-            .decode()
-            .map_err(|e| op_failed(format!("decode commit {id}"), e))?
-            .parents()
-            .next();
-    }
-    Ok(false)
+    CommitDates::open(repo_root)?.is_on_first_parent_line(tip, commit)
 }
 
 /// What `HEAD` names in a work tree. Ingest compares it against the declared
@@ -1390,8 +1437,7 @@ mod tests {
         let alone: Vec<i64> = all.iter().map(|id| corrected(&root, *id)).collect();
         assert_eq!(alone, vec![1_000, 1_001, 5_000, 1_002, 5_001, 5_002, 5_003]);
 
-        let opened = open_full_history(&root).expect("open");
-        let mut tip_first = CorrectedDates::new(&opened);
+        let mut tip_first = CommitDates::open(&root).expect("open");
         let mut asked: Vec<i64> = all
             .iter()
             .rev()
@@ -1400,7 +1446,7 @@ mod tests {
         asked.reverse();
         assert_eq!(asked, alone, "asked tip first, after other commits");
 
-        let mut root_first = CorrectedDates::new(&opened);
+        let mut root_first = CommitDates::open(&root).expect("open");
         let asked: Vec<i64> = all
             .iter()
             .map(|id| root_first.date(*id).expect("date").corrected)
@@ -1454,6 +1500,86 @@ mod tests {
         assert!(on(merge, base));
         assert!(!on(merge, side), "a merged side is not on the line");
         assert!(!on(main, merge), "a descendant is not on the line");
+    }
+
+    /// Corrected dates rise strictly along a line, so the check stops at the
+    /// first line commit dated at or below the one asked about, however long
+    /// the line below it is.
+    #[test]
+    fn is_on_first_parent_line_stops_at_the_first_commit_dated_at_or_below() {
+        const LENGTH: usize = 1_000;
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let mut line = vec![commit_at(&repo, 1_000, &[])];
+        for i in 1..LENGTH {
+            let seconds = 1_000 + i64::try_from(i).expect("fits");
+            line.push(commit_at(&repo, seconds, &[line[i - 1]]));
+        }
+        let tip = line[LENGTH - 1].to_string();
+        // Off the line, branched four commits below the tip: dated one past
+        // its parent, so equal to the next line commit's date.
+        let side = commit_at(&repo, 0, &[line[LENGTH - 5]]);
+
+        let mut dates = CommitDates::open(&root).expect("open");
+        assert!(
+            !dates
+                .is_on_first_parent_line(&tip, &side.to_string())
+                .expect("check")
+        );
+        assert_eq!(
+            dates.line_steps, 4,
+            "the walk stops at the line commit dated equal to the side, not at the root"
+        );
+
+        let mut dates = CommitDates::open(&root).expect("open");
+        let deep = line[10].to_string();
+        assert!(dates.is_on_first_parent_line(&tip, &deep).expect("check"));
+        assert_eq!(
+            dates.line_steps,
+            LENGTH - 11,
+            "a commit on the line ends the walk"
+        );
+    }
+
+    /// The measure of the handle: dating every commit of a history one by
+    /// one through one handle reads each commit once in all, where a fresh
+    /// open per commit reads each commit's whole ancestry again.
+    #[test]
+    fn one_handle_dates_many_commits_with_one_read_per_commit() {
+        const LENGTH: usize = 300;
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let (tangled, _) = tangled_history(&repo);
+        let mut all = tangled.clone();
+        let mut tip = *tangled.last().expect("a history");
+        for i in 0..LENGTH {
+            tip = commit_at(&repo, 2_000 + i64::try_from(i).expect("fits"), &[tip]);
+            all.push(tip);
+        }
+
+        let mut batch = CommitDates::open(&root).expect("open");
+        let batched: Vec<i64> = all
+            .iter()
+            .map(|id| batch.corrected(&id.to_string()).expect("date"))
+            .collect();
+        assert_eq!(batch.reads, all.len(), "each commit is read once in all");
+
+        let mut fresh_reads = 0;
+        let alone: Vec<i64> = all
+            .iter()
+            .map(|id| {
+                let mut once = CommitDates::open(&root).expect("open");
+                let date = once.corrected(&id.to_string()).expect("date");
+                fresh_reads += once.reads;
+                date
+            })
+            .collect();
+        assert_eq!(batched, alone, "the handle dates as a fresh open does");
+        // The tangled history's seven commits have 1, 2, 2, 3, 5, 6, 7
+        // ancestors (themselves included); each line commit after it adds one.
+        let tangled_reads = 1 + 2 + 2 + 3 + 5 + 6 + 7;
+        let line_reads: usize = (1..=LENGTH).map(|i| 7 + i).sum();
+        assert_eq!(fresh_reads, tangled_reads + line_reads);
     }
 
     #[test]
@@ -1648,8 +1774,7 @@ mod tests {
         let (corrected, reads) = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(move || {
-                let opened = open_full_history(&worker_root).expect("open");
-                let mut dates = CorrectedDates::new(&opened);
+                let mut dates = CommitDates::open(&worker_root).expect("open");
                 let corrected = dates.date(tip).expect("date").corrected;
                 (corrected, dates.reads)
             })
