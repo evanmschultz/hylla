@@ -10,7 +10,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
-use hylla_config::{Cascade, DATA_DIR_VAR, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
+use hylla_config::{
+    Cascade, DATA_DIR_VAR, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs,
+};
 use hylla_harness::GateProgram;
 use hylla_model::{
     ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
@@ -18,7 +20,11 @@ use hylla_model::{
 use hylla_runtime::board_connection::{
     BoardConnection, BoardConnectionError, BoardConnectionRequest, mint_board_connection,
 };
-use hylla_settings::{SettingsDb, ShortId};
+use hylla_runtime::{
+    DrawAgent, DrawnAgent, MintSaved, MintSavedError, RecordLeft, SavedConnection, board_admission,
+    draw_agent, mint_saved,
+};
+use hylla_settings::{AgentState, SettingsDb, ShortId};
 use hylla_work::{Author, NewWorkNode, WorkGraph, WorkNodeKind};
 use serde_json::{Value, json};
 
@@ -37,8 +43,9 @@ const SERVER: &str = "hylla_board";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 19] = [
+const BUILDER: [&str; 21] = [
     "hylla_assignment_report",
+    "hylla_board_agents",
     "hylla_board_available",
     "hylla_board_columns",
     "hylla_board_entry_get",
@@ -57,12 +64,13 @@ const BUILDER: [&str; 19] = [
     "hylla_card_history",
     "hylla_card_move",
     "hylla_card_outline",
+    "hylla_question_ask",
 ];
 
-/// Every tool the shipped `board-agent` ceiling keeps: the builder set and the two question
-/// tools.
-const BOARD_AGENT: [&str; 21] = [
+/// Every tool the shipped `board-agent` ceiling keeps: the builder set and the answer tool.
+const BOARD_AGENT: [&str; 22] = [
     "hylla_assignment_report",
+    "hylla_board_agents",
     "hylla_board_available",
     "hylla_board_columns",
     "hylla_board_entry_get",
@@ -82,6 +90,27 @@ const BOARD_AGENT: [&str; 21] = [
     "hylla_card_move",
     "hylla_card_outline",
     "hylla_question_answer",
+    "hylla_question_ask",
+];
+
+/// The agent types Hylla ships, by name.
+const SHIPPED_TYPES: [&str; 5] = ["builder", "orch", "planner", "researcher", "verifier"];
+
+/// What every shipped type's limit keeps: every card and board read, a comment, a new card and a
+/// question to the developer. The queue reads are the orch's alone.
+const EVERY_TYPE_KEEPS: [&str; 13] = [
+    "hylla_board_columns",
+    "hylla_board_entry_get",
+    "hylla_board_get",
+    "hylla_board_next",
+    "hylla_board_pending",
+    "hylla_board_search",
+    "hylla_card_children",
+    "hylla_card_comment",
+    "hylla_card_create",
+    "hylla_card_get",
+    "hylla_card_history",
+    "hylla_card_outline",
     "hylla_question_ask",
 ];
 
@@ -187,6 +216,22 @@ impl Fixture {
             .join(format!("agent-{short_id}"))
     }
 
+    /// The data dirs of this fixture's data root.
+    fn dirs(&self) -> DataDirs {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(std::iter::once((
+            DATA_DIR_VAR.to_owned(),
+            self.data_dir().to_str().expect("utf8").to_owned(),
+        ))));
+        resolve_data_dirs(&cascade, None).expect("data dirs")
+    }
+
+    /// The built `hylla`, which is both the gate and the serve.
+    fn program() -> GateProgram {
+        GateProgram::new(Utf8PathBuf::from(env!("CARGO_BIN_EXE_hylla")))
+            .expect("an absolute program")
+    }
+
     /// Mints the connection for `type_id` as `name`, short id `short_id`, through the core.
     async fn mint(
         &self,
@@ -195,15 +240,9 @@ impl Fixture {
         name: &str,
         short_id: &str,
     ) -> Result<BoardConnection, BoardConnectionError> {
-        let mut cascade = Cascade::new();
-        cascade.push(Layer::from_pairs(std::iter::once((
-            DATA_DIR_VAR.to_owned(),
-            self.data_dir().to_str().expect("utf8").to_owned(),
-        ))));
-        let dirs = resolve_data_dirs(&cascade, None).expect("data dirs");
+        let dirs = self.dirs();
         let short_id = ShortId::parse(short_id).expect("a short id");
-        let program = GateProgram::new(Utf8PathBuf::from(env!("CARGO_BIN_EXE_hylla")))
-            .expect("an absolute program");
+        let program = Self::program();
         mint_board_connection(&BoardConnectionRequest {
             settings,
             dirs: &dirs,
@@ -216,6 +255,55 @@ impl Fixture {
         })
         .await
     }
+
+    /// Draws and saves an agent of `type_id` as starting: under `name` when given, else by the
+    /// type's rule. Its start folder is made under this fixture's root.
+    async fn draw(&self, settings: &SettingsDb, type_id: &str, name: Option<&str>) -> DrawnAgent {
+        let start = self.dir.path().join("start");
+        std::fs::create_dir_all(&start).expect("the start folder");
+        draw_agent(DrawAgent {
+            settings: settings.clone(),
+            admission: board_admission(&self.dirs()).expect("the sessions folder"),
+            type_id: type_id.to_owned(),
+            name: name.map(str::to_owned),
+            terminal: None,
+            start_folder: start.to_str().expect("utf8").to_owned(),
+            hylla_made_start_folder: false,
+            working_folder: None,
+            started_at: std::time::SystemTime::now(),
+            host: None,
+        })
+        .await
+        .expect("a saved start")
+    }
+
+    /// Mints the board entry of the saved start `short_id` through the core.
+    async fn mint_saved(
+        &self,
+        settings: &SettingsDb,
+        short_id: &ShortId,
+    ) -> Result<SavedConnection, MintSavedError> {
+        let dirs = self.dirs();
+        let program = Self::program();
+        mint_saved(MintSaved {
+            settings,
+            dirs: &dirs,
+            short_id,
+            program: &program,
+            server_name: SERVER,
+            probe_timeout: Duration::from_secs(30),
+        })
+        .await
+    }
+}
+
+/// The state of the record kept under `short_id`; `None` when no record has it.
+async fn record_state(settings: &SettingsDb, short_id: &ShortId) -> Option<AgentState> {
+    settings
+        .agent_record_get(short_id)
+        .await
+        .expect("the record read")
+        .map(|record| record.state)
 }
 
 /// A stored agent type over the ceiling `limit`; answers its id.
@@ -232,6 +320,7 @@ async fn stored_type(settings: &SettingsDb, name: &str, limit: &str) -> String {
         working_folder_rule: "a lent checkout".to_owned(),
         when_cut_off: hylla_settings::WhenCutOff::Offer,
         fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
     };
     settings
         .agent_type_upsert(None, &declared.stated())
@@ -468,9 +557,16 @@ async fn a_type_the_mint_cannot_serve_leaves_no_run_or_identity() {
         matches!(err, BoardConnectionError::UnknownAgentType { .. }),
         "{err:?}"
     );
-    let researcher = stored_type(&settings, "conn-researcher", "researcher").await;
+    settings
+        .lagom_policy_set(
+            "conn-corpus",
+            r#"{"lagom_policy":1,"default_presence":"drop","tools":{"hylla_search":{"presence":"keep"}}}"#,
+        )
+        .await
+        .expect("a ceiling keeping a corpus tool");
+    let corpus = stored_type(&settings, "conn-corpus", "conn-corpus").await;
     let err = fixture
-        .mint(&settings, &researcher, "researcher-un", "dddddd")
+        .mint(&settings, &corpus, "corpus-un", "dddddd")
         .await
         .expect_err("a corpus type");
     assert!(
@@ -480,7 +576,7 @@ async fn a_type_the_mint_cannot_serve_leaves_no_run_or_identity() {
         ),
         "{err:?}"
     );
-    for (short_id, name) in [("cccccc", "builder-un"), ("dddddd", "researcher-un")] {
+    for (short_id, name) in [("cccccc", "builder-un"), ("dddddd", "corpus-un")] {
         assert!(
             !fixture.run_folder(short_id).exists(),
             "{name}: no run folder is left"
@@ -532,12 +628,13 @@ async fn a_run_folder_made_before_is_refused_and_kept() {
     );
 }
 
-/// Until slice 2: a name an agent record holds is refused by this mint as by every claim, and
-/// no run folder or identity is made. Fails when the mint takes only the name's lock, which a
-/// record does not hold. Unix only, as the claim proves a record's folder only there.
+/// A name an agent record holds is minted: a record is metadata, which the mint's claim does
+/// not read. The run folder is made and the identity bound, and the record still holds its
+/// name. Fails when the mint reads the agent records. Unix only, as the claim proves its folder
+/// only there.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_name_an_agent_record_holds_is_refused_until_slice_2() {
+async fn a_name_an_agent_record_holds_is_minted() {
     const NAME: &str = "builder-held";
     let fixture = Fixture::new().await;
     let settings = fixture.settings().await;
@@ -556,27 +653,329 @@ async fn a_name_an_agent_record_holds_is_refused_until_slice_2() {
         })
         .await
         .expect("an agent holds the name");
-    let err = fixture
+    let connection = fixture
         .mint(&settings, &type_id, NAME, "ffffff")
         .await
-        .expect_err("a held name");
+        .expect("a record refuses no mint");
+    assert_eq!(connection.name, NAME);
     assert!(
-        matches!(
-            err,
-            BoardConnectionError::Claim(hylla_settings::BoardNameClaimError::HeldByRecord { .. })
-        ),
-        "{err:?}"
-    );
-    assert!(
-        !fixture.run_folder("ffffff").exists(),
-        "no run folder is left"
+        fixture.run_folder("ffffff").is_dir(),
+        "the run folder is kept"
     );
     assert!(
         settings
             .board_identity(NAME)
             .await
             .expect("identity")
-            .is_none(),
-        "no identity is bound"
+            .is_some(),
+        "the identity is bound"
     );
+    assert!(
+        settings
+            .agent_record_holding_name(NAME)
+            .await
+            .expect("records")
+            .is_some(),
+        "the record still holds its name"
+    );
+}
+
+/// One launch: a drawn start's entry is minted from its saved record. The run folder is named
+/// by the record's short id, the entry binds the record's name, and the record stays starting.
+///
+/// Red: in `mint_saved` in `crates/hylla-runtime/src/board_connection.rs`, the line
+/// `        name: &agent.name,` becomes `        name: "other",`.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_launch_mints_the_entry_of_the_saved_name_and_short_id() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-builder", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, None).await;
+    let saved = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect("an entry");
+    assert_eq!(saved.short_id, drawn.short_id);
+    assert_eq!(saved.name, drawn.name);
+    assert_eq!(saved.type_id, type_id);
+    assert_eq!(saved.start_folder, fixture.dir.path().join("start"));
+    assert_eq!(saved.working_folder, None);
+    assert_eq!(saved.connection.name, drawn.name);
+    let folder = fixture.run_folder(drawn.short_id.as_str());
+    assert_eq!(saved.connection.run.root().as_std_path(), folder);
+    assert_eq!(
+        saved.connection.config_path,
+        folder.join("claude").join("board.json")
+    );
+    let args = strings(&entry_of(&saved.connection)["args"]);
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "--board-channel" && pair[1] == drawn.name),
+        "the entry binds the saved name: {args:?}"
+    );
+    assert_eq!(
+        record_state(&settings, &drawn.short_id).await,
+        Some(AgentState::Starting)
+    );
+}
+
+/// A mint that refuses removes the saved record and leaves no run folder. The name given is
+/// the person's, which the mint refuses before its probe.
+///
+/// Red: in `mint_saved`, inside the `else` of the failed mint, the line
+/// `                remove_saved(ask.settings, &agent.short_id).await` becomes
+/// `                RecordLeft::LeftAsFound`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_mint_removes_the_saved_record() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-person", "builder").await;
+    let drawn = fixture
+        .draw(&settings, &type_id, Some(hylla_work::DEVELOPER))
+        .await;
+    let err = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect_err("the person's name");
+    assert!(
+        matches!(
+            &err,
+            MintSavedError::Mint {
+                source: BoardConnectionError::Person { .. },
+                record: RecordLeft::Removed,
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(record_state(&settings, &drawn.short_id).await, None);
+    assert!(
+        !fixture.run_folder(drawn.short_id.as_str()).exists(),
+        "no run folder is left"
+    );
+}
+
+/// A record that is living already is refused, and nothing is minted or removed.
+///
+/// Red: in `mint_saved`, the line `    if record.state != AgentState::Starting {` becomes
+/// `    if false {`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mint_for_a_living_record_is_refused() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-living", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, None).await;
+    settings
+        .agent_record_mark_living(&drawn.short_id)
+        .await
+        .expect("living");
+    let err = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect_err("a living record");
+    assert!(
+        matches!(
+            &err,
+            MintSavedError::NotStarting {
+                state: AgentState::Living,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(
+        !fixture.run_folder(drawn.short_id.as_str()).exists(),
+        "nothing is minted"
+    );
+    assert_eq!(
+        record_state(&settings, &drawn.short_id).await,
+        Some(AgentState::Living)
+    );
+}
+
+/// A second mint of one saved start finds the first's run folder, and leaves the record and
+/// that folder as found: they belong to the launch already running.
+///
+/// Red: in `mint_saved`, the line `                RecordLeft::LeftAsFound` becomes
+/// `                remove_saved(ask.settings, &agent.short_id).await`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_mint_of_one_saved_start_leaves_the_record() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-twice", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, None).await;
+    let first = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect("the first entry");
+    let err = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect_err("a second mint");
+    assert!(
+        matches!(
+            &err,
+            MintSavedError::Mint {
+                source: BoardConnectionError::RunDir(
+                    hylla_harness::RunDirError::RunDirExists { .. }
+                ),
+                record: RecordLeft::LeftAsFound,
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        record_state(&settings, &drawn.short_id).await,
+        Some(AgentState::Starting)
+    );
+    assert!(
+        first.connection.config_path.exists(),
+        "the first entry is kept"
+    );
+}
+
+/// A name a live session holds after the draw is refused as already connected, and the saved
+/// record is removed.
+///
+/// Red: in `mint_saved`, the line `BoardConnectionError::RunDir(RunDirError::RunDirExists { .. })`
+/// gets ` | BoardConnectionError::Claim(_)` at its end, so a held name is left as found.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_name_is_refused_already_connected() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "saved-held", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, None).await;
+    let sessions = fixture.dirs().board_sessions().path.into_std_path_buf();
+    let held = hylla_settings::claim_board_name(&sessions, &drawn.name).expect("a live session");
+    let err = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .expect_err("a held name");
+    assert!(
+        matches!(
+            &err,
+            MintSavedError::Mint {
+                source: BoardConnectionError::Claim(
+                    hylla_settings::BoardNameClaimError::Taken { .. }
+                ),
+                record: RecordLeft::Removed,
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(
+        err.to_string().contains("is already connected"),
+        "the words say so: {err}"
+    );
+    assert_eq!(record_state(&settings, &drawn.short_id).await, None);
+    drop(held);
+}
+
+/// The settings of `fixture` with the shipped start rows and agent types seeded.
+async fn shipped_settings(fixture: &Fixture) -> SettingsDb {
+    let settings = fixture.settings().await;
+    settings
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    settings
+        .seed_default_agent_types()
+        .await
+        .expect("the shipped agent types");
+    settings
+}
+
+/// The id of the stored agent type `name`.
+async fn type_id_of(settings: &SettingsDb, name: &str) -> String {
+    settings
+        .agent_type_get_by_name(name)
+        .await
+        .expect("the type read")
+        .unwrap_or_else(|| panic!("the shipped type {name}"))
+        .id
+}
+
+/// Each type Hylla ships launches: a draw saves its start, and the mint makes its board
+/// connection over its shipped limit with no corpus refusal. The connection offers every board
+/// read, a comment, a new card and a question, and nothing its limit drops. No agent program
+/// starts: the session is this test's own.
+///
+/// Red: in `seed/lagom_policies.json`, add `"hylla_search": { "presence": "keep" }` to the tools
+/// of the `researcher` limit, so its mint is refused as a corpus type.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_shipped_type_launches_with_its_board_connection() {
+    let fixture = Fixture::new().await;
+    let settings = shipped_settings(&fixture).await;
+    let ceilings = hylla_settings::shipped_lagom_policies().expect("the shipped ceilings");
+    for name in SHIPPED_TYPES {
+        let type_id = type_id_of(&settings, name).await;
+        let limit = settings
+            .agent_type_get(&type_id)
+            .await
+            .expect("the type read")
+            .expect("the type")
+            .declaration
+            .lagom_limit;
+        let drawn = fixture.draw(&settings, &type_id, None).await;
+        let saved = fixture
+            .mint_saved(&settings, &drawn.short_id)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let offered = offered(&entry_of(&saved.connection));
+        let ceiling = ceilings
+            .iter()
+            .find(|c| c.name == limit)
+            .unwrap_or_else(|| panic!("{name}: the limit {limit} ships"));
+        let document = serde_json::to_value(&ceiling.policy).expect("a policy serializes");
+        let kept: Vec<&str> = document["tools"]
+            .as_object()
+            .expect("tools")
+            .iter()
+            .filter(|(_, tool)| tool["presence"] == "keep")
+            .map(|(tool, _)| tool.as_str())
+            .collect();
+        for tool in EVERY_TYPE_KEEPS {
+            assert!(
+                offered.iter().any(|o| o == tool),
+                "{name} is offered {tool}: {offered:?}"
+            );
+        }
+        for tool in &offered {
+            assert!(
+                kept.contains(&tool.as_str()),
+                "{name} is offered {tool}, which its limit {limit} drops"
+            );
+        }
+    }
+}
+
+/// The shipped orch type names its agents `{type}{n}`: the first orch drawn is `orch1`, and a
+/// second drawn while the first is starting is `orch2`. A builder draws as before. This is a
+/// draw and saves the starts; it makes no connection.
+///
+/// Red: in `seed/agent_types.json`, set the orch's `"naming_rule"` back to `"{type}"`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shipped_orch_draws_orch1_then_orch2() {
+    let fixture = Fixture::new().await;
+    let settings = shipped_settings(&fixture).await;
+    let orch = type_id_of(&settings, "orch").await;
+    let builder = type_id_of(&settings, "builder").await;
+    let first = fixture.draw(&settings, &orch, None).await;
+    let second = fixture.draw(&settings, &orch, None).await;
+    let built = fixture.draw(&settings, &builder, None).await;
+    assert_eq!(
+        [
+            first.name.as_str(),
+            second.name.as_str(),
+            built.name.as_str(),
+        ],
+        ["orch1", "orch2", "builder1"]
+    );
+    for drawn in [&first, &second, &built] {
+        assert_eq!(
+            record_state(&settings, &drawn.short_id).await,
+            Some(AgentState::Starting),
+            "{} is saved as starting",
+            drawn.name
+        );
+    }
 }

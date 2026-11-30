@@ -100,8 +100,8 @@ system clipboard is the person's, so a `wdio` build never writes it:
   and fails if it moved.
 
 They open a window, so they are `#[ignore]`d: a default run reports them
-SKIPPED. The local gate's `real-app-files` step runs
-`real_app_terminal_paste.rs`; no gate runs `real_app_card_text.rs`.
+SKIPPED. The local gate's `real-app` step (`cargo xtask ci-job real-app`)
+runs `real_app_terminal_paste.rs` and `real_app_card_text.rs`.
 
 - Run them with `--run-ignored only` and `HYLLA_REALAPP_BIN` set.
 - Build the tests with the same features as the binary
@@ -121,7 +121,7 @@ is the file's generic icon.
 the escaped paths it reads. One is a staged screenshot that is removed as the
 drop returns, as macOS removes it: the path typed must be the app's kept copy
 in the project's `.hylla/drops/`, holding the screenshot's bytes. It is opt-in
-the same way, and the local gate's `real-app-files` step runs it too. The drop
+the same way, and the local gate's `real-app` step runs it too. The drop
 uses a private pasteboard, so it never touches the system clipboard.
 
 ## The files tier, and the gate that runs it
@@ -151,8 +151,10 @@ its own: it takes the app's focus and windows, so beside the file specs in one
 app it broke them. `src-tauri/tests/real_app_type_look.rs` runs
 `type-look.test.ts` on an app of its own too, after seeding the cards it
 measures: it changes the window's text size as it goes. A skipped spec fails
-any of them. The local gate recipe runs all three as `real-app-files`
-(`docs/constitution/gate.md`). Hosted CI does not.
+any of them. `cargo xtask ci-job real-app` runs all three, with the rest of
+`REAL_APP_FILTER` (`xtask/src/gate_map.rs`): the local gate recipe calls it
+when the map selects the tier (`docs/constitution/gate.md`), and
+`cargo xtask ci-job nightly` calls it whatever changed. Hosted CI does not.
 
 `png.test.ts` checks the screenshot reader `type-look.test.ts` measures with.
 It needs no app, so the app's own vitest run (`vitest-app`) runs it.

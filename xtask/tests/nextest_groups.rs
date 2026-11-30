@@ -1,6 +1,8 @@
-//! The nextest limits the gate relies on (DL-771): `default` is capped and `gate` takes the whole
-//! machine, the `timing` group runs its members one at a time, and a test that starts a language
-//! server or a compile takes two slots.
+//! The nextest limits the gate relies on: `default` is capped and `gate` takes the whole
+//! machine, the `timing` and `deadline` groups each run their members one at a time, and a test
+//! that starts a language server or a compile takes two slots. `timing`, which no gate round
+//! runs, holds only the board cost and speed tests and the `hylla` program's three measures;
+//! `deadline`, which every round runs, holds the tests of behaviour with a time limit.
 //!
 //! nextest matches a filter that names a missing binary or test as nothing, with no warning, so a
 //! renamed test would leave its group silently. Each exact name these overrides carry is checked
@@ -79,28 +81,117 @@ fn missing_names(dir: &Path, filter: &str) -> Vec<String> {
     problems
 }
 
-/// The overrides of `config` that put a test in `timing` or weigh it at two slots.
+/// The overrides of `config` that put a test in `timing` or `deadline`, or weigh it at two slots.
 fn weighted(config: &toml::Value) -> Vec<String> {
     default_overrides(config)
         .into_iter()
         .filter(|o| {
-            o.get("test-group").and_then(toml::Value::as_str) == Some("timing")
-                || o.get("threads-required").and_then(toml::Value::as_integer) == Some(2)
+            matches!(
+                o.get("test-group").and_then(toml::Value::as_str),
+                Some("timing" | "deadline")
+            ) || o.get("threads-required").and_then(toml::Value::as_integer) == Some(2)
         })
         .map(|o| o["filter"].as_str().expect("a filter").to_owned())
         .collect()
 }
 
-fn timing_group(config: &toml::Value) -> Option<i64> {
+fn group_threads(config: &toml::Value, group: &str) -> Option<i64> {
     config
         .get("test-groups")?
-        .get("timing")?
+        .get(group)?
         .get("max-threads")?
         .as_integer()
 }
 
+fn timing_group(config: &toml::Value) -> Option<i64> {
+    group_threads(config, "timing")
+}
+
+/// The filters of the overrides that put a test in `group`.
+fn members(config: &toml::Value, group: &str) -> Vec<String> {
+    default_overrides(config)
+        .into_iter()
+        .filter(|o| o.get("test-group").and_then(toml::Value::as_str) == Some(group))
+        .map(|o| o["filter"].as_str().expect("a filter").to_owned())
+        .collect()
+}
+
+/// The deadline behaviours the developer kept in every round: the session daemon's open time
+/// limits, a dead daemon's typed error, the agent start deadline and stop, the land-forward retry
+/// wait, and the search that answers while work.db is held (a whole test target).
+const DEADLINE_TESTS: [&str; 6] = [
+    "a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout",
+    "a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout",
+    "a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang",
+    "agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process",
+    "agent_start::tests::a_stop_through_the_handle_ends_the_agent_and_leaves_no_process",
+    "tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared",
+];
+const DEADLINE_BINARY: &str = "board_search_held_lock";
+
+/// The `hylla` program's three measures, which leave the round with the board cost tests.
+const HYLLA_MEASURES: [&str; 3] = [
+    "ingest_mcp_measure",
+    "ingest_row_measure",
+    "serve_start_measure",
+];
+
+/// The split the developer ruled: `deadline` holds exactly the deadline behaviours and runs one at
+/// a time; `timing` holds none of them and holds the three measures. A deadline test moved back
+/// into `timing` would leave every round, and this fails.
+#[test]
+fn the_deadline_tests_are_their_own_group_and_the_measures_are_timing() {
+    let config = config(".config/nextest.toml");
+    assert_eq!(
+        group_threads(&config, "deadline"),
+        Some(1),
+        "[test-groups] deadline"
+    );
+    let deadline = members(&config, "deadline");
+    let mut tests: Vec<&str> = deadline.iter().flat_map(|f| exact(f, "test(=")).collect();
+    tests.sort_unstable();
+    let mut want = DEADLINE_TESTS.to_vec();
+    want.sort_unstable();
+    assert_eq!(tests, want, "the deadline group's tests");
+    let binaries: Vec<&str> = deadline
+        .iter()
+        .filter(|f| exact(f, "test(=").is_empty())
+        .flat_map(|f| exact(f, "binary(="))
+        .collect();
+    assert_eq!(
+        binaries,
+        [DEADLINE_BINARY],
+        "the deadline group's whole targets"
+    );
+    let timing = members(&config, "timing");
+    for filter in &timing {
+        for test in exact(filter, "test(=") {
+            assert!(
+                !DEADLINE_TESTS.contains(&test),
+                "{test} is in timing: {filter}"
+            );
+        }
+        assert!(
+            !exact(filter, "binary(=").contains(&DEADLINE_BINARY),
+            "{DEADLINE_BINARY} is in timing: {filter}"
+        );
+    }
+    let timing_binaries: Vec<&str> = timing
+        .iter()
+        .filter(|f| exact(f, "package(=") == ["hylla-cli"])
+        .flat_map(|f| exact(f, "binary(="))
+        .collect();
+    for measure in HYLLA_MEASURES {
+        assert!(
+            timing_binaries.contains(&measure),
+            "{measure} is not in timing: {timing_binaries:?}"
+        );
+    }
+}
+
 /// The root workspace: one `timing` group of one thread, at least one member, at least one
-/// two-slot override, and every exact name a member or a two-slot override carries is in the tree.
+/// two-slot override, and every exact name a member of `timing` or `deadline` or a two-slot
+/// override carries is in the tree.
 #[test]
 fn the_workspace_timing_group_runs_alone_and_names_real_tests() {
     let config = config(".config/nextest.toml");
@@ -164,7 +255,7 @@ fn threads<'a>(config: &'a toml::Value, profile: &str) -> Option<&'a toml::Value
 
 /// Every nextest config xtask runs caps `default` at 6 tests, half of the 12-core reference
 /// machine, so a run beside the gate leaves it the rest; `gate` inherits `default` and runs on
-/// every core (DL-771). A config without `gate` would refuse the gate's `--profile gate`. `ci`
+/// every core. A config without `gate` would refuse the gate's `--profile gate`. `ci`
 /// keeps every core where it is declared, as it had before the cap.
 #[test]
 fn default_is_capped_and_gate_takes_the_whole_machine_in_every_config() {
@@ -188,6 +279,8 @@ fn default_is_capped_and_gate_takes_the_whole_machine_in_every_config() {
             .as_table()
             .expect("a table")
             .keys()
+            // The root config's gate also writes the JUnit report a gate round reads.
+            .filter(|k| !(rel == ".config/nextest.toml" && k.as_str() == "junit"))
             .collect();
         assert_eq!(
             keys,

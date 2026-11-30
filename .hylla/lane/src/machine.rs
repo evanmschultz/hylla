@@ -1,0 +1,54 @@
+//! Facts about this Mac's set-up. The tool ships as a template, so each lives here once.
+
+/// Marker file, in a worktree, that makes it the gate's checkout.
+pub const GATE_MARKER: &str = ".hylla/gate-checkout";
+
+/// Folder name of the gate's one fixed checkout.
+pub const GATE_FOLDER: &str = "wt-batch3";
+
+/// The gate's volume, which holds the two files below.
+pub const GATE_VOLUME: &str = "/Volumes/HyllaGate";
+
+/// Variable that names another folder to read the two gate files from, as PATH names where the
+/// programs below are found. The tests set it to a folder of their own, so they never read this
+/// Mac's real gate. A value that is not an absolute path to an existing folder counts as a round
+/// that runs, so a mistake never merges into the gate's checkout or lands the install script.
+pub const GATE_VOLUME_VAR: &str = "LANE_GATE_VOLUME";
+
+/// File, in the gate's volume, the gate writes while its round's end-to-end job runs, and only
+/// then.
+pub const GATE_RUNNING: &str = "gate-e2e-running";
+
+/// Lock file, in the gate's volume beside the gate's build folder, whose advisory lock one whole
+/// gate round (or nightly) holds from its start to its end. The file stays after its holder ends;
+/// only a live lock counts. It must agree with xtask's `gate_checkout::CHECKOUT_RUN_LOCK` and
+/// `gate_checkout::hold_checkout`.
+pub const GATE_CHECKOUT_LOCK: &str = "gate-checkout-run.lock";
+
+/// A gate marker younger than this, in seconds, means a round runs: the gate job's 10800 s plus
+/// 3600 s.
+pub const GATE_FRESH_SECS: u64 = 14_400;
+
+/// File the worktrunk pre-start hook writes, naming the lane's build folder.
+pub const BUILD_FILE: &str = ".hylla/cargo-build.toml";
+
+/// Name prefix of every lane build folder; the rest is the worktree's folder name, lower case.
+pub const BUILD_PREFIX: &str = "hylla-build-";
+
+/// Siblings cargo makes beside a build folder for the two Tauri crates.
+pub const BUILD_SIBLINGS: [&str; 2] = ["-tauri", "-mobile"];
+
+/// lsof, named by full path so PATH cannot swap it.
+pub const LSOF: &str = "/usr/sbin/lsof";
+
+/// The worktrunk program; found on PATH, as the developer installed it.
+pub const WT: &str = "wt";
+
+/// The git program; found on PATH, as the developer installed it.
+pub const GIT: &str = "git";
+
+/// The GitHub CLI; found on PATH, as the developer installed it.
+pub const GH: &str = "gh";
+
+/// Cargo, which runs the main checkout's xtask for `lane land`'s proof; found on PATH.
+pub const CARGO: &str = "cargo";

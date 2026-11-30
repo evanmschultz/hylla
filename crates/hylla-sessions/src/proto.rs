@@ -4,6 +4,7 @@
 //! re-encoded on the way through.
 
 use std::io::{self, Read, Write};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -117,7 +118,10 @@ pub enum Tag {
     /// request that names the session, such as a dismiss, still reaches it. The
     /// daemon puts no bound of its own on this: it stays hidden while the
     /// opener's connection is open. A daemon that took sessions over at an
-    /// update lists every one at once; see [`Tag::Opened`].
+    /// update lists every one at once; see [`Tag::Opened`]. The array is sorted
+    /// by [`Listed::project`], then [`Listed::space`], each absent first and
+    /// then by its id's text, as the daemon holds no order of projects or spaces;
+    /// then by [`Listed::at`], then by [`Listed::pane`].
     Listing = 17,
     /// Daemon → client, in place of `Attached`: [`NoSession`]; an
     /// [`Tag::Attach`] named a session this daemon does not hold.
@@ -199,6 +203,16 @@ pub enum Tag {
     /// and announced, never in neither, so a client keeps one entry per
     /// `session`.
     Opened = 37,
+    /// Client → daemon, the request after `Hello`: [`AgentLaunchAsk`]; the
+    /// daemon hands it to the launch handler its host set, answers
+    /// [`Tag::AgentLaunched`] and closes. A daemon with no handler answers a
+    /// refusal coded [`NOT_HOSTED_CODE`] and starts nothing. A daemon that
+    /// predates it cannot read the tag and refuses the connection, so it
+    /// starts nothing.
+    AgentLaunch = 47,
+    /// Daemon → client, the whole answer to [`Tag::AgentLaunch`]:
+    /// [`AgentLaunchAnswer`], then the connection closes.
+    AgentLaunched = 48,
 }
 
 impl Tag {
@@ -221,6 +235,8 @@ impl Tag {
             35 => Self::Watch,
             36 => Self::Watching,
             37 => Self::Opened,
+            47 => Self::AgentLaunch,
+            48 => Self::AgentLaunched,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -473,6 +489,26 @@ pub struct Listed {
     /// ordinary terminal.
     #[serde(default)]
     pub space: Option<String>,
+    /// The project it is nested in; `None` for this computer's one project.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Its tab's id, which every shell of a split shares and no other live tab
+    /// holds: the session id of the tab's first shell, kept after that shell
+    /// goes. `None` from a daemon that keeps no places.
+    #[serde(default)]
+    pub tab: Option<String>,
+    /// Its tab's place within its project and space, counted from 0, the same
+    /// for every shell of the tab. In every listing, the tabs of one project
+    /// and space hold 0..n, with no gap and no repeat. A [`Tag::Opened`] news
+    /// is the session's place when it became news: a later close moves the
+    /// tabs behind it and sends no news, so a client takes places from a
+    /// listing.
+    #[serde(default)]
+    pub at: Option<u64>,
+    /// Its place within its tab, counted from 0, the shells of one tab holding
+    /// 0..k with no gap and no repeat.
+    #[serde(default)]
+    pub pane: Option<u64>,
     /// The device that has control of it, as [`Own`] last recorded; `None`
     /// when nobody has used it.
     #[serde(default)]
@@ -506,6 +542,96 @@ pub struct Exited {
 pub struct Refused {
     pub message: String,
 }
+
+/// Start an agent of a type in a new tab. No `Debug`: the prompt must never
+/// reach a log line or an error's words.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLaunchAsk {
+    /// The agent type's shown name, never its id.
+    pub agent_type: String,
+    /// The name the agent is known by.
+    pub name: String,
+    /// What the agent is told first.
+    pub prompt: String,
+    /// The absolute folder the agent starts in.
+    pub folder: String,
+    /// The space the tab opens in; `None` leaves the choice to the handler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    /// The start profile this launch uses in place of its type's own, by name; `None` uses
+    /// the type's. Left off the wire when `None`, so an ask without it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The model that fills the start line's `{model}` slot for this launch, before the start
+    /// profile's and the type's own. Left off the wire when `None`; the core checks its form.
+    /// No other change to the start line is part of the ask: see [`LAUNCH_EDIT_KEYS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// The keys of the start line's changes a launch ask never carries. The ask comes from the
+/// board, and a board launch may pick a start profile and a model only; a change to a word, a
+/// component or a variable stays with a person, at the command line or on the launch screen,
+/// which start their launch without this ask. An ask with one of these keys is refused with
+/// [`LAUNCH_EDIT_REFUSED_WORDS`], and nothing is started.
+pub const LAUNCH_EDIT_KEYS: [&str; 6] = ["set", "unset", "use", "word", "add", "drop"];
+
+/// The code of the refusal of an ask with a key of [`LAUNCH_EDIT_KEYS`].
+pub const LAUNCH_EDIT_REFUSED_CODE: &str = "board-launch-edit-refused";
+
+/// The words of that refusal. They name the rule and hold nothing the asker sent.
+pub const LAUNCH_EDIT_REFUSED_WORDS: &str = "a board launch may pick a start profile and a \
+     model only; a change to a word, a component or a variable stays with a person, through \
+     hylla launch or its launch screen; nothing was started";
+
+/// Whether `payload`, the body of a launch ask, is a JSON object with a key of
+/// [`LAUNCH_EDIT_KEYS`]. The parser's own words are never kept: they can quote the prompt.
+pub fn asks_a_launch_edit(payload: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(payload)
+        .is_ok_and(|keys| LAUNCH_EDIT_KEYS.iter().any(|key| keys.contains_key(*key)))
+}
+
+/// What became of an [`AgentLaunchAsk`]. It holds no prompt, so it may be
+/// logged. `words` is for a person, `code` for a program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AgentLaunchAnswer {
+    /// The launch line was typed into the new tab.
+    Typed {
+        short_id: String,
+        name: String,
+        session: String,
+        terminal: Option<u32>,
+        words: String,
+    },
+    /// The tab was opened, and whether the agent started is not known.
+    Unknown {
+        short_id: String,
+        name: String,
+        session: String,
+        words: String,
+    },
+    /// Nothing was started.
+    Refused { code: String, words: String },
+    /// The launch failed after its record was saved, and was taken back as
+    /// far as the two flags say.
+    Undone {
+        code: String,
+        words: String,
+        short_id: String,
+        record_removed: bool,
+        prompt_file_removed: bool,
+    },
+}
+
+/// How long a client waits, with nothing arriving, for the answer to a sent
+/// [`AgentLaunchAsk`]: the bound of each read, not of the whole answer. Every
+/// bound of the launch itself must add up to less.
+pub const AGENT_LAUNCH_BOUND: Duration = Duration::from_secs(60);
+
+/// The code of the refusal a daemon whose host set no launch handler answers.
+pub const NOT_HOSTED_CODE: &str = "core-not-hosted";
 
 /// The size the shell's terminal now has, in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -653,11 +779,54 @@ mod tests {
         let listed = br#"{"session":"s","pid":7,"ring_bytes":1024,"exited":null,"name":"main"}"#;
         let listed: Listed = parse(Tag::Listing, listed).unwrap();
         assert_eq!((listed.name.as_deref(), listed.space), (Some("main"), None));
+        assert_eq!(
+            (listed.project, listed.tab, listed.at, listed.pane),
+            (None, None, None, None)
+        );
 
         let attached =
             br#"{"pid":7,"created":true,"truncated":false,"replay_bytes":0,"cols":80,"rows":24}"#;
         let attached: Attached = parse(Tag::Attached, attached).unwrap();
         assert_eq!(attached.space, None);
+    }
+
+    /// It fails when a listing from a daemon that keeps places loses one on the
+    /// way through the wire, or when a client that predates places can no
+    /// longer read it.
+    #[test]
+    fn a_listed_session_carries_its_project_and_places_and_an_older_reader_still_reads_it() {
+        let listed = Listed {
+            session: "desktop-3".into(),
+            project: Some("hylla".into()),
+            space: Some("work".into()),
+            tab: Some("desktop-2".into()),
+            at: Some(4),
+            pane: Some(1),
+            ..Listed::default()
+        };
+        let sent = serde_json::to_string(&listed).unwrap();
+        for key in [
+            r#""project":"hylla""#,
+            r#""tab":"desktop-2""#,
+            r#""at":4"#,
+            r#""pane":1"#,
+        ] {
+            assert!(sent.contains(key), "{sent}");
+        }
+        let read: Listed = parse(Tag::Listing, sent.as_bytes()).unwrap();
+        assert_eq!(read, listed);
+
+        /// A listed session as a client that predates places declares it.
+        #[derive(Deserialize)]
+        struct Older {
+            session: String,
+            space: Option<String>,
+        }
+        let older: Older = serde_json::from_str(&sent).unwrap();
+        assert_eq!(
+            (older.session.as_str(), older.space.as_deref()),
+            ("desktop-3", Some("work"))
+        );
     }
 
     /// It fails when the space or the name is lost on the way through the
@@ -690,6 +859,134 @@ mod tests {
             (35, 36, 37)
         );
         assert_eq!(Tag::from_byte(38), None);
+    }
+
+    /// It fails when a tag of the launch is not read back as itself, when one
+    /// takes a byte another tag already has, or when the first byte after
+    /// them is read as a tag.
+    #[test]
+    fn the_launch_tags_read_back_and_the_first_free_byte_is_not_a_tag() {
+        let tags = [Tag::AgentLaunch, Tag::AgentLaunched];
+        for tag in tags {
+            assert_eq!(Tag::from_byte(tag as u8), Some(tag));
+        }
+        assert_eq!(tags.map(|tag| tag as u8), [47, 48]);
+        assert_eq!(Tag::from_byte(49), None);
+    }
+
+    /// It fails when an ask loses or swaps a field on the way through the
+    /// wire, when no space is written as a key, when an ask without a space
+    /// does not read, or when an unknown key is read rather than refused.
+    #[test]
+    fn a_launch_ask_round_trips_and_refuses_an_unknown_key() {
+        let plain = br#"{"agent_type":"builder","name":"b-ada","prompt":"p","folder":"/abs/lane"}"#;
+        let ask: AgentLaunchAsk = parse(Tag::AgentLaunch, plain).unwrap();
+        assert_eq!(
+            (
+                ask.agent_type.as_str(),
+                ask.name.as_str(),
+                ask.prompt.as_str(),
+                ask.folder.as_str(),
+                ask.space.as_deref(),
+            ),
+            ("builder", "b-ada", "p", "/abs/lane", None)
+        );
+        assert_eq!(serde_json::to_vec(&ask).unwrap(), plain.to_vec());
+
+        let spaced = AgentLaunchAsk {
+            space: Some("work".into()),
+            ..ask
+        };
+        let sent = serde_json::to_vec(&spaced).unwrap();
+        let read: AgentLaunchAsk = parse(Tag::AgentLaunch, &sent).unwrap();
+        assert_eq!(read.space.as_deref(), Some("work"));
+        assert_eq!(read.profile, None);
+
+        let profiled = AgentLaunchAsk {
+            profile: Some("codex".into()),
+            ..read
+        };
+        let sent = serde_json::to_vec(&profiled).unwrap();
+        assert!(
+            String::from_utf8_lossy(&sent).contains(r#""profile":"codex""#),
+            "{}",
+            String::from_utf8_lossy(&sent)
+        );
+        let read: AgentLaunchAsk = parse(Tag::AgentLaunch, &sent).unwrap();
+        assert_eq!(read.profile.as_deref(), Some("codex"));
+
+        let unknown = br#"{"agent_type":"b","name":"n","prompt":"p","folder":"/f","Prompt":"x"}"#;
+        assert!(parse::<AgentLaunchAsk>(Tag::AgentLaunch, unknown).is_err());
+        assert!(!asks_a_launch_edit(unknown));
+    }
+
+    /// It fails when an ask that changes the start line reads, or is not told apart from any
+    /// other ask that does not read; or when an ask with a start profile and a model, the
+    /// control, does not read or is taken for an edit.
+    #[test]
+    fn a_launch_ask_carries_a_profile_and_a_model_and_no_start_line_edit() {
+        let plain =
+            br#"{"agent_type":"b","name":"n","prompt":"p","folder":"/f","profile":"c","model":"m"}"#;
+        let ask: AgentLaunchAsk = parse(Tag::AgentLaunch, plain).unwrap();
+        assert_eq!(
+            (ask.profile.as_deref(), ask.model.as_deref()),
+            (Some("c"), Some("m"))
+        );
+        assert!(!asks_a_launch_edit(plain));
+        assert!(!asks_a_launch_edit(b"not json"));
+        for key in LAUNCH_EDIT_KEYS {
+            let body =
+                format!(r#"{{"agent_type":"b","name":"n","prompt":"p","folder":"/f","{key}":[]}}"#);
+            assert!(
+                parse::<AgentLaunchAsk>(Tag::AgentLaunch, body.as_bytes()).is_err(),
+                "{key} read"
+            );
+            assert!(asks_a_launch_edit(body.as_bytes()), "{key}");
+        }
+    }
+
+    /// It fails when an answer is not written with its outcome as a word, or
+    /// when an answer loses a field on the way through the wire.
+    #[test]
+    fn a_launch_answer_names_its_outcome_and_round_trips() {
+        let typed = AgentLaunchAnswer::Typed {
+            short_id: "k3f9".into(),
+            name: "b-ada".into(),
+            session: "desktop-57".into(),
+            terminal: Some(57),
+            words: "w".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&typed).unwrap(),
+            r#"{"outcome":"typed","short_id":"k3f9","name":"b-ada","session":"desktop-57","terminal":57,"words":"w"}"#
+        );
+        let answers = [
+            typed,
+            AgentLaunchAnswer::Unknown {
+                short_id: "k3f9".into(),
+                name: "b-ada".into(),
+                session: "desktop-57".into(),
+                words: "w".into(),
+            },
+            AgentLaunchAnswer::Refused {
+                code: NOT_HOSTED_CODE.into(),
+                words: "w".into(),
+            },
+            AgentLaunchAnswer::Undone {
+                code: "launch-undone".into(),
+                words: "w".into(),
+                short_id: "k3f9".into(),
+                record_removed: true,
+                prompt_file_removed: false,
+            },
+        ];
+        for answer in answers {
+            let sent = serde_json::to_vec(&answer).unwrap();
+            assert_eq!(
+                parse::<AgentLaunchAnswer>(Tag::AgentLaunched, &sent).unwrap(),
+                answer
+            );
+        }
     }
 
     #[test]

@@ -594,8 +594,8 @@ async fn build_parts(
     if let Some(held_back) = start_rows.held_back {
         tracing::warn!("{}", held_back.warning());
     }
-    // An agent record whose host process is gone is marked lost before this serve claims its
-    // own board name. A failure is logged and never stops the serve.
+    // An agent record whose host process is gone is marked lost. A failure is logged and never
+    // stops the serve.
     match settings
         .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
         .await
@@ -732,10 +732,10 @@ async fn build_parts(
                     name = bound.author.as_str()
                 );
             }
-            // One live holder per name: a second serve, or an agent Hylla
-            // started under any name of this session, refuses this one here,
-            // by the name its alias means, never left to take the first's
-            // items over.
+            // One live holder per name: a second serve under any name of
+            // this session refuses this one here, by the name its alias
+            // means, never left to take the first's items over. An agent
+            // record is metadata and refuses nothing here.
             let claim = hylla_settings::claim_living_board_name(
                 &settings,
                 dirs.board_sessions().path.as_std_path(),
@@ -831,10 +831,11 @@ async fn build_parts(
         .with_blob_root(dirs.blobs.path.clone())
         // Wire the orch-only settings-admin family so the
         // `hylla_settings_model_*` tools this surface ADVERTISES actually reach
-        // a real store rather than fail-loud `SettingsNotConfigured`. Only an
-        // UNBOUND (orchestrator) serve passes `enforce_orch_only`; a lagom-bound
-        // spawn is structurally refused regardless, so wiring it unconditionally
-        // is safe.
+        // a real store rather than fail-loud `SettingsNotConfigured`. Only a
+        // serve with no authority tuple passes `enforce_orch_only`: every serve
+        // started by hand, and a minted board connection, whose limit narrows its
+        // tools. A lagom-bound spawn is structurally refused regardless, so wiring
+        // it unconditionally is safe.
         .with_settings(settings);
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),

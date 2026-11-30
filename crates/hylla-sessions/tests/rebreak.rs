@@ -353,7 +353,7 @@ fn stuck_client_then_reattach(stderr: Stderr) -> Result<(), String> {
 
 /// The reader thread logs the dropped client. With stderr's reader gone, a
 /// log line that panicked would kill the thread holding the only read end of
-/// the PTY, and under the release profile's `panic = "abort"`, the daemon.
+/// the PTY, and in a build whose panics abort, the daemon.
 #[test]
 fn a_session_keeps_streaming_when_a_stuck_client_is_dropped_after_stderrs_reader_is_gone() {
     if let Err(e) = stuck_client_then_reattach(Stderr::ReaderGone) {

@@ -1140,7 +1140,9 @@ fn new_with_a_name_and_a_role_takes_every_default_from_the_repo() {
     assert!(out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
-        said.contains("WARNING: constitutions/hylla.json has no constitution for the role builder"),
+        said.contains(
+            "WARNING: .hylla/constitutions.json has no constitution for the role builder"
+        ),
         "{said}"
     );
     let v = shown(&w, "b1", &[]);
@@ -1163,7 +1165,7 @@ fn new_with_a_name_and_a_role_takes_every_default_from_the_repo() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("no settings for the role planner"), "{said}");
     assert!(
-        said.contains("WARNING: no skill in constitutions/hylla.json names the role planner"),
+        said.contains("WARNING: no skill in .hylla/constitutions.json names the role planner"),
         "{said}"
     );
     assert!(!w.home("p1").exists());

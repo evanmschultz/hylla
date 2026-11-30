@@ -1173,15 +1173,21 @@ export interface HyllaClient {
     title: string;
     body: string;
     column: string;
-    /** Who the card goes to, by name, as the person picked them. */
-    to: string[];
+    /**
+     * Who the card goes to, by name, as the person picked them. Absent when
+     * the person picked no one: the core then sends to the declared default
+     * recipients and says which it left out.
+     */
+    to?: string[];
     attachments: string[];
     /** What the body's `./ref/<key>` links point at. */
     links?: LinkRequest[];
   }): Promise<CardWriteOutcome>;
   /**
    * Writes a comment on card `cardId` as the person, to the names in `to`,
-   * with saved files attached to the comment. `key` names the comment, as in
+   * with saved files attached to the comment. `to` is `undefined` when the
+   * person picked no one: the core then sends to the declared default
+   * recipients and says which it left out. `key` names the comment, as in
    * {@link kanbanCardCreate}. Refused as that is. `markups` are marked copies,
    * each attached to the comment linked to the file it was made from, in the
    * same write as the comment.
@@ -1190,7 +1196,7 @@ export interface HyllaClient {
     cardId: string,
     key: string,
     text: string,
-    to: string[],
+    to: string[] | undefined,
     attachments: string[],
     markups?: MarkupCopySend[],
     /** What the text's `./ref/<key>` links point at. */
@@ -2475,15 +2481,17 @@ class HyllaTransportClient implements HyllaClient {
     title: string;
     body: string;
     column: string;
-    to: string[];
+    to?: string[];
     attachments: string[];
     links?: LinkRequest[];
   }): Promise<CardWriteOutcome> {
     const t = this.transport;
-    const { attachments, links = [], ...fields } = card;
-    // Absent rather than empty, as the backend writes it.
+    const { attachments, links = [], to, ...fields } = card;
+    // Absent rather than empty, as the backend writes it. `to` absent is no
+    // one picked; an empty `to` is a pick of no one, and stays.
     const request = {
       ...fields,
+      ...(to !== undefined ? { to } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(links.length > 0 ? { links } : {}),
     };
@@ -2500,7 +2508,7 @@ class HyllaTransportClient implements HyllaClient {
     cardId: string,
     key: string,
     text: string,
-    to: string[],
+    to: string[] | undefined,
     attachments: string[],
     markups: MarkupCopySend[] = [],
     links: LinkRequest[] = [],
@@ -2520,12 +2528,13 @@ class HyllaTransportClient implements HyllaClient {
       throw error;
     }
     const t = this.transport;
-    // Each list absent rather than empty, as the backend writes it.
+    // Each list absent rather than empty, as the backend writes it. `to`
+    // absent is no one picked; an empty `to` is a pick of no one, and stays.
     const request = {
       card_id: cardId,
       key,
       text,
-      to,
+      ...(to !== undefined ? { to } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(markups.length > 0 ? { markups } : {}),
       ...(links.length > 0 ? { links } : {}),

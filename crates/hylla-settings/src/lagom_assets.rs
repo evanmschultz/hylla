@@ -1336,6 +1336,7 @@ mod tests {
             working_folder_rule: "lanes/wt-{name}".to_owned(),
             when_cut_off: crate::WhenCutOff::Offer,
             fresh_or_kept: crate::AgentTypeFreshOrKept::FollowBoard,
+            model: String::new(),
         };
         let created = db
             .agent_type_upsert(None, &declared.stated())

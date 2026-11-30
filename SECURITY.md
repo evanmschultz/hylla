@@ -2,8 +2,8 @@
 
 ## Reporting a vulnerability
 
-Email **‹CONTACT-ADDRESS-TBD›** (maintainer must set a real, routable address before any public
-release — this is a placeholder, not a live inbox). Do not open a public issue. Include:
+Report it privately on GitHub: open the repository's **Security** tab and choose **Report a
+vulnerability**. Do not open a public issue. Include:
 
 1. What the issue is and what it lets an attacker do.
 2. Steps to reproduce (a small PoC is great).

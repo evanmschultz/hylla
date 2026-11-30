@@ -11,6 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -21,12 +22,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::exits::{Board, ExitProbe, Probe, ProbeState};
 use crate::proto::{
-    self, AlreadyThere, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity,
-    InputStalled, Listed, Mismatch, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused,
-    Rename, ResetModes, Resize, Tag,
+    self, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, AttachOnly, Attached, Dismiss, Exited,
+    Handover, Hello, Identity, InputStalled, Listed, Mismatch, NOT_HOSTED_CODE, NoSession, Open,
+    Own, Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes, Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
+use crate::serve::LaunchSlot;
 
 /// One line to stderr, never `eprintln!`: that panics when stderr cannot be
 /// written, and stderr's reader (the app that launched the daemon) may have
@@ -185,6 +187,10 @@ pub const NO_CREATE_FAULT: &str = "no-create";
 /// The test fault under which a debug daemon cannot read a request to watch
 /// for new sessions, as a daemon from before that request could not.
 pub const NO_WATCH_FAULT: &str = "no-watch";
+
+/// The test fault under which a debug daemon cannot read a request to launch an agent, as a
+/// daemon from before that request could not.
+pub const NO_AGENT_LAUNCH_FAULT: &str = "no-agent-launch";
 
 /// The test fault under which a debug daemon that has just created a session
 /// for its opener waits for a handover to count the sessions before it
@@ -375,6 +381,9 @@ pub(crate) struct Core {
     /// The connections that asked to hear of each session as it becomes
     /// attachable.
     watchers: Mutex<Vec<Arc<Watcher>>>,
+    /// The handler a launch ask goes to, once this daemon's host sets it. Each daemon makes its
+    /// own, so no two daemons share one.
+    pub(crate) launches: LaunchSlot,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -404,6 +413,7 @@ impl Core {
             closed: Mutex::default(),
             kept: Mutex::default(),
             watchers: Mutex::default(),
+            launches: LaunchSlot::default(),
         }
     }
 
@@ -526,10 +536,29 @@ impl Core {
         }
     }
 
-    /// Makes an assigned session attachable news, once: it is listed from now
-    /// on, and every watcher hears of it.
+    /// Makes an assigned session attachable news, once: it takes its place at the end of its
+    /// project and space, it is listed from now on, and every watcher hears of it. The place and
+    /// the listing change under one hold of the registry lock, so no listing shows it without
+    /// its place; the news goes out after that lock is let go.
     fn make_ready(&self, name: &str, session: &Arc<Session>) {
-        if session.take_pending() {
+        let ready = {
+            let map = lock(&self.sessions);
+            let (ready, project, space) = {
+                let mut about = lock(&session.about);
+                let ready = std::mem::take(&mut about.pending);
+                (ready, about.project.clone(), about.space.clone())
+            };
+            if ready && map.get(name).is_some_and(|s| Arc::ptr_eq(s, session)) {
+                let place = {
+                    let others = abouts(&map, Some(session));
+                    let others: Vec<&About> = others.iter().map(|about| &**about).collect();
+                    crate::place::new_tab(&others, name, project.as_deref(), space.as_deref())
+                };
+                lock(&session.about).set_place(place);
+            }
+            ready
+        };
+        if ready {
             self.announce(name, session);
         }
     }
@@ -671,6 +700,11 @@ impl Daemon {
     /// [`crate::serve::KEPT_DROP_BOUND`].
     pub(crate) fn keep(&self, value: Box<dyn Any + Send>) {
         *lock(&self.core.kept) = Some(value);
+    }
+
+    /// This daemon's own slot for the launch handler, shared with its core.
+    pub(crate) fn launch_slot(&self) -> LaunchSlot {
+        self.core.launches.clone()
     }
 
     /// Stops the accept loop from another thread, so a test's
@@ -921,6 +955,18 @@ pub(crate) struct About {
     /// The space it was opened in; `None` for an ordinary terminal.
     #[serde(default)]
     pub(crate) space: Option<String>,
+    /// The project it is nested in; `None` for this computer's one project.
+    #[serde(default)]
+    pub(crate) project: Option<String>,
+    /// Its tab's id, its tab's place within its project and space, and its own place within its
+    /// tab, as [`crate::place`] keeps them; `None` while it is hidden, or from a handover record
+    /// that carried no places.
+    #[serde(default)]
+    pub(crate) tab: Option<String>,
+    #[serde(default)]
+    pub(crate) at: Option<u64>,
+    #[serde(default)]
+    pub(crate) pane: Option<u64>,
     /// Opened in a space, and its opener has not let go of it yet: it is not
     /// attachable news, so no listing shows it and no watcher hears of it, and
     /// a plain open or an attach that does not resume is refused as not ready.
@@ -1000,6 +1046,8 @@ pub(crate) struct Session {
     /// its first live chunk can neither overlap nor leave a gap.
     pub(crate) sink: Mutex<Sink>,
     pub(crate) exit: ExitSource,
+    /// What a child shell's reap waits on while a close ends its session.
+    pub(crate) reap_hold: crate::process::ReapHold,
     /// A client asked for the shell to end, or dismissed it. Its exit is then
     /// nobody's news: the session goes when the shell does, even with no
     /// client to tell.
@@ -1036,6 +1084,7 @@ impl Session {
                 exited,
             }),
             exit,
+            reap_hold: crate::process::ReapHold::default(),
             closed: AtomicBool::new(false),
             hung_up: AtomicBool::new(false),
             opening: AtomicBool::new(false),
@@ -1058,12 +1107,6 @@ impl Session {
         // The reader drops its own copy as it stops.
         self.reader.stop();
         result
-    }
-
-    /// Marks an assigned session attachable news; true only for the call that
-    /// did.
-    pub(crate) fn take_pending(&self) -> bool {
-        std::mem::take(&mut lock(&self.about).pending)
     }
 
     /// The shell's exit status, if already known here.
@@ -1133,6 +1176,13 @@ enum Request {
     ResetModes(String),
     Own(Own),
     Watch,
+    AgentLaunch(AgentLaunchAsk),
+    /// A launch ask whose body did not read. Kept apart from a parse error, so the parser's
+    /// words, which can quote the prompt, reach no log line and no answer. `edit` is set when
+    /// the body asks for a change to the start line, which no launch ask carries.
+    UnreadableAsk {
+        edit: bool,
+    },
 }
 
 impl Sink {
@@ -1301,6 +1351,20 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             Err(ProtoError::UnknownTag(Tag::Watch as u8))
         }
         Some((Tag::Watch, _)) => Ok(Some(Request::Watch)),
+        // A test fault: answered as a daemon from before the launch, so a client's tests meet
+        // that daemon for real.
+        Some((Tag::AgentLaunch, _)) if crate::handover::fault(NO_AGENT_LAUNCH_FAULT) => {
+            Err(ProtoError::UnknownTag(Tag::AgentLaunch as u8))
+        }
+        Some((Tag::AgentLaunch, body)) => {
+            let ask = proto::parse::<AgentLaunchAsk>(Tag::AgentLaunch, &body);
+            Ok(Some(ask.map_or_else(
+                |_| Request::UnreadableAsk {
+                    edit: proto::asks_a_launch_edit(&body),
+                },
+                Request::AgentLaunch,
+            )))
+        }
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
             got,
@@ -1327,6 +1391,30 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         Request::List => {
             return proto::write_json(&mut stream, Tag::Listing, &listing(&core.sessions));
         }
+        Request::UnreadableAsk { edit } => {
+            // A board launch may pick a start profile and a model only, so a change to the
+            // start line is refused by the rule's own words, before any handler sees the ask.
+            let (code, words) = if edit {
+                (
+                    proto::LAUNCH_EDIT_REFUSED_CODE,
+                    proto::LAUNCH_EDIT_REFUSED_WORDS,
+                )
+            } else {
+                (ASK_UNREADABLE_CODE, ASK_UNREADABLE_WORDS)
+            };
+            let refused = AgentLaunchAnswer::Refused {
+                code: code.to_owned(),
+                words: words.to_owned(),
+            };
+            return proto::write_json(&mut stream, Tag::AgentLaunched, &refused);
+        }
+        Request::AgentLaunch(ask) => {
+            // No answer: the handler panicked, and closing tells the asker it may have started.
+            let Some(answer) = answer_launch(id, &core.launches, ask) else {
+                return Ok(());
+            };
+            return proto::write_json(&mut stream, Tag::AgentLaunched, &answer);
+        }
         Request::ListClosed => {
             let closed: Vec<String> = lock(&core.closed).iter().cloned().collect();
             return proto::write_json(&mut stream, Tag::ClosedListing, &closed);
@@ -1336,17 +1424,15 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             session: name,
             grace_ms,
         }) => {
-            if core.frozen() {
-                let message = MOVING_WORDS.to_owned();
-                return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
-            }
-            // A person closed it, even where it was already gone: a saved tab
-            // on it must not come back.
-            lock(&core.closed).insert(name.clone());
-            return if dismiss(&core.sessions, &name, grace_ms.map(Duration::from_millis)) {
-                proto::write_frame(&mut stream, Tag::Dismissed, &[])
-            } else {
-                proto::write_json(&mut stream, Tag::NoSession, &NoSession { session: name })
+            return match dismiss(core, &name, grace_ms.map(Duration::from_millis)) {
+                None => {
+                    let message = MOVING_WORDS.to_owned();
+                    proto::write_json(&mut stream, Tag::Refused, &Refused { message })
+                }
+                Some(true) => proto::write_frame(&mut stream, Tag::Dismissed, &[]),
+                Some(false) => {
+                    proto::write_json(&mut stream, Tag::NoSession, &NoSession { session: name })
+                }
             };
         }
         Request::Rename(rename) => {
@@ -1723,6 +1809,38 @@ fn refuse_frame(id: u64, session: &Session, e: ProtoError) -> Result<(), ProtoEr
     Err(e)
 }
 
+/// The code of the answer to a launch ask whose body did not read.
+const ASK_UNREADABLE_CODE: &str = "ask-unreadable";
+
+/// The words of that answer. Fixed, so nothing the asker sent comes back in them.
+const ASK_UNREADABLE_WORDS: &str =
+    "the session daemon cannot read this launch ask; nothing was started";
+
+/// Answers a launch ask on the asking connection's own thread, with no lock of this daemon held,
+/// so a slow launch holds up no other client. With no handler set, nothing is made, and the
+/// answer says so. A handler that panics may already have started the agent, so that ask gets
+/// no answer at all: the connection closes, which the asker reads as "may have started", never
+/// as a refusal. The panic costs only this ask. This daemon's own line names no payload, but
+/// the process's panic hook prints the panic's message to the log, so a handler never panics
+/// with ask words.
+fn answer_launch(id: u64, launches: &LaunchSlot, ask: AgentLaunchAsk) -> Option<AgentLaunchAnswer> {
+    let Some(handler) = launches.get() else {
+        return Some(AgentLaunchAnswer::Refused {
+            code: NOT_HOSTED_CODE.to_owned(),
+            words: "this terminal service hosts no core; nothing was started".to_owned(),
+        });
+    };
+    match panic::catch_unwind(AssertUnwindSafe(|| handler(ask))) {
+        Ok(answer) => Some(answer),
+        Err(_) => {
+            log!(
+                "hylla-sessions: client {id}: the launch handler panicked; its ask gets no answer"
+            );
+            None
+        }
+    }
+}
+
 /// Whether the peer is still there and sent something this daemon cannot
 /// read. A socket that failed or closed partway through a frame has nobody
 /// left to tell. Exhaustive, so a new error decides which side it is on.
@@ -1744,7 +1862,10 @@ fn cannot_read(e: &ProtoError) -> String {
 }
 
 /// Registry before sink, the order the exit waiter takes them in. A session
-/// that is not yet attachable news is left out.
+/// that is not yet attachable news is left out. Sorted by project, then space,
+/// each absent first and then by its id's text, as the daemon holds no order of
+/// projects or spaces; then by the tab's place, then by the shell's place in its
+/// tab. Places are whole, so no two sessions tie.
 fn listing(sessions: &Sessions) -> Vec<Listed> {
     let held: Vec<(Listed, Arc<Session>)> = lock(sessions)
         .iter()
@@ -1754,8 +1875,17 @@ fn listing(sessions: &Sessions) -> Vec<Listed> {
         .into_iter()
         .map(|(listed, session)| with_foreground(listed, &session))
         .collect();
-    listed.sort_by(|a, b| a.session.cmp(&b.session));
+    listed.sort_by(|a, b| {
+        let (a, b) = (listed_order(a), listed_order(b));
+        a.cmp(&b)
+    });
     listed
+}
+
+/// Where a session goes in a listing; the session id last, though places never tie.
+fn listed_order(l: &Listed) -> (Option<&str>, Option<&str>, Option<u64>, Option<u64>, &str) {
+    let (project, space) = (l.project.as_deref(), l.space.as_deref());
+    (project, space, l.at, l.pane, l.session.as_str())
 }
 
 /// One session's entry as the daemon keeps it, or `None` while it is not yet
@@ -1778,6 +1908,10 @@ fn entry(name: &str, session: &Session) -> Option<Listed> {
         exited: sink.exited,
         name: about.name,
         space: about.space,
+        project: about.project,
+        tab: about.tab,
+        at: about.at,
+        pane: about.pane,
         owner: about.owner,
         argv: about.argv,
         command: None,
@@ -1982,28 +2116,76 @@ fn mismatch(id: u64, mut stream: UnixStream) {
     }
 }
 
+/// Every session's about in the registry `map` but `except`'s, locked. Registry before about,
+/// as everywhere: only a caller that holds the registry holds more than one about at once.
+fn abouts<'a>(
+    map: &'a HashMap<String, Arc<Session>>,
+    except: Option<&Arc<Session>>,
+) -> Vec<MutexGuard<'a, About>> {
+    map.values()
+        .filter(|s| !except.is_some_and(|except| Arc::ptr_eq(s, except)))
+        .map(|s| lock(&s.about))
+        .collect()
+}
+
+/// Takes `name` out of the registry `map` while it is still `session`, and closes the gap its
+/// place leaves in the same step, under the same lock.
+fn forget(map: &mut HashMap<String, Arc<Session>>, name: &str, session: &Arc<Session>) {
+    if !map.get(name).is_some_and(|s| Arc::ptr_eq(s, session)) {
+        return;
+    }
+    map.remove(name);
+    let gone = lock(&session.about).clone();
+    let mut rest = abouts(map, None);
+    let mut rest: Vec<&mut About> = rest.iter_mut().map(|about| &mut **about).collect();
+    crate::place::close_gap(&mut rest, &gone);
+}
+
+/// Makes every place in `sessions` whole and places every session that has none, as
+/// [`crate::place::settle`] does: for the sessions a handover brought in together.
+pub(crate) fn settle_places(sessions: &Sessions) {
+    let map = lock(sessions);
+    let mut held: Vec<(&str, MutexGuard<'_, About>)> = map
+        .iter()
+        .map(|(name, session)| (name.as_str(), lock(&session.about)))
+        .collect();
+    let mut seats: Vec<(&str, &mut About)> = held
+        .iter_mut()
+        .map(|(name, about)| (*name, &mut **about))
+        .collect();
+    crate::place::settle(&mut seats);
+}
+
 /// Ends `name` for good: an ended session is forgotten now, a running one is
 /// hung up and forgotten when its shell goes, and with a `grace`, whatever is
-/// still running in its session that long after the hang-up is killed. False
-/// when no such session.
-fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
-    let Some(session) = lock(sessions).get(name).cloned() else {
-        return false;
-    };
-    // Before the check below, which the exit waiter makes in the same locks:
-    // whichever of the two sees the other's mark removes the session.
-    session.closed.store(true, Ordering::Release);
-    {
-        let mut map = lock(sessions);
+/// still running in its session that long after the hang-up is killed. A
+/// person closed it, even where it was already gone, so the daemon remembers
+/// the name: a saved tab on it must not come back. False when no such session;
+/// `None`, with nothing done, while a handover runs. The check, the marks and
+/// the removal share one hold of the registry, the lock a handover freezes
+/// under, so a handover never carries a picture that a removal changed halfway.
+fn dismiss(core: &Core, name: &str, grace: Option<Duration>) -> Option<bool> {
+    let session = {
+        let mut map = lock(&core.sessions);
+        if core.frozen() {
+            return None;
+        }
+        lock(&core.closed).insert(name.to_owned());
+        let Some(session) = map.get(name).cloned() else {
+            return Some(false);
+        };
+        // Registry before sink, as the exit waiter takes them: whichever of
+        // the two sees the other's mark removes the session.
+        session.closed.store(true, Ordering::Release);
         let ended = lock(&session.sink).exited.is_some();
         if ended {
-            if map.get(name).is_some_and(|s| Arc::ptr_eq(s, &session)) {
-                map.remove(name);
-            }
-            return true;
+            forget(&mut map, name, &session);
+            return Some(true);
         }
-    }
-    // Before the hang-up, which ends the shell.
+        session
+    };
+    // Outside the registry hold, since it takes the waiter's status lock, and
+    // before the hang-up, which ends the shell.
     let closing = closing_of(&session);
     if let Err(e) = session.hang_up() {
         log!(
@@ -2016,7 +2198,7 @@ fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
     {
         log!("hylla-sessions: {name}: cannot end what its hang-up left running: {e}");
     }
-    true
+    Some(true)
 }
 
 /// What a close may end: the members of the shell's session, captured only
@@ -2024,17 +2206,30 @@ fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
 ///
 /// A shell this daemon started is its child. Until it is reaped its pid,
 /// and so its session id, names nobody else, so the capture runs under the
-/// lock the reap takes, and only while that lock holds no status.
+/// lock the reap takes, and only while that lock holds no status. It then
+/// holds the reap off until the close's rounds end, so a job that exec'd in
+/// the grace is still shown to be in the terminal's session.
 ///
 /// An adopted shell is not this daemon's child, and its exit reaches the
 /// board only after it happened. With the probe its import set on the
 /// instance the old daemon held, the capture runs between two polls that
 /// find no exit. Without one, nothing shows its number was not freed and
 /// reused: nothing is captured.
-fn closing_of(session: &Session) -> crate::ClosingSession {
+fn closing_of(session: &Arc<Session>) -> crate::ClosingSession {
     match &session.exit {
         ExitSource::Child(status) => {
-            crate::ClosingSession::capture(session.pid, status, Option::is_none)
+            let owner = session.clone();
+            crate::ClosingSession::capture_holding(
+                session.pid,
+                status,
+                Option::is_none,
+                &session.reap_hold,
+                move || {
+                    if let ExitSource::Child(status) = &owner.exit {
+                        owner.reap_hold.release(status);
+                    }
+                },
+            )
         }
         ExitSource::Watched(Some(probe)) => {
             crate::ClosingSession::capture_watched(session.pid, probe)
@@ -2073,16 +2268,35 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
     {
         return Err("a terminal's space must not be empty or hold a control character".into());
     }
+    // An ordinary session is listed at once, so it takes its place now, under the registry lock
+    // held from here to its insert. One made for a space takes it once it is ready.
+    let place = if open.space.is_none() {
+        let others = abouts(&map, None);
+        let others: Vec<&About> = others.iter().map(|about| &**about).collect();
+        Some(crate::place::new_place(
+            &others,
+            &open.session,
+            None,
+            None,
+            None,
+        )?)
+    } else {
+        None
+    };
     let pty::Pty { master, mut child } =
         pty::spawn(open).map_err(|e| format!("cannot start {:?}: {e}", open.argv))?;
-    let about = About {
+    let mut about = About {
         name: open.name.clone(),
         owner: None,
         argv: open.argv.clone(),
         started_ms: Some(now_ms()),
         space: open.space.clone(),
         pending: open.space.is_some(),
+        ..About::default()
     };
+    if let Some(place) = place {
+        about.set_place(place);
+    }
     let mut ring = Ring::new(open.ring_bytes);
     ring.resized(open.cols, open.rows);
     let (session, output) = match Session::new(
@@ -2106,12 +2320,13 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
             return Err(format!("cannot start the output reader: {e}"));
         }
     };
-    let pid = session.pid;
-    if let Err(e) = start_waiter(core, &open.session, &session, reader, Waiter::Child(child)) {
-        // The child moved into the failed closure and was dropped unreaped;
-        // killing by pid is all that is left.
-        // SAFETY: kill(2) on a pid this daemon spawned and has not reaped.
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    if let Err((e, waiter)) =
+        start_waiter(core, &open.session, &session, reader, Waiter::Child(child))
+    {
+        // Still unreaped, so its pid is still this shell's: kill it and reap it.
+        if let Some(Waiter::Child(mut child)) = waiter {
+            kill(&mut child);
+        }
         return Err(format!("cannot start the exit waiter: {e}"));
     }
     // Ended by its opener's connection, which the caller holds from here on.
@@ -2211,20 +2426,30 @@ pub(crate) enum Waiter {
     Adopted,
 }
 
+/// Starts the thread that learns the shell's exit and records it. When the
+/// thread cannot start, the waiter comes back with the error, so a caller that
+/// holds the shell as its child can still end and reap it itself.
 pub(crate) fn start_waiter(
     core: &Arc<Core>,
     name: &str,
     session: &Arc<Session>,
     reader: JoinHandle<()>,
     waiter: Waiter,
-) -> io::Result<()> {
+) -> Result<(), (io::Error, Option<Waiter>)> {
     let for_waiter = session.clone();
     let core = core.clone();
     let name = name.to_owned();
-    thread::Builder::new()
+    // The thread takes the waiter out of this slot. A spawn that fails drops
+    // its closure unrun, so the waiter is still here for the caller.
+    let slot = Arc::new(Mutex::new(Some(waiter)));
+    let for_thread = slot.clone();
+    let spawned = thread::Builder::new()
         .name(format!("hylla-sessions-wait-{}", session.pid))
         .spawn(move || {
             let pid = for_waiter.pid;
+            let Some(waiter) = lock(&for_thread).take() else {
+                return;
+            };
             let exited = match (waiter, &for_waiter.exit) {
                 (Waiter::Child(mut child), ExitSource::Child(status)) => {
                     if let Err(e) = pty::wait_exited(pid) {
@@ -2237,8 +2462,10 @@ pub(crate) fn start_waiter(
                     }
                     // Held across the reap, so a handover that asks for the
                     // status sees either none or the one reaped, and a close
-                    // captures the shell's session only before the reap.
-                    let mut known = lock(status);
+                    // captures the shell's session only before the reap. A
+                    // close that captured it holds the reap off until it has
+                    // ended the session; the wait lets go of the lock.
+                    let mut known = for_waiter.reap_hold.wait(lock(status));
                     let exited = match child.wait() {
                         Ok(status) => Exited {
                             code: status.code(),
@@ -2288,8 +2515,11 @@ pub(crate) fn start_waiter(
                 log!("hylla-sessions: reader for pid {pid} panicked");
             }
             record_exit(&core, &name, &for_waiter, exited);
-        })
-        .map(drop)
+        });
+    match spawned {
+        Ok(_) => Ok(()),
+        Err(e) => Err((e, lock(&slot).take())),
+    }
 }
 
 fn record_exit(core: &Core, name: &str, session: &Arc<Session>, exited: Exited) {
@@ -2304,9 +2534,8 @@ fn record_exit(core: &Core, name: &str, session: &Arc<Session>, exited: Exited) 
         Err(e) => log!("hylla-sessions: encoding exit of {}: {e}", session.pid),
     }
     sink.exited = Some(exited);
-    let closed = session.closed.load(Ordering::Acquire);
-    if closed && map.get(name).is_some_and(|s| Arc::ptr_eq(s, session)) {
-        map.remove(name);
+    if session.closed.load(Ordering::Acquire) {
+        forget(&mut map, name, session);
     }
     drop(map);
     if let Some((_, stream)) = sink.client.take() {
@@ -2799,8 +3028,12 @@ mod tests {
             signal: None,
         };
         let session = session_for(stranger.id(), ExitSource::Child(Mutex::new(Some(reaped))));
-        let sessions: Sessions = Mutex::new(HashMap::from([("s".to_owned(), session)]));
-        assert!(dismiss(&sessions, "s", Some(Duration::from_millis(20))));
+        let core = Core::new(second(), None);
+        lock(&core.sessions).insert("s".to_owned(), session);
+        assert_eq!(
+            dismiss(&core, "s", Some(Duration::from_millis(20))),
+            Some(true)
+        );
         thread::sleep(Duration::from_millis(500));
         let survived = stranger.try_wait().unwrap().is_none();
         let _ = stranger.kill(); // ends the stranger; already gone is the failure

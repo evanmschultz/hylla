@@ -1,13 +1,24 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// This executable can serve as the session daemon (`app_entry` below), and the daemon catches a
+// panic in one of its pieces and serves on, which works only where panics unwind.
+#[cfg(not(panic = "unwind"))]
+compile_error!(
+    "this program must unwind on panic: one that aborts ends the session daemon and every \
+     terminal with it. Remove `panic = \"abort\"` from the profile that builds it \
+     ([profile.*] in app/src-tauri/Cargo.toml), and any `-C panic=abort` from RUSTFLAGS or a \
+     cargo config."
+);
+
 fn main() -> std::process::ExitCode {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // An older build's terminal-session daemon restarting this executable to
-    // hand its terminals over; it must never open a window or read the app's
-    // state. The daemon itself runs as its own program, `hylla-sessions`.
+    // hand its terminals over, or this executable started as the daemon, which
+    // then serves with the core's host; it must never open a window or read the
+    // app's state. The daemon itself runs as its own program, `hylla-sessions`.
     #[cfg(unix)]
-    if let Some(code) = hylla_sessions::serve::app_entry(&argv) {
+    if let Some(code) = hylla_core::app_entry(&argv) {
         return code;
     }
     // First, before any window: an agent this app spawned launched it as its lagom gate or as the

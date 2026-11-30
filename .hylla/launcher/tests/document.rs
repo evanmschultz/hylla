@@ -45,7 +45,7 @@ fn format_and_digest_are_checked() {
         document_defects(&stale, false).unwrap(),
         [
             "the digest is not the content's: run `cargo xtask constitution seal` on \
-          constitutions/hylla.json"
+          .hylla/constitutions.json"
         ]
     );
 }
@@ -269,16 +269,14 @@ fn the_digest_is_sha256_of_everything_but_the_digest() {
 }
 
 #[test]
-fn the_full_renderers_keep_every_rule_id_and_source() {
+fn the_full_renderers_keep_every_rule_id_and_drop_its_source() {
     let mut doc = document();
     assert_eq!(
         shared_md(&doc),
-        "# Shared\n\nShared index.\n\n## Title shared-a (rule shared-a)\n\nBody shared-a\n\
-         \nSource: DL-1\n"
+        "# Shared\n\nShared index.\n\n## Title shared-a (rule shared-a)\n\nBody shared-a\n"
     );
     assert_eq!(constitution_md(&doc.constitutions[0]), shared_md(&doc));
-    let orch = "# Orch\n\nOrch index.\n\n## Title orch-a (rule orch-a)\n\nBody orch-a\n\
-                \nSource: DL-1\n";
+    let orch = "# Orch\n\nOrch index.\n\n## Title orch-a (rule orch-a)\n\nBody orch-a\n";
     assert_eq!(role_md(&doc, "orch").as_deref(), Some(orch));
     assert_eq!(role_md(&doc, "builder"), None);
     let mut second = doc.constitutions[1].clone();
@@ -294,14 +292,13 @@ fn the_full_renderers_keep_every_rule_id_and_source() {
     assert_eq!(
         skill_md(&plan),
         "---\nname: plan\ndescription: Use plan.\n---\n\n# Skill plan\n\nIndex plan\n\
-         \nRequires: shared.\n\n## Title plan-a (rule plan-a)\n\nBody plan-a\n\nSource: DL-1\n"
+         \nRequires: shared.\n\n## Title plan-a (rule plan-a)\n\nBody plan-a\n"
     );
     plan.disable_model_invocation = true;
     plan.requires.clear();
     assert_eq!(
         skill_md(&plan),
         "---\nname: plan\ndescription: Use plan.\ndisable-model-invocation: true\n---\n\n\
-         # Skill plan\n\nIndex plan\n\n## Title plan-a (rule plan-a)\n\nBody plan-a\n\
-         \nSource: DL-1\n"
+         # Skill plan\n\nIndex plan\n\n## Title plan-a (rule plan-a)\n\nBody plan-a\n"
     );
 }

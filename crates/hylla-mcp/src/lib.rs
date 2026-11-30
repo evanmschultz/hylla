@@ -84,6 +84,9 @@ pub mod tools {
     /// orchestrator's list of board text the embed worker failed, and its
     /// way to put that text back in the worker's queue.
     pub mod board_embed_failed;
+    /// `hylla_board_name_remove`: the orchestrator takes one session's name off the board.
+    /// `hylla_board_agents`: an unpinned session whose limit keeps it reads who runs now.
+    pub mod board_name;
     /// `hylla_board_search` — one orch-only search over the board — plus the
     /// orch-only `hylla_settings_board_search_get` /
     /// `hylla_settings_board_search_set` that turn board embeddings on or off.
@@ -125,7 +128,7 @@ pub mod tools {
     /// `mode` is set.
     pub mod search;
     /// `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin
-    /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`),
+    /// family for per-algo model tiering (`AuthorityClass::Sm`),
     /// plus `hylla_settings_enrichment_claim_policy_{set,get}`,
     /// `hylla_settings_attachment_limits_{set,get}` and
     /// `hylla_settings_board_sync_{set,get}`.
@@ -136,8 +139,8 @@ pub mod tools {
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
     pub mod skill;
-    /// `hylla_terminal_{list,close}` — the orch-only list of the desktop's
-    /// terminals, and ending one.
+    /// `hylla_terminal_{list,close}` and `hylla_agent_launch` — the list of the
+    /// desktop's terminals, ending one, and launching an agent in a new one.
     pub mod terminal;
     /// `hylla_workflow_run` / `hylla_workflow_resume` — orch-only drive and resume of a
     /// declared workflow over `hylla-runtime`.
@@ -154,13 +157,13 @@ pub use scope::ScopeBinding;
 pub use tools::card::{CardPin, CardPinError};
 
 /// The persisted-trust source GDD/edit tools consult before touching the
-/// filesystem (DL-1/DL-10/DL-12). A thin newtype over one open `settings.db`
+/// filesystem. A thin newtype over one open `settings.db`
 /// handle — deliberately NOT a trait: there is exactly ONE trust store
 /// (settings.db `trusted_paths`), so a port would be speculative.
 ///
 /// The gate answers a RAW [`hylla_settings::TrustDecision`]; the mandatory
 /// `fs::canonicalize`-first step (closing the symlink escape the trust table's
-/// purely-lexical matching leaves open, DL-12) lives in the GDD tool layer that
+/// purely-lexical matching leaves open) lives in the GDD tool layer that
 /// owns the filesystem, NOT here.
 #[derive(Clone)]
 pub struct TrustGate {
@@ -174,7 +177,7 @@ impl TrustGate {
     }
 
     /// The persisted TRUST BINDING for an ALREADY-CANONICALIZED absolute path
-    /// (D4c) — the caller MUST have resolved symlinks + `..` first (DL-12).
+    /// (D4c) — the caller MUST have resolved symlinks + `..` first.
     /// Delegates to [`hylla_settings::SettingsDb::trust_binding`]: the plain
     /// deepest-ancestor decision PLUS, when `Trusted`, the matched root and the
     /// artifact it is bound to. The GDD gate enforces the artifact binding on
@@ -259,7 +262,7 @@ impl TrustGate {
         self.db.trust_settle_durable(root, artifact_id).await
     }
 
-    /// L2 (DL-40) LSP read seam: reports whether the BYO L1 registry
+    /// L2 LSP read seam: reports whether the BYO L1 registry
     /// ([`hylla_settings::SettingsDb::lsp_get`]) has a language server registered
     /// for `language`. `Ok(())` = registered; a typed
     /// [`hylla_settings::SettingsError::LspNotRegistered`] = the fail-closed miss
@@ -276,9 +279,9 @@ impl TrustGate {
         self.db.lsp_get(language).await.map(|_| ())
     }
 
-    /// D7/D8 GDD session-identity registry (DL-82(5) full equality): binds a
+    /// D7/D8 GDD session-identity registry (full equality): binds a
     /// working band `(artifact, band)` to the FIRST writing identity, or verifies
-    /// a later write presents the SAME identity — closing the DL-84 S2
+    /// a later write presents the SAME identity — closing the
     /// cross-shadow-session clobber. Delegates to
     /// [`hylla_settings::SettingsDb::gdd_session_bind_or_check`] over the ONE
     /// settings handle the trust binding rides. Branch rides the `ArtifactRef`
@@ -432,7 +435,7 @@ pub struct HyllaServer {
     gdd: std::sync::Arc<hylla_gdd::Coordinator>,
     #[cfg(test)]
     ephemeral_wal: Option<std::sync::Arc<tempfile::TempDir>>,
-    /// The GDD/edit trust gate (DL-1/DL-10/DL-12). `None` = no trust store
+    /// The GDD/edit trust gate. `None` = no trust store
     /// wired: GDD legs fail CLOSED (treated as `Unknown` → refuse), never
     /// open — a headless agent can never self-grant. Production wires a real
     /// [`TrustGate`] via [`HyllaServer::with_trust`]; read-only servers that
@@ -450,7 +453,7 @@ pub struct HyllaServer {
     /// run.
     live_run: std::sync::Arc<tokio::sync::OnceCell<String>>,
     /// The `settings.db` handle the ORCH-ONLY `hylla_settings_model_*` family
-    /// reads/mints per-algo model tiering through (EM4B/DL-89). `None` = no
+    /// reads/mints per-algo model tiering through. `None` = no
     /// settings store wired: those tools fail LOUD
     /// (`SettingsModelToolError::SettingsNotConfigured`), never a silent no-op.
     /// Distinct from the [`TrustGate`]'s settings handle — that one gates GDD
@@ -475,6 +478,10 @@ pub struct HyllaServer {
     /// HOST from its data root, with its declared reply bound. `None` = the
     /// terminal tools refuse by name.
     terminals: Option<tools::terminal::TerminalService>,
+    /// Whether a minted limit stands in front of this serve. Its limit decides
+    /// which tools reach the serve at all, so it alone decides who may call
+    /// `hylla_agent_launch`. False for a serve started by hand.
+    minted_limit: bool,
     /// Which nodes are summary targets, read from the declared unit rules.
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
@@ -522,7 +529,7 @@ pub struct HyllaServer {
     /// serve with no channel still observes them. `None` makes every holder
     /// Unknown, never free.
     board_sessions_dir: Option<std::path::PathBuf>,
-    /// The prompt profile this serve's agent summarizes under (DL-253). PINNED
+    /// The prompt profile this serve's agent summarizes under. PINNED
     /// rather than an argument, exactly as the card is: the agent picks no
     /// profile and cannot name another one, so what an operator edited is what
     /// the run gets. `None` = undeclared, and `hylla_enrichment_context`
@@ -550,8 +557,8 @@ pub struct HyllaServer {
     /// it rides the per-connection `Clone`.
     weights: hylla_config::WeightsConfig,
     /// How `hylla_search`'s vector mode finds neighbours. Exact until
-    /// [`HyllaServer::with_vector_search`] installs a declaration: DL-345
-    /// item 6 fixes exact as the absent-declaration behaviour.
+    /// [`HyllaServer::with_vector_search`] installs a declaration: exact is
+    /// the absent-declaration behaviour.
     vector_search: hylla_model::VectorSearchMode,
     /// The git author/committer identity `hylla_gdd_commit` stamps promoted
     /// commits with ([`CommitIdentity`]). `None` = unset: the GDD-commit leg
@@ -801,6 +808,7 @@ impl HyllaServer {
             blob_root: None,
             working_dir: None,
             terminals: None,
+            minted_limit: false,
             eligibility: None,
             pairing_units: None,
             work: None,
@@ -867,7 +875,7 @@ impl HyllaServer {
         self.vector_search
     }
 
-    /// Wires the persisted-trust gate (DL-1/DL-10/DL-12) every GDD/edit leg
+    /// Wires the persisted-trust gate every GDD/edit leg
     /// consults before touching disk. Builder-style so the existing
     /// `HyllaServer::new`/[`HyllaServer::with_gdd_wal`] signatures — used by
     /// read-only servers and every non-GDD tool test — stay untouched; only a
@@ -921,7 +929,7 @@ impl HyllaServer {
     }
 
     /// Wires the `settings.db` handle the ORCH-ONLY `hylla_settings_model_*`
-    /// family (EM4B/DL-89) reads/mints per-algo model tiering through.
+    /// family reads/mints per-algo model tiering through.
     /// Builder-style — read-only / non-admin servers leave it unset, and those
     /// tools then fail loud (`SettingsNotConfigured`) rather than silently
     /// no-op'ing.
@@ -965,7 +973,7 @@ impl HyllaServer {
     /// Takes the terminal service the host resolved from its data root, its
     /// declared reply bound, and the declared grace a closed terminal's
     /// processes have before the rest of its session is killed, for
-    /// `hylla_terminal_{list,close}`.
+    /// `hylla_terminal_{list,close}` and `hylla_agent_launch`.
     #[must_use]
     pub fn with_terminal_sessions(
         mut self,
@@ -978,6 +986,19 @@ impl HyllaServer {
             timeout,
             close_grace,
         });
+        self
+    }
+
+    /// Says a minted limit stands in front of this serve, so the limit, which already decides
+    /// which tools reach it, alone decides who may call `hylla_agent_launch`. A serve started by
+    /// hand never calls this: it may launch only while it holds the queue holder's board name.
+    ///
+    /// No start in production calls this: nothing a serve reads at its own start proves that a
+    /// limit judged its session, so every serve is held to the queue holder's name. Card
+    /// `q-fable2-what-proves-that-a-session-started-from-an-agent-type-may-launch-agents-2026-11-25`.
+    #[must_use]
+    pub fn with_minted_limit(mut self) -> Self {
+        self.minted_limit = true;
         self
     }
 
@@ -1236,7 +1257,7 @@ impl HyllaServer {
     }
 
     /// The GDD/edit trust gate, if one is wired. `None` = fail-closed: GDD
-    /// legs refuse as `Unknown` (DL-1/DL-10/DL-12).
+    /// legs refuse as `Unknown`.
     pub(crate) fn trust(&self) -> Option<&TrustGate> {
         self.trust.as_ref()
     }
@@ -1319,6 +1340,7 @@ impl HyllaServer {
             + Self::board_embed_failed_tool_router()
             + Self::board_catchup_tool_router()
             + Self::board_delivery_tool_router()
+            + Self::board_name_tool_router()
             + Self::workflow_run_tool_router();
         for route in router.map.values_mut() {
             let schema = input_schema::inline(&route.attr.input_schema).unwrap_or_else(|error| {
@@ -1409,7 +1431,7 @@ impl HyllaServer {
             .map_err(|err| {
                 let message = if board_write {
                     format!(
-                        "`{}` is orchestrator-only; an agent cannot change a board card's place, pin, archive, text or look, or the board's columns",
+                        "`{}` is orchestrator-only; an agent cannot change a board card's place, pin, archive, text or look, or the board's columns or names",
                         request.name
                     )
                 } else {
@@ -1434,7 +1456,7 @@ impl HyllaServer {
             }
         }
         // A settings write never reaches settings.db from here: it becomes a
-        // request the person approves in the app (DL-631 item 2).
+        // request the person approves in the app.
         if tools::settings_request::needs_approval(request.name.as_ref()) {
             let call = hylla_work::SettingsCall {
                 tool: request.name.to_string(),
@@ -1541,16 +1563,71 @@ fn audit_write_failed(detail: &str) -> rmcp::ErrorData {
 /// reach disk.
 const CAPABILITY_ARGUMENT: &str = "capability";
 
-/// The arguments as `audit.db` records them: a capability is recorded as present and withheld,
-/// so the row still shows one was sent.
+/// The arguments of `hylla_agent_launch` that `audit.db` keeps as sent, and only when each is
+/// text. Every other key, the prompt and any misspelling of it among them, is kept as its length
+/// and its hash alone.
+const LAUNCH_ARGUMENTS_KEPT: &[&str] = &["type", "name", "folder", "space"];
+
+/// The arguments as `audit.db` records them for a call to `tool`: a capability is recorded as
+/// present and withheld, so the row still shows one was sent. A launch's prompt is never
+/// recorded, nor is one asked for inside a settings request, which records its arguments before
+/// it refuses them.
 fn audited_arguments(
+    tool: &str,
     arguments: Option<&rmcp::model::JsonObject>,
-) -> Option<rmcp::model::JsonObject> {
-    let mut recorded = arguments?.clone();
+) -> Result<Option<rmcp::model::JsonObject>, rmcp::ErrorData> {
+    let Some(arguments) = arguments else {
+        return Ok(None);
+    };
+    let mut recorded = arguments.clone();
     if let Some(token) = recorded.get_mut(CAPABILITY_ARGUMENT) {
         *token = serde_json::json!({ "withheld": "capability" });
     }
-    Some(recorded)
+    if tool == tools::terminal::LAUNCH_TOOL {
+        withhold_launch_text(&mut recorded)?;
+    } else if tool == tools::settings_request::REQUEST_TOOL
+        && let Some(serde_json::Value::Array(calls)) = recorded.get_mut("calls")
+    {
+        for call in calls {
+            if call.get("tool").and_then(serde_json::Value::as_str)
+                != Some(tools::terminal::LAUNCH_TOOL)
+            {
+                continue;
+            }
+            match call.get_mut("arguments") {
+                Some(serde_json::Value::Object(asked)) => withhold_launch_text(asked)?,
+                Some(other) => *other = withheld("arguments", other)?,
+                None => {}
+            }
+        }
+    }
+    Ok(Some(recorded))
+}
+
+/// Replaces every launch argument but the kept ones with [`withheld`].
+fn withhold_launch_text(arguments: &mut rmcp::model::JsonObject) -> Result<(), rmcp::ErrorData> {
+    for (key, value) in arguments.iter_mut() {
+        let kept = LAUNCH_ARGUMENTS_KEPT.contains(&key.as_str())
+            && matches!(
+                value,
+                serde_json::Value::String(_) | serde_json::Value::Null
+            );
+        if !kept {
+            *value = withheld(key, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// What `audit.db` keeps of an argument it must not hold: its key, the byte length of its JSON
+/// and that JSON's SHA-1, so two rows can still be matched without the text.
+fn withheld(key: &str, value: &serde_json::Value) -> Result<serde_json::Value, rmcp::ErrorData> {
+    let text = value.to_string();
+    Ok(serde_json::json!({
+        "withheld": key,
+        "bytes": text.len(),
+        "sha1": result_digest(text.as_bytes())?,
+    }))
 }
 
 /// SHA-1 hex over the exact serialized result, `Ok` and `Err` alike, so a
@@ -1600,7 +1677,7 @@ impl rmcp::ServerHandler for HyllaServer {
             return info(capabilities);
         };
         // The channel's watcher says when the person's columns change, so
-        // the tool list that names them is read again (DL-574 item 5).
+        // the tool list that names them is read again.
         if let Some(tools) = capabilities.tools.as_mut() {
             tools.list_changed = Some(true);
         }
@@ -1626,7 +1703,7 @@ impl rmcp::ServerHandler for HyllaServer {
 
     /// rmcp's own handshake, after recording this session's board name: only
     /// a client that asks to start a session gives a serve its name, so one
-    /// that never starts is never offered as someone to send to (DL-619). A
+    /// that never starts is never offered as someone to send to. A
     /// card-pinned serve is reached on its card and takes no name; one with no
     /// `settings.db` has nowhere to record it.
     async fn initialize(
@@ -1684,8 +1761,9 @@ impl rmcp::ServerHandler for HyllaServer {
         let tool = request.name.to_string();
         let run_id = self.live_run_id(audit, &context).await?;
         let run_took = started.elapsed();
-        let args_json = serde_json::to_string(&audited_arguments(request.arguments.as_ref()))
-            .map_err(|err| audit_write_failed(&err.to_string()))?;
+        let recorded = audited_arguments(request.name.as_ref(), request.arguments.as_ref())?;
+        let args_json =
+            serde_json::to_string(&recorded).map_err(|err| audit_write_failed(&err.to_string()))?;
         let pending = audit
             .start_live_tool_call(
                 &run_id,
@@ -2885,7 +2963,7 @@ mod tests {
             .collect()
     }
 
-    /// No MCP tool mints a capability. DL-186: unforgeability rests on the TOOL
+    /// No MCP tool mints a capability. Unforgeability rests on the TOOL
     /// ALLOWLIST — not on the capability digest, not on the audit row. A reader who
     /// thinks the hash gates something will weaken the allowlist believing the mint
     /// is protected elsewhere.
@@ -4665,6 +4743,7 @@ mod tests {
                 "tools/admin_workflows.rs",
                 include_str!("tools/admin_workflows.rs"),
             ),
+            ("tools/board_name.rs", include_str!("tools/board_name.rs")),
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
             (
@@ -4763,7 +4842,7 @@ mod tests {
 ///      — SCHEMA leg (generic, straight off the live combined router): every
 ///      live `R`/`RProjection` entry IS routed AND its wire schema mandates
 ///      `artifact_id`+`branch` (missing-authority → deserialization rejection),
-///      offers an OPTIONAL `version_pin` (absent = latest, DL-257), and sets
+///      offers an OPTIONAL `version_pin` (absent = latest), and sets
 ///      `additionalProperties:false` (unknown extra field → rejection).
 ///   2. [`tests_conformance::bound_server_refuses_every_read_class_off_scope_with_zero_graph_data`]
 ///      — BEHAVIORAL leg (real in-memory SQLite, two branches, secret content
@@ -4993,7 +5072,7 @@ mod tests_conformance {
                      missing-authority call is rejected at deserialization"
                 );
             }
-            // DL-257: the pin is offered and optional — absent means latest.
+            // The pin is offered and optional — absent means latest.
             assert!(
                 schema
                     .get("properties")
@@ -5146,7 +5225,7 @@ mod tests_conformance {
         }
     }
 
-    /// DL-257 at the shared funnel: unbound, an absent pin resolves to HEAD
+    /// At the shared funnel: unbound, an absent pin resolves to HEAD
     /// exactly as `@LATEST` does. A bound spawn whose ceiling sits behind HEAD
     /// reads its ceiling, and an explicit `@LATEST` past it still refuses.
     #[tokio::test]

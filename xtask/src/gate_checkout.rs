@@ -77,10 +77,19 @@ pub fn target_dir(root: &Path, env: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(dir) = env.filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
+    configured_target(root).map(|dir| root.join(dir))
+}
+
+fn configured_target(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(root.join(CARGO_BUILD_CONFIG)).ok()?;
     let config: toml::Table = text.parse().ok()?;
-    let dir = config.get("build")?.get("target-dir")?.as_str()?;
-    Some(root.join(dir))
+    Some(config.get("build")?.get("target-dir")?.as_str()?.to_owned())
+}
+
+pub fn gate_target(root: &Path) -> Option<PathBuf> {
+    configured_target(root)
+        .filter(|dir| !dir.trim().is_empty())
+        .map(|dir| root.join(dir))
 }
 
 /// The marker path the run service gave this job in [`JOB_MARKER_ENV`]: the file the service
@@ -89,6 +98,96 @@ pub fn job_marker() -> Option<PathBuf> {
     std::env::var_os(JOB_MARKER_ENV)
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
+}
+
+/// The lock file beside the gate's build folder that one whole run holds: `ci-job all`,
+/// `ci-job changed`, `ci-job release-check`, `ci-job nightly`, or a job of
+/// `ci_job::CHECKOUT_JOBS` run by name. Each starts and closes test
+/// apps with the same ids or builds in the same folders, so only one runs in the gate's checkout.
+/// The file holds its holder's name and stays when the holder ends; only its lock counts.
+pub const CHECKOUT_RUN_LOCK: &str = "gate-checkout-run.lock";
+
+/// How long a run waits for another to free the gate's checkout before it fails, naming the
+/// holder: half an hour. A holder can run for hours, and a waiting run keeps its own run-service
+/// slot while it waits, so past this it ends and asks to be sent again when the holder's run ends.
+pub const CHECKOUT_WAIT: Duration = Duration::from_secs(1_800);
+
+/// How long a waiting run sleeps between two tries at the checkout's lock.
+const CHECKOUT_RETRY: Duration = Duration::from_secs(5);
+
+/// The gate's checkout, held for one run. Dropping it frees the checkout, on pass and on failure
+/// alike, and a killed holder frees it with its process.
+#[must_use = "the checkout is held only while the guard lives"]
+pub struct CheckoutHeld {
+    _file: std::fs::File,
+}
+
+/// Holds the gate's checkout at `root` for the run `what`, waiting up to [`CHECKOUT_WAIT`] while
+/// another run holds it. Any other checkout holds nothing and returns `Ok(None)`. A gate's
+/// checkout with no build folder is an error: its lock has no home.
+pub fn hold_checkout(root: &Path, what: &str) -> Result<Option<CheckoutHeld>> {
+    if !is_gate(root) {
+        return Ok(None);
+    }
+    let Some(dir) = gate_target(root)
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+    else {
+        bail!(
+            "the gate's checkout {} names no build folder in {CARGO_BUILD_CONFIG}, so `{what}` \
+             has no lock beside it to hold",
+            root.display()
+        );
+    };
+    hold_at(&dir.join(CHECKOUT_RUN_LOCK), what, CHECKOUT_WAIT).map(Some)
+}
+
+/// Takes the lock at `path` for `what`, trying again while another holder keeps it, up to `wait`.
+/// It says once whom it waits for, and its error names the holder.
+fn hold_at(path: &Path, what: &str, wait: Duration) -> Result<CheckoutHeld> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .with_context(|| format!("opening the gate checkout's lock {}", path.display()))?;
+    let started = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let holder = std::fs::read_to_string(path).unwrap_or_default();
+                let holder = holder.trim();
+                let waited = started.elapsed();
+                if waited >= wait {
+                    bail!(
+                        "`{what}` waited {}s for the gate's checkout, and `{holder}` still holds \
+                         it ({}); send the run again when that run ends",
+                        wait.as_secs(),
+                        path.display()
+                    );
+                }
+                if !said {
+                    println!(
+                        "{what}: waiting for the gate's checkout, which `{holder}` holds ({})",
+                        path.display()
+                    );
+                    said = true;
+                }
+                std::thread::sleep(CHECKOUT_RETRY.min(wait - waited));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e)
+                    .with_context(|| format!("locking the gate checkout's {}", path.display()));
+            }
+        }
+    }
+    file.set_len(0)?;
+    write!(file, "{what} (process {})", std::process::id())?;
+    Ok(CheckoutHeld { _file: file })
 }
 
 /// The gate's mark that its end-to-end job runs: the file [`E2E_RUNNING_FILE`], holding its
@@ -580,7 +679,8 @@ pub fn e2e_running(
             )
         });
         bail!(
-            "the gate's checkout {} names no build folder, so its e2e mark has no home{declared}, \
+            "the gate's checkout {} names no build folder in {CARGO_BUILD_CONFIG} ([build] target-dir must be \
+             nonblank), so its e2e mark has no home{declared}, \
              so the e2e job does not start",
             root.display()
         );
@@ -723,6 +823,65 @@ fn write_fresh_judged(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// One run holds the gate's checkout at a time: a nightly started during a round waits and then
+    /// fails naming the round, and a round started during a nightly the same way; once the holder
+    /// ends, the other takes it.
+    #[test]
+    fn a_nightly_and_a_round_never_hold_the_gate_checkout_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join(CHECKOUT_RUN_LOCK);
+        let round = hold_at(&lock, "ci-job changed", Duration::ZERO).unwrap();
+        let e = hold_at(&lock, "ci-job nightly", Duration::ZERO)
+            .err()
+            .expect("the nightly waits while the round runs")
+            .to_string();
+        assert!(e.contains("`ci-job changed (process "), "{e}");
+        assert!(e.contains("send the run again when that run ends"), "{e}");
+        assert_eq!(CHECKOUT_WAIT, Duration::from_secs(1_800));
+        // A child another test forks keeps a copy of the lock's descriptor until it starts its
+        // program, so a freed lock is taken with a short wait, not none.
+        let freed = Duration::from_secs(10);
+        drop(round);
+        let nightly = hold_at(&lock, "ci-job nightly", freed).unwrap();
+        let e = hold_at(&lock, "ci-job changed", Duration::from_millis(50))
+            .err()
+            .expect("the round waits while the nightly runs")
+            .to_string();
+        assert!(e.contains("`ci-job nightly (process "), "{e}");
+        drop(nightly);
+        drop(hold_at(&lock, "ci-job changed", freed).unwrap());
+    }
+
+    /// Only the gate's checkout holds a lock, beside its build folder; a gate's checkout with no
+    /// build folder refuses.
+    #[test]
+    fn only_the_gates_checkout_is_held_beside_its_build_folder() {
+        let lane = checkout(false);
+        assert!(
+            hold_checkout(lane.path(), "ci-job nightly")
+                .unwrap()
+                .is_none()
+        );
+        let gate = checkout(true);
+        let e = hold_checkout(gate.path(), "ci-job nightly")
+            .err()
+            .expect("no build folder, no lock")
+            .to_string();
+        assert!(e.contains("names no build folder"), "{e}");
+        let build = gate.path().join("volume/hylla-build-gate");
+        std::fs::write(
+            gate.path().join(CARGO_BUILD_CONFIG),
+            format!("[build]\ntarget-dir = {:?}\n", build.display().to_string()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&build).unwrap();
+        let held = hold_checkout(gate.path(), "ci-job nightly").unwrap();
+        assert!(held.is_some());
+        let text =
+            std::fs::read_to_string(build.parent().unwrap().join(CHECKOUT_RUN_LOCK)).unwrap();
+        assert!(text.starts_with("ci-job nightly (process "), "{text}");
+    }
 
     /// A temporary checkout, marked as the gate's when `gate`.
     pub(crate) fn checkout(gate: bool) -> tempfile::TempDir {

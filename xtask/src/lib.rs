@@ -10,3 +10,6 @@ pub mod mutant_watch;
 
 // The heavy-run queue service and its client, for the `heavy` binary.
 pub mod heavy_queue;
+
+// The Tauri crates' manifests and build folders, which the ci-jobs and the heavy queue both name.
+pub mod tauri_crates;

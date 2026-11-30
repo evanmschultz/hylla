@@ -19,13 +19,11 @@ use crate::{
 
 /// Folder names `sweep` never deletes, whatever their markers say. The gate's fixed checkout
 /// builds in the `wt-batch3` folders, the main checkout in `hylla-build-main` (it is no claimed
-/// worktree), the developer's Hylla Dev app runs from `hylla-gate-lane-dev-phone-tauri`, and
-/// `.hylla/MACHINE.md` "Never touch" names the rest. Most are not of the build-folder name form
-/// and so are never deleted anyway; naming them here keeps them safe if that form ever widens.
+/// worktree), and the developer's Hylla Dev app runs from `hylla-gate-lane-dev-phone-tauri`.
+/// That last name is not of the build-folder name form and so is never deleted anyway; naming it
+/// here keeps it safe if that form ever widens.
 pub const KEEP: &[&str] = &[
-    "hylla-gate-lane-mathrender-tauri",
     "hylla-gate-lane-dev-phone-tauri",
-    "workdb-measure",
     "hylla-build-wt-batch3",
     "hylla-build-wt-batch3-tauri",
     "hylla-build-wt-batch3-mobile",
@@ -371,7 +369,7 @@ mod tests {
             "hylla-build-wt-batch3-mobile",
             "hylla-build-main",
             "hylla-stable-dda8-cli",
-            "workdb-measure",
+            "hylla-gate-lane-dev-phone-tauri",
             "hylla-build-wt-mine",
         ] {
             assert!(is_kept_name(name, &extra), "{name}");

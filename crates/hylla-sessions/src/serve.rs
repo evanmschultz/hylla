@@ -8,12 +8,14 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+
+use crate::proto::{AgentLaunchAnswer, AgentLaunchAsk};
 
 /// The first argument that turns an app's executable into the daemon; what
 /// follows it is this crate's own command line.
@@ -62,6 +64,7 @@ pub enum Start {
 pub struct HookContext<'a> {
     socket: &'a Path,
     start: Start,
+    launches: LaunchSlot,
 }
 
 impl HookContext<'_> {
@@ -87,6 +90,37 @@ impl HookContext<'_> {
     /// function, so a thread the hook starts can keep it.
     pub fn log_sink(&self) -> fn(&str) {
         crate::daemon::log_line
+    }
+
+    /// This daemon's slot for the launch handler; see [`LaunchSlot`].
+    pub fn launch_slot(&self) -> LaunchSlot {
+        self.launches.clone()
+    }
+}
+
+/// What answers a [`crate::proto::Tag::AgentLaunch`]. It runs on the asking
+/// connection's own thread, with no lock of the daemon held, so it may block
+/// up to [`crate::proto::AGENT_LAUNCH_BOUND`] and a panic in it costs only
+/// that ask.
+pub type LaunchHandler = Box<dyn Fn(AgentLaunchAsk) -> AgentLaunchAnswer + Send + Sync>;
+
+/// One daemon's launch handler, set at most once. Each daemon has its own
+/// slot, so two daemons in one process never answer with each other's
+/// handler. A clone shares the slot. While no handler is set, every ask is
+/// refused before anything is made.
+#[derive(Clone, Default)]
+pub struct LaunchSlot(Arc<OnceLock<LaunchHandler>>);
+
+impl LaunchSlot {
+    /// Sets the handler. A slot already set keeps the handler it has, and
+    /// `handler` comes back as the error.
+    pub fn answer_with(&self, handler: LaunchHandler) -> Result<(), LaunchHandler> {
+        self.0.set(handler)
+    }
+
+    /// The handler, once one is set.
+    pub(crate) fn get(&self) -> Option<&LaunchHandler> {
+        self.0.get()
     }
 }
 
@@ -128,6 +162,13 @@ pub const KEPT_DROP_BOUND: Duration = Duration::from_secs(1);
 /// hook still running past its bound must not hold that lock: every session
 /// open and every handover waits on it.
 ///
+/// A hook, and any thread it starts, must not set SIGCHLD to be ignored, set
+/// `SA_NOCLDWAIT`, or reap with a wildcard wait (`waitpid(-1)` or a
+/// process-group wait). A handler for SIGCHLD that reaps only its own
+/// children by pid is allowed. The daemon sets SIGCHLD to its default so that
+/// a shell stays unreaped until its own waiter reaps it, and a close trusts a
+/// shell's pid only while it does.
+///
 /// What it returns is kept for as long as the daemon serves. It is dropped
 /// when [`crate::Daemon::serve`] returns, before the entry returns. A daemon
 /// serving its own socket never returns from `serve`: it serves until a
@@ -148,9 +189,10 @@ pub const KEPT_DROP_BOUND: Duration = Duration::from_secs(1);
 /// `None`. A hook that panics is caught, logged in one line of the daemon's
 /// own, and the daemon serves without it: the terminals come first. The
 /// standard panic hook also writes its own lines. These catches hold only in a
-/// build whose panics unwind. A build with `panic = "abort"`, as the release
-/// profiles are, cannot catch a panic in the hook or in the kept value's drop,
-/// and it ends the daemon with every terminal.
+/// build whose panics unwind, as every build of the desktop app does, and its
+/// daemon program refuses to compile otherwise. A build with `panic = "abort"`,
+/// as the root workspace's release profile sets, cannot catch a panic in the
+/// hook or in the kept value's drop, and it ends the daemon with every terminal.
 pub struct ServeHook(HookFn);
 
 /// The function a [`ServeHook`] holds.
@@ -193,7 +235,13 @@ struct HookWait {
 /// Runs `hook` on a thread of its own, waits for it at most `wait.bound`,
 /// and returns what it gave to keep. A hook that returns later has its value
 /// dropped on its own thread.
-fn run_hook(hook: ServeHook, socket: &Path, start: Start, wait: HookWait) -> Option<Kept> {
+fn run_hook(
+    hook: ServeHook,
+    socket: &Path,
+    start: Start,
+    wait: HookWait,
+    launches: LaunchSlot,
+) -> Option<Kept> {
     let log = wait.log;
     // No room in the channel: once the wait has given up, the hook's send
     // fails and hands its value back, so nothing is left in a buffer here.
@@ -206,6 +254,7 @@ fn run_hook(hook: ServeHook, socket: &Path, start: Start, wait: HookWait) -> Opt
                 &HookContext {
                     socket: &socket,
                     start,
+                    launches,
                 },
                 log,
             );
@@ -325,7 +374,7 @@ fn serve_waiting(
     wait: HookWait,
 ) -> Result<(), crate::DaemonError> {
     if let Some(hook) = hook
-        && let Some(kept) = run_hook(hook, socket, start, wait)
+        && let Some(kept) = run_hook(hook, socket, start, wait, daemon.launch_slot())
     {
         daemon.keep(kept);
     }
@@ -432,7 +481,7 @@ pub fn main_from_with(
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // Not `eprintln!`, which panics when stderr's reader has gone.
-            let _ = writeln!(io::stderr(), "hylla-sessions: {e:#}");
+            crate::daemon::log_line(&format!("hylla-sessions: {e:#}"));
             ExitCode::FAILURE
         }
     }
@@ -488,6 +537,8 @@ fn run(
     match cli.command {
         Command::Serve { socket, bounds } => {
             become_daemon()?;
+            #[cfg(debug_assertions)]
+            crate::fixture::adopt()?;
             let daemon = crate::Daemon::bind(crate::Config {
                 socket: socket.clone(),
                 client_write_timeout: Duration::from_millis(bounds.client_write_timeout_ms),
@@ -497,7 +548,7 @@ fn run(
             })?;
             // A daemon already bound must go on to serve whether or not this
             // line can be written.
-            let _ = writeln!(io::stderr(), "hylla-sessions: serving {}", socket.display());
+            crate::daemon::log_line(&format!("hylla-sessions: serving {}", socket.display()));
             serve_with(daemon, &socket, Start::Serve, hook)?;
         }
         Command::Import {
@@ -512,6 +563,8 @@ fn run(
             if let Some(args) = &own_program_args {
                 return Err(become_own_program(args));
             }
+            #[cfg(debug_assertions)]
+            crate::fixture::adopt()?;
             become_daemon()?;
             // SAFETY: the old daemon placed the channel on this descriptor
             // for this process alone, and nothing else here opened it.
@@ -527,11 +580,12 @@ fn run(
                 input_timeout: Duration::from_millis(bounds.input_timeout_ms),
                 relaunch,
             })?;
-            let _ = writeln!(
-                io::stderr(),
+            // One write for the whole line: the daemon that started this one shares its
+            // stderr, and a line sent in parts is cut by the other's lines.
+            crate::daemon::log_line(&format!(
                 "hylla-sessions: serving {} (taken over)",
                 socket.display()
-            );
+            ));
             let wait = HookWait {
                 bound: import_hook_bound(timeout),
                 log: crate::daemon::log_line,

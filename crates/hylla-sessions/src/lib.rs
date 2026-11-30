@@ -11,11 +11,18 @@ pub mod client;
 pub mod daemon;
 #[cfg(unix)]
 mod exits;
+#[cfg(all(unix, debug_assertions))]
+mod fixture;
 #[cfg(unix)]
 pub mod handover;
+pub mod ids;
 #[cfg(target_os = "macos")]
 mod instance;
+#[cfg(unix)]
+pub mod launch;
 pub mod modes;
+#[cfg(unix)]
+mod place;
 #[cfg(unix)]
 mod process;
 #[cfg(unix)]
@@ -31,8 +38,8 @@ pub mod terminals;
 
 #[cfg(unix)]
 pub use client::{
-    Client, ClientError, Created, Event, Parts, Watch, dismiss, handover, identify, list,
-    list_closed, rename, reset_modes, set_owner, watch,
+    AgentLaunchError, Client, ClientError, Created, Event, Parts, Watch, agent_launch, dismiss,
+    handover, identify, list, list_closed, rename, reset_modes, set_owner, watch,
 };
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
@@ -40,8 +47,9 @@ pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 pub use process::{ClosingSession, Reaping};
 #[cfg(unix)]
 pub use proto::{
-    AlreadyThere, Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open,
-    Owner, PROTOCOL, Resize,
+    AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, Attached, Exited,
+    Handover, HandoverResult, Identity, InputStalled, LAUNCH_EDIT_KEYS, LAUNCH_EDIT_REFUSED_CODE,
+    LAUNCH_EDIT_REFUSED_WORDS, Listed, NOT_HOSTED_CODE, Open, Owner, PROTOCOL, Resize,
 };
 #[cfg(unix)]
 pub use pty::{fork_lock, wait_exited};

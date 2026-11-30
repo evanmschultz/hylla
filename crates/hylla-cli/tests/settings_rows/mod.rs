@@ -85,3 +85,42 @@ pub fn declare_serve(data_dir: &Path, db_path: &str, base_url: &str) {
     declare_corpus(data_dir, db_path);
     declare_embedding_at(data_dir, base_url);
 }
+
+/// One corpus node, a function `lib.rs`, in a new corpus at `db` under `artifact` and
+/// `branch`, so a serve against that corpus starts.
+pub async fn seed_corpus_node(db: &Path, artifact: &str, branch: &str) {
+    use hylla_model::{
+        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+    };
+
+    let storage = hylla_storage_sqlite::SqliteStorage::open_local(db)
+        .await
+        .expect("open corpus");
+    storage.ensure_schema().await.expect("schema");
+    let artifact = ArtifactRef::new(artifact, branch).expect("artifact ref");
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: vec![Node {
+                core: NodeCore {
+                    id: NodeIdBuilder::new(&artifact).segment("lib.rs").build(),
+                    scope: Scope::Artifact(artifact),
+                    kind: "code.Function".into(),
+                    name: "lib.rs".into(),
+                    locator: None,
+                    content: None,
+                    veracity: None,
+                    embedding_rejected: false,
+                    external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
+                },
+                version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
+                enrichment: None,
+            }],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed node");
+}

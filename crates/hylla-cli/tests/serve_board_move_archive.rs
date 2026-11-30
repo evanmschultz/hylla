@@ -14,7 +14,7 @@ mod settings_approval;
 mod settings_rows;
 
 const ORCH: &str = "orchestrator";
-const BOARD_STATE_WRITES: [&str; 10] = [
+const BOARD_STATE_WRITES: [&str; 11] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
@@ -25,6 +25,7 @@ const BOARD_STATE_WRITES: [&str; 10] = [
     "hylla_card_style",
     "hylla_card_reparent",
     "hylla_board_column_change",
+    "hylla_board_name_remove",
 ];
 
 struct Env {
@@ -384,9 +385,10 @@ fn the_board_writes_are_listed_with_their_generated_docs() {
             !props.contains_key("card_id"),
             "{name} declares no card_id, so a lagom ceiling keeps it with no card pin"
         );
-        // A column change is the board's, not a card's.
+        // A column change and a name removal are the board's, not a card's.
+        let of_the_board = ["hylla_board_column_change", "hylla_board_name_remove"];
         assert!(
-            props.contains_key("card_key") || name == "hylla_board_column_change",
+            props.contains_key("card_key") || of_the_board.contains(&name),
             "{name} names its card card_key"
         );
     }

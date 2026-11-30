@@ -388,6 +388,59 @@ async fn a_corrupt_receipt_fails_no_write_naming_a_writer_on_its_card() {
     assert_eq!(written.assignee.as_deref(), Some("b-writer"));
 }
 
+/// A queue row may name an agent that is not running now: the message rule is for new
+/// messages only. A comment to the same name, with the same lock read (its lock file there
+/// and free: it ran and runs no more), is refused, the control that this serve reads the
+/// locks. The lock read answers only on macOS.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_row_may_name_an_agent_not_running_and_a_comment_may_not() {
+    let board = Board::new().await;
+    let card = board.card("not-running", "backlog").await;
+    let work = board.work().await;
+    work.create(
+        hylla_work::NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "said".to_owned(),
+            author: Author::new("b-writer").expect("author"),
+            body: "said".to_owned(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::On, card.id.clone())],
+    )
+    .await
+    .expect("comment");
+    let sessions = tempfile::tempdir().expect("a lock folder");
+    drop(hylla_settings::claim_board_name(sessions.path(), "b-writer").expect("b-writer ran"));
+    let serve = board
+        .serve()
+        .await
+        .with_board_sessions_dir(sessions.path().to_owned());
+    let refused = serve
+        .run_card_comment(CardCommentParams {
+            card_key: Some("not-running".to_owned()),
+            author: Some("b-author".to_owned()),
+            body: "for you".to_owned(),
+            to: vec!["b-writer".to_owned()],
+            ..CardCommentParams::default()
+        })
+        .await
+        .expect_err("b-writer is not running");
+    assert_eq!(refused.code(), "recipient-not-alive", "{refused}");
+    let written = serve
+        .run_assignment_set(set_params(json!({
+            "card_key": "not-running",
+            "author": "b-author",
+            "assignee": "b-writer",
+            "rank": 1,
+            "state": "queued",
+            "scope": "the scope",
+        })))
+        .await
+        .expect("a row given to an agent not running");
+    assert_eq!(written.assignee.as_deref(), Some("b-writer"));
+}
+
 /// A card with no row has no one left. Any other node a thread names and does not have
 /// is damage, and fails loud.
 #[tokio::test]
@@ -865,6 +918,49 @@ async fn a_close_by_handle_is_the_queue_holders_alone_and_names_nothing() {
     assert!(holes.hidden_rows.is_empty(), "{holes:?}");
 }
 
+/// Under the shipped `holds_by`, a serve bound as `orch2` and holding its lock is a holder:
+/// it is told of a hidden row and closes it. Without the lock it is told the pattern words.
+/// Red: in `BoardChannel::serve_is_holder`, change `queue.holds(names, me)` to
+/// `queue.holds_by.texts().contains(&me)`.
+#[tokio::test]
+async fn a_serve_bound_as_orch2_holds_the_queue_under_the_shipped_holds_by() {
+    let board = Board::new().await;
+    let vault = board.card("SECRET-key", "vault").await;
+    let row = board
+        .assign(&vault, Some("SECRET-duty"), "b-x", Vec::new(), None)
+        .await;
+    board
+        .work()
+        .await
+        .delete_card(&vault)
+        .await
+        .expect("deleted");
+    let handle = row.version.to_string();
+    let close = || set_params(json!({"close_handle": handle, "author": "orch2", "state": "done"}));
+
+    let refused = board
+        .serve_as("orch2", None)
+        .await
+        .run_assignment_set(close())
+        .await
+        .expect_err("no lock");
+    let words = said(refused);
+    assert!(
+        words.contains(
+            "only a serve started with --board-channel under a name holds_by matches (`orch`, \
+             `orch{n}` (orch, orch1, orch2, …)), holding that name's lock, may do this"
+        ),
+        "{words}"
+    );
+
+    let holder = board.serve_as("orch2", Some("orch2")).await;
+    let holes = holder.run_board_holes().await.expect("holes");
+    assert_eq!(holes.hidden_rows.len(), 1, "{holes:?}");
+    assert!(!holes.hidden_rows_withheld, "{holes:?}");
+    let closed = holder.run_assignment_set(close()).await.expect("the close");
+    assert_eq!(closed.state, "done");
+}
+
 /// The whole of what a refusal says, so two can be compared.
 fn said(refused: CardToolError) -> String {
     let refused = rmcp::ErrorData::from(refused);
@@ -1276,4 +1372,105 @@ async fn card_duties_a_duty_row_that_cannot_be_read_is_counted() {
     assert_eq!(duties[0].duty.as_deref(), Some("ship"));
     let text = serde_json::to_string(&card).expect("json");
     assert!(text.contains("\"duties_unreadable\":1"), "{text}");
+}
+
+/// A serve's move of its own card to Done finishes its started duty there, by the move
+/// tool and by a batch's move, and says so. A serve whose name the queue holds, with no
+/// lock on it, speaks for no one, so its move finishes nothing.
+/// Red: in `apply_move`, pass no `speaks_for`; or in `move_speaks_for`, drop the
+/// holder check.
+#[tokio::test]
+async fn a_serves_move_to_done_finishes_its_own_started_duty() {
+    let board = Board::new().await;
+    let queue = shipped_board_queue().expect("the seed");
+    let sight = Sight::new(Reader::Agent, BTreeSet::new());
+    let names = no_aliases();
+    let rules = QueueRules {
+        queue: &queue,
+        sight: &sight,
+        names: &names,
+    };
+    let started = queue
+        .states
+        .iter()
+        .find(|state| state.means == QueueStateMeans::Active)
+        .expect("declared")
+        .name
+        .clone();
+    let work = board.work().await;
+    let start = async |row: hylla_work::Assignment, who: &str| {
+        work.assignment_report(who, &row.id, row.version, &started, None, rules, &limits())
+            .await
+            .expect("started")
+    };
+    let finished_now = async |id: &NodeId| {
+        let state = work
+            .node(id)
+            .await
+            .expect("row")
+            .assignment
+            .expect("a row")
+            .state;
+        queue.state(&state).expect("declared").means == QueueStateMeans::Finished
+    };
+    let moved = |key: &str, author: &str| CardMoveParams {
+        card_key: key.to_owned(),
+        author: author.to_owned(),
+        column: "done".to_owned(),
+        position: None,
+        ask: None,
+    };
+
+    let alone = board.card("alone", "ready").await;
+    let row = board.assign(&alone, None, "b-an1", Vec::new(), None).await;
+    let row = start(row, "b-an1").await;
+    let serve = board.serve_as("b-an1", None).await;
+    let out = serve
+        .run_card_move(moved("alone", "b-an1"))
+        .await
+        .expect("moved");
+    assert_eq!(out.finished, Some(vec![row.id.to_string()]));
+    assert!(finished_now(&row.id).await, "the duty finished");
+
+    let batched = board.card("batched", "ready").await;
+    let row = board
+        .assign(&batched, None, "b-an1", Vec::new(), None)
+        .await;
+    let row = start(row, "b-an1").await;
+    let out = serve
+        .run_board_batch(BoardBatchParams {
+            author: "b-an1".to_owned(),
+            items: vec![BoardBatchItem::Move {
+                card_key: "batched".to_owned(),
+                column: "done".to_owned(),
+                position: None,
+                ask: None,
+            }],
+        })
+        .await
+        .expect("the batch lands");
+    let item = out.items.into_iter().next().expect("the item");
+    assert_eq!(item.status, BatchItemStatus::Landed, "{item:?}");
+    match item.result {
+        Some(BatchItemResult::Moved(moved)) => {
+            assert_eq!(moved.finished, Some(vec![row.id.to_string()]));
+        }
+        other => panic!("not a move: {other:?}"),
+    }
+    assert!(finished_now(&row.id).await, "the batched duty finished");
+
+    let held = board.card("held-name", "ready").await;
+    let row = board.assign(&held, None, "orch", Vec::new(), None).await;
+    let row = start(row, "orch").await;
+    let out = board
+        .serve_as("orch", None)
+        .await
+        .run_card_move(moved("held-name", "orch"))
+        .await
+        .expect("moved");
+    assert_eq!(
+        out.finished, None,
+        "a serve not holding its name speaks for no one"
+    );
+    assert!(!finished_now(&row.id).await, "the duty stopped, unfinished");
 }

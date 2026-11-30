@@ -1,4 +1,4 @@
-//! What a change to the root `Cargo.lock` or `Cargo.toml` reaches (DL-676 item 5).
+//! What a change to the root `Cargo.lock` or `Cargo.toml` reaches.
 //!
 //! The lock IS the workspace's resolve graph: one entry per resolved package, each with the exact
 //! list of packages it depends on, over every target and platform. Comparing the base's lock with
@@ -286,7 +286,7 @@ mod tests {
     }
 
     /// One crate bumped reaches exactly the members cargo's resolve says depend on it, and fewer
-    /// than all of them: the narrowing DL-676 item 5 asks for.
+    /// than all of them: the narrowing this module exists for.
     #[test]
     fn a_one_crate_bump_reaches_the_members_cargo_resolves_onto_it() {
         let lock = real_lock();
@@ -314,11 +314,10 @@ mod tests {
     #[test]
     fn a_changed_dependency_list_reaches_its_holder() {
         let lock = real_lock();
-        let head = lock.replacen(
-            "name = \"hylla-model\"\nversion = \"0.0.1\"\ndependencies = [\n \"camino\",\n",
-            "name = \"hylla-model\"\nversion = \"0.0.1\"\ndependencies = [\n",
-            1,
-        );
+        let packages = parse_lock(&lock).unwrap();
+        let version = &resolve(&packages, "hylla-model").unwrap().1;
+        let prefix = format!("name = \"hylla-model\"\nversion = \"{version}\"\ndependencies = [\n");
+        let head = lock.replacen(&format!("{prefix} \"camino\",\n"), &prefix, 1);
         assert_ne!(head, lock, "the anchor moved");
         let got = lock_reaches(&lock, &head).unwrap();
         assert!(got.contains("hylla-model"), "{got:?}");
@@ -412,7 +411,7 @@ mod tests {
         for (from, to, names) in [
             ("[profile.test]", "[profile.test]\ndebug = 1", "[profile"),
             (
-                "members = [\"crates/*\", \"xtask\", \".hylla/launcher\", \".hylla/build-clean\"]",
+                "members = [\"crates/*\", \"xtask\", \".hylla/launcher\", \".hylla/build-clean\", \".hylla/lane\"]",
                 "members = [\"crates/*\"]",
                 "[workspace.members]",
             ),

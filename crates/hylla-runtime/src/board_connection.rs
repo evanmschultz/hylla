@@ -10,7 +10,7 @@
 //! value is in it, so a copy of it grants nothing the record and the name's lock do not.
 //!
 //! A type whose limit keeps a corpus tool needs a corpus pin, which this mint does not resolve;
-//! it is refused. A name an agent record holds is refused here as by every other claim.
+//! it is refused. The name's claim reads no agent record: an agent record is metadata.
 
 use std::future::Future;
 use std::io::Write as _;
@@ -25,8 +25,8 @@ use hylla_harness::{
     verify_session_pins,
 };
 use hylla_settings::{
-    BoardIdentity, BoardNameClaim, BoardNameClaimError, HeldBindError, SettingsDb, SettingsError,
-    ShortId,
+    AgentState, BoardIdentity, BoardNameClaim, BoardNameClaimError, HeldBindError, SettingsDb,
+    SettingsError, ShortId,
 };
 use serde_json::{Map, Value, json};
 
@@ -104,7 +104,7 @@ pub enum BoardConnectionError {
     /// corpus.
     #[error(
         "agent type {agent_type:?}: its lagom limit keeps {tool}, which reads or writes the \
-         corpus, and a connection for a corpus type is not built yet (B12 slice 3). Nothing was \
+         corpus, and a connection for a corpus type is not built yet. Nothing was \
          minted."
     )]
     CorpusTypeNotServed {
@@ -113,7 +113,7 @@ pub enum BoardConnectionError {
         /// The kept corpus tool.
         tool: String,
     },
-    /// The name is held: by a live serve, or by an agent record.
+    /// The name is held by a live serve, or it could not be claimed.
     #[error(transparent)]
     Claim(#[from] BoardNameClaimError),
     /// A settings read or the identity write failed.
@@ -168,9 +168,8 @@ impl From<GateError> for BoardConnectionError {
 /// serve's tools with no board name; compile, mint and verify the pins; write and sync the entry;
 /// bind the board identity last.
 ///
-/// The name is not tied to the agent: any name no live serve and no agent record holds is
-/// minted, and a name bound before keeps its identity. The caller passes the agent's own name;
-/// tying the name to the agent is B12 slice 2.
+/// The name is not tied to the agent: any name no live serve holds is minted, and a name bound
+/// before keeps its identity. The caller passes the agent's own name.
 ///
 /// On success the caller holds the written entry, the kept run folder, and a bound identity.
 ///
@@ -203,8 +202,8 @@ impl From<GateError> for BoardConnectionError {
 /// # Errors
 /// [`BoardConnectionError::BlankServerName`], [`BoardConnectionError::UnknownAgentType`],
 /// [`BoardConnectionError::InvalidName`],
-/// [`BoardConnectionError::Person`], [`BoardConnectionError::Claim`] (a held name, including
-/// one an agent record holds), [`BoardConnectionError::RunDir`],
+/// [`BoardConnectionError::Person`], [`BoardConnectionError::Claim`] (a name a live serve
+/// holds, the person's name, or a claim that failed), [`BoardConnectionError::RunDir`],
 /// [`BoardConnectionError::CorpusTypeNotServed`], [`BoardConnectionError::Runtime`] (an
 /// unknown limit, a failed probe), [`BoardConnectionError::Gate`],
 /// [`BoardConnectionError::ConfigWrite`], [`BoardConnectionError::Settings`],
@@ -228,8 +227,8 @@ pub async fn mint_board_connection(
     let base = resolve_base_policy(settings, agent_type, limit).await?;
     hylla_harness::gate::verify_archive_reach(&base)?;
 
-    // Held until the bind has ended: a live serve, or an agent record holding any name of this
-    // session, refuses the mint before anything is made.
+    // Held until the bind has ended: a live serve holding this session's name refuses the mint
+    // before anything is made. An agent record is metadata and refuses nothing here.
     let claim = hylla_settings::claim_living_agent_name(
         settings,
         request.dirs.board_sessions().path.as_std_path(),
@@ -591,6 +590,237 @@ fn write_synced(path: &Path, dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     std::fs::File::open(dir)?.sync_all()
+}
+
+/// What one mint from a saved start needs. The name, the type and the short id are read from the
+/// agent's record, never given here.
+#[derive(Clone, Copy)]
+pub struct MintSaved<'a> {
+    /// The open `settings.db` the record, the type and the names are read from.
+    pub settings: &'a SettingsDb,
+    /// The resolved data root, its run folder and its board-name locks.
+    pub dirs: &'a DataDirs,
+    /// The short id of the saved record. A short id is never given twice, so it names one start.
+    pub short_id: &'a ShortId,
+    /// The host's own Hylla program: the entry launches its gate, and the gate its serve.
+    pub program: &'a GateProgram,
+    /// The key of the entry under `mcpServers`.
+    pub server_name: &'a str,
+    /// The ceiling on the live `tools/list` probe.
+    pub probe_timeout: Duration,
+}
+
+/// A board entry minted from a saved start: the record's facts and the connection made for them.
+#[derive(Debug)]
+pub struct SavedConnection {
+    /// The record's short id. It names the run folder, `agent-<short id>`.
+    pub short_id: ShortId,
+    /// The name the record holds. The connection is bound to it.
+    pub name: String,
+    /// The id of the record's agent type, whose lagom limit the connection holds.
+    pub type_id: String,
+    /// The folder the agent starts in, as the record holds it.
+    pub start_folder: PathBuf,
+    /// The folder the agent works in, when the record names one.
+    pub working_folder: Option<PathBuf>,
+    /// The minted connection: its entry, its kept run folder and its bound name.
+    pub connection: BoardConnection,
+}
+
+/// What a stopped mint did with the saved record.
+#[derive(Debug)]
+pub enum RecordLeft {
+    /// The record was removed, and its name is free. Its short id stays given.
+    Removed,
+    /// The record could not be removed. It may still read as starting and hold its name.
+    NotRemoved(Box<SettingsError>),
+    /// The record was left as found: a run folder of its short id already exists, so the record
+    /// belongs to a launch that is already running.
+    LeftAsFound,
+}
+
+impl std::fmt::Display for RecordLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Removed => f.write_str("the saved record was removed and its name is free"),
+            Self::NotRemoved(err) => write!(
+                f,
+                "the saved record could not be removed ({err}); it may still hold its name"
+            ),
+            Self::LeftAsFound => f.write_str(
+                "the saved record was left as found, since a launch of it is already running",
+            ),
+        }
+    }
+}
+
+/// What a stopped mint did with the run folder it made.
+#[derive(Debug)]
+pub enum FolderLeft {
+    /// The run folder was removed.
+    Removed,
+    /// The run folder could not be removed, and is still there.
+    NotRemoved(std::io::Error),
+}
+
+impl std::fmt::Display for FolderLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Removed => f.write_str("its run folder was removed"),
+            Self::NotRemoved(err) => {
+                write!(
+                    f,
+                    "its run folder could not be removed ({err}) and is still there"
+                )
+            }
+        }
+    }
+}
+
+/// Why no board entry was minted from a saved start. Each stop after the record was read says
+/// what it left.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum MintSavedError {
+    /// The record could not be read. Nothing was minted or removed.
+    #[error("the saved agent record could not be read, so nothing was minted")]
+    Read(#[source] SettingsError),
+    /// No record has the short id. Nothing was minted.
+    #[error(
+        "no agent record has short id {short_id}, so nothing was minted. Start the agent again"
+    )]
+    NotFound {
+        /// The short id asked for.
+        short_id: ShortId,
+    },
+    /// The record is not starting, so its start is over. Nothing was minted or removed.
+    #[error(
+        "agent {short_id} is {}, not starting, so its board entry is not minted again. Nothing \
+         was changed",
+        .state.as_str()
+    )]
+    NotStarting {
+        /// The short id asked for.
+        short_id: ShortId,
+        /// The state the record was found in.
+        state: AgentState,
+    },
+    /// The mint refused or failed.
+    #[error("the board entry was not minted: {source}. Then {record}")]
+    Mint {
+        /// Why the mint stopped.
+        source: BoardConnectionError,
+        /// What was done with the saved record.
+        record: RecordLeft,
+    },
+    /// The mint bound another name than the record holds, so the entry was not kept.
+    #[error(
+        "the board entry was minted for {minted}, but the saved record holds {saved}, so it was \
+         not kept: {folder}, and {record}. Start the agent again"
+    )]
+    NameDiffers {
+        /// The name the record holds.
+        saved: String,
+        /// The name the mint bound.
+        minted: String,
+        /// What was done with the saved record.
+        record: RecordLeft,
+        /// What was done with the run folder.
+        folder: FolderLeft,
+    },
+}
+
+/// Mints the board entry of one saved start, read by its short id, so the entry's name and short
+/// id are always the record's.
+///
+/// The steps:
+/// 1. Read the record by its short id. It must be starting.
+/// 2. Mint with the record's name, type id and short id ([`mint_board_connection`]).
+/// 3. Check that the minted name is the record's name. On a mismatch, remove the run folder and
+///    the record.
+///
+/// A failed mint removes the record with [`SettingsDb::agent_record_remove_failed_start`], so
+/// its name is free again, except when a run folder of the short id already exists: that record
+/// belongs to a launch already running, and is left as found. The mint removes its own run
+/// folder on a failure inside it. Nothing here starts a process, marks the record living or
+/// ends it.
+///
+/// # Errors
+/// [`MintSavedError::Read`] when the record could not be read;
+/// [`MintSavedError::NotFound`] when no record has the short id;
+/// [`MintSavedError::NotStarting`] when the record is living, ended or lost;
+/// [`MintSavedError::Mint`] when the mint refused or failed, with what was done with the
+/// record; [`MintSavedError::NameDiffers`] when the mint bound another name, with what was done
+/// with the record and the run folder.
+pub async fn mint_saved(ask: MintSaved<'_>) -> Result<SavedConnection, MintSavedError> {
+    let record = ask
+        .settings
+        .agent_record_get(ask.short_id)
+        .await
+        .map_err(MintSavedError::Read)?
+        .ok_or_else(|| MintSavedError::NotFound {
+            short_id: ask.short_id.clone(),
+        })?;
+    if record.state != AgentState::Starting {
+        return Err(MintSavedError::NotStarting {
+            short_id: ask.short_id.clone(),
+            state: record.state,
+        });
+    }
+    let agent = record.agent;
+    let request = BoardConnectionRequest {
+        settings: ask.settings,
+        dirs: ask.dirs,
+        type_id: &agent.type_id,
+        name: &agent.name,
+        short_id: &agent.short_id,
+        program: ask.program,
+        server_name: ask.server_name,
+        probe_timeout: ask.probe_timeout,
+    };
+    let connection = match mint_board_connection(&request).await {
+        Ok(connection) => connection,
+        Err(source) => {
+            let record = if matches!(
+                source,
+                BoardConnectionError::RunDir(RunDirError::RunDirExists { .. })
+            ) {
+                RecordLeft::LeftAsFound
+            } else {
+                remove_saved(ask.settings, &agent.short_id).await
+            };
+            return Err(MintSavedError::Mint { source, record });
+        }
+    };
+    if connection.name != agent.name {
+        let folder = match tokio::fs::remove_dir_all(connection.run.root()).await {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => FolderLeft::NotRemoved(err),
+            _ => FolderLeft::Removed,
+        };
+        let record = remove_saved(ask.settings, &agent.short_id).await;
+        return Err(MintSavedError::NameDiffers {
+            saved: agent.name,
+            minted: connection.name,
+            record,
+            folder,
+        });
+    }
+    Ok(SavedConnection {
+        short_id: agent.short_id,
+        name: agent.name,
+        type_id: agent.type_id,
+        start_folder: PathBuf::from(agent.start_folder),
+        working_folder: agent.working_folder.map(PathBuf::from),
+        connection,
+    })
+}
+
+/// Removes the saved record of a start whose entry was not minted, and says what was done.
+async fn remove_saved(settings: &SettingsDb, short_id: &ShortId) -> RecordLeft {
+    match settings.agent_record_remove_failed_start(short_id).await {
+        Ok(()) => RecordLeft::Removed,
+        Err(err) => RecordLeft::NotRemoved(Box::new(err)),
+    }
 }
 
 #[cfg(test)]

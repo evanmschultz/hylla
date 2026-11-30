@@ -1,16 +1,16 @@
-//! Which board names are held now, and which names a send reaches that nobody
-//! holds. Real SQLite for the settings; the lock read is a stand-in, so no
-//! session or process is started. That a send is still stored and delivered
-//! as before is proved where a client writes it, in `hylla-mcp` and
-//! `hylla-fe-api`.
+//! Which board names are held now, as an ended holder's notice reads them, and
+//! whom a new message may go to: any name not proven to have ended (a lock
+//! file there and free), never decided by a record alone. Real SQLite for the settings; the lock read is a stand-in, so no
+//! session or process is started. That a send is stored, delivered or refused
+//! is proved where a client writes it, in `hylla-mcp` and `hylla-fe-api`.
 
 use camino::Utf8PathBuf;
 use hylla_settings::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, BoardAliases, NewAgentRecord, SettingsDb,
     SettingsError, ShortId, WhenCutOff,
 };
-use hylla_work::queue_holder::{HolderObservation, HolderUnknown};
-use hylla_work::{AddressError, DEVELOPER, NOT_HELD_NOTE, NOT_READ_NOTE, Unheld};
+use hylla_work::queue_holder::{HolderObservation, HolderUnknown, NameLock};
+use hylla_work::{AddressError, DEVELOPER, SendTerms};
 use time::OffsetDateTime;
 
 /// Settings with one stored agent type, and that type's id.
@@ -34,6 +34,7 @@ async fn with_type(db: &SettingsDb) -> String {
         working_folder_rule: "a lent checkout".to_owned(),
         when_cut_off: WhenCutOff::Offer,
         fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+        model: String::new(),
     };
     let created = db
         .agent_type_upsert(None, &declared.stated())
@@ -72,9 +73,40 @@ fn all_free(_: &[String]) -> HolderObservation {
     HolderObservation::Free
 }
 
-/// What the sender is told, as owned values.
-fn told(unheld: &Unheld) -> Option<(Vec<String>, &'static str)> {
-    unheld.told().map(|(names, note)| (names.to_vec(), note))
+/// A send's lock read where every name ran and its lock file is free now.
+fn all_ended(_: &[String]) -> NameLock {
+    NameLock::Free
+}
+
+/// A send's lock read where every name's lock is held.
+fn all_running(_: &[String]) -> NameLock {
+    NameLock::Held
+}
+
+/// A send's lock read where no name has a lock file.
+fn no_lock_file(_: &[String]) -> NameLock {
+    NameLock::NoLockFile
+}
+
+/// Whom a message from `writer` to `picked` goes to, read through `lock`.
+fn send<L>(
+    board: &hylla_settings::BoardNames,
+    writer: &str,
+    picked: &[&str],
+    lock: L,
+) -> Result<Vec<String>, AddressError>
+where
+    L: Fn(&[String]) -> NameLock,
+{
+    hylla_work::address_message(
+        board,
+        &names(&[DEVELOPER]),
+        writer,
+        &names(picked),
+        SendTerms::default(),
+        lock,
+    )
+    .map(|sent| sent.to)
 }
 
 #[tokio::test]
@@ -133,11 +165,15 @@ async fn names_held_by_a_held_or_unknown_lock_with_no_record() {
     );
 }
 
-/// A send to a held name and one nobody holds is addressed to both, as
-/// before; only the name nobody holds is named back. A pure core check: the
-/// client tests prove the stored item and its delivery.
+/// A living agent's record alone decides nothing either way for a message:
+/// with its lock file there and free the send is refused, naming every name
+/// not running at once; with the lock held it goes; with no lock file it goes
+/// with no note, as for a name that never ran. The send reads no records, so
+/// the control shows only that the ended holder's read counts the record
+/// where the send does not; the client tests prove each client sends through
+/// the lock read alone.
 #[tokio::test]
-async fn names_held_a_send_names_back_only_the_name_nobody_holds() {
+async fn names_held_a_living_record_alone_decides_nothing_for_a_message() {
     let (db, type_id) = settings_with_type().await;
     for name in ["planner", "builder-1"] {
         db.board_identity_bind(name, &format!("u-{name}"))
@@ -147,17 +183,27 @@ async fn names_held_a_send_names_back_only_the_name_nobody_holds() {
     let id = started(&db, &type_id, "aaaaaa", "builder-1").await;
     db.agent_record_mark_living(&id).await.expect("living");
     let board = db.board_names().await.expect("names");
-    let to = hylla_work::address(
-        &board,
-        &names(&[DEVELOPER]),
-        DEVELOPER,
-        &names(&["planner", "builder-1"]),
-    )
-    .expect("both are known");
-    assert_eq!(to, names(&["planner", "builder-1"]));
     assert_eq!(
-        told(&hylla_work::not_held(&db, &to, all_free).await),
-        Some((names(&["planner"]), NOT_HELD_NOTE))
+        hylla_work::names_held(&db, &names(&["builder-1"]), all_free)
+            .await
+            .expect("read"),
+        names(&["builder-1"]),
+        "control: the queue's read counts the record"
+    );
+    assert_eq!(
+        send(&board, DEVELOPER, &["planner", "builder-1"], all_ended),
+        Err(AddressError::NotAlive {
+            names: names(&["planner", "builder-1"])
+        })
+    );
+    assert_eq!(
+        send(&board, DEVELOPER, &["planner", "builder-1"], all_running),
+        Ok(names(&["planner", "builder-1"]))
+    );
+    assert_eq!(
+        send(&board, DEVELOPER, &["planner", "builder-1"], no_lock_file),
+        Ok(names(&["planner", "builder-1"])),
+        "no lock file proves nothing, record or not"
     );
 }
 
@@ -222,10 +268,9 @@ async fn names_held_under_another_name_of_the_same_session() {
 }
 
 /// A stored agent state this build does not know fails the read with its own
-/// error; no name is guessed held or free. A send does not fail on it: it is
-/// told that the names could not be checked, and names none.
+/// error; no name is guessed held or free.
 #[tokio::test]
-async fn names_held_an_unreadable_record_fails_the_read_and_never_a_send() {
+async fn names_held_an_unreadable_record_fails_the_read() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
     let db = SettingsDb::open(&path).await.expect("settings");
@@ -244,33 +289,26 @@ async fn names_held_an_unreadable_record_fails_the_read_and_never_a_send() {
         .await
         .expect_err("an unknown state word fails the read");
     assert!(unknown_state(&err), "{err:?}");
-    let unheld = hylla_work::not_held(&db, &names(&["builder-1"]), all_free).await;
-    assert_eq!(told(&unheld), Some((Vec::new(), NOT_READ_NOTE)));
-    assert!(
-        matches!(&unheld, Unheld::NotRead(err) if unknown_state(err)),
-        "{unheld:?}"
-    );
 }
 
+/// The person is always there to be sent a message, whatever the locks read.
 #[tokio::test]
-async fn names_held_never_names_the_developer() {
-    let (db, type_id) = settings_with_type().await;
+async fn names_held_the_developer_is_always_running_for_a_message() {
+    let (db, _) = settings_with_type().await;
     db.board_identity_bind("builder-1", "u-builder-1")
         .await
         .expect("bound");
-    started(&db, &type_id, "aaaaaa", "builder-1").await;
     let board = db.board_names().await.expect("names");
-    let to = hylla_work::address(
-        &board,
-        &names(&[DEVELOPER]),
-        "orch",
-        &names(&[DEVELOPER, "builder-1"]),
-    )
-    .expect("both are known");
     assert_eq!(
-        told(&hylla_work::not_held(&db, &to, all_free).await),
-        None,
-        "the developer is never listed, and builder-1 is held"
+        send(&board, "orch", &[DEVELOPER], all_ended),
+        Ok(names(&[DEVELOPER]))
+    );
+    assert_eq!(
+        send(&board, "orch", &[DEVELOPER, "builder-1"], all_ended),
+        Err(AddressError::NotAlive {
+            names: names(&["builder-1"])
+        }),
+        "only the agent is refused"
     );
 }
 
@@ -283,9 +321,51 @@ async fn names_held_a_removed_or_unknown_name_is_refused_as_before() {
     db.board_identity_remove("valv").await.expect("removed");
     let board = db.board_names().await.expect("names");
     assert_eq!(
-        hylla_work::address(&board, &[], DEVELOPER, &names(&["valv", "ghost"])),
+        send(&board, DEVELOPER, &["valv", "ghost"], all_ended),
         Err(AddressError::Unknown {
             names: names(&["valv", "ghost"])
+        }),
+        "unknown comes before not running"
+    );
+}
+
+/// It fails when a name taken off the board through the core's removal is still offered to
+/// the pickers, or a send to it is not refused as unknown by the rule every send takes.
+#[tokio::test]
+async fn names_held_a_name_taken_off_is_offered_no_more_and_refused_by_address() {
+    let (db, _) = settings_with_type().await;
+    db.seed_default_board_sessions().await.expect("window");
+    db.board_identity_bind("test1", "u-test1")
+        .await
+        .expect("bound");
+    let sessions = tempfile::tempdir().expect("sessions folder");
+    let before = hylla_work::names_offered(&db, None).await.expect("offered");
+    assert!(
+        before.removable.contains(&"test1".to_owned()),
+        "a session just bound is in the window"
+    );
+    let removed = hylla_settings::remove_board_name(&db, sessions.path(), "test1")
+        .await
+        .expect("taken off");
+    assert_eq!(removed.name, "test1");
+    let after = hylla_work::names_offered(&db, Some(sessions.path()))
+        .await
+        .expect("offered");
+    assert!(
+        !after.offered.contains(&"test1".to_owned()),
+        "{:?}",
+        after.offered
+    );
+    assert!(
+        !after.removable.contains(&"test1".to_owned()),
+        "{:?}",
+        after.removable
+    );
+    let board = db.board_names().await.expect("names");
+    assert_eq!(
+        send(&board, DEVELOPER, &["test1"], all_ended),
+        Err(AddressError::Unknown {
+            names: names(&["test1"])
         })
     );
 }

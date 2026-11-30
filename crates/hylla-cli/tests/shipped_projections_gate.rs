@@ -449,9 +449,8 @@ const LINK_DOC: [&str; 6] = [
 ];
 
 /// The read a ceiling keeps that gives a card's key, and the phrase its link text must use to
-/// name it, in order of preference: a card-pinned agent has no `hylla_board_get`, and the
-/// orchestrator has no `hylla_card_get`, so naming a read the ceiling drops sends an agent to a
-/// tool it cannot call.
+/// name it, in order of preference: a card-pinned agent has no `hylla_board_get`, so naming a
+/// read the ceiling drops sends an agent to a tool it cannot call.
 const SELF_LINK_READ: [(&str, &str); 2] = [
     ("hylla_card_get", "the card_id hylla_card_get returns"),
     ("hylla_board_get", "the card_id hylla_board_get returns"),

@@ -1794,7 +1794,7 @@ pub(crate) async fn board_people(
         match &read.held_unread {
             Some(error) => tracing::warn!(
                 %error,
-                "could not read who holds each name; the picker offers the window's sessions"
+                "could not read the agent records; the picker looks only at the window's sessions"
             ),
             None => tracing::info!("who holds each name is read again"),
         }
@@ -2059,7 +2059,8 @@ pub(crate) fn names_fingerprint(names: &[String]) -> u64 {
 /// What a reader polls instead of the board: it changes whenever a board read
 /// with the same `sessions` would return something different. It reads the
 /// settings rows, the agent records, and the board-name locks of each bound
-/// session no record holds.
+/// session within the window or held by a record, and of each declared
+/// default, as [`hylla_work::names_offered`] says.
 ///
 /// # Errors
 /// A settings or storage failure.
@@ -2071,7 +2072,8 @@ pub async fn kanban_board_mark(
     let columns = declared_columns(settings).await?;
     // The board read carries the default recipients and the board's own
     // declarations too, so a change to them must move the mark as a column
-    // change does. Whom the pickers offer changes when a hold does.
+    // change does. Whom the pickers offer changes when a lock is taken or
+    // freed, so the people's fingerprint moves on the next poll.
     let recipients = default_recipients(settings).await?;
     let people = board_people(settings, sessions).await?;
     let aliases: Vec<String> = people
@@ -2819,6 +2821,7 @@ pub(crate) mod agent_hold {
             working_folder_rule: "a lent checkout".to_owned(),
             when_cut_off: WhenCutOff::Offer,
             fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+            model: String::new(),
         };
         let created = settings
             .agent_type_upsert(None, &declared.stated())

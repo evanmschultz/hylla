@@ -21,7 +21,7 @@ pub struct Pass {
     pub gate: String,
     pub tiers: BTreeSet<String>,
     pub scope: serde_json::Value,
-    /// The tests that timed out and then passed alone twice (DL-600), which the pull request names.
+    /// The tests that timed out and then passed alone twice, which the pull request names.
     pub flakes: Vec<String>,
 }
 
@@ -69,6 +69,60 @@ pub fn dir(root: &Path) -> Result<PathBuf> {
     )?
     .context("`git rev-parse --git-common-dir` failed")?;
     Ok(PathBuf::from(common).join(STAMP_DIR))
+}
+
+/// The main checkout of the repository `root` is in: the folder that holds git's common `.git`
+/// folder, the one [`dir`] also reads, so a lane that holds `main` never takes its place. Only
+/// when the common folder is not a `.git` folder (a bare repository) is it the worktree on
+/// `main` that `git worktree list` names. The lane tool (`.hylla/lane/src/lanes.rs`,
+/// `main_checkout`) holds the same rule; a change updates both. This copy does not canonicalize
+/// the path: callers only join folders onto it.
+pub fn main_checkout(root: &Path) -> Result<PathBuf> {
+    let common = ci_job::git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?
+    .context("`git rev-parse --git-common-dir` failed")?;
+    let common = PathBuf::from(common);
+    if let Some(parent) = common.parent()
+        && common.file_name().is_some_and(|n| n == ".git")
+    {
+        return Ok(parent.to_owned());
+    }
+    let listed = ci_job::git(root, &["worktree", "list", "--porcelain", "-z"])?
+        .context("`git worktree list` failed")?;
+    worktree_on_main(&listed).with_context(|| {
+        format!(
+            "{} is not a .git folder and no worktree is on main",
+            common.display()
+        )
+    })
+}
+
+/// The path of the worktree on branch `main` in a `git worktree list --porcelain -z` listing.
+/// A `prunable` record is left out: its folder is gone, and writing there would make it again.
+fn worktree_on_main(listed: &str) -> Option<PathBuf> {
+    let mut path: Option<&str> = None;
+    let mut on_main = false;
+    let mut prunable = false;
+    let mut found = None;
+    for field in listed.split('\0').chain(std::iter::once("")) {
+        if field.is_empty() {
+            if on_main && !prunable && found.is_none() {
+                found = path.map(PathBuf::from);
+            }
+            path = None;
+            on_main = false;
+            prunable = false;
+        } else if let Some(p) = field.strip_prefix("worktree ") {
+            path = Some(p);
+        } else if field == "branch refs/heads/main" {
+            on_main = true;
+        } else if field == "prunable" || field.starts_with("prunable ") {
+            prunable = true;
+        }
+    }
+    found
 }
 
 fn is_tree_id(s: &str) -> bool {
@@ -256,8 +310,15 @@ pub fn record_scoped(
     Ok(Some(stamp.path))
 }
 
-fn version_probe(root: &Path, program: &str, args: &[&str]) -> std::process::Command {
-    let mut command = std::process::Command::new(program);
+fn version_probe(root: &Path, program: &str, args: &[&str]) -> Result<std::process::Command> {
+    // The lint steps run the pinned CPython, found where they find it, never the first python3.
+    let mut command = if program == "python3" {
+        let found = crate::pinned_python::pinned(root)
+            .map_err(|why| anyhow::anyhow!("gate-stamp: {why}"))?;
+        std::process::Command::new(&found.program)
+    } else {
+        std::process::Command::new(program)
+    };
     command.args(args);
     // pnpm resolves its self-managed version where the frontend commands run.
     // Probing at the repo root can create a new package-manager lockfile.
@@ -266,7 +327,7 @@ fn version_probe(root: &Path, program: &str, args: &[&str]) -> std::process::Com
     } else {
         command.current_dir(root);
     }
-    command
+    Ok(command)
 }
 
 /// Actual executables matter: tracked pins alone do not identify what ran.
@@ -280,7 +341,7 @@ pub(crate) fn recipe_producer(root: &Path) -> Result<serde_json::Value> {
         ("pnpm", vec!["--version"]),
         ("python3", vec!["--version"]),
     ] {
-        let output = version_probe(root, program, &args)
+        let output = version_probe(root, program, &args)?
             .output()
             .with_context(|| format!("gate-stamp: probing actual {program}"))?;
         let version = String::from_utf8(output.stdout)?;
@@ -317,6 +378,107 @@ pub fn completion_identity(root: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"head": head, "tree": tree, "base": base}))
 }
 
+/// Why `doc` is not a schema 1 changed-job receipt for `head`, naming the field; `None` when it
+/// is one. Prune and gate-proof both read receipts through this, so they agree on what counts.
+pub(crate) fn changed_receipt_fault(doc: &serde_json::Value, head: &str) -> Option<String> {
+    let object_id =
+        |s: &str| (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if doc["schema"] != 1 {
+        return Some(format!("has schema {}, not 1", doc["schema"]));
+    }
+    if doc["command"] != "ci-job changed" {
+        return Some(format!(
+            "has command {}, not ci-job changed",
+            doc["command"]
+        ));
+    }
+    if doc["head"].as_str() != Some(head) {
+        return Some(format!("names head {}", doc["head"]));
+    }
+    for key in ["tree", "base"] {
+        if !doc[key].as_str().is_some_and(object_id) {
+            return Some(format!("has {key} {}, not a commit id", doc[key]));
+        }
+    }
+    if !doc["scope"].is_object() {
+        return Some(format!("has scope {}, not an object", doc["scope"]));
+    }
+    if !doc["jobs"].as_array().is_some_and(|jobs| {
+        jobs.iter()
+            .all(|job| job.as_str().is_some_and(|s| !s.is_empty()))
+    }) {
+        return Some(format!("has jobs {}, not a list of job names", doc["jobs"]));
+    }
+    for key in ["quiet_before", "quiet_after"] {
+        if doc[key] != true {
+            return Some(format!("has {key} {}, not true", doc[key]));
+        }
+    }
+    None
+}
+
+/// Only changes to contributor rules or inert documentation may advance the base mid-round.
+pub(crate) fn receipt_docs_path(path: &str) -> bool {
+    matches!(path, "AGENTS.md" | ".hylla/constitutions.json")
+        || (path.starts_with(".claude/skills/") && path.ends_with("/SKILL.md"))
+        || (path.ends_with(".md")
+            && !crate::gate_map::READS
+                .iter()
+                .any(|(_, input)| *input == path)
+            && crate::gate_map::rule_for(path).is_some_and(crate::gate_map::is_prose))
+}
+
+/// Inspect each landing on main, not just the net diff: a later revert cannot hide a code move.
+pub(crate) fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<bool> {
+    if !std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", old, new])
+        .current_dir(root)
+        .status()?
+        .success()
+    {
+        return Ok(false);
+    }
+    let mut tip = new.to_owned();
+    let mut changed = false;
+    while tip != old {
+        let Some(parent) = ci_job::git(root, &["rev-parse", "--verify", &format!("{tip}^1")])?
+        else {
+            return Ok(false);
+        };
+        let diff = std::process::Command::new("git")
+            .args([
+                "diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                &parent,
+                &tip,
+                "--",
+            ])
+            .current_dir(root)
+            .output()?;
+        if !diff.status.success() {
+            return Ok(false);
+        }
+        if diff.stdout.is_empty() {
+            tip = parent;
+            continue;
+        }
+        let names = diff
+            .stdout
+            .strip_suffix(&[0])
+            .context("incomplete base diff")?;
+        for name in names.split(|byte| *byte == 0) {
+            if !receipt_docs_path(std::str::from_utf8(name)?) {
+                return Ok(false);
+            }
+            changed = true;
+        }
+        tip = parent;
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 pub fn record_changed(
     root: &Path,
@@ -324,10 +486,12 @@ pub fn record_changed(
     scope: &serde_json::Value,
     jobs: &[&str],
 ) -> Result<PathBuf> {
-    record_changed_reusing(root, before, scope, jobs, &[], &[])
+    record_changed_reusing(root, before, scope, jobs, &[], &[], &[])
 }
 
 /// `passed_by` names, for each job, the run that passed it on this tree ([`JobLedger::passed_by`]).
+/// `reruns` names each test that timed out and then passed alone twice, so a pass that leaned on
+/// a rerun never reads as one that did not.
 pub(crate) fn record_changed_reusing(
     root: &Path,
     before: &serde_json::Value,
@@ -335,14 +499,27 @@ pub(crate) fn record_changed_reusing(
     jobs: &[&str],
     reused: &[serde_json::Value],
     passed_by: &[serde_json::Value],
+    reruns: &[serde_json::Value],
 ) -> Result<PathBuf> {
-    if completion_identity(root)? != *before {
+    let after = completion_identity(root)?;
+    let old_base = before["base"]
+        .as_str()
+        .context("receipt has no starting base")?;
+    let new_base = after["base"]
+        .as_str()
+        .context("receipt has no observed base")?;
+    if after["head"] != before["head"]
+        || after["tree"] != before["tree"]
+        || (old_base != new_base && !docs_base_advance(root, old_base, new_base)?)
+    {
         bail!("changed-job receipt: HEAD, tree or origin/main moved during the run");
     }
-    if let Some(producer) = scope.get("recipe_producer")
-        && (producer["identity"] != *before || *producer != recipe_producer(root)?)
-    {
-        bail!("changed-job receipt: recipe identity or actual toolchain moved during the run");
+    if let Some(producer) = scope.get("recipe_producer") {
+        let mut expected = producer.clone();
+        expected["identity"] = after.clone();
+        if producer["identity"] != *before || expected != recipe_producer(root)? {
+            bail!("changed-job receipt: recipe identity or actual toolchain moved during the run");
+        }
     }
     let head = before["head"].as_str().context("receipt has no HEAD")?;
     let parent = dir(root)?;
@@ -353,10 +530,15 @@ pub(crate) fn record_changed_reusing(
         "schema": 1, "command": "ci-job changed", "head": head,
         "tree": before["tree"], "base": before["base"], "scope": scope,
         "jobs": jobs, "quiet_before": true, "quiet_after": true,
-        "reused": reused, "passed_by": passed_by,
+        "reused": reused, "passed_by": passed_by, "reruns": reruns,
     });
     std::fs::write(&tmp, serde_json::to_string_pretty(&doc)? + "\n")?;
     std::fs::rename(&tmp, &path)?;
+    if old_base != new_base {
+        println!(
+            "receipt pinned to tested base {old_base}; origin/main advanced to {new_base} by docs or rules only"
+        );
+    }
     Ok(path)
 }
 
@@ -382,6 +564,51 @@ pub struct JobPass {
     /// The run's start, in Unix seconds.
     pub at: u64,
     pub head: String,
+    /// The tests that timed out in this pass and then passed alone twice.
+    pub reruns: Vec<Rerun>,
+}
+
+/// A test that timed out in a step, then passed alone twice, so its step passed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rerun {
+    /// The tool that ran it: `nextest` or `vitest`, or `gate-plan` for a test the gate-plan
+    /// recipe reran in the run whose tier stamp this run reused.
+    pub suite: String,
+    /// The test, as its tool names it alone.
+    pub test: String,
+}
+
+/// The tests a tier stamp's pass reran and then passed alone twice, from its `flakes`. That run
+/// names its flakes for the whole run, not by tier, so each one is named under every job the
+/// stamp covers. A `flakes` that is not a list of names is an error, never "no reruns".
+pub fn stamp_reruns(source_pass: &serde_json::Value) -> Result<Vec<Rerun>> {
+    let field = &source_pass["flakes"];
+    if field.is_null() {
+        return Ok(Vec::new());
+    }
+    field
+        .as_array()
+        .context("a tier stamp's pass whose `flakes` is not a list")?
+        .iter()
+        .map(|f| {
+            Ok(Rerun {
+                suite: "gate-plan".to_owned(),
+                test: f
+                    .as_str()
+                    .context("a tier stamp's flake that is not a name")?
+                    .to_owned(),
+            })
+        })
+        .collect()
+}
+
+impl Rerun {
+    /// How a receipt names it: its tool, its name, and how many reruns passed.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "suite": self.suite, "test": self.test, "passes": crate::gate_flakes::RERUNS,
+        })
+    }
 }
 
 /// What a per-job pass is keyed by. HEAD's tree binds every tracked byte, the gate's own source
@@ -477,18 +704,21 @@ impl JobLedger {
         self.at += secs;
     }
 
-    /// Records this run's real PASS of `job`. Only the job loop holds a [`ci_job::RealPass`],
-    /// so nothing else can write one. A checkout that moved records nothing and says why.
+    /// Records this run's real PASS of `job`, with the tests it passed only by `reruns`. Only the
+    /// job loop holds a [`ci_job::RealPass`], so nothing else can write one. A checkout that moved
+    /// records nothing and says why.
     pub(crate) fn record(
         &mut self,
         job: &str,
         _proof: ci_job::RealPass,
+        reruns: &[Rerun],
     ) -> Result<Option<PathBuf>> {
         let pass = JobPass {
             job: job.to_owned(),
             run: self.run.clone(),
             at: self.at,
             head: self.head.clone(),
+            reruns: reruns.to_vec(),
         };
         self.credited.push((pass.clone(), false));
         if let Err(why) = (self.still)() {
@@ -502,6 +732,7 @@ impl JobLedger {
             "schema": 1, "tree": self.key.tree, "base": self.key.base,
             "passes": self.recorded.iter().map(|(p, f)| serde_json::json!({
                 "job": p.job, "run": p.run, "at": p.at, "head": p.head, "fingerprint": f,
+                "reruns": p.reruns.iter().map(Rerun::json).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
         let parent = self.path.parent().expect("a ledger path has a directory");
@@ -541,9 +772,12 @@ impl JobLedger {
                     && let Some(step) = stamped.iter().rev().find(|s| s["job"] == *job)
                 {
                     let source = &step["source_pass"];
+                    let reruns =
+                        stamp_reruns(source).with_context(|| format!("{job}: its tier stamp"))?;
                     return Ok(serde_json::json!({
                         "job": job, "tier_stamp": step["stamp"], "gate": source["gate"],
                         "head": source["head"], "reused": true,
+                        "reruns": reruns.iter().map(Rerun::json).collect::<Vec<_>>(),
                     }));
                 }
                 let (pass, reused) = credit.with_context(|| {
@@ -554,6 +788,7 @@ impl JobLedger {
                 Ok(serde_json::json!({
                     "job": job, "run": pass.run, "at": pass.at, "head": pass.head,
                     "reused": reused,
+                    "reruns": pass.reruns.iter().map(Rerun::json).collect::<Vec<_>>(),
                 }))
             })
             .collect()
@@ -611,6 +846,7 @@ fn job_passes(path: &Path, doc: &serde_json::Value) -> Result<Vec<(JobPass, serd
                 .as_u64()
                 .with_context(|| format!("{}: a job pass without `at`", path.display()))?,
             head: field("head")?,
+            reruns: job_reruns(path, p.get("reruns"))?,
         };
         let fingerprint = p
             .get("fingerprint")
@@ -619,6 +855,50 @@ fn job_passes(path: &Path, doc: &serde_json::Value) -> Result<Vec<(JobPass, serd
         out.push((pass, fingerprint));
     }
     Ok(out)
+}
+
+/// The reruns one recorded pass names: none when a pass written before reruns existed has no
+/// field. A field that is present must be a list, so an explicit null is an error. Each entry
+/// must name its suite (`nextest` or `vitest`) and its test, and record
+/// [`RERUNS`](crate::gate_flakes::RERUNS) passes; anything else is an error, never "no reruns",
+/// so the job runs again.
+fn job_reruns(path: &Path, field: Option<&serde_json::Value>) -> Result<Vec<Rerun>> {
+    let Some(field) = field else {
+        return Ok(Vec::new());
+    };
+    let list = field.as_array().with_context(|| {
+        format!(
+            "{}: a job pass whose `reruns` is not a list",
+            path.display()
+        )
+    })?;
+    list.iter()
+        .map(|r| {
+            let text = |k: &str| {
+                r[k].as_str()
+                    .map(str::to_owned)
+                    .with_context(|| format!("{}: a job pass rerun without `{k}`", path.display()))
+            };
+            let suite = text("suite")?;
+            let test = text("test")?;
+            if suite != "nextest" && suite != "vitest" {
+                bail!("{}: a job pass rerun of suite `{suite}`", path.display());
+            }
+            if test.is_empty() {
+                bail!("{}: a job pass rerun that names no test", path.display());
+            }
+            let want = u64::from(crate::gate_flakes::RERUNS);
+            match r["passes"].as_u64() {
+                Some(n) if n == want => {}
+                _ => bail!(
+                    "{}: a job pass rerun of {test} records {} passes, not {want}",
+                    path.display(),
+                    r["passes"]
+                ),
+            }
+            Ok(Rerun { suite, test })
+        })
+        .collect()
 }
 
 /// The heads a per-job record names, for `gate-run prune`; `None` when it is gone.
@@ -682,8 +962,20 @@ pub(crate) fn job_ledger(
 
 /// `secs` since the Unix epoch as `YYYY-MM-DD HH:MM UTC`.
 pub fn utc(secs: u64) -> String {
-    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let (y, m, d) = civil(secs);
     let rem = secs % 86_400;
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60
+    )
+}
+
+/// The UTC calendar date of `secs` since the Unix epoch, as year, month and day. The lane tool
+/// (`.hylla/lane/src/log.rs`, `civil`) holds the same rule, since it cannot depend on xtask; a
+/// change updates both.
+pub fn civil(secs: u64) -> (i64, i64, i64) {
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -693,11 +985,7 @@ pub fn utc(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
-        rem / 3600,
-        rem % 3600 / 60
-    )
+    (y, m, d)
 }
 
 #[cfg(test)]
@@ -734,6 +1022,68 @@ mod tests {
         d
     }
 
+    #[test]
+    fn main_checkout_from_a_lane() {
+        let d = repo();
+        let lanes = tempfile::tempdir().unwrap();
+        let lane = lanes.path().join("wt-feat");
+        git(
+            d.path(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                lane.to_str().unwrap(),
+            ],
+        );
+        let want = std::fs::canonicalize(d.path()).unwrap();
+        let got = |p: &Path| std::fs::canonicalize(main_checkout(p).unwrap()).unwrap();
+        assert_eq!(got(&lane), want);
+        assert_eq!(got(d.path()), want);
+        git(d.path(), &["worktree", "remove", lane.to_str().unwrap()]);
+
+        let clone = tempfile::tempdir().unwrap();
+        git(clone.path(), &["init", "-q", "-b", "other"]);
+        let want = std::fs::canonicalize(clone.path()).unwrap();
+        assert_eq!(got(clone.path()), want);
+    }
+
+    #[test]
+    fn main_checkout_stays_put_when_a_lane_holds_main() {
+        let d = repo();
+        git(d.path(), &["switch", "-q", "-c", "elsewhere"]);
+        let lanes = tempfile::tempdir().unwrap();
+        let lane = lanes.path().join("wt-main");
+        git(
+            d.path(),
+            &["worktree", "add", "-q", lane.to_str().unwrap(), "main"],
+        );
+        let want = std::fs::canonicalize(d.path()).unwrap();
+        let got = |p: &Path| std::fs::canonicalize(main_checkout(p).unwrap()).unwrap();
+        assert_eq!(got(&lane), want);
+        assert_eq!(got(d.path()), want);
+        git(d.path(), &["worktree", "remove", lane.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn worktree_on_main_skips_a_prunable_record() {
+        let listed = "worktree /gone\0HEAD abc\0branch refs/heads/main\0prunable gitdir file points to non-existent location\0\0worktree /here\0HEAD abc\0branch refs/heads/main\0\0";
+        assert_eq!(worktree_on_main(listed), Some(PathBuf::from("/here")));
+        assert_eq!(
+            worktree_on_main("worktree /gone\0branch refs/heads/main\0prunable\0\0"),
+            None
+        );
+    }
+
+    #[test]
+    fn civil_dates_keep_utc_output() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(1_709_164_800), (2024, 2, 29));
+        assert_eq!(civil(1_709_251_200), (2024, 3, 1));
+    }
+
     fn tiers(t: &[&str]) -> Vec<String> {
         t.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -764,6 +1114,274 @@ mod tests {
         let now = completion_identity(root).unwrap();
         git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         assert!(record_changed(root, &now, &scope, &["test"]).is_err());
+    }
+
+    #[test]
+    fn base_advance_accepts_rules_but_refuses_reverted_code_and_rewinds() {
+        let d = repo();
+        let root = d.path();
+        let start = git(root, &["rev-parse", "HEAD"]);
+        std::fs::create_dir(root.join(".hylla")).unwrap();
+        std::fs::write(root.join(".hylla/constitutions.json"), "{}\n").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "rules\n").unwrap();
+        git(root, &["add", "AGENTS.md", ".hylla/constitutions.json"]);
+        git(root, &["commit", "-qm", "rules"]);
+        let rules = git(root, &["rev-parse", "HEAD"]);
+        assert!(docs_base_advance(root, &start, &rules).unwrap());
+        assert!(!docs_base_advance(root, &rules, &start).unwrap());
+        std::fs::write(root.join("tool.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "more rules\n").unwrap();
+        git(root, &["add", "AGENTS.md", "tool.rs"]);
+        git(root, &["commit", "-qm", "mixed"]);
+        let mixed = git(root, &["rev-parse", "HEAD"]);
+        assert!(!docs_base_advance(root, &start, &mixed).unwrap());
+        git(root, &["revert", "--no-edit", &mixed]);
+        let reverted = git(root, &["rev-parse", "HEAD"]);
+        assert!(!docs_base_advance(root, &start, &reverted).unwrap());
+    }
+
+    #[test]
+    fn mapped_answer_key_advances_the_base_but_test_input_markdown_does_not() {
+        let d = repo();
+        let root = d.path();
+        let base = git(root, &["rev-parse", "HEAD"]);
+        let key = "fixtures/keys/hylla-fixture-rust.md";
+        std::fs::create_dir_all(root.join("fixtures/keys")).unwrap();
+        std::fs::write(root.join(key), "answer key\n").unwrap();
+        git(root, &["add", key]);
+        git(root, &["commit", "-qm", "answer key"]);
+        let prose = git(root, &["rev-parse", "HEAD"]);
+        assert!(docs_base_advance(root, &base, &prose).unwrap());
+        std::fs::write(root.join("README.md"), "test input\n").unwrap();
+        git(root, &["add", "README.md"]);
+        git(root, &["commit", "-qm", "readme"]);
+        let readme = git(root, &["rev-parse", "HEAD"]);
+        assert!(!docs_base_advance(root, &prose, &readme).unwrap());
+    }
+
+    #[test]
+    fn docs_only_base_advance_keeps_receipt_pinned_to_tested_inputs() {
+        let d = repo();
+        let root = d.path();
+        let base = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["update-ref", "refs/remotes/origin/main", &base]);
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/guide.md"), "# Guide\n").unwrap();
+        git(root, &["add", "docs/guide.md"]);
+        git(root, &["commit", "-qm", "docs"]);
+        let docs = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["checkout", "-qb", "batch", &base]);
+        std::fs::write(root.join("a.txt"), "batch\n").unwrap();
+        git(root, &["commit", "-qam", "batch"]);
+
+        let before = completion_identity(root).unwrap();
+        let scope = serde_json::json!({
+            "merge_base": base, "backend_base": base, "recipe_producer": recipe_producer(root).unwrap(),
+        });
+        git(
+            root,
+            &["update-ref", "refs/remotes/origin/main", &docs, &base],
+        );
+        let path = record_changed(root, &before, &scope, &["test"]).unwrap();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(receipt["head"], before["head"]);
+        assert_eq!(receipt["tree"], before["tree"]);
+        assert_eq!(receipt["base"], base);
+        assert_eq!(receipt["scope"], scope);
+    }
+
+    /// The receipt names each test a job passed only by its reruns; a run with none writes an
+    /// empty list, never no field.
+    #[test]
+    fn a_receipt_names_each_rerun_and_a_run_with_none_names_none() {
+        let d = repo();
+        let root = d.path();
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let before = completion_identity(root).unwrap();
+        let scope = serde_json::json!({"merge_base": before["base"]});
+        let read = |p: PathBuf| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+        };
+        let plain = read(record_changed(root, &before, &scope, &["test"]).unwrap());
+        assert_eq!(plain["reruns"], serde_json::json!([]));
+        let rerun = serde_json::json!({
+            "job": "test", "suite": "nextest", "test": "b::x slow", "passes": 2,
+        });
+        let path = record_changed_reusing(
+            root,
+            &before,
+            &scope,
+            &["test"],
+            &[],
+            &[],
+            std::slice::from_ref(&rerun),
+        )
+        .unwrap();
+        assert_eq!(read(path)["reruns"], serde_json::json!([rerun]));
+    }
+
+    /// A recorded pass reads back the reruns it names; one written before reruns existed names
+    /// none; a `reruns` that is not a list of named tests makes the record unusable, never "no
+    /// reruns".
+    #[test]
+    fn a_job_pass_reads_back_its_reruns_and_refuses_a_malformed_list() {
+        let d = tempfile::tempdir().unwrap();
+        let key = JobKey {
+            tree: "a".repeat(40),
+            base: "b".repeat(40),
+            fingerprint: serde_json::json!({}),
+        };
+        let path = d
+            .path()
+            .join(format!("{}-{}{JOBS_SUFFIX}", key.tree, key.base));
+        let reused = |reruns: Option<serde_json::Value>| {
+            let mut pass = serde_json::json!({
+                "job": "test", "run": "r", "at": 1, "head": "c".repeat(40), "fingerprint": {},
+            });
+            if let Some(r) = reruns {
+                pass["reruns"] = r;
+            }
+            let doc = serde_json::json!({
+                "schema": 1, "tree": key.tree, "base": key.base, "passes": [pass],
+            });
+            std::fs::write(&path, doc.to_string()).unwrap();
+            let still: Still = Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+            JobLedger::open(d.path(), key.clone(), &"c".repeat(40), true, still)
+                .unwrap()
+                .reuse("test")
+        };
+        let slow = Rerun {
+            suite: "nextest".to_owned(),
+            test: "b::x slow".to_owned(),
+        };
+        assert_eq!(
+            reused(Some(
+                serde_json::json!([{"suite": "nextest", "test": "b::x slow", "passes": 2}])
+            ))
+            .unwrap()
+            .reruns,
+            [slow]
+        );
+        assert!(reused(None).unwrap().reruns.is_empty());
+        for bad in [
+            serde_json::json!("b::x slow"),
+            serde_json::json!([{"test": "b::x slow", "passes": 2}]),
+        ] {
+            assert!(reused(Some(bad.clone())).is_none(), "{bad}");
+        }
+        assert!(
+            reused(None).is_some(),
+            "a pass with no `reruns` is still usable"
+        );
+    }
+
+    /// Every rerun entry of a recorded pass must record both passing reruns. An entry with
+    /// another count, no count, an unknown suite or no test name makes the record unusable, so
+    /// the job runs again; a pass with no rerun list at all, or an empty one, is still reused, and
+    /// one whose rerun list is an explicit null is not.
+    #[test]
+    fn a_job_pass_rerun_that_records_another_count_is_never_reused() {
+        let d = tempfile::tempdir().unwrap();
+        let key = JobKey {
+            tree: "a".repeat(40),
+            base: "b".repeat(40),
+            fingerprint: serde_json::json!({}),
+        };
+        let path = d
+            .path()
+            .join(format!("{}-{}{JOBS_SUFFIX}", key.tree, key.base));
+        let reused = |reruns: Option<serde_json::Value>| {
+            let mut pass = serde_json::json!({
+                "job": "test", "run": "r", "at": 1, "head": "c".repeat(40), "fingerprint": {},
+            });
+            if let Some(r) = reruns {
+                pass["reruns"] = r;
+            }
+            let doc = serde_json::json!({
+                "schema": 1, "tree": key.tree, "base": key.base, "passes": [pass],
+            });
+            std::fs::write(&path, doc.to_string()).unwrap();
+            let still: Still = Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+            JobLedger::open(d.path(), key.clone(), &"c".repeat(40), true, still)
+                .unwrap()
+                .reuse("test")
+        };
+        let entry = |suite: &str, test: &str, passes: serde_json::Value| {
+            let mut e = serde_json::json!({"suite": suite, "test": test, "passes": passes});
+            if passes.is_null() {
+                e.as_object_mut().unwrap().remove("passes");
+            }
+            serde_json::json!([e])
+        };
+        for suite in ["nextest", "vitest"] {
+            assert!(
+                reused(Some(entry(suite, "b::x slow", serde_json::json!(2)))).is_some(),
+                "{suite}"
+            );
+        }
+        for bad in [
+            entry("nextest", "b::x slow", serde_json::json!(1)),
+            entry("nextest", "b::x slow", serde_json::json!(3)),
+            entry("nextest", "b::x slow", serde_json::json!(0)),
+            entry("nextest", "b::x slow", serde_json::json!("2")),
+            entry("nextest", "b::x slow", serde_json::Value::Null),
+            entry("gate-plan", "b::x slow", serde_json::json!(2)),
+            entry("nextest", "", serde_json::json!(2)),
+        ] {
+            assert!(reused(Some(bad.clone())).is_none(), "{bad}");
+        }
+        assert!(
+            reused(None).is_some(),
+            "a pass with no `reruns` is still usable"
+        );
+        assert!(
+            reused(Some(serde_json::json!([]))).is_some(),
+            "a pass with an empty `reruns` is still usable"
+        );
+        assert!(
+            reused(Some(serde_json::Value::Null)).is_none(),
+            "a pass whose `reruns` is null is never reused"
+        );
+    }
+
+    /// A job the receipt credits only through a tier stamp names that stamp's flakes as its
+    /// reruns, never "none"; a stamp whose `flakes` is not a list of names fails the receipt.
+    #[test]
+    fn a_job_reused_from_a_tier_stamp_names_its_flakes_as_reruns() {
+        let d = tempfile::tempdir().unwrap();
+        let key = JobKey {
+            tree: "a".repeat(40),
+            base: "b".repeat(40),
+            fingerprint: serde_json::json!({}),
+        };
+        let still: Still = Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+        let ledger = JobLedger::open(d.path(), key, &"c".repeat(40), true, still).unwrap();
+        let stamped = |flakes: serde_json::Value| {
+            [serde_json::json!({
+                "job": "frontend-static", "stamp": "/s.json",
+                "source_pass": {"gate": "recipe", "head": "h", "flakes": flakes},
+            })]
+        };
+        let by = ledger
+            .passed_by(
+                &["frontend-static"],
+                &stamped(serde_json::json!(["vitest a > b"])),
+            )
+            .unwrap();
+        assert_eq!(
+            by[0]["reruns"],
+            serde_json::json!([{"suite": "gate-plan", "test": "vitest a > b", "passes": 2}])
+        );
+        let none = ledger
+            .passed_by(&["frontend-static"], &stamped(serde_json::json!([])))
+            .unwrap();
+        assert_eq!(none[0]["reruns"], serde_json::json!([]));
+        assert!(
+            ledger
+                .passed_by(&["frontend-static"], &stamped(serde_json::json!([1])))
+                .is_err()
+        );
     }
 
     /// A clean tree records and reads back; a second commit with the same tree reads the same
@@ -875,9 +1493,9 @@ mod tests {
     #[test]
     fn pnpm_version_probe_uses_the_frontends_package_directory() {
         let root = Path::new("/checkout");
-        let pnpm = version_probe(root, "pnpm", &["--version"]);
+        let pnpm = version_probe(root, "pnpm", &["--version"]).unwrap();
         assert_eq!(pnpm.get_current_dir(), Some(root.join("app").as_path()));
-        let cargo = version_probe(root, "cargo", &["-V"]);
+        let cargo = version_probe(root, "cargo", &["-V"]).unwrap();
         assert_eq!(cargo.get_current_dir(), Some(root));
     }
 

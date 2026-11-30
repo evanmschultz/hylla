@@ -11,5 +11,5 @@
   "owed_check_seconds": 300,
   "triggers": ["assigned", "available", "finished", "released", "owed_check"],
   "writes_as": "queue",
-  "holds_by": "orch"
+  "holds_by": ["orch", "orch{n}"]
 }

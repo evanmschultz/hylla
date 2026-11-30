@@ -5,16 +5,20 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hylla_config::account_from_passwd;
 use hylla_runtime::core_host::{
     CallKind, CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, StartGate,
     SystemClock,
 };
 use hylla_runtime::one_line::OneLine;
 use hylla_sessions::serve::{Kept, ServeHook, Start, app_entry_with, main_from_with};
+
+use crate::launch_ask::{AccountFn, Asks};
+use crate::settings_starts::RecordJob;
 
 /// The longest the host sleeps when no piece asked for a time. It bounds how late a tick comes
 /// after the machine wakes from sleep.
@@ -90,8 +94,7 @@ pub type SpawnFn =
 /// The daemon's command line with the core's host: [`hylla_sessions::serve::main_from`], with
 /// [`core_hook`] run before the daemon serves.
 ///
-/// Only this crate's tests call it yet. The installed daemon keeps the terminal daemon's own entry
-/// until the developer has seen the panic measure.
+/// The daemon program the installed app carries calls it.
 pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     main_from_with(args, Some(core_hook()))
 }
@@ -99,8 +102,9 @@ pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 /// An app's entry with the core's host: [`hylla_sessions::serve::app_entry`], with
 /// [`core_hook`] run before the daemon serves.
 ///
-/// Only this crate's tests call it yet. The installed app keeps the terminal daemon's own entry
-/// until the developer has seen the panic measure.
+/// The installed app calls it first. Started as the daemon with `serve`, the app serves with the
+/// host. On a take-over it becomes the daemon's own program first, which starts the host through
+/// [`main_from`].
 pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
     app_entry_with(argv, Some(core_hook()))
 }
@@ -121,8 +125,12 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 /// error ends the tries at the first. Dropping what the daemon keeps stops the tries and tells a
 /// started host to stop, and waits for neither.
 ///
-/// Only this crate's tests run this hook yet. The installed app and its daemon program still call
-/// the terminal daemon's own entries.
+/// The hook also sets the daemon's launch handler. While the host runs, a launch ask opens a tab
+/// and launches an agent of a stored type in it, as the account this process runs as; while no
+/// host runs, the ask is refused before anything is made. The handler holds no share of the host.
+///
+/// The installed app and its daemon program run this hook through [`main_from`] and
+/// [`app_entry`].
 #[must_use]
 pub fn core_hook() -> ServeHook {
     core_hook_with(LIMITS)
@@ -132,14 +140,43 @@ pub fn core_hook() -> ServeHook {
 #[doc(hidden)]
 #[must_use]
 pub fn core_hook_with(limits: HostLimits) -> ServeHook {
+    core_hook_with_account(limits, Arc::new(account_from_passwd))
+}
+
+/// [`core_hook_with`] with the account a launch runs its agent as given, so a test can give one
+/// whose home folder and login shell are its own.
+///
+/// Besides the host, the hook sets the daemon's launch handler: each launch ask opens a tab and
+/// launches an agent in it while the host runs, and is refused while it does not. The handler
+/// holds no share of the host, so a host the daemon dropped is not kept alive by it.
+#[doc(hidden)]
+#[must_use]
+pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHook {
     ServeHook::new(move |context| {
-        let kept: Kept = Box::new(kept_host(
+        let host = kept_host(
             context.start(),
             context.socket().to_owned(),
             context.fork_lock(),
             context.log_sink(),
             limits,
-        ));
+        );
+        let asks = Asks::new(
+            host.runtimes(),
+            context.socket().to_owned(),
+            context.log_sink(),
+            context.fork_lock(),
+            account,
+        );
+        if context
+            .launch_slot()
+            .answer_with(asks.into_handler())
+            .is_err()
+        {
+            (context.log_sink())(
+                "hylla-core: a launch handler was already set; this one is not used",
+            );
+        }
+        let kept: Kept = Box::new(host);
         Some(kept)
     })
 }
@@ -164,7 +201,29 @@ pub fn kept_host(
         limits,
         BACKOFF,
         KEEP_WAIT,
-        Box::new(CoreHost::spawn_gated),
+        daemon_spawn(),
+    )
+}
+
+/// How the daemon starts its host.
+#[cfg(not(feature = "start-fault"))]
+fn daemon_spawn() -> SpawnFn {
+    Box::new(CoreHost::spawn_gated)
+}
+
+/// How the daemon starts its host, in a build with the `start-fault` feature: the start panics
+/// when [`hylla_config::sessions_env::core_start_fault_panics`] says so, inside the starter's
+/// catch. A shipped build is made without the feature, so it holds neither the variable's name
+/// nor this panic.
+#[cfg(feature = "start-fault")]
+fn daemon_spawn() -> SpawnFn {
+    Box::new(
+        |registry: CoreRegistry, config: HostConfig, gate: StartGate| {
+            if hylla_config::sessions_env::core_start_fault_panics() {
+                panic!("hylla-core: the start fault panics the host's start");
+            }
+            CoreHost::spawn_gated(registry, config, gate)
+        },
     )
 }
 
@@ -247,6 +306,11 @@ pub enum HostState {
 }
 
 impl KeptHost {
+    /// Finds the host's runtime for a launch, without keeping the host alive.
+    pub(crate) fn runtimes(&self) -> Runtimes {
+        Runtimes(Arc::downgrade(&self.shared))
+    }
+
     /// Where the start stands once the tries have ended, or [`HostState::Trying`] when they have
     /// not ended within `limit`.
     #[must_use]
@@ -274,6 +338,39 @@ impl Drop for KeptHost {
         self.shared.changed.notify_all();
         // Dropping the host tells it to stop and does not wait.
         drop(host);
+    }
+}
+
+/// Runs a job on the runtime of the host that was running when it was made.
+pub(crate) type Runner = Arc<dyn Fn(RecordJob) + Send + Sync>;
+
+/// A weak way to the host's runtime. It holds no share of the host: once the daemon drops
+/// what the hook gave it, no runner is found.
+#[derive(Clone)]
+pub(crate) struct Runtimes(Weak<Shared>);
+
+impl Runtimes {
+    /// A runner on the host's runtime, or `None` while no host runs: before it started, after its
+    /// tries ended without one, after its loop died, or once the daemon dropped it. The lock is
+    /// held only while the runtime's handle is taken.
+    pub(crate) fn runner(&self) -> Option<Runner> {
+        let shared = self.0.upgrade()?;
+        let calls = {
+            let state = shared.lock();
+            // A host kept after the daemon dropped its handle runs no piece, so it runs no job.
+            if state.dropped {
+                return None;
+            }
+            state
+                .host
+                .as_ref()
+                .filter(|host| host.died().is_none())
+                .map(CoreHost::handle)?
+        };
+        Some(Arc::new(move |job: RecordJob| {
+            // Each job sends its own answer, so its join handle is not needed.
+            drop(calls.spawn(job));
+        }))
     }
 }
 

@@ -22,6 +22,9 @@ pub mod capability;
 pub mod common;
 pub mod config;
 pub mod ingest;
+pub mod launch;
+#[cfg(unix)]
+pub mod launch_screen;
 pub mod lsp;
 pub mod policy;
 pub mod retraction;
@@ -91,11 +94,14 @@ pub enum Commands {
     Settings(settings::SettingsArgs),
     /// Keyword search over the corpus; omit a pin for open windows only.
     Search(search::SearchArgs),
-    /// The board: columns, card kinds, labels, colours, and card moves, pins,
-    /// archive, restore, edits and looks.
+    /// The board: columns, card kinds, labels, colours, card moves, pins,
+    /// archive, restore, edits and looks, its names, and who runs now.
     Board(board::BoardArgs),
     /// The desktop's terminals: list them, or close one by its number.
     Terminal(terminal::TerminalArgs),
+    /// Starts one agent's program in this terminal, under one record that holds its name and
+    /// short id, and waits for its end.
+    Launch(launch::LaunchArgs),
     /// Workflow surface: run a DECLARED workflow definition by id.
     Workflow {
         /// Which workflow action to run.
@@ -218,6 +224,7 @@ pub async fn run_in(cli: Cli, env: &common::HostEnv) -> anyhow::Result<Option<Re
         Commands::Search(args) => Ok(Some(Report::Search(search::run(env, args).await?))),
         Commands::Board(args) => Ok(Some(Report::Board(board::run(env, args).await?))),
         Commands::Terminal(args) => Ok(Some(Report::Terminal(terminal::run(env, args).await?))),
+        Commands::Launch(args) => Ok(Some(Report::Launch(launch::run(env, args).await?))),
         Commands::Settings(args) => Ok(Some(Report::Settings(settings::run(env, args).await?))),
         Commands::Workflow { action } => match action {
             // The handler drives the run and returns what it did; the report
@@ -654,6 +661,126 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["hylla", "terminal", "close", "seven"]).is_err());
+    }
+
+    /// It fails when `board name remove` does not parse its name and `--yes`, or takes no name.
+    #[test]
+    fn parses_board_name_remove() {
+        assert!(matches!(
+            Cli::parse_from(["hylla", "board", "name", "remove", "test1", "--yes"]).command,
+            Commands::Board(board::BoardArgs {
+                action: board::BoardAction::Name {
+                    action: board::NameAction::Remove { ref name, yes: true }
+                }
+            }) if name == "test1"
+        ));
+        assert!(Cli::try_parse_from(["hylla", "board", "name", "remove"]).is_err());
+    }
+
+    /// It fails when `board agents` does not parse, or takes an argument.
+    #[test]
+    fn parses_board_agents() {
+        assert!(matches!(
+            Cli::parse_from(["hylla", "board", "agents"]).command,
+            Commands::Board(board::BoardArgs {
+                action: board::BoardAction::Agents
+            })
+        ));
+        assert!(Cli::try_parse_from(["hylla", "board", "agents", "b-x"]).is_err());
+    }
+
+    /// `launch` takes a type with an optional `--name`, or `--saved` alone, and one of the two
+    /// prompt flags. A name and a prompt file that start with a hyphen are read as values in the
+    /// `=` form, and the words after `--` are the extra words. With none of a type, `--name`
+    /// and `--saved`, it opens the launch screen, which takes `--plain` and none of the flags
+    /// that give a value of the launch.
+    ///
+    /// Red: on `saved` in `LaunchArgs` in `crates/hylla-cli/src/cmd/launch.rs`, change
+    /// `#[arg(long, value_name = "NAME", conflicts_with_all = ["agent_type", "name"])]` to
+    /// `#[arg(long, value_name = "NAME")]`, so `--saved` goes with a type. Also red: on `name`
+    /// there, change `#[arg(long, value_name = "NAME")]` to
+    /// `#[arg(long, value_name = "NAME", overrides_with = "name")]`, so a second `--name` wins.
+    #[test]
+    fn parses_launch_and_refuses_both_ways_in() {
+        match Cli::try_parse_from(["hylla", "launch", "builder", "--name=-x"])
+            .expect("parses")
+            .command
+        {
+            Commands::Launch(args) => {
+                assert_eq!(args.agent_type.as_deref(), Some("builder"));
+                assert_eq!(args.name.as_deref(), Some("-x"));
+                assert_eq!(args.saved, None);
+            }
+            other => panic!("expected Launch, got {other:?}"),
+        }
+        match Cli::try_parse_from([
+            "hylla",
+            "launch",
+            "--saved=-x",
+            "--prompt-file=-p",
+            "--",
+            "--extra",
+            "two",
+        ])
+        .expect("parses")
+        .command
+        {
+            Commands::Launch(args) => {
+                assert_eq!(args.agent_type, None);
+                assert_eq!(args.name, None);
+                assert_eq!(args.saved.as_deref(), Some("-x"));
+                assert_eq!(
+                    args.prompt_file.as_deref(),
+                    Some(std::path::Path::new("-p"))
+                );
+                assert_eq!(args.extra, ["--extra", "two"]);
+                assert!(!args.preview);
+            }
+            other => panic!("expected Launch, got {other:?}"),
+        }
+        for (argv, plain) in [
+            (&["hylla", "launch"][..], false),
+            (&["hylla", "launch", "--plain"], true),
+        ] {
+            match Cli::try_parse_from(argv)
+                .expect("the screen parses")
+                .command
+            {
+                Commands::Launch(args) => {
+                    assert_eq!(
+                        (args.agent_type, args.name, args.saved),
+                        (None, None, None),
+                        "{argv:?}"
+                    );
+                    assert_eq!(args.plain, plain, "{argv:?}");
+                }
+                other => panic!("expected Launch, got {other:?}"),
+            }
+        }
+        for argv in [
+            &["hylla", "launch", "builder", "--saved", "builder1"][..],
+            &["hylla", "launch", "--saved=a", "--name=b"],
+            &["hylla", "launch", "builder", "--name=a", "--name=b"],
+            &["hylla", "launch", "--saved=a", "--saved=b"],
+            &["hylla", "launch", "--saved=a", "--plain"],
+            &["hylla", "launch", "--name=a", "--plain"],
+            &[
+                "hylla",
+                "launch",
+                "builder",
+                "--prompt",
+                "a",
+                "--prompt-file",
+                "/p",
+            ],
+            &["hylla", "launch", "builder", "--plain"],
+            &["hylla", "launch", "--prompt", "a"],
+            &["hylla", "launch", "--prompt-file", "/p"],
+            &["hylla", "launch", "--preview"],
+            &["hylla", "launch", "--", "extra"],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
+        }
     }
 
     /// A settings file is refused by a typed error naming where settings live,

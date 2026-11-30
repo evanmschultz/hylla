@@ -11,17 +11,38 @@
 //! [`JOBS_MAX`], with no override anywhere cargo would take one. Cargo ranks `-j`/`--jobs` over
 //! `--config build.jobs`, that over `CARGO_BUILD_JOBS`, and that over its config files; every such
 //! override is refused, whatever its value, so no two sources ever need ranking. A boolean or the
-//! mere presence of `jobs` proves nothing: only the number counts. The cap is proven only for a
-//! cargo run in the checkout: `playwright` and `knip` run in `app`, where any cargo they start
-//! reads config the reader does not prove, so they are refused. The service runs the check at
-//! submit and again at dispatch. It does not contain the code a run executes: whoever can write in
-//! the bound worktree chooses that, and can change the chain between the dispatch check and the
-//! spawn.
+//! mere presence of `jobs` proves nothing: only the number counts. The cap is proven for a cargo
+//! run in the checkout, and for `playwright test`: it runs in `app` as the checkout's own
+//! [`PLAYWRIGHT_BIN`], which the reader resolved to a regular file inside the checkout
+//! ([`Facts::playwright`]), never a program the request or the config names. The app's Playwright
+//! config starts its cargo builds in the checkout itself, under the chain the reader proved from
+//! `app` up, with the run's environment, so the checkout's cap holds for them; the service sets
+//! [`PLAYWRIGHT_WORKERS_ENV`] to [`PLAYWRIGHT_WORKERS`] itself, and its other child programs (node,
+//! vite, the browsers) run under their own configs, like a ci-job's. A bare `knip` runs in `app`
+//! the same way, as the checkout's own [`KNIP_BIN`]: it takes no argument, so a request cannot
+//! name a config, a workspace or `--fix`, and it compiles nothing, so the checkout's cap weighs
+//! its slot. `vitest <folder> run` runs in `app` or `mobile`, as that folder's own
+//! `node_modules/.bin/vitest` ([`VITEST_BINS`]), with test paths, `--project` and `--shard`
+//! only, so a request cannot name a config, a pool or a worker count, or start watch mode. The
+//! service appends [`VITEST_NO_ONLY`] and sets [`VITEST_WORKERS_ENV`] to [`VITEST_WORKERS`]
+//! itself; vitest compiles nothing either. A listed `cargo xtask ci-job
+//! <name>` runs under `run_env = "operator"` only, and as the service's own locked
+//! `cargo run --package xtask` argv, never through the tracked alias ([`check_ci_job`]); the
+//! job's own child programs (vitest, vite, tsc, biome) run too, under their own configs, and the
+//! jobs cap is not proven for them. The service runs the check at submit and again at dispatch.
+//! It does not contain the code a run executes: whoever can write in the bound worktree chooses
+//! that, and can change the chain between the dispatch check and the spawn.
 //!
 //! The reader names one working directory and one environment ([`JobEnv`]) for the run and checks
 //! cargo's config against exactly those. The check admits only that working directory and that
 //! environment, and [`Admitted::command`] starts the run with them and nothing else, so what was
 //! checked and what runs cannot differ. The config's `run_env` decides what that environment is.
+//! One key is added for a listed ci-job and for a cargo run on a Tauri crate: [`TARGET_DIR_ENV`].
+//! A ci-job gets the lane's own build folder, the folder the build folder check has already proven.
+//! A Tauri crate's run (`--manifest-path` naming one of [`TAURI_MANIFESTS`], exactly as tracked)
+//! gets that crate's folder beside it, the one a ci-job's Tauri steps use, once the reader found
+//! the crate real and that folder a real folder or absent, and no worktree owns it. Neither names
+//! a folder the checks did not.
 //!
 //! Sealed, the default: a run never sees the operator's Cargo home, home or temporary folder. It
 //! gets an owned, empty `HOME`, an owned `CARGO_HOME` and an owned `TMPDIR` under the service's
@@ -30,9 +51,9 @@
 //! such inputs yet, so the production reader marks every one unqualified.
 //!
 //! Operator: a run gets the service's own `HOME`, and when the service has them its `CARGO_HOME`,
-//! `RUSTUP_HOME` and `TMPDIR` ([`OPERATOR_ENV`]), and the network, as a plain `cargo xtask
-//! heavy-run` gives. Nothing is sealed: the run reads and writes the operator's Cargo home and may
-//! fetch dependencies. The owned folders are still named and made, but the environment does not
+//! `RUSTUP_HOME` and `TMPDIR` ([`OPERATOR_ENV`]), and the network, as a cargo the operator
+//! starts in a shell has. Nothing is sealed: the run reads and writes the operator's Cargo home
+//! and may fetch dependencies. The owned folders are still named and made, but the environment does not
 //! point at them. The reader proves the jobs cap against the Cargo home the run really uses
 //! ([`JobEnv::cargo_home`]). This keeps honest agents in order; it does not defend against a
 //! hostile process of the service's user, which can change the operator's Cargo home or the
@@ -46,6 +67,7 @@ use std::process::Command;
 use serde::Deserialize;
 
 use super::config::{Config, EXCLUDED_CI_JOBS, RunEnv};
+use crate::tauri_crates::{TAURI_MANIFESTS, sibling_target_dir};
 
 /// The environment keys the child takes from the service's own environment in every mode. `HOME`
 /// and `TMPDIR` are never among them: a sealed run gets an owned, empty home, so no cargo it starts
@@ -68,6 +90,88 @@ pub const NO_OFFLINE_INPUTS: &str = "no verified offline dependency inputs";
 /// The only keys a request may add to the child's environment.
 pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLOR", "NO_COLOR"];
 
+/// The environment key the service sets for an admitted ci-job, to the lane's own build folder
+/// ([`own_build_folder`]), so the job puts each Tauri crate's build folder beside it; and for a
+/// cargo run on a Tauri crate, to that crate's folder beside it ([`sibling_target_dir`]). A
+/// request never sets it.
+pub const TARGET_DIR_ENV: &str = "CARGO_TARGET_DIR";
+
+/// The folder of the checkout a `playwright` or `knip` run starts in, and one of the two a
+/// `vitest` run may start in ([`run_cwd`]).
+pub const APP_DIR: &str = "app";
+
+/// The phone app's folder of the checkout, the other folder a `vitest` run may start in.
+pub const MOBILE_DIR: &str = "mobile";
+
+/// Each folder a `vitest` run may start in, named by the word after `vitest`, with the one
+/// program it starts there: that folder's own file of the request's checkout, as the reader
+/// resolved it inside the checkout ([`Facts::playwright`]).
+pub const VITEST_BINS: [(&str, &str); 2] = [
+    (APP_DIR, "app/node_modules/.bin/vitest"),
+    (MOBILE_DIR, "mobile/node_modules/.bin/vitest"),
+];
+
+/// The environment key both vitest configs, `app/vite.config.ts` and `mobile/vitest.config.ts`,
+/// read as their worker count. The service sets it for every `vitest` run; a request never sets
+/// it, and `--maxWorkers` is refused.
+pub const VITEST_WORKERS_ENV: &str = "XTASK_VITEST_WORKERS";
+
+/// The workers a `vitest` run beside the gate uses.
+pub const VITEST_WORKERS: u32 = 4;
+
+/// The flag the service appends to every `vitest` run, so a `.only` left in a test fails the
+/// run instead of silently skipping the rest.
+pub const VITEST_NO_ONLY: &str = "--allowOnly=false";
+
+/// The folder and program of a `vitest` run of `argv`: the [`VITEST_BINS`] entry its second
+/// word names exactly; none for any other argv.
+pub fn vitest_dir(argv: &[String]) -> Option<&'static (&'static str, &'static str)> {
+    match argv {
+        [word, folder, ..] if word == "vitest" => {
+            VITEST_BINS.iter().find(|(dir, _)| *dir == folder.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// The one `playwright` program a run starts: this file of the request's own checkout, as the
+/// reader resolved it inside the checkout ([`Facts::playwright`]).
+pub const PLAYWRIGHT_BIN: &str = "app/node_modules/.bin/playwright";
+
+/// The one `knip` program a run starts: this file of the request's own checkout, as the reader
+/// resolved it inside the checkout ([`Facts::playwright`]).
+pub const KNIP_BIN: &str = "app/node_modules/.bin/knip";
+
+/// The checkout file a run of `argv` starts as its program: [`PLAYWRIGHT_BIN`] for
+/// `playwright`, [`KNIP_BIN`] for `knip`, the named folder's [`VITEST_BINS`] file for
+/// `vitest`, none for anything else. The reader looks up only this
+/// file and the check admits only it, so both name it from this one place.
+pub fn app_program_bin(argv: &[String]) -> Option<&'static str> {
+    match argv.first().map(String::as_str) {
+        Some("playwright") => Some(PLAYWRIGHT_BIN),
+        Some("knip") => Some(KNIP_BIN),
+        Some("vitest") => vitest_dir(argv).map(|(_, bin)| *bin),
+        _ => None,
+    }
+}
+
+/// A checkout's own program as the reader found it: which [`app_program_bin`] file it looked up,
+/// and the canonical path of the regular file that name reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppProgram {
+    /// The file of the checkout the reader looked up.
+    pub bin: &'static str,
+    /// The canonical path of what it reached.
+    pub path: PathBuf,
+}
+
+/// The environment key the app's Playwright config reads as its worker count. The service sets
+/// it for every `playwright` run; a request never sets it, and `--workers` is refused.
+pub const PLAYWRIGHT_WORKERS_ENV: &str = "PLAYWRIGHT_WORKERS";
+
+/// The workers a `playwright` run beside the gate uses.
+pub const PLAYWRIGHT_WORKERS: u32 = 4;
+
 /// The most jobs a run beside the gate may compile with, the cap every builder run keeps.
 pub const JOBS_MAX: u32 = 6;
 
@@ -75,19 +179,42 @@ pub const JOBS_MAX: u32 = 6;
 pub const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
 
 const HOLDER_MAX: usize = 64;
+/// The folder Cargo makes beside a build folder for the Tauri build.
+const CARGO_SIBLING_TAURI: &str = "-tauri";
+/// The folder Cargo makes beside a build folder for the mobile build.
+const CARGO_SIBLING_MOBILE: &str = "-mobile";
 const KEY_MAX: usize = 128;
 
-/// One submit, as the client sends it.
+/// One submit. The client names its checkout; the service sets `holder` to the lane that checkout
+/// proves ([`lane_of`]), never to a name the client sends.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub holder: String,
     pub key: String,
     pub checkout: PathBuf,
-    /// A program word (`cargo`, `playwright`, `knip`), then its arguments.
+    /// A program word (`cargo`, `playwright`, `knip`, `vitest`), then its arguments.
     pub argv: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+impl Request {
+    /// The request a facts read for `checkout`'s identity alone is made with: it names the lane by
+    /// the checkout's folder name and asks for no run, so only [`lane_of`] reads the facts.
+    pub fn lane_probe(checkout: &Path) -> Self {
+        Self {
+            holder: checkout
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_string(),
+            key: "lane".into(),
+            checkout: checkout.to_path_buf(),
+            argv: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
 }
 
 /// What the caller read for this request, so the check itself touches nothing.
@@ -109,6 +236,11 @@ pub struct Facts {
     pub build_folder: Option<PathBuf>,
     /// Whether that build folder exists as a folder.
     pub build_folder_is_dir: bool,
+    /// Each Tauri crate of [`TAURI_MANIFESTS`] as the reader found it: `Ok` when its manifest is a
+    /// real file in real folders of the checkout, none of them a link, and the build folder beside
+    /// this worktree's own ([`sibling_target_dir`]) is a real folder or absent; otherwise why not,
+    /// in words that name no path outside the checkout. A crate missing here is denied.
+    pub tauri_crates: Vec<(&'static str, Result<(), String>)>,
     /// The `[build] jobs` the checkout's cargo config chain sets, with the file it comes from, or
     /// why the reader proved none. [`check`] derives the run's effective cap from it.
     pub config_jobs: Result<JobsCap, String>,
@@ -116,18 +248,28 @@ pub struct Facts {
     /// path the requester never hears. Any entry denies the request first: doubt never admits a
     /// run.
     pub unreadable: Vec<String>,
+    /// Whether an `unreadable` entry comes from a read that decides which lane the checkout is:
+    /// the main checkout, git's worktree records, resolving, holding and re-proving the checkout,
+    /// and its gate mark. A run input, such as a cargo config or a Cargo home, never sets it.
+    pub identity_unreadable: bool,
     /// The service's own environment as the reader read it. A run takes only the [`BASE_ENV`] keys
     /// from it, and under `run_env = "operator"` the [`OPERATOR_ENV`] keys too.
     pub service_env: Vec<(String, String)>,
     /// The run's controlled working directory and environment, as the reader computed them and
     /// checked cargo's config against, or why it could not.
     pub job: Result<JobEnv, String>,
-    /// The requesting holder's configured checkout, canonical, when that path resolves to itself;
-    /// otherwise why not, for the operator alone. A configured path that resolves elsewhere binds
-    /// nothing: a link there must never lend the holder another lane, so the check refuses every
-    /// request of that holder as unbound.
+    /// For a `playwright`, `knip` or `vitest` request, the checkout's own program
+    /// ([`app_program_bin`]) as the reader found it: a regular file with one name, inside the
+    /// checkout, reached through real folders or links that stay inside it, with the folder it
+    /// lies in (`app` or `mobile`) a real folder; otherwise why not, in
+    /// words that name no path outside the checkout. Any other request reads nothing here.
+    pub playwright: Result<AppProgram, String>,
+    /// The request's checkout, canonical, when an admin folder of the repository names it, its
+    /// folder name is no other registered worktree's, and its path resolves to itself; otherwise
+    /// why not, for the operator alone. A path that resolves elsewhere binds nothing: a link there
+    /// must never lend the request another lane, so the check refuses it as unbound.
     pub bound: Result<PathBuf, String>,
-    /// The operator's diagnostic when the requesting holder's own checkout is not registered
+    /// The operator's diagnostic when the request's own checkout is not registered
     /// because its `.git` is there but its read was refused (a read budget or another refusal of
     /// that one file), so the registration is not proven; `None` otherwise, a missing `.git`
     /// among them. It concerns this holder alone: nothing about another holder's `.git` is kept
@@ -268,7 +410,8 @@ fn cap_not_allowed(cap: &JobsCap) -> String {
 }
 
 /// A request the service may queue: what to start, where, and with what environment. The
-/// program comes from config, never from the request.
+/// program never comes from the request: cargo's comes from config, and a `playwright`, `knip` or
+/// `vitest` program is the checkout's own file the reader proved ([`Facts::playwright`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admitted {
     pub program: PathBuf,
@@ -276,12 +419,16 @@ pub struct Admitted {
     pub args: Vec<String>,
     /// The working directory the reader checked cargo's config from.
     pub cwd: PathBuf,
-    /// The child's whole environment: the reader's [`JobEnv::env`] and the allowed extras.
+    /// The child's whole environment: the reader's [`JobEnv::env`], the allowed extras, and for a
+    /// ci-job or a Tauri crate's run [`TARGET_DIR_ENV`].
     pub env: BTreeMap<String, String>,
     /// The run's owned folders, which the service makes at admission and removes with its claim.
     pub home: RunHome,
     /// The jobs cap cargo will use for the run, as the check derived it.
     pub jobs: JobsCap,
+    /// Whether the run is cargo on a Tauri crate's manifest, so it may start that crate's test
+    /// apps, whose ids a gate round's own test apps share.
+    pub tauri: bool,
 }
 
 impl Admitted {
@@ -423,13 +570,22 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         return Err(Denied::unreadable(&facts.unreadable));
     }
     let checkout = check_checkout(config, request, facts)?;
-    check_build_folder(config, checkout, facts)?;
-    let (program, cwd) = check_argv(config, &request.argv, checkout)?;
+    let own = check_build_folder(config, checkout, facts)?;
+    let CheckedArgv {
+        program,
+        args,
+        cwd,
+        ci_job,
+        tauri,
+        workers,
+    } = check_argv(config, &request.argv, checkout, facts)?;
     // After the argv check, which already refuses every cargo flag that sets jobs, and before the
-    // env check, so a jobs key in either environment is named as such.
+    // env check, so a jobs key in either environment is named as such. It reads the argv that
+    // runs, which for a ci-job is the service's own, not the request's.
+    let run_argv: Vec<String> = request.argv[..1].iter().chain(&args).cloned().collect();
     let jobs = effective_jobs(
         &facts.config_jobs,
-        &request.argv,
+        &run_argv,
         &request.env,
         &facts.service_env,
     )
@@ -437,18 +593,33 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
     // Under run_env = "operator" this admits the service's own home, Cargo home and network.
     // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
     let job = check_job(config, request, facts, &cwd)?;
-    let env = child_env(&request.env, job)?;
+    let mut env = child_env(&request.env, job)?;
+    // A request never sets this key (child_env refuses it), and the reader's environment never
+    // holds it (check_job refuses it).
+    if ci_job {
+        // The folder the build folder check proved.
+        env.insert(TARGET_DIR_ENV.into(), own.display().to_string());
+    }
+    if let Some(crate_) = tauri {
+        let sibling = check_tauri_crate(config, facts, &own, crate_)?;
+        env.insert(TARGET_DIR_ENV.into(), sibling.display().to_string());
+    }
+    // A request never sets this key either (child_env refuses it), nor does the reader.
+    if let Some((key, count)) = workers {
+        env.insert(key.into(), count.to_string());
+    }
     // Last, so a job that passes every other check is named unqualified for this alone.
     if let Err(why) = &facts.dependency_inputs {
         return deny(format!("the job is not qualified to run: {why}"));
     }
     Ok(Admitted {
         program,
-        args: request.argv[1..].to_vec(),
+        args,
         cwd,
         env,
         home: job.home.clone(),
         jobs,
+        tauri: tauri.is_some(),
     })
 }
 
@@ -503,93 +674,158 @@ const SEALED_ENV_DIFFERS: &str = "the run's environment is not the allow-list's 
 const OPERATOR_ENV_DIFFERS: &str = "the run's environment is not the allow-list's keys with the \
      service's own HOME, CARGO_HOME, RUSTUP_HOME and TMPDIR";
 
-/// The checkout is the holder's one bound worktree, whose configured path resolves to itself, a
-/// live worktree, and neither main nor the gate's.
+/// The lane `checkout` names, by its folder name: the checkout is a worktree git lists for this
+/// repository, whose path resolves to itself, neither main nor the gate's, and whose folder name
+/// is a valid holder that main, a build folder sibling, an operator and no other registered
+/// worktree has not. No config names a
+/// lane. That its run builds into its own build folder is proven by [`check`] at every submit and
+/// dispatch, never here: a lane whose cargo config is broken still reaches its own runs. When no
+/// lane is proven and the reader could not read who the checkout is, the denial says so, so a lane
+/// is never told its own path is wrong because the service could not read git's records.
+pub fn lane_of(config: &Config, checkout: &Path, facts: &Facts) -> Result<String, Denied> {
+    check_lane(config, checkout, facts)
+        .map(|(_, name)| name.to_string())
+        .map_err(|denied| {
+            if facts.identity_unreadable {
+                Denied::unreadable(&facts.unreadable)
+            } else {
+                denied
+            }
+        })
+}
+
+/// The checkout is a lane's ([`check_lane`]), and that lane is the request's holder, which the
+/// service set from the same proof at submit, so a stored request still names its own lane when
+/// the dispatch recheck reads it again.
 fn check_checkout<'a>(
     config: &Config,
     request: &Request,
     facts: &'a Facts,
 ) -> Result<&'a Path, Denied> {
-    let Some(bound) = config.holders.get(&request.holder) else {
-        return deny(format!(
-            "holder {} has no worktree in the config's [holders]",
-            echo(&request.holder)
-        ));
-    };
-    if !request.checkout.is_absolute() {
+    let (checkout, name) = check_lane(config, &request.checkout, facts)?;
+    if name != request.holder {
+        return Err(Denied {
+            reason: format!(
+                "checkout {} is not the worktree of holder {}",
+                echo_path(&request.checkout),
+                echo(&request.holder)
+            ),
+            detail: Some(format!("its folder name is {}", echo(name))),
+        });
+    }
+    Ok(checkout)
+}
+
+/// The checkout a lane's request names, canonical, with its folder name, when it is a registered
+/// worktree that resolves to itself, neither main nor the gate's (by its marker or an operator
+/// job's folder), with a folder name that is a valid holder, not main's, no build folder
+/// sibling's, no operator's or operator session's, and no other registered worktree's.
+fn check_lane<'a>(
+    config: &Config,
+    requested: &Path,
+    facts: &'a Facts,
+) -> Result<(&'a Path, &'a str), Denied> {
+    if !requested.is_absolute() {
         return deny(format!(
             "checkout {} is not an absolute path",
-            echo_path(&request.checkout)
+            echo_path(requested)
         ));
     }
-    // A checkout that is not the holder's own gets one reason, whether it is another holder's
-    // or none of the service's, so the reason tells the requester nothing about other bindings.
-    // It names the checkout as the request wrote it: the bound worktree is the service's setting,
-    // and the resolved path may lead where a link points. Which case it was goes to the operator.
+    if facts.checkout.as_deref() == Some(facts.main_checkout.as_path()) {
+        return deny("the main checkout never runs here");
+    }
+    // One reason whatever the cause, naming the checkout as the request wrote it: the resolved
+    // path may lead where a link points. Which case it was goes to the operator.
     let unbound = |detail: String| Denied {
         reason: format!(
-            "checkout {} is not the worktree the service binds to holder {}",
-            echo_path(&request.checkout),
-            echo(&request.holder)
+            "checkout {} is not a canonical worktree path of this repository",
+            echo_path(requested)
         ),
         detail: Some(detail),
     };
-    // The one binding rule the reader applies too: the configured path must resolve to itself,
-    // compared by components, or it binds no checkout at all.
-    match &facts.bound {
-        Ok(own) if own.as_path() == bound.as_path() => {}
-        Ok(own) => {
-            return Err(unbound(format!(
-                "the configured path {} for holder {} resolves elsewhere, to {}",
-                bound.display(),
-                echo(&request.holder),
-                own.display()
-            )));
-        }
-        Err(why) => {
-            return Err(unbound(format!(
-                "the configured path {} for holder {} {why}",
-                bound.display(),
-                echo(&request.holder)
-            )));
-        }
-    }
+    let bound = match &facts.bound {
+        Ok(own) => own,
+        Err(why) => return Err(unbound(format!("the checkout {why}"))),
+    };
     let Some(checkout) = facts.checkout.as_deref() else {
         return Err(unbound("it is none of the service's checkouts".to_string()));
     };
-    if checkout == facts.main_checkout {
-        return deny("the main checkout never runs here");
+    if checkout != bound || !checkout.components().eq(requested.components()) {
+        return Err(unbound(format!(
+            "it resolves to {}, which is not the path it names",
+            checkout.display()
+        )));
     }
-    if checkout != bound {
-        let other = config
-            .holders
-            .iter()
-            .find(|(_, path)| path.as_path() == checkout)
-            .map(|(holder, _)| echo(holder));
-        return Err(unbound(match other {
-            Some(holder) => format!(
-                "it is {}, the checkout the service binds to holder {holder}",
-                checkout.display()
-            ),
-            None => format!(
-                "it is {}, a checkout of the service's bound to no holder",
-                checkout.display()
-            ),
-        }));
+    let Some(name) = checkout.file_name().and_then(|name| name.to_str()) else {
+        return Err(unbound("its folder name is not text".to_string()));
+    };
+    if !valid_holder(name) {
+        return deny(format!(
+            "checkout {} has the folder name {}, which is not 1 to {HOLDER_MAX} of [A-Za-z0-9._-] \
+             starting with no '-'",
+            echo_path(requested),
+            echo(name)
+        ));
     }
-    if facts.gate_marked {
+    if facts
+        .main_checkout
+        .file_name()
+        .and_then(|main| main.to_str())
+        == Some(name)
+    {
+        // The build folder and the run records are keyed by the folder name, so this lane would
+        // share main's.
+        return deny(format!(
+            "checkout {} has the folder name {}, which is the main checkout's",
+            echo_path(requested),
+            echo(name)
+        ));
+    }
+    if let Some(sibling) = [CARGO_SIBLING_TAURI, CARGO_SIBLING_MOBILE]
+        .into_iter()
+        .find(|suffix| name.ends_with(suffix))
+    {
+        // Cargo makes `hylla-build-<lane>-tauri` and `-mobile` beside each lane's build folder,
+        // so this lane's own build folder could be another lane's.
+        return deny(format!(
+            "checkout {} has the folder name {}, which ends in {sibling}, the name of a build \
+             folder sibling",
+            echo_path(requested),
+            echo(name)
+        ));
+    }
+    // An operator's notices go to its session, so a lane of that name would take them.
+    if config.operators.contains_key(name)
+        || config
+            .operators
+            .values()
+            .any(|operator| operator.session == name)
+    {
+        return deny(format!(
+            "checkout {} has the folder name {}, which is an operator's",
+            echo_path(requested),
+            echo(name)
+        ));
+    }
+    // The marker is an untracked file; an operator job's folder is the gate's by the config too.
+    if facts.gate_marked
+        || config
+            .operator_jobs
+            .values()
+            .any(|job| checkout.starts_with(&job.cwd))
+    {
         return deny(format!(
             "checkout {} is the gate's checkout",
-            echo_path(&request.checkout)
+            echo_path(requested)
         ));
     }
     if !facts.worktrees.iter().any(|w| w == checkout) {
-        // One reason whether the holder's `.git` is missing or its read was refused: which one
+        // One reason whether the checkout's `.git` is missing or its read was refused: which one
         // it was reaches only the operator's detail.
         return Err(Denied {
             reason: format!(
                 "checkout {} is not in the worktree list",
-                echo_path(&request.checkout)
+                echo_path(requested)
             ),
             detail: facts
                 .holder_unproven
@@ -597,14 +833,14 @@ fn check_checkout<'a>(
                 .map(|why| cut_to(why, UNREADABLE_ENTRY_MAX)),
         });
     }
-    Ok(checkout)
+    Ok((checkout, name))
 }
 
 /// The checkout builds into its own folder on `disk`, the one the worktree hook claims for it
 /// (`hylla-build-<worktree folder name>`), which exists, and its config chain sets a jobs cap
 /// from 1 to [`JOBS_MAX`]. Any other folder could be another lane's, main's, the gate's or this
-/// service's own state.
-fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result<(), Denied> {
+/// service's own state. Gives that folder.
+fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result<PathBuf, Denied> {
     let refuse = |why: String| deny(format!("no capped build folder on the build volume: {why}"));
     let Some(folder) = facts.build_folder.as_deref() else {
         return refuse(match &facts.config_jobs {
@@ -646,7 +882,43 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
     match &facts.config_jobs {
         Err(why) => refuse(why.clone()),
         Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(cap_not_allowed(cap)),
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(own),
+    }
+}
+
+/// The build folder a run on the Tauri crate `(manifest, suffix)` builds in: the one beside the
+/// lane's own folder `own` ([`sibling_target_dir`]), the folder a ci-job's Tauri steps use. The
+/// reader found the crate's manifest real and that folder a real folder or absent
+/// ([`Facts::tauri_crates`]); the folder is no worktree's own build folder, so the run cannot
+/// write into another lane's.
+fn check_tauri_crate(
+    config: &Config,
+    facts: &Facts,
+    own: &Path,
+    (manifest, suffix): &(&'static str, &'static str),
+) -> Result<PathBuf, Denied> {
+    let sibling = sibling_target_dir(own.as_os_str().to_owned(), suffix);
+    // The reason names the folder by its place, never by its path on the service's volume.
+    if facts
+        .worktrees
+        .iter()
+        .any(|w| own_build_folder(&config.disk, w).as_deref() == Some(sibling.as_path()))
+    {
+        return Err(Denied {
+            reason: format!(
+                "the build folder beside this worktree's own for {manifest} is another \
+                 worktree's own build folder"
+            ),
+            detail: Some(format!(
+                "{} is the build folder of a listed worktree",
+                sibling.display()
+            )),
+        });
+    }
+    match facts.tauri_crates.iter().find(|(m, _)| m == manifest) {
+        Some((_, Ok(()))) => Ok(sibling),
+        Some((_, Err(why))) => deny(why.clone()),
+        None => deny(format!("the Tauri crate {manifest} was not read")),
     }
 }
 
@@ -662,8 +934,11 @@ pub fn own_build_folder(disk: &Path, checkout: &Path) -> Option<PathBuf> {
 /// environment is `service_env`, when the checkout's config chain sets `config_jobs`. Any jobs
 /// setting in the argv, in either environment, or in more than one of them is refused with every
 /// place named: the cap is only ever the config chain's own, so cargo's precedence never decides.
-/// A program other than cargo is refused: whatever cargo it starts reads config the reader did not
-/// prove.
+/// `playwright` counts as cargo here: the app's Playwright config starts its cargo builds in the
+/// checkout with the run's environment, and its argv rule refuses every flag `argv_jobs` reads.
+/// So do a bare `knip` and `vitest`: they compile nothing and their argv rules take no flag
+/// `argv_jobs` reads, so the checkout's cap is only their slot's weight. Any other program is
+/// refused: whatever cargo it starts reads config the reader did not prove.
 pub fn effective_jobs(
     config_jobs: &Result<JobsCap, String>,
     argv: &[String],
@@ -671,7 +946,7 @@ pub fn effective_jobs(
     service_env: &[(String, String)],
 ) -> Result<JobsCap, String> {
     match argv.first() {
-        Some(word) if word == "cargo" => {}
+        Some(word) if matches!(word.as_str(), "cargo" | "playwright" | "knip" | "vitest") => {}
         Some(word) => {
             return Err(format!(
                 "the jobs cap is proven only for cargo run in the checkout; {} may start \
@@ -862,33 +1137,108 @@ fn jobs_in_range(n: i64) -> Result<u32, String> {
     }
 }
 
-/// The program path and cwd the allow-list entry for `argv` gives, once every argument passes.
+/// What [`check_argv`] admitted: the program path, the arguments to run, the cwd, whether it
+/// is a listed ci-job, the Tauri crate a cargo run names, and the worker count key and value the
+/// service sets for a `playwright` or `vitest` run.
+struct CheckedArgv {
+    program: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    ci_job: bool,
+    tauri: Option<&'static (&'static str, &'static str)>,
+    workers: Option<(&'static str, u32)>,
+}
+
+/// The folder a run of `argv` starts in: [`APP_DIR`] of the checkout for `playwright` and
+/// `knip`, the named [`VITEST_BINS`] folder for `vitest`, the checkout itself for everything
+/// else. The reader computes the run's environment
+/// there and the check admits only that folder, so both name it from this one place.
+pub fn run_cwd(checkout: &Path, argv: &[String]) -> PathBuf {
+    match argv.first().map(String::as_str) {
+        Some("playwright" | "knip") => checkout.join(APP_DIR),
+        Some("vitest") => match vitest_dir(argv) {
+            Some((dir, _)) => checkout.join(dir),
+            None => checkout.to_path_buf(),
+        },
+        _ => checkout.to_path_buf(),
+    }
+}
+
+/// The program path, the arguments to run and the cwd the allow-list entry for `argv` gives, once
+/// every argument passes. The arguments are the request's own, except for a ci-job, whose are
+/// the service's ([`check_ci_job`]). `checkout` is the request's canonical checkout.
 fn check_argv(
     config: &Config,
     argv: &[String],
     checkout: &Path,
-) -> Result<(PathBuf, PathBuf), Denied> {
-    let Some((word, args)) = argv.split_first() else {
+    facts: &Facts,
+) -> Result<CheckedArgv, Denied> {
+    let Some((word, given)) = argv.split_first() else {
         return deny("argv is empty");
     };
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args: Vec<&str> = given.iter().map(String::as_str).collect();
     match word.as_str() {
         "cargo" => {
-            check_cargo(config, &args)?;
-            Ok((config.cargo.clone(), checkout.to_path_buf()))
+            let (run, ci_job, tauri) = match args.split_first() {
+                Some((&"xtask", rest)) => (check_ci_job(config, rest)?, true, None),
+                _ => (given.to_vec(), false, check_cargo(&args)?),
+            };
+            Ok(CheckedArgv {
+                program: config.cargo.clone(),
+                args: run,
+                cwd: run_cwd(checkout, argv),
+                ci_job,
+                tauri,
+                workers: None,
+            })
         }
         "playwright" => {
             check_playwright(&args)?;
-            Ok((config.node_bin.join("playwright"), checkout.join("app")))
+            Ok(CheckedArgv {
+                program: app_program(facts, checkout, "playwright", PLAYWRIGHT_BIN)?,
+                args: given.to_vec(),
+                cwd: run_cwd(checkout, argv),
+                ci_job: false,
+                tauri: None,
+                workers: Some((PLAYWRIGHT_WORKERS_ENV, PLAYWRIGHT_WORKERS)),
+            })
         }
         "knip" => {
             if let Some(arg) = args.first() {
                 return deny(format!("knip takes no arguments, got {}", echo(arg)));
             }
-            Ok((config.node_bin.join("knip"), checkout.join("app")))
+            Ok(CheckedArgv {
+                program: app_program(facts, checkout, "knip", KNIP_BIN)?,
+                args: Vec::new(),
+                cwd: run_cwd(checkout, argv),
+                ci_job: false,
+                tauri: None,
+                workers: None,
+            })
+        }
+        "vitest" => {
+            let Some((_, bin)) = vitest_dir(argv) else {
+                return deny(format!(
+                    "vitest folder {} is not allowed; name app or mobile first, as `vitest app \
+                     run`",
+                    args.first()
+                        .map_or_else(|| "none".to_string(), |arg| echo(arg))
+                ));
+            };
+            check_vitest(&args[1..])?;
+            let mut run = given[1..].to_vec();
+            run.push(VITEST_NO_ONLY.into());
+            Ok(CheckedArgv {
+                program: app_program(facts, checkout, "vitest", bin)?,
+                args: run,
+                cwd: run_cwd(checkout, argv),
+                ci_job: false,
+                tauri: None,
+                workers: Some((VITEST_WORKERS_ENV, VITEST_WORKERS)),
+            })
         }
         other => deny(format!(
-            "program {} is not allowed; only cargo, playwright and knip",
+            "program {} is not allowed; only cargo, playwright, knip and vitest",
             echo(other)
         )),
     }
@@ -898,26 +1248,34 @@ fn check_argv(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sub {
     Plain,
+    Doc,
     Clippy,
     Test,
     Nextest,
 }
 
-fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
+/// The libtest flags `cargo test` may hand to its test binaries. `--list` prints each binary's
+/// tests and runs none, after the build; `--nocapture` and `--show-output` change only what a
+/// test prints; `--exact` narrows which names match. None changes how many tests run at once,
+/// which tests count as ignored, or where a binary writes. Uncaptured output counts toward the
+/// run's output bound like any other output.
+const TEST_BINARY_FLAGS: [&str; 4] = ["--list", "--nocapture", "--show-output", "--exact"];
+
+/// The words of an allowed cargo argv after the program, and the [`TAURI_MANIFESTS`] entry it
+/// names with `--manifest-path`, if any.
+fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static str)>, Denied> {
     if let Some(first) = args.first().filter(|a| a.starts_with('+')) {
         return deny(format!(
             "cargo toolchain override {} is not allowed",
             echo(first)
         ));
     }
-    if args.first() == Some(&"xtask") {
-        return check_ci_job(config, &args[1..]);
-    }
     if args.first() == Some(&"fmt") {
-        return check_fmt(&args[1..]);
+        return check_fmt(&args[1..]).map(|()| None);
     }
     let (sub, rest) = match args {
-        ["build" | "check" | "doc", rest @ ..] => (Sub::Plain, rest),
+        ["build" | "check", rest @ ..] => (Sub::Plain, rest),
+        ["doc", rest @ ..] => (Sub::Doc, rest),
         ["clippy", rest @ ..] => (Sub::Clippy, rest),
         ["test", rest @ ..] => (Sub::Test, rest),
         ["nextest", "run", rest @ ..] => (Sub::Nextest, rest),
@@ -932,6 +1290,7 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
     };
     let testing = matches!(sub, Sub::Test | Sub::Nextest);
     let mut locked = false;
+    let mut tauri = None;
     let mut rest = rest.iter();
     while let Some(&arg) = rest.next() {
         if arg == "--" {
@@ -942,16 +1301,16 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             if !testing {
                 return deny("cargo `--` is allowed only for test, nextest run and clippy");
             }
-            // `--list` makes each test binary print its tests and run none; the build before it
-            // still runs. Only `cargo test` hands it to the test binaries: nextest reads the
-            // words after `--` itself.
-            let list = sub == Sub::Test;
+            // Only `cargo test` hands these words to the test binaries: nextest reads the words
+            // after `--` itself.
+            let libtest = sub == Sub::Test;
             if let Some(flag) = rest
                 .by_ref()
-                .find(|a| a.starts_with('-') && !(list && **a == "--list"))
+                .find(|a| a.starts_with('-') && !(libtest && TEST_BINARY_FLAGS.contains(a)))
             {
-                let follow = if list {
-                    "only test names and `--list` follow `--`"
+                let follow = if libtest {
+                    "only test names, `--list`, `--nocapture`, `--show-output` and `--exact` \
+                     follow `--`"
                 } else {
                     "only test names follow `--` for nextest run"
                 };
@@ -993,10 +1352,19 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             | "--no-default-features"
             | "--release" => false,
             "--no-fail-fast" | "--no-run" if testing => false,
+            // It picks the doctests. Rustdoc compiles each one in libtest's test threads,
+            // outside the jobs cap, as a plain `cargo test` already does.
+            "--doc" if sub == Sub::Test => false,
+            // It skips the docs of dependencies: less work, nothing written outside the build
+            // folder, and no change to the job count.
+            "--no-deps" if sub == Sub::Doc => false,
             "-p" | "--package" | "--bin" | "--test" | "--features" => true,
             // It only widens which tests run past the profile's default filter.
             "--ignore-default-filter" if sub == Sub::Nextest => false,
             "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => true,
+            // Only a tracked Tauri crate, named as the checkout tracks it; the run then builds in
+            // that crate's own folder beside the lane's ([`check`]).
+            "--manifest-path" if sub != Sub::Doc => true,
             _ => return deny(format!("cargo flag {} is not allowed", echo(name))),
         };
         let value = match (takes_value, inline) {
@@ -1008,13 +1376,37 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
         if !is_value(value) {
             return deny(format!("cargo flag {} needs a value", echo(name)));
         }
+        if name == "--manifest-path" {
+            if tauri.is_some() {
+                return deny("cargo --manifest-path is allowed at most once");
+            }
+            tauri = Some(tauri_manifest(value.unwrap_or_default())?);
+        }
     }
     // --locked keeps Cargo.lock as it is in every mode. A sealed run also has
     // CARGO_NET_OFFLINE=true, so there --locked runs as --frozen.
     if !locked {
         return deny("cargo needs --locked or --frozen");
     }
-    Ok(())
+    Ok(tauri)
+}
+
+/// The [`TAURI_MANIFESTS`] entry whose manifest is `value`, byte for byte. Any other spelling is
+/// refused, even one naming the same file: only these exact words have the build folder and the
+/// checks [`check`] gives them.
+fn tauri_manifest(value: &str) -> Result<&'static (&'static str, &'static str), Denied> {
+    TAURI_MANIFESTS
+        .iter()
+        .find(|(manifest, _)| *manifest == value)
+        .ok_or_else(|| {
+            let mut only: Vec<&str> = TAURI_MANIFESTS.iter().map(|(m, _)| *m).collect();
+            only.sort_unstable();
+            Denied::new(format!(
+                "cargo --manifest-path {} is not allowed; only {}",
+                echo(value),
+                only.join(" and ")
+            ))
+        })
 }
 
 /// What follows `--` in `cargo clippy`: only separate `-D`, `-W` or `-A` flags, each with one
@@ -1108,28 +1500,83 @@ const FMT_AFTER_SEPARATOR: &str = "cargo fmt takes only `--check` after `--`";
 /// checkout's files.
 const FMT_CHECK_ONCE: &str = "cargo fmt runs only in check mode, with `--check` exactly once";
 
-/// `cargo xtask ci-job <name>`, nothing more, and refused for every name: the tracked `xtask`
-/// alias runs cargo with neither `--locked` nor `--frozen`, and the cargo runs a ci-job starts
-/// are not checked here, so any of them could rewrite `Cargo.lock`. The requester hears one text
-/// for every name, so a denial tells nothing of the service's `ci_jobs` setting; whether the name
-/// is on it goes to the audit detail.
-fn check_ci_job(config: &Config, args: &[&str]) -> Result<(), Denied> {
+/// `cargo xtask ci-job <name>`, nothing more, for a name on the config's `ci_jobs` and outside
+/// [`EXCLUDED_CI_JOBS`], under `run_env = "operator"` only. The request's words choose only the
+/// name: the service runs its own argv, `cargo run --locked --quiet --package xtask -- ci-job
+/// <name>`, so the tracked `xtask` alias, which has no `--locked`, never runs. That locks the
+/// outer cargo only; the cargo calls and the other programs the job starts (vitest, vite, tsc,
+/// biome) are the lane's own `xtask` code, trusted as a `build.rs` is, and nothing here proves
+/// they keep `Cargo.lock` or the jobs cap. A listed name is trusted to be a real job: one that is
+/// not fails inside xtask at once. Every name gets the sealed
+/// denial under `run_env = "sealed"`, and every unlisted or excluded name one text under
+/// operator, so a denial tells nothing of which names are on the list; whether the name is on
+/// it goes to the audit detail.
+fn check_ci_job(config: &Config, args: &[&str]) -> Result<Vec<String>, Denied> {
     let ["ci-job", name] = args else {
         return deny("cargo xtask runs only `ci-job <name>`, with nothing else");
     };
     let listed = !EXCLUDED_CI_JOBS.contains(name) && config.ci_jobs.iter().any(|j| j == name);
-    Err(Denied {
-        reason: CI_JOB_REFUSED.into(),
-        detail: Some(format!("on the config's ci_jobs list: {listed}")),
-    })
+    let refuse = |reason: &str| {
+        Err(Denied {
+            reason: reason.into(),
+            detail: Some(format!("on the config's ci_jobs list: {listed}")),
+        })
+    };
+    if config.run_env == RunEnv::Sealed {
+        return refuse(CI_JOB_SEALED);
+    }
+    if !listed {
+        return refuse(CI_JOB_REFUSED);
+    }
+    Ok([
+        "run",
+        "--locked",
+        "--quiet",
+        "--package",
+        "xtask",
+        "--",
+        "ci-job",
+        name,
+    ]
+    .map(String::from)
+    .to_vec())
 }
 
-/// The one denial of every `cargo xtask ci-job <name>`.
-pub const CI_JOB_REFUSED: &str = "cargo xtask ci-job is not admitted: the tracked xtask alias \
-     runs cargo with neither --locked nor --frozen, and the cargo runs a ci-job starts are not \
-     checked, so any of them could rewrite Cargo.lock";
+/// The one denial of a `cargo xtask ci-job <name>` whose name the service does not run.
+pub const CI_JOB_REFUSED: &str =
+    "cargo xtask ci-job is not admitted for that name: only the jobs the service lists run";
 
-/// `playwright test`, then test paths, `--grep` and `--project` only.
+/// The denial of every `cargo xtask ci-job <name>` under `run_env = "sealed"`: a ci-job runs
+/// with the operator's [`OPERATOR_ENV`] keys, which a sealed run never has.
+pub const CI_JOB_SEALED: &str = "cargo xtask ci-job runs only under run_env = \"operator\": a \
+     ci-job needs the operator's HOME, CARGO_HOME and RUSTUP_HOME";
+
+/// The program a `word` run starts: the checkout's own `bin` as the reader resolved it
+/// ([`Facts::playwright`]), once the reader looked up that very file and the path lies inside
+/// `checkout`. Another file or a path outside is refused, though the reader never gives one: the
+/// run must start no program but the lane's own of that name.
+fn app_program(
+    facts: &Facts,
+    checkout: &Path,
+    word: &str,
+    bin: &'static str,
+) -> Result<PathBuf, Denied> {
+    match &facts.playwright {
+        Ok(found) if found.bin != bin => deny(format!(
+            "{word} cannot start: the reader looked up {}, not {bin}",
+            found.bin
+        )),
+        Ok(found) if found.path.starts_with(checkout) => Ok(found.path.clone()),
+        Ok(_) => deny(format!(
+            "{bin} resolves outside the checkout, the only folder its program may lie in"
+        )),
+        Err(why) => deny(format!("{word} cannot start: {why}")),
+    }
+}
+
+/// `playwright test`, then test paths, `--grep` and `--project` only. Every other flag is
+/// refused, so a request cannot name another config (`-c`, `--config`), set the workers
+/// (`-j`, `--workers`) or reach another subcommand such as `show-report`.
 fn check_playwright(args: &[&str]) -> Result<(), Denied> {
     let Some((&"test", rest)) = args.split_first() else {
         return deny("playwright runs only `test`");
@@ -1151,6 +1598,52 @@ fn check_playwright(args: &[&str]) -> Result<(), Denied> {
         }
     }
     Ok(())
+}
+
+/// `run`, then test paths, `--project` and `--shard` only, each flag with its value: the words
+/// after a `vitest` run's folder. Every other flag is refused, so a request cannot name another
+/// config (`-c`, `--config`), set the workers or the pool (`--maxWorkers`, `--pool`), allow
+/// `.only` or start watch mode (`--watch`, or any word but `run`, nothing included).
+fn check_vitest(args: &[&str]) -> Result<(), Denied> {
+    let Some((&"run", rest)) = args.split_first() else {
+        return deny("vitest runs only `run`, never watch mode");
+    };
+    let mut rest = rest.iter();
+    while let Some(&arg) = rest.next() {
+        if !arg.starts_with('-') {
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        if !matches!(name, "--project" | "--shard") {
+            return deny(format!("vitest flag {} is not allowed", echo(name)));
+        }
+        let value = inline.or_else(|| rest.next().copied());
+        if !is_value(value) {
+            return deny(format!("vitest flag {} needs a value", echo(name)));
+        }
+        if name == "--shard" && !value.is_some_and(is_shard) {
+            return deny("vitest --shard takes <index>/<count>, from 1 to the count");
+        }
+    }
+    Ok(())
+}
+
+/// A shard as vitest takes it: `<index>/<count>`, two whole numbers with the index from 1 to
+/// the count.
+fn is_shard(value: &str) -> bool {
+    let whole = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match value.split_once('/') {
+        Some((index, count)) if whole(index) && whole(count) => {
+            match (index.parse::<u32>(), count.parse::<u32>()) {
+                (Ok(index), Ok(count)) => (1..=count).contains(&index),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 /// A flag's value, inline or separate, is present, non-empty and not itself a flag.
@@ -1198,8 +1691,10 @@ mod tests {
             gate_marked: false,
             build_folder: Some("/Volumes/HyllaBuild/hylla-build-wt-ada".into()),
             build_folder_is_dir: true,
+            tauri_crates: TAURI_MANIFESTS.iter().map(|(m, _)| (*m, Ok(()))).collect(),
             config_jobs: Ok(cap(6)),
             unreadable: Vec::new(),
+            identity_unreadable: false,
             service_env: [
                 ("HOME", "/Users/u"),
                 ("USER", "u"),
@@ -1211,11 +1706,47 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .to_vec(),
             job: Ok(job()),
+            playwright: found(PLAYWRIGHT_BIN, PathBuf::from(ADA).join(PLAYWRIGHT_BIN)),
             bound: Ok(ADA.into()),
             holder_unproven: None,
             dependency_inputs: Ok(()),
         }
     }
+
+    /// `base` as a reader gives it for a `playwright` run of `request` in `ADA` under `config`:
+    /// the run's environment is computed in `app`, where the run starts.
+    fn playwright_facts(config: &Config, base: Facts, request: &Request) -> Facts {
+        let cwd = PathBuf::from(ADA).join(APP_DIR);
+        let job = JobEnv::new(config, request, cwd, &base.service_env);
+        Facts {
+            job: Ok(job),
+            ..base
+        }
+    }
+
+    /// What a reader gives when it looked up `bin` and reached `path`.
+    fn found(bin: &'static str, path: PathBuf) -> Result<AppProgram, String> {
+        Ok(AppProgram { bin, path })
+    }
+
+    /// `base` as a reader gives it for a bare `knip` run in `ADA` under `config`: the run's
+    /// environment is computed in `app`, and the program is the lane's own [`KNIP_BIN`].
+    fn knip_facts(config: &Config, base: Facts) -> Facts {
+        Facts {
+            playwright: found(KNIP_BIN, PathBuf::from(ADA).join(KNIP_BIN)),
+            ..playwright_facts(config, base, &request(&["knip"]))
+        }
+    }
+
+    /// `playwright test` with one test path, a grep and a project: every argument its rule takes.
+    const PLAYWRIGHT_OK: [&str; 6] = [
+        "playwright",
+        "test",
+        "e2e/board.spec.ts",
+        "--grep",
+        "drag",
+        "--project=chromium",
+    ];
 
     /// The run environment a reader computes for [`request`]'s run in `ADA`.
     fn job() -> JobEnv {
@@ -1254,9 +1785,10 @@ mod tests {
         args.iter().map(|a| a.to_string()).collect()
     }
 
+    /// The request of the lane `wt-ada`, whose holder the service sets to that folder name.
     fn request(argv: &[&str]) -> Request {
         Request {
-            holder: "ada".into(),
+            holder: "wt-ada".into(),
             key: "build-1".into(),
             checkout: ADA.into(),
             argv: argv.iter().map(|a| a.to_string()).collect(),
@@ -1364,48 +1896,656 @@ mod tests {
         assert!(check(&config(), &request(&argv), &facts()).is_ok());
     }
 
-    #[test]
-    fn a_listed_ci_job_is_refused_since_its_cargo_runs_are_not_locked() {
-        let why = denied_argv(&["cargo", "xtask", "ci-job", "lint"]);
-        assert_eq!(why, CI_JOB_REFUSED);
-        assert!(why.contains("--locked nor --frozen"), "{why}");
+    /// The argv the service itself writes for a listed ci-job: the outer cargo runs locked.
+    fn ci_job_args(job: &str) -> Vec<String> {
+        strings(&[
+            "run",
+            "--locked",
+            "--quiet",
+            "--package",
+            "xtask",
+            "--",
+            "ci-job",
+            job,
+        ])
     }
 
-    /// The config's list decides nothing the requester hears; only the audit detail says whether
-    /// the name is on it.
-    fn ci_job_denial(config: &Config, job: &str) -> Denied {
-        check(
-            config,
-            &request(&["cargo", "xtask", "ci-job", job]),
-            &facts(),
+    #[test]
+    fn a_listed_ci_job_under_operator_runs_the_services_own_locked_argv() {
+        let request = request(&["cargo", "xtask", "ci-job", "lint"]);
+        let admitted = match check(&operator_config(), &request, &operator_facts()) {
+            Ok(admitted) => admitted,
+            Err(denied) => panic!("{denied:?}"),
+        };
+        assert_eq!(admitted.program, operator_config().cargo);
+        assert_eq!(admitted.args, ci_job_args("lint"));
+        assert_eq!(admitted.cwd, PathBuf::from(ADA));
+        // What runs is what was admitted.
+        let command = admitted.command();
+        let ran: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(ran, admitted.args);
+    }
+
+    #[test]
+    fn only_a_run_on_a_tauri_manifest_is_marked_a_tauri_run() {
+        let plain = request(&["cargo", "check", "--locked", "-p", "xtask"]);
+        match check(&config(), &plain, &facts()) {
+            Ok(admitted) => assert!(!admitted.tauri),
+            Err(denied) => panic!("{denied:?}"),
+        }
+        assert!(!admitted_ci_job(&operator_facts()).tauri);
+    }
+
+    /// A listed ci-job's run, admitted under operator.
+    fn admitted_ci_job(facts: &Facts) -> Admitted {
+        let request = request(&["cargo", "xtask", "ci-job", "lint"]);
+        match check(&operator_config(), &request, facts) {
+            Ok(admitted) => admitted,
+            Err(denied) => panic!("{denied:?}"),
+        }
+    }
+
+    #[test]
+    fn an_admitted_ci_job_builds_in_the_lanes_own_build_folder() {
+        let facts = operator_facts();
+        let mut env = admitted_ci_job(&facts).env;
+        assert_eq!(
+            env.remove(TARGET_DIR_ENV).map(PathBuf::from),
+            facts.build_folder.clone()
+        );
+        // Nothing else is added to the environment the reader checked.
+        assert_eq!(env, facts.job.unwrap().env);
+    }
+
+    #[test]
+    fn a_plain_cargo_run_gets_no_cargo_target_dir() {
+        let sealed = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        let operator = check(&operator_config(), &request(CARGO_OK), &operator_facts()).unwrap();
+        for admitted in [sealed, operator] {
+            assert!(
+                !admitted.env.contains_key(TARGET_DIR_ENV),
+                "{:?}",
+                admitted.env
+            );
+        }
+    }
+
+    /// The service alone names a ci-job's build folder: the request may not, even with the
+    /// value the service would set.
+    #[test]
+    fn a_ci_job_request_cannot_set_its_build_or_scratch_keys() {
+        let own = own_build_folder(&operator_config().disk, Path::new(ADA)).unwrap();
+        for key in [
+            TARGET_DIR_ENV,
+            "CASCADE_SCRATCH_ROOT",
+            "XTASK_VITEST_WORKERS",
+        ] {
+            let mut req = request(&["cargo", "xtask", "ci-job", "lint"]);
+            req.env.insert(key.into(), own.display().to_string());
+            let why = denied(&operator_config(), &req, &operator_facts());
+            assert!(why.contains("is not allowed; only"), "{key}: {why}");
+        }
+    }
+
+    /// The reader's environment for a ci-job is still exactly [`JobEnv::new`]'s: the build
+    /// folder key, or any other, put there is refused at submit and at the dispatch recheck.
+    #[test]
+    fn a_ci_jobs_reader_env_with_an_extra_key_is_refused() {
+        let own = own_build_folder(&operator_config().disk, Path::new(ADA)).unwrap();
+        for (key, value) in [
+            (TARGET_DIR_ENV, own.display().to_string()),
+            ("CASCADE_SCRATCH_ROOT", "/Volumes/HyllaBuild".to_string()),
+            ("SECRET", "s".to_string()),
+        ] {
+            let mut facts = operator_facts();
+            if let Ok(job) = facts.job.as_mut() {
+                job.env.insert(key.into(), value);
+            }
+            let req = request(&["cargo", "xtask", "ci-job", "lint"]);
+            assert_eq!(
+                denied(&operator_config(), &req, &facts),
+                OPERATOR_ENV_DIFFERS,
+                "{key}"
+            );
+        }
+    }
+
+    /// The config's list is the only way in: a name that is not on it never reaches the
+    /// service's own argv, however odd.
+    #[test]
+    fn an_odd_ci_job_name_under_operator_is_refused_as_unlisted() {
+        for job in ["--help", "lint;x", "", "lint x"] {
+            let denied = ci_job_denial(&operator_config(), &operator_facts(), job);
+            assert_eq!(denied.reason, CI_JOB_REFUSED, "{job:?}");
+            assert_eq!(
+                denied.detail.as_deref(),
+                Some("on the config's ci_jobs list: false"),
+                "{job:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ci_job_under_sealed_is_refused_with_the_sealed_reason_listed_or_not() {
+        for (job, listed) in [("lint", true), ("changed", false), ("frontend-unit", false)] {
+            let denied = ci_job_denial(&config(), &facts(), job);
+            assert_eq!(denied.reason, CI_JOB_SEALED, "{job}");
+            assert_eq!(
+                denied.detail,
+                Some(format!("on the config's ci_jobs list: {listed}")),
+                "{job}"
+            );
+        }
+    }
+
+    /// The config's list decides nothing the requester hears beyond admission; only the audit
+    /// detail says whether the name is on it.
+    fn ci_job_denial(config: &Config, facts: &Facts, job: &str) -> Denied {
+        check(config, &request(&["cargo", "xtask", "ci-job", job]), facts).unwrap_err()
+    }
+
+    #[test]
+    fn playwright_test_is_admitted_as_the_lanes_own_program_in_app_with_the_services_workers() {
+        for config in [config(), operator_config()] {
+            let base = match config.run_env {
+                RunEnv::Sealed => facts(),
+                RunEnv::Operator => operator_facts(),
+            };
+            let req = request(&PLAYWRIGHT_OK);
+            let facts = playwright_facts(&config, base, &req);
+            let admitted = check(&config, &req, &facts).unwrap();
+            // The lane's own program, never one the config's node_bin names.
+            assert_eq!(admitted.program, PathBuf::from(ADA).join(PLAYWRIGHT_BIN));
+            assert_ne!(admitted.program, config.node_bin.join("playwright"));
+            assert_eq!(admitted.args, strings(&PLAYWRIGHT_OK[1..]));
+            assert_eq!(admitted.cwd, PathBuf::from(ADA).join(APP_DIR));
+            assert_eq!(admitted.jobs, cap(6));
+            assert!(!admitted.tauri);
+            let mut env = admitted.env;
+            assert_eq!(env.remove(PLAYWRIGHT_WORKERS_ENV).as_deref(), Some("4"));
+            // Nothing else is added to the environment the reader checked.
+            assert_eq!(env, facts.job.unwrap().env, "{:?}", config.run_env);
+        }
+    }
+
+    /// The program is the one the reader proved inside the request's own checkout: a reader that
+    /// found none, or a path in any other folder, starts nothing.
+    #[test]
+    fn a_playwright_program_the_reader_did_not_prove_inside_the_checkout_is_refused() {
+        let req = request(&PLAYWRIGHT_OK);
+        let missing = format!("{PLAYWRIGHT_BIN} in the checkout is missing");
+        let mut facts = playwright_facts(&config(), facts(), &req);
+        facts.playwright = Err(missing.clone());
+        let why = denied(&config(), &req, &facts);
+        assert_eq!(why, format!("playwright cannot start: {missing}"));
+        // A reader that looked up knip's program for a playwright request starts nothing.
+        facts.playwright = found(KNIP_BIN, PathBuf::from(ADA).join(KNIP_BIN));
+        let why = denied(&config(), &req, &facts);
+        assert!(
+            why.contains("looked up app/node_modules/.bin/knip"),
+            "{why}"
+        );
+        for outside in [
+            "/opt/node/bin/playwright".to_string(),
+            format!("{BO}/{PLAYWRIGHT_BIN}"),
+            format!("{ADA}-x/{PLAYWRIGHT_BIN}"),
+            format!("{MAIN}/{PLAYWRIGHT_BIN}"),
+        ] {
+            facts.playwright = found(PLAYWRIGHT_BIN, outside.clone().into());
+            let why = denied(&config(), &req, &facts);
+            assert!(
+                why.contains("resolves outside the checkout"),
+                "{outside}: {why}"
+            );
+        }
+    }
+
+    /// The run starts in `app` only: a reader whose environment was computed in the checkout
+    /// itself proved nothing for it.
+    #[test]
+    fn a_playwright_run_read_for_another_folder_than_app_is_refused() {
+        let why = denied(&config(), &request(&PLAYWRIGHT_OK), &facts());
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+    }
+
+    /// Only the service sets the worker count: a request may not, at any value, a reader that put
+    /// it in the run's environment is refused, and the service's own value never reaches the run.
+    #[test]
+    fn the_playwright_worker_count_is_the_services_alone() {
+        for value in ["12", "4"] {
+            let mut req = request(&PLAYWRIGHT_OK);
+            req.env.insert(PLAYWRIGHT_WORKERS_ENV.into(), value.into());
+            let read = playwright_facts(&config(), facts(), &req);
+            let why = denied(&config(), &req, &read);
+            assert!(
+                why.starts_with("env key \"PLAYWRIGHT_WORKERS\" is not allowed"),
+                "{value}: {why}"
+            );
+        }
+
+        let req = request(&PLAYWRIGHT_OK);
+        let mut read = playwright_facts(&config(), facts(), &req);
+        let job = read.job.as_mut().unwrap();
+        job.env.insert(PLAYWRIGHT_WORKERS_ENV.into(), "12".into());
+        assert_eq!(denied(&config(), &req, &read), SEALED_ENV_DIFFERS);
+
+        let mut base = facts_with_service_key(PLAYWRIGHT_WORKERS_ENV, "12");
+        base = playwright_facts(&config(), base, &req);
+        let admitted = check(&config(), &req, &base).unwrap();
+        assert_eq!(admitted.env[PLAYWRIGHT_WORKERS_ENV], "4");
+
+        // No other run gets the key.
+        let admitted = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        assert!(!admitted.env.contains_key(PLAYWRIGHT_WORKERS_ENV));
+    }
+
+    /// `base` as a reader gives it for a `vitest` run of `request` in `ADA`'s `dir` under
+    /// `config`: the run's environment is computed in that folder, and the program is that
+    /// folder's own [`VITEST_BINS`] file.
+    fn vitest_facts(config: &Config, base: Facts, request: &Request, dir: &str) -> Facts {
+        let (_, bin) = *VITEST_BINS.iter().find(|(d, _)| *d == dir).unwrap();
+        let cwd = PathBuf::from(ADA).join(dir);
+        let job = JobEnv::new(config, request, cwd, &base.service_env);
+        Facts {
+            job: Ok(job),
+            playwright: found(bin, PathBuf::from(ADA).join(bin)),
+            ..base
+        }
+    }
+
+    /// `vitest <dir> run` with one test path, a project and a shard: every argument its rule
+    /// takes.
+    fn vitest_ok(dir: &str) -> Vec<&str> {
+        vec![
+            "vitest",
+            dir,
+            "run",
+            "src/board.test.ts",
+            "--project",
+            "unit",
+            "--shard",
+            "2/3",
+        ]
+    }
+
+    /// The denial of `vitest app` with `args` after it, read for `app`.
+    fn vitest_denied(args: &[&str]) -> String {
+        let argv: Vec<&str> = ["vitest", APP_DIR].iter().chain(args).copied().collect();
+        let req = request(&argv);
+        denied(
+            &config(),
+            &req,
+            &vitest_facts(&config(), facts(), &req, APP_DIR),
         )
-        .unwrap_err()
     }
 
     #[test]
-    fn playwright_test_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
-        let argv = [
-            "playwright",
-            "test",
-            "e2e/board.spec.ts",
-            "--grep",
-            "drag",
-            "--project=chromium",
-        ];
-        let (program, cwd) = check_argv(&config(), &strings(&argv), Path::new(ADA)).unwrap();
-        assert_eq!(program, PathBuf::from("/opt/node/bin/playwright"));
-        assert_eq!(cwd, PathBuf::from(ADA).join("app"));
-        let why = denied_argv(&argv);
-        assert!(why.contains("proven only for cargo"), "{why}");
+    fn vitest_run_is_admitted_in_its_folder_as_its_own_program_with_the_services_workers() {
+        for config in [config(), operator_config()] {
+            for (dir, bin) in VITEST_BINS {
+                let base = match config.run_env {
+                    RunEnv::Sealed => facts(),
+                    RunEnv::Operator => operator_facts(),
+                };
+                let argv = vitest_ok(dir);
+                let req = request(&argv);
+                let facts = vitest_facts(&config, base, &req, dir);
+                let admitted = check(&config, &req, &facts).unwrap();
+                // The folder's own program, never one the config's node_bin names.
+                assert_eq!(admitted.program, PathBuf::from(ADA).join(bin));
+                assert!(!admitted.program.starts_with(&config.node_bin));
+                // The folder word is the service's; vitest gets the rest and the no-only flag.
+                let mut args = strings(&argv[2..]);
+                args.push(VITEST_NO_ONLY.into());
+                assert_eq!(admitted.args, args, "{dir}");
+                assert_eq!(admitted.cwd, PathBuf::from(ADA).join(dir));
+                assert_eq!(admitted.jobs, cap(6));
+                assert!(!admitted.tauri);
+                let mut env = admitted.env;
+                assert_eq!(env.remove(VITEST_WORKERS_ENV).as_deref(), Some("4"));
+                // Nothing else is added to the environment the reader checked.
+                assert_eq!(env, facts.job.unwrap().env, "{dir} {:?}", config.run_env);
+            }
+        }
+        // A plain `run` and the inline flag forms are admitted too.
+        for args in [
+            &["run"][..],
+            &["run", "--project=unit", "--shard=1/1", "a.test.ts"],
+        ] {
+            let argv: Vec<&str> = ["vitest", MOBILE_DIR].iter().chain(args).copied().collect();
+            let req = request(&argv);
+            let facts = vitest_facts(&config(), facts(), &req, MOBILE_DIR);
+            let admitted = check(&config(), &req, &facts).unwrap();
+            assert_eq!(
+                admitted.args.last().map(String::as_str),
+                Some(VITEST_NO_ONLY)
+            );
+            assert_eq!(admitted.args.len(), args.len() + 1, "{args:?}");
+        }
     }
 
     #[test]
-    fn knip_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
-        let (program, cwd) = check_argv(&config(), &strings(&["knip"]), Path::new(ADA)).unwrap();
-        assert_eq!(program, PathBuf::from("/opt/node/bin/knip"));
-        assert_eq!(cwd, PathBuf::from(ADA).join("app"));
-        let why = denied_argv(&["knip"]);
-        assert!(why.contains("proven only for cargo"), "{why}");
+    fn vitest_worker_config_pool_only_and_watch_flags_are_refused() {
+        for flag in [
+            &["--maxWorkers", "2"][..],
+            &["--maxWorkers=2"],
+            &["--minWorkers", "1"],
+            &["--watch"],
+            &["-w"],
+            &["--config", "x.ts"],
+            &["--config=x.ts"],
+            &["-c", "x.ts"],
+            &["--pool", "threads"],
+            &["--pool=forks"],
+            &["--poolOptions.threads.maxThreads=12"],
+            &["--fileParallelism"],
+            &["--allowOnly"],
+            &["--allowOnly=true"],
+            &["--root", "/"],
+            &["--dir", "."],
+            &["--update"],
+            &["-u"],
+            &["--reporter=json"],
+            &["--"],
+        ] {
+            let args: Vec<&str> = ["run"].iter().chain(flag).copied().collect();
+            let why = vitest_denied(&args);
+            assert!(why.starts_with("vitest flag "), "{flag:?}: {why}");
+            assert!(why.contains("is not allowed"), "{flag:?}: {why}");
+        }
+        for tail in [
+            &["--project"][..],
+            &["--project", ""],
+            &["--project", "--watch"],
+            &["--project="],
+            &["--shard"],
+            &["--shard", "-1/2"],
+        ] {
+            let args: Vec<&str> = ["run"].iter().chain(tail).copied().collect();
+            let why = vitest_denied(&args);
+            assert!(why.ends_with("needs a value"), "{tail:?}: {why}");
+        }
+        for shard in [
+            "0/2",
+            "3/2",
+            "1/0",
+            "a/b",
+            "1",
+            "1/2/3",
+            "+1/2",
+            "1 /2",
+            "99999999999/1",
+        ] {
+            let why = vitest_denied(&["run", "--shard", shard]);
+            assert!(why.starts_with("vitest --shard takes"), "{shard}: {why}");
+            let inline = format!("--shard={shard}");
+            let why = vitest_denied(&["run", &inline]);
+            assert!(why.starts_with("vitest --shard takes"), "{inline}: {why}");
+        }
+        // Anything but `run` first, nothing included, is watch mode or another command.
+        for args in [
+            &[][..],
+            &["watch"],
+            &["dev"],
+            &["bench"],
+            &["related", "src/a.ts"],
+            &["list"],
+            &["--watch"],
+            &["src/a.test.ts"],
+        ] {
+            let why = vitest_denied(args);
+            assert!(why.contains("runs only `run`"), "{args:?}: {why}");
+        }
+    }
+
+    /// The folder comes first and is exactly `app` or `mobile`: a bare `vitest` (watch mode in
+    /// the checkout), `vitest run` or any other spelling of a folder is refused.
+    #[test]
+    fn a_vitest_run_without_its_exact_folder_is_refused() {
+        let bare = denied_argv(&["vitest"]);
+        assert!(
+            bare.starts_with("vitest folder none is not allowed"),
+            "{bare}"
+        );
+        for folder in [
+            "run", "src", "app/", "./app", "../app", "App", "mobile/", "", "/repo",
+        ] {
+            let why = denied_argv(&["vitest", folder, "run"]);
+            assert!(why.starts_with("vitest folder "), "{folder:?}: {why}");
+            assert!(why.contains("is not allowed"), "{folder:?}: {why}");
+            assert_eq!(app_program_bin(&strings(&["vitest", folder, "run"])), None);
+            assert_eq!(
+                run_cwd(Path::new(ADA), &strings(&["vitest", folder, "run"])),
+                PathBuf::from(ADA)
+            );
+        }
+    }
+
+    /// The program is the one the reader proved inside the request's own checkout, for the
+    /// folder the request names: a reader that found none, looked up another file, or reached a
+    /// path in any other folder, starts nothing.
+    #[test]
+    fn a_vitest_program_the_reader_did_not_prove_inside_the_checkout_is_refused() {
+        let [(_, app_bin), (_, mobile_bin)] = VITEST_BINS;
+        let argv = vitest_ok(APP_DIR);
+        let req = request(&argv);
+        let mut facts = vitest_facts(&config(), facts(), &req, APP_DIR);
+        let missing = format!("{app_bin} in the checkout is missing");
+        facts.playwright = Err(missing.clone());
+        assert_eq!(
+            denied(&config(), &req, &facts),
+            format!("vitest cannot start: {missing}")
+        );
+        // A reader that looked up mobile's vitest or playwright for an app run starts nothing.
+        for other in [mobile_bin, PLAYWRIGHT_BIN, KNIP_BIN] {
+            facts.playwright = found(other, PathBuf::from(ADA).join(other));
+            let why = denied(&config(), &req, &facts);
+            assert!(
+                why.contains(&format!("looked up {other}")),
+                "{other}: {why}"
+            );
+        }
+        for outside in [
+            "/opt/node/bin/vitest".to_string(),
+            format!("{BO}/{app_bin}"),
+            format!("{ADA}-x/{app_bin}"),
+            format!("{MAIN}/{app_bin}"),
+        ] {
+            facts.playwright = found(app_bin, outside.clone().into());
+            let why = denied(&config(), &req, &facts);
+            assert!(
+                why.contains("resolves outside the checkout"),
+                "{outside}: {why}"
+            );
+        }
+        // And a mobile run whose reader looked up app's vitest starts nothing.
+        let argv = vitest_ok(MOBILE_DIR);
+        let req = request(&argv);
+        let mut facts = vitest_facts(&config(), self::facts(), &req, MOBILE_DIR);
+        facts.playwright = found(app_bin, PathBuf::from(ADA).join(app_bin));
+        let why = denied(&config(), &req, &facts);
+        assert!(why.contains(&format!("looked up {app_bin}")), "{why}");
+    }
+
+    /// The run starts in the folder it names only: a reader whose environment was computed in the
+    /// checkout itself or in the other folder proved nothing for it.
+    #[test]
+    fn a_vitest_run_read_for_another_folder_than_its_own_is_refused() {
+        let [(_, app_bin), (_, mobile_bin)] = VITEST_BINS;
+        let argv = vitest_ok(MOBILE_DIR);
+        let req = request(&argv);
+        let read_in_app = Facts {
+            playwright: found(mobile_bin, PathBuf::from(ADA).join(mobile_bin)),
+            ..vitest_facts(&config(), facts(), &req, APP_DIR)
+        };
+        let why = denied(&config(), &req, &read_in_app);
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+        let argv = vitest_ok(APP_DIR);
+        let req = request(&argv);
+        let read_in_checkout = Facts {
+            playwright: found(app_bin, PathBuf::from(ADA).join(app_bin)),
+            ..facts()
+        };
+        let why = denied(&config(), &req, &read_in_checkout);
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+    }
+
+    /// Only the service sets the worker count: a request may not, at any value, a reader that put
+    /// it in the run's environment is refused, and the service's own value never reaches the run.
+    #[test]
+    fn the_vitest_worker_count_is_the_services_alone() {
+        let argv = vitest_ok(APP_DIR);
+        for value in ["12", "4", "100%"] {
+            let mut req = request(&argv);
+            req.env.insert(VITEST_WORKERS_ENV.into(), value.into());
+            let read = vitest_facts(&config(), facts(), &req, APP_DIR);
+            let why = denied(&config(), &req, &read);
+            assert!(
+                why.starts_with("env key \"XTASK_VITEST_WORKERS\" is not allowed"),
+                "{value}: {why}"
+            );
+        }
+
+        let req = request(&argv);
+        let mut read = vitest_facts(&config(), facts(), &req, APP_DIR);
+        let job = read.job.as_mut().unwrap();
+        job.env.insert(VITEST_WORKERS_ENV.into(), "12".into());
+        assert_eq!(denied(&config(), &req, &read), SEALED_ENV_DIFFERS);
+
+        for config in [config(), operator_config()] {
+            let mut base = match config.run_env {
+                RunEnv::Sealed => facts(),
+                RunEnv::Operator => operator_facts(),
+            };
+            base.service_env
+                .push((VITEST_WORKERS_ENV.into(), "100%".into()));
+            let read = vitest_facts(&config, base, &req, APP_DIR);
+            let admitted = check(&config, &req, &read).unwrap();
+            assert_eq!(
+                admitted.env[VITEST_WORKERS_ENV], "4",
+                "{:?}",
+                config.run_env
+            );
+            assert!(!admitted.env.contains_key(PLAYWRIGHT_WORKERS_ENV));
+        }
+
+        // No other run gets the key.
+        let admitted = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        assert!(!admitted.env.contains_key(VITEST_WORKERS_ENV));
+        let req = request(&PLAYWRIGHT_OK);
+        let admitted = check(&config(), &req, &playwright_facts(&config(), facts(), &req)).unwrap();
+        assert!(!admitted.env.contains_key(VITEST_WORKERS_ENV));
+    }
+
+    /// [`facts`] with `key` set to `value` in the service's own environment.
+    fn facts_with_service_key(key: &str, value: &str) -> Facts {
+        let mut facts = facts();
+        facts.service_env.push((key.into(), value.into()));
+        facts
+    }
+
+    #[test]
+    fn bare_knip_is_admitted_as_the_lanes_own_program_in_app() {
+        for config in [config(), operator_config()] {
+            let base = match config.run_env {
+                RunEnv::Sealed => facts(),
+                RunEnv::Operator => operator_facts(),
+            };
+            let req = request(&["knip"]);
+            let admitted = check(&config, &req, &knip_facts(&config, base)).unwrap();
+            assert_eq!(admitted.program, PathBuf::from(ADA).join(KNIP_BIN));
+            // The lane's own program, never one the config's node_bin names.
+            assert!(!admitted.program.starts_with(&config.node_bin));
+            assert!(admitted.args.is_empty(), "{:?}", admitted.args);
+            assert_eq!(admitted.cwd, PathBuf::from(ADA).join(APP_DIR));
+            assert_eq!(admitted.jobs, cap(6));
+            assert!(!admitted.tauri);
+            assert!(!admitted.env.contains_key(PLAYWRIGHT_WORKERS_ENV));
+            assert!(!admitted.env.contains_key(TARGET_DIR_ENV));
+        }
+    }
+
+    #[test]
+    fn a_knip_program_the_reader_did_not_prove_inside_the_checkout_is_refused() {
+        let req = request(&["knip"]);
+        let mut facts = knip_facts(&config(), facts());
+        let missing = format!("{KNIP_BIN} in the checkout is missing");
+        facts.playwright = Err(missing.clone());
+        assert_eq!(
+            denied(&config(), &req, &facts),
+            format!("knip cannot start: {missing}")
+        );
+        // A reader that looked up playwright's program for a knip request starts nothing.
+        facts.playwright = found(PLAYWRIGHT_BIN, PathBuf::from(ADA).join(PLAYWRIGHT_BIN));
+        let why = denied(&config(), &req, &facts);
+        assert!(
+            why.contains("looked up app/node_modules/.bin/playwright"),
+            "{why}"
+        );
+        for outside in [
+            "/opt/node/bin/knip".to_string(),
+            format!("{BO}/{KNIP_BIN}"),
+            format!("{ADA}-x/{KNIP_BIN}"),
+            format!("{MAIN}/{KNIP_BIN}"),
+        ] {
+            facts.playwright = found(KNIP_BIN, outside.clone().into());
+            let why = denied(&config(), &req, &facts);
+            assert!(
+                why.contains("resolves outside the checkout"),
+                "{outside}: {why}"
+            );
+        }
+    }
+
+    /// The run starts in `app` only: a reader whose environment was computed in the checkout
+    /// itself proved nothing for it.
+    #[test]
+    fn a_knip_run_read_for_another_folder_than_app_is_refused() {
+        let facts = Facts {
+            playwright: found(KNIP_BIN, PathBuf::from(ADA).join(KNIP_BIN)),
+            ..facts()
+        };
+        let why = denied(&config(), &request(&["knip"]), &facts);
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+    }
+
+    /// knip still keeps the checkout's cap and every jobs rule, though it compiles nothing.
+    #[test]
+    fn a_knip_run_keeps_the_checkouts_cap_and_refuses_a_jobs_override() {
+        let req = request(&["knip"]);
+        let mut read = knip_facts(&config(), facts());
+        read.config_jobs = Ok(cap(7));
+        not_allowed(&denied(&config(), &req, &read), 7);
+        read.config_jobs = Err("x is missing".into());
+        let why = denied(&config(), &req, &read);
+        // The build folder check, which needs the cap too, names the missing cap first.
+        assert!(
+            why.contains("no capped build folder") && why.contains("x is missing"),
+            "{why}"
+        );
+        let read = knip_facts(&config(), facts_with_service_key(JOBS_ENV, "6"));
+        let why = denied(&config(), &req, &read);
+        assert!(why.contains("setting jobs outside"), "{why}");
+        let mut with_env = request(&["knip"]);
+        with_env.env.insert(JOBS_ENV.into(), "6".into());
+        let read = knip_facts(&config(), facts());
+        let why = denied(&config(), &with_env, &read);
+        assert!(why.contains("is not allowed"), "{why}");
     }
 
     #[test]
@@ -1429,7 +2569,7 @@ mod tests {
                 "USER"
             ]
         );
-        let home = RunHome::of(&config().state_dir, "ada", "build-1");
+        let home = RunHome::of(&config().state_dir, "wt-ada", "build-1");
         assert_eq!(admitted.home, home);
         assert_eq!(env["HOME"], home.home().display().to_string());
         assert_eq!(env["CARGO_HOME"], home.cargo_home().display().to_string());
@@ -1504,7 +2644,8 @@ mod tests {
         }
 
         let mut facts = self::facts();
-        facts.job.as_mut().unwrap().home = RunHome::of(Path::new("/elsewhere"), "ada", "build-1");
+        facts.job.as_mut().unwrap().home =
+            RunHome::of(Path::new("/elsewhere"), "wt-ada", "build-1");
         let why = denied(&config(), &request(CARGO_OK), &facts);
         assert!(why.contains("owned CARGO_HOME"), "{why}");
     }
@@ -1594,10 +2735,125 @@ mod tests {
     }
 
     #[test]
-    fn a_holder_with_no_bound_worktree_is_denied() {
+    fn a_lane_is_admitted_by_its_own_registered_folder() {
+        assert_eq!(
+            lane_of(&config(), Path::new(ADA), &facts()).as_deref(),
+            Ok("wt-ada")
+        );
+        assert!(check(&config(), &request(CARGO_OK), &facts()).is_ok());
+    }
+
+    #[test]
+    fn a_stored_request_whose_holder_is_not_its_folder_name_is_denied() {
         let mut req = request(CARGO_OK);
-        req.holder = "cy".into();
-        assert!(denied(&config(), &req, &facts()).contains("[holders]"));
+        req.holder = "wt-bo".into();
+        let denied = check(&config(), &req, &facts()).unwrap_err();
+        assert!(
+            denied.reason.contains("is not the worktree of holder"),
+            "{denied:?}"
+        );
+        assert_eq!(
+            denied.detail.as_deref(),
+            Some(format!("its folder name is {}", echo("wt-ada")).as_str())
+        );
+    }
+
+    #[test]
+    fn a_lane_named_like_an_operator_is_denied() {
+        let text = format!(
+            "run_env = \"operator\"\n{GOOD}\n[operators.wt-ada]\nsession = \"s\"\ncard = \"c\"\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        let denied = lane_of(&config, Path::new(ADA), &facts()).unwrap_err();
+        assert!(
+            denied.reason.contains("which is an operator's"),
+            "{denied:?}"
+        );
+    }
+
+    #[test]
+    fn a_lane_named_like_an_operators_session_is_denied() {
+        let text = format!(
+            "run_env = \"operator\"\n{GOOD}\n[operators.orch]\nsession = \"wt-ada\"\ncard = \"c\"\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        let denied = lane_of(&config, Path::new(ADA), &facts()).unwrap_err();
+        assert!(
+            denied.reason.contains("which is an operator's"),
+            "{denied:?}"
+        );
+    }
+
+    /// Admits `path` as a registered lane that resolves to itself.
+    fn lane_facts(path: &str) -> Facts {
+        let mut facts = facts();
+        facts.checkout = Some(path.into());
+        facts.bound = Ok(path.into());
+        facts.worktrees.push(path.into());
+        facts
+    }
+
+    #[test]
+    fn a_lane_named_like_the_main_checkout_is_denied() {
+        let path = "/repo/lanes/main";
+        let denied = lane_of(&config(), Path::new(path), &lane_facts(path)).unwrap_err();
+        assert!(
+            denied.reason.contains("which is the main checkout's"),
+            "{denied:?}"
+        );
+    }
+
+    #[test]
+    fn a_lane_named_like_a_build_folder_sibling_is_denied() {
+        for path in ["/repo/lanes/wt-ada-tauri", "/repo/lanes/wt-ada-mobile"] {
+            let denied = lane_of(&config(), Path::new(path), &lane_facts(path)).unwrap_err();
+            assert!(
+                denied.reason.contains("the name of a build folder sibling"),
+                "{path}: {denied:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operator_jobs_folder_is_the_gates_without_its_marker() {
+        let text = format!(
+            "run_env = \"operator\"\n{GOOD}\n[operators.orch]\nsession = \"s\"\ncard = \"c\"\n\n\
+             [operator_jobs.gate]\ncwd = \"{GATE}\"\nargv = [\"/bin/gate\"]\nrequesters = [\"orch\"]\n\
+             max_secs = 60\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        let facts = lane_facts(GATE);
+        assert!(!facts.gate_marked);
+        let denied = lane_of(&config, Path::new(GATE), &facts).unwrap_err();
+        assert!(
+            denied.reason.contains("is the gate's checkout"),
+            "{denied:?}"
+        );
+        let mut inside = lane_facts(GATE);
+        let below = format!("{GATE}/sub");
+        inside.checkout = Some(below.clone().into());
+        inside.bound = Ok(below.clone().into());
+        inside.worktrees.push(below.clone().into());
+        let denied = lane_of(&config, Path::new(&below), &inside).unwrap_err();
+        assert!(
+            denied.reason.contains("is the gate's checkout"),
+            "{denied:?}"
+        );
+        assert_eq!(
+            lane_of(&config, Path::new(ADA), &self::facts()).as_deref(),
+            Ok("wt-ada")
+        );
+    }
+
+    #[test]
+    fn a_lane_whose_folder_name_is_no_holder_name_is_denied() {
+        let path = "/repo/lanes/a da";
+        let mut facts = facts();
+        facts.checkout = Some(path.into());
+        facts.bound = Ok(path.into());
+        facts.worktrees.push(path.into());
+        let denied = lane_of(&config(), Path::new(path), &facts).unwrap_err();
+        assert!(denied.reason.contains("is not 1 to 64"), "{denied:?}");
     }
 
     #[test]
@@ -1610,15 +2866,13 @@ mod tests {
     }
 
     #[test]
-    fn a_holder_bound_to_the_main_checkout_is_denied() {
-        let mut config = config();
-        config.holders.insert("ada".into(), MAIN.into());
+    fn a_main_checkout_registered_as_a_lane_is_denied() {
         let mut req = request(CARGO_OK);
         req.checkout = MAIN.into();
         let mut facts = facts();
         facts.checkout = Some(MAIN.into());
         facts.bound = Ok(MAIN.into());
-        assert!(denied(&config, &req, &facts).contains("main checkout"));
+        assert!(denied(&config(), &req, &facts).contains("main checkout"));
     }
 
     #[test]
@@ -1629,62 +2883,49 @@ mod tests {
     }
 
     #[test]
-    fn another_holders_lane_is_denied() {
+    fn another_lanes_checkout_is_that_lane_and_denied_to_this_holder() {
         let mut req = request(CARGO_OK);
         req.checkout = BO.into();
         let mut facts = facts();
         facts.checkout = Some(BO.into());
-        let why = denied(&config(), &req, &facts);
-        assert!(why.contains("not the worktree the service binds"), "{why}");
-        assert!(
-            !why.contains(ADA),
-            "the bound worktree is the service's setting: {why}"
+        facts.bound = Ok(BO.into());
+        facts.build_folder = Some("/Volumes/HyllaBuild/hylla-build-wt-bo".into());
+        assert_eq!(
+            lane_of(&config(), Path::new(BO), &facts).as_deref(),
+            Ok("wt-bo")
         );
+        let why = denied(&config(), &req, &facts);
+        assert!(why.contains("is not the worktree of holder"), "{why}");
     }
 
     #[test]
-    fn another_holders_checkout_and_an_unknown_path_get_one_reason_and_distinct_details() {
-        let mut req = request(CARGO_OK);
-        req.checkout = BO.into();
-        let mut bound_elsewhere = facts();
-        bound_elsewhere.checkout = Some(BO.into());
+    fn an_unknown_path_and_one_that_resolves_elsewhere_get_one_reason_and_distinct_details() {
         let mut unknown = facts();
         unknown.checkout = None;
-        let other = check(&config(), &req, &bound_elsewhere).unwrap_err();
-        let none = check(&config(), &req, &unknown).unwrap_err();
+        unknown.bound = Err("is named by no worktree admin folder of this repository".into());
+        let mut linked = facts();
+        linked.checkout = None;
+        linked.bound = Err(format!("resolves elsewhere, to {BO}"));
+        let none = check(&config(), &request(CARGO_OK), &unknown).unwrap_err();
+        let other = check(&config(), &request(CARGO_OK), &linked).unwrap_err();
         assert_eq!(other.reason, none.reason);
         assert_eq!(
-            other.reason,
-            format!(
-                "checkout {BO} is not the worktree the service binds to holder {}",
-                echo("ada")
-            )
+            none.reason,
+            format!("checkout {ADA} is not a canonical worktree path of this repository")
         );
-        let other = other.detail.expect("the operator hears which case it was");
         let none = none.detail.expect("the operator hears which case it was");
-        assert_ne!(other, none);
-        assert!(other.contains(&echo("bo")), "{other}");
-        assert!(none.contains("none of the service's checkouts"), "{none}");
-    }
-
-    #[test]
-    fn a_holder_whose_configured_path_resolves_elsewhere_gets_the_unbound_reason() {
-        let mut unknown = facts();
-        unknown.checkout = None;
-        let none = check(&config(), &request(CARGO_OK), &unknown).unwrap_err();
-        let mut by_reader = facts();
-        by_reader.checkout = None;
-        by_reader.bound = Err(format!("resolves elsewhere, to {BO}"));
-        let mut by_value = facts();
-        by_value.checkout = Some(BO.into());
-        by_value.bound = Ok(BO.into());
-        for facts in [by_reader, by_value] {
-            let denied = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
-            assert_eq!(denied.reason, none.reason);
-            let detail = denied.detail.expect("the operator hears the cause");
-            assert!(detail.contains("resolves elsewhere"), "{detail}");
-            assert!(detail.contains(&echo("ada")), "{detail}");
-        }
+        let other = other.detail.expect("the operator hears which case it was");
+        assert!(none.contains("named by no worktree admin folder"), "{none}");
+        assert!(other.contains("resolves elsewhere"), "{other}");
+        // A checkout that is not the path it names is refused the same way.
+        let mut elsewhere = facts();
+        elsewhere.checkout = Some(BO.into());
+        elsewhere.bound = Ok(BO.into());
+        let denied = check(&config(), &request(CARGO_OK), &elsewhere).unwrap_err();
+        assert_eq!(
+            denied.reason,
+            format!("checkout {ADA} is not a canonical worktree path of this repository")
+        );
     }
 
     #[test]
@@ -1730,7 +2971,7 @@ mod tests {
         facts.checkout = None;
         let reason = denied(&config(), &request(CARGO_OK), &facts);
         assert!(
-            reason.contains("is not the worktree the service binds to holder"),
+            reason.contains("is not a canonical worktree path of this repository"),
             "{reason}"
         );
     }
@@ -1781,6 +3022,37 @@ mod tests {
             .detail
             .expect("the operator keeps the reader's entries");
         assert_eq!(detail, "the main checkout /repo/main cannot be resolved");
+    }
+
+    #[test]
+    fn a_lane_the_reader_could_not_identify_hears_that_and_not_that_its_path_is_wrong() {
+        let mut facts = facts();
+        facts.bound = Err("is named by no worktree admin folder of this repository".into());
+        facts.unreadable = vec!["git's worktree records cannot be read".into()];
+        facts.identity_unreadable = true;
+        let denied = lane_of(&config(), Path::new(ADA), &facts).unwrap_err();
+        assert_eq!(denied.reason, UNREADABLE_FACTS);
+        assert_eq!(
+            denied.detail.as_deref(),
+            Some("git's worktree records cannot be read")
+        );
+    }
+
+    #[test]
+    fn only_a_run_input_the_reader_could_not_read_leaves_the_lane_its_own() {
+        let mut facts = facts();
+        facts.unreadable = vec!["the Cargo home's config cannot be read".into()];
+        assert_eq!(
+            lane_of(&config(), Path::new(ADA), &facts).as_deref(),
+            Ok("wt-ada")
+        );
+        // An unbound path with only a run input unread hears why it is no lane.
+        facts.bound = Err("is named by no worktree admin folder of this repository".into());
+        let denied = lane_of(&config(), Path::new(ADA), &facts).unwrap_err();
+        assert!(
+            denied.reason.contains("is not a canonical worktree path"),
+            "{denied:?}"
+        );
     }
 
     #[test]
@@ -1902,11 +3174,42 @@ mod tests {
         assert!(why.contains("no jobs cap: x is missing"), "{why}");
         let why = effective_jobs(&Ok(cap(7)), &argv, &env, &[]).unwrap_err();
         not_allowed(&why, 7);
+        // Playwright's cargo builds run in the checkout, under its cap and its rules.
+        let playwright = strings(&["playwright", "test"]);
+        assert_eq!(
+            effective_jobs(&Ok(cap(6)), &playwright, &env, &[]),
+            Ok(cap(6))
+        );
+        let why = effective_jobs(&Ok(cap(7)), &playwright, &env, &[]).unwrap_err();
+        not_allowed(&why, 7);
+        let service = [(JOBS_ENV.to_string(), "6".to_string())];
+        let why = effective_jobs(&Ok(cap(6)), &playwright, &env, &service).unwrap_err();
+        assert!(why.contains("setting jobs outside"), "{why}");
+        // knip compiles nothing, and still weighs the checkout's cap and keeps its rules.
+        let knip = strings(&["knip"]);
+        assert_eq!(effective_jobs(&Ok(cap(6)), &knip, &env, &[]), Ok(cap(6)));
+        not_allowed(
+            &effective_jobs(&Ok(cap(7)), &knip, &env, &[]).unwrap_err(),
+            7,
+        );
+        let why = effective_jobs(&Ok(cap(6)), &knip, &env, &service).unwrap_err();
+        assert!(why.contains("setting jobs outside"), "{why}");
+        // So does vitest, with the flag the service appends.
+        let vitest = strings(&["vitest", "run", "a.test.ts", VITEST_NO_ONLY]);
+        assert_eq!(effective_jobs(&Ok(cap(6)), &vitest, &env, &[]), Ok(cap(6)));
+        not_allowed(
+            &effective_jobs(&Ok(cap(7)), &vitest, &env, &[]).unwrap_err(),
+            7,
+        );
+        let why = effective_jobs(&Ok(cap(6)), &vitest, &env, &service).unwrap_err();
+        assert!(why.contains("setting jobs outside"), "{why}");
+        let mut with_jobs = BTreeMap::new();
+        with_jobs.insert(JOBS_ENV.to_string(), "6".to_string());
+        let why = effective_jobs(&Ok(cap(6)), &vitest, &with_jobs, &[]).unwrap_err();
+        assert!(why.contains("setting jobs outside"), "{why}");
         // Any other program may start cargo where the reader proved nothing.
-        for argv in [&["knip"][..], &["playwright", "test"]] {
-            let why = effective_jobs(&Ok(cap(6)), &strings(argv), &env, &[]).unwrap_err();
-            assert!(why.contains("proven only for cargo"), "{argv:?}: {why}");
-        }
+        let why = effective_jobs(&Ok(cap(6)), &strings(&["node"]), &env, &[]).unwrap_err();
+        assert!(why.contains("proven only for cargo"), "{why}");
     }
 
     #[test]
@@ -2259,22 +3562,69 @@ mod tests {
         let why = denied_argv(&["cargo", "test", "--locked", "--", "--test-threads=12"]);
         assert!(why.contains("test-binary flag"), "{why}");
         for tail in [
-            &["--list", "--nocapture"][..],
+            &["--test-threads", "12"][..],
             &["--list=1"],
+            &["--nocapture=1"],
+            &["--show-output=1"],
+            &["--exact=1"],
+            &["--exact", "--", "--ignored"],
             &["--ignored"],
+            &["--include-ignored"],
+            &["--logfile", "f"],
+            &["--format", "json"],
+            &["-Z", "x"],
             &["-l"],
+            &["--exact", "--ignored"],
         ] {
             let mut argv = vec!["cargo", "test", "--locked", "-p", "xtask", "--"];
             argv.extend_from_slice(tail);
             let why = denied_argv(&argv);
             assert!(why.contains("test-binary flag"), "{tail:?}: {why}");
         }
-        // nextest reads the words after `--` itself, so `--list` there reaches no test binary.
-        let why = denied_argv(&["cargo", "nextest", "run", "--locked", "--", "--list"]);
-        assert!(
-            why.contains("test-binary flag") && why.contains("only test names follow"),
-            "{why}"
-        );
+        // nextest reads the words after `--` itself, so none of them reaches a test binary.
+        for flag in ["--list", "--nocapture", "--show-output", "--exact"] {
+            let why = denied_argv(&["cargo", "nextest", "run", "--locked", "--", "name", flag]);
+            assert!(
+                why.contains("test-binary flag") && why.contains("only test names follow"),
+                "{flag}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_and_exact_flags_after_the_separator_are_admitted_for_cargo_test() {
+        for tail in [
+            &["name", "--exact", "--nocapture"][..],
+            &["--show-output"],
+            &["--list", "--nocapture"],
+        ] {
+            let mut argv = vec!["cargo", "test", "--locked", "-p", "x", "--"];
+            argv.extend_from_slice(tail);
+            let admitted = match check(&config(), &request(&argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{tail:?}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]));
+        }
+    }
+
+    /// The lines the module's verification list sends to the run service, word for word.
+    #[test]
+    fn the_verification_lines_of_steps_one_and_five_are_admitted() {
+        for line in [
+            "cargo test --locked -p xtask --lib heavy_queue",
+            "cargo test --locked -p xtask --test heavy_queue_service",
+            "cargo clippy --locked -p xtask --test heavy_queue_fixture -- -D warnings",
+            "cargo clippy --locked -p xtask --test heavy_queue_restart -- -D warnings",
+            "cargo test --locked -p xtask --test heavy_queue_restart -- --nocapture",
+        ] {
+            let argv: Vec<&str> = line.split(' ').collect();
+            let admitted = match check(&config(), &request(&argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{line}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]));
+        }
     }
 
     #[test]
@@ -2347,6 +3697,78 @@ mod tests {
     }
 
     #[test]
+    fn doc_is_admitted_for_cargo_test_only_and_still_needs_the_lock_flag() {
+        let argv = ["cargo", "test", "--locked", "--doc", "-p", "x"];
+        let admitted = check(&config(), &request(&argv), &facts()).unwrap();
+        assert_eq!(admitted.args, ["test", "--locked", "--doc", "-p", "x"]);
+        for argv in [
+            &["cargo", "build", "--locked", "--doc"][..],
+            &["cargo", "check", "--locked", "--doc"],
+            &["cargo", "clippy", "--locked", "--doc"],
+            &["cargo", "doc", "--locked", "--doc"],
+            &["cargo", "nextest", "run", "--locked", "--doc"],
+        ] {
+            let why = denied_argv(argv);
+            assert!(
+                why.contains(r#"flag "--doc" is not allowed"#),
+                "{argv:?}: {why}"
+            );
+        }
+        let why = denied_argv(&["cargo", "test", "--doc", "-p", "x"]);
+        assert!(why.contains("needs --locked"), "{why}");
+        let why = denied_argv(&["cargo", "test", "--locked", "--doc=1"]);
+        assert!(why.contains("takes no value"), "{why}");
+        let why = denied_argv(&["cargo", "test", "--locked", "--doc", "--docs"]);
+        assert!(why.contains(r#"flag "--docs" is not allowed"#), "{why}");
+    }
+
+    #[test]
+    fn no_deps_is_admitted_for_cargo_doc() {
+        for argv in [
+            &["cargo", "doc", "--locked", "--no-deps"][..],
+            &["cargo", "doc", "--locked", "--no-deps", "-p", "x"],
+            &["cargo", "doc", "--locked", "--workspace", "--no-deps"],
+        ] {
+            let admitted = match check(&config(), &request(argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{argv:?}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn no_deps_is_denied_outside_cargo_doc_and_takes_no_value() {
+        for argv in [
+            &["cargo", "build", "--locked", "--no-deps"][..],
+            &["cargo", "check", "--locked", "--no-deps"],
+            &["cargo", "clippy", "--locked", "--no-deps"],
+            &["cargo", "test", "--locked", "--no-deps"],
+            &["cargo", "nextest", "run", "--locked", "--no-deps"],
+        ] {
+            let why = denied_argv(argv);
+            assert!(
+                why.contains(r#"flag "--no-deps" is not allowed"#),
+                "{argv:?}: {why}"
+            );
+        }
+        for flag in ["--no-deps=1", "--no-deps=true"] {
+            let why = denied_argv(&["cargo", "doc", "--locked", flag]);
+            assert!(why.contains("takes no value"), "{flag}: {why}");
+        }
+    }
+
+    #[test]
+    fn cargo_doc_with_no_deps_still_needs_the_lock_flag_and_takes_no_separator() {
+        let why = denied_argv(&["cargo", "doc", "--no-deps"]);
+        assert!(why.contains("needs --locked"), "{why}");
+        let why = denied_argv(&["cargo", "doc", "--locked", "--no-deps", "--", "x"]);
+        assert!(why.contains("allowed only for test"), "{why}");
+        let why = denied_argv(&["cargo", "doc", "--locked", "--no-deps", "x"]);
+        assert!(why.contains("not allowed here"), "{why}");
+    }
+
+    #[test]
     fn no_fail_fast_is_denied_outside_test_and_nextest() {
         let why = denied_argv(&["cargo", "build", "--locked", "--no-fail-fast"]);
         assert!(
@@ -2370,9 +3792,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unlisted_or_excluded_ci_job_is_denied() {
-        for job in ["changed", "all", "e2e", "e2e-full", "deps-security"] {
-            let denied = ci_job_denial(&config(), job);
+    fn an_unlisted_or_excluded_ci_job_under_operator_gets_the_one_unlisted_text() {
+        for job in EXCLUDED_CI_JOBS
+            .into_iter()
+            .chain(["deps-security", "frontend-unit"])
+        {
+            let denied = ci_job_denial(&operator_config(), &operator_facts(), job);
             assert_eq!(denied.reason, CI_JOB_REFUSED, "{job}");
             assert_eq!(
                 denied.detail.as_deref(),
@@ -2380,19 +3805,15 @@ mod tests {
                 "{job}"
             );
         }
-        let listed = ci_job_denial(&config(), "lint");
-        assert_eq!(listed.reason, CI_JOB_REFUSED);
-        assert_eq!(
-            listed.detail.as_deref(),
-            Some("on the config's ci_jobs list: true")
-        );
     }
 
+    /// Config validation refuses a config that lists an excluded name, so this state is built by
+    /// hand: the check refuses it again on its own.
     #[test]
     fn an_excluded_ci_job_is_denied_even_when_listed() {
-        let mut config = config();
+        let mut config = operator_config();
         config.ci_jobs.push("changed".into());
-        let denied = ci_job_denial(&config, "changed");
+        let denied = ci_job_denial(&config, &operator_facts(), "changed");
         assert_eq!(denied.reason, CI_JOB_REFUSED);
         assert_eq!(
             denied.detail.as_deref(),
@@ -2402,24 +3823,82 @@ mod tests {
 
     #[test]
     fn other_xtask_commands_and_extra_ci_job_args_are_denied() {
-        assert!(denied_argv(&["cargo", "xtask", "heavy-run", "--status"]).contains("ci-job"));
-        assert!(denied_argv(&["cargo", "xtask", "ci-job", "lint", "--x"]).contains("ci-job"));
+        for config in [config(), operator_config()] {
+            for argv in [
+                &["cargo", "xtask", "heavy-run", "--status"][..],
+                &["cargo", "xtask", "ci-job", "lint", "--x"][..],
+                &["cargo", "xtask"][..],
+            ] {
+                let why = denied(&config, &request(argv), &operator_facts());
+                assert!(why.contains("only `ci-job <name>`"), "{argv:?}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_listed_ci_job_from_the_gate_checkout_or_another_build_folder_is_denied() {
+        let mut gate = operator_facts();
+        gate.gate_marked = true;
+        let why = denied(
+            &operator_config(),
+            &request(&["cargo", "xtask", "ci-job", "lint"]),
+            &gate,
+        );
+        assert!(why.contains("gate"), "{why}");
+        let mut elsewhere = operator_facts();
+        elsewhere.build_folder = Some("/Volumes/HyllaBuild/hylla-build-wt-bo".into());
+        let why = denied(
+            &operator_config(),
+            &request(&["cargo", "xtask", "ci-job", "lint"]),
+            &elsewhere,
+        );
+        assert!(
+            why.contains("not this worktree's own build folder"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_program_word_is_denied() {
+        let why = denied(
+            &operator_config(),
+            &request(&["make", "all"]),
+            &operator_facts(),
+        );
+        assert!(
+            why.contains("only cargo, playwright, knip and vitest"),
+            "{why}"
+        );
     }
 
     #[test]
     fn playwright_config_and_worker_flags_are_denied() {
+        // Read where a plain `playwright test` is admitted, so each refusal is the flag's own.
+        let plain = request(&["playwright", "test"]);
+        let facts = playwright_facts(&config(), facts(), &plain);
+        assert!(check(&config(), &plain, &facts).is_ok());
         for flag in [
             &["-c", "x.ts"][..],
             &["--config", "x.ts"],
             &["--config=x.ts"],
             &["--workers", "12"],
             &["--workers=12"],
+            &["-j", "12"],
+            &["-j12"],
         ] {
             let mut argv = vec!["playwright", "test"];
             argv.extend_from_slice(flag);
-            assert!(denied_argv(&argv).contains("not allowed"), "{flag:?}");
+            let why = denied(&config(), &request(&argv), &facts);
+            assert!(why.contains("not allowed"), "{flag:?}: {why}");
         }
-        assert!(denied_argv(&["playwright", "show-report"]).contains("only `test`"));
+        for argv in [
+            &["playwright", "show-report"][..],
+            &["playwright"],
+            &["playwright", "install"],
+        ] {
+            let why = denied(&config(), &request(argv), &facts);
+            assert!(why.contains("only `test`"), "{argv:?}: {why}");
+        }
     }
 
     #[test]
@@ -2437,7 +3916,29 @@ mod tests {
 
     #[test]
     fn knip_with_any_argument_is_denied() {
-        assert!(denied_argv(&["knip", "--fix"]).contains("no arguments"));
+        // Read where a bare `knip` is admitted, so each refusal is the argument's own.
+        let facts = knip_facts(&config(), facts());
+        assert!(check(&config(), &request(&["knip"]), &facts).is_ok());
+        for args in [
+            &["--fix"][..],
+            &["--fix-type", "exports"],
+            &["--allow-remove-files"],
+            &["-c", "x.json"],
+            &["--config", "x.json"],
+            &["--config=x.json"],
+            &["--workspace", "app"],
+            &["--directory", "/repo/lanes/wt-bo/app"],
+            &["--tsConfig", "x.json"],
+            &["--production"],
+            &["src"],
+            &["--"],
+            &[""],
+        ] {
+            let mut argv = vec!["knip"];
+            argv.extend_from_slice(args);
+            let why = denied(&config(), &request(&argv), &facts);
+            assert!(why.contains("knip takes no arguments"), "{args:?}: {why}");
+        }
     }
 
     #[test]
@@ -2543,7 +4044,7 @@ mod tests {
         assert_eq!(env["RUSTUP_HOME"], "/Users/u/.rustup");
         assert_eq!(env["TMPDIR"], "/tmp/u");
         assert_eq!(env["PATH"], config().path);
-        let home = RunHome::of(&config().state_dir, "ada", "build-1");
+        let home = RunHome::of(&config().state_dir, "wt-ada", "build-1");
         assert_eq!(admitted.home, home, "the owned folders are still named");
         let owned = home.root.display().to_string();
         assert!(
@@ -2680,16 +4181,31 @@ mod tests {
     }
 
     #[test]
-    fn an_operator_run_keeps_every_argv_rule_and_refuses_playwright_and_knip() {
+    fn an_operator_run_keeps_every_argv_rule_and_admits_playwright_test_and_bare_knip() {
         let config = operator_config();
         let facts = operator_facts();
+        let plain = request(&["playwright", "test"]);
+        let checked = check(
+            &config,
+            &plain,
+            &playwright_facts(&config, operator_facts(), &plain),
+        );
+        assert!(checked.is_ok(), "{checked:?}");
+        let knip = knip_facts(&config, operator_facts());
+        let checked = check(&config, &request(&["knip"]), &knip);
+        assert!(checked.is_ok(), "{checked:?}");
+        let why = denied(&config, &request(&["knip", "--fix"]), &knip);
+        assert!(why.contains("no arguments"), "{why}");
         for (argv, why) in [
             (&["cargo", "build"][..], "--locked or --frozen"),
             (&["cargo", "+nightly", "check"][..], "toolchain override"),
             (&["cargo", "build", "-j", "4"][..], "is not allowed"),
-            (&["cargo", "xtask", "ci-job", "lint"][..], "not admitted"),
-            (&["playwright", "test"][..], "proven only for cargo"),
-            (&["knip"][..], "proven only for cargo"),
+            (
+                &["cargo", "xtask", "ci-job", "frontend-unit"][..],
+                "not admitted",
+            ),
+            (&["playwright", "test", "--workers=8"][..], "is not allowed"),
+            (&["playwright", "show-report"][..], "only `test`"),
         ] {
             let reason = denied(&config, &request(argv), &facts);
             assert!(reason.contains(why), "{argv:?}: {reason}");
@@ -2716,5 +4232,294 @@ mod tests {
         let dispatch = check(&config, &request(CARGO_OK), &moved).unwrap();
         assert_ne!(submit, dispatch);
         assert_eq!(dispatch.env["CARGO_HOME"], "/Users/u/other-cargo");
+    }
+
+    /// The cargo subcommands a Tauri crate's run may use, as their argv words.
+    const TAURI_SUBS: [&[&str]; 5] = [
+        &["build"],
+        &["check"],
+        &["clippy"],
+        &["test"],
+        &["nextest", "run"],
+    ];
+
+    /// `cargo <sub> --locked` on `manifest`, in one of the two spellings of the flag.
+    fn tauri_argv(sub: &[&str], manifest: &str, inline: bool) -> Vec<String> {
+        let mut argv = vec!["cargo".to_owned()];
+        argv.extend(sub.iter().map(|w| (*w).to_owned()));
+        argv.push("--locked".to_owned());
+        if inline {
+            argv.push(format!("--manifest-path={manifest}"));
+        } else {
+            argv.extend(["--manifest-path".to_owned(), manifest.to_owned()]);
+        }
+        argv
+    }
+
+    fn tauri_request(argv: &[String]) -> Request {
+        let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+        request(&words)
+    }
+
+    #[test]
+    fn a_tauri_manifest_run_is_admitted_in_its_sibling_folder() {
+        for (manifest, suffix) in TAURI_MANIFESTS {
+            for sub in TAURI_SUBS {
+                for inline in [false, true] {
+                    let argv = tauri_argv(sub, manifest, inline);
+                    let admitted = match check(&config(), &tauri_request(&argv), &facts()) {
+                        Ok(admitted) => admitted,
+                        Err(denied) => panic!("{argv:?}: {denied:?}"),
+                    };
+                    assert_eq!(admitted.args, argv[1..], "{argv:?}");
+                    assert_eq!(admitted.cwd, PathBuf::from(ADA), "{argv:?}");
+                    assert_eq!(admitted.jobs, cap(6), "{argv:?}");
+                    assert!(admitted.tauri, "{argv:?}");
+                    let mut env = admitted.env;
+                    assert_eq!(
+                        env.remove(TARGET_DIR_ENV),
+                        Some(format!("/Volumes/HyllaBuild/hylla-build-wt-ada{suffix}")),
+                        "{argv:?}"
+                    );
+                    // Nothing else is added to the environment the reader checked.
+                    assert_eq!(env, job().env, "{argv:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_manifest_path_other_than_the_two_is_denied() {
+        let only = "only app/src-tauri/Cargo.toml and mobile/src-tauri/Cargo.toml";
+        for value in [
+            "x",
+            "/repo/lanes/wt-ada/app/src-tauri/Cargo.toml",
+            "./app/src-tauri/Cargo.toml",
+            "app/./src-tauri/Cargo.toml",
+            "app/src-tauri/../src-tauri/Cargo.toml",
+            "../wt-bo/app/src-tauri/Cargo.toml",
+            "Cargo.toml",
+            "app/src-tauri",
+            "app/src-tauri/Cargo.toml/",
+            "App/src-tauri/Cargo.toml",
+            "app/src-tauri/cargo.toml",
+            "xtask/Cargo.toml",
+        ] {
+            for inline in [false, true] {
+                let why = denied(
+                    &config(),
+                    &tauri_request(&tauri_argv(&["build"], value, inline)),
+                    &facts(),
+                );
+                assert!(why.contains("is not allowed"), "{value}: {why}");
+                assert!(why.contains(only), "{value}: {why}");
+            }
+        }
+        let app = "app/src-tauri/Cargo.toml";
+        let mobile = "mobile/src-tauri/Cargo.toml";
+        for (argv, want) in [
+            (
+                &["cargo", "build", "--locked", "--manifest-path"][..],
+                "needs a value",
+            ),
+            (
+                &["cargo", "build", "--locked", "--manifest-path="],
+                "needs a value",
+            ),
+            (
+                &["cargo", "build", "--manifest-path", "--locked"],
+                "needs a value",
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "--manifest-path",
+                    app,
+                ],
+                "at most once",
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "--manifest-path",
+                    mobile,
+                ],
+                "at most once",
+            ),
+            (
+                &["cargo", "test", "--locked", "--", "--manifest-path", app],
+                "test-binary flag",
+            ),
+            (
+                &[
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "--",
+                    "--manifest-path",
+                    app,
+                ],
+                "test-binary flag",
+            ),
+            (
+                &["cargo", "clippy", "--locked", "--", "--manifest-path", app],
+                "after `--` is not allowed",
+            ),
+            (
+                &["cargo", "--manifest-path", app, "build", "--locked"],
+                "is not allowed",
+            ),
+            (
+                &["cargo", "doc", "--locked", "--manifest-path", app],
+                r#"cargo flag "--manifest-path" is not allowed"#,
+            ),
+            (
+                &["cargo", "fmt", "--check", "--manifest-path", app],
+                "not allowed",
+            ),
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains(want), "{argv:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_tauri_run_keeps_every_other_cargo_rule() {
+        let app = "app/src-tauri/Cargo.toml";
+        for (argv, want) in [
+            (
+                &["cargo", "build", "--manifest-path", app][..],
+                "needs --locked or --frozen",
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "--target-dir",
+                    "/tmp/t",
+                ],
+                r#"cargo flag "--target-dir" is not allowed"#,
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "-j",
+                    "2",
+                ],
+                r#"cargo flag "-j" is not allowed"#,
+            ),
+            (
+                &[
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                    "--config",
+                    "build.jobs=2",
+                ],
+                r#"cargo flag "--config" is not allowed"#,
+            ),
+            (
+                &[
+                    "cargo",
+                    "+nightly",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    app,
+                ],
+                "toolchain",
+            ),
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains(want), "{argv:?}: {why}");
+        }
+        // The request may not name the build folder either, even the one the service would set.
+        let mut req = request(&["cargo", "build", "--locked", "--manifest-path", app]);
+        req.env.insert(
+            TARGET_DIR_ENV.into(),
+            "/Volumes/HyllaBuild/hylla-build-wt-ada-tauri".into(),
+        );
+        let why = denied(&config(), &req, &facts());
+        assert!(why.contains("is not allowed; only"), "{why}");
+    }
+
+    #[test]
+    fn a_tauri_run_whose_sibling_is_another_lanes_own_folder_is_denied() {
+        // A lane named `wt-ada-tauri` owns `hylla-build-wt-ada-tauri`, ada's app sibling.
+        let mut facts = facts();
+        facts.worktrees.push("/repo/lanes/wt-ada-tauri".into());
+        let app = request(&[
+            "cargo",
+            "build",
+            "--locked",
+            "--manifest-path",
+            "app/src-tauri/Cargo.toml",
+        ]);
+        let denied = check(&config(), &app, &facts).unwrap_err();
+        assert!(
+            denied
+                .reason
+                .contains("is another worktree's own build folder"),
+            "{denied:?}"
+        );
+        // The volume's path reaches only the operator.
+        assert!(!denied.reason.contains("/Volumes"), "{denied:?}");
+        assert!(
+            denied
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("hylla-build-wt-ada-tauri")),
+            "{denied:?}"
+        );
+        // The other crate's sibling is no lane's, so its run goes on.
+        let mobile = request(&[
+            "cargo",
+            "build",
+            "--locked",
+            "--manifest-path",
+            "mobile/src-tauri/Cargo.toml",
+        ]);
+        assert!(check(&config(), &mobile, &facts).is_ok());
+    }
+
+    #[test]
+    fn a_tauri_crate_the_reader_found_unfit_or_did_not_read_is_denied() {
+        let app = "app/src-tauri/Cargo.toml";
+        let tauri = request(&["cargo", "check", "--locked", "--manifest-path", app]);
+        let mut unfit = facts();
+        for (m, state) in &mut unfit.tauri_crates {
+            if *m == app {
+                *state = Err("app/src-tauri in the checkout is a link".into());
+            }
+        }
+        let why = denied(&config(), &tauri, &unfit);
+        assert!(
+            why.contains("app/src-tauri in the checkout is a link"),
+            "{why}"
+        );
+        let mut unread = facts();
+        unread.tauri_crates.retain(|(m, _)| *m != app);
+        let why = denied(&config(), &tauri, &unread);
+        assert!(why.contains("was not read"), "{why}");
+        // A plain run never needs them.
+        assert!(check(&config(), &request(CARGO_OK), &unread).is_ok());
     }
 }

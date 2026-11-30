@@ -69,6 +69,7 @@ mod harness;
 mod key_shape;
 mod labels;
 mod lagom_assets;
+mod launch_call;
 pub mod launcher_arguments;
 mod lsp;
 mod lsp_session;
@@ -111,13 +112,14 @@ pub use agent_hosts::{
     AgentHost, AgentHostError, AgentHostMark, AgentHostSlot, AgentLostPass, HostLockIdentity,
 };
 pub use agent_name::{
-    NameError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET, SHORT_ID_LEN, SHORT_ID_MAX_DRAWS,
-    ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
-    shown_name,
+    NameError, NamePattern, NamePatternError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET,
+    SHORT_ID_LEN, SHORT_ID_MAX_DRAWS, ShortId, ShortIdError, StoredNameError, readable_name,
+    readable_name_from_stored, short_id, shown_name,
 };
-pub use agent_records::{AgentRecord, AgentState, NewAgentRecord, SavedStart};
+pub use agent_records::{AgentRecord, AgentState, NewAgentRecord};
 pub use agent_types::{
-    AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff,
+    AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeKey, AgentTypeRow, AgentTypeWrite,
+    WhenCutOff,
 };
 pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
 pub use archive_purge::{
@@ -134,8 +136,8 @@ pub use attachment_folders::{
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
 pub use board_claim::{
-    BoardNameClaim, BoardNameClaimError, BoardNameHolder, OwnStartClaim, claim_board_name,
-    claim_living_agent_name, claim_living_board_name, claim_living_own_start,
+    BoardNameClaim, BoardNameClaimError, BoardNameHolder, BoardNameRemoveError, claim_board_name,
+    claim_living_agent_name, claim_living_board_name, remove_board_name,
     remove_free_living_board_identity,
 };
 pub use board_control::{
@@ -153,10 +155,11 @@ pub use board_fresh_or_kept::{
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
-    BoardIdentity, BoardNames, HeldBindError, StartBound, shipped_board_aliases,
+    BoardIdentity, BoardNames, HeldBindError, shipped_board_aliases,
 };
 pub use board_queue::{
-    BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,
+    BOARD_QUEUE_KEY, BoardQueue, HoldsBy, QueueState, QueueStateMeans, QueueTrigger,
+    shipped_board_queue,
 };
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{
@@ -203,6 +206,10 @@ pub use lagom_assets::{
     FLOOR_ENV_SWITCH_ON, FLOOR_ENV_SWITCHES, LAGOM_POLICY_PREFIX, LagomAsset, LagomPolicyEntry,
     ShippedDenySet, ShippedLagomPolicy, parse_deny_set, parse_lagom_policy, shipped_deny_sets,
     shipped_lagom_policies, shipped_names,
+};
+pub use launch_call::{
+    CallEditError, CallLayout, CallSave, CallSaveError, CallSaved, KeptCall, LaunchCall, LineEdits,
+    PlaceStamp, SaveAsk, SavedRow,
 };
 pub use lsp::{
     InvalidLspDeclaration, LspCandidate, LspDeclaration, LspMissingExecutablePattern, LspProjects,
@@ -257,8 +264,11 @@ pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
 pub use start_rows::{
-    LineSource, LineWord, ProfileFault, StartComponent, StartEntry, StartPart, StartProfile,
-    StartRowsError, StartRowsHeldBack, StartRowsSeed, StartWord,
+    AgentTypeStartLine, AgentTypeStartLineError, CallRow, CallRowWord, LineSource, LineWord,
+    ProfileFault, ProfileFaultKind, ProjectRowsForgotten, REPO_FILE, RepoFileError, RepoRows,
+    RowHome, START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartComponent, StartEntry,
+    StartPart, StartProfile, StartRowDeclared, StartRowDeleteError, StartRowSet, StartRowsError,
+    StartRowsHeldBack, StartRowsSeed, StartScope, StartWord, TakenOut, settings_key_shown,
 };
 pub use terminal_sessions::{
     TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
@@ -353,22 +363,6 @@ pub struct SettingsDb {
     lock_budget: Option<OpenLockBudget>,
     /// Enrichment claim, release, holder and policy-query observations only.
     enrichment_claim_retry_counters: RetryCounters,
-    /// Which open this handle and its clones come from, so a start's proof names the store
-    /// that issued it.
-    store: StoreToken,
-}
-
-/// One open of a `settings.db`, shared by its handle and that handle's clones. Two opens,
-/// even of one file, are two stores.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StoreToken(u64);
-
-impl StoreToken {
-    /// A token no other open in this process holds.
-    fn fresh() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-    }
 }
 
 /// A change token comparable only on one settings handle or its clones.
@@ -474,7 +468,6 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
-            store: StoreToken::fresh(),
         })
     }
 
@@ -517,7 +510,34 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
-            store: StoreToken::fresh(),
+        })
+    }
+
+    /// [`SettingsDb::open_with_lock_budget`] for a caller that must never make the file: a
+    /// `settings.db` that is not at `path` is refused, on the first attempt and on every retry,
+    /// and nothing is left at `path`. A file that is there is migrated as any open migrates it.
+    ///
+    /// # Errors
+    /// As [`SettingsDb::open_with_lock_budget`]; a missing file is the driver's refusal of the
+    /// open.
+    pub async fn open_existing_with_lock_budget(
+        path: impl AsRef<Utf8Path>,
+        budget: OpenLockBudget,
+    ) -> Result<Self, SettingsError> {
+        let path = path.as_ref().as_std_path();
+        let mut conn = retry::open_with_lock_budget(&budget, |pause| async move {
+            let conn = Connection::open_existing(path).await.seal()?;
+            conn.busy_timeout(pause).await.seal()?;
+            migrate::migrate_file(&conn).await?;
+            Ok(conn)
+        })
+        .await?;
+        conn.attach_existing_reader(path).await.seal()?;
+        conn.busy_timeout(budget.busy_timeout()).await.seal()?;
+        Ok(Self {
+            conn: Box::new(conn),
+            lock_budget: Some(budget),
+            enrichment_claim_retry_counters: RetryCounters::default(),
         })
     }
 
@@ -560,7 +580,6 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
-            store: StoreToken::fresh(),
         })
     }
 
@@ -614,7 +633,6 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
-            store: StoreToken::fresh(),
         })
     }
 
@@ -630,7 +648,6 @@ impl SettingsDb {
             ),
             lock_budget: self.lock_budget,
             enrichment_claim_retry_counters: self.enrichment_claim_retry_counters.clone(),
-            store: self.store,
         })
     }
 
@@ -646,7 +663,6 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
-            store: StoreToken::fresh(),
         })
     }
 
@@ -671,7 +687,6 @@ impl SettingsDb {
             conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
-            store: StoreToken::fresh(),
         }
     }
 
@@ -717,6 +732,37 @@ mod tests {
             })
             .await
             .expect("journal mode")
+    }
+
+    /// It fails when the open for a file that must be there makes a missing one, or refuses one
+    /// that is there.
+    #[tokio::test]
+    async fn the_open_of_an_existing_file_never_makes_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let budget = || {
+            OpenLockBudget::new(
+                std::num::NonZeroU32::new(3).expect("nonzero"),
+                std::time::Duration::from_millis(5),
+                std::time::Duration::from_millis(10),
+            )
+        };
+        assert!(
+            SettingsDb::open_existing_with_lock_budget(&path, budget())
+                .await
+                .is_err(),
+            "a missing file was opened"
+        );
+        assert!(!path.as_std_path().exists(), "the open made the file");
+        let made: Vec<_> = std::fs::read_dir(dir.path()).expect("entries").collect();
+        assert!(made.is_empty(), "the open left {made:?}");
+
+        drop(SettingsDb::open(&path).await.expect("make the file"));
+        let again = SettingsDb::open_existing_with_lock_budget(&path, budget())
+            .await
+            .expect("a file that is there opens");
+        assert_eq!(journal_mode(&again).await, "wal");
     }
 
     /// Both file doors leave `settings.db` in WAL, and the mode is the file's:
@@ -998,7 +1044,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 74);
+        assert_eq!(v, 77);
 
         for table in [
             "settings",
@@ -1039,6 +1085,9 @@ mod tests {
             "agent_short_ids_given",
             "start_components",
             "start_profiles",
+            "project_start_components",
+            "project_start_profiles",
+            "project_type_profiles",
         ] {
             let mut rows = db
                 .conn()

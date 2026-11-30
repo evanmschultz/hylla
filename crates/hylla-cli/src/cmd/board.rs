@@ -6,7 +6,8 @@
 //! a change naming one the board lacks is refused with the board's own words
 //! for what it has. A card is named by its key. A change is written as
 //! `--author`, the person by default, so their changes reach the declared
-//! recipients as the app's do.
+//! recipients as the app's do. `hylla board agents` lists who runs now through the core's
+//! read and only words its answer.
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
@@ -90,6 +91,29 @@ pub enum BoardAction {
     },
     /// "Your order": every column's cards, top first, and the archived cards.
     Order,
+    /// Lists the agents running now: each one's name, its agent and the queue row it is on.
+    Agents,
+    /// Takes a session's name off the board.
+    Name {
+        /// Which name change to make.
+        #[command(subcommand)]
+        action: NameAction,
+    },
+}
+
+/// One change to the board's names.
+#[derive(Debug, Subcommand)]
+pub enum NameAction {
+    /// Takes one name off the board, so a new message to it is refused, or stored with a note when
+    /// Hylla cannot read who runs. Refused while a living session or an agent Hylla started holds
+    /// it.
+    Remove {
+        /// The session's name.
+        name: String,
+        /// Confirms the removal; it cannot be undone.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// One column change.
@@ -370,6 +394,131 @@ fn tags(what: &str) -> BoardTags {
     }
 }
 
+/// Runs one `hylla board name` change through the core's removal, which holds every check.
+async fn name_change(
+    env: &common::HostEnv,
+    settings: &SettingsDb,
+    action: NameAction,
+) -> anyhow::Result<BoardReport> {
+    match action {
+        NameAction::Remove { name, yes } => {
+            anyhow::ensure!(
+                yes,
+                "taking {name} off the board cannot be undone; run `hylla board name remove \
+                 {name} --yes`"
+            );
+            let sessions = common::root_dirs(env)?.board_sessions();
+            let removed =
+                hylla_settings::remove_board_name(settings, sessions.path.as_std_path(), &name)
+                    .await?;
+            let line = format!(
+                "took {name} off the board: a new message to {name} is now refused, or stored \
+                 with a note when Hylla cannot read who runs. What {name} \
+                 wrote keeps its text."
+            );
+            Ok(BoardReport::new(
+                "name-remove",
+                line,
+                json!({"name": removed.name, "id": removed.uuid}),
+            ))
+        }
+    }
+}
+
+/// Lists who runs now through the core's read, and words its answer. The person reads every
+/// field.
+async fn agents_running(env: &common::HostEnv, s: &Stores) -> anyhow::Result<BoardReport> {
+    let sessions = common::root_dirs(env)?.board_sessions();
+    let sight = hylla_work::Sight::of(
+        hylla_work::Reader::Person,
+        &hylla_work::board_columns(&s.settings).await?,
+    );
+    let read = hylla_work::agents_running(
+        &s.work,
+        &s.settings,
+        &sight,
+        hylla_work::AgentsDetail::ALL,
+        hylla_work::send_locks(Some(sessions.path.as_std_path())),
+    )
+    .await?;
+    let mut lines: Vec<String> = read
+        .running
+        .iter()
+        .map(|running| {
+            let who = match &running.agent {
+                Some(agent) => format!(
+                    "{} ({}, {}, {})",
+                    running.name,
+                    agent.short_id,
+                    agent.type_name,
+                    agent.state.as_str()
+                ),
+                None => running.name.clone(),
+            };
+            match &running.work {
+                Some(row) => format!(
+                    "{who}: card {} {:?}{}{}{}",
+                    row.card_key,
+                    row.card_title,
+                    row.duty
+                        .as_ref()
+                        .map(|duty| format!(" duty {duty}"))
+                        .unwrap_or_default(),
+                    row.state
+                        .as_ref()
+                        .map(|state| format!(", {state}"))
+                        .unwrap_or_default(),
+                    row.rank
+                        .map(|rank| format!(", rank {rank}"))
+                        .unwrap_or_default()
+                ),
+                None => format!("{who}: no current work"),
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(hylla_work::NOBODY_RUNNING.to_owned());
+    }
+    if read.unread.is_some() {
+        lines.push(hylla_work::AGENTS_UNREAD_NOTE.to_owned());
+    }
+    lines.push(hylla_work::PINNED_NOT_LISTED.to_owned());
+    let running: Vec<Value> = read
+        .running
+        .iter()
+        .map(|running| {
+            json!({
+                "name": running.name,
+                "agent": running.agent.as_ref().map(|agent| json!({
+                    "short_id": agent.short_id,
+                    "type_name": agent.type_name,
+                    "state": agent.state.as_str(),
+                    "terminal": agent.terminal,
+                })),
+                "work": running.work.as_ref().map(|row| json!({
+                    "assignment_id": row.assignment.as_ref().map(hylla_model::NodeId::as_str),
+                    "card_key": row.card_key,
+                    "card_title": row.card_title,
+                    "duty": row.duty,
+                    "state": row.state,
+                    "rank": row.rank,
+                })),
+            })
+        })
+        .collect();
+    Ok(BoardReport::new(
+        "agents",
+        lines.join("\n"),
+        json!({
+            "running": running,
+            "unread": read.unread.map(|_| hylla_work::AGENTS_UNREAD_NOTE),
+            "queue_declared": read.queue_declared,
+            "pinned": hylla_work::PINNED_NOT_LISTED,
+            "withheld": read.detail.withheld(),
+        }),
+    ))
+}
+
 /// Runs one `hylla board` action.
 ///
 /// # Errors
@@ -552,6 +701,8 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
         BoardAction::Kind { action } => tag(&s, "kind", action).await,
         BoardAction::Label { action } => tag(&s, "label", action).await,
         BoardAction::Card { action } => card_change(&s, &board, action).await,
+        BoardAction::Name { action } => name_change(env, &s.settings, action).await,
+        BoardAction::Agents => agents_running(env, &s).await,
         BoardAction::Order => {
             let order = board.order().await?;
             let mut line = String::new();

@@ -249,10 +249,11 @@ enum Left {
     SchedulerStoppedAdmitting,
     /// A run whose spawn was not attempted, whose release then failed.
     ReleaseFailedNotSpawned,
-    /// A run kept for its group, whose holder has since left the config.
-    HolderLeftConfig,
-    /// A claim that names no slot, whose holder has since left the config.
-    HolderLeftConfigSlotless,
+    /// A run kept for its group, of a lane no config names, as no config names any lane: the
+    /// start's line still names it as an ordinary claim, never as an operator job's.
+    LaneInNoConfig,
+    /// A claim that names no slot, of a lane no config names.
+    LaneInNoConfigSlotless,
     /// A live run whose record stopped parsing, which then ended with its slot kept.
     SetAsideKept,
     /// A live run whose record stopped parsing, which then ended cleanly, its slot freed.
@@ -441,8 +442,8 @@ impl Left {
             Self::EndedKeptGroupReused => Self::AFTER_KEPT + 10,
             Self::SchedulerStoppedAdmitting => Self::AFTER_KEPT + 11,
             Self::ReleaseFailedNotSpawned => Self::AFTER_KEPT + 12,
-            Self::HolderLeftConfig => Self::AFTER_KEPT + 13,
-            Self::HolderLeftConfigSlotless => Self::AFTER_KEPT + 14,
+            Self::LaneInNoConfig => Self::AFTER_KEPT + 13,
+            Self::LaneInNoConfigSlotless => Self::AFTER_KEPT + 14,
             Self::SetAsideKept => Self::AFTER_KEPT + 15,
             Self::SetAsideReleased => Self::AFTER_KEPT + 16,
             Self::RecordGone => Self::AFTER_KEPT + 17,
@@ -506,9 +507,9 @@ impl Left {
             Self::GateMarkerInFuture => Self::EndedKeptGroupReused,
             Self::EndedKeptGroupReused => Self::SchedulerStoppedAdmitting,
             Self::SchedulerStoppedAdmitting => Self::ReleaseFailedNotSpawned,
-            Self::ReleaseFailedNotSpawned => Self::HolderLeftConfig,
-            Self::HolderLeftConfig => Self::HolderLeftConfigSlotless,
-            Self::HolderLeftConfigSlotless => Self::SetAsideKept,
+            Self::ReleaseFailedNotSpawned => Self::LaneInNoConfig,
+            Self::LaneInNoConfig => Self::LaneInNoConfigSlotless,
+            Self::LaneInNoConfigSlotless => Self::SetAsideKept,
             Self::SetAsideKept => Self::SetAsideReleased,
             Self::SetAsideReleased => Self::RecordGone,
             Self::RecordGone => Self::ServiceIdTemp,
@@ -917,8 +918,8 @@ impl Left {
             Self::EndedKeptGroupReused
             | Self::SchedulerStoppedAdmitting
             | Self::ReleaseFailedNotSpawned
-            | Self::HolderLeftConfig
-            | Self::HolderLeftConfigSlotless
+            | Self::LaneInNoConfig
+            | Self::LaneInNoConfigSlotless
             | Self::SetAsideKept
             | Self::SetAsideReleased => Family::Ends,
             Self::Job(..) => Family::Jobs,
@@ -1107,7 +1108,7 @@ fn rows_of(state: State) -> &'static [Left] {
             Left::Hold(HoldClaim::GroupLive, HoldRow::Held, OutputRow::Free),
             Left::ReleaseUnrecorded,
             Left::EndedKeptGroupReused,
-            Left::HolderLeftConfig,
+            Left::LaneInNoConfig,
         ],
         State::Failed => &[
             Left::EndedKept(KeptFor::StartFailed),
@@ -1121,7 +1122,7 @@ fn rows_of(state: State) -> &'static [Left] {
             Left::AdmissionFailedTaken,
             Left::TakePanicked,
             Left::SchedulerStoppedAdmitting,
-            Left::HolderLeftConfigSlotless,
+            Left::LaneInNoConfigSlotless,
         ],
         // The second restart of a walk that crashed first finds the run lost.
         State::Lost => &[
@@ -1189,8 +1190,8 @@ fn walk(state: Left) {
         Left::EndedKeptGroupReused => ended_kept_group_reused(),
         Left::SchedulerStoppedAdmitting => scheduler_stopped_admitting(),
         Left::ReleaseFailedNotSpawned => release_failed_not_spawned(),
-        Left::HolderLeftConfig => holder_left_the_config(),
-        Left::HolderLeftConfigSlotless => holder_left_the_config_slotless(),
+        Left::LaneInNoConfig => lane_in_no_config(),
+        Left::LaneInNoConfigSlotless => lane_in_no_config_slotless(),
         Left::SetAsideKept => set_aside(false),
         Left::SetAsideReleased => set_aside(true),
         Left::RecordGone => record_gone(),
@@ -1803,7 +1804,9 @@ fn hold_walk(claim: HoldClaim, hold: HoldRow, output: OutputRow) {
                 && shown.contains(&format!("waiting limit of {limit}s")),
             "{shown}"
         );
-        let at_limit = lost_at(&h, since + limit).expect("both are lost at the limit");
+        // Each run's limit counts from its own end, and the two ends can fall in two seconds.
+        let last = end(a).max(end(b));
+        let at_limit = lost_at(&h, last + limit).expect("both are lost at the limit");
         assert_eq!(at_limit.past_limit, vec![a, b]);
         // Whatever kept the files locked ends. A hold file that was not held reads as before.
         let after = if hold == HoldRow::Held {
@@ -2260,8 +2263,8 @@ fn release_failed_not_spawned() {
     h.runner.finish(c);
 }
 
-/// Ada's run ends with its slot kept for its group, and ada leaves the config before the restart.
-fn holder_left_the_config() {
+/// Ada's run ends with its slot kept for its group; no config names ada's lane.
+fn lane_in_no_config() {
     let mut h = ordinary();
     h.processes
         .state
@@ -2270,7 +2273,6 @@ fn holder_left_the_config() {
         .groups
         .insert(PGID, vec![PID + 1]);
     let a = end_kept(&h, KeptFor::GroupLive);
-    h.config.holders.remove("ada");
     restart_ticking(&mut h);
     let started = start_line(&h, a);
     assert!(
@@ -2287,13 +2289,12 @@ fn holder_left_the_config() {
     h.runner.finish(c);
 }
 
-/// The claim [`stopped_while_admitting`] leaves, with no slot named, after ada left the config.
+/// The claim [`stopped_while_admitting`] leaves, with no slot named, of a lane no config names.
 /// Its record names no job, so it stays an ordinary claim: a plain reconcile refuses and names the
 /// attested form, which finds the run's line by a search of the slot locks and frees it.
-fn holder_left_the_config_slotless() {
+fn lane_in_no_config_slotless() {
     let mut h = ordinary();
     let (a, line) = stopped_while_admitting(&h);
-    h.config.holders.remove("ada");
     restart_ticking(&mut h);
     named_in_held(&h, a);
     free_second_slot(&h);

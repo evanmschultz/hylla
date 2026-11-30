@@ -881,7 +881,7 @@ async fn history_control_card_never_private_shows_every_version() {
 }
 
 /// Born in Drafts as A, edited to B, sent. B is the card as sent, which an agent
-/// reads (DL-574 item 3). A was never sent: reading it is the leak.
+/// reads. A was never sent: reading it is the leak.
 #[tokio::test]
 async fn history_a_text_replaced_before_sending_is_not_shown() {
     let mut rig = Rig::new().await;
@@ -3204,7 +3204,8 @@ async fn private_era_title_or_text_edit_with_a_file_says_only_those_words_limit(
 
 /// Limit: the mark hides the names on an
 /// agent's read and does not remove them. They stay in the stored row, because
-/// DL-694 reads what a card took off from there. An agent's route is what hides
+/// what a card took off is read back from them, as
+/// `hylla_work::PRIVATE_RECIPIENTS_WORDS` says. An agent's route is what hides
 /// them, so a route reading the change past `change_wire` would show them.
 #[tokio::test]
 async fn private_era_limit_marked_line_keeps_its_names_in_storage() {
@@ -3512,12 +3513,13 @@ const LINE_ROUTES: [&str; 6] = [
 ];
 
 /// The other board tools. None of their output types holds a thread line.
-const NO_LINE_ROUTES: [&str; 27] = [
+const NO_LINE_ROUTES: [&str; 28] = [
     "hylla_board_batch",
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_embed_failed",
     "hylla_board_embed_retry",
+    "hylla_board_name_remove",
     "hylla_board_purge_archived",
     "hylla_card_ack",
     "hylla_card_ack_batch",
@@ -3550,9 +3552,14 @@ const NO_LINE_ROUTES: [&str; 27] = [
 /// deleted rows carry only a close handle, kind and observation time.
 /// `BoardQueueOutput` carries assignment fields and a card's key/version, not
 /// its title, body or thread. Its note is the assignment's, not a comment.
-/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises all
-/// four handlers on real files; the thread-line walk is not their output oracle.
-const QUEUE_NO_LINE_ROUTES: [&str; 4] = [
+/// `BoardAgentsOutput` carries names, agent records and, for the row each agent is on, a
+/// card's key and title and the row's duty, only for a row the sight sees; never the row's
+/// assignment id, state or rank, and never a thread line. The work crate's tests of
+/// that read prove its sight on real files.
+/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises the
+/// other four handlers on real files; the thread-line walk is not their output oracle.
+const QUEUE_NO_LINE_ROUTES: [&str; 5] = [
+    "hylla_board_agents",
     "hylla_board_available",
     "hylla_board_holes",
     "hylla_board_next",
@@ -5880,6 +5887,16 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
             .await;
         replies.push(("hylla_board_batch", said(batched)));
     }
+    // A name names no card, so the walk reaches the route with one that is on no board.
+    replies.push((
+        "hylla_board_name_remove",
+        said(
+            orch.run_board_name_remove(crate::tools::board_name::BoardNameRemoveParams {
+                name: "nobody".to_owned(),
+            })
+            .await,
+        ),
+    ));
 
     let reached: BTreeSet<&str> = replies.iter().map(|(route, _)| *route).collect();
     let listed: BTreeSet<&str> = LINE_ROUTES.into_iter().chain(NO_LINE_ROUTES).collect();

@@ -3,8 +3,12 @@
 //! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits,
 //! `max_run_secs`, `waiting_limit_secs`, `open_files`, `run_env` and the operator tables
 //! (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is required and no other
-//! key is allowed. Every path is absolute with no `..` part: a relative path would mean a
-//! different place to each reader, so it is refused, never resolved. No path lies in a `.cargo`
+//! key is allowed. No lane is named here: a lane is known by its own worktree folder (see
+//! [`super::facts`]), and its notices go on `lane_notice_card`, to the lane's recorded owner or,
+//! with none, to the operators ([`Config::lane_assignments`]). A config that still holds the
+//! `[holders]` or `[notices.*]` tables is refused with one sentence that says to delete them.
+//! Every path is absolute with no `..` part: a relative path would mean a different place to each
+//! reader, so it is refused, never resolved. No path lies in a `.cargo`
 //! or `.rustup` folder: those are a Cargo or rustup home, most often the operator's, whose
 //! binaries, proxies and config neither the service nor its jobs may use. Two exceptions hold.
 //! `fixture_rustc` may name a binary inside one installed toolchain,
@@ -13,7 +17,7 @@
 //! `cargo` program and the `PATH` folders may lie in a Cargo or rustup home, since such a run
 //! uses the operator's own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -24,9 +28,22 @@ use super::request::{valid_holder, valid_key};
 /// The config file, relative to the main checkout.
 pub const CONFIG_FILE: &str = ".hylla/heavy-queue.toml";
 
-/// ci-job names the config may never list: they reach every job, or need a scratch root the
-/// service does not give.
-pub const EXCLUDED_CI_JOBS: [&str; 4] = ["all", "changed", "e2e", "e2e-full"];
+/// ci-job names the config may never list: every run that holds the gate's checkout
+/// (`checkout_holder` in `xtask/src/ci_job.rs`, whose tests keep the two in step). `all`,
+/// `changed`, `release-check` and `nightly` reach many jobs; the rest start and close test apps
+/// under fixed ids, seed big boards or need a scratch root the service does not give, so a lane's
+/// run of one would meet a gate round.
+pub const EXCLUDED_CI_JOBS: [&str; 9] = [
+    "all",
+    "changed",
+    "release-check",
+    "nightly",
+    "real-app",
+    "timing",
+    "e2e",
+    "e2e-full",
+    "tauri-suites",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,17 +60,14 @@ pub struct Config {
     pub path: String,
     /// The cargo program every cargo run starts.
     pub cargo: PathBuf,
-    /// The folder that holds the `playwright` and `knip` programs.
+    /// A Node folder the config must still name. No run starts a program from it: `playwright`,
+    /// `knip` and `vitest` start the checkout's own `node_modules/.bin` programs.
     pub node_bin: PathBuf,
     /// The ci-job names a request may run.
     pub ci_jobs: Vec<String>,
-    /// Each holder's one worktree, by its canonical path. A path that resolves elsewhere, through
-    /// a link (`/tmp` for `/private/tmp`), binds no checkout: every request from that holder is
-    /// refused.
-    pub holders: BTreeMap<String, PathBuf>,
-    /// Each holder's notice destination. A request never names one, so a submit cannot send a
-    /// notice anywhere its holder is not assigned.
-    pub notices: BTreeMap<String, Assignment>,
+    /// The board card every lane's run notices are written on. A request never names one, so a
+    /// submit cannot send a notice anywhere else.
+    pub lane_notice_card: String,
     /// The pinned 1.99.0 rustc the fixture runner builds with. Optional, since only a fixture
     /// runner reads it, and the fixture job is never made without it; never looked up through
     /// `PATH`.
@@ -107,8 +121,8 @@ pub struct Config {
     #[serde(default)]
     pub run_env: RunEnv,
     /// Each operator's notice destination. An operator is a requester of operator jobs that gets
-    /// a secret file as a holder does but is bound to no worktree; a name is a holder or an
-    /// operator, never both. Only under `run_env = "operator"`.
+    /// a secret file and is bound to no worktree; no lane may have an operator's name. Only under
+    /// `run_env = "operator"`.
     #[serde(default)]
     pub operators: BTreeMap<String, Assignment>,
     /// The jobs the operator's config declares whole, by name. Only under
@@ -189,7 +203,7 @@ impl RunEnv {
     }
 }
 
-/// Where a holder's run notices go: the session addressed and the card they are written on.
+/// Where a requester's run notices go: the session addressed and the card they are written on.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
@@ -200,6 +214,11 @@ pub struct Assignment {
 impl Config {
     /// Parses and checks the text of [`CONFIG_FILE`]. The error says what is wrong.
     pub fn parse(text: &str) -> Result<Self, String> {
+        if let Ok(table) = toml::from_str::<toml::Table>(text)
+            && (table.contains_key("holders") || table.contains_key("notices"))
+        {
+            return Err(OLD_LANE_TABLES.into());
+        }
         let config: Config = toml::from_str(text)
             .map_err(|e| format!("cannot be parsed ({})", e.to_string().trim_end()))?;
         config.validate()?;
@@ -231,10 +250,46 @@ impl Config {
             .unwrap_or(DEFAULT_GATE_MARKER_LIMIT_SECS)
     }
 
-    /// Where the notices of `name`'s runs go: a holder's `[notices]` assignment or an operator's
-    /// `[operators]` one.
-    pub fn assignment(&self, name: &str) -> Option<&Assignment> {
-        self.notices.get(name).or_else(|| self.operators.get(name))
+    /// Where the notices of `name`'s runs go: an operator's `[operators]` assignment, or for any
+    /// other name the session of that name on `lane_notice_card`. A lane's folder name is no
+    /// board session, so for a lane this stands only where no better address is known: see
+    /// [`Config::lane_assignments`].
+    pub fn assignment(&self, name: &str) -> Assignment {
+        self.operators
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Assignment {
+                session: name.to_string(),
+                card: self.lane_notice_card.clone(),
+            })
+    }
+
+    /// Where the notices of a run of the lane in folder `folder` go, each on `lane_notice_card`:
+    /// to `owner`, the owner recorded for the folder's branch when the notice is written
+    /// ([`super::lane_owner`]); with none, to each operator's session once; with no operator
+    /// either, to the session of the folder's name, which no board session has, so such a notice
+    /// reaches no one.
+    pub fn lane_assignments(&self, folder: &str, owner: Option<String>) -> Vec<Assignment> {
+        let mut sessions: Vec<String> = match owner {
+            Some(owner) => vec![owner],
+            None => self
+                .operators
+                .values()
+                .map(|assignment| assignment.session.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        if sessions.is_empty() {
+            sessions.push(folder.to_string());
+        }
+        sessions
+            .into_iter()
+            .map(|session| Assignment {
+                session,
+                card: self.lane_notice_card.clone(),
+            })
+            .collect()
     }
 
     /// Checks the cargo program or a `PATH` folder. A sealed run uses no Cargo or rustup home, so
@@ -321,17 +376,6 @@ impl Config {
         for entry in self.path.split(':') {
             self.check_tool("path", Path::new(entry))?;
         }
-        // The gate's guard suites need Python 3.14 found first.
-        if !self
-            .path
-            .split(':')
-            .next()
-            .is_some_and(|first| first.contains("python@3.14"))
-        {
-            return Err(
-                "has a `path` whose first folder is not Python 3.14's (python@3.14)".into(),
-            );
-        }
         for name in &self.ci_jobs {
             if !valid_job_name(name) {
                 return Err(format!(
@@ -340,48 +384,23 @@ impl Config {
             }
             if EXCLUDED_CI_JOBS.contains(&name.as_str()) {
                 return Err(format!(
-                    "lists the ci-job {name:?}, which the queue never runs"
+                    "lists the ci-job {name:?}, which the queue never runs: it reaches every \
+                     job or holds the gate's checkout; take it off `ci_jobs`"
                 ));
             }
         }
-        // A `Path` compares by components, so a `.` part or a doubled or trailing slash hides no
-        // duplicate. The filesystem is not read here: the facts reader refuses holders whose
-        // paths resolve to one canonical folder.
-        let mut seen: BTreeMap<&Path, &str> = BTreeMap::new();
-        for (holder, checkout) in &self.holders {
-            if !valid_holder(holder) {
-                return Err(format!(
-                    "has the holder {holder:?}, which is not 1 to 64 of [A-Za-z0-9._-] \
-                     starting with no '-'"
-                ));
-            }
-            check_path(&format!("holders.{holder}"), checkout)?;
-            if let Some(other) = seen.insert(checkout.as_path(), holder) {
-                return Err(format!(
-                    "binds {} to both {other:?} and {holder:?}; each holder needs its own worktree",
-                    checkout.display()
-                ));
-            }
-        }
-        for (holder, assignment) in &self.notices {
-            if !self.holders.contains_key(holder) {
-                return Err(format!(
-                    "has a notice assignment for {holder:?}, which is not a holder"
-                ));
-            }
-            check_assignment(&format!("notices.{holder}"), assignment)?;
-        }
-        if let Some(holder) = self.holders.keys().find(|h| !self.notices.contains_key(*h)) {
-            return Err(format!(
-                "has no notice assignment for the holder {holder:?}"
-            ));
-        }
+        check_card("lane_notice_card", &self.lane_notice_card)?;
         operator_job::validate(self)
     }
 }
 
-/// Checks the notice destination at `key` (`notices.<holder>` or `operators.<name>`): a session
-/// and a card, each a plain word.
+/// The refusal of a config that still names lanes in tables.
+pub const OLD_LANE_TABLES: &str = "has `[holders]` or `[notices.*]` tables, which this service no \
+     longer reads; a lane is known by its own folder: delete those tables and set \
+     `lane_notice_card`";
+
+/// Checks the notice destination at `key` (`operators.<name>`): a session and a card, each a
+/// plain word.
 pub(super) fn check_assignment(key: &str, assignment: &Assignment) -> Result<(), String> {
     if !valid_holder(&assignment.session) {
         return Err(format!(
@@ -390,10 +409,14 @@ pub(super) fn check_assignment(key: &str, assignment: &Assignment) -> Result<(),
             assignment.session
         ));
     }
-    if !valid_key(&assignment.card) || assignment.card.starts_with('-') {
+    check_card(&format!("{key}.card"), &assignment.card)
+}
+
+/// Checks the board card at `key`: 1 to 128 of `[A-Za-z0-9._-]`, starting with no `-`.
+fn check_card(key: &str, card: &str) -> Result<(), String> {
+    if !valid_key(card) || card.starts_with('-') {
         return Err(format!(
-            "has `{key}.card` {:?}, which is not 1 to 128 of [A-Za-z0-9._-] starting with no '-'",
-            assignment.card
+            "has `{key}` {card:?}, which is not 1 to 128 of [A-Za-z0-9._-] starting with no '-'"
         ));
     }
     Ok(())
@@ -501,22 +524,11 @@ disk = "/Volumes/HyllaBuild"
 floor_gib = 25
 gate_marker = "/Volumes/HyllaGate/gate-e2e-running"
 state_dir = "/Volumes/HyllaBuild/heavy-queue"
-path = "/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin"
+path = "/opt/local/bin:/usr/bin:/bin"
 cargo = "/opt/cargo/bin/cargo"
 node_bin = "/opt/node/bin"
 ci_jobs = ["lint", "frontend-static"]
-
-[holders]
-ada = "/repo/lanes/wt-ada"
-bo = "/repo/lanes/wt-bo"
-
-[notices.ada]
-session = "ada-session"
-card = "lane-ada"
-
-[notices.bo]
-session = "bo-session"
-card = "lane-bo"
+lane_notice_card = "lanes-card"
 "#;
 
     #[test]
@@ -675,49 +687,54 @@ card = "lane-bo"
         assert_eq!(config.disk, PathBuf::from("/Volumes/HyllaBuild"));
         assert_eq!(config.floor_gib, 25);
         assert_eq!(config.ci_jobs, ["lint", "frontend-static"]);
-        assert_eq!(config.holders["ada"], PathBuf::from("/repo/lanes/wt-ada"));
+        assert_eq!(config.lane_notice_card, "lanes-card");
         assert_eq!(
-            config.notices["ada"],
+            config.assignment("wt-ada"),
             Assignment {
-                session: "ada-session".into(),
-                card: "lane-ada".into(),
+                session: "wt-ada".into(),
+                card: "lanes-card".into(),
             }
         );
     }
 
     #[test]
-    fn the_notices_table_is_required() {
-        let without = GOOD.split("\n[notices.ada]").next().unwrap();
-        let err = Config::parse(without).unwrap_err();
-        assert!(err.contains("notices"), "{err}");
+    fn an_old_config_with_holders_or_notices_fails_with_one_sentence() {
+        for table in [
+            "[holders]\nada = \"/repo/lanes/wt-ada\"\n",
+            "[notices.ada]\nsession = \"ada-session\"\ncard = \"lane-ada\"\n",
+            "[holders]\n\n[notices]\n",
+        ] {
+            let err = Config::parse(&format!("{GOOD}\n{table}")).unwrap_err();
+            assert_eq!(err, OLD_LANE_TABLES, "{table}");
+        }
+        assert!(OLD_LANE_TABLES.contains("delete those tables"));
     }
 
     #[test]
-    fn an_assignment_needs_both_keys_and_no_other() {
-        let err = Config::parse(&with("card = \"lane-ada\"\n", "")).unwrap_err();
+    fn lane_notice_card_is_required() {
+        let without = with("lane_notice_card = \"lanes-card\"\n", "");
+        let err = Config::parse(&without).unwrap_err();
+        assert!(err.contains("lane_notice_card"), "{err}");
+    }
+
+    #[test]
+    fn an_operator_assignment_needs_both_keys_and_no_other() {
+        let operator =
+            |body: &str| format!("run_env = \"operator\"\n{GOOD}\n[operators.orch]\n{body}");
+        let err = Config::parse(&operator("session = \"orch\"\n")).unwrap_err();
         assert!(err.contains("missing field `card`"), "{err}");
-        let err = Config::parse(&with(
-            "card = \"lane-ada\"\n",
-            "card = \"lane-ada\"\nto = \"orch\"\n",
+        let err = Config::parse(&operator(
+            "session = \"orch\"\ncard = \"c\"\nto = \"orch\"\n",
         ))
         .unwrap_err();
         assert!(err.contains("unknown field `to`"), "{err}");
-    }
-
-    #[test]
-    fn an_assignment_for_a_name_that_is_not_a_holder_is_refused() {
-        let text = format!("{GOOD}\n[notices.cy]\nsession = \"cy\"\ncard = \"lane-cy\"\n");
-        let err = Config::parse(&text).unwrap_err();
-        assert!(err.contains("not a holder"), "{err}");
-    }
-
-    #[test]
-    fn a_holder_without_an_assignment_is_refused() {
-        let text = GOOD.split("\n[notices.bo]").next().unwrap();
-        let err = Config::parse(text).unwrap_err();
-        assert!(
-            err.contains("no notice assignment for the holder \"bo\""),
-            "{err}"
+        let config = Config::parse(&operator("session = \"orch-s\"\ncard = \"c\"\n")).unwrap();
+        assert_eq!(
+            config.assignment("orch"),
+            Assignment {
+                session: "orch-s".into(),
+                card: "c".into(),
+            }
         );
     }
 
@@ -725,22 +742,31 @@ card = "lane-bo"
     fn a_session_or_card_outside_its_charset_is_refused() {
         let long_session = format!("session = \"{}\"", "s".repeat(65));
         let long_card = format!("card = \"{}\"", "c".repeat(129));
-        for (from, to, field) in [
-            (
-                "session = \"ada-session\"",
-                long_session.as_str(),
-                "session",
-            ),
-            ("card = \"lane-ada\"", long_card.as_str(), "card"),
-            ("session = \"ada-session\"", "session = \"a da\"", "session"),
-            ("session = \"ada-session\"", "session = \"-ada\"", "session"),
-            ("session = \"ada-session\"", "session = \"\"", "session"),
-            ("card = \"lane-ada\"", "card = \"lane/ada\"", "card"),
-            ("card = \"lane-ada\"", "card = \"-lane\"", "card"),
-            ("card = \"lane-ada\"", "card = \"\"", "card"),
+        let operator =
+            |body: &str| format!("run_env = \"operator\"\n{GOOD}\n[operators.orch]\n{body}");
+        for (body, field) in [
+            (format!("{long_session}\ncard = \"c\""), "session"),
+            (format!("session = \"s\"\n{long_card}"), "card"),
+            ("session = \"a da\"\ncard = \"c\"".into(), "session"),
+            ("session = \"-ada\"\ncard = \"c\"".into(), "session"),
+            ("session = \"\"\ncard = \"c\"".into(), "session"),
+            ("session = \"s\"\ncard = \"lane/ada\"".into(), "card"),
+            ("session = \"s\"\ncard = \"-lane\"".into(), "card"),
+            ("session = \"s\"\ncard = \"\"".into(), "card"),
         ] {
-            let err = Config::parse(&with(from, to)).unwrap_err();
-            assert!(err.contains(&format!("notices.ada.{field}")), "{to}: {err}");
+            let err = Config::parse(&operator(&body)).unwrap_err();
+            assert!(
+                err.contains(&format!("operators.orch.{field}")),
+                "{body}: {err}"
+            );
+        }
+        for card in ["lane/ada", "-lane", ""] {
+            let err = Config::parse(&with(
+                "lane_notice_card = \"lanes-card\"",
+                &format!("lane_notice_card = {card:?}"),
+            ))
+            .unwrap_err();
+            assert!(err.contains("`lane_notice_card`"), "{card}: {err}");
         }
     }
 
@@ -853,6 +879,7 @@ card = "lane-bo"
             "cargo = ",
             "node_bin = ",
             "ci_jobs = ",
+            "lane_notice_card = ",
         ] {
             let text: String = GOOD
                 .lines()
@@ -863,9 +890,6 @@ card = "lane-bo"
             let err = Config::parse(&text).unwrap_err();
             assert!(err.contains(missing), "{missing}: {err}");
         }
-        let without_holders = GOOD.split("[holders]").next().unwrap();
-        let err = Config::parse(without_holders).unwrap_err();
-        assert!(err.contains("holders"), "{err}");
     }
 
     #[test]
@@ -880,7 +904,6 @@ card = "lane-bo"
                 r#"node_bin = "/opt/node/bin""#,
                 r#"node_bin = "node_modules/.bin""#,
             ),
-            (r#"ada = "/repo/lanes/wt-ada""#, r#"ada = "lanes/wt-ada""#),
             (":/usr/bin:", ":usr/bin:"),
         ] {
             let err = Config::parse(&with(from, to)).unwrap_err();
@@ -901,7 +924,7 @@ card = "lane-bo"
     #[test]
     fn an_empty_path_list_is_refused() {
         let err = Config::parse(&with(
-            r#"path = "/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin""#,
+            r#"path = "/opt/local/bin:/usr/bin:/bin""#,
             r#"path = """#,
         ))
         .unwrap_err();
@@ -922,20 +945,26 @@ card = "lane-bo"
         }
     }
 
+    /// A list of only a checkout job is refused naming it; the plain jobs beside it parse.
     #[test]
-    fn a_holder_name_outside_the_charset_is_refused() {
-        for name in [r#""a da""#, r#"".""#, r#""..""#] {
-            let err = Config::parse(&with("ada = ", &format!("{name} = "))).unwrap_err();
-            assert!(err.contains("not 1 to 64"), "{name}: {err}");
+    fn a_checkout_job_alone_on_ci_jobs_fails_to_parse_naming_it_and_plain_jobs_parse() {
+        let list = r#"ci_jobs = ["lint", "frontend-static"]"#;
+        for job in [
+            "tauri-suites",
+            "real-app",
+            "timing",
+            "release-check",
+            "nightly",
+        ] {
+            let err = Config::parse(&with(list, &format!("ci_jobs = [\"{job}\"]"))).unwrap_err();
+            assert!(
+                err.contains(&format!("the ci-job \"{job}\"")),
+                "{job}: {err}"
+            );
+            assert!(err.contains("holds the gate's checkout"), "{job}: {err}");
         }
-    }
-
-    #[test]
-    fn a_holder_name_starting_with_a_dash_is_refused() {
-        for name in [r#""-ada""#, r#""--locked""#] {
-            let err = Config::parse(&with("ada = ", &format!("{name} = "))).unwrap_err();
-            assert!(err.contains("starting with no '-'"), "{name}: {err}");
-        }
+        let config = Config::parse(&with(list, list)).unwrap();
+        assert_eq!(config.ci_jobs, ["lint", "frontend-static"]);
     }
 
     #[test]
@@ -944,16 +973,6 @@ card = "lane-bo"
             let err = Config::parse(&with(r#""lint", "#, &format!("\"{job}\", "))).unwrap_err();
             assert!(err.contains("not a job name"), "{job:?}: {err}");
         }
-    }
-
-    #[test]
-    fn a_path_without_python_first_is_refused() {
-        let err = Config::parse(&with(
-            r#"path = "/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin""#,
-            r#"path = "/usr/bin:/opt/homebrew/opt/python@3.14/libexec/bin:/bin""#,
-        ))
-        .unwrap_err();
-        assert!(err.contains("python@3.14"), "{err}");
     }
 
     #[test]
@@ -970,8 +989,8 @@ card = "lane-bo"
                 "node_bin",
             ),
             (
-                "path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"",
-                "path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/Users/u/.cargo/bin:/bin\"",
+                "path = \"/opt/local/bin:/usr/bin:/bin\"",
+                "path = \"/opt/local/bin:/Users/u/.cargo/bin:/bin\"",
                 "path",
             ),
         ] {
@@ -1017,40 +1036,5 @@ card = "lane-bo"
             r#"cargo = "/opt/x.cargo/cargo""#,
         );
         assert!(Config::parse(&text).is_ok());
-    }
-
-    #[test]
-    fn two_holders_bound_to_one_worktree_are_refused() {
-        let err = Config::parse(&with(
-            r#"bo = "/repo/lanes/wt-bo""#,
-            r#"bo = "/repo/lanes/wt-ada""#,
-        ))
-        .unwrap_err();
-        assert!(err.contains("both"), "{err}");
-    }
-
-    #[test]
-    fn two_holders_bound_to_spellings_of_one_worktree_are_refused() {
-        for spelling in [
-            "/repo/lanes/./wt-ada",
-            "/repo/lanes/wt-ada/",
-            "/repo//lanes/wt-ada",
-            "/repo/lanes/wt-ada/.",
-        ] {
-            let err = Config::parse(&with(
-                r#"bo = "/repo/lanes/wt-bo""#,
-                &format!("bo = {spelling:?}"),
-            ))
-            .unwrap_err();
-            assert!(err.contains("both \"ada\" and \"bo\""), "{spelling}: {err}");
-        }
-        // A different folder is no duplicate.
-        assert!(
-            Config::parse(&with(
-                r#"bo = "/repo/lanes/wt-bo""#,
-                r#"bo = "/repo/lanes/wt-ada2""#,
-            ))
-            .is_ok()
-        );
     }
 }
