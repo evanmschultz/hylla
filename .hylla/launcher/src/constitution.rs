@@ -301,13 +301,14 @@ pub fn document_defects(
     Ok(bad)
 }
 
+// A rule's source stays in the document for the audit of the developer's words; written
+// files carry only the rule.
 fn rule_md(out: &mut String, r: &Rule) {
     out.push_str(&format!(
-        "\n## {} (rule {})\n\n{}\n\nSource: {}\n",
+        "\n## {} (rule {})\n\n{}\n",
         r.title,
         r.id,
-        r.body.trim(),
-        r.source
+        r.body.trim()
     ));
 }
 
@@ -319,7 +320,7 @@ pub fn constitution_md(c: &Constitution) -> String {
     out
 }
 
-/// The shared constitution with each rule's id and source; only this crate's tests call it today.
+/// The shared constitution with each rule's id; only this crate's tests call it today.
 pub fn shared_md(doc: &Document) -> String {
     doc.constitutions
         .iter()
