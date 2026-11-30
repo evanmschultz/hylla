@@ -12,6 +12,7 @@ import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConceptPane } from "./ConceptPane";
 import { pointerReachesHost } from "./pointerReach";
+import { graphRendererConfig } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
 import {
@@ -19,7 +20,6 @@ import {
   type LabelSite,
   OTHER_KIND_COLOR,
   pickLabelSites,
-  SPACE_SIZE,
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
@@ -42,11 +42,6 @@ const FIT_PADDING = 0.12;
 const FIT_DURATION_MS = 0;
 const FOCUS_DURATION_MS = 500;
 const FOCUS_SCALE = 3;
-/** Pins the layout so the same corpus lays out the same way twice. */
-const LAYOUT_SEED = "hylla-graph";
-/** Keeps settled points off each other; the radius derives from point size. */
-const COLLISION_STRENGTH = 0.7;
-const COLLISION_PADDING = 1;
 /** Keeps a mobile single-click from opening the full-screen detail panel before
  * a browser-recognized second click can reach the canvas and fold the node. */
 const CLICK_DISCRIMINATION_MS = 500;
@@ -529,27 +524,7 @@ export function GraphCanvas({
     try {
       cosmos = new Graph(host, {
         ...(background === null ? {} : { backgroundColor: background }),
-        // The force layout IS the picture: a seed scatter shows insertion
-        // order, not topology. It runs at mount and stops itself.
-        enableSimulation: true,
-        enableSimulationDuringZoom: false,
-        spaceSize: SPACE_SIZE,
-        randomSeed: LAYOUT_SEED,
-        // Points that settle on top of each other are both unreadable and
-        // unpickable — a click resolves to whichever of the stack the picker
-        // reached first. Collision buys legibility and pick determinism at once.
-        simulationCollision: COLLISION_STRENGTH,
-        simulationCollisionPadding: COLLISION_PADDING,
-        // Seeds are already space-scaled; a rescale would undo the centring
-        // the simulation needs to keep the graph on camera.
-        rescalePositions: false,
-        transitionDuration: 0,
-        fitViewOnInit: true,
-        fitViewDelay: 0,
-        fitViewDuration: 0,
-        enableZoom: true,
-        enableDrag: false,
-        renderHoveredPointRing: true,
+        ...graphRendererConfig({ total: inputRef.current?.total ?? 0 }),
         onSimulationEnd: () => {
           settleLayoutRef.current?.();
         },
