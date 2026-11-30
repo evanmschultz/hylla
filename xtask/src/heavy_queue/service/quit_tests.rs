@@ -6,14 +6,20 @@
 //! each started run, and the job's own stop with its SIGKILL armed, once each, a run still
 //! starting as soon as its runner holds it; it records why, and gives up, naming what is left,
 //! once its wait passes. That wait is longer while the operator job has not recorded its end. A stop
-//! the runner refuses is asked again a few times and never names the force as the run's end. An
-//! end line still being sent holds the stop until it is out.
+//! the runner refuses is asked again a few times and never names the force as the run's end, nor
+//! does a stop an operator asked first. `quit force` drains before its prompt, so a submit sent
+//! while it waits is denied, and a force not confirmed drains as a plain quit. A second stop signal
+//! during a drain ends the wait and stops no run. An end line still being sent holds the stop until
+//! it is out.
 
 use std::io::Cursor;
-use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicBool, AtomicI32};
 
 use super::admission_tests::{Harness, KeepRunner};
+use super::console::Actor;
+use super::operator_act::Acted;
 use super::operator_job_tests::{self as jobs, JOB, ORCH};
+use super::quit::Quit;
 use super::reconcile_tests::{console, events};
 use super::*;
 
@@ -242,18 +248,70 @@ fn a_force_quit_asks_the_runner_to_end_each_started_run_and_records_why() {
 }
 
 #[test]
-fn a_force_quit_not_confirmed_changes_nothing() {
+fn a_force_quit_not_confirmed_drains_as_a_plain_quit() {
     let (h, a) = one_running();
     *h.runner.cancellable.lock().unwrap() = true;
     let out = console(&h, "quit force\nno\n");
-    assert!(out.contains("not confirmed; nothing changed"), "{out}");
+    assert!(out.contains("the drain has begun"), "{out}");
+    assert!(
+        out.contains("not confirmed; the drain goes on as a plain quit"),
+        "{out}"
+    );
     assert!(h.runner.cancels.lock().unwrap().is_empty());
     assert_eq!(jobs::meta(&h, a).state, State::Running);
-    assert!(matches!(
-        submit_reply(&h, "bo", "k2"),
-        Reply::Submitted { .. }
-    ));
-    assert!(events(&h, "quit-drain").is_empty());
+    let why = denial(submit_reply(&h, "bo", "k2"));
+    assert!(why.contains(DRAINING), "{why}");
+    assert_eq!(events(&h, "quit-drain").len(), 1);
+    assert!(events(&h, "quit-force").is_empty());
+}
+
+/// The console's input: its first read gives `quit force`; its second, the read of the
+/// confirmation, runs `meanwhile` and then gives `no`; then it ends.
+struct Confirm<F: FnMut()> {
+    reads: u8,
+    meanwhile: F,
+}
+
+impl<F: FnMut()> Read for Confirm<F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        let line: &[u8] = match self.reads {
+            1 => b"quit force\n",
+            2 => {
+                (self.meanwhile)();
+                b"no\n"
+            }
+            _ => b"",
+        };
+        buf[..line.len()].copy_from_slice(line);
+        Ok(line.len())
+    }
+}
+
+#[test]
+fn a_submit_sent_while_the_force_quits_confirmation_waits_is_denied() {
+    let (h, a) = one_running();
+    *h.runner.cancellable.lock().unwrap() = true;
+    let mut denied = None;
+    let mut out = Vec::new();
+    let input = BufReader::new(Confirm {
+        reads: 0,
+        meanwhile: || denied = Some(denial(submit_reply(&h, "bo", "k2"))),
+    });
+    h.service
+        .as_ref()
+        .unwrap()
+        .console(input, &mut out, true)
+        .unwrap();
+    let why = denied.expect("the confirmation was read");
+    assert!(why.contains(DRAINING), "{why}");
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("not confirmed; the drain goes on as a plain quit"),
+        "{out}"
+    );
+    assert!(h.runner.cancels.lock().unwrap().is_empty());
+    assert_eq!(jobs::meta(&h, a).state, State::Running);
 }
 
 #[test]
@@ -286,17 +344,19 @@ fn quit_force_during_a_drain_stops_the_started_runs() {
 }
 
 #[test]
-fn a_force_quit_whose_confirmation_is_the_inputs_end_changes_nothing() {
+fn a_force_quit_whose_confirmation_is_the_inputs_end_drains_as_a_plain_quit() {
     let (h, a) = one_running();
     *h.runner.cancellable.lock().unwrap() = true;
     let out = console(&h, "quit force\n");
-    assert!(out.contains("not confirmed; nothing changed"), "{out}");
+    assert!(
+        out.contains("not confirmed; the drain goes on as a plain quit"),
+        "{out}"
+    );
     assert!(h.runner.cancels.lock().unwrap().is_empty());
     assert_eq!(jobs::meta(&h, a).state, State::Running);
     assert_eq!(events(&h, "quit-force-unconfirmed").len(), 1);
     assert!(events(&h, "quit-force").is_empty());
-    // The console itself drains nothing at its input's end: the wait for the stop does.
-    assert!(events(&h, "quit-drain").is_empty());
+    assert_eq!(events(&h, "quit-drain").len(), 1);
 }
 
 #[test]
@@ -335,6 +395,32 @@ fn a_force_quit_asks_a_refused_stop_again_and_never_names_itself_as_that_runs_en
     let record = jobs::meta(&h, a);
     assert_eq!(record.state, State::Cancelled);
     assert_ne!(record.reason.as_deref(), Some(FORCED));
+}
+
+#[test]
+fn a_run_an_operators_stop_asked_first_keeps_that_stops_end_under_a_force_quit() {
+    let (h, a) = one_running();
+    *h.runner.cancellable.lock().unwrap() = true;
+    let shared = &h.service.as_ref().unwrap().shared;
+    shared.begin_drain("the test's drain");
+    shared.lock().quit = Quit::Forcing {
+        asked: BTreeSet::new(),
+        asked_at: Instant::now(),
+        refused: BTreeMap::new(),
+    };
+    // The operator's stop comes between the pass's look and the pass's own stop.
+    let lines = shared.force_pass_with(|id| {
+        let (first, line) = shared.stop_run(id, Actor::Console);
+        assert_eq!(first, Acted::Changed, "{line}");
+        shared.stop_run(id, Actor::Console)
+    });
+    assert!(lines[0].contains("already asked"), "{lines:?}");
+    assert!(!shared.lock().quit.forced(a));
+    assert_eq!(*h.runner.cancels.lock().unwrap(), vec![a], "asked once");
+    h.runner.finish_cancelled_held(a, "its group may still run");
+    let record = jobs::meta(&h, a);
+    assert_eq!(record.state, State::Cancelled);
+    assert_eq!(record.reason.as_deref(), Some(CANCELLED));
 }
 
 /// A job that makes its marker, notes its start, and waits for at most ten seconds; a SIGTERM
@@ -514,9 +600,14 @@ fn with_no_quit_and_no_signal_the_service_goes_on_serving() {
     let h = Harness::start(&["ada"]);
     let service = h.service.as_ref().unwrap();
     let signal = AtomicI32::new(0);
+    let returned = AtomicBool::new(false);
     let mut out = Vec::new();
     let (early, left) = meanwhile(
-        || service.until_quit(&mut out, &signal),
+        || {
+            let left = service.until_quit(&mut out, &signal);
+            returned.store(true, Ordering::SeqCst);
+            left
+        },
         || {
             assert!(matches!(
                 submit_reply(&h, "ada", "k1"),
@@ -524,12 +615,52 @@ fn with_no_quit_and_no_signal_the_service_goes_on_serving() {
             ));
             // Started first, so the drain the signal begins finds it running, not queued.
             let a = h.wait_starts(1)[0];
+            thread::sleep(SETTLE);
+            assert!(
+                !returned.load(Ordering::SeqCst),
+                "the wait returned with a run live and no stop asked"
+            );
             signal.store(libc::SIGTERM, Ordering::SeqCst);
             h.runner.finish(a);
         },
     );
     assert!(!early, "nothing asked for a stop");
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_second_stop_signal_during_a_drain_ends_the_wait_and_stops_no_run() {
+    let (h, a) = one_running();
+    *h.runner.cancellable.lock().unwrap() = true;
+    let service = h.service.as_ref().unwrap();
+    let signal = AtomicI32::new(libc::SIGHUP);
+    let mut out = Vec::new();
+    let (early, left) = meanwhile(
+        || service.until_quit(&mut out, &signal),
+        || {
+            assert_eq!(events(&h, "quit-drain").len(), 1);
+            signal.store(libc::SIGTERM, Ordering::SeqCst);
+        },
+    );
+    assert!(!early, "the first signal ended the wait");
+    assert_eq!(left, vec![a]);
+    assert!(h.runner.cancels.lock().unwrap().is_empty());
+    assert!(events(&h, "run-stop-intent").is_empty());
+    assert!(events(&h, "quit-force").is_empty());
+    assert_eq!(jobs::meta(&h, a).state, State::Running);
+    let again = events(&h, "quit-signal-again");
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0]["signal"], libc::SIGTERM, "{again:?}");
+    assert_eq!(again[0]["left"], json!([a.to_string()]), "{again:?}");
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains(&format!(
+            "signal {} again: stops now and forces nothing; {a} (ada, running) left running",
+            libc::SIGTERM
+        )),
+        "{out}"
+    );
+    h.runner.finish(a);
 }
 
 #[test]

@@ -2,7 +2,8 @@
 //! state folder finds it as a leftover that keeps its slot: the first test that restarts the
 //! service across two real processes. A hang-up, and the end of the service's input, drain the
 //! real service instead: the run goes on, a new submit is denied, and the service exits once the
-//! run has ended.
+//! run has ended. `quit force`, typed and confirmed at the service's console on a pseudo-terminal
+//! of the test's own, ends the run's group and records why.
 //!
 //! The service admits a run only on a mounted build volume that holds its lock root and the lane's
 //! own build folder, so the test attaches a small disk image of its own inside its temporary
@@ -22,7 +23,8 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io;
+use std::io::{self, Write};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -374,6 +376,7 @@ impl Place {
 struct Serve {
     child: Option<Child>,
     input: Option<ChildStdin>,
+    stdout: PathBuf,
     stderr: PathBuf,
 }
 
@@ -381,6 +384,11 @@ impl Serve {
     /// Starts the service in the main checkout with the config, in a cleared environment and a
     /// process group of its own; `n` names its output files.
     fn start(place: &Place, base: &Path, n: u32) -> Self {
+        Self::start_on(place, base, n, Stdio::piped())
+    }
+
+    /// [`Self::start`], with `input` as the service's input.
+    fn start_on(place: &Place, base: &Path, n: u32, input: Stdio) -> Self {
         let new_file = |path: &Path| {
             OpenOptions::new()
                 .write(true)
@@ -400,7 +408,7 @@ impl Serve {
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &place.home)
             .env("CARGO_HOME", &place.cargo_home)
-            .stdin(Stdio::piped())
+            .stdin(input)
             .stdout(new_file(&stdout))
             .stderr(new_file(&stderr))
             .process_group(0)
@@ -410,8 +418,17 @@ impl Serve {
         Self {
             child: Some(child),
             input,
+            stdout,
             stderr,
         }
+    }
+
+    /// The service's standard output, where its console writes, once it holds `part`, within
+    /// [`PATIENCE`].
+    fn wait_for_out(&self, part: &str) {
+        eventually(&format!("the service's console printed {part:?}"), || {
+            fs::read_to_string(&self.stdout).is_ok_and(|out| out.contains(part))
+        });
     }
 
     fn stderr(&self) -> String {
@@ -620,6 +637,11 @@ impl Running {
     /// Starts the first service, submits the run, and waits until it runs and its child has
     /// printed its pid.
     fn start() -> Self {
+        Self::start_on(Stdio::piped())
+    }
+
+    /// [`Self::start`], with `input` as the first service's input.
+    fn start_on(input: Stdio) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         // Checked before the image is attached, so a too-long TMPDIR fails at once.
@@ -646,7 +668,7 @@ impl Running {
         assert_eq!(place.socket(), socket);
         let output = place.output();
 
-        let serve = Serve::start(&place, &base, 1);
+        let serve = Serve::start_on(&place, &base, 1, input);
         let credential = serve.credential();
         wait_ready(&socket, &credential);
         match call(&socket, &submit(&place, &credential, "k1")) {
@@ -830,4 +852,75 @@ fn a_hang_up_drains_the_service_and_its_run_goes_on_to_its_end() {
 #[test]
 fn the_end_of_the_input_drains_the_service_and_its_run_goes_on_to_its_end() {
     drains_until_its_run_ends(|serve| drop(serve.input.take()));
+}
+
+/// A pseudo-terminal: the test types into its near end, and the service reads its far end, which
+/// is a terminal, so the service's console reads it. Both ends close on exec, so no run inherits
+/// them; the far end reaches the service only as its input.
+fn terminal() -> (fs::File, OwnedFd) {
+    let (mut near, mut far) = (-1, -1);
+    // SAFETY: both pointers are valid for one int each, and no name, settings or size is asked.
+    let opened = unsafe {
+        libc::openpty(
+            &mut near,
+            &mut far,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "openpty: {}", io::Error::last_os_error());
+    for fd in [near, far] {
+        // SAFETY: `fd` is open, and only its close-on-exec flag is set.
+        let set = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(set, 0, "fcntl: {}", io::Error::last_os_error());
+    }
+    // SAFETY: openpty opened both descriptors, and nothing else owns them.
+    unsafe {
+        (
+            fs::File::from(OwnedFd::from_raw_fd(near)),
+            OwnedFd::from_raw_fd(far),
+        )
+    }
+}
+
+#[test]
+fn quit_force_confirmed_at_the_console_ends_the_runs_group_and_records_why() {
+    let (mut typed, far) = terminal();
+    let mut running = Running::start_on(Stdio::from(far));
+    let pid = running.pid();
+    let state = running.place.state.clone();
+
+    typed.write_all(b"quit force\n").unwrap();
+    running
+        .serve
+        .wait_for_out("type force again to stop them now");
+    assert!(
+        group_lives(pid),
+        "the run ended before the force was confirmed"
+    );
+    typed.write_all(b"force\n").unwrap();
+    eventually("the run's group emptied", || !group_lives(pid));
+    assert_eq!(
+        running.serve.exited(),
+        Some(0),
+        "{}",
+        running.serve.stderr()
+    );
+    let ended = audit_lines(&state, "ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["id"], RUN.to_string(), "{ended:?}");
+    assert_eq!(ended[0]["state"], State::Cancelled.as_str(), "{ended:?}");
+    assert_eq!(
+        ended[0]["reason"], "stopped by the operator's force quit of the run service",
+        "{ended:?}"
+    );
+    assert_eq!(audit_lines(&state, "quit-force").len(), 1);
+    let stopped = running.serve.stderr();
+    assert!(
+        stopped.contains("heavy: stopping; every run this service started has ended"),
+        "{stopped}"
+    );
+    drop(typed);
+    running.end();
 }

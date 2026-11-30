@@ -27,9 +27,12 @@
 //! The service serves until the operator's stop is complete
 //! ([`service::Service::until_stopped_on_stdin`]). `quit` at the console drains: nothing new is
 //! admitted or started, each started run goes on to its recorded end, and then the service
-//! stops. `quit force`, confirmed, stops every started run through its own stop path first. The
-//! end of the input, an input that cannot be read (an error at exit) and SIGHUP, SIGTERM and
-//! SIGINT all drain and never force, so a closed terminal stops no started run.
+//! stops. `quit force` begins the drain before it asks for its confirmation; confirmed, it stops
+//! every started run through its own stop path first, and not confirmed, the drain goes on as a
+//! plain quit. The end of the input, an input that cannot be read (an error at exit) and SIGHUP,
+//! SIGTERM and SIGINT all drain and never force, so a closed terminal stops no started run. A
+//! second stop signal, once a drain or a force has begun, stops the service at once and still
+//! forces nothing: each started run goes on, keeps its slot and is reported at the next start.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -596,7 +599,7 @@ fn say(line: impl std::fmt::Display) {
 }
 
 /// The number of the last stop signal received, 0 when none: the serving thread takes it on its
-/// next tick and begins a drain.
+/// next tick and begins a drain, or ends the wait when a drain or a force has begun.
 static QUIT_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 /// The handler of each stop signal. It only stores the number, which is safe in a handler.
@@ -605,7 +608,8 @@ extern "C" fn note_signal(signal: libc::c_int) {
 }
 
 /// Has SIGHUP, SIGTERM and SIGINT begin a drain instead of ending the process, so a closed
-/// terminal or a stray Ctrl-C leaves no started run with no service to own it. Calls cut by one
+/// terminal or a stray Ctrl-C leaves no started run with no service to own it. A second one
+/// during the drain stops the service and leaves each started run to the next start. Calls cut by one
 /// are restarted. No signal is blocked: a mask survives exec, where a handler does not, so every
 /// run and job still gets the default action and its stop's SIGTERM. A signal the service was
 /// started to ignore stays ignored, as under `nohup`.

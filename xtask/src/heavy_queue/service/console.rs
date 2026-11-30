@@ -586,18 +586,26 @@ impl Shared {
                     }
                 }
                 ["quit", "force"] => {
+                    // Before the prompt, so nothing is admitted while it waits.
+                    shared.begin_drain("the operator's force quit");
                     let Some(preview) = shared.force_preview() else {
-                        shared.begin_drain("the operator quit");
                         writeln!(output, "{}", shared.quit_line())?;
                         continue;
                     };
                     writeln!(output, "{preview}")?;
-                    write!(output, "type force again to stop them now: ")?;
+                    write!(
+                        output,
+                        "the drain has begun: nothing new is admitted or started; type force \
+                         again to stop them now, anything else lets them end on their own: "
+                    )?;
                     output.flush()?;
                     let again = protocol::read_line(&mut input).ok().flatten();
                     if again.as_deref().map(str::trim) != Some("force") {
                         shared.audit.write("quit-force-unconfirmed", json!({}));
-                        writeln!(output, "quit force: not confirmed; nothing changed")?;
+                        writeln!(
+                            output,
+                            "quit force: not confirmed; the drain goes on as a plain quit"
+                        )?;
                         continue;
                     }
                     for line in shared.force_quit() {

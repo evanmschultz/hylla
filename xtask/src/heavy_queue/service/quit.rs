@@ -20,7 +20,13 @@
 //!
 //! The end of the console's input, an input or an output that fails, and a signal's flag all
 //! drain; only the typed and confirmed `quit force` forces. A closed terminal therefore never
-//! stops a started run.
+//! stops a started run. `quit force` begins the drain before it asks for its confirmation, so
+//! nothing is admitted while the prompt waits; not confirmed, the drain goes on as a plain quit.
+//!
+//! A stop signal that comes while a drain or a force is under way ends the wait at once, audited
+//! as `quit-signal-again`, and forces nothing: each started run is left running, keeps its slot
+//! and is found live by the next start. So a second Ctrl-C, or a terminal closed during a long
+//! run, still ends the service.
 
 use std::io::BufRead;
 use std::sync::atomic::AtomicI32;
@@ -230,6 +236,12 @@ impl Shared {
     /// operator's `stop-run` already asked for is left to that act. A run whose runner refuses the
     /// stop is asked again on a later pass ([`Shared::force_refused`]). Nothing while not forcing.
     fn force_pass(&self) -> Vec<String> {
+        self.force_pass_with(|id| self.stop_run(id, Actor::Console))
+    }
+
+    /// [`Self::force_pass`], with `stop` as the stop of one ordinary run, so a test can act
+    /// between the pass's look and the stop.
+    pub(super) fn force_pass_with(&self, stop: impl Fn(RunId) -> (Acted, String)) -> Vec<String> {
         let (runs, job) = {
             let mut guard = self.lock();
             let inner = &mut *guard;
@@ -264,9 +276,13 @@ impl Shared {
         };
         let mut lines = Vec::new();
         for id in runs {
-            let (acted, line) = self.stop_run(id, Actor::Console);
-            if matches!(acted, Acted::Refused) {
-                self.force_refused(id);
+            let (acted, line) = stop(id);
+            match acted {
+                Acted::Refused => self.force_refused(id),
+                // An operator's stop-run came first, between the look and this stop: its end is
+                // that act's, not the force quit's.
+                Acted::Already => self.force_not_asked(id),
+                Acted::Changed => {}
             }
             lines.push(line);
         }
@@ -285,6 +301,14 @@ impl Shared {
             asked.remove(&id);
             let times = refused.entry(id).or_default();
             *times = times.saturating_add(1);
+        }
+    }
+
+    /// Notes that run `id` was not asked by the force quit, since an operator's stop had asked it
+    /// first, so its end is not recorded as the force quit's.
+    fn force_not_asked(&self, id: RunId) {
+        if let Quit::Forcing { asked, .. } = &mut self.lock().quit {
+            asked.remove(&id);
         }
     }
 
@@ -315,7 +339,7 @@ impl Service {
     /// Serves until the operator's stop is complete, and returns what the input came to and the
     /// runs a force quit left running. The console reads this process's standard input on a
     /// thread of its own, so a drain goes on with no input, and `signal` is read on every tick: a
-    /// signal number stored there begins a drain. The serving process calls it once
+    /// signal number stored there begins a drain, or ends the wait once one has begun. The serving process calls it once
     /// [`super::start`] returns, and stops the service when it returns. The console's thread may
     /// still be in a command then; a reconcile cut off is finished by the next one.
     pub fn until_stopped_on_stdin(&self, signal: &AtomicI32) -> (io::Result<()>, Vec<RunId>) {
@@ -377,7 +401,9 @@ impl Service {
     }
 
     /// [`Self::until_quit`], with `force_wait` in place of [`FORCE_WAIT`]; the operator job's end
-    /// still adds [`Shared::job_end_wait`]. The stop is decided by the
+    /// still adds [`Shared::job_end_wait`]. A signal that comes once a drain or a force has
+    /// begun ends the wait at once and forces nothing: what still runs is returned, left to the
+    /// next start. The stop is decided by the
     /// service's state alone: a line `out` refuses is dropped. An end line a waiter still sends is
     /// waited for, within [`END_LINES_WAIT`], so the requester of the last run reads its end.
     pub(super) fn until_quit_within(
@@ -388,10 +414,18 @@ impl Service {
     ) -> Vec<RunId> {
         let shared = &self.shared;
         let mut shown = None;
-        let (left, bound) = loop {
+        let (left, bound, again) = loop {
             let signalled = signal.swap(0, Ordering::SeqCst);
-            if signalled != 0 {
-                shared.begin_drain(&format!("signal {signalled}"));
+            if signalled != 0 && !shared.begin_drain(&format!("signal {signalled}")) {
+                let inner = shared.lock();
+                let waits = shared.drain_waits(&inner);
+                let left: Vec<String> = waits.iter().map(RunId::to_string).collect();
+                shared.audit.write(
+                    "quit-signal-again",
+                    json!({ "signal": signalled, "left": left }),
+                );
+                let bound = force_wait + shared.job_end_wait(&inner);
+                break (waits, bound, Some(signalled));
             }
             // Each look, so a run or job that was still starting is asked once it can be.
             for line in shared.force_pass() {
@@ -409,7 +443,7 @@ impl Service {
             if let Some(until) = limit {
                 let waits = shared.drain_waits(&inner);
                 if waits.is_empty() || until.is_some_and(|until| now >= until) {
-                    break (waits, bound);
+                    break (waits, bound, None);
                 }
                 let line = Shared::quit_waits_line(&inner, &waits, bound);
                 if shown.as_ref() != Some(&line) {
@@ -447,11 +481,18 @@ impl Service {
         if !left.is_empty() {
             let named = Shared::quit_waits_text(&inner, &left);
             drop(inner);
-            let _ = writeln!(
-                out,
-                "forcing: {named} did not end within {}s of the last stop asked; left running",
-                bound.as_secs()
-            );
+            let _ = match again {
+                Some(signalled) => writeln!(
+                    out,
+                    "signal {signalled} again: stops now and forces nothing; {named} left \
+                     running, each kept for the next start"
+                ),
+                None => writeln!(
+                    out,
+                    "forcing: {named} did not end within {}s of the last stop asked; left running",
+                    bound.as_secs()
+                ),
+            };
         }
         left
     }
