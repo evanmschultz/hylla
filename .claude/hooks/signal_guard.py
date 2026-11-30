@@ -90,7 +90,8 @@ import subprocess
 import sys
 
 from shell_words import (SUBST, _has_unquoted_paren, _mask_substitutions, _prerender,
-                         _redirection_span, _word_break, split_segments, split_tokens)
+                         _redirection_span, _word_break, shell_script, split_segments,
+                         split_tokens)
 # A here-document's body is input, not commands.
 from shell_words import HEREDOC_MARK, _body_substitutions, _cut_heredocs
 
@@ -393,26 +394,6 @@ def _command(tokens: list[str], start: int):
     return None, fed
 
 
-def _shell_script(args: list[str]) -> str | None:
-    """The text a shell runs from `-c`: its first operand once a `-c` was given, whatever options
-    stand between them and whether or not `--` ends them; None without `-c`."""
-    given, i = False, 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            i += 1
-            break
-        if a in ("-o", "+o", "-O", "+O"):
-            i += 2
-            continue
-        if a.startswith("--") or (a[:1] in "-+" and len(a) > 1):
-            given |= not a.startswith("--") and "c" in a[1:]
-            i += 1
-            continue
-        break
-    return args[i] if given and i < len(args) else None
-
-
 def normalise(text: str) -> str:
     """`text` with quotes and backslashes removed and `$'...'` decoded, as the shell reads its
     words: `ki''ll`, `k\\ill` and `$'\\x6bill'` all read `kill`. Double quotes go first, so a
@@ -501,7 +482,7 @@ def _handed_text(group: list[str], k: int | None, reader: str | None,
     args = group[k + 1:]
     texts = []
     if reader in SHELLS:
-        script = _shell_script(args)
+        script = shell_script(args)
         if script is not None and not (lone_ok and LONE_WORD.fullmatch(script)):
             texts.append(script)
     elif reader == "eval":
@@ -592,7 +573,7 @@ def _segment(tokens: list[str], line: str, live: Live, depth: int):
     name = _program(tokens[k])
     args = tokens[k + 1:]
     if name in SHELLS:
-        script = _shell_script(args)
+        script = shell_script(args)
         if script is not None:
             _analyze(script, line, live, depth + 1)
     elif name == "eval":
