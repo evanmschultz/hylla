@@ -36,7 +36,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
 
 use hylla_storage::{
-    BoardFormat, EdgeLabelCount, GraphHead, NodeKindCount, WorkReceiptRow, WorkingBandState,
+    BoardFormat, EdgeLabelCount, GraphEdgeRow, GraphHead, GraphNodeRow, NodeKindCount,
+    WorkReceiptRow, WorkingBandState,
 };
 
 use crate::conn::Conn;
@@ -155,6 +156,17 @@ pub(crate) fn count_payload(counter: &AtomicU64) {
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
      veracity, span_ordinal, span_start, span_end";
+
+/// The columns [`SqliteStorage::graph_nodes`] reads, in [`row_to_graph_node`]'s
+/// order: the identity, the kind and name (cast to BLOB for the reason
+/// [`NODE_COLUMNS`] gives), and whether an enrichment is stored. No row body,
+/// locator or JSON column is selected, so none is read or decoded.
+const GRAPH_NODE_COLUMNS: &str = "node_id, CAST(kind AS BLOB) AS kind, \
+     CAST(name AS BLOB) AS name, enrichment_json IS NOT NULL";
+
+/// The columns [`SqliteStorage::graph_edges`] reads, in [`row_to_graph_edge`]'s
+/// order: the two ends, the family and the verb, none of the provenance.
+const GRAPH_EDGE_COLUMNS: &str = "from_id, to_id, edge_family, relation_kind";
 
 /// The one-node HEAD read [`SqliteStorage::get_node`] runs, named so a test
 /// can measure the statement the read itself runs.
@@ -1758,6 +1770,39 @@ impl SqliteStorage {
         ))
     }
 
+    /// Streams what a graph drawing reads of every node `q` selects: the same
+    /// rows, order and drain contract as [`SqliteStorage::nodes`], built from
+    /// the same [`node_keyset_read`], with [`GRAPH_NODE_COLUMNS`] as the
+    /// projection. It reads no row body, so it counts no payload row.
+    pub fn graph_nodes(
+        &self,
+        q: NodeQuery,
+    ) -> BoxStream<'static, Result<GraphNodeRow, SqliteError>> {
+        let read = node_keyset_read(&q, GRAPH_NODE_COLUMNS);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_graph_node,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Streams the ends, family and verb of every edge `q` selects: the same
+    /// rows, order and drain contract as [`SqliteStorage::edges`], built from
+    /// the same [`edge_keyset_read`], with [`GRAPH_EDGE_COLUMNS`] as the
+    /// projection.
+    pub fn graph_edges(
+        &self,
+        q: EdgeQuery,
+    ) -> BoxStream<'static, Result<GraphEdgeRow, SqliteError>> {
+        Box::pin(row_stream(
+            self.conn.clone(),
+            graph_edge_keyset_read(&q),
+            row_to_graph_edge,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
     /// Streams every open row of `scope` whose id starts with `prefix`, in id
     /// order, cursor-drained like [`SqliteStorage::nodes`]. It seeks the id range
     /// on the primary key, so its cost follows the rows it returns and not the
@@ -2511,6 +2556,15 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
     }
 }
 
+/// [`edge_keyset_read`] with [`GRAPH_EDGE_COLUMNS`] as the projection: the
+/// same predicates, keys and order, fewer columns.
+fn graph_edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
+    KeysetRead {
+        projection: GRAPH_EDGE_COLUMNS,
+        ..edge_keyset_read(q)
+    }
+}
+
 fn bulk_edge_keyset_read(
     scope: &Scope,
     ids: &[NodeId],
@@ -3173,6 +3227,47 @@ fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
     edge.validate()
         .map_err(|e| SqliteError::CorruptRow(format!("invalid stored edge: {e}")))?;
     Ok(edge)
+}
+
+/// Reads one row of a `GRAPH_NODE_COLUMNS`-shaped `SELECT`, failing on a
+/// NULL kind or name and a corrupt id exactly as [`row_to_node`] does.
+fn row_to_graph_node(row: &Row<'_>) -> Result<GraphNodeRow, SqliteError> {
+    let node_id: String = row.get(0)?;
+    let kind = crate::text::blob_text(row, 1, "kind")?
+        .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?;
+    let name = crate::text::blob_text(row, 2, "name")?
+        .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?;
+    let enriched: bool = row.get::<_, i64>(3)? != 0;
+    Ok(GraphNodeRow {
+        id: parse_node_id(&node_id)?,
+        kind,
+        name,
+        enriched,
+    })
+}
+
+/// Reads one row of a `GRAPH_EDGE_COLUMNS`-shaped `SELECT`. The family and
+/// verb are checked against each other as [`row_to_edge`] checks them, so a
+/// row no writer makes fails loud here too.
+fn row_to_graph_edge(row: &Row<'_>) -> Result<GraphEdgeRow, SqliteError> {
+    let from_id: String = row.get(0)?;
+    let to_id: String = row.get(1)?;
+    let edge_family: String = row.get(2)?;
+    let relation_kind: String = row.get(3)?;
+    let edge_family = EdgeFamily::from_token(&edge_family).ok_or_else(|| {
+        SqliteError::CorruptRow(format!("unknown stored edge_family: {edge_family:?}"))
+    })?;
+    // The empty string stands for no verb, as in `row_to_edge`.
+    let relation_kind = (!relation_kind.is_empty()).then_some(relation_kind);
+    edge_family
+        .validate_relation_kind(relation_kind.as_deref())
+        .map_err(|e| SqliteError::CorruptRow(format!("invalid stored edge: {e}")))?;
+    Ok(GraphEdgeRow {
+        from: parse_node_id(&from_id)?,
+        to: parse_node_id(&to_id)?,
+        edge_family,
+        relation_kind,
+    })
 }
 
 #[cfg(test)]
@@ -7598,6 +7693,225 @@ mod tests {
             projection,
             format!("{NODE_ID_COLUMN}, node_id"),
             "trait-dispatched node_ids must project the id column, not {NODE_COLUMNS}"
+        );
+    }
+
+    /// The graph reads differ from the row reads in the SELECT LIST AND
+    /// NOWHERE ELSE, on a first chunk and a resumed one, for a pinned and a
+    /// HEAD query, scoped and over every scope. Stripping the exact projection
+    /// off each statement and comparing the rest proves both halves: no other
+    /// column is selected, and the predicates, params and order are the row
+    /// read's own.
+    #[test]
+    fn the_graph_reads_project_their_columns_under_the_row_read_predicates() {
+        fn same_but_projection(graph: &KeysetRead, row: &KeysetRead, table: &str, case: &str) {
+            let keys = row.keys.join(", ");
+            let resumed: Vec<Value> = row
+                .keys
+                .iter()
+                .map(|key| Value::Text(format!("resume-{key}")))
+                .collect();
+            for after in [None, Some(&resumed[..])] {
+                let (graph_sql, graph_params) = graph.chunk_sql(after, 5).expect("graph SQL");
+                let (row_sql, row_params) = row.chunk_sql(after, 5).expect("row SQL");
+                let graph_tail = graph_sql
+                    .strip_prefix(&format!("SELECT {}, {keys} FROM {table}", graph.projection))
+                    .unwrap_or_else(|| panic!("{case}: the graph read selects more: {graph_sql}"));
+                let row_tail = row_sql
+                    .strip_prefix(&format!("SELECT {}, {keys} FROM {table}", row.projection))
+                    .expect("the row read selects the full column set");
+                assert_eq!(graph_tail, row_tail, "{case}: predicates and order differ");
+                assert_eq!(
+                    format!("{graph_params:?}"),
+                    format!("{row_params:?}"),
+                    "{case}: params differ"
+                );
+            }
+        }
+        let pinned = Some(SnapshotPredicate::at(Snapshot::new(7)));
+        for (scope, snapshot) in [
+            (Some(Scope::Artifact(artifact())), None),
+            (Some(Scope::Artifact(artifact())), pinned),
+            (None, None),
+            (None, pinned),
+        ] {
+            let case = format!("{scope:?} at {snapshot:?}");
+            let q = NodeQuery {
+                scope: scope.clone(),
+                kinds: vec!["code.Function".into()],
+                snapshot,
+                ..Default::default()
+            };
+            same_but_projection(
+                &node_keyset_read(&q, GRAPH_NODE_COLUMNS),
+                &node_keyset_read(&q, NODE_COLUMNS),
+                "nodes",
+                &case,
+            );
+            let q = EdgeQuery {
+                scope,
+                snapshot,
+                ..Default::default()
+            };
+            same_but_projection(
+                &graph_edge_keyset_read(&q),
+                &edge_keyset_read(&q),
+                "edges",
+                &case,
+            );
+        }
+    }
+
+    /// Through `&dyn Storage`, the graph reads answer what the row reads give,
+    /// projected, in the same order, on rows closed by a later band; they read
+    /// no payload row; and the database is asked for the narrow columns, which
+    /// is what tells this adapter's override from the trait's projecting
+    /// default.
+    #[tokio::test]
+    async fn graph_reads_through_the_trait_match_the_row_reads_and_read_no_payload() {
+        use futures::TryStreamExt;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let band1 = Snapshot::committed(1).expect("band 1").value();
+        let band2 = Snapshot::committed(2).expect("band 2").value();
+        let root = make_node(&artifact, "root", band1);
+        let mut leaf = make_node(&artifact, "leaf", band1);
+        leaf.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "a summary".to_string(),
+        });
+        let mut changes = make_changeset(scope.clone(), vec![root, leaf]);
+        changes.edges = vec![
+            edge_between(&artifact, "root", "leaf", band1),
+            Edge {
+                edge_family: EdgeFamily::Contains,
+                relation_kind: None,
+                ..edge_between(&artifact, "root", "leaf", band1)
+            },
+        ];
+        apply(&storage, changes).await;
+        // Band 2 closes the enriched leaf's row with an unenriched successor.
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "leaf", band2)]),
+        )
+        .await;
+
+        let by_trait: &dyn hylla_storage::Storage = &storage;
+        for (q_scope, snapshot) in [
+            (Some(scope.clone()), None),
+            (
+                Some(scope.clone()),
+                Some(SnapshotPredicate::at(Snapshot::new(band1))),
+            ),
+            (None, None),
+        ] {
+            let case = format!("{q_scope:?} at {snapshot:?}");
+            let node_q = NodeQuery {
+                scope: q_scope.clone(),
+                snapshot,
+                ..Default::default()
+            };
+            let edge_q = EdgeQuery {
+                scope: q_scope,
+                snapshot,
+                ..Default::default()
+            };
+            let before = storage.reader_payload_row_count();
+            let graph_nodes: Vec<GraphNodeRow> = by_trait
+                .graph_nodes(node_q.clone())
+                .try_collect()
+                .await
+                .expect("graph nodes");
+            assert_eq!(
+                storage.reader_payload_row_count(),
+                before,
+                "{case}: the graph node read counted payload rows"
+            );
+            let graph_edges: Vec<GraphEdgeRow> = by_trait
+                .graph_edges(edge_q.clone())
+                .try_collect()
+                .await
+                .expect("graph edges");
+            let rows: Vec<Node> = by_trait.nodes(node_q).try_collect().await.expect("rows");
+            let edges: Vec<Edge> = by_trait.edges(edge_q).try_collect().await.expect("edges");
+            assert_eq!(rows.len(), 2, "{case}: the read must reach real rows");
+            assert_eq!(edges.len(), 2, "{case}: the read must reach real edges");
+            let projected_nodes: Vec<GraphNodeRow> = rows
+                .into_iter()
+                .map(|node| GraphNodeRow {
+                    enriched: node.enrichment.is_some(),
+                    kind: node.core.kind.to_string(),
+                    name: node.core.name.to_string(),
+                    id: node.core.id,
+                })
+                .collect();
+            let projected_edges: Vec<GraphEdgeRow> = edges
+                .into_iter()
+                .map(|edge| GraphEdgeRow {
+                    from: edge.from,
+                    to: edge.to,
+                    edge_family: edge.edge_family,
+                    relation_kind: edge.relation_kind.map(|verb| verb.to_string()),
+                })
+                .collect();
+            assert_eq!(graph_nodes, projected_nodes, "{case}");
+            assert_eq!(graph_edges, projected_edges, "{case}");
+        }
+        let at_band1: Vec<GraphNodeRow> = by_trait
+            .graph_nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::new(band1))),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("pinned graph nodes");
+        assert!(
+            at_band1.iter().any(|node| node.enriched),
+            "the band-1 pin sees the closed, enriched leaf row"
+        );
+
+        let _ = take_issued_statements();
+        let _: Vec<GraphNodeRow> = by_trait
+            .graph_nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("graph nodes");
+        let _: Vec<GraphEdgeRow> = by_trait
+            .graph_edges(EdgeQuery {
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("graph edges");
+        let issued = take_issued_statements();
+        let projections: Vec<&str> = issued
+            .iter()
+            .map(|sql| {
+                sql.strip_prefix("SELECT ")
+                    .and_then(|s| s.split_once(" FROM "))
+                    .expect("a SELECT over one table")
+                    .0
+            })
+            .collect();
+        assert_eq!(
+            projections,
+            vec![
+                format!("{GRAPH_NODE_COLUMNS}, node_id"),
+                format!("{GRAPH_EDGE_COLUMNS}, from_id, to_id, edge_family, relation_kind"),
+            ],
+            "trait-dispatched graph reads must ask for the narrow columns"
         );
     }
 

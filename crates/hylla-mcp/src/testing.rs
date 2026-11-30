@@ -1162,6 +1162,20 @@ impl Storage for Faulty {
         self.inner.edge_counts(q).await
     }
 
+    fn graph_nodes(
+        &self,
+        q: NodeQuery,
+    ) -> BoxStream<'_, Result<hylla_storage::GraphNodeRow, StorageError>> {
+        self.inner.graph_nodes(q)
+    }
+
+    fn graph_edges(
+        &self,
+        q: EdgeQuery,
+    ) -> BoxStream<'_, Result<hylla_storage::GraphEdgeRow, StorageError>> {
+        self.inner.graph_edges(q)
+    }
+
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
         run_one_shot(&self.at_high_water).await;
         let pin = self.inner.high_water(scope).await;

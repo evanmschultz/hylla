@@ -1553,6 +1553,36 @@ pub struct EdgeLabelCount {
     pub edges: u64,
 }
 
+/// What a graph drawing reads of one node row: its identity, its kind and
+/// name, and whether it carries an enrichment, never the row's body.
+/// [`Storage::graph_nodes`] streams one per row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphNodeRow {
+    /// The node's identity.
+    pub id: NodeId,
+    /// The structural kind (e.g. `code.Function`).
+    pub kind: String,
+    /// The display name.
+    pub name: String,
+    /// Whether the row's enrichment is present.
+    pub enriched: bool,
+}
+
+/// What a graph drawing reads of one edge row: its two ends, its family and
+/// its verb, never its provenance. [`Storage::graph_edges`] streams one per
+/// row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphEdgeRow {
+    /// The source node's identity.
+    pub from: NodeId,
+    /// The target node's identity.
+    pub to: NodeId,
+    /// The structural family.
+    pub edge_family: EdgeFamily,
+    /// The dependency verb; `Some` iff the family is `depends_on`.
+    pub relation_kind: Option<String>,
+}
+
 /// Receipt encoding understood by this version of the ingest pipeline.
 ///
 /// Storage carries receipt bytes opaquely, but records the version beside
@@ -3601,6 +3631,43 @@ pub trait Storage: Send + Sync {
             }
         }
         Ok(counts)
+    }
+
+    /// Streams, for every node row `q` selects, only what a graph drawing
+    /// reads of it: the same rows in the same order as [`Storage::nodes`],
+    /// with the same cursor-drained no-cap contract.
+    ///
+    /// A drawing of a whole scope keeps four fields of each row, so hydrating
+    /// every row's source body and JSON columns is memory and time spent to be
+    /// discarded. The DEFAULT projects [`Storage::nodes`], so its answer cannot
+    /// disagree with the rows; an adapter that can select the columns overrides
+    /// it and owes the same rows in the same order.
+    fn graph_nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<GraphNodeRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(self.nodes(q), |row| {
+            row.map(|node| GraphNodeRow {
+                enriched: node.enrichment.is_some(),
+                kind: node.core.kind.to_string(),
+                name: node.core.name.to_string(),
+                id: node.core.id,
+            })
+        }))
+    }
+
+    /// Streams, for every edge row `q` selects, only its ends, family and
+    /// verb: the same rows in the same order as [`Storage::edges`], with the
+    /// same cursor-drained no-cap contract.
+    ///
+    /// The DEFAULT projects [`Storage::edges`]; an adapter that can select the
+    /// columns overrides it and owes the same rows in the same order.
+    fn graph_edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<GraphEdgeRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(self.edges(q), |row| {
+            row.map(|edge| GraphEdgeRow {
+                from: edge.from,
+                to: edge.to,
+                edge_family: edge.edge_family,
+                relation_kind: edge.relation_kind.map(|verb| verb.to_string()),
+            })
+        }))
     }
 
     /// The greatest snapshot any node or edge row in `scope` opened OR closed

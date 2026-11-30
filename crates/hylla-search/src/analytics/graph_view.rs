@@ -4,7 +4,9 @@
 //! concept-group overlay.
 //!
 //! Both reads are cursor-drained to completion, never a bounded page, so the
-//! totals are the scan's own counts.
+//! totals are the scan's own counts. Both are narrow: storage selects only the
+//! columns the wire keeps ([`Storage::graph_nodes`], [`Storage::graph_edges`]),
+//! never a row body.
 
 use futures::StreamExt;
 use hylla_model::{EdgeFamily, EdgeQuery, NodeId, NodeQuery, Scope};
@@ -135,7 +137,7 @@ pub struct GraphExclusions {
 /// A [`graph_view()`] result.
 ///
 /// `node_total`/`edge_total` are the TRUE counts of what this call's
-/// underlying scan found (both `nodes`/`edges` storage reads are
+/// underlying scan found (both `graph_nodes`/`graph_edges` storage reads are
 /// cursor-drained to completion, never a bounded page) — `truncated` stays
 /// `false` unconditionally because this method never bounds its own read,
 /// closing the exact "`GraphForArtifact` silently truncates AND lies about
@@ -195,7 +197,7 @@ pub async fn graph_view(
     kinds: &[String],
     include_concept_groups: bool,
 ) -> Result<GraphView, GraphViewError> {
-    let mut node_stream = storage.nodes(NodeQuery {
+    let mut node_stream = storage.graph_nodes(NodeQuery {
         scope: Some(scope.clone()),
         ..Default::default()
     });
@@ -207,22 +209,19 @@ pub async fn graph_view(
     let mut filtered_ids: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node?;
-        if passes_decl_level_filter(node.core.kind.as_str(), kinds) {
+        if passes_decl_level_filter(&node.kind, kinds) {
             nodes.push(node);
         } else {
             excluded.nodes += 1;
-            *excluded
-                .nodes_by_kind
-                .entry(node.core.kind.to_string())
-                .or_insert(0) += 1;
+            *excluded.nodes_by_kind.entry(node.kind).or_insert(0) += 1;
             // Kept so an undrawable edge can name WHICH cause cost it an
             // endpoint; a bare count cannot distinguish "widen `kinds`"
             // from "this endpoint is not in scope at all".
-            filtered_ids.insert(node.core.id);
+            filtered_ids.insert(node.id);
         }
     }
 
-    let mut edge_stream = storage.edges(EdgeQuery {
+    let mut edge_stream = storage.graph_edges(EdgeQuery {
         scope: Some(scope.clone()),
         ..Default::default()
     });
@@ -239,7 +238,7 @@ pub async fn graph_view(
 
     let node_total = nodes.len() as u64;
     let edge_total = edges.len() as u64;
-    let drawn: std::collections::HashSet<&NodeId> = nodes.iter().map(|n| &n.core.id).collect();
+    let drawn: std::collections::HashSet<&NodeId> = nodes.iter().map(|n| &n.id).collect();
     for edge in &edges {
         // ONE edge can miss a filtered endpoint AND an unresolved one, so
         // the arms below are a precedence, not a partition: unresolved
@@ -265,30 +264,30 @@ pub async fn graph_view(
             excluded.edges_dangling_filtered += 1;
         }
     }
-    // SLIM projection (FE2A fork A): drop each node's heavy body — only
-    // identity + kind glyph + fold/enrich flags reach the graph wire; the
-    // full body lives on `node_detail`. `enriched` is a boolean presence
-    // flag, NEVER the summary payload.
+    // Storage never read a body: only identity, kind glyph and the
+    // fold/enrich flags reach the graph wire; the full body lives on
+    // `node_detail`. `enriched` is a boolean presence flag, NEVER the
+    // summary payload.
     let graph_nodes = nodes
         .into_iter()
         .map(|node| GraphNode {
-            has_children: has_children_from.contains(&node.core.id),
-            enriched: node.enrichment.is_some(),
-            id: node.core.id,
-            name: node.core.name.to_string(),
-            kind: node.core.kind.to_string(),
+            has_children: has_children_from.contains(&node.id),
+            enriched: node.enriched,
+            id: node.id,
+            name: node.name,
+            kind: node.kind,
         })
         .collect();
 
-    // SLIM projection: drop per-edge provenance; keep endpoints + relation
-    // label. Full provenance rides `node_detail`'s incoming/outgoing sets.
+    // Endpoints and relation label only; full provenance rides
+    // `node_detail`'s incoming/outgoing sets.
     let graph_edges = edges
         .into_iter()
         .map(|edge| GraphViewEdge {
             from: edge.from,
             to: edge.to,
             edge_family: edge.edge_family,
-            relation_kind: edge.relation_kind.map(|r| r.to_string()),
+            relation_kind: edge.relation_kind,
         })
         .collect();
 
@@ -658,5 +657,373 @@ mod tests {
             .find(|n| n.id == child.core.id)
             .expect("child present");
         assert!(!child_view.has_children);
+    }
+
+    /// A whole-scope drawing reads no node row body: the four fields it keeps
+    /// come from a narrow read, so a large scope costs its ids and names, not
+    /// its source.
+    #[tokio::test]
+    async fn graph_view_reads_no_node_payload_row() {
+        let sqlite = SqliteStorage::open_in_memory().await.expect("open");
+        Storage::ensure_schema(&sqlite)
+            .await
+            .expect("ensure_schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = node(&artifact, "file.rs", "file.Source", "file.rs");
+        let child = node(&artifact, "file.rs#fn", "code.Function", "fn");
+        let anchor = node(&artifact, "anchor-1", "registry.SlotAnchor", "a");
+        let contains = edge(
+            &scope,
+            &parent,
+            &child,
+            hylla_model::EdgeFamily::Contains,
+            None,
+            1,
+        );
+        sqlite
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent, child, anchor],
+                edges: vec![contains],
+            })
+            .await
+            .expect("apply");
+
+        for include_concept_groups in [false, true] {
+            let before = sqlite.reader_payload_row_count();
+            let view = graph_view(&sqlite, &scope, &[], include_concept_groups)
+                .await
+                .expect("graph_view");
+            assert_eq!(view.node_total, 2);
+            assert_eq!(view.edge_total, 1);
+            assert_eq!(
+                sqlite.reader_payload_row_count() - before,
+                0,
+                "graph_view read node payload rows (concept groups: {include_concept_groups})"
+            );
+        }
+    }
+
+    fn edge(
+        scope: &Scope,
+        from: &Node,
+        to: &Node,
+        edge_family: hylla_model::EdgeFamily,
+        relation_kind: Option<&str>,
+        band: i64,
+    ) -> hylla_model::Edge {
+        hylla_model::Edge {
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family,
+            relation_kind: relation_kind.map(Into::into),
+            scope: scope.clone(),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
+        }
+    }
+
+    fn at_band(mut node: Node, band: i64) -> Node {
+        node.version = SnapshotWindow::open(Snapshot::committed(band).unwrap());
+        node
+    }
+
+    fn summary() -> hylla_model::Enrichment {
+        hylla_model::Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "a summary".to_string(),
+        }
+    }
+
+    /// The parity oracle: the view as the full node and edge rows give it,
+    /// which is how `graph_view` read before its reads were narrowed.
+    async fn full_row_view(
+        storage: &dyn Storage,
+        scope: &Scope,
+        kinds: &[String],
+        include_concept_groups: bool,
+    ) -> GraphView {
+        use futures::TryStreamExt;
+        let rows: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("drain nodes");
+        let edges: Vec<hylla_model::Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("drain edges");
+        let mut excluded = GraphExclusions::default();
+        let mut filtered_ids = std::collections::HashSet::new();
+        let mut nodes = Vec::new();
+        for node in rows {
+            if passes_decl_level_filter(node.core.kind.as_str(), kinds) {
+                nodes.push(node);
+            } else {
+                excluded.nodes += 1;
+                *excluded
+                    .nodes_by_kind
+                    .entry(node.core.kind.to_string())
+                    .or_insert(0) += 1;
+                filtered_ids.insert(node.core.id);
+            }
+        }
+        let has_children_from: std::collections::HashSet<&NodeId> = edges
+            .iter()
+            .filter(|e| e.edge_family == EdgeFamily::Contains)
+            .map(|e| &e.from)
+            .collect();
+        let drawn: std::collections::HashSet<&NodeId> = nodes.iter().map(|n| &n.core.id).collect();
+        for edge in &edges {
+            let mut filtered = false;
+            let mut unresolved = false;
+            for endpoint in [&edge.from, &edge.to] {
+                if drawn.contains(endpoint) {
+                    continue;
+                }
+                if filtered_ids.contains(endpoint) {
+                    filtered = true;
+                } else {
+                    unresolved = true;
+                }
+            }
+            if unresolved {
+                excluded.edges_dangling_unresolved += 1;
+            } else if filtered {
+                excluded.edges_dangling_filtered += 1;
+            }
+        }
+        let graph_nodes = nodes
+            .iter()
+            .map(|node| GraphNode {
+                has_children: has_children_from.contains(&node.core.id),
+                enriched: node.enrichment.is_some(),
+                id: node.core.id.clone(),
+                name: node.core.name.to_string(),
+                kind: node.core.kind.to_string(),
+            })
+            .collect();
+        let graph_edges = edges
+            .iter()
+            .map(|edge| GraphViewEdge {
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                edge_family: edge.edge_family,
+                relation_kind: edge.relation_kind.as_ref().map(ToString::to_string),
+            })
+            .collect();
+        let concept_groups = if include_concept_groups {
+            get_concept_group(storage).await.expect("concept groups")
+        } else {
+            Vec::new()
+        };
+        GraphView {
+            node_total: nodes.len() as u64,
+            edge_total: edges.len() as u64,
+            nodes: graph_nodes,
+            edges: graph_edges,
+            truncated: false,
+            excluded,
+            concept_groups,
+        }
+    }
+
+    /// The narrow reads give the view the full rows give, field for field and
+    /// in the same order, on a fixture with several kinds, excluded kinds,
+    /// rows closed by a later band, two artifacts, two branches, dangling
+    /// edges of both causes, and a concept group with members in two artifacts.
+    #[tokio::test]
+    async fn graph_view_equals_the_view_the_full_rows_give() {
+        use hylla_model::EdgeFamily as F;
+        let sqlite = SqliteStorage::open_in_memory().await.expect("open");
+        Storage::ensure_schema(&sqlite)
+            .await
+            .expect("ensure_schema");
+        let a_main = artifact();
+        let a_dev = ArtifactRef::new("github.com/hylla-io/fe-api-fixture", "dev").unwrap();
+        let b_main = ArtifactRef::new("github.com/hylla-io/graph-other", "main").unwrap();
+        let scope_a = Scope::Artifact(a_main.clone());
+        let scope_dev = Scope::Artifact(a_dev.clone());
+        let scope_b = Scope::Artifact(b_main.clone());
+
+        let file = at_band(node(&a_main, "lib.rs", "file.Source", "lib.rs"), 1);
+        let f1 = at_band(node(&a_main, "lib.rs#f1", "code.Function", "f1"), 1);
+        let mut f2 = at_band(node(&a_main, "lib.rs#f2", "code.Function", "f2"), 1);
+        f2.enrichment = Some(summary());
+        f2.core.content = Some("fn f2() {}".into());
+        let anchor = at_band(node(&a_main, "anchor-1", "registry.SlotAnchor", "f1"), 1);
+        let import = at_band(node(&a_main, "import-1", "code.ImportTarget", "serde"), 1);
+        let ghost = node(&a_main, "ghost", "code.Function", "ghost");
+        let other = at_band(node(&b_main, "other.md", "doc.Section", "other"), 1);
+        let calls = edge(&scope_a, &f1, &f2, F::DependsOn, Some("calls"), 1);
+        sqlite
+            .apply(ChangeSet {
+                scope: scope_a.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    file.clone(),
+                    f1.clone(),
+                    f2.clone(),
+                    anchor.clone(),
+                    import.clone(),
+                ],
+                edges: vec![
+                    edge(&scope_a, &file, &f1, F::Contains, None, 1),
+                    edge(&scope_a, &file, &f2, F::Contains, None, 1),
+                    calls.clone(),
+                    edge(&scope_a, &f1, &import, F::DependsOn, Some("imports"), 1),
+                    edge(&scope_a, &anchor, &f2, F::DependsOn, Some("references"), 1),
+                    edge(&scope_a, &f2, &ghost, F::DependsOn, Some("calls"), 1),
+                    edge(&scope_a, &f1, &other, F::DependsOn, Some("cites"), 1),
+                    edge(&scope_a, &import, &ghost, F::DependsOn, Some("imports"), 1),
+                ],
+            })
+            .await
+            .expect("apply a/main band 1");
+
+        // Band 2 revises f1 and `calls` and adds a kind: their band-1 rows
+        // close, and the view must show only the open ones.
+        let mut f1_v2 = at_band(f1.clone(), 2);
+        f1_v2.enrichment = Some(summary());
+        f1_v2.core.name = "f1_renamed".into();
+        let t1 = at_band(node(&a_main, "lib.rs#T1", "code.Type", "T1"), 2);
+        let mut calls_v2 = calls;
+        calls_v2.confidence_tier = hylla_model::ConfidenceTier::Ambiguous;
+        calls_v2.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        sqlite
+            .apply(ChangeSet {
+                scope: scope_a.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![f1_v2, t1.clone()],
+                edges: vec![
+                    calls_v2,
+                    edge(&scope_a, &file, &t1, F::Contains, None, 2),
+                    edge(&scope_a, &t1, &f2, F::DefinesValueOf, None, 2),
+                ],
+            })
+            .await
+            .expect("apply a/main band 2");
+
+        let d1 = at_band(node(&a_dev, "lib.rs#f1", "code.Function", "f1"), 1);
+        let d_anchor = at_band(node(&a_dev, "anchor-1", "registry.SlotAnchor", "f1"), 1);
+        sqlite
+            .apply(ChangeSet {
+                scope: scope_dev.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![d1.clone(), d_anchor.clone()],
+                edges: vec![edge(
+                    &scope_dev,
+                    &d_anchor,
+                    &d1,
+                    F::DependsOn,
+                    Some("references"),
+                    1,
+                )],
+            })
+            .await
+            .expect("apply a/dev");
+
+        let mut concept = at_band(
+            node(
+                &hylla_concept::handlers::corpus_concept_namespace(),
+                "graph-reads",
+                "concept.Concept",
+                "graph-reads",
+            ),
+            1,
+        );
+        concept.core.scope = Scope::Corpus;
+        concept.core.content = Some("what every node reading the graph has in common".into());
+        sqlite
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply concept");
+        sqlite
+            .apply(ChangeSet {
+                scope: scope_b.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![other.clone()],
+                edges: vec![edge(
+                    &scope_b,
+                    &other,
+                    &concept,
+                    F::DependsOn,
+                    Some("expresses"),
+                    1,
+                )],
+            })
+            .await
+            .expect("apply b/main");
+        sqlite
+            .apply(ChangeSet {
+                scope: scope_a.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![edge(
+                    &scope_a,
+                    &f2,
+                    &concept,
+                    F::DependsOn,
+                    Some("expresses"),
+                    2,
+                )],
+            })
+            .await
+            .expect("apply a/main expresses");
+
+        // The fixture holds what each comparison must see, so an empty view
+        // on both sides cannot pass for parity.
+        let head = full_row_view(&sqlite, &scope_a, &[], true).await;
+        assert_eq!(head.node_total, 4, "file, f1, f2 and T1 are drawn");
+        assert_eq!(head.excluded.nodes, 2);
+        assert!(head.excluded.edges_dangling_filtered > 0);
+        assert!(head.excluded.edges_dangling_unresolved > 0);
+        assert_eq!(head.concept_groups.len(), 1);
+        assert_eq!(head.concept_groups[0].members.len(), 2);
+
+        let explicit = [
+            "code.Function".to_string(),
+            "registry.SlotAnchor".to_string(),
+        ];
+        for scope in [&scope_a, &scope_dev, &scope_b] {
+            for kinds in [&[][..], &explicit[..]] {
+                for include_concept_groups in [false, true] {
+                    let case =
+                        format!("{scope:?} kinds {kinds:?} concepts {include_concept_groups}");
+                    let lean = graph_view(&sqlite, scope, kinds, include_concept_groups)
+                        .await
+                        .expect("graph_view");
+                    let full = full_row_view(&sqlite, scope, kinds, include_concept_groups).await;
+                    assert_eq!(
+                        serde_json::to_value(&lean).expect("lean view serializes"),
+                        serde_json::to_value(&full).expect("full view serializes"),
+                        "{case}"
+                    );
+                }
+            }
+        }
     }
 }

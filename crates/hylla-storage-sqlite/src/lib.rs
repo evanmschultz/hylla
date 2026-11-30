@@ -83,11 +83,11 @@ use hylla_model::{
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, ConceptRefineWrite, DoiBinding,
-    EdgeLabelCount, ExternalFact, GraphHead, IngestCandidateApply, IngestCandidateOutcome,
-    IngestCheckpoint, IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome,
-    NodeKindCount, PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion, Storage,
-    StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport,
-    WorkingBandState, WorkingSetOp,
+    EdgeLabelCount, ExternalFact, GraphEdgeRow, GraphHead, GraphNodeRow, IngestCandidateApply,
+    IngestCandidateOutcome, IngestCheckpoint, IngestCheckpointState, IngestDigest, IngestFinalize,
+    IngestFinalizeOutcome, NodeKindCount, PromoteReport, PromoteWorking, ReconcileReport,
+    SnapshotVersion, Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict,
+    WorkingAdvanceReport, WorkingBandState, WorkingSetOp,
 };
 use thiserror::Error;
 
@@ -1171,7 +1171,7 @@ pub enum SqliteError {
     #[error(
         "cannot embed node {id} at snapshot {attempted}: an embedding is already open at the \
          later snapshot {open} (forward-only embeddings; a strictly-earlier snapshot must not \
-         clobber the newer HEAD vector, DL-92)"
+         clobber the newer HEAD vector)"
     )]
     EmbeddingSnapshotNotForward {
         /// The node id whose open embedding row is newer than `attempted`.
@@ -2474,6 +2474,24 @@ impl Storage for SqliteStorage {
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::node_ids(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // Overrides the trait's `nodes`-projecting default: this adapter selects
+    // the four columns a drawing keeps, so a whole-scope drawing reads no body.
+    fn graph_nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<GraphNodeRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::graph_nodes(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // Overrides the trait's `edges`-projecting default: the ends, family and
+    // verb only, with no provenance column read.
+    fn graph_edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<GraphEdgeRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::graph_edges(self, q),
             |r| r.map_err(StorageError::from),
         ))
     }
