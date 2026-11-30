@@ -1,10 +1,14 @@
 //! The heavy queue's notice outbox: the notices each run owes its holder (submitted, ended), kept
 //! durably, and their delivery through an [`Adapter`].
 //!
-//! Nothing here talks to the board or starts a process; the adapter is the transport. A notice's
-//! session and card never come from the request. A run submitted under a grant is noticed to its
-//! submitting session on the grant's card; any other run is noticed by the holder's
-//! [`Assignment`](super::config::Assignment) in the config. The outbox knows nothing of slots or
+//! Nothing here talks to the board; the adapter is the transport. A notice's session and card
+//! never come from the request, and are fixed when the notice is first written. A run submitted
+//! under a grant is noticed to its submitting session on the grant's card; an operator's run by
+//! the operator's [`Assignment`] in the config; a lane's run on the
+//! config's `lane_notice_card` to the owner recorded for the branch the lane's folder has at that
+//! moment, or with none to each operator's session, one notice each
+//! ([`Config::lane_assignments`]). Reading that owner is the one process started here: two `git`
+//! reads in the folder ([`super::lane_owner`]). The outbox knows nothing of slots or
 //! locks, so a notice that waits holds no build slot, and it needs no requester: a client that
 //! disconnects loses nothing.
 //!
@@ -43,8 +47,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::config::Config;
+use super::config::{Assignment, Config};
 use super::identity::{GrantRef, grants_match};
+use super::lane_owner;
 use super::request::{ECHO_MAX, cut_to};
 use super::store::{
     Held, Meta, RunId, State, TEXTS, private_dir, read_json, remove_temps, sync_dir, write_atomic,
@@ -123,6 +128,23 @@ impl EventId {
         Self(format!("heavy-queue/{epoch}/{run}/{}", kind.as_str()))
     }
 
+    /// The id of the copy of the `kind` notice of `run` addressed to `session`, when that notice
+    /// goes to several sessions: the first keeps [`EventId::of`], each other one gets this.
+    pub fn to(epoch: &str, run: RunId, kind: EventKind, session: &str) -> Self {
+        Self(format!("{}/to/{session}", Self::of(epoch, run, kind).0))
+    }
+
+    /// Whether this is the `kind` notice of `run` under `epoch`, or a copy of it
+    /// ([`EventId::to`]).
+    pub fn is_of(&self, epoch: &str, run: RunId, kind: EventKind) -> bool {
+        let base = Self::of(epoch, run, kind).0;
+        self.0 == base
+            || self
+                .0
+                .strip_prefix(base.as_str())
+                .is_some_and(|rest| rest.starts_with("/to/"))
+    }
+
     /// The id of act number `n` on run `run` by session `session` of operator `operator`,
     /// counted from 1 in that session's acts file of the run.
     pub fn act(epoch: &str, run: RunId, operator: &str, session: &str, n: usize) -> Self {
@@ -148,11 +170,10 @@ pub struct Event {
     pub run: RunId,
     pub kind: EventKind,
     pub holder: String,
-    /// The run's submitting session when it was submitted under a grant; otherwise from the
-    /// holder's assignment.
+    /// The run's submitting session when it was submitted under a grant; an operator's session
+    /// for an operator's run; for a lane's run, its recorded owner or one operator's session.
     pub session: String,
-    /// The grant's card when the run was submitted under one; otherwise from the holder's
-    /// assignment.
+    /// The grant's card when the run was submitted under one; otherwise from the config.
     pub card: String,
     pub body: String,
 }
@@ -570,8 +591,10 @@ impl Outbox {
     }
 
     /// Records the `kind` notice of `meta`'s run, addressed to its submitting session on its
-    /// grant's card, or by its holder's assignment in `config` when it has no grant. A second call
-    /// for the same run and kind changes nothing and returns the same id.
+    /// grant's card; with no grant, by an operator's assignment in `config`, or for a lane by
+    /// [`Config::lane_assignments`] with the owner its folder's branch has now, one notice for
+    /// each session. A second call for the same run and kind changes nothing and returns the same
+    /// id, that of the first notice.
     pub fn enqueue(
         &mut self,
         config: &Config,
@@ -662,7 +685,8 @@ impl Outbox {
         if !grants_match(notices.grant.as_ref(), meta.grant.as_ref()) {
             bail!("the notices of {} belong to another grant", meta.id);
         }
-        // By kind: a run has one notice of each kind, whatever form its stored id takes.
+        // By kind: a run's notice of each kind is written once, to every session it goes to,
+        // whatever form its stored ids take.
         if let Some(held) = notices.events.iter().find(|r| r.event.kind == kind) {
             return Ok((held.event.id.clone(), false));
         }
@@ -670,36 +694,45 @@ impl Outbox {
         if kind == EventKind::Ended && !meta.state.is_finished() {
             bail!("run {} has not ended; it is {}", meta.id, meta.state);
         }
-        let (to, card) = match &meta.grant {
-            Some(grant) => (session.clone(), grant.card.clone()),
-            None => {
-                let assignment = config.assignment(&meta.holder);
-                (assignment.session, assignment.card)
+        let to = match &meta.grant {
+            Some(grant) => vec![Assignment {
+                session: session.clone(),
+                card: grant.card.clone(),
+            }],
+            None if config.operators.contains_key(&meta.holder) => {
+                vec![config.assignment(&meta.holder)]
             }
+            None => config.lane_assignments(&meta.holder, lane_owner::owner(&meta.checkout)),
         };
-        notices.events.push(Record {
-            event: Event {
-                id: id.clone(),
-                run: meta.id,
-                kind,
-                holder: meta.holder.clone(),
-                session: to,
-                card,
-                body: stored_body(meta, kind),
-            },
-            delivery: Delivery::Pending {
-                attempts: 0,
-                next_at: now,
-            },
-            sends: 0,
-            in_flight: false,
-            maybe_sent: false,
-            last_reason: None,
-            claimed: false,
-            reported: false,
-            created_at: now,
-            updated_at: now,
-        });
+        for (i, Assignment { session: to, card }) in to.into_iter().enumerate() {
+            let copy = match i {
+                0 => id.clone(),
+                _ => EventId::to(epoch, meta.id, kind, &to),
+            };
+            notices.events.push(Record {
+                event: Event {
+                    id: copy,
+                    run: meta.id,
+                    kind,
+                    holder: meta.holder.clone(),
+                    session: to,
+                    card,
+                    body: stored_body(meta, kind),
+                },
+                delivery: Delivery::Pending {
+                    attempts: 0,
+                    next_at: now,
+                },
+                sends: 0,
+                in_flight: false,
+                maybe_sent: false,
+                last_reason: None,
+                claimed: false,
+                reported: false,
+                created_at: now,
+                updated_at: now,
+            });
+        }
         self.save(&notices)?;
         Ok((id, true))
     }
@@ -1257,15 +1290,21 @@ fn stored_body(meta: &Meta, kind: EventKind) -> String {
 }
 
 /// `record` as its requester is shown it. Its body is built from the run's number and the file's
-/// holder, never read from the file: an older service stored argv and paths there. The service
-/// adds the run's end to an ended notice's body, and, for a run with no grant, the session and
-/// card of the holder's current assignment. A delivery reason is shown as stored only when it is
+/// holder, never read from the file: an older service stored argv and paths there. For the same
+/// reason a notice of a run with no grant in a file that does not carry [`TEXTS`] is shown with
+/// an empty session and card. The service adds the run's end to an ended notice's body, and gives
+/// such an empty address, and every notice of an operator's run, the holder's assignment in its
+/// config. A delivery reason is shown as stored only when it is
 /// one of the outbox's own fixed texts, or what the requester's own client reported in a file
 /// that carries [`TEXTS`]; any other, such as an adapter's error, is replaced with a fixed text.
 /// The event id, the delivery's kind and every count stay as stored.
 fn shown(mut record: Record, notices: &RunNotices) -> Record {
     let event = &mut record.event;
     event.body = body_for(notices, event);
+    if notices.texts < TEXTS && notices.grant.is_none() {
+        event.session.clear();
+        event.card.clear();
+    }
     let reported = record.reported && notices.texts >= TEXTS;
     let readable = |reason: &str| reported || FIXED_REASONS.contains(&reason);
     if let Delivery::Uncertain { reason } | Delivery::Failed { reason } = &mut record.delivery
@@ -1603,8 +1642,96 @@ mod tests {
         assert_eq!(adapter.writes.len(), 1);
     }
 
+    /// The run `key` of `holder`, submitted from the folder `checkout`.
+    fn run_in(store: &mut Store, holder: &str, key: &str, checkout: &Path) -> Meta {
+        let spec = RunSpec {
+            holder: holder.into(),
+            key: key.into(),
+            session: format!("{holder}-requester"),
+            grant: None,
+            request_hash: format!("hash-{key}"),
+            checkout: checkout.to_path_buf(),
+            argv: vec!["cargo".into(), "test".into()],
+            env_keys: Vec::new(),
+        };
+        let Submitted::New(id) = store.submit(&spec, T0).unwrap() else {
+            panic!("expected a new run");
+        };
+        store.meta(id).unwrap().unwrap()
+    }
+
+    /// The config with operators `orch` and `orch2`, and `gate`, a second name of orch's session.
+    fn config_with_operators() -> Config {
+        let mut config = config();
+        for (name, session) in [("orch", "orch"), ("orch2", "orch2"), ("gate", "orch")] {
+            let assignment = Assignment {
+                session: session.into(),
+                card: format!("card-{name}"),
+            };
+            config.operators.insert(name.into(), assignment);
+        }
+        config
+    }
+
+    /// The id, session and card of every notice of `meta`'s run, in the order they were written.
+    fn addressed(outbox: &Outbox, meta: &Meta) -> Vec<(EventId, String, String)> {
+        let notices = outbox
+            .load(meta.epoch.as_deref().unwrap(), meta.id)
+            .unwrap()
+            .unwrap();
+        notices
+            .events
+            .into_iter()
+            .map(|r| (r.event.id, r.event.session, r.event.card))
+            .collect()
+    }
+
     #[test]
-    fn the_destination_is_the_lanes_own_session_on_the_lane_notice_card() {
+    fn a_lane_with_no_owner_is_noticed_to_each_operators_session_once_each_written_once() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let config = config_with_operators();
+        let meta = run(&mut store, "ada", "k1");
+        let id = outbox
+            .enqueue(&config, &meta, EventKind::Submitted, T0)
+            .unwrap();
+        let base = EventId::of(store.epoch(), meta.id, EventKind::Submitted);
+        assert_eq!(id, base);
+        let copy = EventId::to(store.epoch(), meta.id, EventKind::Submitted, "orch2");
+        assert!(copy.is_of(store.epoch(), meta.id, EventKind::Submitted));
+        assert!(!copy.is_of(store.epoch(), meta.id, EventKind::Ended));
+        let want = vec![
+            (base.clone(), "orch".to_string(), "lanes-card".to_string()),
+            (copy, "orch2".to_string(), "lanes-card".to_string()),
+        ];
+        assert_eq!(addressed(&outbox, &meta), want);
+        // A second write of the same kind adds nothing and returns the first id.
+        let again = outbox
+            .enqueue(&config, &meta, EventKind::Submitted, T0 + 1)
+            .unwrap();
+        assert_eq!(again, base);
+        assert_eq!(addressed(&outbox, &meta), want);
+    }
+
+    #[test]
+    fn an_operators_run_keeps_its_operator_assignment_whatever_owner_its_folder_has() {
+        let dir = TempDir::new().unwrap();
+        let lane = dir.path().join("wt-batch3");
+        lane_owner::tests::checkout_on(&lane, "batch");
+        lane_owner::tests::own(&lane, "batch", "builder-1");
+        let (_state, mut store, mut outbox) = fresh();
+        let meta = run_in(&mut store, "orch2", "k1", &lane);
+        outbox
+            .enqueue(&config_with_operators(), &meta, EventKind::Submitted, T0)
+            .unwrap();
+        let id = EventId::of(store.epoch(), meta.id, EventKind::Submitted);
+        assert_eq!(
+            addressed(&outbox, &meta),
+            [(id, "orch2".to_string(), "card-orch2".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_lane_with_no_owner_and_no_operator_is_noticed_under_its_folders_name() {
         let (_dir, mut store, mut outbox) = fresh();
         let ada = run(&mut store, "ada", "k1");
         let bo = run(&mut store, "bo", "k1");

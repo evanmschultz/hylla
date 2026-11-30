@@ -240,7 +240,7 @@ impl Fixture {
     /// Commits `content` to `file` on origin's main through the seed clone; returns the commit.
     pub fn advance_origin(&self, file: &str, content: &str) -> String {
         self.git(&self.seed, &["pull", "-q", "--ff-only"]);
-        fs::write(self.seed.join(file), content).expect("write");
+        self.write(&self.seed, file, content);
         self.git(&self.seed, &["add", file]);
         self.git(&self.seed, &["commit", "-q", "-m", "chore: move origin"]);
         self.git(&self.seed, &["push", "-q", "origin", "main"]);

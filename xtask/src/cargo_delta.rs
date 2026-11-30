@@ -1,4 +1,4 @@
-//! What a change to the root `Cargo.lock` or `Cargo.toml` reaches (DL-676 item 5).
+//! What a change to the root `Cargo.lock` or `Cargo.toml` reaches.
 //!
 //! The lock IS the workspace's resolve graph: one entry per resolved package, each with the exact
 //! list of packages it depends on, over every target and platform. Comparing the base's lock with
@@ -286,7 +286,7 @@ mod tests {
     }
 
     /// One crate bumped reaches exactly the members cargo's resolve says depend on it, and fewer
-    /// than all of them: the narrowing DL-676 item 5 asks for.
+    /// than all of them: the narrowing this module exists for.
     #[test]
     fn a_one_crate_bump_reaches_the_members_cargo_resolves_onto_it() {
         let lock = real_lock();
