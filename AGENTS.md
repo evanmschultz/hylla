@@ -296,14 +296,18 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   never runs `lane commit`. This is how a builder makes the commit that the shared rule "non-orch
   agents use read-only git" allows it. Exit 77 is a rule's refusal: do what its sentence says,
   and never retry with git. `lane status` shows every lane, its branch and its owner;
-  `lane --help` shows the rest.
+  `lane --help` shows the rest. With no paths, `lane commit` refuses when untracked files exist:
+  name the paths.
   The name you pass is your honest claim; the tool cannot check it. (Developer, 2026-11-29,
   answers A to Git 1 to 5 on card
   q-orch-auto-mode-was-right-about-commits-and-should-git-go-through-the-one-tool-2026-11-29:
   "the tool should take the agents xtask name and be able to route things for it, and gate it".)
 - Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into
-  lanes with `lane sync` and removes a lane with `lane release`. The tool runs worktrunk and git
-  for these itself: where a line below has orch run a `wt` or git command for one of them, read
+  lanes with `lane sync` and removes a lane with `lane release`. `lane cut --for <builder>` records
+  the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane.
+  `lane sync --all` merges into every clean lane and exits 3 when it skipped or aborted one. The
+  tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
+  and git for these itself: where a line below has orch run a `wt` or git command for one of them, read
   "through the tool"; what those lines forbid stays forbidden. Push, pull request and merge stay
   orch's own git and `gh` until the tool lands them too.
 - Orch makes every worktree with worktrunk. Who may change git state: the shared rule "non-orch
@@ -376,6 +380,148 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   file names, unpacked in your scratch folder and removed when the work is done; never from
   `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
   (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23.)
+
+## This Mac: build folders and heavy runs
+
+This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 GiB). The gate's
+volume is `/Volumes/HyllaGate` (130 GiB at most).
+
+### Session and build folders
+
+- The session's environment holds `CASCADE_SCRATCH_ROOT=/Volumes/HyllaBuild`, and `hylla-build` is
+  on the path (`~/.cargo/bin/hylla-build`): the hooks need both.
+- A worktree is `lanes/wt-<name>`. Its worktrunk hook claims and marks
+  `/Volumes/HyllaBuild/hylla-build-wt-<name>` and writes it into the worktree's
+  `.hylla/cargo-build.toml`. A plain `cargo ...` in the worktree builds there, with no prefix.
+  Cargo makes the `-tauri` and `-mobile` siblings on first build, unmarked. Removing the worktree
+  deletes only a build folder that carries its owner marker.
+- Nothing refuses a build outside the build volume. A worktree made without worktrunk builds into
+  `target/` on the boot disk: never make one.
+- The main checkout builds in `hylla-build-main` and has no `jobs` cap.
+- Never copy or clone a build folder. Cargo decides by file time, so a clone rebuilds every crate of
+  ours anyway, and test programs keep the donor's paths.
+- A run beside the gate is capped by config, with no flags. Cargo compiles by `jobs = 6` in the
+  worktree's `.hylla/cargo-build.toml`. `cargo nextest run` takes 6 threads by its default profile.
+  Vitest takes 4 workers by its config; `XTASK_VITEST_WORKERS` changes that.
+- Never pass vitest `--maxWorkers`. Never make the file `.hylla/gate-checkout` outside the gate's
+  checkout: it gives a checkout every core.
+
+### The gate
+
+- The gate has one fixed checkout, `lanes/wt-batch3`. Never remove it. Batch branches are switched
+  into it. Its build folders are `hylla-build-wt-batch3`, set in that checkout's
+  `.hylla/cargo-build.toml`, and its `-tauri` and `-mobile` siblings, all on `/Volumes/HyllaGate`.
+- Every gate build, the end-to-end one too, is on `/Volumes/HyllaGate`, and nothing else builds
+  there. Only the heavy-run locks and the run service's own state (its run logs) stay on
+  `/Volumes/HyllaBuild`. (Developer, 2026-11-24: "gate ONLY runs in hyllagate volume.")
+- The run service's operator job `gate` (or `gate-e2e`) starts every round with
+  `CASCADE_SCRATCH_ROOT=/Volumes/HyllaGate CARGO_TARGET_DIR=/Volumes/HyllaGate/hylla-build-wt-batch3`:
+  only then do the `-tauri` and `-mobile` folders land on that volume. The end-to-end job refuses a
+  build folder outside the declared scratch root; `/Volumes/HyllaGate` holds its own
+  `.hylla-scratch-root` marker. After any change to how a round starts, run the shortest job that
+  reaches it first (`cargo xtask ci-job e2e`), then the round.
+- Only the orch that owns the gate row starts a round. First: the format and lock checks of the
+  three cargo workspaces, and `cargo xtask ci-job deps-security`. Then:
+  `HEAVY_CREDENTIAL_FILE=/Volumes/HyllaBuild/heavy-queue/grants/orch/credential /Volumes/HyllaBuild/heavy-bin/heavy run-job gate --holder orch --key <new word>`.
+  Every other orch hands its branch to that orch on the piece's card.
+- The gate writes its marker `gate-e2e-running` beside its build folder, so on `/Volumes/HyllaGate`.
+  While `/Volumes/HyllaGate/gate-e2e-running` is younger than 14400 s by its modified time (the gate
+  job's 10800 s plus 3600 s), start nothing heavy on route 2 and no vitest folder or whole-suite
+  run. Never remove that marker.
+- While a gate round runs, start no `cargo xtask ci-job tauri-suites`: two checkouts give their test
+  apps the same ids and each run fails the other (card
+  gate-red-r875-two-tauri-suite-runs-at-once-share-test-app-ids-and-fail-each-other-2026-11-24).
+  Orch writes on the progress card when a round starts and when it has ended.
+
+### Heavy runs: which route
+
+- Heavy: any cargo build, check, test, clippy or doc; a Tauri build; an end-to-end suite; a
+  simulator; `pnpm knip`; any `cargo xtask ci-job`. Light: the Vite dev server with one browser,
+  the type check, biome, vitest unit tests of one file.
+- The developer wants the machine at its edge. The service judges load; you send.
+- Route 1, the run service, whenever it takes the command (developer, 2026-11-22: "we move
+  everything cargo... there"). It is one program, `heavy serve`, that the developer starts in a
+  Ghostty window with `sh /Volumes/HyllaBuild/serve.sh`. Its own files (its program, logs, grants,
+  locks and `serve.sh`) live on `/Volumes/HyllaBuild`. Send a run like this, from anywhere:
+  `HEAVY_CREDENTIAL_FILE=/Volumes/HyllaBuild/heavy-queue/grants/<holder>/credential /Volumes/HyllaBuild/heavy-bin/heavy run --holder <holder> --key <short word> --checkout <absolute path of your lane> -- cargo <...> --locked <...>`
+  - `<holder>` is the name orch bound to your lane in the main checkout's
+    `.hylla/heavy-queue.toml` (you may read that file; a session with two lanes has two holders).
+    Never read the credential file; only name its path.
+  - `--key` is one short plain word of your choice, new for each new run. The same key sent twice is
+    the same run.
+  - Write the client path `/Volumes/HyllaBuild/heavy-bin/heavy` out; never a variable, never the copy
+    in a build folder.
+  - The run builds in your lane's own build folder, as a plain cargo would. Its whole output is in
+    `/Volumes/HyllaBuild/heavy-queue/runs/<run id>/output.log`. Read it with the Read tool.
+    `heavy: <id> ok exit 0` or `failed exit N` is the end line.
+- Route 2, the old two locks, only for what the service does not take yet: `cargo xtask ci-job ...`,
+  Playwright, vitest suites, knip, a Tauri build, and a cargo call the service refused for a flag.
+  Use it for nothing the service takes. It runs two at a time, on the locks
+  `/Volumes/HyllaBuild/fable-heavy-1.lock` and `fable-heavy-2.lock`; `cargo xtask heavy-run --status`
+  says who holds each. It needs `.hylla/heavy-run.toml` with `lock_root = "/Volumes/HyllaBuild"` in
+  the checkout; worktrunk copies that file into a new lane from the main checkout.
+  Start it with `cargo xtask heavy-run --holder <your session name> --wait -- <program>`: its holder
+  is your session name, not route 1's holder. Use route 2 for everything while the service is
+  closed: orch's newest line of "closed" or "open" on the card "Ghostty run service: one Rust queue
+  for local builds and tests" (93d6c5b7-f1b7-4d98-9db9-ef06bec2908e) says which.
+- A lane with no name in the run service's config sends its heavy runs by route 2. A new name in
+  that config counts only after the developer restarts the service, so orch adds names in groups,
+  with a restart ask.
+- Never send a heavy command by neither route.
+- Before a ready call, a builder runs `cargo xtask ci-job lint` by route 2 on its exact commit. The
+  gate runs `frontend-static` and `tauri-suites`.
+
+### Heavy runs: when one refuses or waits
+
+- `heavy: denied: ...` (exit 77): nothing ran. Report the words on the run service card and use
+  route 2 for that command.
+- `queued` or `held` with a reason: the run waits in the queue. Do not send it again under a new key.
+  A hold is never a reason to use route 2. If it is held longer than ten minutes, tell orch on the
+  run service card with the reason line.
+- A hook refuses your command: stop, report the exact words, and send no other spelling. One
+  exception: when the refusal says it cannot tell which program your command runs (you used a
+  variable for the program), send the command again with the program's full path written out.
+- Nobody but the developer restarts the service. Whoever needs a restart first announces it on the
+  run service card, then asks him on its own Q card: a restart loses the result of a run in flight.
+- Only orch takes an old lock by hand, and frees it only after reading its own name there.
+
+### Free space
+
+- Free space yourself, in this order: clear `debug/incremental` in your own lane's build folder when
+  no run of yours is live in it; then `cargo xtask object-prune`; last, the owner of a build folder
+  may empty it whole when `lsof +D <folder>` shows nothing and its piece is ready or landed.
+- Never a full `cargo clean`. For one broken crate: `cargo clean -p <crate>`, with no cargo running
+  in that folder (developer, 2026-11-19).
+- Any orch may remove files on `/Volumes/HyllaBuild` and `/Volumes/HyllaGate` to free space, without
+  asking the developer: the contents of build folders, test apps, saved compile state, old run logs.
+  (Developer, 2026-11-24: "orch{n} agents can always clean up hyllabuild and hyllagate volumes like
+  rm shit without needing to prompt me.") Before a removal, check that the path is inside one of the
+  two volumes and that no round or run is live in it (`lsof +D <folder>`). Never the folders under
+  "Never touch" while in use, never the run service's own files, never a path outside the two
+  volumes. Any other agent asks the developer on its own Q card before such a removal.
+- Incremental compilation is on. Every `cargo xtask ci-job` run trims its checkout's saved state to
+  `XTASK_INCREMENTAL_CAP_GIB` (60 by default) at its start and at its end.
+- A plain cargo run never trims saved state: it fills a lane folder first (61 of about 70 GiB
+  measured in one lane), old files in `debug/deps` second. Remove those with
+  `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`. It refuses a folder a cargo
+  build holds. Use no shorter age: this disk moves a file's read time only once. Never prune the gate's folder while its round runs.
+
+### Never touch
+
+- `hylla-stable-dda8-*` while a stable build is in use.
+- His simulators `iPhone 17 Pro` and `iPhone 17e`.
+- Never `simctl delete unavailable`, and no broad prune of a volume.
+
+### Tools
+
+- Every `cargo xtask ci-job` needs Python 3.14 first:
+  `PATH=/opt/homebrew/opt/python@3.14/libexec/bin:$HOME/.cargo/bin:$PATH`.
+- `cargo xtask constitution install` shows what it writes and waits for `yes` on its input.
+- Apps: always `open -g`, never an app binary from a shell. The window manager is AeroSpace.
+- If AeroSpace stops parking new windows: launch test apps with `open -g`, ask the developer on a Q
+  card to restart it, then run one control launch. Never restart it yourself.
+- Never run `graphify hook install`. Before a graphify query, if `graphify-out/graph.json` is older
+  than HEAD's commit, run `graphify update <absolute checkout>`.
 
 <!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->
 
@@ -539,7 +685,7 @@ Discussions holds only what the developer must address: a question he must answe
 
 ## shared: read-only work never waits for load
 
-Only heavy runs wait: the machine file lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.
+Only heavy runs wait: AGENTS.md "This Mac: build folders and heavy runs" lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.
 
 A real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.
 
@@ -564,6 +710,3 @@ This is the crate map's target, which only the developer rules. It starts no pie
 Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A change to a stored data format, or to code that signals processes, is read by a verifier before it lands. Everything else lands on a green gate and is read after. Where AGENTS.md names its own read or no gate round (a crate move, the install script, docs only), that rule holds. A read after landing holds an install or a merge only when it finds something unsafe.
 
 <!-- constitution:shared:end -->
-
-<!-- This import leaves for orch's constitution once sessions are started by the launcher. -->
-@.hylla/MACHINE.md
