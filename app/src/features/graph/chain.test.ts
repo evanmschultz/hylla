@@ -1,0 +1,232 @@
+import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
+import { describe, expect, it } from "vitest";
+import {
+  buildChainIndex,
+  chainIndexOf,
+  chainMembers,
+  dependencyLevels,
+  edgeLit,
+  upperIsSource,
+  walkChain,
+} from "./chain";
+import { toGraphology } from "./toGraphology";
+
+function node(id: string): GraphNode {
+  return {
+    id,
+    name: id,
+    kind: "code.function_item",
+    has_children: false,
+    enriched: false,
+  };
+}
+
+function edge(
+  from: string,
+  to: string,
+  family: GraphViewEdge["edge_family"] = "depends_on",
+): GraphViewEdge {
+  return {
+    from,
+    to,
+    edge_family: family,
+    relation_kind: family === "depends_on" ? "calls" : null,
+  };
+}
+
+function view(ids: string[], edges: GraphViewEdge[]): GraphView {
+  return {
+    nodes: ids.map(node),
+    edges,
+    node_total: ids.length,
+    edge_total: edges.length,
+    truncated: false,
+    excluded: {
+      nodes: 0,
+      nodes_by_kind: {},
+      edges_dangling_filtered: 0,
+      edges_dangling_unresolved: 0,
+    },
+    concept_groups: [],
+  };
+}
+
+/** The ids a chain lights, the focus included, sorted. */
+function litIds(ids: readonly string[], lit: Uint8Array): string[] {
+  return ids.filter((_, i) => lit[i] === 1).sort();
+}
+
+describe("which end of an edge is up", () => {
+  it("puts the container, the dependent and the defined value up", () => {
+    expect(upperIsSource("contains")).toBe(true);
+    expect(upperIsSource("depends_on")).toBe(true);
+    // `a defines_value_of b`: b's value comes from a, so b needs a.
+    expect(upperIsSource("defines_value_of")).toBe(false);
+  });
+});
+
+describe("walkChain", () => {
+  // A uses B, B uses C, D uses A; E stands alone.
+  const graph = toGraphology(
+    view(
+      ["A", "B", "C", "D", "E"],
+      [edge("A", "B"), edge("B", "C"), edge("D", "A")],
+    ),
+  );
+  const index = buildChainIndex(graph);
+  const at = (id: string) => index.at.get(id) ?? -1;
+
+  it("lights everything above and everything below the focus", () => {
+    const chain = walkChain(index, at("B"));
+    expect(litIds(index.ids, chainMembers(chain))).toEqual([
+      "A",
+      "B",
+      "C",
+      "D",
+    ]);
+    expect(chain.up[at("A")]).toBe(1);
+    expect(chain.up[at("D")]).toBe(1);
+    expect(chain.down[at("C")]).toBe(1);
+    expect(chain.up[at("E")] | chain.down[at("E")]).toBe(0);
+  });
+
+  it("lights every edge of that chain", () => {
+    const chain = walkChain(index, at("B"));
+    for (let e = 0; e < index.edgeUpper.length; e += 1) {
+      expect(edgeLit(chain, index.edgeUpper[e], index.edgeLower[e])).toBe(true);
+    }
+  });
+
+  it("never goes up and then down", () => {
+    const tree = buildChainIndex(
+      toGraphology(
+        view(
+          ["root", "c1", "c2", "leaf"],
+          [
+            edge("root", "c1", "contains"),
+            edge("root", "c2", "contains"),
+            edge("c1", "leaf"),
+          ],
+        ),
+      ),
+    );
+    const chain = walkChain(tree, tree.at.get("c1") ?? -1);
+    expect(litIds(tree.ids, chainMembers(chain))).toEqual([
+      "c1",
+      "leaf",
+      "root",
+    ]);
+  });
+
+  it("follows all three families, each its own way up", () => {
+    const mixed = buildChainIndex(
+      toGraphology(
+        view(
+          ["file", "fn", "dep", "konst"],
+          [
+            edge("file", "fn", "contains"),
+            edge("fn", "dep"),
+            edge("fn", "konst", "defines_value_of"),
+          ],
+        ),
+      ),
+    );
+    const chain = walkChain(mixed, mixed.at.get("fn") ?? -1);
+    expect(chain.up[mixed.at.get("file") ?? -1]).toBe(1);
+    expect(chain.up[mixed.at.get("konst") ?? -1]).toBe(1);
+    expect(chain.down[mixed.at.get("dep") ?? -1]).toBe(1);
+  });
+
+  it("lights a cycle through the focus, but no edge from the lower side to the upper side", () => {
+    // F uses X, Y uses F, and X uses Y: X is below F, Y above it.
+    const loop = buildChainIndex(
+      toGraphology(
+        view(["F", "X", "Y"], [edge("F", "X"), edge("Y", "F"), edge("X", "Y")]),
+      ),
+    );
+    const chain = walkChain(loop, loop.at.get("F") ?? -1);
+    const lit = Array.from(loop.edgeUpper, (u, e) =>
+      edgeLit(chain, u, loop.edgeLower[e]),
+    );
+    expect(lit).toEqual([true, true, true]);
+    // On a cycle every node is both up and down, so the walk is still whole.
+    expect(chain.up[loop.at.get("X") ?? -1]).toBe(1);
+    expect(chain.down[loop.at.get("Y") ?? -1]).toBe(1);
+
+    // Without the cycle, the cross edge X → Y lies off the chain.
+    const cross = buildChainIndex(
+      toGraphology(
+        view(
+          ["F", "X", "Y", "Z"],
+          [edge("F", "X"), edge("Y", "F"), edge("Z", "Y"), edge("Z", "X")],
+        ),
+      ),
+    );
+    const crossChain = walkChain(cross, cross.at.get("F") ?? -1);
+    const zx = 3;
+    expect(edgeLit(crossChain, cross.edgeUpper[zx], cross.edgeLower[zx])).toBe(
+      false,
+    );
+  });
+
+  it("walks no hidden node and lights no edge with a hidden end", () => {
+    const hidden = new Uint8Array(index.ids.length);
+    hidden[at("C")] = 1;
+    hidden[at("A")] = 1;
+    const chain = walkChain(index, at("B"), hidden);
+    expect(litIds(index.ids, chainMembers(chain))).toEqual(["B"]);
+  });
+
+  it("builds the index once per graph", () => {
+    expect(chainIndexOf(graph)).toBe(chainIndexOf(graph));
+  });
+});
+
+describe("dependencyLevels", () => {
+  it("puts what relies on nothing at 0 and a cycle on one level", () => {
+    const index = buildChainIndex(
+      toGraphology(
+        view(
+          ["A", "B", "C", "D"],
+          [edge("A", "B"), edge("B", "A"), edge("B", "C"), edge("D", "A")],
+        ),
+      ),
+    );
+    const levels = dependencyLevels(index);
+    const level = (id: string) => levels[index.at.get(id) ?? -1];
+    expect(level("C")).toBe(0);
+    expect(level("A")).toBe(1);
+    expect(level("B")).toBe(1);
+    expect(level("D")).toBe(2);
+  });
+});
+
+describe("chain cost on a codebase-sized graph", () => {
+  it("indexes 50,000 nodes and 150,000 edges and walks a chain", () => {
+    const n = 50_000;
+    const ids = Array.from({ length: n }, (_, i) => `n${i}`);
+    const edges: GraphViewEdge[] = [];
+    let seed = 7;
+    const next = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed;
+    };
+    for (let i = 1; i < n; i += 1)
+      edges.push(edge(ids[next() % i], ids[i], "contains"));
+    while (edges.length < 150_000)
+      edges.push(edge(ids[next() % n], ids[next() % n]));
+    const graph = toGraphology(view(ids, edges));
+
+    const t0 = performance.now();
+    const index = buildChainIndex(graph);
+    const t1 = performance.now();
+    const chain = walkChain(index, index.at.get("n25000") ?? -1);
+    const t2 = performance.now();
+    const lit = chainMembers(chain).reduce((sum, v) => sum + v, 0);
+    console.log(
+      `chain cost: index ${(t1 - t0).toFixed(1)} ms, walk ${(t2 - t1).toFixed(1)} ms, ${lit} lit`,
+    );
+    expect(index.edgeUpper.length).toBe(150_000);
+    expect(lit).toBeGreaterThan(1);
+  });
+});

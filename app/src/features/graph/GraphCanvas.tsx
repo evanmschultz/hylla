@@ -11,6 +11,7 @@ import { Fold } from "@/components/ui/fold-bar";
 import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConceptPane } from "./ConceptPane";
+import { chainIndexOf, chainMembers, edgeLit, walkChain } from "./chain";
 import { isPinnedLabel } from "./labelPin";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
@@ -24,7 +25,9 @@ import {
 } from "./themeColors";
 import {
   type CosmosInput,
+  LABEL_BUDGET,
   type LabelSite,
+  LIT_LABEL_BUDGET,
   pickLabelSites,
   toCosmos,
   visiblePointIndex,
@@ -185,6 +188,7 @@ function loadProjection(cosmos: Graph, input: CosmosInput): void {
   cosmos.setPointSizes(input.pointSizes);
   cosmos.setLinks(input.links);
   cosmos.setLinkColors(input.linkColors);
+  cosmos.setLinkWidths(input.linkWidths);
   cosmos.render(undefined, 0);
 }
 
@@ -192,7 +196,12 @@ function loadProjection(cosmos: Graph, input: CosmosInput): void {
 export function updateProjection(
   cosmos: Pick<
     Graph,
-    "setPointColors" | "setPointSizes" | "setLinks" | "setLinkColors" | "render"
+    | "setPointColors"
+    | "setPointSizes"
+    | "setLinks"
+    | "setLinkColors"
+    | "setLinkWidths"
+    | "render"
   >,
   input: CosmosInput,
 ): void {
@@ -200,6 +209,7 @@ export function updateProjection(
   cosmos.setPointSizes(input.pointSizes);
   cosmos.setLinks(input.links);
   cosmos.setLinkColors(input.linkColors);
+  cosmos.setLinkWidths(input.linkWidths);
   cosmos.render(undefined, 0);
 }
 
@@ -391,6 +401,8 @@ export function GraphCanvas({
     const sites: LabelSite[] = [];
     for (let index = 0; index < currentInput.total; index += 1) {
       if (!(currentInput.pointSizes[index] > 0)) continue;
+      // While a chain is lit, only its members are named.
+      if (currentInput.lit !== null && currentInput.lit[index] !== 1) continue;
       const spaceX = positions[index * 2];
       const spaceY = positions[index * 2 + 1];
       if (!Number.isFinite(spaceX) || !Number.isFinite(spaceY)) continue;
@@ -413,7 +425,10 @@ export function GraphCanvas({
       });
     }
     setLabels(
-      pickLabelSites(sites).map((site) => {
+      pickLabelSites(
+        sites,
+        currentInput.lit === null ? LABEL_BUDGET : LIT_LABEL_BUDGET,
+      ).map((site) => {
         const radius = cosmos.spaceToScreenRadius(
           (cosmos.getPointRadiusByIndex(site.index) ?? 0) / 2,
         );
@@ -1146,17 +1161,18 @@ export function GraphCanvas({
             break;
           }
         }
+        // "Unrelated" is off the chain of `id`, the same chain a click on it
+        // lights, whether or not it is selected now.
+        const chainIndex = chainIndexOf(graph);
+        const hiddenMask = new Uint8Array(currentInput.total);
+        for (let i = 0; i < currentInput.total; i += 1)
+          if (!(currentInput.pointSizes[i] > 0)) hiddenMask[i] = 1;
+        const chain = walkChain(chainIndex, selectedIndex, hiddenMask);
+        const onChain = chainMembers(chain);
         let unrelatedId: string | null = null;
-        graph.forEachNode((candidate) => {
-          if (
-            unrelatedId === null &&
-            candidate !== id &&
-            !neighbors.has(candidate) &&
-            visiblePointIndex(currentInput, candidate) !== undefined
-          ) {
-            unrelatedId = candidate;
-          }
-        });
+        for (let i = 0; i < currentInput.total && unrelatedId === null; i += 1)
+          if (onChain[i] !== 1 && hiddenMask[i] !== 1)
+            unrelatedId = currentInput.indexToId[i];
 
         const pointSample = (
           sampleId: string | null,
@@ -1168,22 +1184,28 @@ export function GraphCanvas({
           return color === null ? null : { id: sampleId, index, color };
         };
 
+        // Emitted links follow the graph's edge order with hidden ends
+        // dropped, so the edge behind each link is found by skipping those.
         let incidentLink: LinkStyleSample | null = null;
         let unrelatedLink: LinkStyleSample | null = null;
+        let linkIndex = 0;
         for (
-          let linkIndex = 0;
-          linkIndex < currentInput.linkCount;
-          linkIndex += 1
+          let edgeIndex = 0;
+          edgeIndex < chainIndex.edgeUpper.length;
+          edgeIndex += 1
         ) {
-          const source = currentInput.links[linkIndex * 2];
-          const target = currentInput.links[linkIndex * 2 + 1];
+          const upper = chainIndex.edgeUpper[edgeIndex];
+          const lower = chainIndex.edgeLower[edgeIndex];
+          if (hiddenMask[upper] === 1 || hiddenMask[lower] === 1) continue;
           const color = colorAt(linkColors, linkIndex);
-          if (color === null) continue;
-          if (source === selectedIndex || target === selectedIndex) {
-            incidentLink ??= { index: linkIndex, color };
-          } else {
-            unrelatedLink ??= { index: linkIndex, color };
+          if (color !== null) {
+            if (upper === selectedIndex || lower === selectedIndex) {
+              incidentLink ??= { index: linkIndex, color };
+            } else if (!edgeLit(chain, upper, lower)) {
+              unrelatedLink ??= { index: linkIndex, color };
+            }
           }
+          linkIndex += 1;
           if (incidentLink !== null && unrelatedLink !== null) break;
         }
 

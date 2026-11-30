@@ -68,7 +68,11 @@ interface CosmosSeam {
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
 /** Links away from a selection, by the mode the theme set (`toCosmos.ts`). */
-const UNRELATED_LINK_ALPHA = { dark: 0.14, light: 0.08 } as const;
+/** The selection's chain is drawn solid; what is off it nearly vanishes. In a
+ * codebase-sized graph a point off the chain dims to 0.1. */
+const LIT_ALPHA = 1;
+const OFF_CHAIN_POINT_ALPHA = 0.1;
+const OFF_CHAIN_LINK_ALPHA = 0.03;
 
 /**
  * The theme's mode and its `--primary` as renderer channels, read the way the
@@ -251,7 +255,7 @@ test.describe("FE2 search pane vs live corpus", () => {
           ),
         { timeout: 8000 },
       )
-      .toBeCloseTo(0.28);
+      .toBeCloseTo(OFF_CHAIN_POINT_ALPHA);
 
     // Selection styling must converge independently of the camera animation:
     // exact semantic id/index, full typed-array cardinality, and the complete
@@ -289,21 +293,18 @@ test.describe("FE2 search pane vs live corpus", () => {
       theme.primary.map((c) => expect.closeTo(c, 2)),
     );
     expect(styleBeforeCameraSettle.style?.selected.color[3]).toBe(1);
-    // A neighbour keeps its resting alpha (`toCosmos.ts`): solid when
-    // summarised, faded when not. Float32 on the GPU side, so by closeness.
-    const neighborAlpha = styleBeforeCameraSettle.style?.neighbor?.color[3];
-    expect(
-      [1, 0.55].some((a) => Math.abs(a - (neighborAlpha ?? -1)) < 1e-3),
-      `neighbour alpha ${neighborAlpha}`,
-    ).toBe(true);
+    // A neighbour is on the selection's chain (`toCosmos.ts`), so it is lit.
+    expect(styleBeforeCameraSettle.style?.neighbor?.color[3]).toBeCloseTo(
+      LIT_ALPHA,
+    );
     expect(styleBeforeCameraSettle.style?.unrelated?.color[3]).toBeCloseTo(
-      0.28,
+      OFF_CHAIN_POINT_ALPHA,
     );
     expect(styleBeforeCameraSettle.style?.incidentLink?.color[3]).toBeCloseTo(
-      0.95,
+      LIT_ALPHA,
     );
     expect(styleBeforeCameraSettle.style?.unrelatedLink?.color[3]).toBeCloseTo(
-      UNRELATED_LINK_ALPHA[theme.mode],
+      OFF_CHAIN_LINK_ALPHA,
     );
     expect(
       styleBeforeCameraSettle.style?.incidentLink?.color[3] ?? 0,

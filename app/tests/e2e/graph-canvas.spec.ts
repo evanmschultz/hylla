@@ -40,7 +40,12 @@ const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
  * values at the source. Links rest fainter on a light canvas.
  */
 const NEUTRAL_LINK_ALPHA = { dark: 0.3, light: 0.16 } as const;
-const UNRELATED_POINT_ALPHA = 0.28;
+/** A point off the selection's chain dims less on a board than in a codebase. */
+const offChainPointAlpha = (nodeCount: number): number =>
+  nodeCount < 1000 ? 0.3 : 0.1;
+/** The selection's chain is drawn solid; links off it nearly vanish. */
+const LIT_ALPHA = 1;
+const OFF_CHAIN_LINK_ALPHA = 0.03;
 /** Summarised nodes rest solid, unsummarised ones faded. */
 const RESTING_POINT_ALPHAS = [1, 0.55];
 /**
@@ -267,7 +272,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
           ),
         { timeout: 8_000 },
       )
-      .toBeCloseTo(UNRELATED_POINT_ALPHA);
+      .toBeCloseTo(offChainPointAlpha(invariantBefore.nodeCount));
     const selectedStyle = await page.evaluate(
       (id) =>
         (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
@@ -281,14 +286,17 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       (selectedStyle?.linkCount ?? 0) * 4,
     );
     expect(selectedStyle?.selected.color[3]).toBe(1);
-    expect(selectedStyle?.neighbor?.color[3]).toBeCloseTo(
-      restingAlpha.neighbor,
-    );
+    // A neighbour is on the chain, so it is lit whatever its resting alpha.
+    expect(selectedStyle?.neighbor?.color[3]).toBeCloseTo(LIT_ALPHA);
     expect(selectedStyle?.unrelated?.color[3]).toBeCloseTo(
-      UNRELATED_POINT_ALPHA,
+      offChainPointAlpha(invariantBefore.nodeCount),
     );
     expect(selectedStyle?.incidentLink).not.toBeNull();
     expect(selectedStyle?.unrelatedLink).not.toBeNull();
+    expect(selectedStyle?.incidentLink?.color[3]).toBeCloseTo(LIT_ALPHA);
+    expect(selectedStyle?.unrelatedLink?.color[3]).toBeCloseTo(
+      OFF_CHAIN_LINK_ALPHA,
+    );
     expect(selectedStyle?.incidentLink?.color[3] ?? 0).toBeGreaterThan(
       selectedStyle?.unrelatedLink?.color[3] ?? 1,
     );

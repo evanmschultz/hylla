@@ -1,0 +1,266 @@
+/**
+ * A node's chain: everything above it and everything below it, over every
+ * edge family. "Up" is left on screen and "down" is right.
+ *
+ * Every edge has an upper end and a lower end:
+ * - `contains`: the container is up, the contained down.
+ * - `depends_on`: the dependent (the one that uses) is up, the dependency down.
+ * - `defines_value_of`: `a defines_value_of b` means `a` defines the value of
+ *   `b`, so `b` needs `a`: the target is up, the source down.
+ *
+ * The chain is what is reachable going only up, plus what is reachable going
+ * only down; never up and then down, which would reach siblings and light most
+ * of the graph.
+ *
+ * The walk runs on a click over graphs of about 49,000 nodes, so the adjacency
+ * is built once per graph into flat arrays and every walk is linear in what it
+ * reaches.
+ */
+
+import type { EdgeFamily } from "@/lib/hylla";
+import type { HyllaGraph } from "./toGraphology";
+
+/** Whether an edge's source is its upper end. */
+export function upperIsSource(family: EdgeFamily): boolean {
+  return family !== "defines_value_of";
+}
+
+/**
+ * A graph's adjacency by direction, built once. Point index is graphology's
+ * node order and edge index its edge order, the same orders `toCosmos` uses.
+ */
+export interface ChainIndex {
+  /** Point index → id. */
+  readonly ids: readonly string[];
+  /** Id → point index. */
+  readonly at: ReadonlyMap<string, number>;
+  /** Per edge, the point index of its upper end. */
+  readonly edgeUpper: Int32Array;
+  /** Per edge, the point index of its lower end. */
+  readonly edgeLower: Int32Array;
+  /** Node `i`'s upper neighbours are `upTo[upStart[i] .. upStart[i + 1]]`. */
+  readonly upStart: Int32Array;
+  readonly upTo: Int32Array;
+  /** Node `i`'s lower neighbours are `downTo[downStart[i] .. downStart[i + 1]]`. */
+  readonly downStart: Int32Array;
+  readonly downTo: Int32Array;
+}
+
+/** Packs one direction of the edges into offsets and targets. */
+function packed(
+  n: number,
+  from: Int32Array,
+  to: Int32Array,
+): { start: Int32Array; to: Int32Array } {
+  const start = new Int32Array(n + 1);
+  for (let e = 0; e < from.length; e += 1) start[from[e] + 1] += 1;
+  for (let i = 0; i < n; i += 1) start[i + 1] += start[i];
+  const fill = start.slice(0, n);
+  const out = new Int32Array(from.length);
+  for (let e = 0; e < from.length; e += 1) out[fill[from[e]]++] = to[e];
+  return { start, to: out };
+}
+
+/** Builds the adjacency of `graph` by direction. */
+export function buildChainIndex(graph: HyllaGraph): ChainIndex {
+  const n = graph.order;
+  const ids: string[] = new Array<string>(n);
+  const at = new Map<string, number>();
+  let i = 0;
+  graph.forEachNode((id) => {
+    ids[i] = id;
+    at.set(id, i);
+    i += 1;
+  });
+  const edgeUpper = new Int32Array(graph.size);
+  const edgeLower = new Int32Array(graph.size);
+  let e = 0;
+  graph.forEachEdge((_edge, attrs, source, target) => {
+    const s = at.get(source) ?? -1;
+    const t = at.get(target) ?? -1;
+    const sourceUp = upperIsSource(attrs.edgeFamily);
+    edgeUpper[e] = sourceUp ? s : t;
+    edgeLower[e] = sourceUp ? t : s;
+    e += 1;
+  });
+  const up = packed(n, edgeLower, edgeUpper);
+  const down = packed(n, edgeUpper, edgeLower);
+  return {
+    ids,
+    at,
+    edgeUpper,
+    edgeLower,
+    upStart: up.start,
+    upTo: up.to,
+    downStart: down.start,
+    downTo: down.to,
+  };
+}
+
+const built = new WeakMap<
+  HyllaGraph,
+  { order: number; size: number; index: ChainIndex }
+>();
+
+/**
+ * The chain index of `graph`, built on first use and kept while the graph
+ * lives. A graph whose node or edge count changed since is indexed again.
+ */
+export function chainIndexOf(graph: HyllaGraph): ChainIndex {
+  const kept = built.get(graph);
+  if (
+    kept !== undefined &&
+    kept.order === graph.order &&
+    kept.size === graph.size
+  )
+    return kept.index;
+  const index = buildChainIndex(graph);
+  built.set(graph, { order: graph.order, size: graph.size, index });
+  return index;
+}
+
+/** A lit chain: 1 marks a node reached going up, or going down. */
+export interface Chain {
+  readonly focus: number;
+  readonly up: Uint8Array;
+  readonly down: Uint8Array;
+}
+
+function walk(
+  focus: number,
+  start: Int32Array,
+  to: Int32Array,
+  hidden: Uint8Array | null,
+): Uint8Array {
+  const seen = new Uint8Array(start.length - 1);
+  const queue = new Int32Array(start.length - 1);
+  let head = 0;
+  let tail = 0;
+  queue[tail++] = focus;
+  while (head < tail) {
+    const v = queue[head++];
+    for (let k = start[v]; k < start[v + 1]; k += 1) {
+      const w = to[k];
+      if (w === focus || seen[w] === 1 || hidden?.[w] === 1) continue;
+      seen[w] = 1;
+      queue[tail++] = w;
+    }
+  }
+  return seen;
+}
+
+/**
+ * The whole chain of `focus`. A node marked in `hidden` is never reached, so a
+ * folded subtree stays dark and no edge into it is lit. A node on a cycle with
+ * the focus is both up and down.
+ */
+export function walkChain(
+  index: ChainIndex,
+  focus: number,
+  hidden: Uint8Array | null = null,
+): Chain {
+  return {
+    focus,
+    up: walk(focus, index.upStart, index.upTo, hidden),
+    down: walk(focus, index.downStart, index.downTo, hidden),
+  };
+}
+
+/** Every point the chain lights, the focus included: 1 per lit point. */
+export function chainMembers(chain: Chain): Uint8Array {
+  const lit = new Uint8Array(chain.up.length);
+  for (let i = 0; i < lit.length; i += 1) lit[i] = chain.up[i] | chain.down[i];
+  lit[chain.focus] = 1;
+  return lit;
+}
+
+/**
+ * An edge is lit when it lies on the chain: on the way up, its lower end is the
+ * focus or above it and its upper end above it; on the way down, its upper end
+ * is the focus or below it and its lower end below it. An edge from the lower
+ * side to the upper side is not the chain and stays dark.
+ */
+export function edgeLit(chain: Chain, upper: number, lower: number): boolean {
+  const { focus, up, down } = chain;
+  return (
+    (up[upper] === 1 && (lower === focus || up[lower] === 1)) ||
+    (down[lower] === 1 && (upper === focus || down[upper] === 1))
+  );
+}
+
+/**
+ * Each point's level: 0 has nothing below it; otherwise one more than the
+ * highest level below it. A cycle shares one level, so the count always ends.
+ * Index-aligned with `index.ids`.
+ */
+export function dependencyLevels(index: ChainIndex): Int32Array {
+  const n = index.ids.length;
+  const { downStart, downTo } = index;
+  // Tarjan, iterative: a component closes only after everything below it, so
+  // components come out lowest first.
+  const order = new Int32Array(n).fill(-1);
+  const low = new Int32Array(n);
+  const onStack = new Uint8Array(n);
+  const comp = new Int32Array(n).fill(-1);
+  const stack: number[] = [];
+  const members: number[][] = [];
+  const work: number[] = [];
+  const cursor = new Int32Array(n);
+  let counter = 0;
+  for (let root = 0; root < n; root += 1) {
+    if (order[root] !== -1) continue;
+    order[root] = low[root] = counter++;
+    stack.push(root);
+    onStack[root] = 1;
+    cursor[root] = downStart[root];
+    work.push(root);
+    while (work.length > 0) {
+      const v = work[work.length - 1];
+      if (cursor[v] < downStart[v + 1]) {
+        const w = downTo[cursor[v]];
+        cursor[v] += 1;
+        if (order[w] === -1) {
+          order[w] = low[w] = counter++;
+          stack.push(w);
+          onStack[w] = 1;
+          cursor[w] = downStart[w];
+          work.push(w);
+        } else if (onStack[w] === 1) {
+          low[v] = Math.min(low[v], order[w]);
+        }
+        continue;
+      }
+      work.pop();
+      if (work.length > 0) {
+        const parent = work[work.length - 1];
+        low[parent] = Math.min(low[parent], low[v]);
+      }
+      if (low[v] === order[v]) {
+        const group: number[] = [];
+        let w: number;
+        do {
+          w = stack.pop() as number;
+          onStack[w] = 0;
+          comp[w] = members.length;
+          group.push(w);
+        } while (w !== v);
+        members.push(group);
+      }
+    }
+  }
+
+  const levelOf = new Int32Array(members.length);
+  for (let c = 0; c < members.length; c += 1) {
+    let level = 0;
+    for (const v of members[c]) {
+      for (let k = downStart[v]; k < downStart[v + 1]; k += 1) {
+        const d = comp[downTo[k]];
+        if (d !== c) level = Math.max(level, levelOf[d] + 1);
+      }
+    }
+    levelOf[c] = level;
+  }
+  const levels = new Int32Array(n);
+  for (let i = 0; i < n; i += 1) levels[i] = levelOf[comp[i]];
+  return levels;
+}

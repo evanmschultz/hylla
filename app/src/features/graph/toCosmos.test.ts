@@ -222,8 +222,8 @@ describe("toCosmos links (index pairs)", () => {
   });
 });
 
-describe("toCosmos selection neighborhood styling", () => {
-  it("keeps selected + immediate neighbors legible and dims unrelated points", () => {
+describe("toCosmos selection styling", () => {
+  it("lights the selection's whole chain and dims a sibling off it", () => {
     const selected = toCosmos(
       toGraphology(sampleView()),
       new Set(),
@@ -238,21 +238,22 @@ describe("toCosmos selection neighborhood styling", () => {
     expect(Array.from(selected.pointColors.slice(c1 * 4, c1 * 4 + 4))).toEqual(
       LIGHT.primary.map((c) => expect.closeTo(c)),
     );
-    // root is enriched, leaf is not — the neighbourhood keeps the enrichment
-    // channel it would carry anyway; only UNRELATED is dimmed by selection.
+    // root contains c1 (up) and c1 uses leaf (down): both are lit whole,
+    // whatever their enrichment. c2 is a sibling, reached only up and then
+    // down, so it is off the chain and dims as a small graph dims.
     expect(alphaAt(selected.pointColors, root)).toBe(1);
-    expect(alphaAt(selected.pointColors, leaf)).toBeCloseTo(0.55);
-    expect(alphaAt(selected.pointColors, unrelated)).toBeCloseTo(0.28);
+    expect(alphaAt(selected.pointColors, leaf)).toBe(1);
+    expect(alphaAt(selected.pointColors, unrelated)).toBeCloseTo(0.3);
   });
 
-  it("emphasizes selected-incident links and dims unrelated links", () => {
+  it("lights the chain's links and dims the rest", () => {
     const selected = toCosmos(toGraphology(sampleView()), new Set(), "c1");
 
     expect(selected.linkColors.length).toBe(selected.linkCount * 4);
     // Edge order is root-c1, root-c2, c1-leaf.
-    expect(alphaAt(selected.linkColors, 0)).toBeCloseTo(0.95);
-    expect(alphaAt(selected.linkColors, 1)).toBeCloseTo(0.14);
-    expect(alphaAt(selected.linkColors, 2)).toBeCloseTo(0.95);
+    expect(alphaAt(selected.linkColors, 0)).toBe(1);
+    expect(alphaAt(selected.linkColors, 1)).toBeCloseTo(0.03);
+    expect(alphaAt(selected.linkColors, 2)).toBe(1);
   });
 
   it("background-clear projection restores neutral point and link colors", () => {
@@ -312,6 +313,79 @@ describe("toCosmos selection neighborhood styling", () => {
   });
 });
 
+describe("toCosmos lights the whole chain of a selection", () => {
+  // A uses B, B uses C, D uses A; E stands alone.
+  const chainView = (strays: number) =>
+    view(
+      [
+        node("A"),
+        node("B"),
+        node("C"),
+        node("D"),
+        node("E"),
+        ...Array.from({ length: strays }, (_, i) => node(`s${i}`)),
+      ],
+      [
+        edge("A", "B", "depends_on"),
+        edge("B", "C", "depends_on"),
+        edge("D", "A", "depends_on"),
+      ],
+    );
+
+  it("lights A, C and D's path from B, and dims E", () => {
+    const input = toCosmos(toGraphology(chainView(0)), new Set(), "B", LIGHT);
+    const lit = ["A", "B", "C", "D"].map((id) => pointIndex(input, id));
+    const e = pointIndex(input, "E");
+    for (const i of lit) {
+      expect(alphaAt(input.pointColors, i)).toBe(1);
+      expect(input.lit?.[i]).toBe(1);
+    }
+    expect(input.lit?.[e]).toBe(0);
+    expect(alphaAt(input.pointColors, e)).toBeCloseTo(0.3);
+  });
+
+  it("dims what is off the chain to 0.1 in a large graph", () => {
+    const input = toCosmos(toGraphology(chainView(1000)), new Set(), "B");
+    expect(alphaAt(input.pointColors, pointIndex(input, "E"))).toBeCloseTo(0.1);
+  });
+
+  it("draws lit links in the theme's primary at width 3.5, the rest at 1", () => {
+    const input = toCosmos(toGraphology(chainView(0)), new Set(), "B", DARK);
+    expect(input.linkWidths.length).toBe(input.linkCount);
+    for (let l = 0; l < input.linkCount; l += 1) {
+      expect(input.linkWidths[l]).toBe(3.5);
+      expect(Array.from(input.linkColors.slice(l * 4, l * 4 + 4))).toEqual(
+        [...DARK.primary.slice(0, 3), 1].map((c) => expect.closeTo(c)),
+      );
+    }
+    const neutral = toCosmos(toGraphology(chainView(0)), new Set(), null, DARK);
+    expect(Array.from(neutral.linkWidths)).toEqual([1, 1, 1]);
+    expect(neutral.lit).toBeNull();
+  });
+
+  it("draws lit points 1.3 times their resting size and the focus in primary", () => {
+    const graph = toGraphology(chainView(0));
+    const neutral = toCosmos(graph, new Set(), null, LIGHT);
+    const input = toCosmos(graph, new Set(), "B", LIGHT);
+    const a = pointIndex(input, "A");
+    const b = pointIndex(input, "B");
+    const e = pointIndex(input, "E");
+    expect(input.pointSizes[a]).toBeCloseTo(neutral.pointSizes[a] * 1.3);
+    expect(input.pointSizes[e]).toBe(neutral.pointSizes[e]);
+    expect(Array.from(input.pointColors.slice(b * 4, b * 4 + 4))).toEqual(
+      LIGHT.primary.map((c) => expect.closeTo(c)),
+    );
+  });
+
+  it("keeps a folded node off the chain and drops its edges", () => {
+    const input = toCosmos(toGraphology(chainView(0)), new Set(["A"]), "B");
+    expect(input.lit?.[pointIndex(input, "A")]).toBe(0);
+    expect(input.lit?.[pointIndex(input, "D")]).toBe(0);
+    expect(input.lit?.[pointIndex(input, "C")]).toBe(1);
+    expect(input.linkCount).toBe(1);
+  });
+});
+
 describe("GraphCanvas imperative projection seam", () => {
   it("keeps renderer generations unique across simulated HMR module lifetimes", () => {
     const persistedHotData: Record<string, unknown> = {};
@@ -350,6 +424,7 @@ describe("GraphCanvas imperative projection seam", () => {
       setPointSizes: vi.fn(),
       setLinks: vi.fn(),
       setLinkColors: vi.fn(),
+      setLinkWidths: vi.fn(),
       render: vi.fn(),
     };
 
@@ -364,6 +439,9 @@ describe("GraphCanvas imperative projection seam", () => {
     expect(cosmos.setLinks).toHaveBeenCalledExactlyOnceWith(input.links);
     expect(cosmos.setLinkColors).toHaveBeenCalledExactlyOnceWith(
       input.linkColors,
+    );
+    expect(cosmos.setLinkWidths).toHaveBeenCalledExactlyOnceWith(
+      input.linkWidths,
     );
     expect(cosmos.render).toHaveBeenCalledExactlyOnceWith(undefined, 0);
     expect(cosmos.setPointPositions).not.toHaveBeenCalled();
