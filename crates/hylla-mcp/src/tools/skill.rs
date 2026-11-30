@@ -236,8 +236,8 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// it. No set carries a count: a number here is a second claim that drifts
 /// silently from the trait it describes.
 ///
-/// PINNED — `nodes`, `edges`, `nodes_page`, `edges_page` and `search`
-/// overwrite the query's `snapshot`; `get_node` and `graph_head` carry no query
+/// PINNED — `nodes`, `edges`, `nodes_page`, `edges_page`, `node_counts`,
+/// `edge_counts` and `search` overwrite the query's `snapshot`; `get_node` and `graph_head` carry no query
 /// type and are answered by draining this view's own pinned streams.
 ///
 /// REFUSED with [`StorageError::ReadOnlyView`] — every write door
@@ -562,6 +562,32 @@ impl Storage for CommittedOnlyReads<'_> {
             edge_count,
             max_snapshot,
         })
+    }
+
+    async fn node_counts(
+        &self,
+        q: NodeQuery,
+    ) -> Result<Vec<hylla_storage::NodeKindCount>, StorageError> {
+        // Same pin as `nodes`: the adapter counts in SQL under the predicate
+        // it is handed, so forcing it here counts exactly the pinned rows.
+        self.0
+            .node_counts(NodeQuery {
+                snapshot: Some(self.1),
+                ..q
+            })
+            .await
+    }
+
+    async fn edge_counts(
+        &self,
+        q: EdgeQuery,
+    ) -> Result<Vec<hylla_storage::EdgeLabelCount>, StorageError> {
+        self.0
+            .edge_counts(EdgeQuery {
+                snapshot: Some(self.1),
+                ..q
+            })
+            .await
     }
 
     async fn high_water(&self, _scope: &Scope) -> Result<Snapshot, StorageError> {
@@ -1366,7 +1392,7 @@ mod tests {
             .expect("skill unpinned");
         assert_eq!(
             unpinned.group.nodes, head.group.nodes,
-            "no pin walks the latest (DL-257)"
+            "no pin walks the latest"
         );
     }
 

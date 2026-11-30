@@ -1543,29 +1543,15 @@ impl FeApi for LiveFeApi {
         artifact: ArtifactRef,
     ) -> Result<EnrichmentCoverage, FeError> {
         checked_artifact(&artifact)?;
-        let scope = Scope::Artifact(artifact);
-        let mut node_stream = self.storage.nodes(NodeQuery {
-            scope: Some(scope),
-            ..Default::default()
-        });
-        let mut total = 0u64;
-        let mut summarized = 0u64;
-        while let Some(node) = node_stream.next().await {
-            let node = node?;
-            total += 1;
-            if node.enrichment.is_some() {
-                summarized += 1;
-            }
-        }
-        let coverage_ratio = if total == 0 {
-            0.0
-        } else {
-            summarized as f32 / total as f32
-        };
+        let counts = hylla_search::analytics::enrichment_coverage(
+            self.storage.as_ref(),
+            Scope::Artifact(artifact),
+        )
+        .await?;
         Ok(EnrichmentCoverage {
-            total_nodes: total,
-            summarized_nodes: summarized,
-            coverage_ratio,
+            total_nodes: counts.total_nodes,
+            summarized_nodes: counts.summarized_nodes,
+            coverage_ratio: counts.coverage_ratio(),
         })
     }
 }
@@ -1949,6 +1935,18 @@ mod tests {
         }
         async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
             self.inner.graph_head(scope).await
+        }
+        async fn node_counts(
+            &self,
+            q: NodeQuery,
+        ) -> Result<Vec<hylla_storage::NodeKindCount>, StorageError> {
+            self.inner.node_counts(q).await
+        }
+        async fn edge_counts(
+            &self,
+            q: EdgeQuery,
+        ) -> Result<Vec<hylla_storage::EdgeLabelCount>, StorageError> {
+            self.inner.edge_counts(q).await
         }
         async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
             self.inner.search(q).await
@@ -3377,6 +3375,51 @@ mod tests {
             .expect("enrichment_coverage");
         assert_eq!(coverage.total_nodes, 0);
         assert_eq!(coverage.coverage_ratio, 0.0);
+    }
+
+    /// The picker's two counts are aggregates: neither reads a node row body,
+    /// so on a large artifact they cost a count, not the artifact.
+    #[tokio::test]
+    async fn graph_stats_and_enrichment_coverage_read_no_node_payload_row() {
+        let sqlite = SqliteStorage::open_in_memory().await.expect("open");
+        Storage::ensure_schema(&sqlite)
+            .await
+            .expect("ensure_schema");
+        let api = LiveFeApi::new(Arc::new(sqlite.clone()));
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let a = node(&artifact, "a.rs", "code.Function", "a");
+        let b = node(&artifact, "b.rs", "file.Source", "b");
+        sqlite
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a, b],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let before = sqlite.reader_payload_row_count();
+        let stats = api.graph_stats(Some(scope)).await.expect("graph_stats");
+        assert_eq!(stats.node_count, 2);
+        assert_eq!(
+            sqlite.reader_payload_row_count() - before,
+            0,
+            "graph_stats read node payload rows"
+        );
+
+        let before = sqlite.reader_payload_row_count();
+        let coverage = api
+            .enrichment_coverage(artifact)
+            .await
+            .expect("enrichment_coverage");
+        assert_eq!(coverage.total_nodes, 2);
+        assert_eq!(
+            sqlite.reader_payload_row_count() - before,
+            0,
+            "enrichment_coverage read node payload rows"
+        );
     }
 
     #[tokio::test]
@@ -6064,7 +6107,7 @@ mod tests {
             .expect("a zero-eligible ingest is never refused");
         assert_eq!(
             summary.nodes_written, 1,
-            "the artifact node is minted even when nothing is eligible (DL-348 item 2)"
+            "the artifact node is minted even when nothing is eligible"
         );
         assert_eq!(
             summary.embedded,

@@ -83,10 +83,11 @@ use hylla_model::{
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, ConceptRefineWrite, DoiBinding,
-    ExternalFact, GraphHead, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
-    IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
-    PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex,
-    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingBandState, WorkingSetOp,
+    EdgeLabelCount, ExternalFact, GraphHead, IngestCandidateApply, IngestCandidateOutcome,
+    IngestCheckpoint, IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome,
+    NodeKindCount, PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion, Storage,
+    StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport,
+    WorkingBandState, WorkingSetOp,
 };
 use thiserror::Error;
 
@@ -383,7 +384,7 @@ pub enum SqliteError {
     /// are legitimate ONLY through `advance_working`/`promote_working` (the GDD
     /// edit leg); RAW sub-`SCALE` band-0 snapshots (`Snapshot::new(1..)`) are
     /// committed content, are NOT working-band, and pass — matching what
-    /// `reconcile` spares. Those band-0 raws were the pre-DL-18 MCP/fe-api ingest
+    /// `reconcile` spares. Those band-0 raws were an old MCP/fe-api ingest
     /// bug (now fixed: both paths mint committed bands via ingest-count, matching
     /// the CLI), so a fresh ingest no longer produces them.
     #[error(
@@ -395,7 +396,7 @@ pub enum SqliteError {
     },
 
     /// A plain [`SqliteStorage::apply`] batch (the GENERAL write unit) carried
-    /// TWO+ rows for ONE node/edge identity (DL-63 ruling 1). The ordered
+    /// TWO+ rows for ONE node/edge identity. The ordered
     /// `ON CONFLICT (… version_start) DO UPDATE` upsert would resolve them as a
     /// silent in-place clobber whose outcome depends on batch order — a
     /// `[V@c2 open, V[c2,c3) closed]` pair lands the identity with NO open row yet
@@ -628,7 +629,7 @@ pub enum SqliteError {
 
     /// A snapshot↔version mapping write or hydration observed a negative or
     /// actual GDD working-band snapshot. Mappings name committed identity;
-    /// DL-71 legacy nonnegative raw band-0 values remain valid.
+    /// Legacy nonnegative raw band-0 values remain valid.
     #[error(
         "snapshot-version mapping for {artifact} requires a committed snapshot, got {snapshot}"
     )]
@@ -640,7 +641,7 @@ pub enum SqliteError {
     },
 
     /// A `snapshot_versions` row read back had a NON-NULL `version` but a NULL
-    /// `scheme` (DL-25 F8): a STALE pre-discriminator row whose release encoding
+    /// `scheme`: a STALE pre-discriminator row whose release encoding
     /// is now unknowable. Surfaced LOUD naming re-ingest — never a silent scheme
     /// default — mirroring
     /// [`hylla_storage::StorageError::SnapshotVersionSchemeMissing`].
@@ -743,7 +744,7 @@ pub enum SqliteError {
     Time(#[from] hylla_sqlite::utc::TimeError),
 
     /// [`crate::SqliteStorage::advance_working`]'s compare-and-set did
-    /// not hold (F5 substrate, DL-5): the GDD working-band edit's target open
+    /// not hold (F5 substrate): the GDD working-band edit's target open
     /// row drifted its working snapshot / `region_hash`, or was evicted /
     /// duplicated / lost its locator. Loud, zero writes — mirrors
     /// [`hylla_storage::StorageError::WorkingAdvance`], carrying the same typed
@@ -808,7 +809,7 @@ pub enum SqliteError {
     /// (`1..SCALE`), band `< 0` is nonsense. Promoting either would re-stamp
     /// committed rows through the `(N*SCALE, (N+1)*SCALE)` interval as if they
     /// were working edits (executed band-0/band=-1 probes). LOUD zero-write
-    /// reject, reusing the DL-69 single-source predicate. Mirrors
+    /// reject, reusing the single-source predicate. Mirrors
     /// [`hylla_storage::StorageError::PromoteBandInvalid`].
     #[error(
         "promote_working rejected: band {band} is not a GDD working band (working bands start at N >= 1)"
@@ -819,8 +820,8 @@ pub enum SqliteError {
     },
 
     /// `promote_working` was asked to promote a band AHEAD of the artifact's
-    /// current session band `max(head_committed_band, 1)` (DL-73 ruling 2
-    /// session-band authority, extended to the promote door). A promote commits
+    /// current session band `max(head_committed_band, 1)` (the session-band
+    /// authority, extended to the promote door). A promote commits
     /// EXACTLY the session band; a band above it (`promote(100)` over head `1`)
     /// re-stamps ZERO working rows yet records a phantom `committed(N+1)` mapping
     /// that BRICKS the artifact (all later `max(head,1)+1` promotes fall below
@@ -841,7 +842,7 @@ pub enum SqliteError {
 
     /// A `git_hash` already recorded at a committed snapshot was re-offered for a
     /// DIFFERENT snapshot — the hash->ordinal mapping is INJECTIVE (write-once per
-    /// hash, DL-82(3)). Triggered by a net-no-op GDD session whose git leg reused
+    /// hash). Triggered by a net-no-op GDD session whose git leg reused
     /// HEAD's already-mapped hash; recording it would map ONE commit to TWO
     /// ordinals (non-injective, masks `as_of git_hash` first-match resolution).
     /// LOUD zero-write reject before the mapping INSERT. Mirrors
@@ -913,7 +914,7 @@ pub enum SqliteError {
     /// creating the index) was reached on a store whose embedding width was
     /// never set via
     /// [`SqliteStorage::configure_embedding_dim`](crate::SqliteStorage::configure_embedding_dim).
-    /// The dim is a required PARAMETER (dim-as-parameter ruling DL-88/89); there
+    /// The dim is a required PARAMETER; there
     /// is no default width to silently fall back to, so an unconfigured vector
     /// write/query is a loud caller bug rather than a guessed dimension. Reads
     /// through the `Storage::vector` capability probe never hit this (the probe
@@ -1159,7 +1160,7 @@ pub enum SqliteError {
     /// `SqliteStorage::upsert_node_embedding` was asked to write
     /// an embedding at a snapshot STRICTLY EARLIER than the identity's currently-
     /// open (HEAD) embedding row's `version_start` — a stale / out-of-order
-    /// writer (DL-92). The open row is NEWER than the incoming snapshot, so
+    /// writer. The open row is NEWER than the incoming snapshot, so
     /// overwriting it in place would let a late-arriving earlier-snapshot embed
     /// CLOBBER the newer HEAD vector. Forward-only: a strictly-earlier snapshot is
     /// a LOUD zero-write reject (the write txn is rolled back, never an in-place
@@ -1467,9 +1468,7 @@ pub struct SqliteStorage {
     /// The CONFIGURED vector width (components per embedding), or
     /// unset. Dim is a PARAMETER supplied via
     /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
-    /// schema creation — never a hardcoded constant (dim-as-parameter ruling
-    /// DL-88/89; the old hardcoded `vector`-module width constant of 8 is
-    /// gone). Unset =
+    /// schema creation — never a hardcoded constant. Unset =
     /// honestly vector-LESS: [`ensure_vector_schema`](Self::ensure_vector_schema)
     /// creates no `node_embeddings` table and [`Storage::vector`] probes `None`
     /// (Nebula seam — a caller tolerating vector-less adapters gets the truthful
@@ -2527,6 +2526,20 @@ impl Storage for SqliteStorage {
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
         SqliteStorage::graph_head(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    // Overrides the trait's draining default: one aggregate, no row body read.
+    async fn node_counts(&self, q: NodeQuery) -> Result<Vec<NodeKindCount>, StorageError> {
+        SqliteStorage::node_counts(self, q)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    // Overrides the trait's draining default: one aggregate, no row read whole.
+    async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, StorageError> {
+        SqliteStorage::edge_counts(self, q)
             .await
             .map_err(StorageError::from)
     }

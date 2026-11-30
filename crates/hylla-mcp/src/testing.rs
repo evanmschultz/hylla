@@ -1148,6 +1148,20 @@ impl Storage for Faulty {
         self.inner.graph_head(scope).await
     }
 
+    async fn node_counts(
+        &self,
+        q: NodeQuery,
+    ) -> Result<Vec<hylla_storage::NodeKindCount>, StorageError> {
+        self.inner.node_counts(q).await
+    }
+
+    async fn edge_counts(
+        &self,
+        q: EdgeQuery,
+    ) -> Result<Vec<hylla_storage::EdgeLabelCount>, StorageError> {
+        self.inner.edge_counts(q).await
+    }
+
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
         run_one_shot(&self.at_high_water).await;
         let pin = self.inner.high_water(scope).await;

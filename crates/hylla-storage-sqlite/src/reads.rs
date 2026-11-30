@@ -35,7 +35,9 @@ use hylla_model::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
 
-use hylla_storage::{BoardFormat, GraphHead, WorkReceiptRow, WorkingBandState};
+use hylla_storage::{
+    BoardFormat, EdgeLabelCount, GraphHead, NodeKindCount, WorkReceiptRow, WorkingBandState,
+};
 
 use crate::conn::Conn;
 use crate::cursor::{ResumeKey, ResumeKind};
@@ -431,6 +433,92 @@ impl SqliteStorage {
             .await
     }
 
+    /// Backs [`hylla_storage::Storage::node_counts`]: one `GROUP BY kind` over
+    /// the rows [`SqliteStorage::nodes`] selects for `q`, built from the same
+    /// [`node_predicates`], so the counts and the rows cannot drift. It reads
+    /// the kind and whether an enrichment is stored, never a row body, so it
+    /// counts no payload row.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] on a driver/transport failure;
+    /// [`SqliteError::CorruptRow`] for a NULL kind.
+    pub async fn node_counts(&self, q: NodeQuery) -> Result<Vec<NodeKindCount>, SqliteError> {
+        let (clauses, params) = node_predicates(&q);
+        let sql = format!(
+            "SELECT CAST(kind AS BLOB), COUNT(*), COUNT(enrichment_json) FROM nodes {} \
+             GROUP BY kind",
+            where_clause(&clauses)
+        );
+        self.conn
+            .with_read(move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut counts = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let kind = crate::text::blob_text(row, 0, "kind")?
+                        .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?;
+                    counts.push(NodeKindCount {
+                        kind,
+                        nodes: row_count(row.get(1)?)?,
+                        enriched: row_count(row.get(2)?)?,
+                    });
+                }
+                Ok(counts)
+            })
+            .await
+    }
+
+    /// Backs [`hylla_storage::Storage::edge_counts`]: one `GROUP BY` over the
+    /// rows [`SqliteStorage::edges`] selects for `q`, built from the same
+    /// [`edge_predicates`]. Each group's label is the one [`Edge::label`]
+    /// gives, so two groups naming one label and tier merge into one entry.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] on a driver/transport failure;
+    /// [`SqliteError::CorruptRow`] for a stored family or tier no writer makes.
+    pub async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, SqliteError> {
+        let (clauses, params) = edge_predicates(&q);
+        let sql = format!(
+            "SELECT edge_family, relation_kind, confidence_tier, COUNT(*) FROM edges {} \
+             GROUP BY edge_family, relation_kind, confidence_tier",
+            where_clause(&clauses)
+        );
+        self.conn
+            .with_read(move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut counts: Vec<EdgeLabelCount> = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let family: String = row.get(0)?;
+                    let relation_kind: String = row.get(1)?;
+                    let tier: String = row.get(2)?;
+                    let edges = row_count(row.get(3)?)?;
+                    let family = EdgeFamily::from_token(&family).ok_or_else(|| {
+                        SqliteError::CorruptRow(format!("unknown stored edge_family: {family:?}"))
+                    })?;
+                    // The empty string stands for no verb, as in `row_to_edge`.
+                    let label = if relation_kind.is_empty() {
+                        family.as_str().to_owned()
+                    } else {
+                        relation_kind
+                    };
+                    let confidence_tier = confidence_tier_from_str(&tier)?;
+                    match counts.iter_mut().find(|count| {
+                        count.label == label && count.confidence_tier == confidence_tier
+                    }) {
+                        Some(count) => count.edges += edges,
+                        None => counts.push(EdgeLabelCount {
+                            label,
+                            confidence_tier,
+                            edges,
+                        }),
+                    }
+                }
+                Ok(counts)
+            })
+            .await
+    }
+
     /// Backs [`hylla_storage::Storage::high_water`]: one aggregate per table
     /// over every row in `scope`, closed ones included, since a close with no
     /// successor is exactly the snapshot an open-window marker cannot see.
@@ -471,6 +559,12 @@ impl SqliteStorage {
         self.work_board_read_indexes
             .load(std::sync::atomic::Ordering::Acquire)
     }
+}
+
+/// A `COUNT` column as the `u64` the count types carry. SQLite never counts
+/// below zero, so a negative value is a fault, never a count.
+fn row_count(stored: i64) -> Result<u64, SqliteError> {
+    u64::try_from(stored).map_err(|_| SqliteError::CorruptRow(format!("a row count read {stored}")))
 }
 
 /// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window

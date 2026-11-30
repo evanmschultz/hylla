@@ -1529,6 +1529,30 @@ pub struct GraphHead {
     pub max_snapshot: i64,
 }
 
+/// The rows of one node kind a count read selected, and how many of them
+/// carry an enrichment. [`Storage::node_counts`] answers one per kind present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeKindCount {
+    /// The structural kind (e.g. `code.Function`).
+    pub kind: String,
+    /// Rows of this kind.
+    pub nodes: u64,
+    /// Rows of this kind whose enrichment is present.
+    pub enriched: u64,
+}
+
+/// The edge rows a count read selected that share one label and one
+/// confidence tier. [`Storage::edge_counts`] answers one per pair present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeLabelCount {
+    /// [`Edge::label`]: the relation verb when present, else the family token.
+    pub label: String,
+    /// The tier every counted edge carries.
+    pub confidence_tier: ConfidenceTier,
+    /// Rows with this label and tier.
+    pub edges: u64,
+}
+
 /// Receipt encoding understood by this version of the ingest pipeline.
 ///
 /// Storage carries receipt bytes opaquely, but records the version beside
@@ -3521,6 +3545,63 @@ pub trait Storage: Send + Sync {
     /// `graph_view` only when it moves, catching writes from ANY process
     /// sharing the db (which a process-lifetime `ingest_status` cannot).
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError>;
+
+    /// Counts the node rows `q` selects, the same rows [`Storage::nodes`]
+    /// streams, grouped by kind: one entry per kind present, in no promised
+    /// order.
+    ///
+    /// A count needs no row body. The DEFAULT counts [`Storage::nodes`], so
+    /// its answer cannot disagree with the rows; an adapter that can aggregate
+    /// overrides it and owes the same rows.
+    ///
+    /// # Errors
+    /// Whatever the read raises.
+    async fn node_counts(&self, q: NodeQuery) -> Result<Vec<NodeKindCount>, StorageError> {
+        use futures::TryStreamExt;
+        let mut by_kind: BTreeMap<String, NodeKindCount> = BTreeMap::new();
+        let mut nodes = self.nodes(q);
+        while let Some(node) = nodes.try_next().await? {
+            let kind = node.core.kind.to_string();
+            let count = by_kind.entry(kind.clone()).or_insert(NodeKindCount {
+                kind,
+                nodes: 0,
+                enriched: 0,
+            });
+            count.nodes += 1;
+            if node.enrichment.is_some() {
+                count.enriched += 1;
+            }
+        }
+        Ok(by_kind.into_values().collect())
+    }
+
+    /// Counts the edge rows `q` selects, the same rows [`Storage::edges`]
+    /// streams, grouped by label and confidence tier: one entry per pair
+    /// present, in no promised order.
+    ///
+    /// The DEFAULT counts [`Storage::edges`]; an adapter that can aggregate
+    /// overrides it and owes the same rows.
+    ///
+    /// # Errors
+    /// Whatever the read raises.
+    async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, StorageError> {
+        use futures::TryStreamExt;
+        let mut counts: Vec<EdgeLabelCount> = Vec::new();
+        let mut edges = self.edges(q);
+        while let Some(edge) = edges.try_next().await? {
+            match counts.iter_mut().find(|count| {
+                count.label == edge.label() && count.confidence_tier == edge.confidence_tier
+            }) {
+                Some(count) => count.edges += 1,
+                None => counts.push(EdgeLabelCount {
+                    label: edge.label().to_owned(),
+                    confidence_tier: edge.confidence_tier,
+                    edges: 1,
+                }),
+            }
+        }
+        Ok(counts)
+    }
 
     /// The greatest snapshot any node or edge row in `scope` opened OR closed
     /// at, closed history included, or `0` for a scope with no rows.
