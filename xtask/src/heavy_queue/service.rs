@@ -5267,6 +5267,11 @@ mod reconcile_tests;
 #[cfg(test)]
 mod claim_reply_tests;
 
+// Where a lane's notices go, by the owner its folder's branch has, over the admission tests'
+// harness.
+#[cfg(test)]
+mod lane_owner_tests;
+
 // A runner's spawn record and a cancelled end, over the admission tests' harness.
 #[cfg(test)]
 mod spawned_tests;

@@ -4,7 +4,8 @@
 //! `max_run_secs`, `waiting_limit_secs`, `open_files`, `run_env` and the operator tables
 //! (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is required and no other
 //! key is allowed. No lane is named here: a lane is known by its own worktree folder (see
-//! [`super::facts`]), and its notices go to `lane_notice_card`. A config that still holds the
+//! [`super::facts`]), and its notices go on `lane_notice_card`, to the lane's recorded owner or,
+//! with none, to the operators ([`Config::lane_assignments`]). A config that still holds the
 //! `[holders]` or `[notices.*]` tables is refused with one sentence that says to delete them.
 //! Every path is absolute with no `..` part: a relative path would mean a different place to each
 //! reader, so it is refused, never resolved. No path lies in a `.cargo`
@@ -16,7 +17,7 @@
 //! `cargo` program and the `PATH` folders may lie in a Cargo or rustup home, since such a run
 //! uses the operator's own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -235,8 +236,10 @@ impl Config {
             .unwrap_or(DEFAULT_GATE_MARKER_LIMIT_SECS)
     }
 
-    /// Where the notices of `name`'s runs go: an operator's `[operators]` assignment, or for a
-    /// lane, the session of the lane's own name on `lane_notice_card`.
+    /// Where the notices of `name`'s runs go: an operator's `[operators]` assignment, or for any
+    /// other name the session of that name on `lane_notice_card`. A lane's folder name is no
+    /// board session, so for a lane this stands only where no better address is known: see
+    /// [`Config::lane_assignments`].
     pub fn assignment(&self, name: &str) -> Assignment {
         self.operators
             .get(name)
@@ -245,6 +248,34 @@ impl Config {
                 session: name.to_string(),
                 card: self.lane_notice_card.clone(),
             })
+    }
+
+    /// Where the notices of a run of the lane in folder `folder` go, each on `lane_notice_card`:
+    /// to `owner`, the owner recorded for the folder's branch when the notice is written
+    /// ([`super::lane_owner`]); with none, to each operator's session once; with no operator
+    /// either, to the session of the folder's name, which no board session has, so such a notice
+    /// reaches no one.
+    pub fn lane_assignments(&self, folder: &str, owner: Option<String>) -> Vec<Assignment> {
+        let mut sessions: Vec<String> = match owner {
+            Some(owner) => vec![owner],
+            None => self
+                .operators
+                .values()
+                .map(|assignment| assignment.session.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        if sessions.is_empty() {
+            sessions.push(folder.to_string());
+        }
+        sessions
+            .into_iter()
+            .map(|session| Assignment {
+                session,
+                card: self.lane_notice_card.clone(),
+            })
+            .collect()
     }
 
     /// Checks the cargo program or a `PATH` folder. A sealed run uses no Cargo or rustup home, so

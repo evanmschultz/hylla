@@ -98,6 +98,10 @@ pub mod measured_slots;
 // Operator jobs: the config's job tables everywhere; the start and the end, which spawn through
 // the command runner's pieces, beside the macOS-only service.
 pub mod operator_job;
+// A lane's recorded owner, which the Unix-only outbox reads when it writes a notice of the
+// lane's run.
+#[cfg(unix)]
+pub mod lane_owner;
 // The outbox shares the store's owner-only, fsynced file writes.
 #[cfg(unix)]
 pub mod outbox;
