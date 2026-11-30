@@ -1,18 +1,18 @@
-//! An issuer that hands each configured holder's and operator's session one secret through an
-//! owner-only file.
+//! An issuer that hands each configured operator's session one secret through an owner-only file.
+//! A lane needs none: it is known by its own checkout.
 //!
-//! [`FileIssuer::create`] draws 32 random bytes for each holder and each operator in the config,
-//! writes them as hex to `<state_dir>/grants/<name>/credential`, and keeps only each secret's
-//! SHA-256 digest in memory, bound to that name's session and its notice card. An operator is bound
-//! to no worktree; its grant names the operator job kind, and only operator jobs take it. The
-//! client reads the file a session names in `HEAVY_CREDENTIAL_FILE` ([`read_credential_file`]).
+//! [`FileIssuer::create`] draws 32 random bytes for each operator in the config, writes them as hex
+//! to `<state_dir>/grants/<name>/credential`, and keeps only each secret's SHA-256 digest in
+//! memory, bound to that name's session and its notice card. An operator is bound to no worktree;
+//! its grant names the operator job kind, and only operator jobs take it. The client reads the file
+//! a session names in `HEAVY_CREDENTIAL_FILE` ([`read_credential_file`]).
 //! Dropping the issuer removes the grants folder on a clean exit. A service that is killed,
 //! crashes or aborts on a panic leaves the files behind; the next service's
 //! [`FileIssuer::create`] removes them first.
 //!
 //! What this guards, plainly: the folders are 0700 and each file 0600, so another user cannot read
-//! a secret. Every process of the service's own user can: it can read any holder's or operator's
-//! file and present it, and so start an operator job as that operator. This keeps honest agents
+//! a secret. Every process of the service's own user can: it can read any operator's file and
+//! present it, and so start an operator job as that operator. This keeps honest agents
 //! in order, each presenting its own secret; it is no defence against a hostile process of the
 //! same user.
 
@@ -22,7 +22,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 use super::config::{Assignment, Config};
@@ -30,22 +30,20 @@ use super::durable;
 use super::identity::{Credential, GrantRef, Issuer, Principal, Refused};
 use super::store::{private_dir, random_hex, sync_dir};
 
-/// The folder under the state folder that holds one folder per holder.
+/// The folder under the state folder that holds one folder per operator.
 pub const GRANTS_DIR: &str = "grants";
-/// The file in a holder's folder that holds its session's secret.
+/// The file in an operator's folder that holds its session's secret.
 pub const CREDENTIAL_FILE: &str = "credential";
 /// The longest credential file the client reads.
 pub const CREDENTIAL_MAX_BYTES: u64 = 256;
 /// The random bytes in one secret; the file holds them as lowercase hex.
 const SECRET_BYTES: usize = 32;
-/// The job a holder's grant names: the declared job the queue runs.
-const DECLARED_JOB: &str = "declared";
 /// The job an operator's grant names: the operator jobs its config lists it for.
 const OPERATOR_JOB: &str = "operator";
 /// The one text a credential this issuer did not issue is refused with.
 const NOT_ISSUED: &str = "the file issuer never issued it";
 
-/// One holder's grant: the digest of its secret and the principal it names.
+/// One operator's grant: the digest of its secret and the principal it names.
 struct Grant {
     digest: [u8; 32],
     principal: Principal,
@@ -61,11 +59,10 @@ pub struct FileIssuer {
 }
 
 impl FileIssuer {
-    /// Writes one new secret for each holder in `config.holders` and each operator in
-    /// `config.operators`, and returns the issuer that accepts them. A grants folder an earlier
-    /// service left is removed first, but only when it is a real folder owned by this user; a link
-    /// or anything else there is refused and left alone.
-    /// A failure part way removes what this call made.
+    /// Writes one new secret for each operator in `config.operators`, and returns the issuer that
+    /// accepts them. A grants folder an earlier service left is removed first, but only when it is
+    /// a real folder owned by this user; a link or anything else there is refused and left alone. A
+    /// failure part way removes what this call made.
     ///
     /// Call it only while this service holds its state folder's exclusive open (`owned::open`):
     /// a second issuer on the same folder removes the first one's secrets.
@@ -84,16 +81,8 @@ impl FileIssuer {
         let mut issuer = FileIssuer {
             grants_dir,
             made,
-            grants: Vec::with_capacity(config.holders.len() + config.operators.len()),
+            grants: Vec::with_capacity(config.operators.len()),
         };
-        for holder in config.holders.keys() {
-            let assignment = config
-                .notices
-                .get(holder)
-                .ok_or_else(|| anyhow!("the holder {holder:?} has no notice assignment"))?;
-            issuer.issue(holder, assignment, DECLARED_JOB)?;
-        }
-        // The config refuses a name that is both, so no operator's folder is a holder's.
         for (operator, assignment) in &config.operators {
             issuer.issue(operator, assignment, OPERATOR_JOB)?;
         }
@@ -126,12 +115,12 @@ impl FileIssuer {
         Ok(())
     }
 
-    /// The folder that holds every holder's and operator's folder.
+    /// The folder that holds every operator's folder.
     pub fn grants_dir(&self) -> &Path {
         &self.grants_dir
     }
 
-    /// The credential file of `holder`, a holder or an operator, the path its session's
+    /// The credential file of the operator `holder`, the path its session's
     /// `HEAVY_CREDENTIAL_FILE` names; `None` for a name this issuer wrote no secret for.
     pub fn credential_path(&self, holder: &str) -> Option<PathBuf> {
         self.grants
@@ -341,8 +330,25 @@ mod tests {
 
     const STATE_DIR: &str = r#"state_dir = "/Volumes/HyllaBuild/heavy-queue""#;
 
-    /// The test config, its state folder in `dir`; nothing here touches its other paths.
+    /// The test config with the operators `ada` and `bo`, its state folder in `dir`; nothing
+    /// here touches its other paths.
     fn config(dir: &TempDir) -> Config {
+        let mut config = lanes_only(dir);
+        config.run_env = crate::heavy_queue::config::RunEnv::Operator;
+        for name in ["ada", "bo"] {
+            config.operators.insert(
+                name.into(),
+                Assignment {
+                    session: format!("{name}-session"),
+                    card: format!("lane-{name}"),
+                },
+            );
+        }
+        config.checked().unwrap()
+    }
+
+    /// The test config with no operator, its state folder in `dir`.
+    fn lanes_only(dir: &TempDir) -> Config {
         let state = dir.path().join("state");
         assert!(
             GOOD.contains(STATE_DIR),
@@ -389,8 +395,8 @@ mod tests {
     fn create_with_real_syncs_flushes_each_secret_its_folder_the_grants_and_the_state() {
         let dir = TempDir::new().unwrap();
         let config = config(&dir);
-        let grants = (config.holders.len() + config.operators.len()) as u64;
-        assert!(grants > 0, "the config fixture names no holder");
+        let grants = config.operators.len() as u64;
+        assert!(grants > 0, "the config fixture names no operator");
         let _real = durable::real_syncs();
         let before = durable::counts();
         FileIssuer::create(&config).unwrap();
@@ -421,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_verifies_to_its_holders_principal() {
+    fn a_secret_verifies_to_its_operators_principal() {
         let dir = TempDir::new().unwrap();
         let issuer = FileIssuer::create(&config(&dir)).unwrap();
         assert_eq!(
@@ -433,7 +439,7 @@ mod tests {
                     assignment_id: "lane-ada.ada".into(),
                     assignee: "ada-session".into(),
                     generation: 0,
-                    job: "declared".into(),
+                    job: OPERATOR_JOB.into(),
                     card: "lane-ada".into(),
                 }),
             }
@@ -444,10 +450,20 @@ mod tests {
     }
 
     #[test]
+    fn only_operators_get_secret_files() {
+        let dir = TempDir::new().unwrap();
+        let issuer = FileIssuer::create(&lanes_only(&dir)).unwrap();
+        let made: Vec<_> = fs::read_dir(issuer.grants_dir()).unwrap().collect();
+        assert!(made.is_empty(), "a lane gets no secret: {made:?}");
+        for name in ["ada", "wt-ada"] {
+            assert_eq!(issuer.credential_path(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn an_operator_gets_a_secret_bound_to_no_worktree() {
         let dir = TempDir::new().unwrap();
         let mut config = config(&dir);
-        config.run_env = crate::heavy_queue::config::RunEnv::Operator;
         config.operators.insert(
             "orch".into(),
             Assignment {
