@@ -16,6 +16,8 @@ mod fixture;
 #[cfg(unix)]
 pub mod handover;
 pub mod ids;
+#[cfg(unix)]
+pub mod launch;
 pub mod modes;
 #[cfg(unix)]
 mod place;
