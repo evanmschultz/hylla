@@ -11163,18 +11163,29 @@ mod tests {
         )
         .await
         .expect("quote card");
-        let settings = hylla_settings::SettingsDb::open_in_memory().await.expect("settings");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
         settings
-            .setting_set("board.reply", &json!({"max_wire_bytes": BUDGET}))
+            .setting_set(
+                hylla_settings::BOARD_REPLY_KEY,
+                &json!({"max_wire_bytes": BUDGET}),
+            )
             .await
             .expect("reply settings");
-        let bound = server(Some(work), None).await.with_settings(settings);
+        let bound = server(Some(work), None)
+            .await
+            .with_settings(settings.clone());
         let (running, mut client) = crate::tests_session_end::serve_fixture(bound, 64 * 1024).await;
-        for (id, key) in [("before", CARD), ("oversize", LARGE), ("after", CARD)] {
-            client.send(&json!({
+        let read = |id: &str, key: &str| {
+            json!({
                 "jsonrpc": "2.0", "id": id, "method": "tools/call",
                 "params": {"name": "hylla_card_get", "arguments": {"card_id": key}}
-            })).await;
+            })
+        };
+        let mut card_frame = 0;
+        for (id, key) in [("before", CARD), ("oversize", LARGE), ("after", CARD)] {
+            client.send(&read(id, key)).await;
             let (bytes, reply) = client.frame().await.expect("card read answered");
             assert_eq!(reply["id"], id);
             assert!(bytes <= BUDGET, "{id}: {bytes} bytes exceeds {BUDGET}");
@@ -11187,12 +11198,59 @@ mod tests {
                 assert_eq!(details["field"], "body");
                 assert_eq!(details["max_wire_bytes"], BUDGET);
             } else {
-                let text = reply["result"]["content"][0]["text"].as_str().expect("card result");
+                let text = reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("card result");
                 let card: Value = serde_json::from_str(text).expect("card JSON");
                 assert_eq!(card["card_id"], CARD);
                 assert_eq!(card["body"], "card");
+                card_frame = bytes;
             }
         }
+
+        // The counted length is the frame's real length: a budget of exactly that many
+        // bytes serves it, and one byte less refuses it with that count.
+        for (id, budget, served) in [
+            ("exact", card_frame, true),
+            ("under", card_frame - 1, false),
+        ] {
+            settings
+                .setting_set(
+                    hylla_settings::BOARD_REPLY_KEY,
+                    &json!({"max_wire_bytes": budget}),
+                )
+                .await
+                .expect("reply settings");
+            client.send(&read(id, CARD)).await;
+            let (bytes, reply) = client.frame().await.expect("card read answered");
+            assert_eq!(reply["id"], id);
+            if served {
+                assert_eq!(bytes, budget, "{reply}");
+                assert!(reply.get("result").is_some(), "{reply}");
+            } else {
+                assert_eq!(
+                    reply["error"]["data"]["hylla_error"],
+                    "board-reply-too-large"
+                );
+                assert_eq!(reply["error"]["data"]["wire_bytes"], card_frame);
+            }
+        }
+
+        // A malformed row refuses the read and names the row.
+        settings
+            .setting_set(
+                hylla_settings::BOARD_REPLY_KEY,
+                &json!({"max_wire_byte": BUDGET}),
+            )
+            .await
+            .expect("raw write");
+        client.send(&read("malformed", CARD)).await;
+        let (_, reply) = client.frame().await.expect("card read answered");
+        let message = reply["error"]["message"].as_str().expect("error message");
+        assert!(
+            message.contains(hylla_settings::BOARD_REPLY_KEY),
+            "{message}"
+        );
         drop(client);
         running.waiting().await.expect("serve joined");
     }

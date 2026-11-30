@@ -1469,13 +1469,18 @@ impl HyllaServer {
         }
         let board_read = board_reply::read_name(request.name.as_ref());
         let id = context.id.clone();
+        let version = context.protocol_version();
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        let result = Self::route_call(tcc).await?;
+        let mut result = Self::route_call(tcc).await?;
         if let (Some(name), Some(settings)) = (board_read, self.settings.as_ref())
-            && let Some(policy) = settings.board_reply().await.map_err(|_| {
-                rmcp::ErrorData::internal_error("cannot read the board reply budget", None)
+            && let Some(policy) = settings.board_reply().await.map_err(|e| {
+                rmcp::ErrorData::internal_error(
+                    format!("cannot read the board reply budget: {e}"),
+                    None,
+                )
             })?
         {
+            board_reply::wire_shape(&mut result, version.as_ref());
             board_reply::check(name, &id, &result, policy.max_wire_bytes.get())?;
         }
         Ok(result)
