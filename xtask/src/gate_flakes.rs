@@ -1830,7 +1830,6 @@ fn run_playwright(
         .arg("--reporter=list,json")
         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", out)
         .env("XTASK_E2E_PAGE_SERVER_FAILURE", &failure)
-        .env_remove("XTASK_E2E_RUNNER_PID")
         .current_dir(&app);
     if rerun {
         c.env(E2E_PROTOCOL_CAPTURE.0, E2E_PROTOCOL_CAPTURE.1);

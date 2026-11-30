@@ -578,9 +578,40 @@ pub const RULES: &[Rule] = &[
         why: "the page-server exit and normal-teardown controls",
     },
     Rule {
+        pat: Pat::File("app/tests/page-server-watch.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "how the browser tier's runner stops when its page server fails",
+    },
+    Rule {
         pat: Pat::File("app/tests/owned-process.ts"),
-        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
         why: "the Playwright setup process owner",
+    },
+    Rule {
+        pat: Pat::File("app/tests/owned-child.mjs"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "the wrapper that ends an owned process's group for the Playwright setup",
+    },
+    Rule {
+        pat: Pat::Under("app/tests/fixtures/owned-child/"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "the owned-child wrapper's controls",
     },
     Rule {
         pat: Pat::File("app/tests/nested-runner.ts"),
@@ -4430,6 +4461,7 @@ GATE_FLAKES=/owned/flakes
         let pkgs = real();
         for file in [
             "app/tests/page-server.mjs",
+            "app/tests/page-server-watch.ts",
             "app/tests/fixtures/page-server-exit/server.mjs",
         ] {
             let plan = of(&pkgs, &[file]);
@@ -4466,6 +4498,8 @@ GATE_FLAKES=/owned/flakes
         for file in [
             "app/tests/vite-warm-entry.ts",
             "app/tests/owned-process.ts",
+            "app/tests/owned-child.mjs",
+            "app/tests/fixtures/owned-child/parent.mjs",
             "app/tests/nested-runner.ts",
             "app/tests/fixtures/vite-warm-entry/nested-failure.config.ts",
             "app/tests/fixtures/vite-warm-entry/controls.config.ts",
