@@ -1,5 +1,6 @@
 #!/bin/bash
-# Installs a new stable Hylla on this Mac: waits for the person to quit the running app, backs up
+# Installs a new stable Hylla on this Mac: asks the running app to save and quit and waits for it
+# to go (when the ask cannot be made, it waits for the person to quit the app), backs up
 # its data, swaps in the new app and command-line program, and reopens Hylla in the background.
 # After a passed swap it removes the old app and program. Then it checks, read-only, the live
 # databases the new app opened (LIVE CHECK below). Only when every check passes does it remove the
@@ -48,8 +49,9 @@
 #
 # SAFETY RULES THIS SCRIPT KEEPS:
 #   - It signals no process but one of its own: the live check arms an alarm in each sqlite3
-#     child it starts, which stops that child when the checks' time runs out. Only the person quits
-#     the app; the session daemon is never touched. An unknown process state reads as "still
+#     child it starts, which stops that child when the checks' time runs out. The app quits
+#     itself when this script asks it to, or the person quits it; the session daemon is never
+#     touched. An unknown process state reads as "still
 #     running".
 #   - Nothing is swapped before every database is backed up and its copy passes an integrity
 #     check and, when it has the text index `nodes_fts`, that index's own check.
