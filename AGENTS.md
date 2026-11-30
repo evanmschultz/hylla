@@ -331,8 +331,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   builders' branches. (Developer, 2026-11-23, answer B on card
   answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
 - Land through a pull request. The local gate passes on the exact commit
-  (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI is off by the
-  developer's ruling, so the local gate stands alone.
+  (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI runs only the
+  format check and the dependency scans and holds no merge, so the local gate stands alone.
 - Two changes need no gate round: docs or rules only, and the install script alone
   (`scripts/stable-install.sh` and its test file). Each lands by its own pull request. The install
   script's own tests run first, and a verifier reads it. (Developer, 2026-11-21.)

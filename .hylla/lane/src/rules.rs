@@ -13,6 +13,9 @@ pub enum Cmd {
     Own,
     Sync,
     Release,
+    Land,
+    /// `commit --conclude-merge`: finishing a merge is orch work, unlike a builder's commit.
+    ConcludeMerge,
 }
 
 impl Cmd {
@@ -24,6 +27,8 @@ impl Cmd {
             Self::Own => "own",
             Self::Sync => "sync",
             Self::Release => "release",
+            Self::Land => "land",
+            Self::ConcludeMerge => "commit --conclude-merge",
         }
     }
 }
@@ -45,7 +50,7 @@ pub fn decide(name: &SessionName, cmd: Cmd, owner: Option<&str>) -> Result<(), R
             }),
             None => Err(Refusal::NoOwner),
         },
-        Cmd::Cut | Cmd::Own | Cmd::Sync | Cmd::Release => {
+        Cmd::Cut | Cmd::Own | Cmd::Sync | Cmd::Release | Cmd::Land | Cmd::ConcludeMerge => {
             Err(Refusal::OrchOnly { cmd: cmd.word() })
         }
     }
@@ -91,6 +96,18 @@ pub enum Refusal {
     #[error("{path} is in the middle of a {op}; finish or abort it first.")]
     Busy { path: Utf8PathBuf, op: &'static str },
     #[error(
+        "{path} is in the middle of a merge; an orch finishes it with lane commit --conclude-merge, or aborts it with git merge --abort."
+    )]
+    MergeInProgress { path: Utf8PathBuf },
+    #[error(
+        "No merge is in progress in {path}; lane commit --conclude-merge only finishes a merge that lane sync --keep-conflict left."
+    )]
+    NoMerge { path: Utf8PathBuf },
+    #[error(
+        "Conflicts are still unresolved in {paths}; resolve each file, stage it with git add, then run lane commit --conclude-merge again."
+    )]
+    Unmerged { paths: String },
+    #[error(
         "Worktrunk hooks are {state}; ask the developer to approve them with wt config approvals add."
     )]
     Unapproved { state: String },
@@ -110,6 +127,42 @@ pub enum Refusal {
     NotALane { path: String },
     #[error("{path} holds commits no branch reaches; give them a branch first.")]
     Unreachable { path: Utf8PathBuf },
+    #[error(
+        "{head} has no gate proof ({reason}); prove this exact commit, then run lane land again."
+    )]
+    NoGateProof { head: String, reason: String },
+    #[error(
+        "{head} is not docs or rules only ({reason}); land it after a gate round, without --docs-only."
+    )]
+    NotDocsOnly { head: String, reason: String },
+    #[error(
+        "origin's {branch} holds commits this lane does not; bring them in or pick a new branch, and never force a push."
+    )]
+    RemoteDiverged { branch: String },
+    #[error(
+        "Pull request #{number} targets {base}, not main; retarget or close it on GitHub, then run lane land again."
+    )]
+    PrNotMain { number: u64, base: String },
+    #[error(
+        "Pull request #{number} shows head {shown}; wait until GitHub shows this lane's HEAD, then run lane land again."
+    )]
+    PrHeadMoved { number: u64, shown: String },
+    #[error(
+        "Pull request #{number} for this commit was closed; reopen it on GitHub if it should land, then run lane land again."
+    )]
+    PrClosed { number: u64 },
+    #[error(
+        "{count} open pull requests come from {branch}; close all but one on GitHub, then run lane land again."
+    )]
+    PrSeveral { branch: String, count: usize },
+    #[error(
+        "origin/main moved during the proof, or GitHub shows another tip of main than the one just proven; run lane land again."
+    )]
+    BaseMoved,
+    #[error(
+        "The main checkout {why}; it runs the proof, so put it on main at or behind origin/main with no tracked change and no untracked file under xtask, .hylla/launcher, crates or .cargo, then run lane land again."
+    )]
+    MainNotReady { why: String },
 }
 
 impl Refusal {
@@ -133,6 +186,9 @@ impl Refusal {
             Self::BadPath { .. } => "BadPath",
             Self::Dirty { .. } => "Dirty",
             Self::Busy { .. } => "Busy",
+            Self::MergeInProgress { .. } => "MergeInProgress",
+            Self::NoMerge { .. } => "NoMerge",
+            Self::Unmerged { .. } => "Unmerged",
             Self::Unapproved { .. } => "Unapproved",
             Self::GateOrMain => "GateOrMain",
             Self::InUse { .. } => "InUse",
@@ -141,6 +197,15 @@ impl Refusal {
             Self::BranchElsewhere { .. } => "BranchElsewhere",
             Self::NotALane { .. } => "NotALane",
             Self::Unreachable { .. } => "Unreachable",
+            Self::NoGateProof { .. } => "NoGateProof",
+            Self::NotDocsOnly { .. } => "NotDocsOnly",
+            Self::RemoteDiverged { .. } => "RemoteDiverged",
+            Self::PrNotMain { .. } => "PrNotMain",
+            Self::PrHeadMoved { .. } => "PrHeadMoved",
+            Self::PrClosed { .. } => "PrClosed",
+            Self::PrSeveral { .. } => "PrSeveral",
+            Self::BaseMoved => "BaseMoved",
+            Self::MainNotReady { .. } => "MainNotReady",
         }
     }
 }
@@ -153,14 +218,23 @@ mod tests {
         SessionName::parse(s).expect("name")
     }
 
-    const ORCH_ONLY: [Cmd; 4] = [Cmd::Cut, Cmd::Own, Cmd::Sync, Cmd::Release];
-    const ALL: [Cmd; 6] = [
+    const ORCH_ONLY: [Cmd; 6] = [
+        Cmd::Cut,
+        Cmd::Own,
+        Cmd::Sync,
+        Cmd::Release,
+        Cmd::Land,
+        Cmd::ConcludeMerge,
+    ];
+    const ALL: [Cmd; 8] = [
         Cmd::Status,
         Cmd::Commit,
         Cmd::Cut,
         Cmd::Own,
         Cmd::Sync,
         Cmd::Release,
+        Cmd::Land,
+        Cmd::ConcludeMerge,
     ];
 
     #[test]
@@ -234,6 +308,9 @@ mod tests {
                 path: "/a".into(),
                 op: "merge",
             },
+            Refusal::MergeInProgress { path: "/a".into() },
+            Refusal::NoMerge { path: "/a".into() },
+            Refusal::Unmerged { paths: "a".into() },
             Refusal::Unapproved { state: "x".into() },
             Refusal::GateOrMain,
             Refusal::InUse { path: "/a".into() },
@@ -248,6 +325,30 @@ mod tests {
             },
             Refusal::NotALane { path: "a".into() },
             Refusal::Unreachable { path: "/a".into() },
+            Refusal::NoGateProof {
+                head: "h".into(),
+                reason: "r".into(),
+            },
+            Refusal::NotDocsOnly {
+                head: "h".into(),
+                reason: "r".into(),
+            },
+            Refusal::RemoteDiverged { branch: "a".into() },
+            Refusal::PrNotMain {
+                number: 1,
+                base: "b".into(),
+            },
+            Refusal::PrHeadMoved {
+                number: 1,
+                shown: "h".into(),
+            },
+            Refusal::PrClosed { number: 1 },
+            Refusal::PrSeveral {
+                branch: "a".into(),
+                count: 2,
+            },
+            Refusal::BaseMoved,
+            Refusal::MainNotReady { why: "w".into() },
         ]
     }
 

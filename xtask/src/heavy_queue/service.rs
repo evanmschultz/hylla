@@ -167,6 +167,8 @@ mod leftovers;
 mod lost_slots;
 mod operator;
 mod operator_act;
+mod quit;
+use quit::{QUIT_DRAINING, QUIT_FORCED, Quit};
 mod requester_text;
 
 /// The socket, inside `state_dir`.
@@ -1039,10 +1041,10 @@ impl Service {
         match fs::remove_file(&self.socket) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => eprintln!(
+            Err(e) => warn(format_args!(
                 "heavy: cannot remove the socket {}: {e}",
                 self.socket.display()
-            ),
+            )),
         }
     }
 }
@@ -1301,6 +1303,8 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             generation: 0,
             unrecorded: HashMap::new(),
             waiters: 0,
+            sending: 0,
+            quit: Quit::Serving,
             broken_seen,
             operator: recovered_job,
             job_thread: None,
@@ -1572,6 +1576,25 @@ fn audit_bound_failed(audit: &Audit, id: RunId, why: &str) {
             "error": cut_to(why, AUDIT_DETAIL_MAX),
         }),
     );
+}
+
+/// Writes `line` to the service's standard error and drops a write that fails: the service
+/// outlives a terminal that went away, and `eprintln!` panics there.
+fn warn(line: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
+/// Why run `id`, taken out of the queue when `what` happened, keeps its claim: a head left
+/// admitting may have taken its slot's lock before its record held the line, and no recorded
+/// proof can free it. None for a run that is not admitting, which took no lock.
+fn admitting_claim(inner: &Inner, id: RunId, what: &str) -> Option<String> {
+    match inner.store.meta(id) {
+        Ok(Some(meta)) if meta.state == State::Admitting => Some(format!(
+            "{what} while {id} was admitting; a lock of {id} may be left in place, so the claim \
+             is held; no proof exists to free it"
+        )),
+        _ => None,
+    }
 }
 
 /// Starts the scheduler thread.
@@ -1936,6 +1959,10 @@ struct Inner {
     /// back from the next start's recovery as a leftover with that claim.
     unrecorded: HashMap<RunId, Unrecorded>,
     waiters: usize,
+    /// The waits whose end line is being sent, so a quit does not end the process over one.
+    sending: usize,
+    /// Whether the service serves, drains or forces its stop.
+    quit: Quit,
     /// The broken notices files already reported to the audit log.
     broken_seen: HashSet<PathBuf>,
     /// The operator job that waits to start, runs, or whose hold is kept past its end; while it is
@@ -2278,15 +2305,7 @@ impl Shared {
         let reason = format!("{SCHEDULER_DOWN}: {why}");
         inner.hold = None;
         while let Some(id) = inner.pop_head() {
-            // A head stopped mid-admission may have taken its slot's lock before meta recorded
-            // the line, so its end keeps the claim, with why; no recorded proof can free it.
-            let held = match inner.store.meta(id) {
-                Ok(Some(meta)) if meta.state == State::Admitting => Some(format!(
-                    "the scheduler stopped while {id} was admitting; a lock of {id} may be left \
-                     in place, so the claim is held; no proof exists to free it"
-                )),
-                _ => None,
-            };
+            let held = admitting_claim(inner, id, "the scheduler stopped");
             self.cancel_queued(inner, id, &reason, held);
         }
         if let Some(id) = operator::pending_job(inner) {
@@ -2526,6 +2545,10 @@ impl Shared {
         // scheduler; after the key lookup, so a reconnecting client still gets its own run back.
         if let Some(down) = self.scheduler_down() {
             return Ok(self.deny(&fields, down));
+        }
+        // Under the same lock the drain begins under, so no run queues behind it.
+        if !inner.quit.serving() {
+            return Ok(self.deny(&fields, QUIT_DRAINING.into()));
         }
         // Before the run lookup, which reads every record too, so claims unread past their limit
         // deny with the fixed text rather than the store's error.
@@ -2899,6 +2922,9 @@ impl Shared {
             queued,
             generation,
         } = read;
+        if !inner.quit.serving() {
+            return Admission::Idle;
+        }
         {
             // One step under the start mark's lock: a stop that sets the flag unlocked and then
             // reads the mark either finds this run marked or was seen by this check.
@@ -3539,6 +3565,10 @@ impl Shared {
             Outcome::Exit(0) => (State::Ok, Some(0), None),
             Outcome::Exit(code) => (State::Failed, Some(code), None),
             Outcome::Failed(reason) => (State::Failed, None, Some(reason)),
+            // A cancel the force quit asked for says so, since its requester reads only this.
+            Outcome::Cancelled(code, CANCELLED) if inner.quit.forced(id) => {
+                (State::Cancelled, code, Some(QUIT_FORCED.to_string()))
+            }
             Outcome::Cancelled(code, why) => (State::Cancelled, code, Some(why.to_string())),
         };
         let held = match &slot_end {
@@ -3936,15 +3966,22 @@ impl Shared {
                 .0;
         };
         inner.waiters -= 1;
+        // Counted until the line is out, so a quit waits for it.
+        inner.sending += 1;
         drop(inner);
-        let reply = match reply {
-            Some(reply @ Reply::Denied { .. }) => reply,
-            Some(reply) => self
-                .reauthorize("wait", from, principal, conn)
-                .map_or_else(|denied| denied, |()| reply),
-            None => return Err(io::Error::other("the wait ended without an end line")),
+        let sent = match reply {
+            Some(reply @ Reply::Denied { .. }) => conn.send(&reply),
+            Some(reply) => {
+                let reply = self
+                    .reauthorize("wait", from, principal, conn)
+                    .map_or_else(|denied| denied, |()| reply);
+                conn.send(&reply)
+            }
+            None => Err(io::Error::other("the wait ended without an end line")),
         };
-        conn.send(&reply)
+        self.lock().sending -= 1;
+        self.changed.notify_all();
+        sent
     }
 
     /// Ends run `id`, which `principal`'s session submitted and which is still queued, cancelled
@@ -5028,10 +5065,10 @@ impl Audit {
         bytes.push(b'\n');
         let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = self.append(&bytes) {
-            eprintln!(
+            warn(format_args!(
                 "heavy: cannot write the audit log {}: {e}",
                 self.path.display()
-            );
+            ));
         }
     }
 
@@ -5288,6 +5325,11 @@ mod lost_slots_tests;
 // One table of every state this service's code can leave at a restart, each walked and bounded.
 #[cfg(test)]
 mod restart_state_tests;
+
+// Quit with drain and force quit, over the admission tests' harness and the operator job tests'
+// setups.
+#[cfg(test)]
+mod quit_tests;
 
 #[cfg(test)]
 mod tests {

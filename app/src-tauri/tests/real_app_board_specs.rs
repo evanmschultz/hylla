@@ -452,8 +452,8 @@ async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
 /// `real_app_quit_at_once_keeps_a_draft_box_on_this_device`. Declared skip:
 /// turn back on and fix once the feature is built; card
 /// quitflush-webkit-localstorage-flush-2026-11-09. The real-app tier runs
-/// ignored tests on purpose, so `GATE_REALAPP_FILTER` in
-/// `docs/constitution/gate.md` leaves it out by name as well.
+/// ignored tests on purpose, so `REAL_APP_FILTER` in
+/// `xtask/src/gate_map.rs` leaves it out by name as well.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "turn back on and fix once the feature is built; card quitflush-webkit-localstorage-flush-2026-11-09"]

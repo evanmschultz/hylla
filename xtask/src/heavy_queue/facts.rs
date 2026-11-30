@@ -220,6 +220,7 @@ use super::request::{
     UNREADABLE_ENTRY_MAX, cut_to, own_build_folder, toml_jobs,
 };
 use super::service::{FactsReader, effective_uid};
+use crate::tauri_crates::{TAURI_MANIFESTS, sibling_target_dir};
 
 /// The gate checkout's marker, relative to a checkout. The binary's `gate_checkout::MARKER` names
 /// the same file; this library cannot reach the binary's modules.
@@ -542,48 +543,55 @@ impl GitFactsReader {
             Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env))
                 .map_err(|why| outside(&mut unreadable, why)),
         };
-        let (gate_marked, build_folder, build_folder_is_dir, config_jobs) = match authorized {
-            None => (false, None, false, Err(NO_WORKTREE.to_string())),
-            Some(root) => {
-                // `root` is the requester's bound checkout, so `own_held` is its handle.
-                let checkout = Root::checkout(root).held_by(own_held.as_deref());
-                // The gate mark decides whether the checkout is a lane at all.
-                let gate_marked = gate_mark(checkout).unwrap_or_else(|why| {
-                    unreadable.push(why);
-                    identity_unreadable = true;
-                    true
-                });
-                let chain = build_table(checkout).and_then(|(from, build)| {
-                    let folder = target_dir(root, &from, &build)?;
-                    Ok((folder, from, build))
-                });
-                match chain {
-                    // No folder is proven, so the reason goes where the check reports it.
-                    Err(why) => (gate_marked, None, false, Err(why)),
-                    Ok((folder, from, build)) => {
-                        let own = own_build_folder(&config.disk, root);
-                        let (folder, is_dir) =
-                            folder_state(folder, own.as_deref(), &config.disk, &mut unreadable);
-                        let jobs = jobs_cap(from, &build).and_then(|cap| {
-                            let job = job.as_ref().map_err(Clone::clone)?;
-                            check_outer_configs(checkout, &job.cwd)?;
-                            match config.run_env {
-                                RunEnv::Sealed => {
-                                    check_owned_cargo_home(&job.home)
-                                        .map_err(|why| outside(&mut unreadable, why))?;
+        let (gate_marked, build_folder, build_folder_is_dir, tauri_crates, config_jobs) =
+            match authorized {
+                None => (false, None, false, Vec::new(), Err(NO_WORKTREE.to_string())),
+                Some(root) => {
+                    // `root` is the requester's bound checkout, so `own_held` is its handle.
+                    let checkout = Root::checkout(root).held_by(own_held.as_deref());
+                    let tauri = tauri_crates(
+                        checkout,
+                        root,
+                        own_build_folder(&config.disk, root).as_deref(),
+                        &config.disk,
+                    );
+                    // The gate mark decides whether the checkout is a lane at all.
+                    let gate_marked = gate_mark(checkout).unwrap_or_else(|why| {
+                        unreadable.push(why);
+                        identity_unreadable = true;
+                        true
+                    });
+                    let chain = build_table(checkout).and_then(|(from, build)| {
+                        let folder = target_dir(root, &from, &build)?;
+                        Ok((folder, from, build))
+                    });
+                    match chain {
+                        // No folder is proven, so the reason goes where the check reports it.
+                        Err(why) => (gate_marked, None, false, tauri, Err(why)),
+                        Ok((folder, from, build)) => {
+                            let own = own_build_folder(&config.disk, root);
+                            let (folder, is_dir) =
+                                folder_state(folder, own.as_deref(), &config.disk, &mut unreadable);
+                            let jobs = jobs_cap(from, &build).and_then(|cap| {
+                                let job = job.as_ref().map_err(Clone::clone)?;
+                                check_outer_configs(checkout, &job.cwd)?;
+                                match config.run_env {
+                                    RunEnv::Sealed => {
+                                        check_owned_cargo_home(&job.home)
+                                            .map_err(|why| outside(&mut unreadable, why))?;
+                                    }
+                                    RunEnv::Operator => {
+                                        check_operator_cargo_home(job, &mut unreadable)?;
+                                    }
                                 }
-                                RunEnv::Operator => {
-                                    check_operator_cargo_home(job, &mut unreadable)?;
-                                }
-                            }
-                            check_toolchain(&main_checkout, checkout, &mut unreadable)?;
-                            Ok(cap)
-                        });
-                        (gate_marked, Some(folder), is_dir, jobs)
+                                check_toolchain(&main_checkout, checkout, &mut unreadable)?;
+                                Ok(cap)
+                            });
+                            (gate_marked, Some(folder), is_dir, tauri, jobs)
+                        }
                     }
                 }
-            }
-        };
+            };
         // Last, after every run input was read from the retained handle: the folder that handle
         // holds must still stand at the checkout's canonical path, and still be what its name there
         // names.
@@ -611,6 +619,7 @@ impl GitFactsReader {
             gate_marked,
             build_folder,
             build_folder_is_dir,
+            tauri_crates,
             config_jobs,
             unreadable,
             identity_unreadable,
@@ -2955,6 +2964,69 @@ fn folder_state(
             ));
             (own.to_path_buf(), false)
         }
+    }
+}
+
+/// Each Tauri crate of [`TAURI_MANIFESTS`] as [`Facts::tauri_crates`] holds it, read from the
+/// checkout `root` through `checkout` and from the build volume `disk`.
+///
+/// Every name on the way to the manifest is looked at and never followed ([`kind_inside`]): a
+/// link there could lead the run's build script, which writes into the crate's folder, into
+/// another tree. The folder beside `own`, this worktree's own build folder, is looked at the same
+/// way ([`look_inside`]): a link there could lead the build anywhere. A reason names only the
+/// checkout's own paths, never the volume's.
+fn tauri_crates(
+    checkout: Root<'_>,
+    root: &Path,
+    own: Option<&Path>,
+    disk: &Path,
+) -> Vec<(&'static str, Result<(), String>)> {
+    TAURI_MANIFESTS
+        .iter()
+        .map(|(manifest, suffix)| {
+            let state = tauri_manifest_state(checkout, root, manifest).and_then(|()| {
+                let own = own.ok_or_else(|| "the checkout has no folder name".to_string())?;
+                tauri_sibling_state(&sibling_target_dir(own.into(), suffix), disk, manifest)
+            });
+            (*manifest, state)
+        })
+        .collect()
+}
+
+/// `Ok` when each folder on the way to `manifest` is a real folder and the manifest a real file.
+fn tauri_manifest_state(checkout: Root<'_>, root: &Path, manifest: &str) -> Result<(), String> {
+    let names: Vec<&str> = manifest.split('/').collect();
+    for at in 1..=names.len() {
+        let shown = names[..at].join("/");
+        let last = at == names.len();
+        let found = match kind_inside(&root.join(&shown), checkout) {
+            Ok(found) => found,
+            Err(_) => return Err(format!("{shown} in the checkout cannot be read")),
+        };
+        match (found, last) {
+            (Some(Kind::Folder), false) | (Some(Kind::File), true) => {}
+            (Some(Kind::Link), _) => return Err(format!("{shown} in the checkout is a link")),
+            (None, _) => return Err(format!("{shown} in the checkout is missing")),
+            (Some(_), false) => return Err(format!("{shown} in the checkout is not a folder")),
+            (Some(_), true) => return Err(format!("{shown} in the checkout is not a file")),
+        }
+    }
+    Ok(())
+}
+
+/// `Ok` when `sibling` on the build volume `disk` is absent, so cargo makes it, or a real folder.
+fn tauri_sibling_state(sibling: &Path, disk: &Path, manifest: &str) -> Result<(), String> {
+    let unfit =
+        || format!("the build folder beside this worktree's own for {manifest} is not a folder");
+    let found = look_inside(sibling, Root::build_volume(disk), |_, last| {
+        Ok(matches!(last, None | Some((_, libc::S_IFDIR))))
+    });
+    match found {
+        Ok(None) | Ok(Some(true)) => Ok(()),
+        Ok(Some(false)) => Err(unfit()),
+        Err(_) => Err(format!(
+            "the build folder beside this worktree's own for {manifest} cannot be read"
+        )),
     }
 }
 
@@ -6874,5 +6946,117 @@ mod tests {
             let err = kind(name).unwrap_err();
             assert_eq!(err.to_string(), OUTSIDE, "{name}");
         }
+    }
+
+    /// ada's lane with both Tauri crates' manifests, each a real file in real folders.
+    fn tauri_lane(t: &mut Tree) -> PathBuf {
+        let ada = t.lane("ada");
+        for (manifest, _) in TAURI_MANIFESTS {
+            let path = ada.join(manifest);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "[package]\n").unwrap();
+        }
+        ada
+    }
+
+    const APP: &str = "app/src-tauri/Cargo.toml";
+    const MOBILE: &str = "mobile/src-tauri/Cargo.toml";
+
+    fn tauri_state(facts: &Facts, manifest: &str) -> Result<(), String> {
+        facts
+            .tauri_crates
+            .iter()
+            .find(|(m, _)| *m == manifest)
+            .map(|(_, state)| state.clone())
+            .unwrap_or_else(|| panic!("{manifest} was not read: {:?}", facts.tauri_crates))
+    }
+
+    #[test]
+    fn a_lanes_tauri_crates_are_fit_when_real_and_their_sibling_is_absent_or_a_folder() {
+        let mut t = tree();
+        let ada = tauri_lane(&mut t);
+        let facts = t.read("ada", &ada);
+        assert_eq!(facts.tauri_crates.len(), TAURI_MANIFESTS.len());
+        assert!(
+            facts.tauri_crates.iter().all(|(_, state)| state.is_ok()),
+            "{:?}",
+            facts.tauri_crates
+        );
+        let sibling = t.disk.join("hylla-build-wt-ada-tauri");
+        fs::create_dir(&sibling).unwrap();
+        assert_eq!(tauri_state(&t.read("ada", &ada), APP), Ok(()));
+        // The run the reader found fit builds in that sibling.
+        let request = Request {
+            argv: ["cargo", "build", "--locked", "--manifest-path", APP]
+                .map(String::from)
+                .to_vec(),
+            ..request_for("ada", &ada)
+        };
+        let mut facts = t.reader().read(&t.config, &request);
+        facts.dependency_inputs = Ok(());
+        let admitted = request::check(&t.config, &request, &facts).unwrap();
+        assert_eq!(
+            admitted.env[request::TARGET_DIR_ENV],
+            sibling.display().to_string()
+        );
+        assert_eq!(admitted.cwd, ada);
+    }
+
+    #[test]
+    fn a_link_at_a_tauri_crates_manifest_or_its_folders_makes_that_crate_unfit() {
+        for at in ["app", "app/src-tauri", APP] {
+            let mut t = tree();
+            let ada = tauri_lane(&mut t);
+            // What stood there moves inside the lane, and a link to it takes its place.
+            let moved = ada.join("moved");
+            fs::rename(ada.join(at), &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, ada.join(at)).unwrap();
+            let facts = t.read("ada", &ada);
+            assert_eq!(
+                tauri_state(&facts, APP),
+                Err(format!("{at} in the checkout is a link")),
+                "{at}"
+            );
+            assert_eq!(tauri_state(&facts, MOBILE), Ok(()), "{at}");
+            assert!(facts.unreadable.is_empty(), "{at}: {:?}", facts.unreadable);
+        }
+    }
+
+    #[test]
+    fn a_missing_manifest_or_a_folder_in_its_place_makes_that_crate_unfit() {
+        let mut t = tree();
+        let ada = tauri_lane(&mut t);
+        fs::remove_file(ada.join(APP)).unwrap();
+        assert_eq!(
+            tauri_state(&t.read("ada", &ada), APP),
+            Err(format!("{APP} in the checkout is missing"))
+        );
+        fs::create_dir(ada.join(APP)).unwrap();
+        assert_eq!(
+            tauri_state(&t.read("ada", &ada), APP),
+            Err(format!("{APP} in the checkout is not a file"))
+        );
+    }
+
+    #[test]
+    fn a_tauri_sibling_that_is_a_link_or_a_file_makes_that_crate_unfit() {
+        let mut t = tree();
+        let ada = tauri_lane(&mut t);
+        let sibling = t.disk.join("hylla-build-wt-ada-tauri");
+        let elsewhere = t.disk.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let unfit = Err(format!(
+            "the build folder beside this worktree's own for {APP} is not a folder"
+        ));
+        for target in [elsewhere.clone(), t.folder("ada"), PathBuf::from("gone")] {
+            std::os::unix::fs::symlink(&target, &sibling).unwrap();
+            let facts = t.read("ada", &ada);
+            fs::remove_file(&sibling).unwrap();
+            assert_eq!(tauri_state(&facts, APP), unfit, "{target:?}");
+            assert_eq!(tauri_state(&facts, MOBILE), Ok(()), "{target:?}");
+            assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        }
+        fs::write(&sibling, "").unwrap();
+        assert_eq!(tauri_state(&t.read("ada", &ada), APP), unfit);
     }
 }

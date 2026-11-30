@@ -298,6 +298,8 @@ impl FactsReader for FakeFacts {
             gate_marked: false,
             build_folder,
             build_folder_is_dir,
+            // No Tauri crate is read, so a Tauri run is denied.
+            tauri_crates: Vec::new(),
             config_jobs: Ok(JobsCap {
                 jobs: 6,
                 from: PathBuf::from(".hylla/cargo-build.toml"),

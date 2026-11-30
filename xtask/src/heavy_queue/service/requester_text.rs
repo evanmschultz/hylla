@@ -14,8 +14,8 @@
 
 use super::{
     ADMISSION_FAILED, ALL_SLOTS_LOST, CANCELLED, CANCELLED_BY_OPERATOR, CANCELLED_QUEUED,
-    DISPATCH_REFUSED, DROPPED, END_UNRECORDED, LOST_START, OVER_BOUND, SCHEDULER_DOWN,
-    SPAWN_NOT_ATTEMPTED, START_FAILED,
+    DISPATCH_REFUSED, DROPPED, END_UNRECORDED, LOST_START, OVER_BOUND, QUIT_DRAINING, QUIT_FORCED,
+    SCHEDULER_DOWN, SPAWN_NOT_ATTEMPTED, START_FAILED,
     lost_slots::{CLAIMS_UNREAD, OTHERS_PAST_LIMIT, OTHERS_PAST_LIMIT_HELD},
 };
 use crate::heavy_queue::command_runner;
@@ -31,7 +31,7 @@ use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 pub(super) const DETAIL: &str = "the operator's audit log has the detail";
 
 /// Every reason the service stores that is a whole fixed text.
-const FIXED: [&str; 42] = [
+const FIXED: [&str; 44] = [
     ADMISSION_FAILED,
     ALL_SLOTS_LOST,
     CLAIMS_UNREAD,
@@ -44,6 +44,8 @@ const FIXED: [&str; 42] = [
     END_UNRECORDED,
     LOST_START,
     OVER_BOUND,
+    QUIT_DRAINING,
+    QUIT_FORCED,
     SCHEDULER_DOWN,
     SPAWN_NOT_ATTEMPTED,
     START_FAILED,

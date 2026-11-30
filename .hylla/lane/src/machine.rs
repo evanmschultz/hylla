@@ -30,3 +30,9 @@ pub const WT: &str = "wt";
 
 /// The git program; found on PATH, as the developer installed it.
 pub const GIT: &str = "git";
+
+/// The GitHub CLI; found on PATH, as the developer installed it.
+pub const GH: &str = "gh";
+
+/// Cargo, which runs the main checkout's xtask for `lane land`'s proof; found on PATH.
+pub const CARGO: &str = "cargo";
