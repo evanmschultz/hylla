@@ -991,7 +991,7 @@ pub(crate) fn has_env(pid: i32, entry: &str) -> Result<bool, i32> {
     has_env_into(pid, entry, &mut Vec::new())
 }
 
-/// [`has_env`] into `buf`, which the caller keeps for its next read: a sweep reads many
+/// `has_env` into `buf`, which the caller keeps for its next read: a sweep reads many
 /// processes, each up to the kernel's argument maximum.
 pub(crate) fn has_env_into(pid: i32, entry: &str, buf: &mut Vec<u8>) -> Result<bool, i32> {
     let mut argmax: libc::c_int = 0;

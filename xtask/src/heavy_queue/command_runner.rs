@@ -2461,7 +2461,7 @@ fn own(
     own_in(sys, w, output_end, output, limits, stop_run, note, None)
 }
 
-/// [`own`] for either boundary: with `run`, the whole-run evidence of a [`Boundary::Run`] run,
+/// `own` for either boundary: with `run`, the whole-run evidence of a [`Boundary::Run`] run,
 /// the owner also wakes every [`GROUP_POLL`] while the run lives to grow the tracked set and to
 /// stop its stragglers, and after the reap it waits for the whole run ([`settle_run`]). With
 /// none it does exactly what a cargo run's owner does.
