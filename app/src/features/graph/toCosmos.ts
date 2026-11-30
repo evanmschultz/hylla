@@ -48,7 +48,7 @@ import {
   drawnChainMembers,
   edgeLit,
   oneEdgeAway,
-  standInsOf,
+  standIns,
   walkChain,
 } from "./chain";
 import type { Direction, StepItem } from "./stage";
@@ -173,12 +173,15 @@ export interface CosmosInput {
   /** `setLinkWidths` payload - one width per emitted link, length
    * `linkCount`, index-aligned with {@link links}. */
   readonly linkWidths: Float32Array;
-  /** Per emitted link, two entries, for its source end and its target end:
-   * -1 where that end is the node itself, or the point index of the folded
-   * node it stands for. A stand-in link joins a container that stands for a
-   * folded chain member to a lit neighbour of that member, so it leads to the
-   * folded node. Length `2*linkCount`. */
-  readonly linkFoldedEnds: Int32Array;
+  /** Per emitted link index that stands for folded chain members, the point
+   * indices of the folded nodes behind its source end and behind its target
+   * end. Under a pin, a link joins a container that stands for folded chain
+   * members to a lit neighbour of theirs, so it leads to each of them; a link
+   * absent here stands for nothing folded. */
+  readonly linkFoldedEnds: ReadonlyMap<
+    number,
+    readonly [readonly number[], readonly number[]]
+  >;
   /** 1 per point on the selection's chain, the selection included; `null`
    * when nothing visible is selected. Length `total`. */
   readonly lit: Uint8Array | null;
@@ -292,13 +295,10 @@ export function foldedLeads(input: CosmosInput, id: string): Set<string> {
   const out = new Set<string>();
   const at = input.idToIndex.get(id);
   if (at === undefined) return out;
-  for (let l = 0; l < input.linkCount; l += 1) {
-    const ends = [input.links[l * 2], input.links[l * 2 + 1]];
-    if (ends[0] !== at && ends[1] !== at) continue;
-    for (const k of [0, 1]) {
-      const folded = input.linkFoldedEnds[l * 2 + k];
-      if (folded !== -1 && folded !== at) out.add(input.indexToId[folded]);
-    }
+  for (const [l, ends] of input.linkFoldedEnds) {
+    if (input.links[l * 2] !== at && input.links[l * 2 + 1] !== at) continue;
+    for (const folded of ends)
+      for (const f of folded) if (f !== at) out.add(input.indexToId[f]);
   }
   return out;
 }
@@ -541,7 +541,7 @@ export function toCosmos(
   const linkIndices: number[] = [];
   const linkColorValues: number[] = [];
   const linkWidthValues: number[] = [];
-  const linkFoldedValues: number[] = [];
+  const linkFoldedEnds = new Map<number, [number[], number[]]>();
   const [mr, mg, mb] = colors.muted;
   const [pr, pg, pb] = colors.primary;
   const linkNeutral = [mr, mg, mb, LINK_ALPHA[colors.mode]];
@@ -569,28 +569,31 @@ export function toCosmos(
       ...(chain === null ? linkNeutral : onChain ? linkLit : linkOffChain),
     );
     linkWidthValues.push(onChain ? LIT_LINK_WIDTH : LINK_WIDTH);
-    linkFoldedValues.push(-1, -1);
   });
   // Under a pin, a chain member a fold hides is drawn as its containers, but
   // its own links are dropped with it, so what lies past it would float. One
-  // stand-in link per pair joins each such container to each lit neighbour of
-  // the folded member, drawn as a lit link.
+  // lit link per drawn pair joins each such container to each lit neighbour
+  // of the folded member and carries every folded member it stands for; where
+  // a lit link already joins the pair, that link carries them instead.
   if (isPinned && chain !== null && chainIndex !== null) {
     const members = chainMembers(chain);
-    const pairs = new Set<string>();
+    const linkOf = new Map<string, number>();
     for (let l = 0; l < linkIndices.length; l += 2) {
       const [a, b] = [linkIndices[l], linkIndices[l + 1]];
-      pairs.add(a < b ? `${a}:${b}` : `${b}:${a}`);
+      linkOf.set(a < b ? `${a}:${b}` : `${b}:${a}`, l / 2);
     }
-    const standIns = new Map<number, number[]>();
-    const drawnAs = (end: number): number[] => {
-      if (foldHidden[end] !== 1) return [end];
-      let found = standIns.get(end);
-      if (found === undefined) {
-        found = standInsOf(chainIndex, foldHidden, end);
-        standIns.set(end, found);
+    const findStandIns = standIns(chainIndex, foldHidden);
+    const self: number[] = [];
+    const drawnAs = (end: number): readonly number[] => {
+      if (foldHidden[end] !== 1) {
+        self[0] = end;
+        return self;
       }
-      return found;
+      return findStandIns(end);
+    };
+    /** Adds folded node `f`, if any, to one end's list without repeats. */
+    const carry = (list: number[], f: number): void => {
+      if (f !== -1 && !list.includes(f)) list.push(f);
     };
     edgeIndex = -1;
     graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
@@ -608,16 +611,26 @@ export function toCosmos(
         )
       )
         return;
-      for (const a of drawnAs(s)) {
+      for (const a of [...drawnAs(s)]) {
         for (const b of drawnAs(t)) {
           if (a === b || hiddenMask[a] === 1 || hiddenMask[b] === 1) continue;
           const key = a < b ? `${a}:${b}` : `${b}:${a}`;
-          if (pairs.has(key)) continue;
-          pairs.add(key);
-          linkIndices.push(a, b);
-          linkColorValues.push(...linkLit);
-          linkWidthValues.push(LIT_LINK_WIDTH);
-          linkFoldedValues.push(a === s ? -1 : s, b === t ? -1 : t);
+          let l = linkOf.get(key);
+          if (l === undefined) {
+            l = linkIndices.length / 2;
+            linkOf.set(key, l);
+            linkIndices.push(a, b);
+            linkColorValues.push(...linkLit);
+            linkWidthValues.push(LIT_LINK_WIDTH);
+          }
+          let ends = linkFoldedEnds.get(l);
+          if (ends === undefined) {
+            ends = [[], []];
+            linkFoldedEnds.set(l, ends);
+          }
+          const forward = linkIndices[l * 2] === a;
+          carry(ends[forward ? 0 : 1], a === s ? -1 : s);
+          carry(ends[forward ? 1 : 0], b === t ? -1 : t);
         }
       }
     });
@@ -625,7 +638,6 @@ export function toCosmos(
   const links = Float32Array.from(linkIndices);
   const linkColors = Float32Array.from(linkColorValues);
   const linkWidths = Float32Array.from(linkWidthValues);
-  const linkFoldedEnds = Int32Array.from(linkFoldedValues);
 
   return {
     pointPositions,

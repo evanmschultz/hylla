@@ -174,7 +174,35 @@ describe("Esc in the search box", () => {
       reached = fireEvent.keyDown(box, { key: "Escape" });
     });
     expect(reached).toBe(true);
-    expect(graphIgnoresKey("Escape", box)).toBe(false);
+    expect(graphIgnoresKey({ key: "Escape" }, box)).toBe(false);
+  });
+
+  it("leaves an Esc that ends a text composition to the composition", async () => {
+    desktop({ hits: [] });
+    render(<SearchPane focusNode={() => true} />);
+    const box = screen.getByLabelText("Search query") as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(box, { target: { value: "abc" } });
+    });
+    let reached = false;
+    await act(async () => {
+      reached = fireEvent.keyDown(box, { key: "Escape", isComposing: true });
+    });
+    expect(reached).toBe(true);
+    expect(box.value).toBe("abc");
+    await act(async () => {
+      reached = fireEvent.keyDown(box, { key: "Escape", keyCode: 229 });
+    });
+    expect(reached).toBe(true);
+    expect(box.value).toBe("abc");
+    for (const target of [box, document.body]) {
+      expect(
+        graphIgnoresKey({ key: "Escape", isComposing: true }, target),
+      ).toBe(true);
+      expect(graphIgnoresKey({ key: "Escape", keyCode: 229 }, target)).toBe(
+        true,
+      );
+    }
   });
 
   it("leaves the graph's other keys to the typing", () => {
@@ -182,11 +210,11 @@ describe("Esc in the search box", () => {
     render(<SearchPane focusNode={() => true} />);
     const box = screen.getByLabelText("Search query");
     for (const key of ["p", "f", "Enter", "ArrowLeft"])
-      expect(graphIgnoresKey(key, box)).toBe(true);
+      expect(graphIgnoresKey({ key }, box)).toBe(true);
     const other = document.createElement("input");
     document.body.append(other);
-    expect(graphIgnoresKey("Escape", other)).toBe(true);
+    expect(graphIgnoresKey({ key: "Escape" }, other)).toBe(true);
     other.remove();
-    expect(graphIgnoresKey("Escape", document.body)).toBe(false);
+    expect(graphIgnoresKey({ key: "Escape" }, document.body)).toBe(false);
   });
 });

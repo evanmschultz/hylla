@@ -21,8 +21,8 @@ export { IngestLauncher };
  * alongside the live canvas (no second visible HUD — GraphCanvas owns that).
  * GraphBody owns the single fold state for each built graph and passes one
  * selected-node action to both responsive surfaces: GraphCanvas renders it at
- * `md`+, while NodeDetailPanel renders it below `md`, where that full-screen
- * inspector would otherwise occlude the canvas control.
+ * `md`+, while NodeDetailPanel renders it below `md`, where that bottom
+ * sheet would otherwise sit over the canvas control.
  *
  * NEVER a blank canvas: `empty` → an explicit "ingest first" affordance,
  * `error` → a `[role="alert"]`/`[data-tone="error"]` surface, `loading` → a

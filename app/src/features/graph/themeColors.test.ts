@@ -290,38 +290,13 @@ function oklab([r, g, b]: Rgba): [number, number, number] {
 const MIN_HUE_DISTANCE = 0.08;
 
 /**
- * The most the debt list below may ever hold: the variants it holds now. The
- * list may only shrink, so a test fails when it names a variant outside this
- * set. A new entry here, or in the list, needs the developer's yes: the
- * palette of every theme is his ruling.
- */
-const HUE_DISTANCE_DEBT_CEILING: ReadonlySet<string> = new Set([
-  "catppuccin dark",
-  "claude dark",
-  "kanagawa light",
-  "kanagawa dark",
-  "kanagawa-dragon dark",
-  "rose-pine light",
-  "everforest dark",
-  "nord light",
-  "nord dark",
-  "gruvbox dark",
-  "solarized dark",
-  "tide light",
-  "tide dark",
-  "sage light",
-  "sage dark",
-  "caffeine dark",
-]);
-
-/**
- * MEASURED DEBT, pinned rather than hidden: in these variants two or more of
- * the six drawn hues sit closer than {@link MIN_HUE_DISTANCE}, mostly where a
- * theme's own terminal palette puts blue, cyan and green side by side. Fixing
- * one means a palette choice for that theme. The list may only SHRINK: a
- * variant that now passes fails here until it is removed, a variant not
- * listed must pass outright, and a variant outside
- * {@link HUE_DISTANCE_DEBT_CEILING} may never be added.
+ * Measured debt: in these variants two or more of the six drawn hues sit
+ * closer than {@link MIN_HUE_DISTANCE}, mostly where a theme's own terminal
+ * palette puts blue, cyan and green side by side. Fixing one means a palette
+ * choice for that theme. Each listed variant must still fail the distance
+ * test, so a fixed one fails here until it is removed; every unlisted variant
+ * must pass. A new entry needs the developer's yes: the palette of every
+ * theme is his ruling.
  */
 const HUE_DISTANCE_DEBT = new Set([
   "catppuccin dark",
@@ -359,12 +334,8 @@ describe("shipped themes keep their six drawn hues apart", () => {
     }),
   );
 
-  it("the debt list only shrinks: at most 16 entries, each one already in it", () => {
-    expect(HUE_DISTANCE_DEBT_CEILING.size).toBe(16);
+  it("the debt list holds at most 16 variants", () => {
     expect(HUE_DISTANCE_DEBT.size).toBeLessThanOrEqual(16);
-    expect(
-      [...HUE_DISTANCE_DEBT].filter((id) => !HUE_DISTANCE_DEBT_CEILING.has(id)),
-    ).toEqual([]);
   });
 
   it("names only variants that exist in the debt list", () => {

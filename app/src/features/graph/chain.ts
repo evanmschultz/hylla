@@ -214,51 +214,149 @@ export function chainMembers(chain: Chain): Uint8Array {
   return lit;
 }
 
+/** Visited once per node a stand-in search expands; tests count with it. */
+export type VisitCounter = (i: number) => void;
+
+const NONE: readonly number[] = [];
+
 /**
- * The drawn containers that stand for node `i` when `hidden` marks it folded
+ * The drawn containers that stand for a node when `hidden` marks it folded
  * away: on each path up by `contains`, the nearest container not hidden. A
- * node with several containers has several stand-ins. Each node is visited
- * once, so a containment cycle in bad data cannot hold a click.
+ * node with several containers has several stand-ins.
+ *
+ * Returns a finder for one walk. A hidden node's stand-ins are its containers'
+ * stand-ins, a drawn container standing for itself, so each node's list is
+ * found once and shared with every node below it; a node whose stand-ins come
+ * from one container alone shares that container's list. A containment cycle
+ * in bad data is walked once and cannot hold a click: a node whose list waited
+ * on a node still open above it in the search is not kept, and is found again
+ * when asked.
  */
-export function standInsOf(
+export function standIns(
   index: ChainIndex,
   hidden: Uint8Array,
-  i: number,
-): number[] {
+  visit?: VisitCounter,
+): (i: number) => readonly number[] {
   const { containerStart, containerTo } = index;
-  const out: number[] = [];
-  const seen = new Set<number>([i]);
-  const queue = [i];
-  for (let head = 0; head < queue.length; head += 1) {
-    const v = queue[head];
+  const n = containerStart.length - 1;
+  const found: (readonly number[] | undefined)[] = new Array(n);
+  /** Depth on the open search path; -1 when not open. */
+  const depth = new Int32Array(n).fill(-1);
+  /** The shallowest open node a node's list waited on. */
+  const low = new Int32Array(n);
+  const cursor = new Int32Array(n);
+  const mark = new Int32Array(n);
+  let stamp = 0;
+  const alone: (readonly number[] | undefined)[] = new Array(n);
+  const self = (c: number): readonly number[] => {
+    let list = alone[c];
+    if (list === undefined) {
+      list = [c];
+      alone[c] = list;
+    }
+    return list;
+  };
+  /** 1 while a node's list is found but not kept (see above). */
+  const partial = new Uint8Array(n);
+  const path: number[] = [];
+  const unkept: number[] = [];
+
+  /** Node `v`'s list from its containers, once each of them is known. */
+  const merge = (v: number): readonly number[] => {
+    let only: readonly number[] | null = null;
+    let many: number[] | null = null;
+    stamp += 1;
     for (let k = containerStart[v]; k < containerStart[v + 1]; k += 1) {
       const c = containerTo[k];
-      if (seen.has(c)) continue;
-      seen.add(c);
-      if (hidden[c] === 1) queue.push(c);
-      else out.push(c);
+      if (c === v) continue;
+      const part = hidden[c] === 1 ? found[c] : self(c);
+      if (part === undefined || part.length === 0) continue;
+      if (only === null) {
+        only = part;
+        for (const s of part) mark[s] = stamp;
+        continue;
+      }
+      if (part === only) continue;
+      for (const s of part) {
+        if (mark[s] === stamp) continue;
+        mark[s] = stamp;
+        if (many === null) many = [...only];
+        many.push(s);
+      }
     }
-  }
-  return out;
+    return many ?? only ?? NONE;
+  };
+
+  return (i: number): readonly number[] => {
+    const known = found[i];
+    if (known !== undefined) return known;
+    path.push(i);
+    depth[i] = 0;
+    low[i] = 0;
+    cursor[i] = containerStart[i];
+    visit?.(i);
+    while (path.length > 0) {
+      const v = path[path.length - 1];
+      if (cursor[v] < containerStart[v + 1]) {
+        const c = containerTo[cursor[v]];
+        cursor[v] += 1;
+        if (hidden[c] !== 1) continue;
+        if (found[c] !== undefined) {
+          if (partial[c] === 1) low[v] = Math.min(low[v], low[c]);
+          continue;
+        }
+        if (depth[c] !== -1) {
+          low[v] = Math.min(low[v], depth[c]);
+          continue;
+        }
+        depth[c] = path.length;
+        low[c] = depth[c];
+        cursor[c] = containerStart[c];
+        path.push(c);
+        visit?.(c);
+        continue;
+      }
+      path.pop();
+      found[v] = merge(v);
+      if (low[v] < depth[v]) {
+        partial[v] = 1;
+        unkept.push(v);
+      }
+      if (path.length > 0) {
+        const parent = path[path.length - 1];
+        low[parent] = Math.min(low[parent], low[v]);
+      }
+      depth[v] = -1;
+    }
+    const result = found[i] ?? NONE;
+    for (const v of unkept) {
+      found[v] = undefined;
+      partial[v] = 0;
+    }
+    unkept.length = 0;
+    return result;
+  };
 }
 
 /**
  * The points a chain lights on the canvas as drawn: 1 per lit point. A node
  * marked in `hidden` (folded away) is not drawn, so the drawn containers
- * that stand for it ({@link standInsOf}) are lit in its place; the chain
+ * that stand for it ({@link standIns}) are lit in its place; the chain
  * beyond it stays lit, so a fold never cuts a chain.
  */
 export function drawnChainMembers(
   index: ChainIndex,
   chain: Chain,
   hidden: Uint8Array,
+  visit?: VisitCounter,
 ): Uint8Array {
   const lit = chainMembers(chain);
   const n = lit.length;
+  const find = standIns(index, hidden, visit);
   for (let i = 0; i < n; i += 1) {
     if (lit[i] !== 1 || hidden[i] !== 1) continue;
     lit[i] = 0;
-    for (const c of standInsOf(index, hidden, i)) lit[c] = 1;
+    for (const c of find(i)) lit[c] = 1;
   }
   return lit;
 }

@@ -32,6 +32,7 @@ import {
   markRuns,
   sharedArtifact,
 } from "./hitLocation";
+import { isComposingKey } from "./stage";
 import { useGraphStore } from "./store";
 import { useSearch } from "./useSearch";
 
@@ -194,9 +195,15 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         // Esc clears a query first; with the box empty it reaches the graph,
-        // which steps back (`data-graph-esc`).
+        // which steps back (`data-graph-esc`). An Esc that ends a text
+        // composition is the input method's.
         onKeyDown={(e) => {
-          if (e.key !== "Escape" || query === "") return;
+          if (
+            e.key !== "Escape" ||
+            query === "" ||
+            isComposingKey(e.nativeEvent)
+          )
+            return;
           e.preventDefault();
           setQuery("");
         }}

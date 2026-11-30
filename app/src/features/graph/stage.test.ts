@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   clickBackground,
   clickNode,
-  coveredTap,
   EMPTY_STAGE,
   escapeStep,
   fitTarget,
@@ -13,7 +12,6 @@ import {
   type StepItem,
   stageKey,
   togglePin,
-  withinPoint,
 } from "./stage";
 import { MAX_ZOOM } from "./zoomCeiling";
 
@@ -225,7 +223,7 @@ describe("a pick from outside the canvas", () => {
   });
 });
 
-describe("the frame of a pinned chain", () => {
+describe("the frame of a chain", () => {
   const view = { width: 800, height: 600, pxPerUnitAtZoom1: 1, maxZoom: 40 };
 
   it("frames a wide chain by its own bounds", () => {
@@ -250,6 +248,24 @@ describe("the frame of a pinned chain", () => {
       0, -300, 400, 300,
     ]);
   });
+
+  it("keeps the chain in the free part when the lower 45% is covered", () => {
+    const [x0, y0, x1, y1] = frameBox([0, 0, 400, 300], {
+      ...view,
+      reserveBelow: 1,
+      reserveShare: 0.45,
+    });
+    expect([x0, y0, x1]).toEqual([0, 0, 400]);
+    // The chain's 300 units are the upper 55% of the box.
+    expect(300 / (y1 - y0)).toBeCloseTo(0.55);
+    const flipped = frameBox([0, 0, 400, 300], {
+      ...view,
+      reserveBelow: -1,
+      reserveShare: 0.45,
+    });
+    expect(flipped[3]).toBe(300);
+    expect(300 / (flipped[3] - flipped[1])).toBeCloseTo(0.55);
+  });
 });
 
 describe("fitTarget", () => {
@@ -268,10 +284,10 @@ describe("fitTarget", () => {
       (view.height * (1 - 2 * padding)) / ((y1 - y0) * view.pxPerUnitAtZoom1),
     );
   }
-  const scene = (positions: number[], sizes?: number[], pinned = false) => ({
+  const scene = (positions: number[], sizes?: number[], chain = false) => ({
     positions,
     pointSizes: sizes ?? positions.filter((_, i) => i % 2 === 0).map(() => 5),
-    pinned,
+    chain,
   });
 
   it("never fits a one-point graph past the zoom ceiling", () => {
@@ -311,6 +327,17 @@ describe("fitTarget", () => {
       0, 0, 1000, 800,
     ]);
   });
+
+  it("frames a selection's lit chain above the phone's sheet", () => {
+    const sheet = { ...view, reserveBelow: 1 as const, reserveShare: 0.45 };
+    // The lit mask stands in for the sizes: only the lit points are framed.
+    const [, y0, , y1] = fitTarget(
+      scene([0, 0, 1000, 800, 9000, 9000], [1, 1, 0], true),
+      sheet,
+    );
+    expect(y0).toBe(0);
+    expect(800 / (y1 - y0)).toBeCloseTo(0.55);
+  });
 });
 
 describe("a pin holds only a selection whose chain is lit", () => {
@@ -331,25 +358,5 @@ describe("a pin holds only a selection whose chain is lit", () => {
 
   it("an unpin is never refused", () => {
     expect(togglePin(pinned("B"), "filtered")).toEqual(selected("B"));
-  });
-});
-
-describe("a tap on the phone's info box or its backdrop", () => {
-  it("over the selected node's point is the second click: it pins", () => {
-    expect(coveredTap(selected("B"), true)).toEqual(pinned("B"));
-  });
-
-  it("anywhere else is not the canvas's", () => {
-    expect(coveredTap(selected("B"), false)).toBeNull();
-  });
-
-  it("is not the canvas's with nothing selected or with a pin on", () => {
-    expect(coveredTap(EMPTY_STAGE, true)).toBeNull();
-    expect(coveredTap(pinned("B"), true)).toBeNull();
-  });
-
-  it("lies over a point when it is within the point's hit radius", () => {
-    expect(withinPoint({ x: 10, y: 10 }, { x: 13, y: 14 }, 5)).toBe(true);
-    expect(withinPoint({ x: 10, y: 10 }, { x: 16, y: 10 }, 5)).toBe(false);
   });
 });

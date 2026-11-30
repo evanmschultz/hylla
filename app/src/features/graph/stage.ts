@@ -132,25 +132,17 @@ export function togglePin(s: Stage, reach: PinReach): Stage {
   return pinSelection(s, reach);
 }
 
-/**
- * A tap on the phone's info box or its backdrop, which cover the canvas.
- * `overSelected` says whether the tap lies over the selected node's point:
- * then it is the second click on that node, and pins it. Anywhere else, and
- * with nothing selected or a pin already on, the tap is not the canvas's
- * (null), so the box and its backdrop handle it as before.
- */
-export function coveredTap(s: Stage, overSelected: boolean): Stage | null {
-  if (!overSelected || s.selection === null || s.pinned) return null;
-  return { selection: s.selection, pinned: true, list: null };
-}
+/** What the graph's key handlers read of a key event. */
+export type GraphKey = Pick<KeyboardEvent, "key"> &
+  Partial<Pick<KeyboardEvent, "isComposing" | "keyCode">>;
 
-/** Whether a tap lies within a point's hit radius, in screen pixels. */
-export function withinPoint(
-  tap: { readonly x: number; readonly y: number },
-  point: { readonly x: number; readonly y: number },
-  radius: number,
-): boolean {
-  return Math.hypot(tap.x - point.x, tap.y - point.y) <= radius;
+/**
+ * Whether a key belongs to a text composition: an input method takes every
+ * key, Esc too, until the composition ends. Some browsers report such a key
+ * only by keyCode 229.
+ */
+export function isComposingKey(event: GraphKey): boolean {
+  return event.isComposing === true || event.keyCode === 229;
 }
 
 /** One step back, or null when there is nothing to step back from. */
@@ -261,12 +253,18 @@ export interface FrameView {
   readonly pxPerUnitAtZoom1: number;
   readonly maxZoom: number;
   /**
-   * The lower half of the canvas is covered: 1 when space y grows down the
+   * The lower part of the canvas is covered: 1 when space y grows down the
    * screen, -1 when it grows up, 0 when nothing is covered. The box then
-   * reaches as far again downward, so the chain sits in the upper half.
+   * reaches further downward, so the chain sits in the part left free.
    */
   readonly reserveBelow?: 1 | -1 | 0;
+  /** The share of the canvas height covered from its bottom edge; 0.5 when
+   * not given. */
+  readonly reserveShare?: number;
 }
+
+/** The most of the canvas a reserve may cover, so a frame never collapses. */
+const MAX_RESERVE_SHARE = 0.9;
 
 /**
  * The space box the camera fits to frame points: their own bounds, widened around their centre to at least what the canvas shows at the
@@ -297,30 +295,35 @@ export function frameBox(
   const x1 = Math.max(maxX, cx + halfW);
   let y0 = Math.min(minY, cy - halfH);
   let y1 = Math.max(maxY, cy + halfH);
-  const tall = y1 - y0;
-  if (view.reserveBelow === 1) y1 += tall;
-  if (view.reserveBelow === -1) y0 -= tall;
+  const share = Math.min(
+    Math.max(view.reserveShare ?? 0.5, 0),
+    MAX_RESERVE_SHARE,
+  );
+  const below = ((y1 - y0) * share) / (1 - share);
+  if (view.reserveBelow === 1) y1 += below;
+  if (view.reserveBelow === -1) y0 -= below;
   return [x0, y0, x1, y1];
 }
 
 /** What a fit of ours frames. */
 export interface FitScene {
-  /** Per point; 0 where it is not drawn (folded, or off a pinned chain). */
+  /** Per point; 0 where it is not framed (folded, off a pinned chain, or off
+   * the lit chain that is framed). */
   readonly pointSizes: ArrayLike<number>;
   /** Flat `[x0, y0, x1, y1, …]` in space units. */
   readonly positions: ArrayLike<number>;
-  /** A pin is on: the drawn points are its chain. */
-  readonly pinned: boolean;
+  /** The framed points are a chain: a pin's, or a selection's lit chain. */
+  readonly chain: boolean;
 }
 
 /**
  * The corners every fit of ours hands the camera, as flat positions: the box
- * of the drawn points from {@link frameBox}, so no fit lands past the zoom
+ * of the framed points from {@link frameBox}, so no fit lands past the zoom
  * ceiling. cosmos.gl applies a fit on a later frame, so a ceiling set right
  * after the fit is read too early; the scale is capped before the fit
- * instead. Under a pin the drawn points are the chain, and the phone's
- * covered lower half is kept free; a whole graph keeps the full canvas.
- * Empty when no drawn point has a position.
+ * instead. A chain keeps the part of the phone's screen its info box covers
+ * free; a whole graph keeps the full canvas. Empty when no framed point has a
+ * position.
  */
 export function fitTarget(scene: FitScene, view: FrameView): number[] {
   const drawn: number[] = [];
@@ -333,6 +336,6 @@ export function fitTarget(scene: FitScene, view: FrameView): number[] {
   if (drawn.length === 0) return [];
   return frameBox(drawn, {
     ...view,
-    reserveBelow: scene.pinned ? view.reserveBelow : 0,
+    reserveBelow: scene.chain ? view.reserveBelow : 0,
   });
 }

@@ -436,13 +436,15 @@ describe("toCosmos lights the whole chain of a selection", () => {
     expect(input.pinnedOutCount).toBe(1);
   });
 
-  /** Each emitted link as `source>target`, with the folded node behind each end. */
+  /** Each emitted link as `source>target`, with the folded nodes behind each end. */
   const linkRows = (input: CosmosInput) =>
     Array.from({ length: input.linkCount }, (_, l) => {
-      const end = (k: number) =>
-        input.linkFoldedEnds[l * 2 + k] === -1
+      const end = (k: 0 | 1) => {
+        const folded = input.linkFoldedEnds.get(l)?.[k] ?? [];
+        return folded.length === 0
           ? ""
-          : `(${input.indexToId[input.linkFoldedEnds[l * 2 + k]]})`;
+          : `(${folded.map((i) => input.indexToId[i]).join(",")})`;
+      };
       return `${input.indexToId[input.links[l * 2]]}${end(0)}>${input.indexToId[input.links[l * 2 + 1]]}${end(1)}`;
     }).sort();
 
@@ -459,10 +461,11 @@ describe("toCosmos lights the whole chain of a selection", () => {
       expect(input.linkWidths[l]).toBe(3.5);
       expect(input.linkColors[l * 4 + 3]).toBe(1);
     }
-    expect(input.linkFoldedEnds.length).toBe(input.linkCount * 2);
+    for (const l of input.linkFoldedEnds.keys())
+      expect(l).toBeLessThan(input.linkCount);
   });
 
-  it("draws one stand-in link per pair", () => {
+  it("draws one stand-in link per pair, carrying every folded node it stands for", () => {
     // B uses X and Y, both inside the folded K.
     const graph = toGraphology(
       view(
@@ -482,7 +485,39 @@ describe("toCosmos lights the whole chain of a selection", () => {
       FALLBACK_GRAPH_COLORS,
       true,
     );
+    expect(linkRows(input)).toEqual(["B>K(X,Y)"]);
+    expect([...foldedLeads(input, "B")].sort()).toEqual(["X", "Y"]);
+    expect(
+      stepItems(
+        graph,
+        "B",
+        "down",
+        (id) => id === "K" || foldedLeads(input, "B").has(id),
+      ).map((s) => s.id),
+    ).toEqual(["X", "Y"]);
+  });
+
+  it("puts the folded node on the real link when a lit link already joins the pair", () => {
+    // B uses K and X; K holds X and X is folded, so B>K is drawn already.
+    const graph = toGraphology(
+      view(
+        [node("B"), node("K", { hasChildren: true }), node("X")],
+        [
+          edge("B", "K", "depends_on"),
+          edge("B", "X", "depends_on"),
+          edge("K", "X"),
+        ],
+      ),
+    );
+    const input = toCosmos(
+      graph,
+      new Set(["X"]),
+      "B",
+      FALLBACK_GRAPH_COLORS,
+      true,
+    );
     expect(linkRows(input)).toEqual(["B>K(X)"]);
+    expect([...foldedLeads(input, "B")]).toEqual(["X"]);
   });
 
   it("draws no stand-in link without a pin", () => {

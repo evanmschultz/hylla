@@ -8,7 +8,7 @@ import {
   drawnChainMembers,
   edgeLit,
   oneEdgeAway,
-  standInsOf,
+  standIns,
   upperIsSource,
   walkChain,
 } from "./chain";
@@ -249,10 +249,78 @@ describe("drawnChainMembers", () => {
     const onlyX = new Uint8Array(twoHomes.ids.length);
     onlyX[twoAt("X")] = 1;
     expect(
-      standInsOf(twoHomes, onlyX, twoAt("X"))
+      standIns(
+        twoHomes,
+        onlyX,
+      )(twoAt("X"))
         .map((i) => twoHomes.ids[i])
         .sort(),
     ).toEqual(["K1", "K2"]);
+  });
+
+  it("finds every stand-in in a containment cycle, whichever member is asked first", () => {
+    // A and B contain each other (bad data); D contains A. Both are folded.
+    const cycle = buildChainIndex(
+      toGraphology(
+        view(
+          ["D", "A", "B"],
+          [
+            edge("A", "B", "contains"),
+            edge("B", "A", "contains"),
+            edge("D", "A", "contains"),
+          ],
+        ),
+      ),
+    );
+    const hidden = new Uint8Array(3);
+    hidden[cycle.at.get("A") ?? -1] = 1;
+    hidden[cycle.at.get("B") ?? -1] = 1;
+    for (const order of [
+      ["A", "B"],
+      ["B", "A"],
+    ]) {
+      const find = standIns(cycle, hidden);
+      for (const id of order)
+        expect(find(cycle.at.get(id) ?? -1).map((i) => cycle.ids[i])).toEqual([
+          "D",
+        ]);
+    }
+  });
+
+  it("visits each node a bounded number of times under a folded root of 50,000", () => {
+    const n = 50_000;
+    // n0 contains n1, n1 contains n2, and so on; n0 is folded, so every other
+    // node is hidden and n0 stands for all of them. Both node orders are
+    // tried: the shallowest first, and the deepest first.
+    for (const deepestFirst of [false, true]) {
+      const ids = Array.from({ length: n }, (_, i) => `n${i}`);
+      const edges = ids.slice(1).map((id, i) => edge(ids[i], id, "contains"));
+      const index = buildChainIndex(
+        toGraphology(view(deepestFirst ? [...ids].reverse() : ids, edges)),
+      );
+      const root = index.at.get("n0") ?? -1;
+      const hidden = new Uint8Array(n).fill(1);
+      hidden[root] = 0;
+      const visits = new Uint32Array(n);
+      const lit = drawnChainMembers(
+        index,
+        walkChain(index, root),
+        hidden,
+        (i) => {
+          visits[i] += 1;
+        },
+      );
+      expect(litIds(index.ids, lit)).toEqual(["n0"]);
+      let total = 0;
+      let most = 0;
+      for (const v of visits) {
+        total += v;
+        most = Math.max(most, v);
+      }
+      expect(total).toBeGreaterThan(0);
+      expect(most).toBeLessThanOrEqual(1);
+      expect(total).toBeLessThanOrEqual(n);
+    }
   });
 
   it("lights the nearest drawn container on each path up", () => {

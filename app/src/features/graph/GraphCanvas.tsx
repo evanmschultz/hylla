@@ -38,13 +38,13 @@ import { SearchPane } from "./SearchPane";
 import {
   clickBackground,
   clickNode,
-  coveredTap,
   fitTarget,
+  type GraphKey,
+  isComposingKey,
   type PinReach,
   type Stage,
   type StageNav,
   stageKey,
-  withinPoint,
 } from "./stage";
 import { useGraphStore } from "./store";
 import {
@@ -89,23 +89,32 @@ const FOCUS_DURATION_MS = 500;
 /** The glide back to the ceiling after a pinch ends past it. */
 const CEILING_SNAP_MS = 650;
 const FOCUS_SCALE = 3;
-/** Below `md` a pinned info box covers the lower half of the screen. */
+/** Below `md` the info box covers the lower part of the screen. */
 const PHONE_QUERY = "(max-width: 767px)";
+/** The share of the phone's screen height the info box may cover from the
+ * bottom, as NodeDetailPanel draws it: the sheet at most 45%, the pinned box
+ * the lower half. */
+const PHONE_SHEET_SHARE = 0.45;
+const PHONE_PINNED_SHARE = 0.5;
 /** Where typing goes: the graph's keys leave these alone. */
 const TYPING_TARGETS =
   "input, textarea, select, [contenteditable='true'], [role='dialog']";
-/** Controls on the phone's info box: a tap on one is always the control's. */
-const TAP_CONTROLS =
-  "button, a, input, select, textarea, label, summary, [role='option'], [role='listbox']";
 
 /**
- * Whether the graph's keys leave a key alone because the reader is typing.
- * Esc still reaches the graph from a field marked `data-graph-esc` (the
- * search box), which keeps Esc for itself only while it has a query to clear.
+ * Whether the graph's keys leave a key alone because the reader is typing or
+ * composing text. Esc still reaches the graph from a field marked
+ * `data-graph-esc` (the search box), which keeps Esc for itself only while it
+ * has a query to clear.
  */
-export function graphIgnoresKey(key: string, target: Element | null): boolean {
+export function graphIgnoresKey(
+  event: GraphKey,
+  target: Element | null,
+): boolean {
+  if (isComposingKey(event)) return true;
   if (target?.closest(TYPING_TARGETS) == null) return false;
-  return !(key === "Escape" && target.closest("[data-graph-esc]") !== null);
+  return !(
+    event.key === "Escape" && target.closest("[data-graph-esc]") !== null
+  );
 }
 /** Bounds the DEV pick seam's real-mouse verification list. */
 const DEV_PICK_CANDIDATE_LIMIT = 12;
@@ -319,8 +328,9 @@ function resolveCss(css: string): ColorRgba | null {
 }
 
 /**
- * Frames what is drawn: the whole graph, or under a pin its chain. Every fit
- * the canvas makes goes through here, so none lands past the zoom ceiling.
+ * Frames what is drawn: the whole graph, or under a pin its chain, or the
+ * points `chain` marks (a selection's lit chain). Every fit the canvas makes
+ * goes through here, so none lands past the zoom ceiling.
  */
 function fitDrawn(
   cosmos: Graph,
@@ -329,6 +339,7 @@ function fitDrawn(
   positions: ArrayLike<number>,
   durationMs: number,
   padding: number,
+  chain: ArrayLike<number> | null = null,
 ): void {
   const [ox, oy] = cosmos.spaceToScreenPosition([0, 0]);
   const [ux] = cosmos.spaceToScreenPosition([1, 0]);
@@ -336,20 +347,24 @@ function fitDrawn(
   const pxPerUnitAtZoom1 = Math.abs(ux - ox) / cosmos.getZoomLevel();
   if (!(pxPerUnitAtZoom1 > 0) || !Number.isFinite(pxPerUnitAtZoom1)) return;
   const bounds = host.getBoundingClientRect();
+  // At phone width the info box covers the lower part of the screen, so a
+  // chain is framed into the part of the canvas left free above it.
+  const phone = window.matchMedia(PHONE_QUERY).matches;
+  const boxTop =
+    window.innerHeight *
+    (1 - (input.pinned ? PHONE_PINNED_SHARE : PHONE_SHEET_SHARE));
+  const covered = Math.min(Math.max(bounds.bottom - boxTop, 0), bounds.height);
   const box = fitTarget(
-    { pointSizes: input.pointSizes, positions, pinned: input.pinned },
+    chain === null
+      ? { pointSizes: input.pointSizes, positions, chain: input.pinned }
+      : { pointSizes: chain, positions, chain: true },
     {
       width: bounds.width,
       height: bounds.height,
       pxPerUnitAtZoom1,
       maxZoom: MAX_ZOOM,
-      // At phone width the pinned info box covers the lower half, so a
-      // pinned chain is framed into the upper half.
-      reserveBelow: window.matchMedia(PHONE_QUERY).matches
-        ? uy > oy
-          ? 1
-          : -1
-        : 0,
+      reserveBelow: phone && covered > 0 ? (uy > oy ? 1 : -1) : 0,
+      reserveShare: bounds.height > 0 ? covered / bounds.height : 0,
     },
   );
   if (box.length === 0) return;
@@ -401,6 +416,8 @@ export function GraphCanvas({
   const pendingFocusRef = useRef<string | null>(null);
   /** The pinned node the camera last framed, so a pin is framed once. */
   const framedPinRef = useRef<string | null>(null);
+  /** The selection whose lit chain was last framed above the phone's sheet. */
+  const framedSheetRef = useRef<string | null>(null);
   /** A node the keys moved to: the camera brings it on screen if it is not. */
   const revealRef = useRef<string | null>(null);
   const foldHiddenRef = useRef(fold.hidden);
@@ -937,6 +954,32 @@ export function GraphCanvas({
       return;
     focusedNodeRef.current = applySelectionFocus(cosmos, input, selection);
     paintLabels();
+    // At phone width the info box is a sheet over the lower part of the
+    // screen: a new selection frames its lit chain into the part above it,
+    // so the chain shows and a second tap on the node can reach it.
+    const sheetHost = hostRef.current;
+    if (
+      selection === null ||
+      input.pinned ||
+      input.lit === null ||
+      !window.matchMedia(PHONE_QUERY).matches
+    ) {
+      framedSheetRef.current = null;
+    } else if (sheetHost !== null && framedSheetRef.current !== selection) {
+      framedSheetRef.current = selection;
+      pendingFocusRef.current = null;
+      revealRef.current = null;
+      fitDrawn(
+        cosmos,
+        sheetHost,
+        input,
+        cosmos.getPointPositions(),
+        motionMs(FOCUS_DURATION_MS),
+        FIT_PADDING,
+        input.lit,
+      );
+      return;
+    }
     const pending = pendingFocusRef.current;
     const pendingIndex = visiblePointIndex(input, pending);
     if (pending !== null && pendingIndex !== undefined) {
@@ -1066,51 +1109,6 @@ export function GraphCanvas({
       foldReveal(selection);
   }, [foldHidden, foldReveal, pinned, selection]);
 
-  // Below `md` the info box and its backdrop cover the canvas, so a second
-  // tap on the selected node lands on them. A tap over that node's point,
-  // within its hit radius, is the second click; any other tap stays theirs.
-  useEffect(() => {
-    const onCoveredTap = (event: MouseEvent): void => {
-      const host = hostRef.current;
-      const cosmos = cosmosRef.current;
-      const currentInput = inputRef.current;
-      if (host === null || !cosmos?.isReady || currentInput === null) return;
-      if (!window.matchMedia(PHONE_QUERY).matches) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target === null || host.contains(target)) return;
-      if (target.closest(TAP_CONTROLS) !== null) return;
-      const stage = currentStage();
-      const index = visiblePointIndex(currentInput, stage.selection);
-      if (index === undefined) return;
-      const positions = cosmos.getPointPositions();
-      const [x, y] = cosmos.spaceToScreenPosition([
-        positions[index * 2],
-        positions[index * 2 + 1],
-      ]);
-      // Cosmos hit-tests half the drawn diameter; spaceToScreenRadius doubles
-      // its argument.
-      const radius = cosmos.spaceToScreenRadius(
-        (cosmos.getPointRadiusByIndex(index) ?? 0) / 2,
-      );
-      const bounds = host.getBoundingClientRect();
-      const next = coveredTap(
-        stage,
-        withinPoint(
-          { x: event.clientX - bounds.left, y: event.clientY - bounds.top },
-          { x, y },
-          radius,
-        ),
-      );
-      if (next === null) return;
-      event.preventDefault();
-      event.stopPropagation();
-      applyStage(next);
-    };
-    window.addEventListener("click", onCoveredTap, { capture: true });
-    return () =>
-      window.removeEventListener("click", onCoveredTap, { capture: true });
-  }, []);
-
   // The graph's dependency levels, built on the first key that needs them.
   const levelsRef = useRef<{
     graph: HyllaGraph;
@@ -1149,7 +1147,12 @@ export function GraphCanvas({
       const out = new Map<string, { x: number; y: number }>();
       const cosmos = cosmosRef.current;
       const currentInput = inputRef.current;
-      if (!cosmos?.isReady || currentInput === null) return out;
+      if (
+        !cosmos?.isReady ||
+        !projectionReadyRef.current ||
+        currentInput === null
+      )
+        return out;
       const positions = cosmos.getPointPositions();
       for (const id of ids) {
         const index = currentInput.idToIndex.get(id);
@@ -1215,7 +1218,7 @@ export function GraphCanvas({
       )
         return;
       const target = event.target instanceof Element ? event.target : null;
-      if (graphIgnoresKey(event.key, target)) return;
+      if (graphIgnoresKey(event, target)) return;
       const host = hostRef.current;
       const inList = target?.closest("[data-stage-list]") != null;
       const onCanvas =

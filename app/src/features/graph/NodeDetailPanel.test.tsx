@@ -52,3 +52,39 @@ describe("the Pin button", () => {
     expect(useGraphStore.getState().pinned).toBe(true);
   });
 });
+
+describe("the info box at phone width", () => {
+  it("is a bottom sheet of at most 45% of the screen, with no backdrop, while unpinned", () => {
+    const { container } = render(
+      <NodeDetailPanel client={client} selectedFold={selectedFold} />,
+    );
+    const panel = screen.getByRole("region", { name: "Node detail" });
+    const classes = panel.className.split(/\s+/);
+    expect(classes).toEqual(
+      expect.arrayContaining(["fixed", "bottom-0", "w-full", "max-h-[45dvh]"]),
+    );
+    expect(classes).not.toContain("top-0");
+    expect(classes).not.toContain("inset-0");
+    // Nothing covers the canvas above the sheet: the graph keeps its taps.
+    expect(container.querySelector("[aria-hidden='true'].fixed")).toBeNull();
+    expect(container.children).toHaveLength(1);
+  });
+
+  it("keeps its buttons at least 44 px on the phone", () => {
+    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    for (const name of ["Close node detail", "Pin"])
+      expect(
+        screen.getByRole("button", { name }).className.split(/\s+/),
+      ).toEqual(expect.arrayContaining(["min-h-11", "min-w-11"]));
+  });
+
+  it("keeps the pinned box as it is: the lower half, the graph above", () => {
+    useGraphStore.setState({ pinned: true });
+    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    const classes = screen
+      .getByRole("region", { name: "Node detail" })
+      .className.split(/\s+/);
+    expect(classes).toEqual(expect.arrayContaining(["top-1/2", "bottom-0"]));
+    expect(classes).not.toContain("max-h-[45dvh]");
+  });
+});

@@ -19,9 +19,9 @@ import { expect, type Page, test } from "./protocol-capture";
  *  (a) click-select → DOM/HUD `graph-selection` non-none;
  *  (b) wheel zoom changes camera k, drag pan moves camera x/y;
  *  (c) select, then the Fold button → folded-count=1 + hidden>0, the
- *      Expand button → both 0; at mobile the Pin button pins the selection,
- *      and so does a second tap on the same node, which lands on the info box
- *      that covers it;
+ *      Expand button → both 0; at mobile the info box is a bottom sheet that
+ *      leaves the node above it, the Pin button pins the selection, and so
+ *      does a second tap on the same node, which lands on the canvas;
  *  (d) 0 `[role=alert]`/`[data-tone=error]` + 0 console/page errors;
  *  (e) desktop-1280x800 skips-with-reason (delegated to graph-canvas.spec.ts).
  */
@@ -40,6 +40,7 @@ interface CosmosSeam {
     requirement: "connected" | "foldable",
   ): readonly { id: string; x: number; y: number }[];
   getCamera(): { x: number; y: number; k: number };
+  getPointScreenPosition(id: string): { x: number; y: number } | null;
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
@@ -86,7 +87,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
 
     await expect(page.getByTestId("graph-canvas-root")).toBeVisible();
     const pick = await pickCandidateNode(page, "connected");
-    expect(pick, "a hoverable node must be found on the canvas").not.toBeNull();
+    expect(pick, "a tappable node must be found on the canvas").not.toBeNull();
     if (!pick) return;
 
     await page.mouse.click(pick.sx, pick.sy);
@@ -115,8 +116,8 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
         { timeout: 8_000 },
       )
       .toBe(pick.id);
-    // A single click opens the info box at once; on mobile it is the
-    // full-screen overlay.
+    // A single click opens the info box at once; on mobile it is a bottom
+    // sheet.
     await expect(page.getByTestId("node-detail-panel")).toBeVisible({
       timeout: 8_000,
     });
@@ -245,16 +246,17 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
-  // At phone width the full-screen info box covers the canvas. A second tap on
-  // the selected node lands on the box, and over the node's point it pins; the
-  // box also carries the Pin button. While pinned the box sits in the lower
-  // half and the pinned chain shows above it.
+  // At phone width the info box is a bottom sheet of at most 45% of the
+  // screen, with no backdrop. The camera keeps the selected node above it, so
+  // a second tap on the node lands on the canvas and pins through the normal
+  // click path. While pinned the box sits in the lower half and the pinned
+  // chain shows above it.
   test("a second tap on the same node pins at phone width", async ({
     page,
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "mobile-375x667",
-      "the info box covers the canvas only at phone width",
+      "the info box is a bottom sheet only at phone width",
     );
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
@@ -265,15 +267,49 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     await awaitCosmosReady(page);
 
     const pick = await pickCandidateNode(page, "connected");
-    expect(pick, "a hoverable node must be found on the canvas").not.toBeNull();
+    expect(pick, "a tappable node must be found on the canvas").not.toBeNull();
     if (!pick) return;
     await page.mouse.click(pick.sx, pick.sy);
     const panel = page.getByTestId("node-detail-panel");
     await expect(panel).toBeVisible({ timeout: 8_000 });
     await expect(panel).toHaveAttribute("data-pinned", "false");
 
-    // The same spot again, now under the box: the second click pins.
-    await page.mouse.click(pick.sx, pick.sy);
+    // The sheet: anchored to the bottom, no taller than 45% of the screen.
+    const viewport = page.viewportSize();
+    const sheet = await panel.boundingBox();
+    const root = await page.getByTestId("graph-canvas-root").boundingBox();
+    expect(viewport).not.toBeNull();
+    expect(sheet).not.toBeNull();
+    expect(root).not.toBeNull();
+    if (!viewport || !sheet || !root) return;
+    expect(sheet.y + sheet.height).toBeCloseTo(viewport.height, 0);
+    expect(sheet.height).toBeLessThanOrEqual(viewport.height * 0.45 + 1);
+
+    // The camera frames the lit chain into the part above the sheet: the
+    // node's point settles above the sheet's top edge.
+    const nodeAt = () =>
+      page.evaluate(
+        (id) =>
+          (
+            window as unknown as CosmosWindow
+          ).__hyllaCosmos?.getPointScreenPosition(id) ?? null,
+        pick.id,
+      );
+    await expect
+      .poll(
+        async () => {
+          const at = await nodeAt();
+          return at !== null && root.y + at.y < sheet.y;
+        },
+        { timeout: 8_000 },
+      )
+      .toBe(true);
+    const at = await nodeAt();
+    expect(at).not.toBeNull();
+    if (!at) return;
+
+    // The same node again, now above the sheet: the second tap pins.
+    await page.mouse.click(root.x + at.x, root.y + at.y);
     await expect(panel).toHaveAttribute("data-pinned", "true");
     await expect(page.getByTestId("graph-selection")).toHaveText(
       `selected: ${pick.id}`,
@@ -303,7 +339,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     await awaitCosmosReady(page);
 
     const pick = await pickCandidateNode(page, "connected");
-    expect(pick, "a hoverable node must be found on the canvas").not.toBeNull();
+    expect(pick, "a tappable node must be found on the canvas").not.toBeNull();
     if (!pick) return;
     await page.mouse.click(pick.sx, pick.sy);
     const panel = page.getByTestId("node-detail-panel");
