@@ -1,0 +1,710 @@
+//! `lane land`: lands the lane's HEAD on main through a pull request, once the main checkout's
+//! xtask says the commit carries its proof.
+//!
+//! The commit H is read once and every later step names it by hash: the push, the pull
+//! request's head, `gh pr merge --match-head-commit`, and the check that the merge commit's second
+//! parent is H. The proof is asked again right before the merge, and origin/main is read before
+//! and after it, so a base that moved in between refuses. Each step reads the state first and skips a write already done, so a second run
+//! after a lost reply repeats none. It never deletes a branch, never forces a push, and never
+//! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
+//! never picks another remote.
+
+use std::process::Command;
+
+use camino::Utf8Path;
+use serde::Deserialize;
+
+use crate::cmd::refuse_busy;
+use crate::git::{Git, drop_redirects, failure};
+use crate::lanes::{Here, main_checkout};
+use crate::machine::{CARGO, GH};
+use crate::name::SessionName;
+use crate::rules::{Cmd, Refusal, decide};
+use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
+
+/// The pull request fields every gh read asks for.
+pub const PR_FIELDS: &str =
+    "number,state,headRefOid,baseRefName,baseRefOid,isCrossRepository,mergeCommit";
+
+/// Which proof the commit must carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A changed-job receipt from a gate round on the exact commit.
+    Gate,
+    /// Only docs or rules paths changed, which AGENTS.md lands with no gate round.
+    DocsOnly,
+}
+
+/// What a landing made or found, for the log.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Landed {
+    pub merge: Option<String>,
+    pub pr: Option<u64>,
+}
+
+/// One pull request as gh reads it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pr {
+    pub number: u64,
+    pub state: String,
+    pub head_ref_oid: String,
+    pub base_ref_name: String,
+    pub base_ref_oid: String,
+    pub is_cross_repository: bool,
+    pub merge_commit: Option<Oid>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Oid {
+    pub oid: String,
+}
+
+pub fn run(cwd: &Utf8Path, name: &str, mode: Mode) -> Result<(Done, Landed)> {
+    let name = SessionName::parse(name)?;
+    decide(&name, Cmd::Land, None)?;
+    let here = Here::find(cwd)?;
+    let git = &here.git;
+    let branch = git.branch()?.ok_or(Refusal::Detached)?;
+    if branch == DEFAULT_BRANCH {
+        return Err(Refusal::OnMain.into());
+    }
+    let main = main_checkout(git)?;
+    if here.top == main {
+        return Err(Refusal::OnMain.into());
+    }
+    refuse_busy(git)?;
+    if !git.is_clean(true)? {
+        return Err(Refusal::Dirty {
+            path: here.top.clone(),
+        }
+        .into());
+    }
+    let head = git.head()?;
+    let subject = git
+        .run(&["log", "-1", "--format=%s", &head])?
+        .trim()
+        .to_owned();
+    let main_git = Git::at(&main);
+    let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
+    let url = git.run(&["config", "--get", &format!("remote.{REMOTE}.url")])?;
+    let repo = github_repo(url.trim()).ok_or_else(|| {
+        Error::Failed(format!(
+            "origin's URL {} names no GitHub repository as host/owner/name",
+            url.trim()
+        ))
+    })?;
+    let gh = Gh {
+        dir: &here.top,
+        repo: &repo,
+    };
+
+    main_git.run(&["fetch", "--quiet", REMOTE])?;
+    if git.is_ancestor(&head, &base)? {
+        return already_landed(&gh, &branch, &head);
+    }
+    main_ready(&main_git, &base)?;
+    prove(&main, mode, &head)?;
+    push(git, &branch, &head)?;
+    let number = pull_request(&gh, &branch, &head, &subject, mode)?;
+
+    let pr = gh.view(number)?;
+    let proven = match pr.state.as_str() {
+        "MERGED" => None,
+        "CLOSED" => return Err(Refusal::PrClosed { number }.into()),
+        _ => {
+            check_open(&pr, &head)?;
+            // The base may have moved since the first proof: ask again on today's origin/main.
+            main_git.run(&["fetch", "--quiet", REMOTE])?;
+            main_ready(&main_git, &base)?;
+            // gate-proof reads origin/main in its own process, and another session's fetch may
+            // move it meanwhile: the base it judged is the one read before it, and only while
+            // the one read after it is the same.
+            let origin = tip(git, &base)?;
+            prove(&main, mode, &head)?;
+            if tip(git, &base)? != origin {
+                return Err(Refusal::BaseMoved.into());
+            }
+            // Read after the proof, so the base GitHub shows is compared with the one just proven.
+            let pr = gh.view(number)?;
+            check_open(&pr, &head)?;
+            if pr.base_ref_oid != origin {
+                return Err(Refusal::BaseMoved.into());
+            }
+            gh.run(&[
+                "pr",
+                "merge",
+                &number.to_string(),
+                "--merge",
+                &format!("--match-head-commit={head}"),
+            ])?;
+            Some(origin)
+        }
+    };
+
+    let merge = verify(&gh, &main_git, git, number, &head, &base, proven.as_deref())?;
+    println!("landed {head} as {merge} (#{number})");
+    Ok((
+        Done::All,
+        Landed {
+            merge: Some(merge),
+            pr: Some(number),
+        },
+    ))
+}
+
+/// The full commit id `rev` names now.
+fn tip(git: &Git, rev: &str) -> Result<String> {
+    let id = git.run(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+    Ok(id.trim().to_owned())
+}
+
+/// H is already in origin/main: name its merged pull request when exactly one has H as head.
+fn already_landed(gh: &Gh<'_>, branch: &str, head: &str) -> Result<(Done, Landed)> {
+    let merged: Vec<Pr> = gh
+        .list(branch, "merged")?
+        .into_iter()
+        .filter(|p| !p.is_cross_repository && p.head_ref_oid == head)
+        .collect();
+    if let [pr] = merged.as_slice()
+        && let Some(m) = &pr.merge_commit
+    {
+        println!("already landed {head} as {} (#{})", m.oid, pr.number);
+        return Ok((
+            Done::All,
+            Landed {
+                merge: Some(m.oid.clone()),
+                pr: Some(pr.number),
+            },
+        ));
+    }
+    println!("already in origin/main: {head}");
+    Ok((Done::All, Landed::default()))
+}
+
+/// The main checkout runs the proof, so its xtask must be main's: on `main`, at or behind
+/// origin/main, with no change to a tracked file and no untracked file where xtask builds from.
+/// An untracked file elsewhere, like a root `pnpm-lock.yaml`, does not reach xtask's build.
+fn main_ready(main_git: &Git, base: &str) -> Result<()> {
+    let not_ready = |why: String| -> Error { Refusal::MainNotReady { why }.into() };
+    match main_git.branch()? {
+        Some(b) if b == DEFAULT_BRANCH => {}
+        other => {
+            return Err(not_ready(format!(
+                "is on {}, not {DEFAULT_BRANCH}",
+                other.as_deref().unwrap_or("a detached HEAD")
+            )));
+        }
+    }
+    if !main_git.is_ancestor("HEAD", base)? {
+        return Err(not_ready(format!("holds commits {base} does not")));
+    }
+    let tracked = main_git.run(&["status", "--porcelain", "--untracked-files=no"])?;
+    let untracked = main_git.run(&[
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        "xtask",
+        ".hylla/launcher",
+        "crates",
+        ".cargo",
+    ])?;
+    if let Some(line) = tracked.lines().chain(untracked.lines()).next() {
+        return Err(not_ready(format!(
+            "has uncommitted changes ({})",
+            line.trim()
+        )));
+    }
+    Ok(())
+}
+
+/// `host/owner/name` from an https, ssh or scp-style git URL; `None` for anything else.
+pub fn github_repo(url: &str) -> Option<String> {
+    let rest = if let Some(r) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("ssh://"))
+    {
+        let r = r.split_once('@').map_or(r, |(_, after)| after);
+        r.to_owned()
+    } else {
+        let (user_host, path) = url.split_once(':')?;
+        let (_, host) = user_host.split_once('@')?;
+        format!("{host}/{path}")
+    };
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let parts: Vec<&str> = rest.split('/').collect();
+    let ok = parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && !p.starts_with('-')
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        });
+    ok.then(|| parts.join("/"))
+}
+
+/// Runs the main checkout's xtask on H; anything but its landable line stops the landing.
+fn prove(main: &Utf8Path, mode: Mode, head: &str) -> Result<()> {
+    let mut args = vec![
+        "run",
+        "--locked",
+        "--quiet",
+        "--package",
+        "xtask",
+        "--",
+        "gate-proof",
+    ];
+    if mode == Mode::DocsOnly {
+        args.push("--docs-only");
+    }
+    args.push(head);
+    let out = proof_command(main, &args)
+        .output()
+        .map_err(|source| Error::Spawn {
+            program: CARGO.into(),
+            source,
+        })?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    read_proof(mode, head, out.status.code(), &stdout).map_err(|e| match e {
+        Error::Failed(why) => {
+            let detail = failure(CARGO, main, &args, &out);
+            Error::Failed(format!("{why}; {detail}"))
+        }
+        other => other,
+    })
+}
+
+/// Variables that would make the proof's cargo build somewhere else, or with other flags or
+/// another compiler, than a plain cargo in the main checkout.
+const PROOF_ENV_DROPPED: [&str; 6] = [
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_TARGET_DIR",
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTC_WRAPPER",
+    "RUSTC",
+];
+
+/// The proof's cargo call in the main checkout, without the caller's redirects.
+fn proof_command(main: &Utf8Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(CARGO);
+    drop_redirects(&mut cmd);
+    for var in PROOF_ENV_DROPPED {
+        cmd.env_remove(var);
+    }
+    cmd.current_dir(main.as_std_path()).args(args);
+    cmd
+}
+
+/// Reads gate-proof's verdict. Only its exit 0 with exactly one landable line for this H lets
+/// the landing go on; its exit 1 with one line for this H is a refusal; anything else fails.
+pub fn read_proof(mode: Mode, head: &str, code: Option<i32>, stdout: &str) -> Result<()> {
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    let bad = || {
+        Error::Failed(format!(
+            "gate-proof gave exit {} and {} line(s), not one verdict for {head}",
+            code.map_or_else(|| "signal".into(), |c| c.to_string()),
+            lines.len()
+        ))
+    };
+    let [line] = lines.as_slice() else {
+        return Err(bad());
+    };
+    let (yes, no) = match mode {
+        Mode::Gate => ("landable", "missing"),
+        Mode::DocsOnly => ("docs-only", "not-docs-only"),
+    };
+    let refuse = |reason: &str| -> Error {
+        let reason = one_sentence(reason);
+        let head = head.to_owned();
+        match mode {
+            Mode::Gate => Refusal::NoGateProof { head, reason }.into(),
+            Mode::DocsOnly => Refusal::NotDocsOnly { head, reason }.into(),
+        }
+    };
+    match code {
+        Some(0) => {
+            let rest = line
+                .strip_prefix(&format!("gate-proof: {yes} {head} "))
+                .ok_or_else(bad)?;
+            if mode == Mode::DocsOnly {
+                let count = rest
+                    .strip_suffix(" path(s)")
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .ok_or_else(bad)?;
+                if count == 0 {
+                    return Err(refuse("no path differs from origin/main"));
+                }
+            }
+            Ok(())
+        }
+        Some(1) => {
+            let reason = line
+                .strip_prefix(&format!("gate-proof: {no} {head}: "))
+                .ok_or_else(bad)?;
+            Err(refuse(reason))
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// A reason as a part of one refusal sentence.
+fn one_sentence(reason: &str) -> String {
+    reason.trim().trim_end_matches('.').replace(". ", "; ")
+}
+
+/// Pushes H to origin's branch unless origin already holds it. A remote branch with commits H
+/// does not hold refuses: the push is never forced.
+fn push(git: &Git, branch: &str, head: &str) -> Result<()> {
+    let remote = remote_tip(git, branch)?;
+    match remote.as_deref() {
+        Some(r) if r == head => return Ok(()),
+        None => {}
+        Some(r) => {
+            let known = git.test(&["cat-file", "-e", &format!("{r}^{{commit}}")])?;
+            if !known || !git.is_ancestor(r, head)? {
+                return Err(Refusal::RemoteDiverged {
+                    branch: branch.to_owned(),
+                }
+                .into());
+            }
+        }
+    }
+    git.run(&[
+        "push",
+        "--porcelain",
+        REMOTE,
+        &format!("{head}:refs/heads/{branch}"),
+    ])?;
+    match remote_tip(git, branch)? {
+        Some(r) if r == head => Ok(()),
+        other => Err(Error::Failed(format!(
+            "after the push origin's {branch} is {}, not {head}",
+            other.as_deref().unwrap_or("absent")
+        ))),
+    }
+}
+
+/// The commit origin's branch points at, read from origin itself.
+fn remote_tip(git: &Git, branch: &str) -> Result<Option<String>> {
+    let full = format!("refs/heads/{branch}");
+    let text = git.run(&["ls-remote", "--heads", REMOTE, &full])?;
+    Ok(text.lines().find_map(|l| {
+        let (id, name) = l.split_once('\t')?;
+        (name == full).then(|| id.to_owned())
+    }))
+}
+
+/// The number of the pull request that lands H: a merged or open one whose head is H, or a new
+/// one. One closed for H refuses, and so does an open one that shows another head.
+fn pull_request(gh: &Gh<'_>, branch: &str, head: &str, subject: &str, mode: Mode) -> Result<u64> {
+    let ours: Vec<Pr> = gh
+        .list(branch, "all")?
+        .into_iter()
+        .filter(|p| !p.is_cross_repository)
+        .collect();
+    let for_head = |state: &str| -> Vec<&Pr> {
+        ours.iter()
+            .filter(|p| p.head_ref_oid == head && p.state == state)
+            .collect()
+    };
+    if let [pr] = for_head("MERGED").as_slice() {
+        return Ok(pr.number);
+    }
+    match for_head("OPEN").as_slice() {
+        [pr] => return Ok(pr.number),
+        [] => {}
+        several => {
+            return Err(Refusal::PrSeveral {
+                branch: branch.to_owned(),
+                count: several.len(),
+            }
+            .into());
+        }
+    }
+    if let Some(pr) = for_head("CLOSED").first() {
+        return Err(Refusal::PrClosed { number: pr.number }.into());
+    }
+    if let Some(pr) = ours.iter().find(|p| p.state == "OPEN") {
+        return Err(Refusal::PrHeadMoved {
+            number: pr.number,
+            shown: pr.head_ref_oid.clone(),
+        }
+        .into());
+    }
+    let body = match mode {
+        Mode::Gate => format!("Lands {head}: its gate receipt was checked by lane land."),
+        Mode::DocsOnly => {
+            format!("Lands {head}: docs or rules only, with no gate round, checked by lane land.")
+        }
+    };
+    gh.run(&[
+        "pr",
+        "create",
+        &format!("--base={DEFAULT_BRANCH}"),
+        &format!("--head={branch}"),
+        &format!("--title={subject}"),
+        &format!("--body={body}"),
+    ])?;
+    let made: Vec<Pr> = gh
+        .list(branch, "all")?
+        .into_iter()
+        .filter(|p| !p.is_cross_repository && p.head_ref_oid == head && p.state == "OPEN")
+        .collect();
+    match made.as_slice() {
+        [pr] => Ok(pr.number),
+        _ => Err(Error::Failed(format!(
+            "gh pr create ran, but {} open pull request(s) from {branch} show head {head}",
+            made.len()
+        ))),
+    }
+}
+
+fn check_open(pr: &Pr, head: &str) -> Result<()> {
+    if pr.is_cross_repository || pr.base_ref_name != DEFAULT_BRANCH {
+        return Err(Refusal::PrNotMain {
+            number: pr.number,
+            base: pr.base_ref_name.clone(),
+        }
+        .into());
+    }
+    if pr.head_ref_oid != head {
+        return Err(Refusal::PrHeadMoved {
+            number: pr.number,
+            shown: pr.head_ref_oid.clone(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Checks that the pull request merged H and that origin/main holds a merge commit M whose
+/// second parent is H and, when this run merged it, whose first parent is the base it proved;
+/// returns M. A merge left armed to land later is turned off, since it would land unproven.
+fn verify(
+    gh: &Gh<'_>,
+    main_git: &Git,
+    git: &Git,
+    number: u64,
+    head: &str,
+    base: &str,
+    proven: Option<&str>,
+) -> Result<String> {
+    let pr = gh.view(number)?;
+    let merge = match (&pr.state[..], &pr.merge_commit) {
+        ("MERGED", Some(m)) if pr.head_ref_oid == head => m.oid.clone(),
+        _ => {
+            let n = number.to_string();
+            let auto = gh.run(&["pr", "view", &n, "--json=autoMergeRequest"])?;
+            let armed: serde_json::Value =
+                serde_json::from_str(&auto).map_err(|e| Error::Parse {
+                    what: format!("gh pr view {n} --json=autoMergeRequest"),
+                    detail: e.to_string(),
+                })?;
+            if !armed["autoMergeRequest"].is_null() {
+                gh.run(&["pr", "merge", &n, "--disable-auto"])?;
+                return Err(Error::Failed(format!(
+                    "gh pr merge left pull request #{number} queued to auto-merge instead of merging it; lane turned auto-merge off, so nothing lands unproven"
+                )));
+            }
+            return Err(Error::Failed(format!(
+                "pull request #{number} reads {} with head {} after the merge, not MERGED with head {head}",
+                pr.state, pr.head_ref_oid
+            )));
+        }
+    };
+    main_git.run(&["fetch", "--quiet", REMOTE])?;
+    if !git.is_ancestor(head, base)? || !git.is_ancestor(&merge, base)? {
+        return Err(Error::Failed(format!(
+            "{base} does not hold {head} and the merge {merge} after pull request #{number}"
+        )));
+    }
+    let second = git.run(&["rev-parse", "--verify", &format!("{merge}^2")])?;
+    if second.trim() != head {
+        return Err(Error::Failed(format!(
+            "the merge {merge} of pull request #{number} has second parent {}, not {head}",
+            second.trim()
+        )));
+    }
+    if let Some(proven) = proven {
+        let first = git.run(&["rev-parse", "--verify", &format!("{merge}^1")])?;
+        if first.trim() != proven {
+            return Err(Error::Failed(format!(
+                "the merge {merge} of pull request #{number} sits on {}, not the proven base {proven}; main moved during the merge, so this landing has no gate on its base",
+                first.trim()
+            )));
+        }
+    }
+    Ok(merge)
+}
+
+/// gh in the lane on origin's repository; never a prompt and never an update check.
+struct Gh<'a> {
+    dir: &'a Utf8Path,
+    repo: &'a str,
+}
+
+impl Gh<'_> {
+    fn run(&self, args: &[&str]) -> Result<String> {
+        let repo = format!("--repo={}", self.repo);
+        let mut all = args.to_vec();
+        all.push(&repo);
+        let args = &all[..];
+        let mut cmd = Command::new(GH);
+        drop_redirects(&mut cmd);
+        let out = cmd
+            .current_dir(self.dir.as_std_path())
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env("GH_SPINNER_DISABLED", "1")
+            .env("NO_COLOR", "1")
+            .args(args)
+            .output()
+            .map_err(|source| Error::Spawn {
+                program: GH.into(),
+                source,
+            })?;
+        if !out.status.success() {
+            return Err(failure(GH, self.dir, args, &out));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn list(&self, branch: &str, state: &str) -> Result<Vec<Pr>> {
+        let args = [
+            "pr",
+            "list",
+            &format!("--head={branch}"),
+            &format!("--state={state}"),
+            &format!("--json={PR_FIELDS}"),
+        ];
+        let text = self.run(&args)?;
+        serde_json::from_str(&text).map_err(|e| Error::Parse {
+            what: "gh pr list".into(),
+            detail: e.to_string(),
+        })
+    }
+
+    fn view(&self, number: u64) -> Result<Pr> {
+        let n = number.to_string();
+        let text = self.run(&["pr", "view", &n, &format!("--json={PR_FIELDS}")])?;
+        serde_json::from_str(&text).map_err(|e| Error::Parse {
+            what: format!("gh pr view {n}"),
+            detail: e.to_string(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const H: &str = "1111111111111111111111111111111111111111";
+
+    fn landable(mode: Mode, code: i32, out: &str) -> Result<()> {
+        read_proof(mode, H, Some(code), out)
+    }
+
+    #[test]
+    fn the_proof_builds_without_the_callers_target_flags_or_compiler() {
+        let cmd = proof_command(Utf8Path::new("/m"), &["run"]);
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for var in [
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTC_WRAPPER",
+            "RUSTC",
+        ] {
+            assert!(removed.iter().any(|r| r == var), "{var}: {removed:?}");
+        }
+    }
+
+    #[test]
+    fn origin_urls_name_host_owner_and_repository() {
+        for (url, want) in [
+            ("https://github.com/o/r.git", Some("github.com/o/r")),
+            ("https://github.com/o/r", Some("github.com/o/r")),
+            ("https://x@github.com/o/r.git/", Some("github.com/o/r")),
+            ("git@github.com:o/r.git", Some("github.com/o/r")),
+            ("ssh://git@github.com/o/r.git", Some("github.com/o/r")),
+            ("/tmp/origin.git", None),
+            ("https://github.com/o", None),
+            ("https://github.com/o/r/x", None),
+            ("https://github.com/-o/r", None),
+            ("https://github.com/o/r b", None),
+        ] {
+            assert_eq!(github_repo(url).as_deref(), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_one_landable_line_for_this_commit_lets_it_land() {
+        let ok = format!("gate-proof: landable {H} receipt /r base /b\n");
+        assert!(landable(Mode::Gate, 0, &ok).is_ok());
+        let docs = format!("gate-proof: docs-only {H} 3 path(s)\n");
+        assert!(landable(Mode::DocsOnly, 0, &docs).is_ok());
+        for (mode, code, out) in [
+            (Mode::Gate, 0, String::new()),
+            (Mode::Gate, 0, format!("{ok}{ok}")),
+            (Mode::Gate, 0, ok.replace(H, &"2".repeat(40))),
+            (Mode::Gate, 0, docs.clone()),
+            (Mode::DocsOnly, 0, ok.clone()),
+            (Mode::Gate, 2, ok.clone()),
+            (Mode::Gate, 1, ok.clone()),
+            (
+                Mode::DocsOnly,
+                0,
+                format!("gate-proof: docs-only {H} many path(s)"),
+            ),
+        ] {
+            let got = landable(mode, code, &out);
+            assert!(
+                matches!(got, Err(Error::Failed(_))),
+                "{mode:?} {code} {out:?}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_verdict_against_the_commit_is_a_refusal_in_one_sentence() {
+        let got = landable(
+            Mode::Gate,
+            1,
+            &format!("gate-proof: missing {H}: no receipt. Run it."),
+        );
+        let Err(Error::Refused(r)) = got else {
+            panic!("{got:?}")
+        };
+        assert_eq!(r.kind(), "NoGateProof");
+        let text = r.to_string();
+        assert!(text.contains("no receipt; Run it"), "{text}");
+        assert_eq!(text.matches(". ").count(), 0, "{text}");
+
+        let got = landable(
+            Mode::DocsOnly,
+            0,
+            &format!("gate-proof: docs-only {H} 0 path(s)"),
+        );
+        assert!(
+            matches!(got, Err(Error::Refused(Refusal::NotDocsOnly { .. }))),
+            "{got:?}"
+        );
+        let got = landable(
+            Mode::DocsOnly,
+            1,
+            &format!("gate-proof: not-docs-only {H}: src/a.rs: not a docs or rules path"),
+        );
+        assert!(
+            matches!(got, Err(Error::Refused(Refusal::NotDocsOnly { .. }))),
+            "{got:?}"
+        );
+    }
+}

@@ -1,8 +1,9 @@
-//! `lane commit`: one commit, with one subject line and nothing else, in the caller's own lane.
+//! `lane commit`: one commit, with one subject line and nothing else, in the caller's own lane;
+//! or, for an orch, the merge commit that finishes a merge `lane sync --keep-conflict` left.
 
 use camino::Utf8Path;
 
-use crate::cmd::{few, refuse_busy};
+use crate::cmd::few;
 use crate::lanes::{Here, Repo, lane_relative, owner_of};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
@@ -30,7 +31,22 @@ pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<(Done, String)> {
         return Err(Refusal::OnMain.into());
     }
     decide(&name, Cmd::Commit, owner_of(git, &branch)?.as_deref())?;
-    refuse_busy(git)?;
+    match git.operation()? {
+        Some("merge") => {
+            return Err(Refusal::MergeInProgress {
+                path: here.top.clone(),
+            }
+            .into());
+        }
+        Some(op) => {
+            return Err(Refusal::Busy {
+                path: here.top.clone(),
+                op,
+            }
+            .into());
+        }
+        None => {}
+    }
     let named: Vec<String> = args
         .paths
         .iter()
@@ -80,6 +96,65 @@ pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<(Done, String)> {
         return Ok((Done::All, git.head()?));
     }
     Err(Refusal::NothingStaged.into())
+}
+
+/// Concludes the merge in progress in the lane at `cwd` with git's own merge message, once no
+/// path is left unmerged. Hands back the merge commit.
+pub fn conclude(cwd: &Utf8Path, name: &str) -> Result<(Done, String)> {
+    let name = SessionName::parse(name)?;
+    decide(&name, Cmd::ConcludeMerge, None)?;
+    let here = Here::find(cwd)?;
+    let git = &here.git;
+    let branch = git.branch()?.ok_or(Refusal::Detached)?;
+    if branch == DEFAULT_BRANCH {
+        return Err(Refusal::OnMain.into());
+    }
+    let repo = Repo::load(&here)?;
+    if here.top == repo.main {
+        return Err(Refusal::OnMain.into());
+    }
+    if git.operation()? != Some("merge") {
+        return Err(Refusal::NoMerge {
+            path: here.top.clone(),
+        }
+        .into());
+    }
+    let unmerged = unmerged(git)?;
+    if !unmerged.is_empty() {
+        return Err(Refusal::Unmerged {
+            paths: few(&unmerged),
+        }
+        .into());
+    }
+    let before = git.head()?;
+    let merged = git
+        .run(&["rev-parse", "--verify", "MERGE_HEAD"])?
+        .trim()
+        .to_owned();
+    // Strip drops the commented conflict list git writes into its merge message.
+    git.run(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--no-edit",
+        "--cleanup=strip",
+    ])?;
+    let after = git.head()?;
+    let parents = git.run(&["rev-list", "--parents", "--max-count=1", "HEAD"])?;
+    let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+    if parents != [before.as_str(), merged.as_str()] {
+        return Err(Error::Failed(format!(
+            "commit {after} is not the merge of {merged} into {before}: a hook or config changed it; leave it, do not amend, and ask your orch"
+        )));
+    }
+    println!("{}", one_line(git)?);
+    Ok((Done::All, after))
+}
+
+/// The paths git still lists as unmerged, each once.
+pub fn unmerged(git: &crate::git::Git) -> Result<Vec<String>> {
+    git.run_z(&["diff", "--name-only", "--diff-filter=U", "-z"])
 }
 
 /// True when the named path `n` (relative to the lane) is `s` or a folder holding it.
