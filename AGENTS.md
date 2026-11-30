@@ -111,6 +111,9 @@ Developer's order, 2026-11-15 and 2026-11-19.
   read, Opus for building, judging, refuting and synthesis. Size, complexity and risk decide. When
   unsure, go one step up. A session of another family picks the matching tier of its own family.
 - Try a workflow on a slice first. Keep it under 10 helpers unless the work is wider; then say why.
+- A research workflow compares independent alternatives on the same criteria and ends with a
+  refuter. (His answer C to Skills 4, follow-up 1, on card
+  q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
 - Every verifier read uses Claude Code's `/code-review` skill, in its workflows too. (His answer
   to Skills 3 on card
   q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
@@ -151,7 +154,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
   sees its next piece at once; orch still cuts its branch.
 - Before the work of a queued piece starts, its assignee checks that the ticket is still right and
-  good, and asks him where needed. A large or risky piece gets a full research and debate pass. A
+  good, and asks him where needed. A large or risky piece gets a full research workflow. A
   small or mechanical piece gets a short check: one Sonnet helper reads the ticket against the code
   and the board. (His answers: card bc-performance-keep-1-2026-11-23; A to Rules 3 on card
   q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
@@ -375,7 +378,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 # shared contributor rules
 
-Shared contributor authority, safety and communication. Task procedures belong in build/test/research-and-debate; Orch authority belongs in its constitution.
+Shared contributor authority, safety and communication. Task procedures belong in build/test; Orch authority belongs in its constitution.
 
 Sources: approved map on 9aba3981; developer decisions on 31106d4e.
 
