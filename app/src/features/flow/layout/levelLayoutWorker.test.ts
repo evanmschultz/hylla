@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answer } from "./levelLayoutWorker";
+import { answer, resultArrays } from "./levelLayoutWorker";
 
 describe("levelLayoutWorker answer", () => {
   it("lays the request out and lists every result buffer for transfer", () => {
@@ -16,10 +16,13 @@ describe("levelLayoutWorker answer", () => {
     expect(reply.id).toBe(7);
     expect([...reply.result.level]).toEqual([0, 1]);
     const r = reply.result;
-    expect(transfer).toEqual(
-      [r.x, r.y, r.level, r.pointStart, r.points, r.route].map((a) => a.buffer),
+    expect(transfer).toEqual(resultArrays(r).map((a) => a.buffer));
+    expect(new Set(transfer).size).toBe(15);
+    // Every typed array of the result is listed, so none is copied.
+    const typed = Object.values(r).filter((v) => ArrayBuffer.isView(v));
+    expect(typed.every((a) => transfer.includes(a.buffer as ArrayBuffer))).toBe(
+      true,
     );
-    expect(new Set(transfer).size).toBe(6);
   });
 
   it("answers an error with its text", () => {

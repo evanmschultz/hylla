@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  bendControls,
   countBilayerCrossings,
+  curvePieces,
   EdgeRoute,
   type LevelEdge,
   type LevelLayoutResult,
@@ -72,6 +74,43 @@ const pointsOf = (r: LevelLayoutResult, k: number): [number, number][] => {
   }
   return out;
 };
+
+const trunkPointsOf = (r: LevelLayoutResult, t: number): [number, number][] => {
+  const out: [number, number][] = [];
+  for (let p = r.trunkStart[t]; p < r.trunkStart[t + 1]; p += 1) {
+    out.push([r.trunkPoints[2 * p], r.trunkPoints[2 * p + 1]]);
+  }
+  return out;
+};
+
+/** The drawn line of a point run: each cubic piece sampled at a few places. */
+function sampled(
+  r: LevelLayoutResult,
+  run: Float64Array,
+  from: number,
+  to: number,
+): [number, number][] {
+  const pieces = curvePieces(run, from, to, r.direction, r.bend.control);
+  const out: [number, number][] = [];
+  for (let s = 0; s < pieces.length; s += 8) {
+    const [x0, y0, ax, ay, bx, by, x1, y1] = pieces.subarray(s, s + 8);
+    for (let i = 0; i <= 12; i += 1) {
+      const u = i / 12;
+      const v = 1 - u;
+      out.push([
+        v * v * v * x0 +
+          3 * v * v * u * ax +
+          3 * v * u * u * bx +
+          u * u * u * x1,
+        v * v * v * y0 +
+          3 * v * v * u * ay +
+          3 * v * u * u * by +
+          u * u * u * y1,
+      ]);
+    }
+  }
+  return out;
+}
 
 interface Box {
   x0: number;
@@ -206,26 +245,40 @@ describe("levelLayout geometry", () => {
     expect(long[long.length - 1]).toEqual([r.x[3], r.y[3] + 20]);
   });
 
-  it("lets no edge segment pass through a box", () => {
+  it("lets no drawn edge or trunk pass through a box", () => {
     const { nodes, edges } = randomGraph(160, 2, 7);
     for (const direction of ["RIGHT", "DOWN"] as const) {
-      const r = levelLayout(nodes, edges, { direction });
+      const r = levelLayout(nodes, edges, { direction, levelGap: 40 });
+      expect(r.trunkSource.length).toBeGreaterThan(0);
       const boxes = nodes.map((_, i) => boxOf(r, nodes, i));
+      const check = (name: string, pts: [number, number][]) => {
+        for (let s = 0; s + 1 < pts.length; s += 1) {
+          boxes.forEach((b, i) => {
+            const hit = segmentEntersBox(pts[s], pts[s + 1], b);
+            if (hit)
+              throw new Error(`${direction} ${name} enters ${nodes[i].id}`);
+          });
+        }
+      };
       edges.forEach((e, k) => {
         if (
           r.route[k] !== EdgeRoute.routed &&
           r.route[k] !== EdgeRoute.reversed
         )
           return;
-        const pts = pointsOf(r, k);
-        for (let s = 0; s + 1 < pts.length; s += 1) {
-          boxes.forEach((b, i) => {
-            const hit = segmentEntersBox(pts[s], pts[s + 1], b);
-            if (hit)
-              throw new Error(`${direction} ${e.id} enters ${nodes[i].id}`);
-          });
-        }
+        check(e.id, pointsOf(r, k));
+        check(
+          `${e.id} drawn`,
+          sampled(r, r.points, r.pointStart[k], r.pointStart[k + 1]),
+        );
       });
+      for (let t = 0; t < r.trunkSource.length; t += 1) {
+        check(`trunk ${t}`, trunkPointsOf(r, t));
+        check(
+          `trunk ${t} drawn`,
+          sampled(r, r.trunkPoints, r.trunkStart[t], r.trunkStart[t + 1]),
+        );
+      }
     }
   });
 
@@ -370,6 +423,12 @@ describe("levelLayout order", () => {
         segs.push([l, height[l - a], height[l - a + 1]]);
       }
     });
+    // A trunk is drawn once, so a segment that edges share counts once.
+    const unique = [...new Set(segs.map((s) => s.join(",")))].map((s) =>
+      s.split(",").map(Number),
+    );
+    segs.length = 0;
+    for (const [l, a, b] of unique) segs.push([l, a, b]);
     let drawn = 0;
     for (let i = 0; i < segs.length; i += 1) {
       for (let j = i + 1; j < segs.length; j += 1) {
@@ -386,6 +445,283 @@ describe("levelLayout order", () => {
     const a = levelLayout(nodes, edges);
     const b = levelLayout(nodes, edges);
     expect(a).toEqual(b);
+  });
+});
+
+describe("levelLayout trunks", () => {
+  // s reaches x2 and x3 past x1, so both long edges leave s on one trunk.
+  const nodes = [node("s"), node("x1"), node("x2"), node("x3")];
+  const edges = [
+    edge("s", "x1"),
+    edge("x1", "x2"),
+    edge("x2", "x3"),
+    edge("s", "x2"),
+    edge("s", "x3"),
+  ];
+
+  it("shares one waypoint per level among the long edges of one node", () => {
+    const r = levelLayout(nodes, edges);
+    expect(r.waypoints).toBe(2);
+    expect([...r.trunkSource]).toEqual([0]);
+    expect([...r.trunkOf]).toEqual([-1, -1, -1, 0, 0]);
+    // The trunk runs to the last level both edges cross: out of s and through level 1.
+    const trunk = trunkPointsOf(r, 0);
+    expect(trunk).toEqual([
+      [r.x[0] + 100, r.y[0] + 20],
+      [r.x[1], trunk[1][1]],
+      [r.x[1] + 100, trunk[1][1]],
+    ]);
+    for (const k of [3, 4]) {
+      const pts = pointsOf(r, k);
+      expect(r.shared[k]).toBe(3);
+      expect(pts.slice(0, r.shared[k])).toEqual(trunk);
+    }
+    expect(r.shared[0]).toBe(0);
+  });
+
+  it("gives an edge with no partner and an edge against the flow no trunk", () => {
+    const r = levelLayout(
+      [node("a"), node("b"), node("c"), node("d", { level: 0 })],
+      [edge("a", "b"), edge("b", "c"), edge("a", "c"), edge("c", "d")],
+    );
+    expect(r.route[3]).toBe(EdgeRoute.reversed);
+    expect([...r.trunkOf]).toEqual([-1, -1, -1, -1]);
+    expect([...r.shared]).toEqual([0, 0, 0, 0]);
+    expect(r.trunkSource.length).toBe(0);
+    expect(r.waypoints).toBe(2);
+  });
+
+  it("uses fewer waypoints than one chain per edge, with the same levels", () => {
+    const { nodes: many, edges: long } = randomGraph(400, 3, 21);
+    const r = levelLayout(many, long);
+    const index = new Map(many.map((n, i) => [n.id, i]));
+    let perEdge = 0;
+    long.forEach((e, k) => {
+      if (r.route[k] !== EdgeRoute.routed && r.route[k] !== EdgeRoute.reversed)
+        return;
+      const a = r.level[index.get(e.upper) ?? 0];
+      const b = r.level[index.get(e.lower) ?? 0];
+      perEdge += Math.abs(b - a) - 1;
+    });
+    expect(r.waypoints).toBeLessThan(perEdge);
+    for (let k = 0; k < long.length; k += 1) {
+      if (r.trunkOf[k] < 0) continue;
+      const trunk = trunkPointsOf(r, r.trunkOf[k]);
+      expect(pointsOf(r, k).slice(0, r.shared[k])).toEqual(
+        trunk.slice(0, r.shared[k]),
+      );
+    }
+  });
+
+  it("keeps every waypoint lane the waypoint gap away from the boxes it passes", () => {
+    const { nodes: many, edges: long } = randomGraph(200, 2, 17);
+    const waypointGap = 10;
+    const r = levelLayout(many, long, { waypointGap });
+    const boxes = many.map((_, i) => boxOf(r, many, i));
+    const index = new Map(many.map((n, i) => [n.id, i]));
+    long.forEach((e, k) => {
+      if (r.route[k] !== EdgeRoute.routed) return;
+      const ends = [index.get(e.upper), index.get(e.lower)];
+      const pts = pointsOf(r, k);
+      for (let s = 0; s + 1 < pts.length; s += 1) {
+        const [p, q] = [pts[s], pts[s + 1]];
+        if (p[1] !== q[1]) continue;
+        boxes.forEach((b, i) => {
+          if (ends.includes(i)) return;
+          if (b.x1 <= p[0] || b.x0 >= q[0]) return;
+          const away = Math.max(b.y0 - p[1], p[1] - b.y1);
+          if (away < waypointGap - 1e-6)
+            throw new Error(`${e.id} runs ${away} from ${many[i].id}`);
+        });
+      }
+    });
+  });
+});
+
+describe("levelLayout roots", () => {
+  // r has no parent and one child deep in the chain.
+  const nodes = [node("a"), node("b"), node("c"), node("d"), node("r")];
+  const edges = [
+    edge("a", "b"),
+    edge("b", "c"),
+    edge("c", "d"),
+    edge("r", "d"),
+  ];
+
+  it("puts a node with no parent at level 0 by default", () => {
+    const r = levelLayout(nodes, edges);
+    expect([...r.level]).toEqual([0, 1, 2, 3, 0]);
+    expect(r.waypoints).toBe(2);
+    expect(r.x[4]).toBe(0);
+  });
+
+  it("puts it one level before its nearest child with beforeChild", () => {
+    const r = levelLayout(nodes, edges, { roots: "beforeChild" });
+    expect([...r.level]).toEqual([0, 1, 2, 3, 2]);
+    expect(r.waypoints).toBe(0);
+    expect(r.x[4]).toBe(r.x[2]);
+    const near = levelLayout(
+      [...nodes, node("e")],
+      [...edges, edge("r", "e"), edge("a", "e")],
+      { roots: "beforeChild" },
+    );
+    // e sits at level 1, so r stays at level 0.
+    expect(near.level[4]).toBe(0);
+  });
+
+  it("moves no node that has a parent or a given level, and no edge against the flow", () => {
+    const fixed = levelLayout(
+      [node("a"), node("b"), node("c"), node("r", { level: 0 })],
+      [edge("a", "b"), edge("b", "c"), edge("r", "c")],
+      { roots: "beforeChild" },
+    );
+    expect(fixed.level[3]).toBe(0);
+    for (let seed = 1; seed <= 10; seed += 1) {
+      const { nodes: many, edges: some } = randomGraph(120, 1, seed);
+      const plain = levelLayout(many, some);
+      const moved = levelLayout(many, some, { roots: "beforeChild" });
+      const index = new Map(many.map((n, i) => [n.id, i]));
+      const hasParent = new Set(
+        some
+          .filter(
+            (e, k) => e.kind === "level" && plain.route[k] === EdgeRoute.routed,
+          )
+          .map((e) => e.lower),
+      );
+      many.forEach((n, i) => {
+        if (hasParent.has(n.id)) expect(moved.level[i]).toBe(plain.level[i]);
+        else expect(moved.level[i]).toBeGreaterThanOrEqual(plain.level[i]);
+      });
+      some.forEach((e, k) => {
+        if (moved.route[k] !== EdgeRoute.routed) return;
+        const a = moved.level[index.get(e.upper) ?? 0];
+        const b = moved.level[index.get(e.lower) ?? 0];
+        expect(b).toBeGreaterThan(a);
+      });
+      expect(moved.waypoints).toBeLessThanOrEqual(plain.waypoints);
+    }
+  });
+});
+
+describe("levelLayout blocks", () => {
+  // Two chains, c-d-e and a-b, and two lone nodes, f and g.
+  const nodes = ["a", "b", "c", "d", "e", "f", "g"].map((id) => node(id));
+  const edges = [edge("a", "b"), edge("c", "d"), edge("d", "e")];
+  const membersOf = (r: LevelLayoutResult, b: number) =>
+    [...r.blockMembers.subarray(r.blockStart[b], r.blockStart[b + 1])].map(
+      (i) => nodes[i].id,
+    );
+  const rectOf = (into: Float64Array, b: number) => ({
+    x0: into[4 * b],
+    y0: into[4 * b + 1],
+    x1: into[4 * b] + into[4 * b + 2],
+    y1: into[4 * b + 1] + into[4 * b + 3],
+  });
+  const inside = (b: Box, outer: Box) =>
+    b.x0 >= outer.x0 - 1e-6 &&
+    b.y0 >= outer.y0 - 1e-6 &&
+    b.x1 <= outer.x1 + 1e-6 &&
+    b.y1 <= outer.y1 + 1e-6;
+
+  it("lays each separate chain out as a block, the larger first, lone nodes last", () => {
+    const r = levelLayout(nodes, edges, { blockGap: 50 });
+    expect(r.blockStart.length - 1).toBe(4);
+    expect([0, 1, 2, 3].map((b) => membersOf(r, b))).toEqual([
+      ["c", "d", "e"],
+      ["a", "b"],
+      ["f"],
+      ["g"],
+    ]);
+    // Stacked across the flow, the block gap apart, every box inside its block.
+    const first = rectOf(r.blockBox, 0);
+    const second = rectOf(r.blockBox, 1);
+    expect(second.y0 - first.y1).toBe(50);
+    expect([first.x0, second.x0]).toEqual([0, 0]);
+    for (let b = 0; b < 4; b += 1) {
+      for (const id of membersOf(r, b)) {
+        const i = nodes.findIndex((n) => n.id === id);
+        expect(inside(boxOf(r, nodes, i), rectOf(r.blockBox, b))).toBe(true);
+      }
+    }
+    expect(r.y[5]).toBeGreaterThanOrEqual(second.y1 + 50);
+    expect(r.y[5]).toBe(r.y[6]);
+    expect(r.x[6]).toBeGreaterThan(r.x[5] + 100);
+    expect(r.blockHeader.length).toBe(0);
+  });
+
+  it("orders blocks by the caller's key before size", () => {
+    const keyed = nodes.map((n) => (n.id === "a" ? { ...n, blockKey: 1 } : n));
+    const r = levelLayout(keyed, edges);
+    expect(membersOf(r, 0)).toEqual(["a", "b"]);
+    expect(membersOf(r, 1)).toEqual(["c", "d", "e"]);
+  });
+
+  it("keeps header room above each block on screen, in both directions", () => {
+    for (const direction of ["RIGHT", "DOWN"] as const) {
+      const r = levelLayout(nodes, edges, { blockHeader: 30, direction });
+      for (let b = 0; b < 4; b += 1) {
+        const head = rectOf(r.blockHeader, b);
+        const body = rectOf(r.blockBox, b);
+        expect(head.y1).toBeLessThanOrEqual(body.y0 + 1e-6);
+        expect(head.y1 - head.y0).toBe(30);
+        expect(head.x0).toBeLessThanOrEqual(body.x0 + 1e-6);
+        expect(head.x1).toBeGreaterThanOrEqual(body.x1 - 1e-6);
+        for (let c = 0; c < 4; c += 1) {
+          const other = rectOf(r.blockBox, c);
+          const apart =
+            head.x1 <= other.x0 + 1e-6 ||
+            other.x1 <= head.x0 + 1e-6 ||
+            head.y1 <= other.y0 + 1e-6 ||
+            other.y1 <= head.y0 + 1e-6;
+          expect(apart).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("lets a wait edge join two blocks with its end points only, moving nothing", () => {
+    const without = levelLayout(nodes, edges);
+    const withWait = levelLayout(nodes, [...edges, edge("b", "e", "wait")]);
+    expect(withWait.blockStart).toEqual(without.blockStart);
+    expect([...withWait.x]).toEqual([...without.x]);
+    expect([...withWait.y]).toEqual([...without.y]);
+    expect(withWait.route[3]).toBe(EdgeRoute.wait);
+    expect(pointsOf(withWait, 3)).toEqual([
+      [without.x[1] + 50, without.y[1] + 20],
+      [without.x[4] + 50, without.y[4] + 20],
+    ]);
+  });
+
+  it("lays out each block as it would be alone", () => {
+    const alone = levelLayout(nodes.slice(2, 5), edges.slice(1));
+    const r = levelLayout(nodes, edges);
+    const dy = r.y[2] - alone.y[0];
+    expect([r.x[2], r.x[3], r.x[4]]).toEqual([...alone.x]);
+    expect([r.y[2], r.y[3], r.y[4]]).toEqual([...alone.y].map((v) => v + dy));
+  });
+});
+
+describe("levelLayout edge bends", () => {
+  it("bends a gap step as an S curve, at least the control far, never past its end", () => {
+    expect(bendControls(0, 0, 64, 30, "RIGHT", 24)).toEqual([32, 0, 32, 30]);
+    expect(bendControls(0, 0, 40, 30, "RIGHT", 24)).toEqual([24, 0, 16, 30]);
+    expect(bendControls(0, 0, 16, 30, "RIGHT", 24)).toEqual([16, 0, 0, 30]);
+    expect(bendControls(5, 0, 9, 64, "DOWN", 24)).toEqual([5, 32, 9, 32]);
+    // Against the flow, the controls point back along it.
+    expect(bendControls(64, 0, 0, 30, "RIGHT", 24)).toEqual([32, 0, 32, 30]);
+  });
+
+  it("draws a straight step with its controls on its ends", () => {
+    const pieces = curvePieces([0, 5, 10, 5, 74, 40], 0, 3, "RIGHT", 24);
+    expect([...pieces]).toEqual([
+      0, 5, 0, 5, 10, 5, 10, 5, 10, 5, 42, 5, 42, 40, 74, 40,
+    ]);
+  });
+
+  it("names the bend rule and its control in the result", () => {
+    const r = levelLayout([node("a")], [], { bendControl: 30 });
+    expect(r.bend).toEqual({ shape: "curve", control: 30 });
+    expect(levelLayout([node("a")], []).bend.control).toBe(24);
   });
 });
 

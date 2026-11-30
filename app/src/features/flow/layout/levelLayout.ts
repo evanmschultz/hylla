@@ -12,29 +12,46 @@
  *    the sources, over "level" edges only. A "wait" edge (blocked-by) never
  *    decides a level. A cycle is broken at the edge that closes it in a
  *    depth-first walk in id order, the edge is reported, and the layout goes on.
- * 2. Waypoints: a leveling edge that spans several levels gets one waypoint in
- *    each level it crosses. A waypoint holds a slot of its own, so the edge
- *    runs between boxes, never through one.
- * 3. Order inside each level: barycentre sweeps down and up. The order with
+ *    A node with no parent sits at level 0, or, with roots "beforeChild", one
+ *    level before its nearest child.
+ * 2. Blocks: each separate chain (a connected part over level edges) is laid
+ *    out on its own and the blocks are stacked across the flow, each with room
+ *    for a header. A node with no level edge and no given level is a block of
+ *    its own, set in a grid after the chains.
+ * 3. Trunks: the edges that leave one node and span several levels share one
+ *    waypoint per crossed level, and each edge leaves the trunk at the level
+ *    before its target. A waypoint holds a slot of its own, so an edge runs
+ *    between boxes, never through one.
+ * 4. Order inside each level: barycentre sweeps down and up. The order with
  *    the fewest crossings seen is kept. Crossings between two neighbouring
  *    levels are counted in O(E log V) with the accumulator tree of Barth,
- *    Jünger and Mutzel. Sections stay contiguous, in the rank of their order
- *    key.
- * 4. Coordinates: along the flow, a grid of level bands, each as wide as the
- *    widest box in it, with the level gap between bands. Across the flow,
- *    items are packed in order, then pulled towards the mean of their
- *    neighbours by weighted isotonic regression (pool adjacent violators),
- *    which never changes the order and never lets two items overlap.
- * 5. Wait edges and edges inside one level get their two end points only and
- *    a flag, for the view to draw in their own style.
+ *    Jünger and Mutzel. Blocks, then sections, stay contiguous.
+ * 5. Coordinates: along the flow, a grid of level bands shared by every block,
+ *    each as wide as the widest box in it, with the level gap between bands.
+ *    Across the flow, items are packed in order, then pulled towards the mean
+ *    of their neighbours by weighted isotonic regression (pool adjacent
+ *    violators), which never changes the order and never lets two items
+ *    overlap.
+ * 6. Edge points: a routed edge runs straight through each band and crosses
+ *    each gap between bands as an S curve (see bendControls). Wait edges and
+ *    edges inside one level get their two end points only and a flag, for the
+ *    view to draw in their own style.
  *
  * The output is geometry only, in typed arrays a worker can transfer: no
- * colour, which the view takes from the theme. The same input always gives
- * the same output: no randomness, and every sort ends on an id or an index.
+ * colour and no text, which the view takes from the theme and the data. The
+ * same input always gives the same output: no randomness, and every sort ends
+ * on an id or an index.
  */
 
 /** RIGHT: level 0 at the left (the default on every screen). DOWN: at the top. */
 export type FlowDirection = "RIGHT" | "DOWN";
+
+/**
+ * Where a node with no parent sits. "levelZero": at level 0, the start of the
+ * flow. "beforeChild": one level before its nearest child, so its edges are
+ * short.
+ */
+export type RootPlacement = "levelZero" | "beforeChild";
 
 export interface LevelNode {
   readonly id: string;
@@ -49,6 +66,11 @@ export interface LevelNode {
    * key orders nodes before the first sweep.
    */
   readonly order?: number;
+  /**
+   * Block key: blocks rank by the smallest key among their nodes, before every
+   * block with no key; those follow by size, then by their smallest id.
+   */
+  readonly blockKey?: number;
 }
 
 export interface LevelEdge {
@@ -62,12 +84,23 @@ export interface LevelEdge {
 
 export interface LevelLayoutOptions {
   readonly direction?: FlowDirection;
+  /** Where a node with no parent sits; "levelZero" by default. */
+  readonly roots?: RootPlacement;
   /** Empty room between two level bands, along the flow. */
   readonly levelGap?: number;
   /** Room between two boxes of one level, across the flow. */
   readonly nodeGap?: number;
-  /** Room between a waypoint and anything beside it, across the flow. */
+  /** Room between a waypoint lane and anything beside it, across the flow. */
   readonly waypointGap?: number;
+  /** Empty room between two blocks, across the flow. */
+  readonly blockGap?: number;
+  /**
+   * Room for each block's header, above the block on screen: across the flow
+   * for RIGHT, along it for DOWN. 0 by default.
+   */
+  readonly blockHeader?: number;
+  /** The least distance from an end of a gap curve to its control point. */
+  readonly bendControl?: number;
   /** Ordering sweeps (one down pass and one up pass each); see sweepsFor. */
   readonly sweeps?: number;
   /** Straightening passes over the levels, alternating down and up. */
@@ -88,6 +121,19 @@ export const EdgeRoute = {
   dropped: 4,
 } as const;
 
+/**
+ * How a view draws the points of a routed edge or a trunk. A step between two
+ * points at the same place across the flow is a straight line. A step that
+ * changes it crosses a gap between level bands and is a cubic curve whose two
+ * control points sit along the flow from its ends, at the place across of the
+ * end they belong to (an S curve). bendControls gives the control points.
+ */
+export interface EdgeBend {
+  readonly shape: "curve";
+  /** The least distance from an end to its control point, along the flow. */
+  readonly control: number;
+}
+
 export interface LevelLayoutResult {
   readonly direction: FlowDirection;
   /** Top-left corner of each node's box, in the order of the input nodes. */
@@ -103,6 +149,34 @@ export interface LevelLayoutResult {
   readonly pointStart: Uint32Array;
   readonly points: Float64Array;
   readonly route: Uint8Array;
+  /**
+   * The trunk edge i runs on, or -1. A trunk is shared by two or more edges
+   * that leave one node; its points are trunk t's in trunkPoints.
+   */
+  readonly trunkOf: Int32Array;
+  /**
+   * How many of edge i's first points lie on its trunk (0 with no trunk). A
+   * view draws each trunk once, then each edge from its point shared[i] - 1,
+   * where it leaves the trunk.
+   */
+  readonly shared: Uint32Array;
+  /** The points of trunk t: pairs from trunkStart[t] to trunkStart[t + 1]. */
+  readonly trunkStart: Uint32Array;
+  readonly trunkPoints: Float64Array;
+  /** The node each trunk leaves, by input index. */
+  readonly trunkSource: Int32Array;
+  /**
+   * Block b's nodes are blockMembers[blockStart[b]] to
+   * blockMembers[blockStart[b + 1]], by input index, in input order. Blocks
+   * run in their drawing order, across the flow; the lone nodes come last.
+   */
+  readonly blockStart: Uint32Array;
+  readonly blockMembers: Int32Array;
+  /** Block b's body: x, y, width and height at 4b to 4b + 3. */
+  readonly blockBox: Float64Array;
+  /** Block b's header room, the same way; empty when blockHeader is 0. */
+  readonly blockHeader: Float64Array;
+  readonly bend: EdgeBend;
   readonly width: number;
   readonly height: number;
   readonly levels: number;
@@ -119,6 +193,8 @@ export interface LevelLayoutResult {
 const DEFAULT_LEVEL_GAP = 64;
 const DEFAULT_NODE_GAP = 16;
 const DEFAULT_WAYPOINT_GAP = 8;
+const DEFAULT_BLOCK_GAP = 48;
+const DEFAULT_BEND_CONTROL = 24;
 const DEFAULT_STRAIGHTEN = 8;
 /** A waypoint pulls harder than a box, so long edges run straight. */
 const WAYPOINT_WEIGHT = 4;
@@ -132,6 +208,63 @@ export function sweepsFor(items: number): number {
   if (items <= 2_000) return 24;
   if (items <= 20_000) return 8;
   return 4;
+}
+
+/**
+ * The two control points of the curve for one step of an edge, from (ax, ay)
+ * to (bx, by), as [c1x, c1y, c2x, c2y]. Each sits along the flow from its end
+ * by half the step's length along the flow, at least `control`, and never past
+ * the other end, so the curve stays inside the gap it crosses.
+ */
+export function bendControls(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  direction: FlowDirection,
+  control: number,
+): [number, number, number, number] {
+  if (direction === "RIGHT") {
+    const len = bx - ax;
+    const d =
+      Math.sign(len) *
+      Math.min(Math.abs(len), Math.max(control, Math.abs(len) / 2));
+    return [ax + d, ay, bx - d, by];
+  }
+  const len = by - ay;
+  const d =
+    Math.sign(len) *
+    Math.min(Math.abs(len), Math.max(control, Math.abs(len) / 2));
+  return [ax, ay + d, bx, by - d];
+}
+
+/**
+ * The drawing of one point run (an edge's or a trunk's, pairs from pair
+ * `from` to pair `to`) as cubic pieces, eight numbers each: start, first
+ * control, second control, end. A straight step has its controls on its ends.
+ */
+export function curvePieces(
+  points: ArrayLike<number>,
+  from: number,
+  to: number,
+  direction: FlowDirection,
+  control: number,
+): Float64Array {
+  const count = Math.max(0, to - from - 1);
+  const out = new Float64Array(count * 8);
+  for (let s = 0; s < count; s += 1) {
+    const p = 2 * (from + s);
+    const ax = points[p];
+    const ay = points[p + 1];
+    const bx = points[p + 2];
+    const by = points[p + 3];
+    const across = direction === "RIGHT" ? ay !== by : ax !== bx;
+    const c = across
+      ? bendControls(ax, ay, bx, by, direction, control)
+      : [ax, ay, bx, by];
+    out.set([ax, ay, c[0], c[1], c[2], c[3], bx, by], s * 8);
+  }
+  return out;
 }
 
 const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -155,7 +288,7 @@ class CrossingCounter {
       let index = south[k] + first;
       tree[index] += 1;
       while (index > 0) {
-        if (index % 2 === 1) crossings += tree[index + 1];
+        if ((index & 1) === 1) crossings += tree[index + 1];
         index = (index - 1) >> 1;
         tree[index] += 1;
       }
@@ -229,19 +362,20 @@ function adjacency(
 
 /**
  * Weighted isotonic regression by pool adjacent violators: the
- * non-decreasing sequence nearest to want[0..n-1] in weighted squared
- * distance, written over want.
+ * non-decreasing sequence nearest to want[from..to-1] in weighted squared
+ * distance, written over it.
  */
 function isotonic(
   want: Float64Array,
   weight: Float64Array,
-  n: number,
+  from: number,
+  to: number,
   blockSum: Float64Array,
   blockWeight: Float64Array,
   blockLen: Int32Array,
 ): void {
   let top = -1;
-  for (let i = 0; i < n; i += 1) {
+  for (let i = from; i < to; i += 1) {
     top += 1;
     blockSum[top] = want[i] * weight[i];
     blockWeight[top] = weight[i];
@@ -257,7 +391,7 @@ function isotonic(
       top -= 1;
     }
   }
-  let i = n;
+  let i = to;
   for (let b = top; b >= 0; b -= 1) {
     const mean = blockSum[b] / blockWeight[b];
     for (let k = 0; k < blockLen[b]; k += 1) {
@@ -267,10 +401,45 @@ function isotonic(
   }
 }
 
+/** Removes repeated neighbours (parallel edges), so each segment counts once. */
+function distinct(count: number, adj: Adjacency): Adjacency {
+  const { start, list } = adj;
+  const outStart = new Int32Array(count + 1);
+  const out = new Int32Array(list.length);
+  let o = 0;
+  for (let i = 0; i < count; i += 1) {
+    const from = start[i];
+    const to = start[i + 1];
+    if (to - from > 1) list.subarray(from, to).sort();
+    for (let j = from; j < to; j += 1) {
+      if (j > from && list[j] === list[j - 1]) continue;
+      out[o++] = list[j];
+    }
+    outStart[i + 1] = o;
+  }
+  return { start: outStart, list: out.slice(0, o) };
+}
+
+/** The same segments seen from their other end. */
+function reverse(count: number, adj: Adjacency): Adjacency {
+  const m = adj.list.length;
+  const from = new Int32Array(m);
+  for (let i = 0; i < count; i += 1) {
+    for (let j = adj.start[i]; j < adj.start[i + 1]; j += 1) from[j] = i;
+  }
+  return adjacency(count, adj.list, from, m);
+}
+
+const DEFAULT_BEND: EdgeBend = {
+  shape: "curve",
+  control: DEFAULT_BEND_CONTROL,
+};
+
 /** With no node, every edge names a missing node. */
 function emptyResult(
   direction: FlowDirection,
   edges: readonly LevelEdge[],
+  bend: EdgeBend,
 ): LevelLayoutResult {
   return {
     direction,
@@ -280,6 +449,16 @@ function emptyResult(
     pointStart: new Uint32Array(edges.length + 1),
     points: new Float64Array(0),
     route: new Uint8Array(edges.length).fill(EdgeRoute.dropped),
+    trunkOf: new Int32Array(edges.length).fill(-1),
+    shared: new Uint32Array(edges.length),
+    trunkStart: new Uint32Array(1),
+    trunkPoints: new Float64Array(0),
+    trunkSource: new Int32Array(0),
+    blockStart: new Uint32Array(1),
+    blockMembers: new Int32Array(0),
+    blockBox: new Float64Array(0),
+    blockHeader: new Float64Array(0),
+    bend,
     width: 0,
     height: 0,
     levels: 0,
@@ -302,6 +481,12 @@ export function levelLayout(
   const nodeGap = options.nodeGap ?? DEFAULT_NODE_GAP;
   const waypointGap = options.waypointGap ?? DEFAULT_WAYPOINT_GAP;
   const straighten = options.straighten ?? DEFAULT_STRAIGHTEN;
+  const blockGap = options.blockGap ?? DEFAULT_BLOCK_GAP;
+  const header = options.blockHeader ?? 0;
+  const bend: EdgeBend =
+    options.bendControl === undefined
+      ? DEFAULT_BEND
+      : { shape: "curve", control: options.bendControl };
   const n = nodes.length;
   const right = direction === "RIGHT";
 
@@ -320,7 +505,7 @@ export function levelLayout(
     }
     nodeIndex.set(node.id, i);
   });
-  if (n === 0) return emptyResult(direction, edges);
+  if (n === 0) return emptyResult(direction, edges, bend);
 
   // Rank of each node's id, the tie-break of every order below.
   const idRank = new Int32Array(n);
@@ -447,6 +632,28 @@ export function levelLayout(
       }
     }
   }
+  if (options.roots === "beforeChild") {
+    // A node with no parent and no given level moves to one level before its
+    // nearest child; every child stays below it, so no level changes.
+    const hasParent = new Uint8Array(n);
+    for (let j = 0; j < cm; j += 1) {
+      const k = outEdge[j];
+      if (brokenFlag[k] === 0) hasParent[ev[k]] = 1;
+    }
+    const nearest = new Int32Array(n).fill(-1);
+    for (let k = 0; k < m; k += 1) {
+      if (!isLeveling(k) || brokenFlag[k] === 1) continue;
+      const u = eu[k];
+      const below = level[ev[k]];
+      if (hasParent[u] === 1 || nodes[u].level !== undefined) continue;
+      if (below > level[u] && (nearest[u] < 0 || below < nearest[u])) {
+        nearest[u] = below;
+      }
+    }
+    for (let i = 0; i < n; i += 1) {
+      if (nearest[i] > 0) level[i] = Math.max(level[i], nearest[i] - 1);
+    }
+  }
   let levels = 0;
   for (let i = 0; i < n; i += 1) levels = Math.max(levels, level[i] + 1);
   const broken: string[] = [];
@@ -454,11 +661,87 @@ export function levelLayout(
     if (brokenFlag[k] === 1) broken.push(edges[k].id);
   }
 
-  // 2. Waypoints. A leveling edge runs from its end nearer level 0 (top) to
-  // the other (bottom); edge k's waypoints are the items from firstWay[k] on.
+  // 2. Blocks: the connected parts over level edges, by union-find.
+  const blockOf = new Int32Array(n);
+  let chainBlocks = 0;
+  let blockCount = 0;
+  const blockStart = new Uint32Array(n + 1);
+  const blockMembers = new Int32Array(n);
+  {
+    const parent = new Int32Array(n);
+    for (let i = 0; i < n; i += 1) parent[i] = i;
+    const find = (i: number) => {
+      let at = i;
+      while (parent[at] !== at) {
+        parent[at] = parent[parent[at]];
+        at = parent[at];
+      }
+      return at;
+    };
+    for (let k = 0; k < m; k += 1) {
+      if (eu[k] < 0 || route[k] === EdgeRoute.wait) continue;
+      const a = find(eu[k]);
+      const b = find(ev[k]);
+      if (a < b) parent[b] = a;
+      else if (b < a) parent[a] = b;
+    }
+    const size = new Int32Array(n);
+    const keyMin = new Float64Array(n).fill(Number.POSITIVE_INFINITY);
+    const firstId = new Int32Array(n).fill(n);
+    const heads: number[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const r = find(i);
+      if (r === i) heads.push(i);
+      size[r] += 1;
+      const bk = nodes[i].blockKey;
+      if (bk !== undefined && bk < keyMin[r]) keyMin[r] = bk;
+      if (idRank[i] < firstId[r]) firstId[r] = idRank[i];
+    }
+    // A lone node has no level edge and no given level.
+    const lone = (r: number) =>
+      size[r] === 1 && nodes[r].level === undefined ? 1 : 0;
+    heads.sort((a, b) => {
+      const d = lone(a) - lone(b);
+      if (d !== 0) return d;
+      const ka = keyMin[a];
+      const kb = keyMin[b];
+      if (ka !== kb) return ka < kb ? -1 : 1;
+      return size[b] - size[a] || firstId[a] - firstId[b];
+    });
+    const rankOf = new Int32Array(n);
+    heads.forEach((r, b) => {
+      rankOf[r] = b;
+      if (lone(r) === 0) chainBlocks = b + 1;
+    });
+    blockCount = heads.length;
+    for (let i = 0; i < n; i += 1) {
+      blockOf[i] = rankOf[find(i)];
+      blockStart[blockOf[i] + 1] += 1;
+    }
+    for (let b = 0; b < blockCount; b += 1) blockStart[b + 1] += blockStart[b];
+    const fill = blockStart.slice(0, blockCount);
+    for (let i = 0; i < n; i += 1) {
+      blockMembers[fill[blockOf[i]]] = i;
+      fill[blockOf[i]] += 1;
+    }
+  }
+  const isLone = (i: number) => i < n && blockOf[i] >= chainBlocks;
+
+  // 3. Waypoints. A leveling edge runs from its end nearer level 0 (top) to
+  // the other (bottom). The long edges that run down from one node share its
+  // trunk: one waypoint per level, as deep as its deepest edge needs. An edge
+  // against the flow keeps waypoints of its own. A trunk's waypoints are
+  // wayPool[trunkFirst[node]] on, an edge's own are wayPool[firstWay[edge]]
+  // on, one per level. Waypoints are numbered level by level, so the work on
+  // one level stays in one stretch of memory.
   const firstWay = new Int32Array(m).fill(-1);
+  const trunkFirst = new Int32Array(n).fill(-1);
+  const trunkDeepest = new Int32Array(n).fill(-1);
+  const trunkSecond = new Int32Array(n).fill(-1);
+  const trunkEdges = new Int32Array(n);
   let waypoints = 0;
   let segments = 0;
+  const perLevel = new Int32Array(levels + 1);
   for (let k = 0; k < m; k += 1) {
     if (!isLeveling(k)) continue;
     const a = level[eu[k]];
@@ -467,50 +750,127 @@ export function levelLayout(
       route[k] = EdgeRoute.flat;
       continue;
     }
-    if (a > b) route[k] = EdgeRoute.reversed;
-    const span = Math.abs(b - a);
-    firstWay[k] = n + waypoints;
-    waypoints += span - 1;
-    segments += span;
+    segments += 1;
+    if (a > b) {
+      route[k] = EdgeRoute.reversed;
+      firstWay[k] = waypoints;
+      waypoints += a - b - 1;
+      segments += a - b - 1;
+      perLevel[b + 1] += 1;
+      perLevel[a] -= 1;
+      continue;
+    }
+    if (b - a < 2) continue;
+    const u = eu[k];
+    trunkEdges[u] += 1;
+    if (b > trunkDeepest[u]) {
+      trunkSecond[u] = trunkDeepest[u];
+      trunkDeepest[u] = b;
+    } else if (b > trunkSecond[u]) trunkSecond[u] = b;
+  }
+  for (let u = 0; u < n; u += 1) {
+    if (trunkDeepest[u] < 0) continue;
+    trunkFirst[u] = waypoints;
+    const length = trunkDeepest[u] - level[u] - 1;
+    waypoints += length;
+    segments += length;
+    perLevel[level[u] + 1] += 1;
+    perLevel[trunkDeepest[u]] -= 1;
   }
   const t = n + waypoints;
   const itemLevel = new Int32Array(t);
-  /** The real node whose section and order a waypoint takes: its edge's top end. */
+  /** The real node whose block, section and order a waypoint takes: its top end. */
   const owner = new Int32Array(t);
-  const segTop = new Int32Array(segments);
-  const segBottom = new Int32Array(segments);
+  const wayPool = new Int32Array(waypoints);
   for (let i = 0; i < n; i += 1) {
     itemLevel[i] = level[i];
     owner[i] = i;
   }
   {
-    let s = 0;
+    // perLevel holds the change in waypoint count at each level; its running
+    // sum is the count, and the counts give each level's first number.
+    const next = new Int32Array(levels);
+    let alive = 0;
+    let at = n;
+    for (let l = 0; l < levels; l += 1) {
+      alive += perLevel[l];
+      next[l] = at;
+      at += alive;
+    }
+    const number = (slot: number, top: number, from: number, to: number) => {
+      for (let l = from; l < to; l += 1) {
+        const w = next[l];
+        next[l] += 1;
+        wayPool[slot + (l - from)] = w;
+        itemLevel[w] = l;
+        owner[w] = top;
+      }
+    };
+    for (let u = 0; u < n; u += 1) {
+      if (trunkFirst[u] >= 0) {
+        number(trunkFirst[u], u, level[u] + 1, trunkDeepest[u]);
+      }
+    }
     for (let k = 0; k < m; k += 1) {
-      if (firstWay[k] < 0) continue;
-      const reversed = route[k] === EdgeRoute.reversed;
+      if (firstWay[k] >= 0) {
+        number(firstWay[k], ev[k], level[ev[k]] + 1, level[eu[k]]);
+      }
+    }
+  }
+  /** Edge k's waypoint in level l, which it crosses. */
+  const wayAt = (k: number, l: number) =>
+    route[k] === EdgeRoute.reversed
+      ? wayPool[firstWay[k] + (l - level[ev[k]] - 1)]
+      : wayPool[trunkFirst[eu[k]] + (l - level[eu[k]] - 1)];
+  let down: Adjacency;
+  {
+    const segTop = new Int32Array(segments);
+    const segBottom = new Int32Array(segments);
+    let s = 0;
+    for (let u = 0; u < n; u += 1) {
+      if (trunkFirst[u] < 0) continue;
+      let last = u;
+      const end = trunkFirst[u] + trunkDeepest[u] - level[u] - 1;
+      for (let j = trunkFirst[u]; j < end; j += 1) {
+        segTop[s] = last;
+        segBottom[s] = wayPool[j];
+        s += 1;
+        last = wayPool[j];
+      }
+    }
+    for (let k = 0; k < m; k += 1) {
+      const r = route[k];
+      if (eu[k] < 0 || (r !== EdgeRoute.routed && r !== EdgeRoute.reversed)) {
+        continue;
+      }
+      const reversed = r === EdgeRoute.reversed;
       const top = reversed ? ev[k] : eu[k];
       const bottom = reversed ? eu[k] : ev[k];
       let last = top;
-      for (let l = level[top] + 1; l < level[bottom]; l += 1) {
-        const w = firstWay[k] + (l - level[top] - 1);
-        itemLevel[w] = l;
-        owner[w] = top;
-        segTop[s] = last;
-        segBottom[s] = w;
-        s += 1;
-        last = w;
+      if (reversed) {
+        for (let l = level[top] + 1; l < level[bottom]; l += 1) {
+          const w = wayAt(k, l);
+          segTop[s] = last;
+          segBottom[s] = w;
+          s += 1;
+          last = w;
+        }
+      } else if (level[bottom] - level[top] > 1) {
+        last = wayAt(k, level[bottom] - 1);
       }
       segTop[s] = last;
       segBottom[s] = bottom;
       s += 1;
     }
+    down = distinct(t, adjacency(t, segTop, segBottom, s));
   }
-  const down = adjacency(t, segTop, segBottom, segments);
-  const up = adjacency(t, segBottom, segTop, segments);
+  const up = reverse(t, down);
+  segments = down.list.length;
 
   // Sections: unsectioned nodes first, then sections by their smallest order
-  // key, then by name. A waypoint goes with its edge's top end.
-  const block = new Int32Array(t);
+  // key, then by name. A waypoint goes with its edge's top end. Each item's
+  // sort key puts its block first and its section second.
+  const sortKey = new Int32Array(t);
   {
     const first = new Map<string, number>();
     for (const node of nodes) {
@@ -529,13 +889,15 @@ export function levelLayout(
       .forEach((g, r) => {
         rank.set(g, r + 1);
       });
+    const sections = rank.size + 1;
     for (let i = 0; i < t; i += 1) {
       const g = nodes[owner[i]].group;
-      block[i] = g === undefined ? 0 : (rank.get(g) ?? 0);
+      const section = g === undefined ? 0 : (rank.get(g) ?? 0);
+      sortKey[i] = blockOf[owner[i]] * sections + section;
     }
   }
 
-  // 3. Order. Items are held level by level in "order"; pos is each item's
+  // 4. Order. Items are held level by level in "order"; pos is each item's
   // place inside its level.
   const levelStart = new Int32Array(levels + 1);
   for (let i = 0; i < t; i += 1) levelStart[itemLevel[i] + 1] += 1;
@@ -551,13 +913,13 @@ export function levelLayout(
     }
   };
   {
-    // First order: section, order key, owner's id, then index (an owner
-    // before its waypoints). Real nodes are ranked once; every item then
-    // follows its owner's rank by two counting passes.
+    // First order: block and section, order key, owner's id, then index (an
+    // owner before its waypoints). Real nodes are ranked once; every item
+    // then follows its owner's rank by two counting passes.
     const ord = (i: number) => nodes[i].order ?? Number.POSITIVE_INFINITY;
     const ranked = Array.from(byId);
     ranked.sort((a, b) => {
-      const d = block[a] - block[b];
+      const d = sortKey[a] - sortKey[b];
       if (d !== 0) return d;
       const oa = ord(a);
       const ob = ord(b);
@@ -587,22 +949,37 @@ export function levelLayout(
 
   const counter = new CrossingCounter();
   const seq = new Int32Array(Math.max(segments, 1));
+  // The crossings between levels l and l + 1, kept until either level moves.
+  const pairCrossings = new Float64Array(levels);
+  const moved = new Uint8Array(levels).fill(1);
   const totalCrossings = (): number => {
     let total = 0;
     for (let l = 0; l + 1 < levels; l += 1) {
+      if (moved[l] === 0 && moved[l + 1] === 0) {
+        total += pairCrossings[l];
+        continue;
+      }
       let len = 0;
+      const start = down.start;
+      const list = down.list;
       for (let p = levelStart[l]; p < levelStart[l + 1]; p += 1) {
         const it = order[p];
-        const from = down.start[it];
-        const to = down.start[it + 1];
+        const from = start[it];
+        const to = start[it + 1];
         if (to - from === 1) {
-          seq[len++] = pos[down.list[from]];
+          seq[len++] = pos[list[from]];
+          continue;
+        }
+        const first = len;
+        if (to - from > 16) {
+          // A wide fan-out: copy, then sort natively.
+          for (let j = from; j < to; j += 1) seq[len++] = pos[list[j]];
+          seq.subarray(first, len).sort();
           continue;
         }
         // A few children each: insertion sort them into place.
-        const first = len;
         for (let j = from; j < to; j += 1) {
-          const value = pos[down.list[j]];
+          const value = pos[list[j]];
           let at = len;
           while (at > first && seq[at - 1] > value) {
             seq[at] = seq[at - 1];
@@ -612,64 +989,117 @@ export function levelLayout(
           len += 1;
         }
       }
-      total += counter.count(seq, len, levelStart[l + 2] - levelStart[l + 1]);
+      pairCrossings[l] = counter.count(
+        seq,
+        len,
+        levelStart[l + 2] - levelStart[l + 1],
+      );
+      total += pairCrossings[l];
     }
+    moved.fill(0);
     return total;
   };
 
-  // Sorting one level packs (section, barycentre, place) into one whole
-  // number below 2^53, so the native numeric sort does the work with no
-  // comparator; the place is unique in the level and is read back from the
-  // low digits. The barycentre is rounded to a fraction of a place (at most
-  // 2^20 steps per place), and two items that close keep their current order.
-  let blocks = 1;
-  for (let i = 0; i < t; i += 1) blocks = Math.max(blocks, block[i] + 1);
+  // Sorting one level: blocks and sections keep their runs, and each run is
+  // sorted by barycentre, ties in their current order. A run is spread into
+  // as many buckets as it has items, by barycentre, then each bucket is
+  // sorted, so a level sorts in near linear time.
   let widestLevel = 1;
   for (let l = 0; l < levels; l += 1) {
     widestLevel = Math.max(widestLevel, levelStart[l + 1] - levelStart[l]);
   }
-  const packed = new Float64Array(widestLevel);
-  const before = new Int32Array(widestLevel);
+  const bucketStart = new Int32Array(widestLevel + 1);
+  const bucketOf = new Int32Array(widestLevel);
+  const spread = new Int32Array(widestLevel);
+  const byKey = (a: number, b: number) => key[a] - key[b] || pos[a] - pos[b];
+  /** Insertion sort of order[from..to) by key; equal keys keep their order. */
+  const insertion = (from: number, to: number) => {
+    for (let i = from + 1; i < to; i += 1) {
+      const it = order[i];
+      const value = key[it];
+      let at = i;
+      while (at > from && key[order[at - 1]] > value) {
+        order[at] = order[at - 1];
+        at -= 1;
+      }
+      order[at] = it;
+    }
+  };
+  const sortRun = (from: number, to: number) => {
+    const len = to - from;
+    if (len <= 32) {
+      insertion(from, to);
+      return;
+    }
+    let lo = Number.POSITIVE_INFINITY;
+    let hi = Number.NEGATIVE_INFINITY;
+    for (let p = from; p < to; p += 1) {
+      const v = key[order[p]];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    if (!(hi > lo)) return;
+    const per = len / (hi - lo);
+    bucketStart.fill(0, 0, len + 1);
+    for (let q = 0; q < len; q += 1) {
+      const b = Math.min(
+        len - 1,
+        Math.floor((key[order[from + q]] - lo) * per),
+      );
+      bucketOf[q] = b;
+      bucketStart[b + 1] += 1;
+    }
+    for (let b = 0; b < len; b += 1) bucketStart[b + 1] += bucketStart[b];
+    for (let q = 0; q < len; q += 1) {
+      spread[bucketStart[bucketOf[q]]] = order[from + q];
+      bucketStart[bucketOf[q]] += 1;
+    }
+    order.set(spread.subarray(0, len), from);
+    // bucketStart[b] now ends bucket b.
+    let begin = 0;
+    for (let b = 0; b < len; b += 1) {
+      const end = bucketStart[b];
+      if (end - begin > 32)
+        order.subarray(from + begin, from + end).sort(byKey);
+      else if (end - begin > 1) insertion(from + begin, from + end);
+      begin = end;
+    }
+  };
   const sweepLevel = (l: number, adj: Adjacency, refLevel: number) => {
     const s = levelStart[l];
     const len = levelStart[l + 1] - s;
     if (len < 2) return;
     const refLen = Math.max(1, levelStart[refLevel + 1] - levelStart[refLevel]);
     const scale = refLen / len;
+    const start = adj.start;
+    const list = adj.list;
     for (let q = 0; q < len; q += 1) {
       const it = order[s + q];
-      const from = adj.start[it];
-      const to = adj.start[it + 1];
+      const from = start[it];
+      const to = start[it + 1];
       if (from === to) {
         // No neighbour on that side: keep its place, scaled to the other level.
         key[it] = (q + 0.5) * scale - 0.5;
         continue;
       }
       let sum = 0;
-      for (let j = from; j < to; j += 1) sum += pos[adj.list[j]];
+      for (let j = from; j < to; j += 1) sum += pos[list[j]];
       key[it] = sum / (to - from);
     }
-    const room = 2 ** 53 / (blocks * len) - 1;
-    const steps = 2 ** Math.min(20, Math.floor(Math.log2(room / (refLen + 1))));
-    if (steps >= 1) {
-      const span = (refLen + 1) * steps + 1;
-      for (let q = 0; q < len; q += 1) {
-        const it = order[s + q];
-        const k = Math.round((key[it] + 0.5) * steps);
-        packed[q] = (block[it] * span + k) * len + q;
-        before[q] = it;
+    let run = s;
+    for (let p = s + 1; p <= s + len; p += 1) {
+      if (p === s + len || sortKey[order[p]] !== sortKey[order[run]]) {
+        if (p - run > 1) sortRun(run, p);
+        run = p;
       }
-      packed.subarray(0, len).sort();
-      for (let q = 0; q < len; q += 1) order[s + q] = before[packed[q] % len];
-    } else {
-      order
-        .subarray(s, s + len)
-        .sort(
-          (a, b) =>
-            block[a] - block[b] || key[a] - key[b] || pos[a] - pos[b] || a - b,
-        );
     }
-    for (let q = 0; q < len; q += 1) pos[order[s + q]] = q;
+    for (let q = 0; q < len; q += 1) {
+      const it = order[s + q];
+      if (pos[it] !== q) {
+        pos[it] = q;
+        moved[l] = 1;
+      }
+    }
   };
 
   const sweeps = options.sweeps ?? sweepsFor(t);
@@ -694,31 +1124,43 @@ export function levelLayout(
   order.set(bestOrder);
   placeAll();
 
-  // 4. Coordinates. "Along" runs with the flow, "across" inside a level.
+  // 5. Coordinates. "Along" runs with the flow, "across" inside a level.
   const alongSize = (i: number) =>
     i < n ? (right ? nodes[i].width : nodes[i].height) : 0;
   const acrossSize = (i: number) =>
     i < n ? (right ? nodes[i].height : nodes[i].width) : 0;
+  // Top to bottom, the headers take one row before the first band.
+  const alongShift = !right && header > 0 && chainBlocks > 0 ? header : 0;
   const bandSize = new Float64Array(levels);
   for (let i = 0; i < n; i += 1) {
+    if (isLone(i)) continue;
     bandSize[level[i]] = Math.max(bandSize[level[i]], alongSize(i));
   }
   const bandStart = new Float64Array(levels);
+  bandStart[0] = alongShift;
   for (let l = 1; l < levels; l += 1) {
     bandStart[l] = bandStart[l - 1] + bandSize[l - 1] + levelGap;
   }
-  // Each item's distance from the first of its level when packed tight.
+  const bandEnd = (l: number) => bandStart[l] + bandSize[l];
+  // Each item's distance from the first of its block in its level when
+  // packed tight; every block is packed and pulled on its own.
   const offset = new Float64Array(t);
   const weight = new Float64Array(t);
   const centre = new Float64Array(t);
+  const itemBlock = new Int32Array(t);
+  for (let i = 0; i < t; i += 1) itemBlock[i] = blockOf[owner[i]];
+  const blockOfItem = (i: number) => itemBlock[i];
   for (let l = 0; l < levels; l += 1) {
     let acc = 0;
     for (let p = levelStart[l]; p < levelStart[l + 1]; p += 1) {
       const it = order[p];
       if (p > levelStart[l]) {
         const prev = order[p - 1];
-        const gap = prev < n && it < n ? nodeGap : waypointGap;
-        acc += acrossSize(prev) / 2 + gap + acrossSize(it) / 2;
+        if (blockOfItem(prev) !== blockOfItem(it)) acc = 0;
+        else {
+          const gap = prev < n && it < n ? nodeGap : waypointGap;
+          acc += acrossSize(prev) / 2 + gap + acrossSize(it) / 2;
+        }
       }
       offset[it] = acc;
       centre[it] = acc;
@@ -736,14 +1178,16 @@ export function levelLayout(
     const pull = (l: number, adj: Adjacency, other: Adjacency) => {
       const s = levelStart[l];
       const len = levelStart[l + 1] - s;
+      const start = adj.start;
+      const otherStart = other.start;
       for (let q = 0; q < len; q += 1) {
         const it = order[s + q];
-        let from = adj.start[it];
-        let to = adj.start[it + 1];
+        let from = start[it];
+        let to = start[it + 1];
         let list = adj.list;
         if (from === to) {
-          from = other.start[it];
-          to = other.start[it + 1];
+          from = otherStart[it];
+          to = otherStart[it + 1];
           list = other.list;
         }
         let target = centre[it];
@@ -755,7 +1199,16 @@ export function levelLayout(
         want[q] = target - offset[it];
         w[q] = weight[it];
       }
-      isotonic(want, w, len, blockSum, blockWeight, blockLen);
+      let run = 0;
+      for (let q = 1; q <= len; q += 1) {
+        if (
+          q === len ||
+          itemBlock[order[s + q]] !== itemBlock[order[s + q - 1]]
+        ) {
+          isotonic(want, w, run, q, blockSum, blockWeight, blockLen);
+          run = q;
+        }
+      }
       for (let q = 0; q < len; q += 1) {
         const it = order[s + q];
         centre[it] = want[q] + offset[it];
@@ -766,30 +1219,132 @@ export function levelLayout(
       else for (let l = levels - 2; l >= 0; l -= 1) pull(l, down, up);
     }
   }
-  let minAcross = Number.POSITIVE_INFINITY;
-  let maxAcross = Number.NEGATIVE_INFINITY;
+
+  // Blocks are stacked across the flow in their rank, each under its header
+  // room, with the block gap between them.
+  const blockMin = new Float64Array(blockCount).fill(Number.POSITIVE_INFINITY);
+  const blockMax = new Float64Array(blockCount).fill(Number.NEGATIVE_INFINITY);
+  const blockLo = new Int32Array(blockCount).fill(levels);
+  const blockHi = new Int32Array(blockCount).fill(-1);
   for (let i = 0; i < t; i += 1) {
-    minAcross = Math.min(minAcross, centre[i] - acrossSize(i) / 2);
-    maxAcross = Math.max(maxAcross, centre[i] + acrossSize(i) / 2);
+    if (isLone(i)) continue;
+    const b = blockOfItem(i);
+    blockMin[b] = Math.min(blockMin[b], centre[i] - acrossSize(i) / 2);
+    blockMax[b] = Math.max(blockMax[b], centre[i] + acrossSize(i) / 2);
+    blockLo[b] = Math.min(blockLo[b], itemLevel[i]);
+    blockHi[b] = Math.max(blockHi[b], itemLevel[i]);
   }
-  for (let i = 0; i < t; i += 1) centre[i] -= minAcross;
-  const acrossSpan = maxAcross - minAcross;
-  const alongSpan = bandStart[levels - 1] + bandSize[levels - 1];
+  const blockBox = new Float64Array(4 * blockCount);
+  const blockHeader = new Float64Array(header > 0 ? 4 * blockCount : 0);
+  /** Writes a rectangle given along and across the flow as x, y, width, height. */
+  const rect = (
+    into: Float64Array,
+    b: number,
+    along: number,
+    across: number,
+    alongLen: number,
+    acrossLen: number,
+  ) => {
+    into[4 * b] = right ? along : across;
+    into[4 * b + 1] = right ? across : along;
+    into[4 * b + 2] = right ? alongLen : acrossLen;
+    into[4 * b + 3] = right ? acrossLen : alongLen;
+  };
+  const shift = new Float64Array(blockCount);
+  let stackEnd = 0;
+  for (let b = 0; b < chainBlocks; b += 1) {
+    const span = blockMax[b] - blockMin[b];
+    const along = bandStart[blockLo[b]];
+    const alongLen = bandEnd(blockHi[b]) - along;
+    const headAcross = right ? header : 0;
+    if (header > 0) {
+      if (right) rect(blockHeader, b, along, stackEnd, alongLen, header);
+      else rect(blockHeader, b, 0, stackEnd, header, span);
+    }
+    shift[b] = stackEnd + headAcross - blockMin[b];
+    rect(blockBox, b, along, stackEnd + headAcross, alongLen, span);
+    stackEnd += headAcross + span + blockGap;
+  }
+  for (let i = 0; i < t; i += 1) {
+    if (!isLone(i)) centre[i] += shift[blockOfItem(i)];
+  }
+  // A box sits in the middle of its level's band.
+  const alongAt = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) {
+    alongAt[i] = bandStart[level[i]] + (bandSize[level[i]] - alongSize(i)) / 2;
+  }
+  let alongSpan = chainBlocks > 0 ? bandEnd(levels - 1) : 0;
+  let acrossSpan = chainBlocks > 0 ? stackEnd - blockGap : 0;
+
+  // Lone nodes: a grid after the chains, as wide as the chains along the
+  // flow, each box under its own header room.
+  const loneCount = blockCount - chainBlocks;
+  if (loneCount > 0) {
+    let longest = 0;
+    let widest = 0;
+    for (let b = chainBlocks; b < blockCount; b += 1) {
+      const i = blockMembers[blockStart[b]];
+      longest = Math.max(longest, alongSize(i));
+      widest = Math.max(widest, acrossSize(i));
+    }
+    const headAlong = right ? 0 : header;
+    const headAcross = right ? header : 0;
+    const cellAlong = headAlong + longest + levelGap;
+    const cellAcross = headAcross + widest + blockGap / 2;
+    const perRow =
+      chainBlocks > 0
+        ? Math.max(3, Math.floor((alongSpan + levelGap) / cellAlong))
+        : Math.max(1, Math.ceil(Math.sqrt(loneCount)));
+    const base = chainBlocks > 0 ? stackEnd : 0;
+    for (let j = 0; j < loneCount; j += 1) {
+      const b = chainBlocks + j;
+      const i = blockMembers[blockStart[b]];
+      const along = (j % perRow) * cellAlong;
+      const across = base + Math.floor(j / perRow) * cellAcross;
+      if (header > 0) {
+        if (right) rect(blockHeader, b, along, across, alongSize(i), header);
+        else rect(blockHeader, b, along, across, header, acrossSize(i));
+      }
+      alongAt[i] = along + headAlong;
+      centre[i] = across + headAcross + acrossSize(i) / 2;
+      rect(
+        blockBox,
+        b,
+        alongAt[i],
+        across + headAcross,
+        alongSize(i),
+        acrossSize(i),
+      );
+    }
+    const rows = Math.ceil(loneCount / perRow);
+    alongSpan = Math.max(
+      alongSpan,
+      Math.min(perRow, loneCount) * cellAlong - levelGap,
+    );
+    acrossSpan = base + rows * cellAcross - blockGap / 2;
+  }
 
   const x = new Float64Array(n);
   const y = new Float64Array(n);
-  // A box sits in the middle of its level's band.
-  const alongStart = (i: number) =>
-    bandStart[level[i]] + (bandSize[level[i]] - alongSize(i)) / 2;
   for (let i = 0; i < n; i += 1) {
-    const along = alongStart(i);
     const across = centre[i] - acrossSize(i) / 2;
-    x[i] = right ? along : across;
-    y[i] = right ? across : along;
+    x[i] = right ? alongAt[i] : across;
+    y[i] = right ? across : alongAt[i];
   }
 
-  // 5. Edge points, written as (along, across) into a buffer sized for the
-  // longest case, then swapped to (x, y) for DOWN and cut to length.
+  // 6. Edge points, written as (along, across) into a buffer sized for the
+  // longest case, then swapped to (x, y) for DOWN and cut to length. A trunk
+  // runs as far as its second deepest edge; an edge leaves it at the
+  // waypoint before its target, or where the trunk ends.
+  const trunkIndex = new Int32Array(n).fill(-1);
+  const sources: number[] = [];
+  let trunkBound = 0;
+  for (let u = 0; u < n; u += 1) {
+    if (trunkEdges[u] < 2) continue;
+    trunkIndex[u] = sources.length;
+    sources.push(u);
+    trunkBound += 2 + 2 * (trunkSecond[u] - 1 - level[u]);
+  }
   let bound = 0;
   for (let k = 0; k < m; k += 1) {
     const r = route[k];
@@ -800,6 +1355,8 @@ export function levelLayout(
   }
   const buffer = new Float64Array(bound * 2);
   const pointStart = new Uint32Array(m + 1);
+  const trunkOf = new Int32Array(m).fill(-1);
+  const shared = new Uint32Array(m);
   let o = 0;
   const add = (first: number, along: number, across: number) => {
     if (o > first && buffer[o - 2] === along && buffer[o - 1] === across) {
@@ -817,9 +1374,9 @@ export function levelLayout(
     const u = eu[k];
     const v = ev[k];
     if (r === EdgeRoute.wait || r === EdgeRoute.flat) {
-      buffer[o] = alongStart(u) + alongSize(u) / 2;
+      buffer[o] = alongAt[u] + alongSize(u) / 2;
       buffer[o + 1] = centre[u];
-      buffer[o + 2] = alongStart(v) + alongSize(v) / 2;
+      buffer[o + 2] = alongAt[v] + alongSize(v) / 2;
       buffer[o + 3] = centre[v];
       o += 4;
       continue;
@@ -829,17 +1386,21 @@ export function levelLayout(
     const bottom = reversed ? u : v;
     const a = level[top];
     const b = level[bottom];
+    const trunk = reversed || b - a < 2 ? -1 : trunkIndex[top];
+    const leave = trunk < 0 ? -1 : Math.min(b - 1, trunkSecond[top] - 1);
     // Out of the box's far side, level with its centre, to its band's edge;
     // then through each waypoint's slot, band edge to band edge.
-    add(first, alongStart(top) + alongSize(top), centre[top]);
-    add(first, bandStart[a] + bandSize[a], centre[top]);
+    add(first, alongAt[top] + alongSize(top), centre[top]);
+    add(first, bandEnd(a), centre[top]);
     for (let l = a + 1; l < b; l += 1) {
-      const wp = firstWay[k] + (l - a - 1);
+      const wp = wayAt(k, l);
       add(first, bandStart[l], centre[wp]);
-      add(first, bandStart[l] + bandSize[l], centre[wp]);
+      add(first, bandEnd(l), centre[wp]);
+      if (l === leave) shared[k] = (o - first) / 2;
     }
     add(first, bandStart[b], centre[bottom]);
-    add(first, alongStart(bottom), centre[bottom]);
+    add(first, alongAt[bottom], centre[bottom]);
+    trunkOf[k] = trunk;
     if (reversed) {
       // Points run from the edge's upper end, which here is the bottom one.
       for (let i = first, j = o - 2; i < j; i += 2, j -= 2) {
@@ -854,11 +1415,44 @@ export function levelLayout(
   }
   pointStart[m] = o / 2;
   const points = buffer.slice(0, o);
+
+  // Each trunk's own points: the same steps as its edges, as far as it runs.
+  const trunkBuffer = new Float64Array(trunkBound * 2);
+  const trunkStart = new Uint32Array(sources.length + 1);
+  let tp = 0;
+  const addTrunk = (first: number, along: number, across: number) => {
+    if (
+      tp > first &&
+      trunkBuffer[tp - 2] === along &&
+      trunkBuffer[tp - 1] === across
+    ) {
+      return;
+    }
+    trunkBuffer[tp] = along;
+    trunkBuffer[tp + 1] = across;
+    tp += 2;
+  };
+  sources.forEach((u, tr) => {
+    const first = tp;
+    trunkStart[tr] = tp / 2;
+    const a = level[u];
+    addTrunk(first, alongAt[u] + alongSize(u), centre[u]);
+    addTrunk(first, bandEnd(a), centre[u]);
+    for (let l = a + 1; l < trunkSecond[u]; l += 1) {
+      const wp = wayPool[trunkFirst[u] + (l - a - 1)];
+      addTrunk(first, bandStart[l], centre[wp]);
+      addTrunk(first, bandEnd(l), centre[wp]);
+    }
+  });
+  trunkStart[sources.length] = tp / 2;
+  const trunkPoints = trunkBuffer.slice(0, tp);
   if (!right) {
-    for (let i = 0; i < o; i += 2) {
-      const along = points[i];
-      points[i] = points[i + 1];
-      points[i + 1] = along;
+    for (const run of [points, trunkPoints]) {
+      for (let i = 0; i < run.length; i += 2) {
+        const along = run[i];
+        run[i] = run[i + 1];
+        run[i + 1] = along;
+      }
     }
   }
 
@@ -870,6 +1464,16 @@ export function levelLayout(
     pointStart,
     points,
     route,
+    trunkOf,
+    shared,
+    trunkStart,
+    trunkPoints,
+    trunkSource: Int32Array.from(sources),
+    blockStart: blockStart.slice(0, blockCount + 1),
+    blockMembers,
+    blockBox,
+    blockHeader,
+    bend,
     width: right ? alongSpan : acrossSpan,
     height: right ? acrossSpan : alongSpan,
     levels,

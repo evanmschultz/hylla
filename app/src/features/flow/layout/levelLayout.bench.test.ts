@@ -49,30 +49,42 @@ const median = (values: number[]) =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
 // Measurement only, no assertion on time: run with FLOW_BENCH=1 and read the
-// lines with --reporter=verbose.
+// lines with --reporter=verbose. FLOW_BENCH_ROWS="200x50000" runs the rows
+// whose "levels x nodes" name it holds.
 describe.skipIf(process.env.FLOW_BENCH !== "1")("level layout bench", () => {
   it("prints the median layout time and crossings per size", () => {
     for (const levels of [12, 200]) {
-      for (const density of DENSITIES) {
-        for (const size of SIZES) {
-          const { nodes, edges } = layeredGraph(size, density, levels);
-          const times: number[] = [];
-          const cpu: number[] = [];
-          let last = levelLayout(nodes, edges);
-          for (let run = 0; run < RUNS; run += 1) {
-            const start = performance.now();
-            const startCpu = process.cpuUsage();
-            last = levelLayout(nodes, edges);
-            const used = process.cpuUsage(startCpu);
-            times.push(performance.now() - start);
-            cpu.push((used.user + used.system) / 1000);
+      for (const roots of ["levelZero", "beforeChild"] as const) {
+        for (const density of DENSITIES) {
+          for (const size of SIZES) {
+            const rows = process.env.FLOW_BENCH_ROWS;
+            if (
+              rows !== undefined &&
+              !rows.split(",").includes(`${levels}x${size}`)
+            )
+              continue;
+            const { nodes, edges } = layeredGraph(size, density, levels);
+            const times: number[] = [];
+            const cpu: number[] = [];
+            const options = { roots };
+            let last = levelLayout(nodes, edges, options);
+            for (let run = 0; run < RUNS; run += 1) {
+              const start = performance.now();
+              const startCpu = process.cpuUsage();
+              last = levelLayout(nodes, edges, options);
+              const used = process.cpuUsage(startCpu);
+              times.push(performance.now() - start);
+              cpu.push((used.user + used.system) / 1000);
+            }
+            let atStart = 0;
+            for (const l of last.level) if (l === 0) atStart += 1;
+            // Wall time is what a loaded machine gives; CPU time is the layout's own cost.
+            console.log(
+              `level layout ${levels} levels ${roots} ${size} nodes ${edges.length} edges ${last.waypoints} waypoints ${last.trunkSource.length} trunks ${last.sweeps} sweeps ${atStart} at level 0, ${Math.round(last.width)} x ${Math.round(last.height)}: median ${median(times).toFixed(1)} ms wall, ${median(cpu).toFixed(1)} ms cpu of ${RUNS}; crossings ${last.crossingsBefore} before, ${last.crossingsAfter} after`,
+            );
           }
-          // Wall time is what a loaded machine gives; CPU time is the layout's own cost.
-          console.log(
-            `level layout ${levels} levels ${size} nodes ${edges.length} edges ${last.waypoints} waypoints ${last.sweeps} sweeps: median ${median(times).toFixed(1)} ms wall, ${median(cpu).toFixed(1)} ms cpu of ${RUNS}; crossings ${last.crossingsBefore} before, ${last.crossingsAfter} after`,
-          );
         }
       }
     }
-  }, 600_000);
+  }, 900_000);
 });

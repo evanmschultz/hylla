@@ -27,6 +27,27 @@ export type LayoutReply =
     }
   | { readonly id: number; readonly ok: false; readonly message: string };
 
+/** Every typed array of a result, each on a buffer of its own. */
+export function resultArrays(result: LevelLayoutResult): ArrayBufferView[] {
+  return [
+    result.x,
+    result.y,
+    result.level,
+    result.pointStart,
+    result.points,
+    result.route,
+    result.trunkOf,
+    result.shared,
+    result.trunkStart,
+    result.trunkPoints,
+    result.trunkSource,
+    result.blockStart,
+    result.blockMembers,
+    result.blockBox,
+    result.blockHeader,
+  ];
+}
+
 /** Lays one request out; the buffers listed in transfer move with the reply. */
 export function answer(request: LayoutRequest): {
   reply: LayoutReply;
@@ -36,14 +57,7 @@ export function answer(request: LayoutRequest): {
   try {
     const result = levelLayout(request.nodes, request.edges, request.options);
     const ms = performance.now() - start;
-    const transfer = [
-      result.x,
-      result.y,
-      result.level,
-      result.pointStart,
-      result.points,
-      result.route,
-    ].map((a) => a.buffer as ArrayBuffer);
+    const transfer = resultArrays(result).map((a) => a.buffer as ArrayBuffer);
     return { reply: { id: request.id, ok: true, result, ms }, transfer };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
