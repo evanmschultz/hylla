@@ -201,9 +201,9 @@ impl Reports {
         let base = gate_checkout::target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref())
             .unwrap_or_else(std::env::temp_dir);
         let n = OPENED.fetch_add(1, Ordering::Relaxed);
-        let dir = base
-            .join("ci-job-reports")
-            .join(format!("{}-{n}", std::process::id()));
+        // A folder of its own straight in `base`: a shared parent would be one step's to remove
+        // while another step makes its folder inside it.
+        let dir = base.join(format!("ci-job-reports-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let reports = Self {
             kind,
@@ -264,10 +264,6 @@ impl Reports {
 impl Drop for Reports {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
-        if let Some(parent) = self.dir.parent() {
-            // Only an empty folder goes: another run's reports may sit beside these.
-            let _ = std::fs::remove_dir(parent);
-        }
         if self.kind == Reported::Nextest {
             remove_junit(&self.junit);
         }
@@ -1104,5 +1100,64 @@ mod tests {
                 test: format!("{BIN} slow"),
             }]
         );
+    }
+
+    /// Steps that open and drop their report folders side by side never take each other's place
+    /// away, and every folder goes when its step ends.
+    #[test]
+    fn report_folders_opened_side_by_side_all_open_and_all_go() {
+        let d = tempfile::tempdir().unwrap();
+        let build = d.path().join("build");
+        std::fs::create_dir_all(d.path().join(".hylla")).unwrap();
+        std::fs::write(
+            d.path().join(".hylla/cargo-build.toml"),
+            format!("[build]\ntarget-dir = {:?}\n", build.display().to_string()),
+        )
+        .unwrap();
+        let root = d.path();
+        let start = std::sync::Barrier::new(8);
+        let failures: Vec<String> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        let mut failures = Vec::new();
+                        for _ in 0..200 {
+                            match Reports::open(root, Reported::Vitest) {
+                                Ok(r) => {
+                                    let dir = r.dir.clone();
+                                    drop(r);
+                                    if dir.exists() {
+                                        failures.push(format!("{} stayed", dir.display()));
+                                    }
+                                }
+                                Err(e) => failures.push(format!("{e:#}")),
+                            }
+                        }
+                        failures
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect()
+        });
+        assert!(
+            failures.is_empty(),
+            "{} failures, first: {:?}",
+            failures.len(),
+            failures.first()
+        );
+        // The caller's CARGO_TARGET_DIR outranks the checkout's config; only this test writes here.
+        if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+            let left: Vec<_> = std::fs::read_dir(&build)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            assert!(left.is_empty(), "left behind: {left:?}");
+        }
     }
 }

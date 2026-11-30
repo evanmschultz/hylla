@@ -10,9 +10,14 @@
 //! with a literal, resolving `@/` to `app/src/` and relative specifiers against the file. A bare
 //! package name is outside the tree and is not followed. A specifier built at run time is not
 //! seen; `the_walk_reaches_the_specs_deep_imports` holds the walk to files it must find.
+//!
+//! The same walk finds the real-app tier's harness: every file a real-app spec imports. With the
+//! front-end files whose text calls native code ([`NATIVE_SIGNS`]), that is what the real-app
+//! tier runs for a front-end change ([`real_app_reads`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result};
 
@@ -60,27 +65,14 @@ pub fn contract_reads(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>>
             .iter()
             .filter(|f| f.starts_with("app/src/") && f.ends_with(suffix))
             .collect();
-        let mut seen: BTreeSet<String> = specs.iter().map(|s| (*s).clone()).collect();
-        seen.extend(
+        let mut seeds: BTreeSet<String> = specs.iter().map(|s| (*s).clone()).collect();
+        seeds.extend(
             CONTRACT_PLUGIN_SEEDS
                 .iter()
                 .filter(|(_, d)| d == crate_dir)
                 .map(|(f, _)| (*f).to_owned()),
         );
-        let mut queue: VecDeque<String> = seen.iter().cloned().collect();
-        while let Some(file) = queue.pop_front() {
-            let Ok(src) = std::fs::read_to_string(root.join(&file)) else {
-                continue;
-            };
-            for spec in specifiers(&src) {
-                if let Some(hit) = resolve(&file, &spec, &tracked)
-                    && seen.insert(hit.clone())
-                {
-                    queue.push_back(hit);
-                }
-            }
-        }
-        for f in seen
+        for f in import_closure(root, &tracked, seeds)
             .into_iter()
             .chain(CONTRACT_CONFIG.iter().map(|f| (*f).to_owned()))
         {
@@ -88,6 +80,128 @@ pub fn contract_reads(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>>
         }
     }
     Ok(out)
+}
+
+/// `seeds` and every tracked file they import, at any depth.
+fn import_closure(
+    root: &Path,
+    tracked: &BTreeSet<String>,
+    seeds: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut seen = seeds;
+    let mut queue: VecDeque<String> = seen.iter().cloned().collect();
+    while let Some(file) = queue.pop_front() {
+        let Ok(src) = std::fs::read_to_string(root.join(&file)) else {
+            continue;
+        };
+        for spec in specifiers(&src) {
+            if let Some(hit) = resolve(&file, &spec, tracked)
+                && seen.insert(hit.clone())
+            {
+                queue.push_back(hit);
+            }
+        }
+    }
+    seen
+}
+
+/// Text that marks a front-end file as reaching native code: a Tauri import or global, an import
+/// of the app's own bridge module (`@/lib/native`, which wraps `invoke` and has no browser
+/// branch), the runtime check that takes the Tauri branch, Tauri's window attributes (the drag
+/// region), and the clipboard and drag-and-drop APIs the desktop's web view serves apart from a
+/// browser. Plain
+/// substrings, so an `import("@tauri-apps/…")` with a literal is seen; a specifier built at run
+/// time is not.
+pub const NATIVE_SIGNS: &[&str] = &[
+    "@tauri-apps/",
+    "@/lib/native",
+    "__TAURI",
+    "isTauriRuntime",
+    "data-tauri-",
+    "navigator.clipboard",
+    "clipboardData",
+    "ClipboardEvent",
+    "dataTransfer",
+    "DragEvent",
+];
+
+/// The front-end source the scan reads for [`NATIVE_SIGNS`].
+pub const FRONT_END: &str = "app/src/";
+
+/// The extensions of front-end code, which the scan reads.
+pub const CODE_EXTENSIONS: &[&str] =
+    &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+/// The real-app specs. Every file they import is part of their harness.
+pub const REAL_APP_SPECS: &str = "app/tests/real-app/";
+
+/// Whether the scan reads `path` for a native sign: front-end code, not a vitest spec.
+pub fn scanned_for_signs(path: &str) -> bool {
+    path.starts_with(FRONT_END)
+        && !path.contains(".test.")
+        && CODE_EXTENSIONS.iter().any(|e| path.ends_with(e))
+}
+
+/// Whether `src` holds a [`NATIVE_SIGNS`] entry.
+pub fn calls_native(src: &str) -> bool {
+    NATIVE_SIGNS.iter().any(|s| src.contains(s))
+}
+
+/// What the real-app tier runs for a front-end change: every tracked front-end code file whose
+/// text calls native code, and every tracked file a real-app spec imports, at any depth, the
+/// specs included.
+pub fn real_app_reads(root: &Path) -> Result<BTreeSet<String>> {
+    let tracked: BTreeSet<String> = ci_job::git(root, &["ls-files"])?
+        .context("`git ls-files` failed, so the native front-end files cannot be found")?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut out: BTreeSet<String> = tracked
+        .iter()
+        .filter(|f| scanned_for_signs(f))
+        .filter(|f| std::fs::read_to_string(root.join(f)).is_ok_and(|src| calls_native(&src)))
+        .cloned()
+        .collect();
+    let specs: BTreeSet<String> = tracked
+        .iter()
+        .filter(|f| f.starts_with(REAL_APP_SPECS))
+        .cloned()
+        .collect();
+    out.extend(import_closure(root, &tracked, specs));
+    Ok(out)
+}
+
+/// The front-end code files whose text at `rev` called native code, so a change that removes the
+/// last call, or the file, still runs the real app. `Err` says why the base cannot be read.
+pub fn native_at(root: &Path, rev: &str) -> std::result::Result<BTreeSet<String>, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["grep", "-l", "-I", "-F"]);
+    for s in NATIVE_SIGNS {
+        cmd.args(["-e", s]);
+    }
+    let out = cmd
+        .args([rev, "--", FRONT_END])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("failed to spawn `git grep`: {e}"))?;
+    // `git grep` exits 1 when nothing matches.
+    match out.status.code() {
+        Some(0) | Some(1) => {}
+        _ => {
+            return Err(format!(
+                "`git grep` at {rev} exited with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    let prefix = format!("{rev}:");
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix(&prefix))
+        .filter(|f| scanned_for_signs(f))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The module specifiers `src` names statically.
@@ -228,5 +342,113 @@ mod tests {
             );
             assert!(reads.get(*f).is_some_and(|d| d.contains(*dir)), "{f}");
         }
+    }
+
+    /// The scan finds the bridge, windows, drag and drop and the clipboard, and the real-app
+    /// harness; it leaves out a plain view, a vitest spec, and data that only names a package.
+    #[test]
+    fn the_native_scan_finds_the_bridge_windows_drops_and_clipboard() {
+        let reads = real_app_reads(&root()).unwrap();
+        for f in [
+            "app/src/lib/hylla/transport.ts",
+            "app/src/lib/hylla/client.ts",
+            "app/src/lib/native.ts",
+            "app/src/lib/fileDrop.ts",
+            "app/src/modules/terminal/lib/terminalClipboard.ts",
+            "app/src/features/kanban/CopyText.tsx",
+            "app/src/components/WindowControls.tsx",
+            "app/src/modules/settings/openSettingsWindow.ts",
+            "app/src/modules/explorer/lib/useExplorerDnd.ts",
+            // The title bar and the tabs: only the drag-region attribute marks them.
+            "app/src/modules/header/Header.tsx",
+            "app/src/modules/tabs/TabBar.tsx",
+            // `isTauriRuntime()` takes the store plugin's branch here.
+            "app/src/features/kanban/useBoardSort.ts",
+            "app/src/modules/theme/ThemeProvider.tsx",
+            // Only the import of the bridge module marks them.
+            "app/src/modules/spaces/lib/useSpacesBoot.ts",
+            "app/src/modules/source-control/useSourceControlPanel.ts",
+            // The harness: the fakes that answer native commands, and a plain helper a spec
+            // imports.
+            "app/src/modules/explorer/fsBoundary.test-support.ts",
+            "app/src/features/attachments/attachmentBoundary.test-support.ts",
+            "app/src/features/kanban/markup/desktopMarkup.test-support.ts",
+            "app/src/modules/explorer/lib/searchMatch.ts",
+            "app/tests/e2e/work-writes.ts",
+            "app/tests/real-app/board.test.ts",
+        ] {
+            assert!(reads.contains(f), "{f} is not in the scan");
+        }
+        for f in [
+            // Native only through its imports, which the scan does not follow.
+            "app/src/features/kanban/BoardColumns.tsx",
+            "app/src/lib/hylla/transport.test.ts",
+            "app/src/settings/licences.json",
+        ] {
+            assert!(!reads.contains(f), "{f} is in the scan");
+        }
+        let native = reads.iter().filter(|f| f.starts_with(FRONT_END)).count();
+        assert!(native >= 100, "only {native} front-end files found native");
+    }
+
+    /// The positive control: every front-end file `git grep` finds importing Tauri, apart from
+    /// vitest specs and the named non-code files, is in the scan. The filter here does not use the
+    /// scan's own rules, so a wrong extension list or spec filter in the scan fails this test.
+    #[test]
+    fn every_front_end_file_that_imports_tauri_is_in_the_scan() {
+        let root = root();
+        let reads = real_app_reads(&root).unwrap();
+        let grep = ci_job::git(
+            &root,
+            &["grep", "-l", "-F", "@tauri-apps/", "--", FRONT_END],
+        )
+        .unwrap()
+        .unwrap();
+        let imports: Vec<&str> = grep
+            .lines()
+            .filter(|f| {
+                !f.contains(".test.") && !NOT_CODE_EXTENSIONS.iter().any(|e| f.ends_with(e))
+            })
+            .collect();
+        assert!(imports.len() >= 100, "{}", imports.len());
+        for f in imports {
+            assert!(
+                reads.contains(f),
+                "{f} imports Tauri and is not in the scan"
+            );
+        }
+    }
+
+    /// The other extensions under [`FRONT_END`]: styles, data and prose run no native call,
+    /// though their text may name one (the licence lists name every `@tauri-apps/` package).
+    const NOT_CODE_EXTENSIONS: &[&str] = &[".css", ".json", ".md"];
+
+    /// A new kind of front-end file must be named as code, which the scan reads, or as not code.
+    #[test]
+    fn every_front_end_file_is_code_or_named_as_not_code() {
+        let files = ci_job::git(&root(), &["ls-files", "--", FRONT_END])
+            .unwrap()
+            .unwrap();
+        for f in files.lines() {
+            assert!(
+                CODE_EXTENSIONS
+                    .iter()
+                    .chain(NOT_CODE_EXTENSIONS)
+                    .any(|e| f.ends_with(e)),
+                "{f}: name its extension in CODE_EXTENSIONS or NOT_CODE_EXTENSIONS"
+            );
+        }
+    }
+
+    /// The base side reads the text at a revision: here HEAD, against the scan of the tree.
+    #[test]
+    fn the_base_scan_reads_the_text_at_a_revision() {
+        let root = root();
+        let at = native_at(&root, "HEAD").unwrap();
+        assert!(at.contains("app/src/lib/hylla/transport.ts"));
+        assert!(at.contains("app/src/modules/header/Header.tsx"));
+        assert!(!at.contains("app/src/features/kanban/BoardColumns.tsx"));
+        assert!(!at.contains("app/src/settings/licences.json"));
+        assert!(native_at(&root, "0000000000000000000000000000000000000000").is_err());
     }
 }

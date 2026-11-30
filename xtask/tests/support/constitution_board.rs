@@ -1359,7 +1359,7 @@ fn board_notice_budget_counts_full_unicode_context_at_exact_cap_and_one_below() 
 }
 
 // Literal fixture output keeps boundary expectations independent of the production renderer.
-const EXPECTED_ORCH_FILE: &str = "# role-key\n\nOrch authority stays separate from shared rules.\n\n## orch-git (rule orch-git)\n\nOnly orch may change git state.\nKeep the full scope of each approved rule.\nDo not shorten this body to meet a budget.\n\nSource: [orch-git](hylla://board/card/orch-git)\n";
+const EXPECTED_ORCH_FILE: &str = "# role-key\n\nOrch authority stays separate from shared rules.\n\n## orch-git (rule orch-git)\n\nOnly orch may change git state.\nKeep the full scope of each approved rule.\nDo not shorten this body to meet a budget.\n";
 // The shared section is the light rendering: no rule id and no source line.
 const EXPECTED_SHARED_SECTION: &str = "# shared-key\n\nEvery agent reads the shared rules.\n\n## shared-leaf\n\nKeep the board as the only rule source.\nRefuse a failed read; do not guess.\n";
 

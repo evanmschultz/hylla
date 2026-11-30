@@ -48,10 +48,9 @@
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
 //!              Needs the declared language servers on PATH, so it is not part of `ci`.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
-//!   ci-job     <job|all|changed|pre-push|release-check|list>: local check groups (ci_job.rs);
-//!              `changed` runs the groups the gate map selects for the change set; `pre-push`
-//!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
-//!              groups on this host
+//!   ci-job     <job|all|changed|release-check|list>: local check groups (ci_job.rs);
+//!              `changed` runs the groups the gate map selects for the change set;
+//!              `release-check` runs all per-push groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
 //!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
 //!              report the units in deps/, .fingerprint/ and build/ no build used for 24 hours
@@ -115,12 +114,12 @@ mod gate_map;
 mod gate_run;
 mod gate_stamp;
 mod incremental_cap;
+mod job_log;
 mod job_times;
 mod licences;
 mod no_fonts;
 mod object_prune;
 mod owned_pins;
-mod prepush;
 mod reclaim;
 mod scratch;
 mod size;
@@ -234,7 +233,7 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
-                 |ci-job <job|all|changed|pre-push|release-check|list>\
+                 |ci-job <job|all|changed|release-check|list>\
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
@@ -457,9 +456,8 @@ fn workspace_root() -> Result<PathBuf> {
 }
 
 /// The nearest ancestor of `start` (itself included) whose `Cargo.toml` declares `[workspace]`
-/// and holds the `xtask/` this gate belongs to. `git` runs a pre-push hook from the root of the
-/// pushing working tree, and `cargo xtask` may run from any subdirectory, so the walk is what
-/// makes both land on the same root.
+/// and holds the `xtask/` this gate belongs to. `cargo xtask` may run from any subdirectory, so
+/// the walk finds the same root from each of them.
 ///
 /// It stops at the repository, so a tree carrying no workspace of its own is never answered with
 /// an unrelated one above it. An absent manifest is an ordinary negative; one that exists and
