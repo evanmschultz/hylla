@@ -193,9 +193,13 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
 - Write short sentences, one idea each, common words, active voice.
 - Write no clock time or date of writing in a card or comment: the board stamps every entry. Write
   a time only for a goal or an estimate, when needed.
-- Notify the developer only to ask him something or to answer him. Address a session (`to`) only
-  for a state change it must act on. Progress goes on the card with `notify: false` and no `to`.
-  Never pass both `to` and `notify: false`.
+- Address the developer in two ways only. What he must answer is a question, never a comment, on
+  a card in Discussions: your own Q card, or the card that holds the matter. A reply to words of
+  his, an answer he asked for too, is a comment on the card he wrote them on; it never changes a
+  question. Nothing else names him in `to` or notifies him, and a helper never addresses him.
+  (card rules-the-developer-is-addressed-only-by-a-question-or-a-reply-2026-11-30)
+- Address a session (`to`) only for a state change it must act on. Progress goes on the card with
+  `notify: false` and no `to`. Never pass both `to` and `notify: false`.
 - Write each link the shared rule "communicate through the board only" asks for, a sub-card's too,
   as `[its title](./ref/<key>)`. A file is linked the same way, by its absolute path. Never write
   "that card" or "the ask above". A person types `[[` for the same thing. Links are what a reader clicks
@@ -224,9 +228,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   must be rewritten soon, shorter and narrower.
 - If orch has not answered within 30 minutes of your addressed line on a thing only orch can do (a
   gate round, a branch, a landing, a merge of main into your lane), write one line on the progress
-  card, addressed to both orch and the developer, with a link to the card that holds your ask. This
-  is the one exception to the notify rule above. Write it once, and go on with your other work
-  meanwhile. (card q-retro-orch-three-proposals-2026-11-23)
+  card, addressed to every orch, with a link to the card that holds your ask. Write it once, and go
+  on with your other work meanwhile. (card q-retro-orch-three-proposals-2026-11-23)
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
@@ -390,10 +393,10 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   build folder outside the declared scratch root; `/Volumes/HyllaGate` holds its own
   `.hylla-scratch-root` marker. After any change to how a round starts, run the shortest job that
   reaches it first (`cargo xtask ci-job e2e`), then the round.
-- Only the orch that owns the gate row starts a round. First: the format and lock checks of the
-  three cargo workspaces, and `cargo xtask ci-job deps-security`. Then:
+- Only the orch that owns the gate row starts a round:
   `HEAVY_CREDENTIAL_FILE=/Volumes/HyllaBuild/heavy-queue/grants/orch/credential /Volumes/HyllaBuild/heavy-bin/heavy run-job gate --holder orch --key <new word>`.
-  Every other orch hands its branch to that orch on the piece's card.
+  The round runs the format, lock and dependency checks first, by itself. Every other orch hands
+  its branch to that orch on the piece's card.
 - The gate writes its marker `gate-e2e-running` beside its build folder, so on `/Volumes/HyllaGate`.
   While `/Volumes/HyllaGate/gate-e2e-running` is younger than 14400 s by its modified time (the gate
   job's 10800 s plus 3600 s), start nothing heavy on route 2 and no vitest folder or whole-suite
@@ -479,8 +482,6 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 
 ### Tools
 
-- Every `cargo xtask ci-job` needs Python 3.14 first:
-  `PATH=/opt/homebrew/opt/python@3.14/libexec/bin:$HOME/.cargo/bin:$PATH`.
 - `cargo xtask constitution install` shows what it writes and waits for `yes` on its input.
 - Apps: always `open -g`, never an app binary from a shell. The window manager is AeroSpace.
 - If AeroSpace stops parking new windows: launch test apps with `open -g`, ask the developer on a Q
