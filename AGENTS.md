@@ -274,10 +274,13 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
   words, with a link to his answer. A "settled" list holds nothing. The orch that owns the audit row runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
-- Before a compaction, a restart or a close, write the hand-off card the `handoff-guard:handoff`
-  skill asks for. After a compaction, a resume or a start under an earlier session's name, read
-  your newest hand-off card, check it against git and the board, then archive it.
-- A session may read every hand-off card written under its name, archived or not, and every card
+- Before a restart or a close, use the handoff skill: one hand-off card that names the session
+  that gets it. No hand-off is written for a compaction. A session that starts or resumes reads the
+  hand-off card for its name, checks it against git and the board, then archives it. If the board
+  sent it none, it searches the board for `HANDOFF` and its name. (His answer on
+  hand-offs on card
+  q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
+- A session may read every hand-off card written under or addressed to its name, archived or not, and every card
   assigned or reassigned to it. Orch may read any hand-off card it needs. None of this needs the
   developer's yes. (Developer, 2026-11-21.)
 - The board queue holds who owns what. A session reads it before starting, asking or creating.
