@@ -37,14 +37,18 @@ pub const LEDGER: &str = "ledger.tsv";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
     VitestApp,
+    /// The app's real-programs run, a step of its own inside the vitest-app tier: its inventory
+    /// and work files sit beside the unit run's, never over them.
+    VitestRealPrograms,
     VitestMobile,
     E2e,
     RealApp,
 }
 
 impl Suite {
-    pub const ALL: [Suite; 4] = [
+    pub const ALL: [Suite; 5] = [
         Suite::VitestApp,
+        Suite::VitestRealPrograms,
         Suite::VitestMobile,
         Suite::E2e,
         Suite::RealApp,
@@ -53,6 +57,7 @@ impl Suite {
     pub fn name(self) -> &'static str {
         match self {
             Suite::VitestApp => "vitest-app",
+            Suite::VitestRealPrograms => "vitest-real-programs",
             Suite::VitestMobile => "vitest-mobile",
             Suite::E2e => "e2e",
             Suite::RealApp => "real-app",
@@ -66,7 +71,7 @@ impl Suite {
     /// The package directory the tool runs in.
     fn dir(self) -> &'static str {
         match self {
-            Suite::VitestApp | Suite::E2e => "app",
+            Suite::VitestApp | Suite::VitestRealPrograms | Suite::E2e => "app",
             Suite::VitestMobile => "mobile",
             Suite::RealApp => "app/src-tauri",
         }
@@ -1971,7 +1976,7 @@ fn step(
     let mut extras: Vec<(String, Vec<String>)> = Vec::new();
     let sampler = Sampler::start();
     let judged_all = match suite {
-        Suite::VitestApp | Suite::VitestMobile => {
+        Suite::VitestApp | Suite::VitestRealPrograms | Suite::VitestMobile => {
             let out = p.work.join("first.json");
             let (ok, report) = run_vitest(&p, args, &out)?;
             first_reports.push(out.with_extension("gate.json"));
@@ -2197,7 +2202,8 @@ fn step(
     )
 }
 
-const USAGE: &str = "usage: cargo xtask gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> \
+const USAGE: &str = "usage: cargo xtask gate-flakes \
+     <vitest-app|vitest-real-programs|vitest-mobile|e2e> --run <dir> \
      --keep-in <dir> [-- <vitest args>] | real-app --run <dir> --keep-in <dir> --filter <filterset> \
      --junit <path> -- <nextest command> | note --run <dir> | load <label>";
 
@@ -4336,6 +4342,42 @@ exit "$CODE"
             let e = fake.step(suite, &["run"]).unwrap_err();
             assert!(format!("{e:#}").contains("exited non-zero"), "{e:#}");
         }
+    }
+
+    /// The app's unit and real-programs steps share one run dir and keep apart: each writes its
+    /// own inventory and works in its own folder, so the second never overwrites the first.
+    #[test]
+    fn the_app_unit_and_real_programs_steps_keep_their_own_inventories() {
+        let clean = probe(VITEST_PROBES, "timeout-once-rerun");
+        let extra = probe(VITEST_PROBES, "timeout-once-rerun-extra");
+        let fake = Fake::new(E2E_ONE);
+        fake.plan("vitest", 1, &clean, Some(&extra), 0);
+        fake.step(Suite::VitestApp, &["run"]).unwrap();
+        fake.plan("vitest", 2, &clean, Some(&extra), 0);
+        fake.step(
+            Suite::VitestRealPrograms,
+            &["run", "--project=real-programs"],
+        )
+        .unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(
+            calls[1].starts_with("vitest run --project=real-programs"),
+            "{calls:?}"
+        );
+        let run = fake.run_dir();
+        for s in [Suite::VitestApp, Suite::VitestRealPrograms] {
+            let path = crate::gate_run::inventory_path(&run, s.name());
+            let inv: crate::gate_run::StepInventory =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(inv.suite, s.name());
+            assert!(!inv.tests.is_empty(), "{}", s.name());
+            assert!(run.join(s.name()).is_dir(), "{}", s.name());
+        }
+        assert_eq!(
+            Suite::parse("vitest-real-programs"),
+            Some(Suite::VitestRealPrograms)
+        );
     }
 
     fn plan_reruns(fake: &Fake, from: usize, keys: &[&str]) {

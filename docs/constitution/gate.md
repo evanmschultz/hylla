@@ -273,8 +273,9 @@ passes a thread or job count, and the recipe sets none.
   does not run the browser matrix.
   A retry-only pass fails when the local producer sets `--fail-on-flaky-tests`
   (`E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is not a clean first pass.
-- **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile`, `e2e` and the real-app
-  tier, through `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
+- **The recipe does the re-run itself** for `vitest-app` (its unit run, and its real-programs run
+  as the step `vitest-real-programs`, whose inventory `gate-run record` reads with the unit run's),
+  `vitest-mobile`, `e2e` and the real-app tier, through `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
   - The failed tests come from the tool's own reports, never from console text: Playwright's
     `--reporter=json`, and for vitest its `--reporter=json` plus the gate's second report,
     `xtask/src/gate_flakes_vitest_reporter.mjs`, through vitest's Reporter API. vitest's JSON report
@@ -617,7 +618,7 @@ runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 runs frontend-static && step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-static
 if runs vitest-app; then
   [ ${#GATE_VITEST_APP[@]} -eq 0 ] || step vitest-app env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_APP[@]}"
-  [ ${#GATE_VITEST_REAL_PROGRAMS[@]} -eq 0 ] || step vitest-real-programs env HYLLA_VITEST_REAL_PROGRAMS=1 CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_REAL_PROGRAMS[@]}"
+  [ ${#GATE_VITEST_REAL_PROGRAMS[@]} -eq 0 ] || step vitest-real-programs env HYLLA_VITEST_REAL_PROGRAMS=1 CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-real-programs --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_REAL_PROGRAMS[@]}"
 fi
 runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-mobile --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_MOBILE[@]}"
 
