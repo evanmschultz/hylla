@@ -125,6 +125,11 @@ test-group = 'timing'
 filter = 'package(=hylla-fe-api) & kind(lib) & test(=work_board::scale::phone_check_measure::a_board_check_and_a_card_open_read_only_what_changed)'
 test-group = 'timing'
 
+# It seeds boards and takes interleaved samples: 13 to 20 s alone, 55 to 68 s in a full gate run.
+[[profile.default.overrides]]
+filter = 'package(=hylla-fe-api) & kind(lib) & test(=work_board::scale::answered_automatic_preparation_cost_is_measured_interleaved)'
+test-group = 'timing'
+
 [[profile.default.overrides]]
 filter = 'package(=hylla-work) & binary(=notice_cost) & test(=the_bell_list_reads_live_rows_only)'
 test-group = 'timing'
