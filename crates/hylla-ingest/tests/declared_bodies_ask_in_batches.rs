@@ -11,6 +11,7 @@ mod common;
 use hylla_ingest::lsp::bodies::{DECLARED_BODY_VERB, LSP_DECLARED_BODY_PROVENANCE};
 
 const PHASE: &str = "lsp.declared_bodies";
+const NAME: &str = "bodies-in-flight";
 const MODULES: usize = 8;
 
 #[test]
@@ -62,7 +63,7 @@ async fn declared_bodies_keep_several_requests_in_flight_per_session() {
     }
     files.push(("src/lib.rs".to_owned(), lib));
     let files: Vec<(&str, String)> = files.iter().map(|(p, t)| (p.as_str(), t.clone())).collect();
-    let ingest = common::ingest_traced("bodies-in-flight", &files).await;
+    let ingest = common::ingest_traced(NAME, &files, common::WINDOW).await;
 
     let bodies = ingest
         .edges(LSP_DECLARED_BODY_PROVENANCE, DECLARED_BODY_VERB)
@@ -73,4 +74,8 @@ async fn declared_bodies_keep_several_requests_in_flight_per_session() {
         "every `mod` is linked to its file: {bodies:?}"
     );
     ingest.assert_overlap(PHASE);
+    ingest.assert_within(PHASE, common::WINDOW);
+    ingest
+        .assert_same_edges_as_one_at_a_time(NAME, &files, LSP_DECLARED_BODY_PROVENANCE, PHASE)
+        .await;
 }

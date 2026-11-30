@@ -286,7 +286,8 @@ threads-required = 2
 # Integration tests that ingest a fixture with a real rust-analyzer session.
 [[profile.default.overrides]]
 filter = '''package(=hylla-ingest) & (
-    binary(=declared_bodies_ask_in_batches)
+    (binary(=declared_bodies_ask_in_batches)
+        & test(=declared_bodies_keep_several_requests_in_flight_per_session))
     | binary(=implements_ask_in_batches)
     | binary(=imports_ask_in_batches)
     | binary(=re_exports_ask_in_batches)

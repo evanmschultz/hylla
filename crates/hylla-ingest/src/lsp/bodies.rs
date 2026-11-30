@@ -525,10 +525,21 @@ mod tests {
         .err()
         .expect("the refusal fails the pass");
         assert!(
-            matches!(&failure, PassFailure::Refused { pass: PASS, line: 5, .. }),
+            matches!(
+                &failure,
+                PassFailure::Refused {
+                    pass: PASS,
+                    line: 5,
+                    ..
+                }
+            ),
             "{failure:?}"
         );
-        assert_eq!(sent, (0..8).collect::<Vec<_>>(), "chunk three is never sent");
+        assert_eq!(
+            sent,
+            (0..8).collect::<Vec<_>>(),
+            "chunk three is never sent"
+        );
     }
 
     #[test]

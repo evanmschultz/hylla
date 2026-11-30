@@ -12,6 +12,7 @@ mod common;
 use hylla_ingest::lsp::imports::LSP_IMPORTS_PROVENANCE;
 
 const PHASE: &str = "lsp.imports";
+const NAME: &str = "imports-in-flight";
 const NAMES: usize = 8;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -26,15 +27,12 @@ async fn imports_keep_several_requests_in_flight_per_session() {
         names.join(", "),
         calls.join(" + ")
     );
-    let ingest = common::ingest_traced(
-        "imports-in-flight",
-        &[
-            ("src/lib.rs", "pub mod a;\npub mod b;\n".to_owned()),
-            ("src/a.rs", module),
-            ("src/b.rs", user),
-        ],
-    )
-    .await;
+    let files = [
+        ("src/lib.rs", "pub mod a;\npub mod b;\n".to_owned()),
+        ("src/a.rs", module),
+        ("src/b.rs", user),
+    ];
+    let ingest = common::ingest_traced(NAME, &files, common::WINDOW).await;
 
     let edges = ingest.edges(LSP_IMPORTS_PROVENANCE, "imports").await;
     assert!(
@@ -48,4 +46,8 @@ async fn imports_keep_several_requests_in_flight_per_session() {
         );
     }
     ingest.assert_overlap(PHASE);
+    ingest.assert_within(PHASE, common::WINDOW);
+    ingest
+        .assert_same_edges_as_one_at_a_time(NAME, &files, LSP_IMPORTS_PROVENANCE, PHASE)
+        .await;
 }

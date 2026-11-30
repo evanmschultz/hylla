@@ -2,11 +2,16 @@
 //! by a real rust-analyzer session, the edges a pass wrote, and the most
 //! requests one session had outstanding during a phase.
 //!
+//! A batched pass must write the same edges as the same pass asking one
+//! question at a time, so each test ingests its fixture twice: with the
+//! window of [`WINDOW`] requests and with a window of one.
+//!
 //! A pass that waits for each answer before the next ask never has more than
 //! one request outstanding on a session. Grouping by session matters: two
 //! sessions asking one at a time each would still overlap in a merged count.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
@@ -16,9 +21,15 @@ use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::lsp::trace::TraceDeclaration;
 use hylla_ingest::pipeline::IngestPipeline;
 use hylla_ingest::testing;
-use hylla_model::{ArtifactRef, EdgeQuery, NodeId, NodeQuery, Scope, Snapshot};
+use hylla_model::{
+    ArtifactRef, ConfidenceTier, ContainsSpan, EdgeFamily, EdgeQuery, NodeId, NodeQuery, Scope,
+    Snapshot, SnapshotWindow,
+};
 use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
+
+/// The most requests the batched ingest keeps in flight on one session.
+pub const WINDOW: NonZeroUsize = NonZeroUsize::new(4).expect("nonzero");
 
 /// The graph one traced ingest wrote, and its request trace.
 pub struct Traced {
@@ -34,8 +45,12 @@ fn utf8(dir: &TempDir) -> Utf8PathBuf {
 
 /// Ingests one Rust crate made of `files` (root-relative path and text; its
 /// `Cargo.toml` is written here) with one rust-analyzer session that keeps up
-/// to four requests in flight, tracing every request.
-pub async fn ingest_traced(name: &str, files: &[(&str, String)]) -> Traced {
+/// to `in_flight` requests outstanding, tracing every request.
+pub async fn ingest_traced(
+    name: &str,
+    files: &[(&str, String)],
+    in_flight: NonZeroUsize,
+) -> Traced {
     let repo = TempDir::new().expect("repo tempdir");
     let root = utf8(&repo);
     let write = |path: &str, text: &str| {
@@ -83,7 +98,7 @@ pub async fn ingest_traced(name: &str, files: &[(&str, String)]) -> Traced {
             idle_timeout: Duration::ZERO,
             max_idle: 0,
             query_parallelism: std::num::NonZeroUsize::MIN,
-            query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
+            query_in_flight: in_flight,
         });
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(
         storage.clone(),
@@ -116,10 +131,36 @@ pub async fn ingest_traced(name: &str, files: &[(&str, String)]) -> Traced {
     }
 }
 
+/// One stored edge with its endpoints read as node names; a file's node is
+/// named by its root-relative path. Every other field is as stored, the span's
+/// ordinal too, so two lists are equal only when the edges and any stored
+/// order agree.
+#[derive(Debug, PartialEq)]
+pub struct NamedEdge {
+    pub from: String,
+    pub to: String,
+    pub family: EdgeFamily,
+    pub verb: Option<String>,
+    pub confidence: f32,
+    pub tier: ConfidenceTier,
+    pub veracity: Option<f32>,
+    pub version: SnapshotWindow,
+    pub span: Option<ContainsSpan>,
+}
+
 impl Traced {
-    /// Every edge of `provenance` and `verb`, as (from, to) node names; a
-    /// file's node is named by its root-relative path.
+    /// Every edge of `provenance` and `verb`, as (from, to) node names.
     pub async fn edges(&self, provenance: &str, verb: &str) -> BTreeSet<(String, String)> {
+        self.pass_edges(provenance)
+            .await
+            .into_iter()
+            .filter(|e| e.verb.as_deref() == Some(verb))
+            .map(|e| (e.from, e.to))
+            .collect()
+    }
+
+    /// Every edge the pass of `provenance` wrote, sorted by endpoint names.
+    pub async fn pass_edges(&self, provenance: &str) -> Vec<NamedEdge> {
         let scope = Scope::Artifact(self.artifact.clone());
         let names: HashMap<NodeId, String> = self
             .storage
@@ -134,7 +175,8 @@ impl Traced {
             .map(|node| (node.core.id, node.core.name.to_string()))
             .collect();
         let name = |id: &NodeId| names.get(id).cloned().unwrap_or_else(|| id.to_string());
-        self.storage
+        let mut edges: Vec<NamedEdge> = self
+            .storage
             .edges(EdgeQuery {
                 scope: Some(scope),
                 ..Default::default()
@@ -143,11 +185,59 @@ impl Traced {
             .await
             .expect("open edges")
             .into_iter()
-            .filter(|e| {
-                e.algo_provenance.as_str() == provenance && e.relation_kind.as_deref() == Some(verb)
+            .filter(|e| e.algo_provenance.as_str() == provenance)
+            .map(|e| NamedEdge {
+                from: name(&e.from),
+                to: name(&e.to),
+                family: e.edge_family,
+                verb: e.relation_kind.map(|v| v.to_string()),
+                confidence: e.confidence,
+                tier: e.confidence_tier,
+                veracity: e.veracity,
+                version: e.version,
+                span: e.span,
             })
-            .map(|e| (name(&e.from), name(&e.to)))
-            .collect()
+            .collect();
+        edges.sort_by(|a, b| {
+            (&a.from, &a.to, a.span.map(|s| s.ordinal)).cmp(&(
+                &b.from,
+                &b.to,
+                b.span.map(|s| s.ordinal),
+            ))
+        });
+        edges
+    }
+
+    /// Fails unless the pass of `provenance` wrote here exactly the edges an
+    /// ingest of the same fixture writes asking one question at a time, and
+    /// that ingest kept to one request per session in `phase`.
+    pub async fn assert_same_edges_as_one_at_a_time(
+        &self,
+        name: &str,
+        files: &[(&str, String)],
+        provenance: &str,
+        phase: &str,
+    ) {
+        let serial = ingest_traced(name, files, NonZeroUsize::MIN).await;
+        serial.assert_within(phase, NonZeroUsize::MIN);
+        let batched = self.pass_edges(provenance).await;
+        assert!(!batched.is_empty(), "the {phase} phase wrote no edge");
+        assert_eq!(
+            batched,
+            serial.pass_edges(provenance).await,
+            "the batched {phase} pass wrote other edges than one asking one at a time"
+        );
+    }
+
+    /// Fails if any session of `phase` had more than `window` requests
+    /// outstanding at once.
+    pub fn assert_within(&self, phase: &str, window: NonZeroUsize) {
+        let most = most_outstanding_by_session(&self.trace, phase);
+        assert!(!most.is_empty(), "the {phase} phase traced no request");
+        assert!(
+            most.values().all(|&n| n <= window.get()),
+            "a session of {phase} had more than {window} requests outstanding: {most:?}"
+        );
     }
 
     /// Fails unless some session of `phase` had more than one request

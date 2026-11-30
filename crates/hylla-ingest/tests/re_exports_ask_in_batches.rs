@@ -15,6 +15,7 @@ use hylla_ingest::lsp::re_exports::LSP_RE_EXPORTS_PROVENANCE;
 use hylla_model::RE_EXPORTS_VERB;
 
 const PHASE: &str = "lsp.re_exports";
+const NAME: &str = "re-exports-in-flight";
 const NAMES: usize = 8;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -26,11 +27,8 @@ async fn re_exports_keep_several_requests_in_flight_per_session() {
     for n in 4..NAMES {
         lib.push_str(&format!("pub use a::t{n};\n"));
     }
-    let ingest = common::ingest_traced(
-        "re-exports-in-flight",
-        &[("src/a.rs", module), ("src/lib.rs", lib)],
-    )
-    .await;
+    let files = [("src/a.rs", module), ("src/lib.rs", lib)];
+    let ingest = common::ingest_traced(NAME, &files, common::WINDOW).await;
 
     let edges = ingest
         .edges(LSP_RE_EXPORTS_PROVENANCE, RE_EXPORTS_VERB)
@@ -40,4 +38,8 @@ async fn re_exports_keep_several_requests_in_flight_per_session() {
         .collect();
     assert_eq!(edges, want, "the root re-exports every name it exposes");
     ingest.assert_overlap(PHASE);
+    ingest.assert_within(PHASE, common::WINDOW);
+    ingest
+        .assert_same_edges_as_one_at_a_time(NAME, &files, LSP_RE_EXPORTS_PROVENANCE, PHASE)
+        .await;
 }

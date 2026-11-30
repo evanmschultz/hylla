@@ -397,7 +397,9 @@ pub(crate) type Answers<T> = Result<Vec<Vec<T>>, PassFailure>;
 /// order within it stops the pass, named by [`PassFailure::asked_at`], and no
 /// ask of a later chunk goes out. The rest of the failing chunk may already
 /// have been sent, since a batch does not stop at a failed answer. A refusal
-/// is read per answer, as `on_refusal` says.
+/// is read per answer, as `on_refusal` says. A chunk answered with more or
+/// fewer answers than asks also stops the pass: pairing them up would hand
+/// later asks the wrong answers.
 pub(crate) fn ask_in_chunks<T>(
     pass: &'static str,
     asks: &[Ask<'_>],
@@ -409,7 +411,18 @@ pub(crate) fn ask_in_chunks<T>(
     let mut answers = Vec::with_capacity(asks.len());
     for chunk in asks.chunks(chunk_len(asks.len(), in_flight)) {
         let sent = send(chunk);
-        debug_assert_eq!(sent.len(), chunk.len(), "one answer per ask");
+        if sent.len() != chunk.len() {
+            return Err(PassFailure::Server(LspError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "the {pass} pass sent a batch of {asked} asks from {path} and was \
+                     answered {answered} of {asked}",
+                    asked = chunk.len(),
+                    answered = sent.len(),
+                    path = chunk[0].path,
+                ),
+            ))));
+        }
         for (ask, answer) in chunk.iter().zip(sent) {
             answers.push(read_answer(pass, ask, on_refusal, answer)?);
         }
@@ -628,7 +641,11 @@ mod tests {
             }
             other => panic!("expected the refusal at ask 5, got {other:?}"),
         }
-        assert_eq!(sent, (0..8).collect::<Vec<_>>(), "chunk three is never sent");
+        assert_eq!(
+            sent,
+            (0..8).collect::<Vec<_>>(),
+            "chunk three is never sent"
+        );
     }
 
     /// Where a refusal is the server's own "none", it is an empty answer and
@@ -668,6 +685,43 @@ mod tests {
             "{failure:?}"
         );
         assert_eq!(sent, (0..4).collect::<Vec<_>>());
+    }
+
+    /// A batch that comes back with fewer answers than asks fails the pass,
+    /// naming the shortfall, and no ask of the next chunk is sent: zipping
+    /// would give later asks the wrong answers or none.
+    #[test]
+    fn a_batch_answering_fewer_than_asked_fails_the_pass() {
+        let asks = ten_asks("x");
+        let mut sent = Vec::new();
+        let mut progress = QueryProgress::new("test", "rust", asks.len());
+        let mut answer = answering(&mut sent, &[]);
+        let failure = ask_in_chunks(
+            "imports",
+            &asks,
+            FOUR,
+            OnRefusal::Fail,
+            &mut progress,
+            |chunk| {
+                let mut answers = answer(chunk);
+                if chunk[0].line == 4 {
+                    answers.pop();
+                }
+                answers
+            },
+        )
+        .expect_err("a short batch fails the pass");
+        assert!(
+            matches!(failure, PassFailure::Server(LspError::Io(_))),
+            "{failure:?}"
+        );
+        assert!(failure.to_string().contains("answered 3 of 4"), "{failure}");
+        drop(answer);
+        assert_eq!(
+            sent,
+            (0..8).collect::<Vec<_>>(),
+            "chunk three is never sent"
+        );
     }
 
     /// A query is asked where the grammar read the name, and a declaration

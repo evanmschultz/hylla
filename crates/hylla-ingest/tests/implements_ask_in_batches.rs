@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use hylla_ingest::lsp::implements::LSP_IMPLEMENTS_PROVENANCE;
 
 const PHASE: &str = "lsp.implements";
+const NAME: &str = "implements-in-flight";
 const IMPLEMENTORS: usize = 8;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -23,7 +24,8 @@ async fn implements_keep_several_requests_in_flight_per_session() {
     for n in 0..IMPLEMENTORS {
         lib.push_str(&format!("\npub struct S{n};\n\nimpl Shape for S{n} {{}}\n"));
     }
-    let ingest = common::ingest_traced("implements-in-flight", &[("src/lib.rs", lib)]).await;
+    let files = [("src/lib.rs", lib)];
+    let ingest = common::ingest_traced(NAME, &files, common::WINDOW).await;
 
     let edges = ingest.edges(LSP_IMPLEMENTS_PROVENANCE, "implements").await;
     let want: BTreeSet<(String, String)> = (0..IMPLEMENTORS)
@@ -34,4 +36,8 @@ async fn implements_keep_several_requests_in_flight_per_session() {
         "every struct implements `Shape`, and only that"
     );
     ingest.assert_overlap(PHASE);
+    ingest.assert_within(PHASE, common::WINDOW);
+    ingest
+        .assert_same_edges_as_one_at_a_time(NAME, &files, LSP_IMPLEMENTS_PROVENANCE, PHASE)
+        .await;
 }
