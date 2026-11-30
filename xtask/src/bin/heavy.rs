@@ -23,6 +23,25 @@
 //! only the job's name, the requester and a key; the wait, result, list, notices, dedup by key and
 //! reconnect are an ordinary run's.
 //!
+//! Each command a lane sends with `--checkout` prints the lane's open warnings on stderr first,
+//! `heavy: warning: ...`: each of its runs past the service's `run_warn_secs`, or whose processes
+//! keep its slot past `leftover_warn_secs` after its main program ended, with what still lives and
+//! the command that stops it. It reads the service's state and claims no notice; a service older
+//! than that request prints nothing.
+//!
+//! `run` and `wait` print a progress line each time the service sends one (every 30 s): the
+//! run's state and the reason the service gives (why a queued run waits, such as the load or the
+//! gate's job, or what keeps a running run's slot), the first time and each time either changes.
+//! While neither changes, the line says only `heavy: <id> still <state>`.
+//!
+//! `stop <id> --checkout <abs>` stops the asker's own running run, as an operator's `stop-run`
+//! does: the runner sends its group one SIGTERM under its own identity checks and one SIGKILL after
+//! its grace, and once its main program ended each process a proven link ties to it gets its own,
+//! each checked right before the send. It prints the service's line and exits 0; another lane's
+//! run, an operator job and a queued run (`cancel` ends that) are denied (77), and nothing
+//! changes. A process the run's token alone found is never signalled by it. A service older than
+//! this op answers `heavy: error: not a request: ...`, exit 1.
+//!
 //! `cancel <id> --checkout <abs>` ends the asker's own run while it is still queued: it took no
 //! slot and has no process, so nothing is signalled. It prints the run's end as `wait` does, with
 //! the same exit code (70 for the cancelled run). A run that is running or has ended, another
@@ -42,7 +61,9 @@
 //! live, which the plain stops refuse since this service is not its parent: `stop-run-attest` and
 //! `stop-job-attest` send its recorded group one SIGTERM on the operator's word, only while the
 //! recorded leader's pid still has its recorded start time, once while the service runs, and never
-//! a SIGKILL. The reason is required, 1 to 500 bytes with no control character; the service audits
+//! a SIGKILL. `stop-pid-attest --pid <pid> --start <start>` asks the runner to send one process
+//! of a live playwright, knip or vitest run that the run's token alone found, as the run's warning
+//! names it, one SIGTERM once it has read it again, and never a SIGKILL. The reason is required, 1 to 500 bytes with no control character; the service audits
 //! it whole and notices the act to the operator. It prints the console's line for the act and exits
 //! 0 when the act changed something or found it already done; a refusal prints the line as a denial
 //! and exits 77, and nothing changes. Any other requester is denied (77) with one fixed text. A
@@ -96,11 +117,11 @@ mod cli {
     use xtask::heavy_queue::identity::Credential;
     use xtask::heavy_queue::outbox::EventId;
     use xtask::heavy_queue::protocol::{
-        self, Client, ListView, Op, OperatorAction, Reply, Requester, RunRow, exit,
+        self, Client, ListView, Op, OperatorAction, PidStart, Reply, Requester, RunRow, exit,
     };
     use xtask::heavy_queue::serve;
     use xtask::heavy_queue::service::SOCKET_FILE;
-    use xtask::heavy_queue::store::{self, RunId};
+    use xtask::heavy_queue::store::{self, RunId, State};
 
     /// The socket in the state folder the queue's config names on this Mac; `--socket` points
     /// elsewhere.
@@ -124,16 +145,19 @@ mod cli {
   run-job    <job> --holder <requester> --key <k> [--timeout S] [--json]
   wait   <id> [--checkout <abs>] [--timeout S] [--json]
   cancel <id> [--checkout <abs>] [--json]
+  stop   <id> --checkout <abs>
   result <id> [--checkout <abs>] [--json]
   list   [--checkout <abs>] [--json]
   notices [--checkout <abs>] [--claim]
   notice-ack <event id> [--checkout <abs>] --item <board entry id>
   notice-uncertain <event id> [--checkout <abs>] --reason <text>
-  operator <action> <id> --holder <operator> --reason <text>
+  operator <action> <id> --holder <operator> --reason <text> [--pid <pid> --start <start>]
                                     (an operator's act; action is one of clear-job,
                                     clear-job-attest, cancel-run, reconcile,
                                     reconcile-attest, stop-job, stop-run,
-                                    stop-job-attest, stop-run-attest)
+                                    stop-job-attest, stop-run-attest, stop-pid-attest;
+                                    only stop-pid-attest takes --pid and --start, as the
+                                    run's warning names them)
 A lane is known by its own checkout: --checkout is the absolute path of your own lane, and
 submit and run never read a credential. --holder on those commands is a label only. An
 operator's commands (submit-job, run-job, operator), and the others without --checkout, read
@@ -406,18 +430,20 @@ folder's path (on stderr at the start).";
                     return Err("submit takes no --timeout or --json".into());
                 }
                 print_label(submit.label.as_deref());
-                Ok(with_client(&socket, |client| {
-                    match client.call(&submit.op) {
+                Ok(with_lane_client(
+                    &socket,
+                    &submit.from,
+                    |client| match client.call(&submit.op) {
                         Ok(reply) => print_submitted(&reply),
                         Err(e) => client_error(&e),
-                    }
-                }))
+                    },
+                ))
             }
             "run" => {
                 let submit = parse_submit(rest)?;
                 print_label(submit.label.as_deref());
                 let from = submit.from.clone();
-                Ok(with_client(&socket, |client| {
+                Ok(with_lane_client(&socket, &from, |client| {
                     let reply = match client.call(&submit.op) {
                         Ok(reply) => reply,
                         Err(e) => return client_error(&e),
@@ -471,7 +497,7 @@ folder's path (on stderr at the start).";
                     Flags::parse(flags, &["--checkout", "--holder", "--timeout", "--json"])?;
                 print_label(flags.holder.as_deref());
                 let from = requester(flags.checkout)?;
-                Ok(with_client(&socket, |client| {
+                Ok(with_lane_client(&socket, &from, |client| {
                     wait_for(client, &socket, &from, id, flags.timeout, flags.json)
                 }))
             }
@@ -479,14 +505,40 @@ folder's path (on stderr at the start).";
                 let (id, flags) = id_and_flags(rest)?;
                 let flags = Flags::parse(flags, &["--checkout", "--holder", "--json"])?;
                 print_label(flags.holder.as_deref());
+                let from = requester(flags.checkout)?;
                 let op = Op::Cancel {
-                    from: requester(flags.checkout)?,
+                    from: from.clone(),
                     id,
                 };
-                Ok(with_client(&socket, |client| match client.call(&op) {
-                    Ok(reply @ Reply::End { .. }) => print_end(&reply, &socket, flags.json),
-                    Ok(other) => print_other(&other),
-                    Err(e) => client_error(&e),
+                Ok(with_lane_client(&socket, &from, |client| {
+                    match client.call(&op) {
+                        Ok(reply @ Reply::End { .. }) => print_end(&reply, &socket, flags.json),
+                        Ok(other) => print_other(&other),
+                        Err(e) => client_error(&e),
+                    }
+                }))
+            }
+            "stop" => {
+                let (id, flags) = id_and_flags(rest)?;
+                let flags = Flags::parse(flags, &["--checkout", "--holder"])?;
+                print_label(flags.holder.as_deref());
+                let checkout = flags
+                    .checkout
+                    .ok_or("stop needs --checkout, the absolute path of your own lane")?;
+                let from = Requester::Checkout(checkout);
+                let op = Op::Stop {
+                    from: from.clone(),
+                    id,
+                };
+                Ok(with_lane_client(&socket, &from, |client| {
+                    match client.call(&op) {
+                        Ok(Reply::Acted { text, .. }) => {
+                            println!("{text}");
+                            0
+                        }
+                        Ok(other) => print_other(&other),
+                        Err(e) => client_error(&e),
+                    }
                 }))
             }
             "result" => {
@@ -494,19 +546,23 @@ folder's path (on stderr at the start).";
                 let flags = Flags::parse(flags, &["--checkout", "--holder", "--json"])?;
                 print_label(flags.holder.as_deref());
                 let from = requester(flags.checkout)?;
-                Ok(with_client(&socket, |client| {
-                    match client.call(&Op::RunResult { from, id }) {
+                Ok(with_lane_client(
+                    &socket,
+                    &from.clone(),
+                    |client| match client.call(&Op::RunResult { from, id }) {
                         Ok(reply) => print_result(&reply, &socket, flags.json),
                         Err(e) => client_error(&e),
-                    }
-                }))
+                    },
+                ))
             }
             "list" => {
                 let flags = Flags::parse(rest, &["--checkout", "--holder", "--json"])?;
                 print_label(flags.holder.as_deref());
                 let from = requester(flags.checkout)?;
-                Ok(with_client(&socket, |client| {
-                    match client.call(&Op::List { from }) {
+                Ok(with_lane_client(
+                    &socket,
+                    &from.clone(),
+                    |client| match client.call(&Op::List { from }) {
                         Ok(Reply::List { view }) => {
                             if flags.json {
                                 print_json(&view);
@@ -517,28 +573,31 @@ folder's path (on stderr at the start).";
                         }
                         Ok(other) => print_other(&other),
                         Err(e) => client_error(&e),
-                    }
-                }))
+                    },
+                ))
             }
             "notices" => {
                 let flags = Flags::parse(rest, &["--checkout", "--holder", "--claim"])?;
                 print_label(flags.holder.as_deref());
                 let from = requester(flags.checkout)?;
+                let lane = from.clone();
                 // A claim marks each pending notice maybe sent; a plain look marks nothing.
                 let op = if flags.claim {
                     Op::NoticesClaim { from }
                 } else {
                     Op::Notices { from }
                 };
-                Ok(with_client(&socket, |client| match client.call(&op) {
-                    Ok(Reply::Notices { records }) => {
-                        for record in &records {
-                            print_json(record);
+                Ok(with_lane_client(&socket, &lane, |client| {
+                    match client.call(&op) {
+                        Ok(Reply::Notices { records }) => {
+                            for record in &records {
+                                print_json(record);
+                            }
+                            0
                         }
-                        0
+                        Ok(other) => print_other(&other),
+                        Err(e) => client_error(&e),
                     }
-                    Ok(other) => print_other(&other),
-                    Err(e) => client_error(&e),
                 }))
             }
             "notice-ack" | "notice-uncertain" => {
@@ -546,32 +605,40 @@ folder's path (on stderr at the start).";
                     return Err(format!("{command} needs an event id").into());
                 };
                 let event = EventId(event.clone());
-                let op = if command == "notice-ack" {
+                let (lane, op) = if command == "notice-ack" {
                     let flags = Flags::parse(flags, &["--checkout", "--holder", "--item"])?;
                     print_label(flags.holder.as_deref());
                     let item = flags.item.ok_or("notice-ack needs --item")?;
-                    Op::NoticeAck {
-                        from: requester(flags.checkout)?,
+                    let from = requester(flags.checkout)?;
+                    let op = Op::NoticeAck {
+                        from: from.clone(),
                         event,
                         item,
-                    }
+                    };
+                    (from, op)
                 } else {
                     let flags = Flags::parse(flags, &["--checkout", "--holder", "--reason"])?;
                     print_label(flags.holder.as_deref());
                     let reason = flags.reason.ok_or("notice-uncertain needs --reason")?;
-                    Op::NoticeUncertain {
-                        from: requester(flags.checkout)?,
+                    let from = requester(flags.checkout)?;
+                    let op = Op::NoticeUncertain {
+                        from: from.clone(),
                         event,
                         reason,
-                    }
+                    };
+                    (from, op)
                 };
-                Ok(with_client(&socket, |client| match client.call(&op) {
-                    Ok(Reply::NoticeSettled { event, delivery }) => {
-                        print_json(&serde_json::json!({ "event": event, "delivery": delivery }));
-                        0
+                Ok(with_lane_client(&socket, &lane, |client| {
+                    match client.call(&op) {
+                        Ok(Reply::NoticeSettled { event, delivery }) => {
+                            print_json(
+                                &serde_json::json!({ "event": event, "delivery": delivery }),
+                            );
+                            0
+                        }
+                        Ok(other) => print_other(&other),
+                        Err(e) => client_error(&e),
                     }
-                    Ok(other) => print_other(&other),
-                    Err(e) => client_error(&e),
                 }))
             }
             "operator" => {
@@ -586,15 +653,26 @@ folder's path (on stderr at the start).";
                     )
                 })?;
                 let (id, flags) = id_and_flags(rest)?;
-                let flags = Flags::parse(flags, &["--holder", "--reason"])?;
+                let flags = Flags::parse(flags, &["--holder", "--reason", "--pid", "--start"])?;
                 let holder = flags.holder.ok_or("operator needs --holder")?;
                 let reason = flags.reason.ok_or("operator needs --reason")?;
+                let pid = match (action, flags.pid, flags.start) {
+                    (OperatorAction::StopPidAttest, Some(pid), Some(start_us)) => {
+                        Some(PidStart { pid, start_us })
+                    }
+                    (OperatorAction::StopPidAttest, _, _) => {
+                        return Err("stop-pid-attest needs --pid <pid> --start <start>".into());
+                    }
+                    (_, None, None) => None,
+                    _ => return Err(format!("{word} takes no --pid or --start").into()),
+                };
                 let op = Op::OperatorAct {
                     credential: credential()?,
                     holder,
                     action,
                     id,
                     reason,
+                    pid,
                 };
                 Ok(with_client(&socket, |client| match client.call(&op) {
                     Ok(Reply::Acted { text, .. }) => {
@@ -666,6 +744,8 @@ folder's path (on stderr at the start).";
         claim: bool,
         item: Option<String>,
         reason: Option<String>,
+        pid: Option<i32>,
+        start: Option<u64>,
     }
 
     impl Flags {
@@ -706,6 +786,18 @@ folder's path (on stderr at the start).";
                             })?);
                     }
                     "--item" => flags.item = Some(value),
+                    "--pid" => {
+                        flags.pid = Some(
+                            value
+                                .parse()
+                                .map_err(|_| format!("--pid {value:?} is not a pid"))?,
+                        );
+                    }
+                    "--start" => {
+                        flags.start = Some(value.parse().map_err(|_| {
+                            format!("--start {value:?} is not a start in microseconds")
+                        })?);
+                    }
                     "--reason" => flags.reason = Some(value),
                     _ => return Err(format!("unexpected argument {arg:?}")),
                 }
@@ -731,6 +823,28 @@ folder's path (on stderr at the start).";
             Ok(mut client) => act(&mut client),
             Err(e) => client_error(&e),
         }
+    }
+
+    /// [`with_client`] that, for a lane, first prints the lane's open warnings on stderr: each of
+    /// its runs that runs long, or whose processes keep its slot after its main program ended, as
+    /// the service's state has it, with no notice claimed. A service older than that op answers
+    /// with its parse refusal, and nothing is printed.
+    fn with_lane_client(
+        socket: &std::path::Path,
+        from: &Requester,
+        act: impl FnOnce(&mut Client) -> i32,
+    ) -> i32 {
+        with_client(socket, |client| {
+            if matches!(from, Requester::Checkout(_))
+                && let Ok(Reply::Warnings { lines }) =
+                    client.call(&Op::Warnings { from: from.clone() })
+            {
+                for line in lines {
+                    eprintln!("heavy: warning: {line}");
+                }
+            }
+            act(client)
+        })
     }
 
     fn client_error(e: &protocol::ClientError) -> i32 {
@@ -779,12 +893,10 @@ folder's path (on stderr at the start).";
         timeout: Option<u64>,
         json: bool,
     ) -> i32 {
+        let mut last = None;
         let reply = client.wait(from, id, timeout, |progress| {
             if let Reply::Waiting { id, state, hold } = progress {
-                match hold {
-                    Some(hold) => eprintln!("heavy: {id} {state}: {hold}"),
-                    None => eprintln!("heavy: {id} {state}"),
-                }
+                eprintln!("{}", progress_line(&mut last, *id, *state, hold.as_deref()));
             }
         });
         match reply {
@@ -796,6 +908,28 @@ folder's path (on stderr at the start).";
             Ok(other) => print_other(&other),
             Err(e) => client_error(&e),
         }
+    }
+
+    /// The line a wait prints for one progress line: the state and the reason the service gives,
+    /// the first time and each time either changes; otherwise only that the run is still in that
+    /// state, so a long wait shows it lives without the same reason each time.
+    fn progress_line(
+        last: &mut Option<(State, Option<String>)>,
+        id: RunId,
+        state: State,
+        hold: Option<&str>,
+    ) -> String {
+        let seen = (state, hold.map(str::to_string));
+        let line = if last.as_ref() == Some(&seen) {
+            format!("heavy: {id} still {state}")
+        } else {
+            match hold {
+                Some(hold) => format!("heavy: {id} {state}: {hold}"),
+                None => format!("heavy: {id} {state}"),
+            }
+        };
+        *last = Some(seen);
+        line
     }
 
     /// Prints a run's end reply: its reason and held text, its output line and its end line, and
@@ -941,7 +1075,10 @@ folder's path (on stderr at the start).";
         use xtask::heavy_queue::lock_slots::{GATE_ON, GATE_PAST_LIMIT};
         use xtask::heavy_queue::protocol::{Op, Requester};
 
-        use super::{hold_lines, parse_submit, requester};
+        use xtask::heavy_queue::operator_job::TAURI_WAITS_FOR_GATE as TAURI;
+        use xtask::heavy_queue::store::{RunId, State};
+
+        use super::{hold_lines, parse_submit, progress_line, requester};
 
         fn args(words: &[&str]) -> Vec<String> {
             words.iter().map(|w| w.to_string()).collect()
@@ -982,6 +1119,26 @@ folder's path (on stderr at the start).";
                 matches!(named, Ok(Requester::Checkout(_))),
                 "a named checkout never reads the credential file"
             );
+        }
+
+        #[test]
+        fn a_wait_prints_the_reason_the_service_gives_once_per_change() {
+            const LOAD: &str = "the 1-minute load is at or over the service's limit";
+            let id = RunId(7);
+            let mut last = None;
+            let mut line = |state, hold| progress_line(&mut last, id, state, hold);
+            assert_eq!(
+                line(State::Queued, Some(LOAD)),
+                format!("heavy: r7 queued: {LOAD}")
+            );
+            assert_eq!(line(State::Queued, Some(LOAD)), "heavy: r7 still queued");
+            assert_eq!(
+                line(State::Queued, Some(TAURI)),
+                format!("heavy: r7 queued: {TAURI}")
+            );
+            assert_eq!(line(State::Queued, Some(TAURI)), "heavy: r7 still queued");
+            assert_eq!(line(State::Running, None), "heavy: r7 running");
+            assert_eq!(line(State::Running, None), "heavy: r7 still running");
         }
 
         #[test]

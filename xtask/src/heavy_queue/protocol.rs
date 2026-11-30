@@ -113,6 +113,20 @@ pub enum Op {
     Cancel { from: Requester, id: RunId },
     /// The requester's own runs, and only a count of every other session's.
     List { from: Requester },
+    /// Stops the requester's own running run, as an operator's `stop-run` does: the runner sends
+    /// its group one SIGTERM under its own identity checks, and one SIGKILL after its grace, and
+    /// once its leader was reaped each process of the run a proven link ties to it gets its own,
+    /// each checked right before the send. Only for the session that submitted the run, and never
+    /// for an operator job; a queued run is cancelled instead ([`Op::Cancel`]). The reply is
+    /// [`Reply::Acted`] for a stop asked or already asked, a denial otherwise. A service older
+    /// than this op answers `Reply::Error` with "not a request: unknown variant ..." at once, and
+    /// nothing changes.
+    Stop { from: Requester, id: RunId },
+    /// The requester's open warnings: each of its live runs that runs past the config's
+    /// `run_warn_secs`, or whose processes keep its slot past `leftover_warn_secs` after its main
+    /// program ended, as one line each. It marks nothing and claims no notice. A service older than
+    /// this op answers `Reply::Error` with its parse refusal.
+    Warnings { from: Requester },
     /// An operator's act on run `id`: the same command the service's console has, through the
     /// same checks, with `reason` in place of typing the run id twice. Only a holder in the
     /// config's `[operators]` may ask, for any run of any holder; every other requester hears one
@@ -130,6 +144,11 @@ pub enum Op {
         id: RunId,
         /// Why the operator acts: 1 to 500 bytes, not blank, no control character.
         reason: String,
+        /// The process of run `id` that [`OperatorAction::StopPidAttest`] stops, with the start
+        /// the views showed it with; no other action takes it. Absent from every other act, so an
+        /// older service still parses those.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<PidStart>,
     },
     /// The pending, claimed or uncertain notices of the runs the requester submitted, as they
     /// stand. A look marks nothing.
@@ -206,6 +225,10 @@ pub enum Reply {
     Notices {
         records: Vec<Record>,
     },
+    /// The requester's open warnings, one line each ([`Op::Warnings`]).
+    Warnings {
+        lines: Vec<String>,
+    },
     NoticeSettled {
         event: EventId,
         delivery: Delivery,
@@ -251,11 +274,25 @@ pub enum OperatorAction {
     /// The attested stop of an ordinary run a restart found live, on the same terms as
     /// `stop-job-attest`.
     StopRunAttest,
+    /// The attested stop of one process of a live `playwright`, `knip` or `vitest` run that the
+    /// run's token alone found, so no stop of the run signals it: its owner reads it again and
+    /// sends it one SIGTERM only while it still has the start it was shown with, belongs to this
+    /// user, started at or after the run's leader and still carries the run's token. Never a
+    /// SIGKILL. It names the process in [`Op::OperatorAct::pid`].
+    StopPidAttest,
+}
+
+/// A process as a view showed it: its pid and its start, in microseconds since the epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PidStart {
+    pub pid: i32,
+    pub start_us: u64,
 }
 
 impl OperatorAction {
     /// Every action, in the order the client's usage names them.
-    pub const ALL: [OperatorAction; 9] = [
+    pub const ALL: [OperatorAction; 10] = [
         Self::ClearJob,
         Self::ClearJobAttest,
         Self::CancelRun,
@@ -265,6 +302,7 @@ impl OperatorAction {
         Self::StopRun,
         Self::StopJobAttest,
         Self::StopRunAttest,
+        Self::StopPidAttest,
     ];
 
     /// The word the client takes, the audit writes and a notice names.
@@ -279,6 +317,7 @@ impl OperatorAction {
             Self::StopRun => "stop-run",
             Self::StopJobAttest => "stop-job-attest",
             Self::StopRunAttest => "stop-run-attest",
+            Self::StopPidAttest => "stop-pid-attest",
         }
     }
 
@@ -334,9 +373,11 @@ pub struct OtherRuns {
 
 /// One of the asking session's own runs, as its requester may see it: the run's number, the
 /// holder and key of its own request, its state and age, its exit code, the reason the service
-/// shows for it, and [`CAPACITY_HELD`] while its slot is kept. A row names no slot, lock line, path, pid
-/// or other holder's text: those stay with the operator's console and audit log. The list rows
-/// and the result reply both carry it.
+/// shows for it, and [`CAPACITY_HELD`] while its slot is kept. A row names no slot, lock line, path
+/// or other holder's text: those stay with the operator's console and audit log. It names a pid
+/// only in one place: the reason of a lane's own running row names each process of that run that
+/// still keeps its slot after its main program ended, with its program and age, since the lane
+/// may stop the run. The list rows and the result reply both carry it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRow {
@@ -718,7 +759,14 @@ mod tests {
                 action: OperatorAction::StopRun,
                 id: RunId(7),
                 reason: "hung".into(),
+                pid: None,
             }
+        );
+        assert!(
+            !serde_json::to_string(&parse::<Op>(act).unwrap())
+                .unwrap()
+                .contains("pid"),
+            "an act with no pid sends none, so an older service still parses it"
         );
         let extra = act.replace(r#""reason":"hung""#, r#""reason":"hung","force":true"#);
         assert!(parse::<Op>(&extra).is_err(), "an act takes no other field");
@@ -751,7 +799,28 @@ mod tests {
         ];
         let words: Vec<&str> = OperatorAction::ALL.iter().map(|a| a.word()).collect();
         assert_eq!(words[..older.len()], older);
-        assert_eq!(words[older.len()..], ["stop-job-attest", "stop-run-attest"]);
+        assert_eq!(
+            words[older.len()..],
+            ["stop-job-attest", "stop-run-attest", "stop-pid-attest"]
+        );
+        let pid = r#"{"op":"operator-act","credential":"opaque","holder":"orch","action":"stop-pid-attest","id":7,"reason":"left","pid":{"pid":4130,"start_us":12}}"#;
+        match parse::<Op>(pid).unwrap() {
+            Op::OperatorAct {
+                action,
+                pid: Some(named),
+                ..
+            } => {
+                assert_eq!(action, OperatorAction::StopPidAttest);
+                assert_eq!(
+                    named,
+                    PidStart {
+                        pid: 4130,
+                        start_us: 12
+                    }
+                );
+            }
+            other => panic!("not an act with a pid: {other:?}"),
+        }
         let act = r#"{"op":"operator-act","credential":"opaque","holder":"orch","action":"stop-run-attest","id":7,"reason":"left"}"#;
         match parse::<Op>(act).unwrap() {
             Op::OperatorAct { action, .. } => assert_eq!(action, OperatorAction::StopRunAttest),
@@ -762,6 +831,33 @@ mod tests {
         let unknown = act.replace("stop-run-attest", "stop-group-attest");
         let err = parse::<Op>(&unknown).unwrap_err();
         assert!(err.contains("unknown variant"), "{err}");
+    }
+
+    #[test]
+    fn a_lanes_stop_and_warnings_round_trip_and_take_no_other_field() {
+        let stop = r#"{"op":"stop","from":{"checkout":"/lanes/wt-ada"},"id":3}"#;
+        assert_eq!(
+            parse::<Op>(stop).unwrap(),
+            Op::Stop {
+                from: Requester::Checkout("/lanes/wt-ada".into()),
+                id: RunId(3),
+            }
+        );
+        let extra = stop.replace(r#""id":3"#, r#""id":3,"pid":5"#);
+        assert!(parse::<Op>(&extra).is_err(), "a stop takes no other field");
+        let warnings = r#"{"op":"warnings","from":{"checkout":"/lanes/wt-ada"}}"#;
+        assert_eq!(
+            parse::<Op>(warnings).unwrap(),
+            Op::Warnings {
+                from: Requester::Checkout("/lanes/wt-ada".into()),
+            }
+        );
+        let reply = Reply::Warnings {
+            lines: vec!["r3 still runs".into()],
+        };
+        let line = serde_json::to_string(&reply).unwrap();
+        assert_eq!(parse::<Reply>(&line).unwrap(), reply);
+        assert_eq!(exit_code(&reply), 0);
     }
 
     #[test]
