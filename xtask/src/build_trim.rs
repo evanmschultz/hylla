@@ -23,10 +23,13 @@
 //! build) is ranked in its own group like any other.
 //!
 //! A unit is removed whole or kept whole. An entry with no unit hash, a unit of a shape this does
-//! not know, and a unit whose records or stored hashes cannot be read are kept, never ranked, and
-//! keep nothing they were built on: what those were built on stays only by its own rank. Cargo's
-//! build-folder layout is not a stable interface, so an unknown shape is always kept, never
-//! guessed at. Everything runs under cargo's own locks on every profile folder; a folder a build
+//! not know, a unit built from an example (its output is in `<profile>/examples`, which this does
+//! not read), and a unit whose records or stored hashes cannot be read are kept, never ranked. Such
+//! a unit whose records can be read still keeps what it was built on; the others keep nothing, and
+//! what they were built on stays only by its own rank. An empty or missing stored hash is no
+//! unreadable one: cargo empties it before it rebuilds the unit and reads a missing one as dirty,
+//! so that unit is ranked like any other, and no unit finds it by a hash. Cargo's build-folder
+//! layout is not a stable interface, so an unknown shape is always kept, never guessed at. Everything runs under cargo's own locks on every profile folder; a folder a build
 //! holds is skipped with a line that says so. Only a folder that holds cargo's
 //! `.rustc_info.json` is trimmed, so a parent folder never pulls in the build folders below it.
 
@@ -72,15 +75,23 @@ fn known_deps_entry(name: &str, is_dir: bool) -> bool {
         // Debug info of an executable or a dynamic library, on macOS.
         return last == "dSYM";
     }
+    // Rustc's note of a long type name, `<crate>-<hash>.long-type-<n>.txt`, left by a failed
+    // compile.
+    let long_type = first
+        .strip_prefix("long-type-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if long_type && last == "txt" {
+        return true;
+    }
     matches!(
         first,
         "rlib" | "a" | "lib" | "rmeta" | "dylib" | "so" | "dll" | "exe" | "d" | "pdb"
     ) || last == "o"
 }
 
-/// The unit's fingerprint folder, or why its shape is unknown.
-fn shape(unit: &Unit) -> Result<PathBuf, String> {
-    let mut fingerprint = None;
+/// The unit's fingerprint folder, when it has one, and why its shape is unknown, when it is.
+fn shape(unit: &Unit) -> (Option<PathBuf>, Option<String>) {
+    let (mut fingerprint, mut unknown) = (None, None);
     for entry in &unit.entries {
         let folder = entry
             .parent()
@@ -96,13 +107,23 @@ fn shape(unit: &Unit) -> Result<PathBuf, String> {
             ".fingerprint" if is_dir && fingerprint.is_none() => fingerprint = Some(entry.clone()),
             "build" if is_dir => {}
             "deps" if known_deps_entry(file, is_dir) => {}
-            _ => return Err(format!("{} has an unknown shape", entry.display())),
+            _ => {
+                unknown.get_or_insert_with(|| format!("{} has an unknown shape", entry.display()));
+            }
         }
     }
-    match fingerprint {
-        Some(f) => Ok(f),
-        None => Err(format!("unit {} has no fingerprint folder", unit.hash)),
+    if fingerprint.is_none() {
+        unknown.get_or_insert_with(|| format!("unit {} has no fingerprint folder", unit.hash));
     }
+    (fingerprint, unknown)
+}
+
+/// Whether the record `stem` is of an example, built or tested: cargo puts its output in
+/// `<profile>/examples`.
+fn names_example(stem: &str) -> bool {
+    stem.strip_prefix("test-")
+        .unwrap_or(stem)
+        .starts_with("example-")
 }
 
 /// What cargo's fingerprint records say of one unit.
@@ -132,8 +153,9 @@ pub fn stored_hash(text: &str) -> Option<u64> {
 }
 
 /// Reads the records in the fingerprint folder `fingerprint`, or says why they cannot be read. A
-/// record whose stored hash is missing or unreadable makes the unit unreadable: no unit could find
-/// it among what it was built on.
+/// stored hash that is empty or missing gives the unit no hash of its own: cargo empties it before
+/// it rebuilds the unit and reads a missing one as dirty, so no unit was built on that hash. A
+/// stored hash that is there but cannot be read makes the unit unreadable.
 pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
     let shown = fingerprint.display();
     let name = fingerprint
@@ -186,15 +208,20 @@ pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
         id.group.push_str(&value.to_string());
         id.group.push('\n');
         let stored = fingerprint.join(stem);
-        let own = fs::read_to_string(&stored)
-            .ok()
-            .and_then(|t| stored_hash(&t))
-            .ok_or_else(|| {
-                format!(
-                    "{} holds no fingerprint hash this can read",
-                    stored.display()
-                )
-            })?;
+        let text = match fs::read_to_string(&stored) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("could not read {}: {e}", stored.display())),
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let own = stored_hash(&text).ok_or_else(|| {
+            format!(
+                "{} holds no fingerprint hash this can read",
+                stored.display()
+            )
+        })?;
         id.own.push(own);
     }
     Ok(id)
@@ -222,8 +249,8 @@ pub struct OutputPlan {
     pub needed: usize,
     /// Older units kept because they were written at or after the run's start.
     pub fresh: usize,
-    /// Why each unit of unknown shape or unreadable records is so: kept, never ranked, and
-    /// keeping nothing it was built on.
+    /// Why each unit of unknown shape, of an example or of unreadable records is so: kept and
+    /// never ranked. One whose records can be read keeps what it was built on.
     pub unknown: Vec<String>,
     /// Units an entry of which could not be read: kept, never ranked, and keeping nothing they
     /// were built on.
@@ -245,7 +272,8 @@ impl OutputPlan {
 /// were built on.
 struct Ranked {
     scan: object_prune::Plan,
-    /// The records of each ranked unit, by unit hash.
+    /// The records of each ranked unit, and of each kept unranked one whose records can be read,
+    /// by unit hash.
     ids: HashMap<String, Identity>,
     /// Each stored fingerprint hash and every ranked unit that stored it: the runs of one build
     /// script for two dependents can store the same hash.
@@ -261,8 +289,9 @@ struct Ranked {
 }
 
 /// Ranks the units of `profile` in their groups: keeps the `keep` units of each written last and
-/// every unit written at or after `fresh_since`. A unit of unknown shape or unreadable records
-/// is kept, unranked. Nothing is changed.
+/// every unit written at or after `fresh_since`. A unit of unknown shape, of an example or of
+/// unreadable records is kept, unranked; one whose records can be read is still walked from.
+/// Nothing is changed.
 fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked {
     // The age is unused here; only the grouping and the times of the scan are.
     let scan = object_prune::plan(profile, Duration::MAX, SystemTime::now());
@@ -276,10 +305,25 @@ fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked 
             kept.insert(unit.hash.clone());
             continue;
         }
-        match shape(unit).and_then(|fp| identity(&fp)) {
+        let (fingerprint, odd) = shape(unit);
+        let read = match &fingerprint {
+            Some(fp) => identity(fp),
+            None => Err(String::new()),
+        };
+        match read {
             Err(why) => {
+                unknown.push(odd.unwrap_or(why));
+                kept.insert(unit.hash.clone());
+            }
+            Ok(id) if odd.is_some() || id.label.split('+').any(names_example) => {
+                let why = odd.unwrap_or_else(|| {
+                    let fp = fingerprint.as_deref().unwrap_or(Path::new("")).display();
+                    format!("{fp} is of an example, whose output in examples/ this does not read")
+                });
                 unknown.push(why);
                 kept.insert(unit.hash.clone());
+                // Unranked, it still keeps what it was built on.
+                ids.insert(unit.hash.clone(), id);
             }
             Ok(id) => {
                 groups
@@ -469,8 +513,8 @@ pub fn output_lines(
     }
     if let Some(first) = plan.unknown.first() {
         out.push(format!(
-            "build output: {label}: kept {} units of unknown shape, as {first}; nothing they were \
-             built on is kept for them",
+            "build output: {label}: kept {} units of unknown shape, as {first}; those whose \
+             records can be read keep what they were built on",
             plan.unknown.len()
         ));
     }
@@ -679,20 +723,27 @@ pub fn trim_folder(
 /// at its start and its end; at its end nothing the run wrote goes.
 pub fn apply(targets: &[PathBuf], gate: bool, phase: Phase) {
     let (limits, warnings) = limits_from_env(gate);
+    for w in warnings {
+        eprintln!("{w}");
+    }
+    for line in apply_with(targets, &limits, phase) {
+        println!("{line}");
+    }
+}
+
+/// [`apply`] with the limits given: trims each of `targets` for real with `limits` as they apply
+/// at `phase`, and returns the lines that say what each trim did.
+fn apply_with(targets: &[PathBuf], limits: &Limits, phase: Phase) -> Vec<String> {
     let limits = limits.at(phase);
     let fresh_since = match phase {
         Phase::Start => None,
         Phase::End { since } => Some(since),
     };
-    for w in warnings {
-        eprintln!("{w}");
-    }
     let now = SystemTime::now();
-    for t in targets {
-        for line in trim_folder(t, &limits, now, true, fresh_since) {
-            println!("{line}");
-        }
-    }
+    targets
+        .iter()
+        .flat_map(|t| trim_folder(t, &limits, now, true, fresh_since))
+        .collect()
 }
 
 /// The parsed command line: the build folder, and whether to delete.

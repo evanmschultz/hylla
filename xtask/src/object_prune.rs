@@ -485,11 +485,19 @@ fn parse_args(args: &[String]) -> Result<Args> {
 /// made, so no build starts while units go, even one that would make its lock file first; a dry
 /// run, which removes nothing, passes `false` and holds only the lock files that exist, so it
 /// leaves no file behind. A lock another process holds means a build is running: that refuses
-/// the whole run. The locks last as long as the returned files.
+/// the whole run. A lock path that is a symlink refuses the run too: opening it would follow the
+/// link, and with `create` make a file wherever it points. The locks last as long as the
+/// returned files.
 pub(crate) fn hold_cargo_locks(profile: &Path, create: bool) -> Result<Vec<fs::File>> {
     let mut held = Vec::new();
     for name in LOCK_FILES {
         let path = profile.join(name);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!(
+                "{} is a symlink, never cargo's lock file; nothing in this folder is touched",
+                path.display()
+            );
+        }
         let opened = fs::OpenOptions::new()
             .read(true)
             .write(true)

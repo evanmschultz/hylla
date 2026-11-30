@@ -376,7 +376,9 @@ fn unknown_shapes_and_unread_records_are_kept_and_counted_and_doc_units_are_rank
     let unknown = "build output: debug: kept 8 units of unknown shape";
     let said = out.iter().find(|l| l.starts_with(unknown));
     assert!(
-        said.is_some_and(|l| l.ends_with("nothing they were built on is kept for them")),
+        said.is_some_and(
+            |l| l.ends_with("those whose records can be read keep what they were built on")
+        ),
         "{out:?}"
     );
 }
@@ -408,7 +410,54 @@ fn doc_units_rank_like_others_and_only_kept_ones_keep_what_they_were_built_on() 
 }
 
 #[test]
-fn a_unit_whose_stored_hash_is_missing_is_kept_and_keeps_nothing_it_was_built_on() {
+fn a_unit_whose_stored_hash_is_empty_or_missing_is_ranked_and_a_garbled_one_is_kept() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    let foo: Vec<Vec<PathBuf>> = (1..=4)
+        .map(|n| Spec::lib("foo", n).deps(&[u64::from(100 + n)]))
+        .zip([6, 5, 4, 3])
+        .map(|(s, age)| s.write(&debug, now, age * HOUR))
+        .collect();
+    // Cargo empties a unit's stored hash before it rebuilds the unit, and a build that stops
+    // there leaves it empty; it reads a missing one as dirty. Both older builds of bar are ranked
+    // and go, and keep nothing they were built on.
+    let empty = Spec::lib("bar", 50)
+        .deps(&[1])
+        .write(&debug, now, 10 * HOUR);
+    fs::write(&empty[1], "").unwrap();
+    let f = fs::File::options().write(true).open(&empty[1]).unwrap();
+    f.set_modified(now - 10 * HOUR).unwrap();
+    let missing = Spec::lib("bar", 51).deps(&[2]).write(&debug, now, 9 * HOUR);
+    fs::remove_file(&missing[1]).unwrap();
+    let newer = Spec::lib("bar", 52).write(&debug, now, HOUR);
+    // A stored hash that is there but no hash keeps its unit, unranked, and the unit keeps
+    // nothing it was built on.
+    let garbled = Spec::lib("baz", 60)
+        .deps(&[3])
+        .write(&debug, now, 10 * HOUR);
+    fs::write(&garbled[1], "not a hash").unwrap();
+    let plan = plan_output(&debug, 1, None);
+    let mut gone = hashes(&plan);
+    gone.sort_unstable();
+    assert_eq!(gone, [h(1), h(2), h(3), h(50), h(51)]);
+    assert_eq!(plan.unknown.len(), 1, "{:?}", plan.unknown);
+    assert!(
+        plan.unknown[0].contains("holds no fingerprint hash this can read"),
+        "{:?}",
+        plan.unknown
+    );
+    let out = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(none_exist(&empty) && none_exist(&missing), "{out:?}");
+    assert!(all_exist(&newer) && all_exist(&garbled), "{out:?}");
+    assert!(
+        foo[..3].iter().all(|u| none_exist(u)) && all_exist(&foo[3]),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_kept_unit_of_unknown_shape_keeps_what_it_was_built_on() {
     let t = build_folder();
     let debug = t.path().join("debug");
     let now = SystemTime::now();
@@ -417,24 +466,103 @@ fn a_unit_whose_stored_hash_is_missing_is_kept_and_keeps_nothing_it_was_built_on
         .zip([5, 4, 3])
         .map(|(s, age)| s.write(&debug, now, age * HOUR))
         .collect();
-    // The older of two builds of bar, built on foo's oldest, with no stored hash: ranked, it
-    // would go, and it would keep foo's oldest.
-    let missing = Spec::lib("bar", 50)
+    // A test executable with a file of a shape this does not know: kept, unranked, and foo's
+    // oldest, which it was built on, stays.
+    let odd = Spec::test("app", "cli", 20)
         .deps(&[1])
         .write(&debug, now, 10 * HOUR);
-    fs::remove_file(&missing[1]).unwrap();
-    let newer = Spec::lib("bar", 51).write(&debug, now, HOUR);
+    let weird = debug.join(format!("deps/cli-{}.weird", h(20)));
+    file(&weird, 10, now, 10 * HOUR);
+    // Rustc's note of a long type name, left by a failed compile, is of a known shape: the older
+    // of two other builds of the test is ranked and goes with it.
+    let older = Spec::test("app", "cli", 21)
+        .deps(&[2])
+        .write(&debug, now, 9 * HOUR);
+    let note = debug.join(format!("deps/cli-{}.long-type-1234567890.txt", h(21)));
+    file(&note, 10, now, 9 * HOUR);
+    let newer = Spec::test("app", "cli", 22).write(&debug, now, HOUR);
     let plan = plan_output(&debug, 1, None);
-    assert_eq!(hashes(&plan), [h(1), h(2)]);
+    let mut gone = hashes(&plan);
+    gone.sort_unstable();
+    assert_eq!(gone, [h(2), h(21)]);
     assert_eq!(plan.unknown.len(), 1, "{:?}", plan.unknown);
-    assert!(
-        plan.unknown[0].contains("holds no fingerprint hash this can read"),
-        "{:?}",
-        plan.unknown
-    );
+    assert_eq!(plan.needed, 1);
     let out = trim_folder(t.path(), &output_only(1), now, true, None);
-    assert!(all_exist(&missing[2..]) && all_exist(&newer), "{out:?}");
-    assert!(none_exist(&foo[0]) && none_exist(&foo[1]) && all_exist(&foo[2]));
+    assert!(
+        all_exist(&odd) && weird.exists() && all_exist(&newer),
+        "{out:?}"
+    );
+    assert!(none_exist(&older) && none_exist(&[note]), "{out:?}");
+    assert!(
+        all_exist(&foo[0]) && none_exist(&foo[1]) && all_exist(&foo[2]),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn an_example_unit_is_kept_and_counted_and_keeps_what_it_was_built_on() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    let foo: Vec<Vec<PathBuf>> = (1..=2)
+        .map(|n| Spec::lib("foo", n).deps(&[u64::from(100 + n)]))
+        .zip([5, 4])
+        .map(|(s, age)| s.write(&debug, now, age * HOUR))
+        .collect();
+    // Builds of an example and a test build of it: a fingerprint each in this folder, their
+    // output in examples/, which this does not read. Ranked, two of the three would go.
+    let examples: Vec<Vec<PathBuf>> = [
+        ("example-kanban_demo", 30, 10),
+        ("example-kanban_demo", 31, 9),
+        ("test-example-kanban_demo", 32, 8),
+    ]
+    .into_iter()
+    .map(|(record, n, age)| {
+        Spec::new("app", record.to_owned(), n)
+            .deps(&[1])
+            .write(&debug, now, age * HOUR)
+    })
+    .collect();
+    let plan = plan_output(&debug, 1, None);
+    assert!(plan.remove.is_empty(), "{:?}", plan.remove);
+    assert_eq!(plan.unknown.len(), 3, "{:?}", plan.unknown);
+    assert!(plan.unknown.iter().all(|w| w.contains("is of an example")));
+    let out = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(examples.iter().all(|u| all_exist(u)), "{out:?}");
+    assert!(foo.iter().all(|u| all_exist(u)), "{out:?}");
+}
+
+#[test]
+fn apply_turns_the_size_limit_off_at_the_start_and_keeps_what_the_run_wrote_at_its_end() {
+    let now = SystemTime::now();
+    let limits = Limits {
+        max_age_hours: None,
+        cap_bytes: Some(0),
+        keep: Some(1),
+    };
+    let folder = || {
+        let t = build_folder();
+        let debug = t.path().join("debug");
+        let units: Vec<Vec<PathBuf>> = (1..=3)
+            .map(|n| {
+                Spec::lib("foo", n)
+                    .deps(&[u64::from(n)])
+                    .write(&debug, now, n * HOUR)
+            })
+            .collect();
+        let inc = debug.join("incremental/foo-1/s-1/dep-graph.bin");
+        file(&inc, 100, now, HOUR);
+        (t, units, inc)
+    };
+    let (t, units, inc) = folder();
+    let out = apply_with(&[t.path().to_path_buf()], &limits, Phase::Start);
+    assert!(inc.exists(), "{out:?}");
+    assert!(all_exist(&units[0]) && none_exist(&units[1]) && none_exist(&units[2]));
+    let (t, units, inc) = folder();
+    let since = now - 150 * Duration::from_secs(60);
+    let out = apply_with(&[t.path().to_path_buf()], &limits, Phase::End { since });
+    assert!(!inc.exists(), "{out:?}");
+    assert!(all_exist(&units[0]) && all_exist(&units[1]) && none_exist(&units[2]));
 }
 
 #[test]

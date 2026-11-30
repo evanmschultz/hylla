@@ -218,8 +218,8 @@ passes a thread or job count, and the recipe sets none.
 - **Every `ci-job` run applies two limits to its build folders at its start and at its end**, on
   a pass and on a failure (`xtask/src/build_trim.rs`). The saved-state size limit applies only at
   the end: at the start it would remove the least recently used variants, often the ones the run
-  is about to use. A failed trim prints a warning and never changes the run's result. Cargo trims neither its saved compile state nor its old build output.
-  The trim holds cargo's lock files in every profile folder first, making any that do not exist
+  is about to use. A failed trim prints a warning and never changes the run's result. Cargo trims
+  neither its saved compile state nor its old build output. The trim holds cargo's lock files in every profile folder first, making any that do not exist
   yet (a dry run makes none and holds only those that exist); a folder a build holds is skipped
   whole, with a line that says so. Never anything else,
   never `cargo clean`. It checks the checkout's build folder and, with a declared
@@ -246,10 +246,14 @@ passes a thread or job count, and the recipe sets none.
     and for a cross build's `<target>/<profile>` in the host's `<profile>` too. Every unit that
     stored such a hash stays. All profile folders of one build folder are planned before anything
     goes. It removes the rest, whole. Never by read time, never by age alone: a group of 3 or
-    fewer loses nothing. A unit with only a fingerprint (a doc build) is ranked in its own group
-    like any other. An entry with no unit hash, a unit of a shape it does not know, and a unit
-    whose records or stored hash it cannot read are kept and counted, and keep nothing they were
-    built on: those stay only by their own rank.
+    fewer loses nothing. A unit with only a fingerprint is a doc build or an example. A doc build
+    is ranked in its own group like any other. An example's output is in `<profile>/examples`,
+    which the trim does not read, so an example unit is kept and counted. An entry with no unit
+    hash, a unit of a shape it does not know, and a unit whose records or stored hash it cannot
+    read are kept and counted too. Such a unit whose records it can read still keeps what it was
+    built on; the others keep nothing, and what they were built on stays only by its own rank. An
+    empty or missing stored hash is not an unreadable one: cargo empties it before it rebuilds the
+    unit and reads a missing one as dirty, so that unit is ranked like any other.
 - **One build folder by hand:** `cargo xtask build-trim <build folder>` prints what both limits,
   as at a run's end, would remove, with the same settings; only `--delete` removes it. The
   saved-state size limit is the gate's 40 GiB when it runs in the gate's checkout, whatever folder

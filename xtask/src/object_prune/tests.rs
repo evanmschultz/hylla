@@ -259,8 +259,22 @@ fn a_held_cargo_lock_refuses_the_run() {
         let err = hold_cargo_locks(t.path(), create).unwrap_err().to_string();
         assert!(err.contains("is locked"), "{err}");
     }
-    let err = hold_cargo_locks(t.path(), true).unwrap_err().to_string();
-    assert!(err.contains("is locked"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_path_that_is_a_symlink_is_refused_and_no_file_appears_outside() {
+    let t = tempfile::tempdir().unwrap();
+    let profile = t.path().join("debug");
+    fs::create_dir(&profile).unwrap();
+    let outside = t.path().join("outside");
+    std::os::unix::fs::symlink(&outside, profile.join(".cargo-lock")).unwrap();
+    for create in [false, true] {
+        let err = hold_cargo_locks(&profile, create).unwrap_err().to_string();
+        assert!(err.contains("is a symlink"), "{err}");
+    }
+    assert!(fs::symlink_metadata(&outside).is_err());
+    assert!(!profile.join(".cargo-build-lock").exists());
 }
 
 #[test]
