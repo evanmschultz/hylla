@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "c2689d7efcf43b6a01148dfe06ff608ad49ad82d326995bf4bd2f9b9d95e5c1a",
+  "digest": "ba6e3141d6e679f4a9175d25c7653cff400edcd06e0043107257811e281a780c",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -242,7 +242,7 @@
         {
           "id": "orch-perform-only-the-authorized-release-duties",
           "title": "Orch: perform only the authorized release duties",
-          "body": "After a green merge, any orch installs what changed and is ready, at any hour, and never asks the developer for a go-ahead. Find the parts the change reaches (the `hylla` program the sessions run, the Mac app, the phone app) and build and install exactly those, from one commit. Never forget a reached part. The `hylla` program and the Mac app share database files: they go together. Name for each install what changed and what did not. Back up stable data first. Build and upload the phone app only as AGENTS.md, \"Versions\", says. Ask only for an app quit that only the developer can do. Install with the reviewed script, `scripts/stable-install.sh`.\n\nThis duty authorizes no other build procedure or process stop.",
+          "body": "After a green merge, any orch installs what changed and is ready, at any hour, and never asks the developer for a go-ahead. Find the parts the change reaches (the `hylla` program the sessions run, the Mac app, the phone app) and build and install exactly those, from one commit. Never forget a reached part. The `hylla` program and the Mac app share database files: they go together. Name for each install what changed and what did not. Back up stable data first. Build and upload the phone app only as AGENTS.md, \"Versions\", says. Install with the reviewed script, `scripts/stable-install.sh`.\n\nThis duty authorizes no other build procedure or process stop.",
           "source": "card ruling-install-what-changed-and-is-ready-never-forget-a-part-2026-11-17"
         },
         {
