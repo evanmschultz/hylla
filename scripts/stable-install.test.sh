@@ -2,18 +2,20 @@
 # Test stand-ins replace script functions and are called by the script, and each test is a
 # subshell on purpose.
 # shellcheck source-path=SCRIPTDIR disable=SC2329,SC2030,SC2031
-# Tests for scripts/stable-install.sh: the clean-up that keeps one backup, the text index check an
-# install and the clean-up both run on a database copy, and the install itself against a made-up
-# app. Plain bash; it needs what the script needs (macOS stat, find, rm, shasum, sort, awk,
+# Tests for scripts/stable-install.sh: the clean-up of older backups, the text index check an
+# install and the clean-up both run on a database copy, the live check of the databases the new
+# app opened, and the install itself against a made-up app. Plain bash; it needs what the script needs (macOS stat, find, rm, shasum, sort, awk,
 # sqlite3) and python3 for the made-up app's socket.
 #
-#   bash scripts/stable-install.test.sh
+#   bash scripts/stable-install.test.sh [part of a test name]
+#
+# With a word, only the tests whose names hold it run.
 #
 # It sources the script, which then defines its functions and runs nothing. Most tests call the
-# clean-up functions and the text index check directly. The install tests (group K and the
-# recovery tests) run the install against an app, a program and a data folder made inside the
-# test's own folder, with stand-ins for the running app, `open` and the signing check: they reach
-# no real app, process or data. Every test makes its own folder
+# clean-up functions, the text index check and the live check directly. The install tests (groups
+# K and L and the recovery tests) run the install against an app, a program and a data folder made
+# inside the test's own folder, with stand-ins for the running app, `open`, the signing check, the
+# process list, lsof and the clock: they reach no real app, process or data. Every test makes its own folder
 # under one mktemp -d root and removes it when it ends; the root goes on exit. HOME points into
 # the root, and every call into the script first checks that the backups variable names a folder
 # inside the root, so no test can reach the real backups folder or fall back to the default.
@@ -63,6 +65,7 @@ trap remove_root EXIT
 export HOME="$ROOT/no-home"
 unset HYLLA_STABLE_BACKUPS_DIR
 
+ONLY="${1:-}"
 # No positional arguments reach the sourced file.
 set --
 # shellcheck source=stable-install.sh
@@ -138,6 +141,11 @@ want_state() {
 }
 
 mkdb() { sqlite3 "$1" 'CREATE TABLE t(x); INSERT INTO t VALUES (1);' </dev/null; }
+
+# live_sqlite <database> <sql>: a write that leaves the -wal and -shm files in place when it closes,
+# as they are while the app holds its databases open. Without them a read-only open of a WAL
+# database fails.
+live_sqlite() { sqlite3 "$1" '.filectrl persist_wal 1' "$2" >/dev/null </dev/null; }
 
 # backup_half <stamp> <id> <copies, comma separated>: a stable folder with a marker, no completion.
 backup_half() {
@@ -1788,7 +1796,12 @@ t_h_link_refused() (
 
 # install_fixture: a made-up installed app, program and data folder inside the test's own folder,
 # a new app and program to install, and stand-ins for the running app, `open`, `sleep` and the
-# signing check. The app counts as running while $CASE/running is there.
+# signing check. The app counts as running while $CASE/running is there. Its databases are in WAL
+# mode, as the app's are. The made-up app also stands in for what the live check reads: `open`
+# binds a new control socket, as the app does once its databases are open; the process list shows
+# it as pid 4242, started FIX_ETIME ago; the clock moves 10 s each time it is read; and lsof shows
+# it running the program FIX_PROG (the installed app's, when empty) and holding the databases
+# named in FIX_HELD.
 install_fixture() {
   APP="$CASE/Hylla.app"; APP_BIN="$APP/Contents/MacOS/Hylla"; CLI="$CASE/hylla"
   DATA="$CASE/data"; new_app="$CASE/new.app"; new_cli="$CASE/new-hylla"; team=FIXTURE123
@@ -1797,9 +1810,35 @@ install_fixture() {
   printf 'new-app' > "$new_app/Contents/MacOS/Hylla"; printf 'new-cli' > "$new_cli"
   chmod 755 "$APP_BIN" "$CLI" "$new_app/Contents/MacOS/Hylla" "$new_cli" || fail chmod
   printf 'new-daemon' > "$new_app/Contents/MacOS/hylla-sessions"
-  for db in $DBS; do mkdb "$DATA/$db" || fail mkdb; done
+  for db in $DBS; do live_sqlite "$DATA/$db" 'PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1);' || fail mkdb; done
   app_state() { test -f "$CASE/running"; }
-  open() { test "$1" = -g && test "$2" = "$APP" || fail 'unexpected open'; touch "$CASE/running"; }
+  open() { test "$1" = -g && test "$2" = "$APP" || fail 'unexpected open'; touch "$CASE/running"; fixture_socket; }
+  # Bound from inside the folder: a full path would pass the socket path limit.
+  fixture_socket() {
+    (cd -- "$DATA" && rm -f -- app-control.sock &&
+      python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).bind("app-control.sock")') || fail 'fixture socket'
+  }
+  FIX_ETIME=00:00
+  FIX_HELD="$DBS"
+  FIX_PROG=''
+  app_proc_lines() {
+    printf '1 9-00:00:00 /sbin/launchd\n'
+    if test -f "$CASE/running"; then printf '4242 %s %s\n' "$FIX_ETIME" "$APP_BIN"; fi
+  }
+  printf '1000\n' > "$CASE/clock"
+  clock_s() { local t; t=$(<"$CASE/clock"); printf '%s\n' "$((t + 10))" > "$CASE/clock"; printf '%s\n' "$t"; }
+  lsof() {
+    local db id
+    test "$*" = "-n -P -a -p 4242 -FDi" && test -f "$CASE/running" || return 1
+    printf 'p4242\nfcwd\nD0x1\ni2\n'
+    id=$(stat -f '%d %i' -- "${FIX_PROG:-$APP_BIN}") || return 1
+    printf 'ftxt\nD0x%x\ni%s\n' "${id% *}" "${id#* }"
+    for db in $FIX_HELD; do
+      id=$(stat -f '%d %i' -- "$DATA/$db") || continue
+      printf 'f%s\nD0x%x\ni%s\n' 10 "${id% *}" "${id#* }"
+    done
+  }
+  LIVE_SETTLE_LIMIT_S=10
   sleep() { command sleep 0.01; }
   touch "$CASE/running"
   WAIT_LIMIT_S=10
@@ -1847,9 +1886,10 @@ run_install() {
   (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
 }
 
-# After a passed install the backups folder holds one backup folder and no old-app folder, and
-# the old app and program are held nowhere. The older marked pair goes with no terminal.
-t_k_passed_install_leaves_one_backup_and_no_old_app() (
+# After a passed install whose live databases pass their checks, the backups folder holds no
+# folder of ours, and the old app and program are held nowhere. The older marked pair goes first,
+# with no terminal, and this install's backup after it.
+t_k_passed_install_leaves_no_backup_and_no_old_app() (
   setup
   install_fixture
   signed_release 12
@@ -1859,13 +1899,21 @@ t_k_passed_install_leaves_one_backup_and_no_old_app() (
   want_rc "$RC" 0
   test "$(<"$APP_BIN")" = "$(<"$new_app/Contents/MacOS/Hylla")" && test "$(<"$CLI")" = "$(<"$new_cli")" || fail 'parts not swapped'
   test -f "$CASE/running" || fail 'app not reopened'
-  want_names "stable-$S1"
-  want_state "stable-$S1" own
-  test "$C_COMPLETE" = 1 || fail "the kept backup is not complete"
+  want_names ""
   want_no_stage
-  grep -qF "Removed: prev-$S0 stable-$S0" "$CASE/install.log" || fail "the log does not name what was removed"
+  local log
+  log=$(grep -nE "LIVE CHECK PASSED|Removed: prev-$S0 stable-$S0|Removed this install's backup: $BK/stable-$S1" "$CASE/install.log" | cut -d: -f1 | tr '\n' ' ')
+  # shellcheck disable=SC2086
+  set -- $log
+  test "$#" = 3 && test "$1" -lt "$2" && test "$2" -lt "$3" ||
+    fail "the log does not say, in this order: the live check passed, the older pair, this install's backup"
+  grep -qF "LIVE CHECK PASSED: hylla.db v0, settings.db v0, audit.db v0, work.db v0" "$CASE/install.log" ||
+    fail "the log does not name each database the check passed"
+  grep -qF "the live databases passed their checks and its own backup passed every check" "$CASE/install.log" ||
+    fail "the clean-up does not say the live check passed before it"
   # The lines of the clean-up go to the log only.
   grep -qF "Backups folder:" "$OUT" && fail "the install printed its clean-up"
+  grep -qF "LIVE CHECK" "$OUT" && fail "the install printed a passed check"
   :
 )
 
@@ -1882,7 +1930,7 @@ t_k_passed_install_leaves_an_unmarked_folder_and_a_link() (
   stamp_is "$S2"
   run_install
   want_rc "$RC" 0
-  want_names "prev-$S0 stable-$link_stamp stable-$S0 stable-$S2"
+  want_names "prev-$S0 stable-$link_stamp stable-$S0"
   test -L "$BK/stable-$link_stamp" || fail "the link was replaced"
   want_here "$CASE/elsewhere/kept"
   want_here "$BK/stable-$S0/hylla.db"
@@ -1946,23 +1994,27 @@ t_k_backup_failing_its_check_at_install_time_swaps_and_removes_nothing() (
   grep -qF "BACKUP FAILED" "$CASE/install.log" || fail "the log does not say the backup failed"
 )
 
-# The install's own backup fails its check when the clean-up reads it again: the install still
-# ends 0, the log says the clean-up stopped, and nothing is removed.
+# The install's own backup fails its check when the clean-up reads it again, after the live check
+# passed: the install still ends 0, the log says the clean-up stopped, and nothing is removed.
 t_k_clean_up_that_stops_leaves_the_install_done() (
   setup
   install_fixture
   signed_release 12
   pair "$S0" "$ID9"
   stamp_is "$S1"
-  eval "$(declare -f finish_reopen | sed '1s/finish_reopen/real_finish/')"
-  finish_reopen() { real_finish || return $?; printf 'this is not a database\n' > "$BK/stable-$S1/work.db"; }
+  eval "$(declare -f live_checks_all | sed '1s/live_checks_all/real_checks/')"
+  live_checks_all() { real_checks || return $?; printf 'this is not a database\n' > "$BK/stable-$S1/work.db"; }
   run_install
   want_rc "$RC" 0
   test "$(<"$APP_BIN")" = "$(<"$new_app/Contents/MacOS/Hylla")" || fail 'parts not swapped'
   want_no_stage
   want_names "prev-$S0 stable-$S0 stable-$S1"
+  grep -qF "LIVE CHECK PASSED" "$CASE/install.log" || fail "the live check did not run first"
   grep -qF "CLEAN-UP STOPPED (code 9)" "$CASE/install.log" || fail "the log does not say the clean-up stopped"
   grep -qF "NOTHING REMOVED: the kept backup failed its check" "$CASE/install.log" || fail "the log does not say why"
+  grep -qF "CLEAN-UP STOPPED (code 9)" "$OUT" || fail "the terminal does not say the clean-up stopped"
+  grep -qF "Removed this install's backup" "$CASE/install.log" && fail "this install's backup was removed"
+  :
 )
 
 # A swap that fails part way puts the old app and program back and removes nothing: the older
@@ -1983,6 +2035,8 @@ t_k_failed_swap_restores_the_old_parts_and_removes_nothing() (
   want_names "prev-$S0 stable-$S0 stable-$S1"
   want_here "$BK/stable-$S0/work.db"
   want_here "$BK/prev-$S0/hylla"
+  grep -qF "LIVE CHECK" "$CASE/install.log" "$OUT" && fail "a live check ran after a failed swap"
+  :
 )
 
 # The new app is not seen running: the old app and program stay held in the stage folders, the
@@ -2011,8 +2065,541 @@ t_k_app_not_seen_running_holds_the_old_parts_and_removes_nothing() (
   want_names "prev-$S0 stable-$S0 stable-$S1"
 )
 
+# ---- L: the live check of the databases the new app opened ----
+
+# live_fault <function>: the install runs as usual, and the function changes the live data or the
+# made-up app just after the new app is seen running, before the live check.
+live_fault() {
+  LIVE_FAULT="$1"
+  eval "$(declare -f finish_reopen | sed '1s/finish_reopen/real_finish/')"
+  finish_reopen() { real_finish || return $?; "$LIVE_FAULT"; }
+}
+
+# live_install: one install with the older pair $S0 beside it, after the test's own stand-ins.
+live_install() {
+  pair "$S0" "$ID9"
+  stamp_is "$S1"
+  run_install
+}
+
+# want_live_kept <database> <check>: the swap passed and the install ended 0; one line in the log
+# and one on the terminal name the database, the check and the kept folder; this install's backup
+# and the older pair are all still there; nothing was removed.
+want_live_kept() {
+  local line="LIVE CHECK FAILED: $1: $2: "
+  want_rc "$RC" 0
+  test "$(<"$APP_BIN")" = "$(<"$new_app/Contents/MacOS/Hylla")" || fail 'parts not swapped'
+  want_no_stage
+  want_names "prev-$S0 stable-$S0 stable-$S1"
+  want_state "stable-$S1" own
+  test "$C_COMPLETE" = 1 || fail "this install's backup is not complete"
+  grep -qF -- "$line" "$CASE/install.log" || fail "the log lacks: $line ($(grep -F 'LIVE CHECK' "$CASE/install.log"))"
+  test "$(grep -c 'LIVE CHECK' "$OUT")" = 1 || fail "the terminal does not hold exactly one LIVE CHECK line"
+  grep -F -- "$line" "$OUT" | grep -qF ". The backup is kept: $BK/stable-$S1" ||
+    fail "the terminal line lacks the database, the check or the kept folder"
+  grep -qF 'Removed' "$CASE/install.log" && fail 'something was removed'
+  :
+}
+
+# An index that no longer agrees with its table.
+t_k_live_integrity_fail_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  bad_index() {
+    local f="$DATA/work.db" a b
+    live_sqlite "$f" 'CREATE TABLE u(y); INSERT INTO u VALUES (5), (6); CREATE INDEX ti ON t(x); CREATE INDEX ui ON u(y);' || fail fault
+    a=$(sqlite3 -readonly "$f" "SELECT rootpage FROM sqlite_master WHERE name = 'ti';" </dev/null)
+    b=$(sqlite3 -readonly "$f" "SELECT rootpage FROM sqlite_master WHERE name = 'ui';" </dev/null)
+    live_sqlite "$f" "PRAGMA writable_schema = ON; UPDATE sqlite_master SET rootpage = CASE name WHEN 'ti' THEN $b ELSE $a END WHERE name IN ('ti', 'ui');" || fail fault
+  }
+  live_fault bad_index
+  live_install
+  want_live_kept work.db integrity
+)
+
+t_k_live_foreign_key_fail_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  orphan() {
+    live_sqlite "$DATA/work.db" 'CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid INTEGER REFERENCES p(id)); INSERT INTO c VALUES (7);' || fail fault
+  }
+  live_fault orphan
+  live_install
+  want_live_kept work.db "foreign keys"
+  grep -qF "1 rows break a foreign key" "$OUT" || fail 'the line does not say how many rows'
+)
+
+t_k_live_lower_schema_version_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  live_sqlite "$DATA/settings.db" 'PRAGMA user_version = 3;' || fail fixture
+  lower() { live_sqlite "$DATA/settings.db" 'PRAGMA user_version = 2;' || fail fault; }
+  live_fault lower
+  live_install
+  want_live_kept settings.db schema
+  grep -qF "schema version 2 is lower than the backup's 3" "$OUT" || fail 'the line does not give both versions'
+)
+
+t_k_live_fewer_rows_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  fewer() { live_sqlite "$DATA/audit.db" 'DELETE FROM t;' || fail fault; }
+  live_fault fewer
+  live_install
+  want_live_kept audit.db rows
+  grep -qF "table t has 0 rows, the backup copy has 1" "$OUT" || fail 'the line does not give both counts'
+)
+
+t_k_live_file_that_is_not_a_database_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  text() { printf 'this is not a database\n' > "$DATA/hylla.db" || fail fault; }
+  live_fault text
+  live_install
+  want_live_kept hylla.db open
+)
+
+t_k_live_file_that_is_a_link_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  link() { { mv "$DATA/work.db" "$CASE/elsewhere.db" && ln -s "$CASE/elsewhere.db" "$DATA/work.db"; } || fail fault; }
+  live_fault link
+  live_install
+  want_live_kept work.db open
+  test -L "$DATA/work.db" || fail 'the link was changed'
+)
+
+# A database in rollback mode would hold back every writer through a long read: it is not read.
+t_k_live_rollback_journal_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  rollback() { sqlite3 "$DATA/audit.db" 'PRAGMA journal_mode = DELETE;' >/dev/null </dev/null || fail fault; }
+  live_fault rollback
+  live_install
+  want_live_kept audit.db journal
+)
+
+# The new app never binds its control socket: the databases may still be migrating.
+t_k_live_app_that_never_settles_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  fixture_socket() { :; }
+  LIVE_SETTLE_LIMIT_S=4
+  live_install
+  want_live_kept app start
+  grep -qF "timed out after 4s" "$OUT" || fail 'the line does not say it timed out'
+)
+
+t_k_live_refused_launch_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  refuse() { printf 'Hylla could not start\n' > "$DATA/startup-refusal.txt" || fail fault; }
+  live_fault refuse
+  live_install
+  want_live_kept app start
+)
+
+# The running app started before the swap: it may be the old app, which opened nothing new.
+t_k_live_app_older_than_the_swap_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  FIX_ETIME=01:00:00
+  live_install
+  want_live_kept app process
+)
+
+# The data folder the script checks is not the one the new app opened.
+t_k_live_file_the_app_does_not_hold_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  FIX_HELD="hylla.db settings.db audit.db"
+  live_install
+  want_live_kept work.db held
+)
+
+# The app that opened the databases quits during the check.
+t_k_live_app_gone_after_the_checks_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  eval "$(declare -f live_check_db | sed '1s/live_check_db/real_check_db/')"
+  live_check_db() { real_check_db "$@" || return 1; if test "$1" = work.db; then rm -- "$CASE/running"; fi; }
+  live_install
+  want_live_kept app process
+)
+
+# A table that shrinks by design is gone at the same schema version: no migration dropped it.
+t_k_live_gone_table_at_the_same_version_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  live_sqlite "$DATA/hylla.db" 'CREATE TABLE board_embed_queue(x); INSERT INTO board_embed_queue VALUES (1);' || fail fixture
+  drop() { live_sqlite "$DATA/hylla.db" 'DROP TABLE board_embed_queue;' || fail fault; }
+  live_fault drop
+  live_install
+  want_live_kept hylla.db rows
+  grep -qF "table board_embed_queue is gone" "$OUT" || fail 'the line does not name the gone table'
+)
+
+# The running app does not run the program the install put in place.
+t_k_live_app_on_another_program_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  printf 'old-app' > "$CASE/old-program" || fail fixture
+  FIX_PROG="$CASE/old-program"
+  live_install
+  want_live_kept app program
+)
+
+# The launch is refused on its settings: the app writes the settings refusal file.
+t_k_live_settings_refusal_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  refuse() { printf 'Hylla could not start\n' > "$DATA/desktop-settings-refusal.txt" || fail fault; }
+  live_fault refuse
+  fixture_socket() { :; }
+  live_install
+  want_live_kept app start
+  grep -qF "desktop-settings-refusal.txt: its launch was refused" "$OUT" || fail 'the line does not name the refusal file'
+)
+
+# The clock moves one second each time it is read, and the app has just started when the check
+# looks. The install waits past the swap before it opens the new app, so the app counts as new.
+t_k_live_clock_of_whole_seconds_still_passes() (
+  setup
+  install_fixture
+  signed_release 12
+  clock_s() { local t; t=$(<"$CASE/clock"); printf '%s\n' "$((t + 1))" > "$CASE/clock"; printf '%s\n' "$t"; }
+  live_install
+  want_rc "$RC" 0
+  want_names ""
+  grep -qF "LIVE CHECK PASSED" "$CASE/install.log" || fail "the live check did not pass: $(grep -F 'LIVE CHECK' "$CASE/install.log")"
+)
+
+# The app that passed the checks is gone after the clean-up, just before this install's backup
+# would go: the older pair is removed, this install's backup stays, and one line says why.
+t_k_live_app_gone_before_the_own_backup_goes_keeps_it() (
+  setup
+  install_fixture
+  signed_release 12
+  eval "$(declare -f install_clean_up | sed '1s/install_clean_up/real_clean_up/')"
+  install_clean_up() { real_clean_up; rm -- "$CASE/running"; }
+  live_install
+  want_rc "$RC" 0
+  want_names "stable-$S1"
+  want_state "stable-$S1" own
+  test "$C_COMPLETE" = 1 || fail "this install's backup is not complete"
+  test "$(grep -c 'LIVE CHECK FAILED: app: process: ' "$OUT")" = 1 || fail "the terminal does not hold the one line"
+  grep -qF ". The backup is kept: $BK/stable-$S1" "$OUT" || fail 'the line does not name the kept folder'
+  grep -qF "Removed this install's backup" "$CASE/install.log" && fail "this install's backup was removed"
+  :
+)
+
+# This install's backup is not the folder it made when its removal comes: nothing of it goes.
+t_k_own_backup_that_changed_is_kept() (
+  setup
+  install_fixture
+  signed_release 12
+  eval "$(declare -f install_clean_up | sed '1s/install_clean_up/real_clean_up/')"
+  install_clean_up() { real_clean_up; OWN_B_ID=0:0; }
+  live_install
+  want_rc "$RC" 0
+  want_names "stable-$S1"
+  want_state "stable-$S1" own
+  test "$C_COMPLETE" = 1 || fail "this install's backup is not complete"
+  grep -qF "BACKUP KEPT: stable-$S1 is not the folder this install made. The backup is kept: $BK/stable-$S1" "$OUT" ||
+    fail "the terminal does not say the backup is kept and why"
+)
+
+# The removal of this install's backup fails part way: what is left keeps its marker, so it reads
+# as an incomplete backup of ours, and one line says so.
+t_k_own_backup_removal_failing_part_way_leaves_it_ours() (
+  setup
+  install_fixture
+  signed_release 12
+  find() {
+    if test "${4:-}" = -mindepth; then command rm -- "$3/hylla.db"; return 1; fi
+    command find "$@"
+  }
+  live_install
+  want_rc "$RC" 0
+  want_names "stable-$S1"
+  want_gone "$BK/stable-$S1/hylla.db"
+  want_here "$BK/stable-$S1/$MARKER_NAME"
+  want_state "stable-$S1" own
+  test "$C_COMPLETE" = 1 && fail 'the rest still reads as complete'
+  grep -qF "BACKUP REMOVAL FAILED: $BK/stable-$S1 may be partly removed" "$OUT" || fail 'the terminal does not say the removal failed'
+  :
+)
+
+# A query that outlives the checks' time is stopped, and counts as failed.
+t_k_live_query_timeout_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  { mkdir "$CASE/slow-bin" && printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$CASE/slow-bin/sqlite3" && chmod 755 "$CASE/slow-bin/sqlite3"; } || fail fixture
+  slow() { PATH="$CASE/slow-bin:$PATH"; LIVE_CHECK_LIMIT_S=1; }
+  live_fault slow
+  live_install
+  want_live_kept hylla.db open
+  grep -qF "the query timed out" "$OUT" || fail 'the line does not say it timed out'
+)
+
+# A sqlite3 that cannot run gives no answer, and no answer is never a pass.
+t_k_live_sqlite_that_cannot_run_keeps_the_backup() (
+  setup
+  install_fixture
+  signed_release 12
+  { mkdir "$CASE/bad-bin" && printf '#!/no/such/shell\n' > "$CASE/bad-bin/sqlite3" && chmod 755 "$CASE/bad-bin/sqlite3"; } || fail fixture
+  bad() { PATH="$CASE/bad-bin:$PATH"; }
+  live_fault bad
+  live_install
+  want_live_kept hylla.db open
+  grep -qF "sqlite3 could not run" "$OUT" || fail 'the line does not say sqlite3 could not run'
+)
+
+# wal_db <path> <sql>: a database in WAL mode, as the app keeps its own, with its -wal and -shm
+# files left in place.
+wal_db() { live_sqlite "$1" "PRAGMA journal_mode = WAL; $2" || fail "wal_db $1"; }
+
+# files_beside <folder>: the names in the folder but -shm files, which every reader may make.
+files_beside() {
+  local f out=''
+  for f in "$1"/*; do
+    case "$f" in *-shm) ;; *) out="$out${out:+ }${f##*/}" ;; esac
+  done
+  printf '%s\n' "$out"
+}
+
+# live_unit: the checks' time and sqlite3, as live_checks_all sets them.
+live_unit() {
+  LIVE_DEADLINE=$((SECONDS + 60))
+  live_sqlite_resolve || fail 'no sqlite3'
+}
+
+# The checks only read. A program holds the live work.db open with a write transaction it has not
+# committed, over rows it committed into the write-ahead log and never checkpointed. The database
+# files and their logs are made read-only. The check passes, so it read the committed rows from
+# the log (the copy holds them), and every file is byte for byte as it was. A checkpoint, the
+# control, does change the bytes.
+t_live_check_never_writes() (
+  setup
+  local d="$CASE/live" c="$CASE/copy" db holder f before after files_before files_after
+  mkdir "$d" "$c" || fail mkdir
+  for db in $DBS; do wal_db "$d/$db" 'CREATE TABLE t(x); INSERT INTO t VALUES (0);'; done
+  python3 -I -c '
+import pathlib, sqlite3, sys, time
+d = pathlib.Path(sys.argv[1])
+con = sqlite3.connect(str(d / "work.db"), isolation_level=None)
+con.execute("PRAGMA wal_autocheckpoint = 0")
+con.execute("INSERT INTO t VALUES (1), (2), (3)")
+con.execute("BEGIN IMMEDIATE")
+con.execute("INSERT INTO t VALUES (4)")
+(d / "held").touch()
+end = time.monotonic() + 60
+while not (d / "done").exists() and time.monotonic() < end:
+    time.sleep(0.02)
+con.execute("ROLLBACK")
+con.close()
+' "$d" &
+  holder=$!
+  for ((i = 0; i < 500; i++)); do test -f "$d/held" && break; command sleep 0.01; done
+  test -f "$d/held" || fail 'the holder did not start'
+  test -s "$d/work.db-wal" || fail 'the committed rows are not in the write-ahead log'
+  for db in $DBS; do sqlite3 -readonly "$d/$db" "VACUUM INTO '$c/$db'" </dev/null || fail copy; done
+  test "$(sqlite3 -readonly "$c/work.db" 'SELECT count(*) FROM t;' </dev/null)" = 4 || fail 'the copy lacks the committed rows'
+  sums() { local f; for f in "$d"/*.db "$d"/*.db-wal; do printf '%s %s\n' "${f##*/}" "$(shasum -a 256 < "$f")"; done; }
+  before=$(sums)
+  files_before=$(files_beside "$d")
+  chmod 444 "$d"/*.db "$d"/*.db-wal || fail chmod
+  live_unit
+  for db in $DBS; do
+    live_check_db "$db" "$d/$db" "$c/$db" || fail "$db: $LF_CHECK: $LF_WHY"
+  done
+  after=$(sums)
+  files_after=$(files_beside "$d")
+  test "$before" = "$after" || fail 'the check changed a database or its log'
+  test "$files_before" = "$files_after" || fail "the check made or removed a file beside the databases: [$files_before] [$files_after]"
+  chmod 644 "$d"/*.db "$d"/*.db-wal || fail chmod
+  sqlite3 "$d/work.db" 'PRAGMA wal_checkpoint;' >/dev/null </dev/null || fail 'the control checkpoint did not run'
+  test "$before" != "$(sums)" || fail 'the control checkpoint changed nothing, so the byte check proves nothing'
+  touch "$d/done"
+  wait "$holder" || fail 'the holder failed'
+)
+
+# The check opens read-only even when it could write. A program wrote rows into the write-ahead
+# log of a writable database and ended without closing it, so the log is still there and no one
+# holds the file. A connection that could write would checkpoint the log into the database and
+# remove the log when it closes; the check leaves both as they were.
+t_live_check_never_checkpoints_a_writable_file() (
+  setup
+  local d="$CASE/live" c="$CASE/copy" before
+  mkdir "$d" "$c" || fail mkdir
+  wal_db "$d/work.db" 'CREATE TABLE t(x); INSERT INTO t VALUES (0);'
+  python3 -I -c '
+import os, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], isolation_level=None)
+con.execute("PRAGMA wal_autocheckpoint = 0")
+con.execute("INSERT INTO t VALUES (1), (2)")
+os._exit(0)
+' "$d/work.db" || fail 'the writer failed'
+  test -s "$d/work.db-wal" || fail 'the rows are not in the write-ahead log'
+  sqlite3 -readonly "$d/work.db" "VACUUM INTO '$c/work.db'" </dev/null || fail copy
+  before=$(shasum -a 256 "$d/work.db" "$d/work.db-wal")
+  live_unit
+  live_check_db work.db "$d/work.db" "$c/work.db" || fail "$LF_CHECK: $LF_WHY"
+  test "$(shasum -a 256 "$d/work.db" "$d/work.db-wal" 2>/dev/null)" = "$before" || fail 'the check changed the database or its log'
+  test "$(files_beside "$d")" = "work.db work.db-wal" || fail "the files beside are now: $(files_beside "$d")"
+)
+
+# live_files_held reads the real lsof: a process of the test's own holds a file open, and the
+# device and inode lsof gives for it are the ones stat gives. lsof only reads.
+t_live_files_held_reads_the_real_lsof() (
+  setup
+  local f="$CASE/held.db" pid i
+  test -x /usr/sbin/lsof || fail 'no /usr/sbin/lsof'
+  lsof() { /usr/sbin/lsof "$@"; }
+  python3 -I -c '
+import pathlib, sys, time
+p = pathlib.Path(sys.argv[1])
+fh = open(p, "w")
+(p.parent / "held").touch()
+end = time.monotonic() + 60
+while not (p.parent / "done").exists() and time.monotonic() < end:
+    time.sleep(0.02)
+fh.close()
+' "$f" &
+  pid=$!
+  for ((i = 0; i < 500; i++)); do test -f "$CASE/held" && break; command sleep 0.01; done
+  test -f "$CASE/held" || fail 'the holder did not start'
+  live_files_held "$pid" || { touch "$CASE/done"; fail 'live_files_held failed'; }
+  case "$LIVE_HELD" in
+    *" $(stat_id "$f") "*) ;;
+    *) touch "$CASE/done"; fail "lsof does not show the file: [$LIVE_HELD] [$(stat_id "$f")]" ;;
+  esac
+  touch "$CASE/done"
+  wait "$pid" || fail 'the holder failed'
+)
+
+# A WAL database whose -wal file is missing is not opened for writing to make one: the check
+# either cannot open it or reads it, and it leaves no file beside it but the -shm.
+t_live_check_without_its_wal_file_makes_nothing() (
+  setup
+  local d="$CASE/live" c="$CASE/copy" before
+  mkdir "$d" "$c" || fail mkdir
+  # A database turned to WAL mode with no write after it keeps no -wal file when it closes.
+  { sqlite3 "$d/work.db" 'CREATE TABLE t(x);' </dev/null && sqlite3 "$d/work.db" 'PRAGMA journal_mode = WAL;' >/dev/null </dev/null; } || fail fixture
+  sqlite3 "$c/work.db" 'CREATE TABLE t(x);' </dev/null || fail fixture
+  test "$(files_beside "$d")" = work.db || fail 'the fixture left a file beside the database'
+  present "$d/work.db-shm" && fail 'the fixture left a -shm file'
+  before=$(shasum -a 256 < "$d/work.db")
+  live_unit
+  if ! live_check_db work.db "$d/work.db" "$c/work.db"; then
+    test "$LF_CHECK" = open || fail "it failed another check: $LF_CHECK: $LF_WHY"
+  fi
+  test "$(shasum -a 256 < "$d/work.db")" = "$before" || fail 'the check changed the database'
+  test "$(files_beside "$d")" = work.db || fail "the check made a file: $(files_beside "$d")"
+)
+
+# The copy says which tables are compared. A table that shrinks by design may shrink; a table a
+# migration step deletes from may shrink only when the schema version rose; any other may not.
+t_live_rows_compare_every_table_of_the_copy() (
+  setup
+  local d="$CASE/live" c="$CASE/copy"
+  mkdir "$d" "$c" || fail mkdir
+  wal_db "$c/s.db" 'CREATE TABLE t(x); INSERT INTO t VALUES (1); CREATE TABLE board_embed_queue(x); INSERT INTO board_embed_queue VALUES (1), (2); CREATE TABLE settings(k); INSERT INTO settings VALUES (1), (2); PRAGMA user_version = 4;'
+  live_unit
+  live_case() {
+    rm -f -- "$d"/s.db*
+    wal_db "$d/s.db" "$1"
+    live_check_db s.db "$d/s.db" "$c/s.db"
+  }
+  live_case 'CREATE TABLE t(x); INSERT INTO t VALUES (1), (9); CREATE TABLE board_embed_queue(x); CREATE TABLE settings(k); INSERT INTO settings VALUES (1), (2); PRAGMA user_version = 4;' ||
+    fail "a drained queue failed the check: $LF_CHECK: $LF_WHY"
+  if live_case 'CREATE TABLE t(x); INSERT INTO t VALUES (1); CREATE TABLE board_embed_queue(x); CREATE TABLE settings(k); INSERT INTO settings VALUES (1); PRAGMA user_version = 4;'; then
+    fail 'settings shrank at the same schema version and passed'
+  fi
+  test "$LF_CHECK: $LF_WHY" = "rows: table settings has 1 rows, the backup copy has 2" || fail "wrong reason: $LF_CHECK: $LF_WHY"
+  live_case 'CREATE TABLE t(x); INSERT INTO t VALUES (1); CREATE TABLE board_embed_queue(x); CREATE TABLE settings(k); INSERT INTO settings VALUES (1); PRAGMA user_version = 5;' ||
+    fail "settings shrank in a migration and failed the check: $LF_CHECK: $LF_WHY"
+  if live_case 'CREATE TABLE t(x); CREATE TABLE board_embed_queue(x); CREATE TABLE settings(k); INSERT INTO settings VALUES (1), (2); PRAGMA user_version = 5;'; then
+    fail 'a table no rule lets shrink lost its row and passed'
+  fi
+  if live_case 'CREATE TABLE t(x); INSERT INTO t VALUES (1); CREATE TABLE settings(k); INSERT INTO settings VALUES (1), (2); PRAGMA user_version = 4;'; then
+    fail 'a table that shrinks by design went at the same schema version and passed'
+  fi
+  test "$LF_CHECK: $LF_WHY" = "rows: table board_embed_queue is gone" || fail "wrong reason: $LF_CHECK: $LF_WHY"
+  live_case 'CREATE TABLE t(x); INSERT INTO t VALUES (1); CREATE TABLE settings(k); INSERT INTO settings VALUES (1), (2); PRAGMA user_version = 5;' ||
+    fail "a table that shrinks by design went in a migration and failed the check: $LF_CHECK: $LF_WHY"
+  if live_case 'CREATE TABLE board_embed_queue(x); CREATE TABLE settings(k); INSERT INTO settings VALUES (1), (2); PRAGMA user_version = 4;'; then
+    fail 'a gone table passed'
+  fi
+  test "$LF_WHY" = "table t is gone" || fail "wrong reason: $LF_WHY"
+)
+
+# Each table the check lets shrink is a table the storage crates make: a renamed table makes this
+# fail, so the list is changed with it.
+t_live_shrink_lists_name_real_tables() (
+  setup
+  local t
+  in_src() {
+    git -C "$HERE/.." grep -qE "CREATE TABLE (IF NOT EXISTS )?$1( |\(|$)" -- \
+      'crates/hylla-storage-sqlite/src/*' 'crates/hylla-settings/src/*' 'crates/hylla-audit/src/*'
+  }
+  test -n "$LIVE_SHRINK_ANY" && test -n "$LIVE_SHRINK_ON_MIGRATION" || fail 'a list is empty'
+  for t in $LIVE_SHRINK_ANY $LIVE_SHRINK_ON_MIGRATION; do in_src "$t" || fail "no CREATE TABLE makes $t"; done
+  if in_src no_such_table_anywhere; then fail 'the search finds a table that does not exist'; fi
+  for t in $LIVE_SHRINK_ON_MIGRATION; do
+    git -C "$HERE/.." grep -qE "DELETE FROM $t( |$)" -- crates/hylla-settings/src/migrate.rs || fail "no migration step deletes from $t"
+  done
+)
+
+t_live_elapsed_time_forms() (
+  setup
+  etime_s 00:07 && test "$ES" = 7 || fail '00:07'
+  etime_s 01:02:03 && test "$ES" = 3723 || fail '01:02:03'
+  etime_s 2-00:00:09 && test "$ES" = 172809 || fail '2-00:00:09'
+  if etime_s 7; then fail 'a bare number passed'; fi
+  if etime_s ''; then fail 'nothing passed'; fi
+)
+
+# With no folder of ours at all, --clean-only says so and ends 0. A folder of ours without a
+# complete backup still refuses with 9.
+t_f_clean_only_with_no_backup_of_ours() (
+  setup
+  as_terminal
+  answers yes
+  run_clean 1
+  want_rc "$RC" 0
+  want_out "No backup of ours here: nothing kept, nothing removed."
+  unmarked "$S0"
+  run_clean 1
+  want_rc "$RC" 0
+  want_out "No backup of ours here: nothing kept, nothing removed."
+  want_here "$BK/stable-$S0/hylla.db"
+  want_here "$BK/prev-$S0/hylla"
+  backup_half "$S1" "$ID1" "$ALL_COPIES" || fail fixture
+  run_clean 0
+  want_rc "$RC" 9
+  want_out "no complete backup"
+  want_here "$BK/stable-$S1"
+)
+
 # Exercise the paired install with a real Unix socket, private fixture databases and fake app.
-t_paired_update_asks_fixture_app_and_keeps_one_backup() (
+t_paired_update_asks_fixture_app_and_installs() (
   setup
   install_fixture
   python3 -I -c '
@@ -2049,7 +2636,10 @@ with socket.socket(socket.AF_UNIX) as server:
   # Pause the normal owner just before the real socket request. A second normal entry
   # must refuse without invoking its request function or changing the fake running app.
   mkfifo "$CASE/owner-go" || fail fifo
-  (eval "$(declare -f ask_app | sed '1s/ask_app/owned_request/')"; ask_app() { touch "$CASE/owner-ready"; read -r _ < "$CASE/owner-go"; owned_request; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null &
+  # The backup goes once the live check passed: a look at it is kept just before its removal.
+  (eval "$(declare -f ask_app | sed '1s/ask_app/owned_request/')"; ask_app() { touch "$CASE/owner-ready"; read -r _ < "$CASE/owner-go"; owned_request; }
+    eval "$(declare -f own_backup_remove | sed '1s/own_backup_remove/real_own_remove/')"; own_backup_remove() { cp -Rp "$BACKUPS_REAL/stable-$STAMP" "$CASE/seen-backup" && real_own_remove; }
+    main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null &
   local owner=$! contender=0
   for ((i=0;i<300;i++)); do test -f "$CASE/owner-ready" && break; command sleep 0.01; done
   want_here "$CASE/owner-ready"
@@ -2060,12 +2650,12 @@ with socket.socket(socket.AF_UNIX) as server:
   wait "$peer" || fail 'fixture request failed'
   test "$(<"$APP_BIN")" = "$signed_app" && test "$(<"$CLI")" = "$signed_cli" || fail 'parts not swapped'
   test -f "$CASE/running" || fail 'app not reopened'
-  want_names "stable-$S0"
+  want_names ""
   want_no_stage
-  local backup=("$BK"/stable-*)
-  for db in $DBS; do test "$(sqlite3 -readonly "${backup[0]}/$db" 'SELECT x FROM t')" = 1 || fail 'database not backed up'; done
-  want_gone "${backup[0]}/app-control.token"
-  want_gone "${backup[0]}/app-control.sock"
+  local backup="$CASE/seen-backup"
+  for db in $DBS; do test "$(sqlite3 -readonly "$backup/$db" 'SELECT x FROM t')" = 1 || fail 'database not backed up'; done
+  want_gone "$backup/app-control.token"
+  want_gone "$backup/app-control.sock"
   # A mismatched receipt stops before any request, backup or swap.
   printf 'second-cli' > "$new_cli"
   if (main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null; then fail 'stale receipt accepted'; fi
@@ -2081,14 +2671,17 @@ with socket.socket(socket.AF_UNIX) as server:
   app_inode=$(stat -f %i "$APP_BIN")
   (ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || fail 'CLI-only install touched app or failed'
   test "$(stat -f %i "$APP_BIN")" = "$app_inode" && test "$(<"$CLI")" = "$signed_cli" || fail 'CLI-only result'
+  # No new app opened the data, so nothing was checked and the backup stays.
   want_names "stable-$S1"
+  grep -qF "LIVE CHECK not run: no new app was started; the backup is kept: $BK/stable-$S1" "$CASE/install.log" ||
+    fail 'the log does not say the program-only install keeps its backup'
   cli_inode=$(stat -f %i "$CLI")
   mkdir "$new_app/Contents/Resources" && printf 'resource only' > "$new_app/Contents/Resources/update" || fail resource
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 14 > "$CASE/release.json" || fail producer
   stamp_is "$S2"
   (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || fail 'resource-only install'
   test "$(stat -f %i "$CLI")" = "$cli_inode" && test "$(<"$APP/Contents/Resources/update")" = 'resource only' || fail 'resource-only result'
-  want_names "stable-$S2"
+  want_names ""
   printf 'next resource' > "$new_app/Contents/Resources/update"
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 15 > "$CASE/release.json" || fail producer
   stamp_is "$S3"
@@ -2102,7 +2695,7 @@ with socket.socket(socket.AF_UNIX) as server:
   grep -qF "the old app in ${held[0]}" "$CASE/install.log" || fail 'the log does not name the held app'
   grep -qF "the prior receipt in $STATE/.hylla-update-" "$CASE/install.log" || fail 'the log does not name the held receipt'
   grep -qF "the old program in" "$CASE/install.log" && fail 'the log names a held program that is not there'
-  want_names "stable-$S2 stable-$S3"
+  want_names "stable-$S3"
   rc=0
   want_here "$STATE/.install-reopen"
   (app_state() { return 2; }; main --recover) </dev/null || rc=$?
@@ -2110,7 +2703,7 @@ with socket.socket(socket.AF_UNIX) as server:
   (export HYLLA_STABLE_BACKUPS_DIR="$CASE/other-backups"; main --recover) || fail 'reopen-only recovery from alternate backup root'
   want_gone "$STATE/.install-reopen"; want_here "$CASE/running"
   want_no_stage
-  want_names "stable-$S2 stable-$S3"
+  want_names "stable-$S3"
 )
 
 # Materialize each possible interruption between renames, including the receipt publication.
@@ -2232,6 +2825,7 @@ with socket.socket(socket.AF_UNIX) as server:
 FAILS=0
 COUNT=0
 for t in $(declare -F | awk '{ print $3 }' | grep '^t_'); do
+  case "$t" in *"$ONLY"*) ;; *) continue ;; esac
   COUNT=$((COUNT + 1))
   if "$t" > "$ROOT/$t.log" 2>&1; then
     echo "PASS $t"
