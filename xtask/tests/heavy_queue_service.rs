@@ -1399,9 +1399,8 @@ fn a_queued_client_hears_why_its_run_waits() {
     );
     let heard = holds_heard(&h, "cy", c);
     assert!(
-        heard
-            .iter()
-            .any(|hold| hold.as_deref() == Some("queued behind 1 run")),
+        heard.iter().any(|hold| hold.as_deref()
+            == Some("queued behind 1 run; the first waits: all 1 slots busy")),
         "{heard:?}"
     );
 
