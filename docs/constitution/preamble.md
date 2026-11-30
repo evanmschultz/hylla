@@ -17,7 +17,7 @@
 > Research current best practice and apply it; fixes land in the FE components so the DEFAULTS are
 > right rather than each screen re-deciding. **Automated accessibility checks are REQUIRED, and a
 > check that no gate RUNS is not one** — an a11y tier reached by neither local checkpoint
-> enforces nothing, however good its assertions. No hosted checks run. Whether a given tier runs
+> enforces nothing, however good its assertions. Hosted CI runs no accessibility check. Whether a given tier runs
 > is state: derive it from `xtask/src/ci_job.rs`, the gate map and §2.1, never from this file.
 >
 > **3. NO AGENT SHIPS A SURFACE IT HAS NOT RUN AND SEEN.** Every agent and every
@@ -161,10 +161,10 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 3. Re-read the loaded constitution + the board (running and waiting columns, the newest order card) +
 `docs/DEFERRED.md` by search, never whole. For dependency state read `Cargo.lock`, never a doc.
 4. Refresh Graphify, then run the appropriate still-tree gate before pushing.
-5. No hosted schedule or Python scheduled-run helper remains. Scheduled security, advisory,
-coverage and browser duties, and delivery of their failures, remain owed. Check their current
+5. Hosted CI's one schedule is the daily dependency scan; no Python scheduled-run helper remains.
+Scheduled advisory review, coverage and browser duties, and delivery of their failures, remain owed. Check their current
 board work and recorded evidence; no run or unreadable evidence never means "all clear".
-6. Before merge, require the canonical local recipe's exact-head PASS and the distinct
-`cargo xtask ci-job changed --base origin/main` completion receipt (§2.1). No hosted check supplies
-or replaces either proof. Check active settings separately; automation deletion does not establish
+6. Before merge, require the exact-head `cargo xtask ci-job changed --base origin/main`
+completion receipt (gate.md, "2.1 Pre-push gate recipe"). No hosted check supplies or replaces
+it. Check active settings separately; automation deletion does not establish
 which hooks a running session uses.
