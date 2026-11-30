@@ -53,8 +53,8 @@ test-threads = "num-cpus"
 # a real ingest that spawns a language server per fixture language —
 # rust-analyzer, pyright, two tsc, gopls, plus rust-analyzer's proc-macro
 # servers — every one of which indexes on its own cores. Run at the default
-# one-test-per-core and a 46-test suite has ~100 indexing servers competing for
-# 12 cores, so servers miss `lsp.session_bounds.ready_deadline_ms` and tests
+# one-test-per-core and the suite starts far more indexing servers than the
+# 12 cores can serve, so servers miss `lsp.session_bounds.ready_deadline_ms` and tests
 # that assert PRESENT behaviour fail as if it were absent. Reserving 4 slots
 # per test sizes the run by the work a test actually starts, and scales with
 # the run because the budget is the profile's test-threads (6 in `default`,
