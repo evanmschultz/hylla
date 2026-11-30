@@ -463,7 +463,8 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 ### Free space
 
 - Free space yourself, in this order: clear `debug/incremental` in your own lane's build folder when
-  no run of yours is live in it; then `cargo xtask object-prune`; last, the owner of a build folder
+  no run of yours is live in it; then `cargo xtask build-trim <build folder> --delete`; then
+  `cargo xtask object-prune`; last, the owner of a build folder
   may empty it whole when `lsof +D <folder>` shows nothing and its piece is ready or landed.
 - Never a full `cargo clean`. For one broken crate: `cargo clean -p <crate>`, with no cargo running
   in that folder.
@@ -473,9 +474,15 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   live in it (`lsof +D <folder>`). Never the folders under "Never touch" while in use, never the run
   service's own files, never a path outside the two volumes. Any other agent asks the developer on
   its own Q card before such a removal.
-- Incremental compilation is on. Every `cargo xtask ci-job` run trims its checkout's saved state to
-  `XTASK_INCREMENTAL_CAP_GIB` (60 by default) at its start and at its end.
-- A plain cargo run never trims saved state: it fills a lane folder first (61 of about 70 GiB
+- Incremental compilation is on. Every `cargo xtask ci-job` run applies two limits to its build
+  folders, under cargo's locks. Saved state is held to `XTASK_INCREMENTAL_CAP_GIB` (15 by default,
+  40 in the gate's checkout), at the run's end. Build output keeps the newest
+  `XTASK_OBJECT_KEEP_PER_CRATE` (3) builds of each target, mode and feature set by write time,
+  what those were built on, and what the run wrote; it runs at the start and at the end.
+  `cargo xtask build-trim <build folder>` shows what both would remove; `--delete` removes it.
+  (card a4f70b51-495d-43cc-baa9-0a0f124a925c)
+- A plain cargo run never trims saved state until the next `ci-job` or `build-trim` run in that
+  folder: it fills a lane folder first (61 of about 70 GiB
   measured in one lane), old files in `debug/deps` second. Remove those with
   `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`. It refuses a folder a cargo
   build holds. Use no shorter age: this disk moves a file's read time only once. Never prune the gate's folder while its round runs.
