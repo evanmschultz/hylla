@@ -247,12 +247,19 @@ fn a_held_cargo_lock_refuses_the_run() {
     let t = tempfile::tempdir().unwrap();
     let lock = t.path().join(".cargo-lock");
     fs::write(&lock, b"").unwrap();
-    // The lock files that do not exist yet are made and held too.
-    assert_eq!(hold_cargo_locks(t.path()).unwrap().len(), 3);
+    // A dry run holds only the lock files that exist and makes none.
+    assert_eq!(hold_cargo_locks(t.path(), false).unwrap().len(), 1);
+    assert!(!t.path().join(".cargo-build-lock").exists());
+    // A delete makes and holds the lock files that do not exist yet too.
+    assert_eq!(hold_cargo_locks(t.path(), true).unwrap().len(), 3);
     assert!(t.path().join(".cargo-build-lock").is_file());
     let held = fs::File::open(&lock).unwrap();
     held.lock().unwrap();
-    let err = hold_cargo_locks(t.path()).unwrap_err().to_string();
+    for create in [false, true] {
+        let err = hold_cargo_locks(t.path(), create).unwrap_err().to_string();
+        assert!(err.contains("is locked"), "{err}");
+    }
+    let err = hold_cargo_locks(t.path(), true).unwrap_err().to_string();
     assert!(err.contains("is locked"), "{err}");
 }
 

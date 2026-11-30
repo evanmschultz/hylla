@@ -60,8 +60,9 @@
 //!              the two limits on one cargo build folder, under cargo's locks: saved compile
 //!              state (XTASK_INCREMENTAL_CAP_GIB, 15; 40 in the gate's checkout) and, per group
 //!              of one target's builds, the newest XTASK_OBJECT_KEEP_PER_CRATE (3) units of build
-//!              output by write time, with every unit those were built on; a dry run unless
-//!              `--delete`; every `ci-job` run applies both for real (build_trim.rs)
+//!              output by write time, with the units those were built on; a dry run unless
+//!              `--delete`; every `ci-job` run applies both for real at its end, and all but
+//!              the saved-state size limit at its start (build_trim.rs)
 //!   board-db-report <path>
 //!              read-only report on a COPY of work.db: pages, dbstat by table and index, nodes
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's

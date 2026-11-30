@@ -216,10 +216,12 @@ passes a thread or job count, and the recipe sets none.
   holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
   from an earlier pass writes nothing. While the file exists, other sessions start no heavy run.
 - **Every `ci-job` run applies two limits to its build folders at its start and at its end**, on
-  a pass and on a failure (`xtask/src/build_trim.rs`). A failed trim prints a warning and never
-  changes the run's result. Cargo trims neither its saved compile state nor its old build output.
+  a pass and on a failure (`xtask/src/build_trim.rs`). The saved-state size limit applies only at
+  the end: at the start it would remove the least recently used variants, often the ones the run
+  is about to use. A failed trim prints a warning and never changes the run's result. Cargo trims neither its saved compile state nor its old build output.
   The trim holds cargo's lock files in every profile folder first, making any that do not exist
-  yet; a folder a build holds is skipped whole, with a line that says so. Never anything else,
+  yet (a dry run makes none and holds only those that exist); a folder a build holds is skipped
+  whole, with a line that says so. Never anything else,
   never `cargo clean`. It checks the checkout's build folder and, with a declared
   `CARGO_TARGET_DIR`, its `-tauri` and `-mobile` siblings. Only a folder that holds cargo's
   `.rustc_info.json` is a build folder; a root folder never is. A profile folder is
@@ -227,7 +229,8 @@ passes a thread or job count, and the recipe sets none.
   build folder.
   - **Saved compile state** (`xtask/src/incremental_cap.rs`), in `<profile>/incremental`. First it
     removes each crate variant folder that no build touched for 48 hours
-    (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off). Then, if what is left still passes 15 GiB,
+    (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off). Then, at a run's end only, if what is left
+    still passes 15 GiB,
     or 40 GiB in the gate's checkout (`XTASK_INCREMENTAL_CAP_GIB` overrides both, `0` off), it
     removes the least recently used variant folders
     first and stops as soon as the rest is at or under the limit. A variant whose last use cannot
@@ -237,14 +240,20 @@ passes a thread or job count, and the recipe sets none.
     (`.fingerprint/<package>-<hash>/<record>.json`) less the dependencies, the local files and
     the compiler: one group is one package's one target in one mode, profile and feature set,
     from one source path. In each group it keeps the newest 3 units by the newest write of any of
-    their files (`XTASK_OBJECT_KEEP_PER_CRATE`, `0` off), every unit a kept unit was built on
-    (as the records name), and at a run's end every unit written during the run. It removes the
-    rest, whole. Never by read time, never by age alone: a group of 3 or fewer loses nothing. An
-    entry with no unit hash, a unit of a shape it does not know, a unit whose records it cannot
-    read and a unit with only a fingerprint are kept and counted.
-- **One build folder by hand:** `cargo xtask build-trim <build folder>` prints what both limits
-  would remove, with the same settings (the gate's when run in the gate's checkout); only
-  `--delete` removes it.
+    their files (`XTASK_OBJECT_KEEP_PER_CRATE`, `0` off), and at a run's end every unit written
+    during the run. Then it keeps each unit a kept unit was built on, and theirs in turn, as the
+    records name and as the fingerprint hash each unit stored finds it: in the same profile folder,
+    and for a cross build's `<target>/<profile>` in the host's `<profile>` too. Every unit that
+    stored such a hash stays. All profile folders of one build folder are planned before anything
+    goes. It removes the rest, whole. Never by read time, never by age alone: a group of 3 or
+    fewer loses nothing. A unit with only a fingerprint (a doc build) is ranked in its own group
+    like any other. An entry with no unit hash, a unit of a shape it does not know, and a unit
+    whose records or stored hash it cannot read are kept and counted, and keep nothing they were
+    built on: those stay only by their own rank.
+- **One build folder by hand:** `cargo xtask build-trim <build folder>` prints what both limits,
+  as at a run's end, would remove, with the same settings; only `--delete` removes it. The
+  saved-state size limit is the gate's 40 GiB when it runs in the gate's checkout, whatever folder
+  it trims, so trim the gate's folders from there.
 - **Old object files by age, by hand** (`xtask/src/object_prune.rs`).
   `cargo xtask object-prune <build folder>` reports the units no build read or wrote for 24 hours
   (`XTASK_OBJECT_MAX_AGE_HOURS`, `0` off) and what 12, 24 and 48 hours would free; only

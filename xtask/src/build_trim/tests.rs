@@ -134,6 +134,11 @@ impl Spec {
         self
     }
 
+    fn own(mut self, o: u64) -> Self {
+        self.own = o;
+        self
+    }
+
     fn fingerprint(&self, profile: &Path) -> PathBuf {
         profile.join(format!(".fingerprint/{}-{}", self.pkg, self.hash))
     }
@@ -316,7 +321,7 @@ fn a_units_fingerprint_build_and_deps_entries_go_together() {
 }
 
 #[test]
-fn unknown_shapes_unread_records_and_fingerprint_only_units_are_kept_and_counted() {
+fn unknown_shapes_and_unread_records_are_kept_and_counted_and_doc_units_are_ranked() {
     let t = build_folder();
     let debug = t.path().join("debug");
     let now = SystemTime::now();
@@ -351,27 +356,208 @@ fn unknown_shapes_unread_records_and_fingerprint_only_units_are_kept_and_counted
     let odd = Spec::lib("foo", 10);
     let odd_paths = odd.write(&debug, now, old);
     fs::write(&odd_paths[0], "{\"rustc\":1}").unwrap();
-    // Three old doc builds of one package: a fingerprint each, nothing else.
-    for n in 11..=13 {
-        all.extend(Spec::doc("foo", n).write(&debug, now, old));
-    }
+    // Three old doc builds of one package, of one age: a fingerprint each, nothing else. They
+    // are one group, so the first by hash stays and the other two go.
+    let docs: Vec<Vec<PathBuf>> = (11..=13)
+        .map(|n| Spec::doc("foo", n).write(&debug, now, old))
+        .collect();
+    all.extend(docs[0].iter().cloned());
     all.extend([flat, bare]);
     all.extend(empty_paths[1..].iter().cloned());
     all.extend(odd_paths);
     let plan = plan_output(&debug, 1, None);
-    assert!(plan.remove.is_empty(), "{:?}", plan.remove);
+    assert_eq!(hashes(&plan), [h(13), h(12)]);
     assert_eq!(plan.unknown.len(), 8, "{:?}", plan.unknown);
-    assert_eq!(plan.fingerprint_only, 3);
     let out = trim_folder(t.path(), &output_only(1), now, true, None);
     assert!(all_exist(&all), "{out:?}");
-    for line in [
-        "build output: debug: kept 3 entries with no unit hash",
-        "build output: debug: kept 3 units with only a fingerprint",
-    ] {
-        assert!(out.contains(&line.to_owned()), "{line}: {out:?}");
-    }
+    assert!(none_exist(&docs[1]) && none_exist(&docs[2]), "{out:?}");
+    let line = "build output: debug: kept 3 entries with no unit hash";
+    assert!(out.contains(&line.to_owned()), "{line}: {out:?}");
     let unknown = "build output: debug: kept 8 units of unknown shape";
-    assert!(out.iter().any(|l| l.starts_with(unknown)), "{out:?}");
+    let said = out.iter().find(|l| l.starts_with(unknown));
+    assert!(
+        said.is_some_and(|l| l.ends_with("nothing they were built on is kept for them")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn doc_units_rank_like_others_and_only_kept_ones_keep_what_they_were_built_on() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    // Three check builds of one library, and two doc builds, each built on one of them.
+    let check = |n: u32| Spec::lib("foo", n).profile(2).deps(&[u64::from(100 + n)]);
+    let c1 = check(1).write(&debug, now, 5 * HOUR);
+    let c2 = check(2).write(&debug, now, 4 * HOUR);
+    let c3 = check(3).write(&debug, now, 3 * HOUR);
+    let d1 = Spec::doc("foo", 11)
+        .deps(&[1])
+        .write(&debug, now, 10 * HOUR);
+    let d2 = Spec::doc("foo", 12).deps(&[2]).write(&debug, now, HOUR);
+    let plan = plan_output(&debug, 1, None);
+    let mut gone = hashes(&plan);
+    gone.sort_unstable();
+    assert_eq!(gone, [h(1), h(11)]);
+    assert_eq!((plan.groups, plan.needed), (2, 1));
+    let out = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(none_exist(&c1) && none_exist(&d1), "{out:?}");
+    for kept in [&c2, &c3, &d2] {
+        assert!(all_exist(kept), "{out:?}");
+    }
+}
+
+#[test]
+fn a_unit_whose_stored_hash_is_missing_is_kept_and_keeps_nothing_it_was_built_on() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    let foo: Vec<Vec<PathBuf>> = (1..=3)
+        .map(|n| Spec::lib("foo", n).deps(&[u64::from(100 + n)]))
+        .zip([5, 4, 3])
+        .map(|(s, age)| s.write(&debug, now, age * HOUR))
+        .collect();
+    // The older of two builds of bar, built on foo's oldest, with no stored hash: ranked, it
+    // would go, and it would keep foo's oldest.
+    let missing = Spec::lib("bar", 50)
+        .deps(&[1])
+        .write(&debug, now, 10 * HOUR);
+    fs::remove_file(&missing[1]).unwrap();
+    let newer = Spec::lib("bar", 51).write(&debug, now, HOUR);
+    let plan = plan_output(&debug, 1, None);
+    assert_eq!(hashes(&plan), [h(1), h(2)]);
+    assert_eq!(plan.unknown.len(), 1, "{:?}", plan.unknown);
+    assert!(
+        plan.unknown[0].contains("holds no fingerprint hash this can read"),
+        "{:?}",
+        plan.unknown
+    );
+    let out = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(all_exist(&missing[2..]) && all_exist(&newer), "{out:?}");
+    assert!(none_exist(&foo[0]) && none_exist(&foo[1]) && all_exist(&foo[2]));
+}
+
+#[test]
+fn every_unit_that_stored_a_hash_a_kept_unit_was_built_on_stays() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    // Two runs of one build script with byte-identical records store one hash, as cargo's runs
+    // of crc32fast's script do; a third run is the newest.
+    let r1 = Spec::script_run("serde", 31)
+        .own(50)
+        .write(&debug, now, 4 * HOUR);
+    let r2 = Spec::script_run("serde", 32)
+        .own(50)
+        .write(&debug, now, 3 * HOUR);
+    let r3 = Spec::script_run("serde", 33)
+        .own(51)
+        .write(&debug, now, HOUR);
+    let lib = Spec::lib("serde", 41).deps(&[50]).write(&debug, now, HOUR);
+    let plan = plan_output(&debug, 1, None);
+    assert!(plan.remove.is_empty(), "{:?}", plan.remove);
+    assert_eq!(plan.needed, 2);
+    let out = trim_folder(t.path(), &output_only(1), now, true, None);
+    for kept in [&r1, &r2, &r3, &lib] {
+        assert!(all_exist(kept), "{out:?}");
+    }
+}
+
+#[test]
+fn a_cross_build_keeps_the_host_units_it_was_built_on() {
+    let t = build_folder();
+    let host = t.path().join("debug");
+    let cross = t.path().join("aarch64-apple-ios/debug");
+    let now = SystemTime::now();
+    // Three builds of a proc-macro in the host folder; the cross build's library was built on the
+    // oldest.
+    let pm: Vec<Vec<PathBuf>> = (1..=3)
+        .map(|n| Spec::lib("derive", n).deps(&[u64::from(100 + n)]))
+        .zip([5, 4, 3])
+        .map(|(s, age)| s.write(&host, now, age * HOUR))
+        .collect();
+    let app = Spec::lib("app", 10).deps(&[1]).write(&cross, now, HOUR);
+    // The host never looks into a cross build's folder: a host unit built on a hash only a
+    // cross unit stored keeps nothing there.
+    let x = Spec::lib("x", 20).deps(&[30]).write(&host, now, HOUR);
+    let y_old = Spec::lib("y", 30).write(&cross, now, 6 * HOUR);
+    let y_new = Spec::lib("y", 31).write(&cross, now, HOUR);
+    let profiles = profile_dirs(t.path());
+    assert_eq!(profiles, [cross.clone(), host.clone()]);
+    let plans = plan_outputs(&profiles, 1, None);
+    assert_eq!(hashes(&plans[0]), [h(30)]);
+    assert_eq!(hashes(&plans[1]), [h(2)]);
+    assert_eq!((plans[0].needed, plans[1].needed), (0, 1));
+    let out = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(all_exist(&pm[0]) && all_exist(&pm[2]), "{out:?}");
+    assert!(none_exist(&pm[1]) && none_exist(&y_old), "{out:?}");
+    for kept in [&app, &x, &y_new] {
+        assert!(all_exist(kept), "{out:?}");
+    }
+    let line = "build output: debug: kept 1 older units a unit that stays was built on";
+    assert!(out.contains(&line.to_owned()), "{out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_profile_folder_is_never_followed() {
+    let t = build_folder();
+    let outside = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    let mut theirs = Vec::new();
+    for n in 1..=3 {
+        let s = Spec::lib("foo", n).deps(&[u64::from(n)]);
+        theirs.extend(s.write(&outside.path().join("debug"), now, n * HOUR));
+    }
+    // One level down, as `debug`, and two levels down, as a cross build's `<target>/debug`.
+    std::os::unix::fs::symlink(outside.path().join("debug"), t.path().join("debug")).unwrap();
+    fs::create_dir_all(t.path().join("aarch64-apple-ios")).unwrap();
+    let deep = t.path().join("aarch64-apple-ios/debug");
+    std::os::unix::fs::symlink(outside.path().join("debug"), &deep).unwrap();
+    assert!(profile_dirs(t.path()).is_empty());
+    let limits = Limits {
+        max_age_hours: Some(1),
+        cap_bytes: Some(0),
+        keep: Some(1),
+    };
+    let out = trim_folder(t.path(), &limits, now + 200 * HOUR, true, None);
+    assert!(all_exist(&theirs), "{out:?}");
+    assert!(fs::symlink_metadata(&deep).is_ok());
+    assert!(!outside.path().join("debug/.cargo-lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_deps_entry_is_never_followed_or_removed() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let outside = tempfile::tempdir().unwrap();
+    let precious = outside.path().join("precious.rlib");
+    fs::write(&precious, b"keep").unwrap();
+    let now = SystemTime::now();
+    let units: Vec<Vec<PathBuf>> = (1..=3)
+        .map(|n| {
+            Spec::lib("foo", n)
+                .deps(&[u64::from(n)])
+                .write(&debug, now, (4 - n) * HOUR)
+        })
+        .collect();
+    // The oldest unit's library is a symlink to a file outside the build folder.
+    let link = debug.join(format!("deps/libfoo-{}.rlib", h(1)));
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&precious, &link).unwrap();
+    let out = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(none_exist(&units[1]), "{out:?}");
+    let rest: Vec<&PathBuf> = units[0].iter().filter(|p| **p != link).collect();
+    assert!(
+        rest.iter().all(|p| fs::symlink_metadata(p).is_err()),
+        "{out:?}"
+    );
+    assert!(all_exist(&units[2]), "{out:?}");
+    assert!(fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()));
+    assert_eq!(fs::read(&precious).unwrap(), b"keep");
+    let skipped = format!("warning: build output: skipped symlink {}", link.display());
+    assert!(out.contains(&skipped), "{out:?}");
 }
 
 #[test]
@@ -540,8 +726,12 @@ fn a_dry_run_removes_nothing_and_says_what_it_would_remove() {
         keep: Some(3),
     };
     let untouched = || units.iter().all(|u| all_exist(u)) && stale.exists() && big.exists();
+    let locks = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"].map(|l| debug.join(l));
     let out = trim_folder(t.path(), &limits, now, false, None);
     assert!(untouched(), "{out:?}");
+    // A dry run makes no lock file, and a folder with none is still trimmed dry.
+    assert!(locks.iter().all(|l| !l.exists()), "{out:?}");
+    assert_eq!(out[0], format!("build trim: {}", t.path().display()));
     let would = [
         "incremental state: would prune 1 folders unused for over 48 hours, 0.0 GiB",
         "build output: debug: would remove 2 older units, 0.0 GiB",
@@ -564,6 +754,7 @@ fn a_dry_run_removes_nothing_and_says_what_it_would_remove() {
     run_with(&delete, &keep_three).unwrap();
     assert!(none_exist(&units[4]) && none_exist(&units[3]));
     assert!(all_exist(&units[2]) && stale.exists());
+    assert!(locks.iter().all(|l| l.is_file()));
 }
 
 #[test]
@@ -650,6 +841,14 @@ fn settings_parse_like_the_others_and_the_gate_keeps_more_saved_state() {
     };
     assert_eq!(lane, want);
     assert_eq!(limits_from(unset, true).0.cap_bytes, Some(40 * GIB));
+    // The saved-state size limit waits for a run's end; the other two apply at its start too.
+    let start = Limits {
+        cap_bytes: None,
+        ..want.clone()
+    };
+    assert_eq!(lane.at(Phase::Start), start);
+    let since = SystemTime::now();
+    assert_eq!(lane.at(Phase::End { since }), want);
     let set = |name: &str| (name == incremental_cap::CAP_ENV).then(|| OsString::from("7"));
     assert_eq!(limits_from(set, true).0.cap_bytes, Some(7 * GIB));
     let a = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();

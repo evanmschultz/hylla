@@ -2139,11 +2139,11 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     // Cargo never trims its saved compile state or its old build output. Every run that builds
-    // bounds both at its start, and again at its end so what the run added is bounded before the
-    // next run.
+    // trims at its start, and again at its end so what the run added is bounded before the next
+    // run; the saved-state size limit waits for the end (`build_trim::Limits::at`).
     let builds = !matches!(args.first().map(String::as_str), None | Some("list"));
     let gate = gate_checkout::is_gate(root);
-    let trim = |fresh_since| build_trim::apply(&capped_target_dirs(root), gate, fresh_since);
+    let trim = |phase| build_trim::apply(&capped_target_dirs(root), gate, phase);
     // Held around the trims too, so no run trims a build folder another run builds in.
     let _held = match checkout_holder(args) {
         Some(what) => gate_checkout::hold_checkout(root, &what)?,
@@ -2165,24 +2165,20 @@ fn checkout_holder(args: &[String]) -> Option<String> {
 /// Runs `body`, calling `trim` before and after it when `on`, on a pass and on a failure alike.
 /// The trim after it is given the moment `body` started, so it keeps what the run wrote. A panic
 /// in `trim` becomes one warning line and never changes `body`'s result.
-fn trimmed_around<T>(
-    on: bool,
-    trim: impl Fn(Option<std::time::SystemTime>),
-    body: impl FnOnce() -> T,
-) -> T {
-    let trim_quietly = |fresh_since| {
-        let trimmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trim(fresh_since)));
+fn trimmed_around<T>(on: bool, trim: impl Fn(build_trim::Phase), body: impl FnOnce() -> T) -> T {
+    let trim_quietly = |phase| {
+        let trimmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trim(phase)));
         if trimmed.is_err() {
             eprintln!("warning: build trim: the trim failed; the run's result stands");
         }
     };
     if on {
-        trim_quietly(None);
+        trim_quietly(build_trim::Phase::Start);
     }
-    let start = std::time::SystemTime::now();
+    let since = std::time::SystemTime::now();
     let out = body();
     if on {
-        trim_quietly(Some(start));
+        trim_quietly(build_trim::Phase::End { since });
     }
     out
 }
@@ -3736,10 +3732,10 @@ pub(crate) mod tests {
         use std::cell::RefCell;
         let log = RefCell::new(Vec::new());
         let since = std::cell::Cell::new(Vec::new());
-        let trim = |fresh: Option<std::time::SystemTime>| {
+        let trim = |phase: build_trim::Phase| {
             log.borrow_mut().push("trim");
             let mut seen = since.take();
-            seen.push(fresh);
+            seen.push(phase);
             since.set(seen);
         };
         let before = std::time::SystemTime::now();
@@ -3749,11 +3745,12 @@ pub(crate) mod tests {
         });
         assert!(pass.is_ok());
         assert_eq!(*log.borrow(), ["trim", "body", "trim"]);
-        // The trim at the start keeps by rank alone; the one at the end keeps what the run wrote.
+        // The trim at the start keeps by rank alone and leaves the saved-state size limit to the
+        // end; the one at the end keeps what the run wrote.
         let seen = since.take();
         assert_eq!(seen.len(), 2);
-        assert!(seen[0].is_none());
-        assert!(seen[1].is_some_and(|t| t >= before));
+        assert_eq!(seen[0], build_trim::Phase::Start);
+        assert!(matches!(seen[1], build_trim::Phase::End { since } if since >= before));
         log.borrow_mut().clear();
         let fail: Result<()> = trimmed_around(true, trim, || {
             log.borrow_mut().push("body");

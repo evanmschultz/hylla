@@ -16,16 +16,19 @@
 //! dependencies, the local files, the compiler): one group is one package's one target, built in
 //! one mode, profile and feature set from one source path. Each group keeps its newest K units by
 //! the newest write of any of their files; an older unit stays too while a unit that stays was
-//! built on it, as those records name. Never by read time, never by age alone: a file's read time
-//! on the build volume moves only once after a write. A group of K units or fewer loses nothing.
+//! built on it, as those records name, found by the fingerprint hash cargo stored for it, in the
+//! same profile folder or, for a cross build's `<target>/<profile>`, in the host's `<profile>`.
+//! Never by read time, never by age alone: a file's read time on the build volume moves only once
+//! after a write. A group of K units or fewer loses nothing. A unit with only a fingerprint (a doc
+//! build) is ranked in its own group like any other.
 //!
 //! A unit is removed whole or kept whole. An entry with no unit hash, a unit of a shape this does
-//! not know, a unit whose records cannot be read and a unit with only a fingerprint (a doc build,
-//! an example's) are kept, never ranked. Cargo's build-folder layout is not a stable interface, so
-//! an unknown shape is always kept, never guessed at. Everything runs under cargo's own locks on
-//! every profile folder; a folder a build holds is skipped with a line that says so. Only a folder
-//! that holds cargo's `.rustc_info.json` is trimmed, so a parent folder never pulls in the build
-//! folders below it.
+//! not know, and a unit whose records or stored hashes cannot be read are kept, never ranked, and
+//! keep nothing they were built on: what those were built on stays only by its own rank. Cargo's
+//! build-folder layout is not a stable interface, so an unknown shape is always kept, never
+//! guessed at. Everything runs under cargo's own locks on every profile folder; a folder a build
+//! holds is skipped with a line that says so. Only a folder that holds cargo's
+//! `.rustc_info.json` is trimmed, so a parent folder never pulls in the build folders below it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -53,7 +56,9 @@ pub const BUILD_FOLDER_MARK: &str = ".rustc_info.json";
 /// How many of the largest units to remove the report names, per profile folder.
 const LARGEST: usize = 5;
 
-pub const USAGE: &str = "usage: cargo xtask build-trim <build folder> [--delete]";
+pub const USAGE: &str = "usage: cargo xtask build-trim <build folder> [--delete]
+The saved-state size limit is the gate's 40 GiB when this runs in the gate's checkout, whatever
+folder it trims, and 15 GiB elsewhere; XTASK_INCREMENTAL_CAP_GIB sets it.";
 
 /// Whether one `deps/` entry is of a shape cargo makes: `is_dir` says whether it is a folder.
 fn known_deps_entry(name: &str, is_dir: bool) -> bool {
@@ -73,11 +78,9 @@ fn known_deps_entry(name: &str, is_dir: bool) -> bool {
     ) || last == "o"
 }
 
-/// The unit's fingerprint folder, and whether it has output in `deps/` or `build/`; or why its
-/// shape is unknown.
-fn shape(unit: &Unit) -> Result<(PathBuf, bool), String> {
+/// The unit's fingerprint folder, or why its shape is unknown.
+fn shape(unit: &Unit) -> Result<PathBuf, String> {
     let mut fingerprint = None;
-    let mut output = false;
     for entry in &unit.entries {
         let folder = entry
             .parent()
@@ -91,13 +94,13 @@ fn shape(unit: &Unit) -> Result<(PathBuf, bool), String> {
         let is_dir = is_real_dir(entry);
         match folder {
             ".fingerprint" if is_dir && fingerprint.is_none() => fingerprint = Some(entry.clone()),
-            "build" if is_dir => output = true,
-            "deps" if known_deps_entry(file, is_dir) => output = true,
+            "build" if is_dir => {}
+            "deps" if known_deps_entry(file, is_dir) => {}
             _ => return Err(format!("{} has an unknown shape", entry.display())),
         }
     }
     match fingerprint {
-        Some(f) => Ok((f, output)),
+        Some(f) => Ok(f),
         None => Err(format!("unit {} has no fingerprint folder", unit.hash)),
     }
 }
@@ -112,7 +115,7 @@ pub struct Identity {
     /// The records less their dependencies, local files and compiler: units with the same group
     /// are builds of one target in one mode, profile and feature set, from one source path.
     pub group: String,
-    /// The fingerprint hashes cargo stored for this unit.
+    /// The fingerprint hashes cargo stored for this unit, one per record.
     pub own: Vec<u64>,
     /// The fingerprint hashes of the units this one was built on.
     pub deps: Vec<u64>,
@@ -128,7 +131,9 @@ pub fn stored_hash(text: &str) -> Option<u64> {
         .map(u64::swap_bytes)
 }
 
-/// Reads the records in the fingerprint folder `fingerprint`, or says why they cannot be read.
+/// Reads the records in the fingerprint folder `fingerprint`, or says why they cannot be read. A
+/// record whose stored hash is missing or unreadable makes the unit unreadable: no unit could find
+/// it among what it was built on.
 pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
     let shown = fingerprint.display();
     let name = fingerprint
@@ -180,12 +185,17 @@ pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
         id.group.push_str(stem);
         id.group.push_str(&value.to_string());
         id.group.push('\n');
-        if let Some(h) = fs::read_to_string(fingerprint.join(stem))
+        let stored = fingerprint.join(stem);
+        let own = fs::read_to_string(&stored)
             .ok()
             .and_then(|t| stored_hash(&t))
-        {
-            id.own.push(h);
-        }
+            .ok_or_else(|| {
+                format!(
+                    "{} holds no fingerprint hash this can read",
+                    stored.display()
+                )
+            })?;
+        id.own.push(own);
     }
     Ok(id)
 }
@@ -212,11 +222,11 @@ pub struct OutputPlan {
     pub needed: usize,
     /// Older units kept because they were written at or after the run's start.
     pub fresh: usize,
-    /// Units with a fingerprint and no output in `deps/` or `build/`: kept, never ranked.
-    pub fingerprint_only: usize,
-    /// Why each unit of unknown shape or unreadable records is so: kept, never ranked.
+    /// Why each unit of unknown shape or unreadable records is so: kept, never ranked, and
+    /// keeping nothing it was built on.
     pub unknown: Vec<String>,
-    /// Units an entry of which could not be read: kept, never ranked.
+    /// Units an entry of which could not be read: kept, never ranked, and keeping nothing they
+    /// were built on.
     pub unreadable: usize,
 }
 
@@ -231,49 +241,52 @@ impl OutputPlan {
     }
 }
 
-/// Plans the build-output limit on `profile`: in each group keeps the `keep` units written last,
-/// every unit written at or after `fresh_since`, and every unit a kept unit was built on, and
-/// names the rest. Nothing is changed.
-pub fn plan_output(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> OutputPlan {
+/// One profile folder's units, ranked in their groups, before the walk over what the kept units
+/// were built on.
+struct Ranked {
+    scan: object_prune::Plan,
+    /// The records of each ranked unit, by unit hash.
+    ids: HashMap<String, Identity>,
+    /// Each stored fingerprint hash and every ranked unit that stored it: the runs of one build
+    /// script for two dependents can store the same hash.
+    by_hash: HashMap<u64, Vec<String>>,
+    kept: HashSet<String>,
+    /// The ranked units neither the rank nor the run's start keeps, oldest write first within
+    /// each group.
+    older: Vec<String>,
+    groups: usize,
+    fresh: usize,
+    unknown: Vec<String>,
+    unreadable: usize,
+}
+
+/// Ranks the units of `profile` in their groups: keeps the `keep` units of each written last and
+/// every unit written at or after `fresh_since`. A unit of unknown shape or unreadable records
+/// is kept, unranked. Nothing is changed.
+fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked {
     // The age is unused here; only the grouping and the times of the scan are.
     let scan = object_prune::plan(profile, Duration::MAX, SystemTime::now());
-    let mut ids: HashMap<&str, Identity> = HashMap::new();
-    let mut kept: HashSet<&str> = HashSet::new();
+    let mut ids = HashMap::new();
+    let mut kept = HashSet::new();
     let mut groups: BTreeMap<(String, String), Vec<&Unit>> = BTreeMap::new();
-    let (mut unknown, mut unreadable, mut fingerprint_only) = (Vec::new(), 0, 0);
+    let (mut unknown, mut unreadable) = (Vec::new(), 0);
     for unit in &scan.units {
-        let hash = unit.hash.as_str();
         if unit.unreadable {
             unreadable += 1;
-            kept.insert(hash);
+            kept.insert(unit.hash.clone());
             continue;
         }
-        let read = shape(unit).and_then(|(fp, output)| Ok((identity(&fp)?, output)));
-        match read {
+        match shape(unit).and_then(|fp| identity(&fp)) {
             Err(why) => {
-                // Still follow what a unit of unknown shape was built on, when its records say.
-                if let Some(id) = unit
-                    .entries
-                    .iter()
-                    .find(|e| e.parent().is_some_and(|p| p.ends_with(".fingerprint")))
-                    .and_then(|fp| identity(fp).ok())
-                {
-                    ids.insert(hash, id);
-                }
                 unknown.push(why);
-                kept.insert(hash);
+                kept.insert(unit.hash.clone());
             }
-            Ok((id, false)) => {
-                fingerprint_only += 1;
-                kept.insert(hash);
-                ids.insert(hash, id);
-            }
-            Ok((id, true)) => {
+            Ok(id) => {
                 groups
                     .entry((id.package.clone(), id.group.clone()))
                     .or_default()
                     .push(unit);
-                ids.insert(hash, id);
+                ids.insert(unit.hash.clone(), id);
             }
         }
     }
@@ -281,59 +294,121 @@ pub fn plan_output(profile: &Path, keep: usize, fresh_since: Option<SystemTime>)
     for units in groups.values_mut() {
         // Newest write first; a tie goes by hash, so the order never depends on the folder's.
         units.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.hash.cmp(&b.hash)));
-        for (i, &u) in units.iter().enumerate().rev() {
+        for (i, u) in units.iter().enumerate().rev() {
             if i < keep {
-                kept.insert(u.hash.as_str());
+                kept.insert(u.hash.clone());
             } else if fresh_since.is_some_and(|t| u.written >= t) {
                 fresh += 1;
-                kept.insert(u.hash.as_str());
+                kept.insert(u.hash.clone());
             } else {
-                older.push(u);
+                older.push(u.hash.clone());
             }
         }
     }
-    // A unit that stays keeps every unit it was built on, and theirs in turn.
-    let by_hash: HashMap<u64, &str> = ids
-        .iter()
-        .flat_map(|(unit, id)| id.own.iter().map(move |h| (*h, *unit)))
-        .collect();
-    let mut work: Vec<&str> = kept.iter().copied().collect();
-    let mut needed = 0;
-    while let Some(unit) = work.pop() {
-        let Some(id) = ids.get(unit) else {
-            continue;
-        };
-        for &dep in id.deps.iter().filter_map(|h| by_hash.get(h)) {
-            if kept.insert(dep) {
-                needed += 1;
-                work.push(dep);
-            }
-        }
-    }
-    let remove: Vec<Removal> = older
-        .iter()
-        .filter(|u| !kept.contains(u.hash.as_str()))
-        .map(|u| {
-            let id = &ids[u.hash.as_str()];
-            Removal {
-                hash: u.hash.clone(),
-                package: id.package.clone(),
-                label: id.label.clone(),
-            }
-        })
-        .collect();
     let groups = groups.len();
-    OutputPlan {
-        keep,
-        groups,
+    let mut by_hash: HashMap<u64, Vec<String>> = HashMap::new();
+    for (unit, id) in &ids {
+        for &h in &id.own {
+            by_hash.entry(h).or_default().push(unit.clone());
+        }
+    }
+    Ranked {
         scan,
-        remove,
-        needed,
+        ids,
+        by_hash,
+        kept,
+        older,
+        groups,
         fresh,
-        fingerprint_only,
         unknown,
         unreadable,
     }
+}
+
+/// The index in `profiles` of the host profile folder a cross build's `<target>/<profile>` is
+/// built on: `<profile>` beside `<target>`, when it is one of `profiles`.
+fn host_of(profile: &Path, profiles: &[PathBuf]) -> Option<usize> {
+    let host = profile.parent()?.parent()?.join(profile.file_name()?);
+    profiles.iter().position(|p| *p == host)
+}
+
+/// Plans the build-output limit on the profile folders `profiles` of one build folder together:
+/// in each group keeps the `keep` units written last and every unit written at or after
+/// `fresh_since`, then every unit a kept unit was built on, and theirs in turn, as their records
+/// and stored hashes name. A unit is looked for in its own profile folder and, for a cross
+/// build's `<target>/<profile>`, in the host's `<profile>`, which builds its proc-macros and
+/// build scripts. Names the rest, one plan per profile folder in the order given. Nothing is
+/// changed.
+pub fn plan_outputs(
+    profiles: &[PathBuf],
+    keep: usize,
+    fresh_since: Option<SystemTime>,
+) -> Vec<OutputPlan> {
+    let mut ranked: Vec<Ranked> = profiles
+        .iter()
+        .map(|p| rank(p, keep, fresh_since))
+        .collect();
+    let host: Vec<Option<usize>> = profiles.iter().map(|p| host_of(p, profiles)).collect();
+    let mut needed = vec![0; ranked.len()];
+    let mut work: Vec<(usize, String)> = ranked
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| r.kept.iter().map(move |u| (i, u.clone())))
+        .collect();
+    while let Some((i, unit)) = work.pop() {
+        let Some(id) = ranked[i].ids.get(&unit) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        for dep in &id.deps {
+            for j in std::iter::once(i).chain(host[i]) {
+                if let Some(units) = ranked[j].by_hash.get(dep) {
+                    found.extend(units.iter().map(|u| (j, u.clone())));
+                }
+            }
+        }
+        for (j, u) in found {
+            if ranked[j].kept.insert(u.clone()) {
+                needed[j] += 1;
+                work.push((j, u));
+            }
+        }
+    }
+    ranked
+        .into_iter()
+        .zip(needed)
+        .map(|(r, needed)| {
+            let remove = r
+                .older
+                .iter()
+                .filter(|u| !r.kept.contains(*u))
+                .filter_map(|u| {
+                    let id = r.ids.get(u)?;
+                    Some(Removal {
+                        hash: u.clone(),
+                        package: id.package.clone(),
+                        label: id.label.clone(),
+                    })
+                })
+                .collect();
+            OutputPlan {
+                keep,
+                scan: r.scan,
+                remove,
+                groups: r.groups,
+                needed,
+                fresh: r.fresh,
+                unknown: r.unknown,
+                unreadable: r.unreadable,
+            }
+        })
+        .collect()
+}
+
+/// [`plan_outputs`] on the one profile folder `profile`.
+#[cfg(test)]
+pub fn plan_output(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> OutputPlan {
+    plan_outputs(&[profile.to_path_buf()], keep, fresh_since).remove(0)
 }
 
 /// The plain lines a build-output plan prints, then, when `done` is given, what the delete did.
@@ -347,7 +422,7 @@ pub fn output_lines(
     let bytes: u64 = gone.iter().map(|u| u.bytes).sum();
     let mut out = vec![format!(
         "build output: {label}: {} units in {} groups, {} GiB; keeps the newest {} of each group \
-         and every unit one of them was built on",
+         and the units those were built on",
         plan.scan.units.len(),
         plan.groups,
         gib(total),
@@ -381,9 +456,11 @@ pub fn output_lines(
     let counts = [
         (plan.needed, "older units a unit that stays was built on"),
         (plan.fresh, "older units written during this run"),
-        (plan.fingerprint_only, "units with only a fingerprint"),
         (plan.scan.no_hash, "entries with no unit hash"),
-        (plan.unreadable, "units that could not be read"),
+        (
+            plan.unreadable,
+            "units that could not be read; nothing they were built on is kept for them",
+        ),
     ];
     for (n, what) in counts {
         if n > 0 {
@@ -392,7 +469,8 @@ pub fn output_lines(
     }
     if let Some(first) = plan.unknown.first() {
         out.push(format!(
-            "build output: {label}: kept {} units of unknown shape, as {first}",
+            "build output: {label}: kept {} units of unknown shape, as {first}; nothing they were \
+             built on is kept for them",
             plan.unknown.len()
         ));
     }
@@ -484,6 +562,30 @@ pub struct Limits {
     pub keep: Option<usize>,
 }
 
+/// When a `ci-job` run trims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Before the run's body.
+    Start,
+    /// After the body, which started at `since`: nothing written since then goes.
+    End { since: SystemTime },
+}
+
+impl Limits {
+    /// The limits that apply at `phase`. At the start the saved-state size limit is off: the
+    /// least recently used variants it removes are often the ones the run is about to use, as
+    /// when a lane switches between lint and tests. The run's end applies it.
+    pub fn at(&self, phase: Phase) -> Limits {
+        match phase {
+            Phase::Start => Limits {
+                cap_bytes: None,
+                ..self.clone()
+            },
+            Phase::End { .. } => self.clone(),
+        }
+    }
+}
+
 /// K that [`KEEP_ENV`]'s value `env` names: `None` when it is `0` (off). The second value is a
 /// warning for an unparsable value, which falls back to the default.
 pub fn keep_per_crate(env: Option<&OsStr>) -> (Option<usize>, Option<String>) {
@@ -521,9 +623,11 @@ pub fn limits_from_env(gate: bool) -> (Limits, Vec<String>) {
 }
 
 /// Applies `limits` to the build folder `target` under cargo's locks on every profile folder in
-/// it, and returns the lines that say what it did, or would do when `delete` is false. A unit
-/// written at or after `fresh_since` is never removed. A folder a build holds is skipped whole,
-/// with one line that says so. Errors are lines, never raised.
+/// it, and returns the lines that say what it did, or would do when `delete` is false. The build
+/// output of every profile folder is planned before any of it goes. A unit written at or after
+/// `fresh_since` is never removed. A folder a build holds is skipped whole, with one line that
+/// says so. A dry run holds only the lock files that exist and makes none. Errors are lines,
+/// never raised.
 pub fn trim_folder(
     target: &Path,
     limits: &Limits,
@@ -537,7 +641,7 @@ pub fn trim_folder(
     let profiles = profile_dirs(target);
     let mut held = Vec::new();
     for p in &profiles {
-        match hold_cargo_locks(p) {
+        match hold_cargo_locks(p, delete) {
             Ok(locks) => held.extend(locks),
             Err(e) => return vec![format!("build trim: skipped {}: {e}", target.display())],
         }
@@ -555,15 +659,15 @@ pub fn trim_folder(
         out.extend(incremental_cap::lines(&r));
     }
     if let Some(keep) = limits.keep {
-        for profile in &profiles {
+        let plans = plan_outputs(&profiles, keep, fresh_since);
+        for (profile, plan) in profiles.iter().zip(&plans) {
             let label = profile
                 .strip_prefix(target)
                 .unwrap_or(profile)
                 .display()
                 .to_string();
-            let plan = plan_output(profile, keep, fresh_since);
             let done = delete.then(|| object_prune::delete_units(plan.removed_units()));
-            out.extend(output_lines(&plan, &label, done.as_ref()));
+            out.extend(output_lines(plan, &label, done.as_ref()));
         }
     }
     drop(held);
@@ -571,10 +675,15 @@ pub fn trim_folder(
 }
 
 /// Trims each of `targets` for real with the limits the environment sets, the gate's when `gate`,
-/// and prints what each trim did. `ci-job` runs this at its start and its end; at its end
-/// `fresh_since` is the run's start, so nothing the run wrote goes.
-pub fn apply(targets: &[PathBuf], gate: bool, fresh_since: Option<SystemTime>) {
+/// as they apply at `phase` ([`Limits::at`]), and prints what each trim did. `ci-job` runs this
+/// at its start and its end; at its end nothing the run wrote goes.
+pub fn apply(targets: &[PathBuf], gate: bool, phase: Phase) {
     let (limits, warnings) = limits_from_env(gate);
+    let limits = limits.at(phase);
+    let fresh_since = match phase {
+        Phase::Start => None,
+        Phase::End { since } => Some(since),
+    };
     for w in warnings {
         eprintln!("{w}");
     }
@@ -605,7 +714,8 @@ fn parse_args(args: &[String]) -> Result<(PathBuf, bool)> {
 
 /// `cargo xtask build-trim <build folder> [--delete]` run in the checkout `root`: prints what both
 /// limits would remove from one build folder, and removes it only with `--delete`. The gate's
-/// checkout uses the gate's saved-state limit.
+/// checkout uses the gate's saved-state limit, whatever folder it trims: the gate's build
+/// folders are trimmed from its checkout.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let (limits, warnings) = limits_from_env(crate::gate_checkout::is_gate(root));
     for w in warnings {

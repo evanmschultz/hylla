@@ -481,22 +481,24 @@ fn parse_args(args: &[String]) -> Result<Args> {
     })
 }
 
-/// Takes every cargo lock file in `profile`, making the ones that do not exist yet, so no build
-/// starts while units go, even one that would make its lock file first. A lock another process
-/// holds means a build is running: that refuses the whole run. The locks last as long as the
-/// returned files.
-pub(crate) fn hold_cargo_locks(profile: &Path) -> Result<Vec<fs::File>> {
+/// Takes every cargo lock file in `profile`. With `create`, the ones that do not exist yet are
+/// made, so no build starts while units go, even one that would make its lock file first; a dry
+/// run, which removes nothing, passes `false` and holds only the lock files that exist, so it
+/// leaves no file behind. A lock another process holds means a build is running: that refuses
+/// the whole run. The locks last as long as the returned files.
+pub(crate) fn hold_cargo_locks(profile: &Path, create: bool) -> Result<Vec<fs::File>> {
     let mut held = Vec::new();
     for name in LOCK_FILES {
         let path = profile.join(name);
         let opened = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(create)
             .truncate(false)
             .open(&path);
         let file = match opened {
             Ok(f) => f,
+            Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => bail!("{}", failed("open", &path, e)),
         };
         match file.try_lock() {
@@ -542,7 +544,7 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("object files: prune off (age limit 0)");
         return Ok(());
     };
-    let _locks = hold_cargo_locks(&profile)?;
+    let _locks = hold_cargo_locks(&profile, args.delete)?;
     let max_age = Duration::from_secs(hours.saturating_mul(3600));
     let plan = plan(&profile, max_age, SystemTime::now());
     for line in lines(&plan, hours) {
