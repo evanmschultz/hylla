@@ -16,4 +16,4 @@ constitution and your role's limits still apply.
 
 **handoff: what it holds.** Short lines with links, in this order: what you hold (lanes, branches, their state); what waits on the developer; the next steps; what is easy to forget. One line says that the MVP order and the KEEP GOING order stand. A long topic goes in a sub-card.
 
-**handoff: retro first.** Run the retro skill in bounded mode before you write the card, and link its card.
+**handoff: no retro.** Run no retro for a hand-off: a retro runs only when the developer asks for one.
