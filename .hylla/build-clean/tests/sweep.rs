@@ -137,7 +137,7 @@ fn sweep_judges_a_folder_by_its_name_before_a_marker_moved_in_from_another() {
     fx.wt_remove("nostatus-api");
     // release, which trusts the marker, refuses either name; sweep can clear it.
     assert!(matches!(
-        release(&fx.scratch(), &api, &fx.repo),
+        release(&fx.scratch(), &api, &fx.repo, &no_open_files),
         Err(Error::OwnedByOther { .. })
     ));
     let report = sweep(&fx.scratch(), &opts, &no_open_files).expect("sweep");
