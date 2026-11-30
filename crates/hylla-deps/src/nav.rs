@@ -27,13 +27,13 @@ use hylla_model::{
 use crate::manifest::{LockEdge, LockedDep};
 
 /// The `relation_kind` verb every materialized dep edge carries — a
-/// `DependsOn` edge MUST name its verb (SPEC §2.10; `Edge::validate` rejects a
+/// `DependsOn` edge MUST name its verb (`Edge::validate` rejects a
 /// verb-less `depends_on`), and it is the label the `trace-dependencies` skill
 /// filters `edge_kinds = ["depends_on"]` on.
 pub const DEPENDS_ON_KIND: &str = "depends_on";
 
-/// `<algo-name>@<semver>` stamped on every node/edge this module writes (SPEC
-/// §4.1), so a later change to the dep-nav materializer is distinguishable in
+/// `<algo-name>@<semver>` stamped on every node/edge this module writes, so a
+/// later change to the dep-nav materializer is distinguishable in
 /// provenance from an older run.
 const NAV_PROVENANCE: &str = concat!("hylla-deps@", env!("CARGO_PKG_VERSION"));
 
@@ -57,8 +57,8 @@ pub fn dep_package_id(
         .build()
 }
 
-/// What [`build_dependency_graph`] produced — every count real (SPEC §1.1.22
-/// NO SILENT CAPS). Serde-serializable so it folds into the ingest-layer
+/// What [`build_dependency_graph`] produced — every count real (no silent
+/// caps). Serde-serializable so it folds into the ingest-layer
 /// `IngestReport` (and its `--json` wire) verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DepGraphReport {
