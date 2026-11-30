@@ -28,12 +28,10 @@ you ("Talking").
   and the skills, from it. Edit the JSON, then run the install. Never edit a written file.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
   off. At every start, read the titles of the Memory column's cards and open the ones your work
-  touches. (The launcher will put those titles into the first prompt; this line goes then.)
-  Write a memory card rarely.
+  touches. Write a memory card rarely.
 - At every start, read the glossary on the board: card `glossary-2026-11-16` and the cards it
   links. Use its words. If it has no word for a thing you must name, ask the developer on your own
-  Q card. (The launcher will put the glossary's titles and summaries into the first prompt; this
-  line goes then.)
+  Q card.
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
@@ -113,6 +111,9 @@ Developer's order, 2026-11-15 and 2026-11-19.
   read, Opus for building, judging, refuting and synthesis. Size, complexity and risk decide. When
   unsure, go one step up. A session of another family picks the matching tier of its own family.
 - Try a workflow on a slice first. Keep it under 10 helpers unless the work is wider; then say why.
+- Every verifier read uses Claude Code's `/code-review` skill, in its workflows too. (His answer
+  to Skills 3 on card
+  q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
 - Say in the report which model each helper ran on. (His order on card
   find-agent-rules-and-workflows-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29; B to Rules 1 on card
   q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29.)
@@ -193,8 +194,8 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 ## Talking
 
-- Chat is three to five words plus a card's title and
-  column, unless the developer asks in chat.
+- Chat is one short line: a card's title and column and a few words. The board holds the rest.
+  Write more in chat only when the developer asks there.
 - One exception: if your connection to the board is lost, say so at once in chat, in one line that
   ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
   connection is back, put what you did meanwhile on the progress card. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
@@ -376,7 +377,7 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 # shared contributor rules
 
-Shared contributor authority, safety and communication. Task procedures belong in plan/build/review/test/FE/research-and-debate; Orch authority belongs in its constitution.
+Shared contributor authority, safety and communication. Task procedures belong in build/test/research-and-debate; Orch authority belongs in its constitution.
 
 Sources: approved map on 9aba3981; developer decisions on 31106d4e.
 

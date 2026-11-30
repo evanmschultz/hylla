@@ -26,7 +26,7 @@ If a card shows two categories or a column that does not fit its text, say so an
 3. Cards whose queue row is blocked on information, where the reporter has answered since the last triage notes.
 Let the decider pick. Every card is a titled link.
 
-**triage: gather context.** Read the whole card: text, comments, links, author, history. Read earlier triage notes so you do not re-ask. Find the queue row for the card, if it has one. Use the `plan` rule "establish current premises": newest rulings, then graphify, then current bytes. Use glossary terms. Then run two checks:
+**triage: gather context.** Read the whole card: text, comments, links, author, history. Read earlier triage notes so you do not re-ask. Find the queue row for the card, if it has one. Read the newest rulings, then graphify, then current bytes. Use glossary terms. Then run two checks:
 - Already built: search the code for the behaviour by concept, not by the card's words. Say where you looked. If it exists, the card is "will not be done: already built".
 - Rejected before: search the board, archived cards included, for an `OUT:` card on the same concept. Match by meaning: "night theme" matches `OUT: dark mode`.
 
