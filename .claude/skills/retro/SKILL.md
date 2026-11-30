@@ -44,7 +44,7 @@ constitution and your role's limits still apply.
 - Verifier rules in the verifier constitution are read during review, not implementation. Past about 1,000 lines, point to cards instead.
 - Reference knowledge lives on cards that rules point to. Look for an existing card before proposing a new one.
 - Skills hold procedures; only the skill's description is always in context.
-- Every change runs through orch after the developer's yes: a rule in `constitutions/hylla.json`, then the install; a skill in its own file under `.claude/skills`. Never edit a file the install writes.
+- Every change runs through orch after the developer's yes: a rule in `.hylla/constitutions.json`, then the install; a skill in its own file under `.claude/skills`. Never edit a file the install writes.
 
 Source for the tool-economy finding and the all-sessions retro: card progress-where-we-are-and-how-we-move-again-2026-11-19.
 

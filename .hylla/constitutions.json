@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "ac6bdf811b6f928b0f1b760eeb319cf0151586b56a4e137487718642236d93e0",
+  "digest": "e3f338c25291da2fc506631b2892f6c653ec711b571c33e0604f46178520f3ef",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -105,7 +105,7 @@
         {
           "id": "shared-keep-lasting-knowledge-on-the-board-not-in-agent-memory",
           "title": "shared: keep lasting knowledge on the board, not in agent memory",
-          "body": "Board constitutions, skills and work cards take priority over agent memory. A rule enters `constitutions/hylla.json` or AGENTS.md only with the developer's yes. Put each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.\n\nUse memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.",
+          "body": "Board constitutions, skills and work cards take priority over agent memory. A rule enters `.hylla/constitutions.json` or AGENTS.md only with the developer's yes. Put each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.\n\nUse memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.",
           "source": "card constitution-shared-board-over-memory"
         },
         {

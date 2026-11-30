@@ -24,8 +24,10 @@ playwright-report/
 /.playwright-mcp/
 
 # --- Local runtime state (Hylla) ---
-# All .hylla/ contents are local-only state, except the project tools contributors share.
+# .hylla/ is the folder a team shares; local things in it are ignored by default, and each shared
+# thing is named back in below.
 /.hylla/*
+!/.hylla/constitutions.json
 !/.hylla/launcher/
 !/.hylla/build-clean/
 !/.hylla/lane/
@@ -101,7 +103,7 @@ Thumbs.db
 .claude/tools/__pycache__/
 .claude/hooks/*.pyc
 .claude/agent-runs/
-# `cargo xtask constitution install` writes these from constitutions/hylla.json; it refuses any
+# `cargo xtask constitution install` writes these from .hylla/constitutions.json; it refuses any
 # target git does not ignore but AGENTS.md, so a skill added there needs its line here.
 # (.claude/constitution/ is already ignored by `.claude/*`.)
 .claude/skills/plan/

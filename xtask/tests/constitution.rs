@@ -22,7 +22,7 @@ const ORCH_RULE: &str = "orch-git";
 const SHARED_RULE: &str = "shared-board";
 const BUILD_RULE: &str = "build-lane";
 /// The marker lines, written out here so the test does not trust the binary's own constants.
-const BEGIN: &str = "<!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->";
+const BEGIN: &str = "<!-- constitution:shared:begin. Written by cargo xtask constitution install from .hylla/constitutions.json. Edit the JSON, never these lines. -->";
 const END: &str = "<!-- constitution:shared:end -->";
 /// Hand-written text around the markers: a CRLF line and no final newline, kept byte for byte.
 const AGENTS_BEFORE: &str = "# Agents\r\n\r\nHand-written rules before the shared ones.\n\n";
@@ -72,7 +72,7 @@ fn checkout() -> (tempfile::TempDir, PathBuf) {
         ".claude/constitution/\n.claude/skills/build/\n.claude/skills/test/\n",
     )
     .expect("gitignore");
-    fs::create_dir_all(root.join("constitutions")).expect("constitutions dir");
+    fs::create_dir_all(root.join(".hylla")).expect(".hylla dir");
     fs::write(root.join("AGENTS.md"), agents_text("\n\n")).expect("AGENTS.md");
     (dir, root)
 }
@@ -106,7 +106,7 @@ fn document() -> Value {
 
 fn write_doc(root: &Path, doc: &Value) {
     fs::write(
-        root.join("constitutions/hylla.json"),
+        root.join(".hylla/constitutions.json"),
         serde_json::to_string_pretty(doc).unwrap(),
     )
     .expect("write document");
@@ -201,7 +201,7 @@ fn sealed(root: &Path, doc: &Value) -> Value {
     write_doc(root, doc);
     let out = xtask(root, &["seal"], "", &[]);
     assert!(out.status.success(), "seal: {}", text(&out));
-    serde_json::from_str(&fs::read_to_string(root.join("constitutions/hylla.json")).unwrap())
+    serde_json::from_str(&fs::read_to_string(root.join(".hylla/constitutions.json")).unwrap())
         .unwrap()
 }
 
@@ -342,7 +342,7 @@ fn check_fails_when_the_marked_lines_differ_from_the_document() {
     let out = xtask(&root, &["check"], "", &[]);
     refused(
         &out,
-        "AGENTS.md: its marked lines differ from constitutions/hylla.json",
+        "AGENTS.md: its marked lines differ from .hylla/constitutions.json",
     );
     refused(&out, "cargo xtask constitution install");
     let (_d, root) = checkout();

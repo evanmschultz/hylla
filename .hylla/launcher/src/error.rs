@@ -235,7 +235,7 @@ pub enum LaunchError {
          --settings"
     )]
     NoRoleSettings { role: String, path: PathBuf },
-    #[error("no constitutions/hylla.json in {dir} or any folder above it; pass --source")]
+    #[error("no .hylla/constitutions.json in {dir} or any folder above it; pass --source")]
     NoSource { dir: PathBuf },
     #[error("{path} is refused: {why}")]
     PluginsDefault { path: PathBuf, why: String },

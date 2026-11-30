@@ -81,7 +81,7 @@
 //!              `prune [--dry-run]` removes the payloads and stamps no live commit reaches
 //!              (gate_run.rs)
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
-//!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
+//!              skills from .hylla/constitutions.json; `install` writes only on a typed `yes`, and
 //!              `hook` loads the role HYLLA_AGENT_TYPE names (XTASK_ROLE only when absent)
 //!   gate-proof [--docs-only] <commit>: one line on whether the commit may land: a changed-job
 //!              receipt for its exact tree on a base it holds, or with `--docs-only` only docs or
