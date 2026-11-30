@@ -14,12 +14,12 @@
 ```bash
 cargo xtask ci      # the local aggregate gate. Its steps and their order are `ci_steps()` in
                     #   xtask/src/main.rs — read them there, never from a list here.
-                    #   The last step is the size REPORT, which never fails (DL-401).
+                    #   The last step is the size REPORT, which never fails.
                     #   The push gate does not run it.
                     #   Coverage floor (70%) is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs).
                     #   This is the before-a-release run: the push recipe never runs
-                    #   coverage (DL-591). Scheduled coverage is owed, not running.
+                    #   coverage. Scheduled coverage is owed, not running.
 cargo xtask size    # the size report alone: hylla-cli built in release mode with LTO, its size
                     #   and the biggest growth by crate. It never fails. `cargo xtask ci` runs
                     #   it last; run it by itself when a stable or a release is built.
@@ -36,7 +36,7 @@ cargo xtask size    # the size report alone: hylla-cli built in release mode wit
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
-Machine-specific paths live in `.hylla/MACHINE.md` (untracked), never here.
+Machine-specific paths live in AGENTS.md "This Mac: build folders and heavy runs", never here.
 
 ## Remaining hooks and local tooling
 
@@ -46,7 +46,7 @@ Machine-specific paths live in `.hylla/MACHINE.md` (untracked), never here.
 - Read the current hook bytes and settings before relying on a hook. Local check ownership comes
   from `xtask/src/ci_job.rs` and the recipe, not a removed workflow or setup action.
 
-## Mutation testing (DL-581, DL-587) — never a gate
+## Mutation testing — never a gate
 
 - **Agents do not mutate code by hand to test a test.** They run these tools, on changed code only,
   in their own lane. One exception: where the tools cannot reach, a checker may inject a temporary
@@ -76,7 +76,7 @@ Machine-specific paths live in `.hylla/MACHINE.md` (untracked), never here.
   summary's "All files" row also counts reused results for files outside this run's `--mutate`
   list; judge each file by its own row.
 - Output (gitignored): `app/.stryker/report.html` and `report.json`.
-- Trial (DL-587 item 2), done: on `src/modules/editor/lib/eol.ts`, Stryker's initial run executed
+- Trial, done: on `src/modules/editor/lib/eol.ts`, Stryker's initial run executed
   258 tests, the same 258 that `vitest related src/modules/editor/lib/eol.ts --run` runs. A
   deliberately weak spec (one in-range case for a clamp) left all 4 boundary mutants surviving.
 - Known limit: TypeScript 7 has no JS API for Stryker's tsconfig rewrite. In-place mode skips the
@@ -147,15 +147,15 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
 - `--in-diff` tests only mutants that overlap the diff. `-p` narrows to the crates you changed.
 - **`--jobs 1` until the trial says otherwise.** cargo-mutants copies the tree once per job, but
   leaves `CARGO_TARGET_DIR` as it is, so parallel jobs would share one target dir and could
-  overwrite each other's test binaries. That is the DL-587 item 2 check still owed.
+  overwrite each other's test binaries. That check is still owed.
 - `--output` puts `mutants.out` under the scratch root, not in the source tree.
-- **Trial status: not yet trialled across the workspace.** DL-587 item 2 asks that it reads the
+- **Trial status: not yet trialled across the workspace.** The trial must show that it reads the
   whole workspace, that parallel jobs keep their test binaries apart, and that a known-weak test
   shows up. Until that trial passes, results are hints, not evidence.
 
 ## 2.1 Pre-push gate recipe
 
-**A GATE TESTS ONLY WHAT CHANGED (DL-440).**
+**A GATE TESTS ONLY WHAT CHANGED.**
 
 - Every gate, for a lane and for a push, runs only the tiers the changed files can affect.
 - A declared map from paths to tiers decides. A path the map does not know runs everything, so an
@@ -163,7 +163,7 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
 - A tier is skipped only by that map. The gate names every tier it skipped, and why.
 - A tier that reaches changed code through another layer still runs: a storage change runs the
   browser tier, because that tier's server sits on storage.
-- A docs-only change runs no test tier. A front-end-only change runs no cargo tests (DL-431 item 3).
+- A docs-only change runs no test tier. A front-end-only change runs no cargo tests.
 
 **ONE MAP, TWO LOCAL CHECKPOINTS.**
 
@@ -176,7 +176,7 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
 - `real-app` stays in the recipe because it drives the macOS desktop app.
 - To include deferred tiers in the recipe: `GATE_HEAVY=tauri-test,foundation` (or `all`).
   `GATE_RESULT: PASS` stays its only pass; it never replaces the changed-job receipt.
-- **A tree a passing gate already tested is not tested again (DL-676 item 4).** A passing run
+- **A tree a passing gate already tested is not tested again.** A passing run
   records the tiers it ran against HEAD's tree, in `<git common dir>/hylla-gate-stamps/<tree>.json`
   (`xtask/src/gate_stamp.rs`), so every worktree reads the same records. A later run on the SAME
   clean tree skips those tiers only when the resolved merge-base, tested package and vitest
@@ -186,7 +186,7 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   check runs this recipe, so when the lane reaches main with the same tree, the gate on main skips
   what the lane already passed. `GATE_NO_STAMPS=1` runs everything the map selects.
 
-**THE GATE TAKES THE WHOLE MACHINE; A RUN BESIDE IT IS CAPPED BY CONFIG (DL-771).** No caller
+**THE GATE TAKES THE WHOLE MACHINE; A RUN BESIDE IT IS CAPPED BY CONFIG.** No caller
 passes a thread or job count, and the recipe sets none.
 - **The gate's checkout is marked by hand:** an untracked, empty file `.hylla/gate-checkout` in
   `lanes/wt-batch3`. xtask reads it (`xtask/src/gate_checkout.rs`) for every nextest and vitest
@@ -236,7 +236,7 @@ passes a thread or job count, and the recipe sets none.
     when a config's `default` is not capped or its `gate` does not take every core.
 - Playwright keeps its own default.
 
-**A LOAD FLAKE IS RE-RUN, NEVER HIDDEN (DL-600 items 2-3, DL-602 items 1-2).**
+**A LOAD FLAKE IS RE-RUN, NEVER HIDDEN.**
 
 - A test that times out while the machine is loaded is re-run alone, by its exact id, twice. It
   counts only if both re-runs pass.
@@ -247,8 +247,8 @@ passes a thread or job count, and the recipe sets none.
   timeout to hide it.
 - Local `ci-job e2e` uses `webkit-1280x800`; `ci-job e2e-full` runs the full matrix.
   **Until release, a batch runs only the browser specs the gate map links to its changed paths;
-  shared code links to every spec (DL-732 item 3).** Unknown paths run everything.
-  Full browser and accessibility coverage remains required at release (DL-732).
+  shared code links to every spec.** Unknown paths run everything.
+  Full browser and accessibility coverage remains required at release.
   Scheduled full-matrix execution and failure reporting are owed, not running.
   A retry-only pass fails when the local producer sets `--fail-on-flaky-tests`
   (`E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is not a clean first pass.
@@ -319,7 +319,7 @@ passes a thread or job count, and the recipe sets none.
       refused connection) and for a poll that only the clock ended (`app/tests/real-app/webdriver.ts`).
     A wrong value after a stall is real: no report can tell it from a bug, so such a test is fixed
     to wait on what it checks.
-- The map narrows a spec-only change (DL-602 item 1). When every e2e cause is a top-level
+- The map narrows a spec-only change. When every e2e cause is a top-level
   `app/tests/e2e/*.spec.ts`, `ci-job changed` runs those specs and the settled-summary ledger spec.
   The ledger spec lists every spec file, so it always joins.
   - The specs run at desktop width, on both the WebKit and the Chromium desktop projects.
@@ -345,7 +345,7 @@ and runs only what it selects.
   what vitest reads to run those projects: `app/vite.config.ts`, `app/package.json`, the app's
   lock and workspace file, `app/tsconfig.json`, and the IPC shim the `desktop-link` project's
   plugin swaps in (`CONTRACT_CONFIG` in `xtask/src/ts_imports.rs`).
-- **The root lock and manifest (DL-676 item 5):** a root `Cargo.lock` change selects only the
+- **The root lock and manifest:** a root `Cargo.lock` change selects only the
   workspace members whose resolved dependencies changed, from the base's lock against the tree's
   (`xtask/src/cargo_delta.rs`). A changed `[workspace.dependencies]` entry selects the members that
   inherit it, and their dependents. Any other root `Cargo.toml` change (`[profile]`,
@@ -363,7 +363,7 @@ and runs only what it selects.
   partitions, which then run only the reached packages through a nextest filterset
   (`-E 'package(=a) | package(=b)'`). `doctests` take `-p` for the reached libraries.
   The app's vitest takes `vitest related` when only app code and tests changed.
-- **Coverage never runs on a push (DL-591 item 2):** it reruns every Rust test instrumented, so the
+- **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
   `the_push_gate_runs_the_rust_tests_once` holds the map to the no-repeat rule.
@@ -396,7 +396,7 @@ and runs only what it selects.
 `GATE_NAME=hylla-gate-lane-<job> GATE_BASE=main`. `cargo xtask gate-plan --base main` alone
 prints what the lane owes without running it.
 
-**LAND THROUGH A PULL REQUEST (DL-675).** Until release, run both local checkpoints on a clean,
+**LAND THROUGH A PULL REQUEST.** Until release, run both local checkpoints on a clean,
 committed tree against `origin/main`: this recipe until `GATE_RESULT: PASS`, then
 `cargo xtask ci-job changed --base origin/main`.
 - The recipe's PASS records its scope-and-tier stamp. `ci-job changed` writes its own, distinct
@@ -449,7 +449,7 @@ later steps run what earlier ones built there: `$GATE_XTASK` is the xtask the pl
 e2e setup builds its binaries into it. A step without it builds again, cold, in the checkout's own
 build folder. Prefix `PATH` so rustc/llvm-cov/
 llvm-profdata come from ONE matched rustup toolchain. **`GATE_TARGET` is ONE STANDING PATH,
-REUSED — never `mktemp -d` (DL-167).** Reclaim the coverage dir explicitly with
+REUSED — never `mktemp -d`.** Reclaim the coverage dir explicitly with
 `cargo llvm-cov clean --workspace`; cargo-llvm-cov cleans only pre-run and never reclaims after itself.
 
 **⚠ THE GATE MUST FAIL LOUD. `GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never end a step
@@ -470,9 +470,9 @@ gate_fail() { printf 'GATE_RESULT: FAIL (%s)\n' "$1"; exit 1; }
 # The recipe sets no thread or job count. The checkout's cargo config decides cargo's: no cap in the
 # gate's checkout, half the cores in a lane. Where `.hylla/gate-checkout` exists, the plan's
 # GATE_NEXTEST_PROFILE names nextest's whole-machine `gate` profile and xtask's vitest steps pass
-# every core; anywhere else both keep their config's cap (DL-771).
+# every core; anywhere else both keep their config's cap.
 export PATH="$HOME/.cargo/bin:$PATH"
-# The declared scratch root (DL-350 item 1), by the rule `xtask/src/scratch.rs` applies: an
+# The declared scratch root, by the rule `xtask/src/scratch.rs` applies: an
 # absolute, existing dir other than `/`, holding a regular file (not a
 # link) `.hylla-scratch-root` that names the dir's real path. A moved or copied marker marks
 # nothing, so a build never lands on a disk no one declared.
@@ -486,7 +486,7 @@ GATE_MARKER="$GATE_ROOT/.hylla-scratch-root"
 # The build dirs. A push uses the three standing `hylla-gate` dirs. A lane sets
 # GATE_NAME=hylla-gate-lane-<job>, so it builds in dirs of its own.
 GATE_NAME="${GATE_NAME:-hylla-gate}"
-export GATE_TARGET="$GATE_ROOT/$GATE_NAME"   # STANDING + REUSED. Never mktemp -d — DL-167.
+export GATE_TARGET="$GATE_ROOT/$GATE_NAME"   # STANDING + REUSED. Never mktemp -d.
 GATE_TAURI="$GATE_ROOT/$GATE_NAME-tauri"
 GATE_MOBILE="$GATE_ROOT/$GATE_NAME-mobile"
 # CARGO_INCREMENTAL=0: a gate dir runs full-workspace suites where almost nothing is reused, so
@@ -509,7 +509,7 @@ export FILE_MODES_TEST_REQUIRED=1
 mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""
-# This run's load-flake ledger (DL-600 items 2-3). The vitest, real-app and e2e steps re-run a test
+# This run's load-flake ledger. The vitest, real-app and e2e steps re-run a test
 # that only timed out alone, twice (`cargo xtask gate-flakes`); each one that passed both is
 # written here, and the verdict and the stamp name it.
 GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
@@ -518,12 +518,12 @@ GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
 GATE_XTASK="$GATE_TARGET/debug/xtask"
 step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$s: start" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's start"; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; "$GATE_XTASK" gate-flakes load "$s: end" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's end"; }
 
-# THE DL-440 MAP decides every tier below (`cargo xtask gate-plan`, above). It prints each
+# THE GATE MAP decides every tier below (`cargo xtask gate-plan`, above). It prints each
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails
 # or stops short fails the gate before anything runs.
 # Deferred heavy tiers run in the distinct local ci-job changed checkpoint;
 # GATE_HEAVY=<tier,...|all> runs them here as well. A tier a passing gate already
-# ran on this exact clean tree is skipped and names its stamp (DL-676 item 4); GATE_NO_STAMPS=1 runs
+# ran on this exact clean tree is skipped and names its stamp; GATE_NO_STAMPS=1 runs
 # it anyway.
 GATE_PLAN="$(env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --shell ${GATE_BASE:+--base "$GATE_BASE"} ${GATE_HEAVY:+--heavy "$GATE_HEAVY"} ${GATE_NO_STAMPS:+--no-stamps})" || { echo "GATE_RESULT: FAIL (no plan)"; exit 1; }
 eval "$GATE_PLAN"
@@ -577,13 +577,13 @@ if runs doctests; then
   step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
   step rustdoc env CARGO_TARGET_DIR="$GATE_TARGET" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --all-features --no-deps "${GATE_DOC_SCOPE[@]}"
 fi
-# The plan always skips coverage (DL-591): `cargo xtask ci` runs it; the schedule is owed.
+# The plan always skips coverage: `cargo xtask ci` runs it; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 # No size step: the release-mode LTO build of hylla-cli only reports its size and never fails.
 # It runs at release time, by itself or last in `cargo xtask ci` (Check commands above).
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
-# until the founding behaviours exist (DL-348 item 10). This step is its gate — a listed test that
+# until the founding behaviours exist. This step is its gate — a listed test that
 # passes, or an unlisted one that fails, is red. Needs the declared language servers on PATH.
 runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 
@@ -615,7 +615,7 @@ if runs mobile-clippy; then
 fi
 runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo nextest run --locked \
   "${GATE_NEXTEST_PROFILE[@]}" --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
-# THE REAL-APP FILES TIER (DL-435 item 4): the front end's boundary fakes (`FakeDisk`,
+# THE REAL-APP FILES TIER: the front end's boundary fakes (`FakeDisk`,
 # `FakeAttachments`) checked call for call against the real desktop, and a real AppKit mouse
 # drag. `real_app_files` starts the app IN THE BACKGROUND on a throwaway home and data dir and
 # runs `app/tests/real-app/{explorer,attachments,markup}.test.ts` on it; a skipped spec fails it.
@@ -704,7 +704,7 @@ if runs real-app; then
     -E 'test(=the_app_host_serves_the_board_gate_and_channel)' --no-fail-fast
 fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its
-# devserver sits on hylla-fe-api, so a change reaching that crate runs it (DL-440 item 4).
+# devserver sits on hylla-fe-api, so a change reaching that crate runs it.
 if runs e2e; then
   # Caller-supplied binaries cannot prove the backend of this head.
   if [ -n "${HYLLA_E2E_PREBUILT_DIR:-}" ]; then
@@ -736,10 +736,10 @@ fi
 runs tree-leaks && step tree-leaks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tree-leaks
 
 [ -n "$GATE_SKIPS" ] && printf 'GATE_SKIPPED:%b\n' "$GATE_SKIPS"
-# A PASS records the tiers it ran against the clean tree it started on (DL-676 item 4), and that
+# A PASS records the tiers it ran against the clean tree it started on, and that
 # record is one of the two proofs a pull request needs before it opens. A tree that moved during the
 # run fails the gate: its tests read bytes no tree id names. A run that started with changes records
-# nothing and says so. The record and the verdict both name every load flake re-run (DL-600).
+# nothing and says so. The record and the verdict both name every load flake re-run.
 GATE_FLAKE_NOTE="$(env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes note --run "$GATE_FLAKES")" \
   || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load-flake ledger in $GATE_FLAKES"
 [ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN" --scope "$GATE_STAMP_SCOPE" --head "$GATE_HEAD" --flakes "$GATE_FLAKES"
@@ -784,8 +784,8 @@ of the ingest root alone, so a workspace member would seed a copy whose manifest
 workspace supplies (`seed_fixture_repo`, `crates/hylla-fe-api/src/bin/devserver.rs`).
 `search.spec.ts` and `graph-scale.spec.ts` measure against `hylla@main` and therefore
 SKIP, naming the absent scope and what is served (`skipUnlessDogfoodCorpus`,
-`app/tests/e2e/corpus-scope.ts`), unless the devserver is run with `--db` on the DL-104 fixture
-(`docs/fixtures/FE3B_E4C0_FIXTURE.json`) and reused. **Those two specs guard nothing in a default
+`app/tests/e2e/corpus-scope.ts`), unless the devserver is run with `--db` on the fixture
+`docs/fixtures/FE3B_E4C0_FIXTURE.json` and reused. **Those two specs guard nothing in a default
 run; a green `step e2e` is not evidence for FE2 search or FE3b scale.** An unreachable or erroring
 backend THROWS there rather than skipping — a dead backend must never launder into a pass.
 **THE SEED IS ONE ARTIFACT, AND THE CORPUS IS SHARED AND MUTABLE — a spec that needs a second
@@ -828,7 +828,7 @@ complete. Local checks remain required as selected by the map and the two-checkp
 
 Local properties that need care:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
-  duplicated dependency fails it (DL-401 item 2). `cargo xtask ci` runs the same pair as
+  duplicated dependency fails it. `cargo xtask ci` runs the same pair as
   `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.1` and installed with
   `cargo install --locked`.
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
@@ -844,7 +844,7 @@ Local properties that need care:
   because the script indirection has masked an exit status and this job's whole value is that a
   non-zero status reaches the local verdict.** The `src` project is there because nothing else
   reaches it: `test:e2e` checks only the e2e project, so a `src` module no spec imports is
-  type-checked by no other step (DL-335).
+  type-checked by no other step.
 - `frontend-unit`: each vitest project runs independently, so a red project cannot hide the other's
   verdict. With no shard variable, `ci-job frontend-unit` runs everything unsharded.
   - Under `ci-job changed`, each project runs what the map's plan says for it: nothing, the
@@ -900,8 +900,8 @@ host is a NAMED SKIP.
     nothing. `changed` refuses a dirty tree before any job runs.
   - The receipt is written only when every selected job PASSED or was REUSED on this exact key.
     Its `passed_by` list names, for each job, the run that passed it.
-**THE CONTAINER RUN IN THE PRE-PUSH HOOK IS RETIRED (DL-440 item 3).** So the orchestrator pushes
-the batch branch with `--no-verify` after both local checkpoints pass (DL-436 item 2); main is
+**THE CONTAINER RUN IN THE PRE-PUSH HOOK IS RETIRED.** So the orchestrator pushes
+the batch branch with `--no-verify` after both local checkpoints pass; main is
 reached only by merging that pull request. Whether the hook is still
 in the tree is state: read `.githooks/` and `xtask/src/`.
 Process records live on the board, not in the tree; do not add a records tier.
@@ -921,11 +921,11 @@ the push recipe does not. They guard `docs/constitution/architecture.md`, `pream
 `--error-on-warnings` is deliberately NOT set: it would go red immediately and diverge from
 `app/package.json`'s `lint` script, which the CI step matches byte for byte. **A rule the ban depends
 on is therefore promoted to `error` BY NAME** — `suspicious/noExplicitAny` and `suspicious/noTsIgnore`
-both are (DL-335); a rule left at `warn` enforces nothing.
+both are; a rule left at `warn` enforces nothing.
 **(2) `vcs.useIgnoreFile` STILL SUBTRACTS GITIGNORED FILES FROM "`.`".** `app/biome.json`'s
 `files.includes` carries NO directory exclusion — `src/components/ui/**` and
 `src/components/ai-elements/**` are linted like everything else, because an error-level rule aimed
-away from the only file that violates it checks ZERO files and reports green (DL-335). Vendored
+away from the only file that violates it checks ZERO files and reports green. Vendored
 shadcn and ai-elements files are therefore in scope; a violation in one is fixed by a typed wrapper
 in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regeneration discards.
 **THE PUSH RECIPE RUNS `frontend-static` AND THE VITEST PROJECTS ITSELF**, `frontend-static` by
@@ -946,7 +946,7 @@ a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, becaus
 setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
-affected non-Rust gates; orchestrator commits; brings the board up to date; then pushes (standing-authorized; `--no-verify` until MVP, DL-436)
+affected non-Rust gates; orchestrator commits; brings the board up to date; then pushes (standing-authorized; `--no-verify` until MVP)
 and binds both local proofs to the exact SHA. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage**.
 
