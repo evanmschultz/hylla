@@ -19,7 +19,7 @@
 //!
 //! Elsewhere the daemon is started plainly through the same spawn.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -87,9 +87,7 @@ impl DaemonCommand {
     #[must_use]
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         let key = key.as_ref();
-        let env = self
-            .env
-            .get_or_insert_with(|| std::env::vars_os().collect());
+        let env = self.env.get_or_insert_with(parent_env);
         // The daemon reads the first entry for a key, so a key holds one.
         env.retain(|(k, _)| k != key);
         env.push((key.to_owned(), value.as_ref().to_owned()));
@@ -111,15 +109,15 @@ impl DaemonCommand {
             .chain(&self.args)
             .map(|a| c_string(a.as_bytes()))
             .collect::<io::Result<_>>()?;
-        let env: Vec<CString> = match &self.env {
-            Some(env) => env
-                .iter()
-                .map(|(k, v)| env_entry(k, v))
-                .collect::<io::Result<_>>()?,
-            None => std::env::vars_os()
-                .map(|(k, v)| env_entry(&k, &v))
-                .collect::<io::Result<_>>()?,
-        };
+        let env: Option<Vec<CString>> = self
+            .env
+            .as_ref()
+            .map(|env| {
+                env.iter()
+                    .map(|(k, v)| env_entry(k, v))
+                    .collect::<io::Result<_>>()
+            })
+            .transpose()?;
         // Each placed descriptor first moves above every number a placement
         // targets, so no placement overwrites another's source in the child.
         let floor = self
@@ -135,14 +133,14 @@ impl DaemonCommand {
         #[cfg(target_os = "macos")]
         {
             disclaimed_or_plain(
-                Spawn::new(&argv, &env, &placed)?.disclaim(),
+                Spawn::new(&argv, env.as_deref(), &placed)?.disclaim(),
                 Spawn::run,
-                || Spawn::new(&argv, &env, &placed)?.run(),
+                || Spawn::new(&argv, env.as_deref(), &placed)?.run(),
             )
         }
         #[cfg(not(target_os = "macos"))]
         {
-            Spawn::new(&argv, &env, &placed)?
+            Spawn::new(&argv, env.as_deref(), &placed)?
                 .run()
                 .map(|pid| DaemonChild::new(pid, None))
         }
@@ -267,6 +265,68 @@ fn above(fd: &OwnedFd, floor: RawFd) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
+/// This process's environment block: the C library's null-terminated array
+/// of `KEY=value` strings, which the daemon inherits when given no
+/// environment of its own.
+fn parent_environ() -> *const *mut libc::c_char {
+    #[cfg(target_os = "macos")]
+    {
+        // A macOS library cannot link `environ` by name; libSystem hands out
+        // its address instead.
+        unsafe extern "C" {
+            fn _NSGetEnviron() -> *mut *mut *mut libc::c_char;
+        }
+        // SAFETY: the call takes nothing and returns the address of
+        // libSystem's `environ`, which lives as long as the process; the read
+        // races only a `setenv`, which `std::env::set_var` makes `unsafe`.
+        unsafe { (*_NSGetEnviron()).cast_const() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[allow(non_upper_case_globals)]
+        unsafe extern "C" {
+            static environ: *mut *mut libc::c_char;
+        }
+        // SAFETY: reads the C library's own pointer; the read races only a
+        // `setenv`, which `std::env::set_var` makes `unsafe`.
+        unsafe { environ.cast_const() }
+    }
+}
+
+/// This process's environment as pairs, read from [`parent_environ`].
+fn parent_env() -> Vec<(OsString, OsString)> {
+    let mut pairs = Vec::new();
+    let mut slot = parent_environ();
+    if slot.is_null() {
+        return pairs;
+    }
+    loop {
+        // SAFETY: `slot` lies within the null-terminated array, since every
+        // slot before it was non-null.
+        let entry = unsafe { *slot };
+        if entry.is_null() {
+            return pairs;
+        }
+        // SAFETY: a non-null slot names a NUL-terminated string.
+        let bytes = unsafe { CStr::from_ptr(entry) }.to_bytes();
+        pairs.extend(env_pair(bytes));
+        // SAFETY: this slot was non-null, so the next one is still in the
+        // array.
+        slot = unsafe { slot.add(1) };
+    }
+}
+
+/// `KEY=value` split as `std::env::vars_os` splits it: the key is non-empty
+/// and ends at the first `=` after its first byte; an entry with no such
+/// `=` is no variable.
+fn env_pair(entry: &[u8]) -> Option<(OsString, OsString)> {
+    let at = entry.get(1..)?.iter().position(|&b| b == b'=')? + 1;
+    Some((
+        OsStr::from_bytes(&entry[..at]).to_owned(),
+        OsStr::from_bytes(&entry[at + 1..]).to_owned(),
+    ))
+}
+
 fn env_entry(key: &OsStr, value: &OsStr) -> io::Result<CString> {
     let mut entry = key.as_bytes().to_vec();
     entry.push(b'=');
@@ -285,19 +345,19 @@ fn c_string(bytes: &[u8]) -> io::Result<CString> {
 
 /// A `posix_spawn` ready to run: the attributes and file actions, owned and
 /// destroyed once, and the null-terminated arrays that point into strings the
-/// caller keeps alive.
+/// caller keeps alive; no environment array means this process's own block.
 struct Spawn<'a> {
     attr: libc::posix_spawnattr_t,
     actions: libc::posix_spawn_file_actions_t,
     path: &'a CString,
     argv: Vec<*mut libc::c_char>,
-    envp: Vec<*mut libc::c_char>,
+    envp: Option<Vec<*mut libc::c_char>>,
 }
 
 impl<'a> Spawn<'a> {
     fn new(
         argv: &'a [CString],
-        env: &'a [CString],
+        env: Option<&'a [CString]>,
         placed: &[(OwnedFd, RawFd)],
     ) -> io::Result<Self> {
         let ptrs = |v: &[CString]| {
@@ -326,7 +386,7 @@ impl<'a> Spawn<'a> {
             actions,
             path,
             argv: ptrs(argv),
-            envp: ptrs(env),
+            envp: env.map(ptrs),
         };
         let flags = libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF;
         // Only the descriptors the file actions below name reach the daemon.
@@ -405,9 +465,14 @@ impl<'a> Spawn<'a> {
 
     fn run(&self) -> io::Result<libc::pid_t> {
         let mut pid: libc::pid_t = 0;
+        let envp = self
+            .envp
+            .as_ref()
+            .map_or_else(parent_environ, |envp| envp.as_ptr());
         // SAFETY: every pointer names a NUL-terminated string or a
-        // null-terminated array of them that the caller keeps alive, or an
-        // attribute or file action object this value owns.
+        // null-terminated array of them that the caller keeps alive or the C
+        // library holds, or an attribute or file action object this value
+        // owns.
         let rc = unsafe {
             libc::posix_spawn(
                 &mut pid,
@@ -415,7 +480,7 @@ impl<'a> Spawn<'a> {
                 &self.actions,
                 &self.attr,
                 self.argv.as_ptr(),
-                self.envp.as_ptr(),
+                envp,
             )
         };
         check(rc).map(|()| pid)
@@ -589,6 +654,13 @@ mod tests {
             .map(|(_, v)| v)
             .collect();
         assert_eq!(values, [&OsString::from("hylla-new")]);
+    }
+
+    /// The environment block reads as the same pairs std reads.
+    #[test]
+    fn the_parent_environment_reads_as_std_reads_it() {
+        let std_pairs: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        assert_eq!(parent_env(), std_pairs);
     }
 
     /// A program that does not exist is one failed start: no plain retry.
