@@ -380,18 +380,46 @@ export const PHONE_SHEET_SHARE = 0.45;
 /** The share the pinned info box covers: the lower half. */
 export const PHONE_PINNED_SHARE = 0.5;
 
-/** The phone's info box as it is shown: pinned or a sheet, and its height in
- * pixels. */
+/** The phone's info box as it is shown: pinned or a sheet, and its top edge
+ * in viewport pixels while it is mounted. A null top is the box at its
+ * largest share: the pinned box's, or the sheet's cap. */
 export interface ShownBox {
   readonly pinned: boolean;
-  readonly height: number;
+  readonly top: number | null;
+}
+
+/** The sheet at its cap: what a camera move aims above when no sheet was
+ * mounted before it, so one move holds however tall the sheet grows. */
+export const SHEET_AT_CAP: ShownBox = { pinned: false, top: null };
+
+/**
+ * Whether the node's info box is shown: NodeDetailPanel renders for every
+ * selection. The panel renders by it and the legend hides by it.
+ */
+export function detailPanelShown(
+  selection: string | null,
+): selection is string {
+  return selection !== null;
 }
 
 /**
- * The phone's canvas as the shown info box covers it: the pinned box its
- * share, a sheet its own height up to {@link PHONE_SHEET_SHARE}, no box
- * nothing. `canvas.bottom` and `viewportHeight` are in viewport pixels. Null
- * for a canvas with no height.
+ * The box a camera move on a selection aims above: the mounted box as it is
+ * measured when the panel was already shown before this selection, else the
+ * sheet at its cap. A sheet that just mounted is still loading and short, and
+ * grows once the node's detail arrives.
+ */
+export function aimedBox(
+  mounted: ShownBox | null,
+  shownBefore: boolean,
+): ShownBox {
+  return shownBefore && mounted !== null ? mounted : SHEET_AT_CAP;
+}
+
+/**
+ * The phone's canvas as the shown info box covers it: from the mounted box's
+ * top edge, or with no top from the pinned box's share or the sheet's cap; no
+ * box covers nothing. `canvas.bottom`, `viewportHeight` and the box's top are
+ * in viewport pixels. Null above phone width or for a canvas with no height.
  */
 export function sheetViewFor(
   canvas: {
@@ -401,14 +429,15 @@ export function sheetViewFor(
   },
   viewportHeight: number,
   box: ShownBox | null,
+  phone: boolean,
 ): SheetView | null {
-  if (!(canvas.height > 0)) return null;
+  if (!phone || !(canvas.height > 0)) return null;
   let covered = 0;
-  if (box !== null && box.height > 0) {
-    const top = box.pinned
-      ? viewportHeight * (1 - PHONE_PINNED_SHARE)
-      : viewportHeight -
-        Math.min(box.height, viewportHeight * PHONE_SHEET_SHARE);
+  if (box !== null) {
+    const top =
+      box.top ??
+      viewportHeight *
+        (1 - (box.pinned ? PHONE_PINNED_SHARE : PHONE_SHEET_SHARE));
     covered = Math.min(Math.max(canvas.bottom - top, 0), canvas.height);
   }
   return {
@@ -421,8 +450,9 @@ export function sheetViewFor(
 /**
  * Whether the phone's camera checks the selection against the sheet now, and
  * the selection it has then checked. A selection counts as checked only once
- * its node is drawn, so a node a fold hid is checked when it opens; a pin or a
- * deselect clears it, so the same node is checked again afterwards.
+ * its node is drawn, so a node a fold hid is checked when it opens; a pin, a
+ * deselect or a selection that is not drawn clears it, so the same node is
+ * checked again afterwards.
  */
 export function sheetCheck(
   checked: string | null,
@@ -431,8 +461,26 @@ export function sheetCheck(
   drawn: boolean,
 ): { readonly checked: string | null; readonly run: boolean } {
   if (pinned || selection === null) return { checked: null, run: false };
-  if (checked === selection || !drawn) return { checked, run: false };
+  if (checked === selection) return { checked, run: false };
+  if (!drawn) return { checked: null, run: false };
   return { checked: selection, run: true };
+}
+
+/**
+ * The selection the phone's camera counts as checked once the user pans or
+ * zooms: the one shown then, so nothing moves the camera back afterwards.
+ */
+export function sheetUserMoved(selection: string | null): string | null {
+  return selection;
+}
+
+/**
+ * How long a selection's check against the sheet waits: for the rest of a
+ * zoom-changing glide that still runs, from its end time, else not at all. A
+ * pan keeps the zoom, so a check never waits for one.
+ */
+export function sheetCheckDelay(now: number, zoomGlideEnd: number): number {
+  return Math.max(zoomGlideEnd - now, 0);
 }
 
 /** How near, in pixels, a selected node may come to the sheet's top edge or
@@ -472,4 +520,18 @@ export function sheetPan(
   const tx = within(x, SHEET_MARGIN_PX, view.width - SHEET_MARGIN_PX);
   const ty = within(y, SHEET_MARGIN_PX, top - SHEET_MARGIN_PX);
   return { dx: tx - x, dy: ty - y, ms: motionMs(glideMs) };
+}
+
+/**
+ * The screen point a focus puts its node at: the canvas's centre, or on the
+ * phone, when the centre lies under the info sheet, the least pan above it
+ * ({@link sheetPan}).
+ */
+export function focusTarget(
+  canvas: { readonly width: number; readonly height: number },
+  view: SheetView | null,
+): { readonly x: number; readonly y: number } {
+  const centre = { x: canvas.width / 2, y: canvas.height / 2 };
+  const pan = view === null ? null : sheetPan(centre, view, 0);
+  return pan === null ? centre : { x: centre.x + pan.dx, y: centre.y + pan.dy };
 }

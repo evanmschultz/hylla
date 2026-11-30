@@ -36,19 +36,25 @@ import {
 } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
 import {
+  aimedBox,
   clickBackground,
   clickNode,
+  detailPanelShown,
   type FrameView,
   fitPadding,
   fitTarget,
+  focusTarget,
   type GraphKey,
   isComposingKey,
   type PinReach,
   type SheetView,
+  type ShownBox,
   type Stage,
   type StageNav,
   sheetCheck,
+  sheetCheckDelay,
   sheetPan,
+  sheetUserMoved,
   sheetViewFor,
   stageKey,
 } from "./stage";
@@ -234,10 +240,10 @@ export interface GraphCanvasProps {
   onReady: () => void;
   /** The fixture preview keeps ancillary panels closed without changing product defaults. */
   inspectionComparison?: boolean;
-  /** The node's info box while it is mounted: below `md` it covers the lower
-   * part of the screen, so the camera keeps the selection clear of it and the
-   * legend hides under it. */
-  sheet?: HTMLElement | null;
+  /** The node's info box, set while it is mounted: below `md` it covers the
+   * lower part of the screen, so the camera keeps the selection clear of it.
+   * A ref object, so the camera measures a box mounted in the same commit. */
+  sheet?: React.RefObject<HTMLElement | null>;
 }
 
 function loadProjection(cosmos: Graph, input: CosmosInput): void {
@@ -339,7 +345,7 @@ function resolveCss(css: string): ColorRgba | null {
 function fitDrawn(
   cosmos: Graph,
   host: HTMLElement,
-  sheet: HTMLElement | null,
+  sheet: ShownBox | null,
   input: CosmosInput,
   positions: ArrayLike<number>,
   durationMs: number,
@@ -376,25 +382,31 @@ function fitDrawn(
   );
 }
 
+/** The info box as it is measured now, or null while it is not mounted. */
+function mountedBox(
+  sheet: React.RefObject<HTMLElement | null> | undefined,
+): ShownBox | null {
+  const element = sheet?.current ?? null;
+  if (element === null) return null;
+  return {
+    pinned: element.dataset.pinned === "true",
+    top: element.getBoundingClientRect().top,
+  };
+}
+
 /**
- * The phone's canvas as the info box that is shown covers it ({@link
- * sheetViewFor}); `sheet` is the box while it is mounted. Null above phone
- * width.
+ * The phone's canvas as info box `box` covers it ({@link sheetViewFor}).
+ * Null above phone width.
  */
 function sheetViewOf(
   host: HTMLElement,
-  sheet: HTMLElement | null,
+  box: ShownBox | null,
 ): SheetView | null {
-  if (!window.matchMedia(PHONE_QUERY).matches) return null;
   return sheetViewFor(
     host.getBoundingClientRect(),
     window.innerHeight,
-    sheet === null
-      ? null
-      : {
-          pinned: sheet.dataset.pinned === "true",
-          height: sheet.getBoundingClientRect().height,
-        },
+    box,
+    window.matchMedia(PHONE_QUERY).matches,
   );
 }
 
@@ -434,31 +446,27 @@ function centreWithOffset(
 
 /**
  * A focus: point `index` to the canvas's centre at zoom `scale`. At phone
- * width a centre under the info sheet ends the least pan above it instead
- * ({@link sheetPan}), in the same glide.
+ * width a centre under info box `box` ends the least pan above it instead
+ * ({@link focusTarget}), in the same glide.
  */
 function focusPoint(
   cosmos: Graph,
   host: HTMLElement | null,
-  sheetBox: HTMLElement | null,
+  box: ShownBox | null,
   index: number,
   scale: number,
   durationMs: number,
 ): void {
-  const sheet = host === null ? null : sheetViewOf(host, sheetBox);
-  const pan =
-    sheet === null
-      ? null
-      : sheetPan(
-          { x: sheet.width / 2, y: sheet.height / 2 },
-          sheet,
-          durationMs,
-        );
-  if (pan === null) {
+  const sheet = host === null ? null : sheetViewOf(host, box);
+  const target = sheet === null ? null : focusTarget(sheet, sheet);
+  const dx = sheet === null || target === null ? 0 : target.x - sheet.width / 2;
+  const dy =
+    sheet === null || target === null ? 0 : target.y - sheet.height / 2;
+  if (dx === 0 && dy === 0) {
     cosmos.zoomToPointByIndex(index, durationMs, scale, true, false);
     return;
   }
-  centreWithOffset(cosmos, index, scale, pan.dx, pan.dy, pan.ms);
+  centreWithOffset(cosmos, index, scale, dx, dy, durationMs);
 }
 
 /**
@@ -468,11 +476,11 @@ function focusPoint(
 function panAboveSheet(
   cosmos: Graph,
   host: HTMLElement,
-  sheetBox: HTMLElement | null,
+  box: ShownBox | null,
   index: number,
   durationMs: number,
 ): void {
-  const sheet = sheetViewOf(host, sheetBox);
+  const sheet = sheetViewOf(host, box);
   if (sheet === null) return;
   const positions = cosmos.getPointPositions();
   const [x, y] = cosmos.spaceToScreenPosition([
@@ -526,7 +534,7 @@ export function GraphCanvas({
   selectedFold,
   onReady,
   inspectionComparison = false,
-  sheet = null,
+  sheet,
 }: GraphCanvasProps): React.ReactElement {
   const comparison =
     inspectionComparison &&
@@ -550,6 +558,14 @@ export function GraphCanvas({
   const framedPinRef = useRef<string | null>(null);
   /** The unpinned selection the phone's camera last kept clear of the sheet. */
   const sheetCheckedRef = useRef<string | null>(null);
+  /** The selection the last selection effect saw: the info box was shown
+   * before a new selection exactly when this one was not null. */
+  const shownSelectionRef = useRef<string | null>(null);
+  /** A selection's check that waits for the rest of a zoom glide. */
+  const sheetTimerRef = useRef<number | null>(null);
+  /** When the last zoom-changing glide the canvas started ends, in
+   * `performance.now()` time. */
+  const zoomGlideEndRef = useRef(0);
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
   /** A node a pick from outside already brought into view. */
@@ -722,17 +738,19 @@ export function GraphCanvas({
         const currentInput = inputRef.current;
         // Under a pin this frames the chain, so a layout run after a refetch
         // never undoes the pin's frame.
-        if (host !== null && currentInput !== null)
+        if (host !== null && currentInput !== null) {
           fitDrawn(
             cosmos,
             host,
-            sheetRef.current,
+            mountedBox(sheetRef.current),
             currentInput,
             cosmos.getPointPositions(),
             FIT_DURATION_MS,
             // Both preview inspectors leave the same central chain visible.
             comparison ? 0.36 : FIT_PADDING,
           );
+          zoomGlideEndRef.current = performance.now() + FIT_DURATION_MS;
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -819,6 +837,18 @@ export function GraphCanvas({
     const background = resolveCss(
       window.getComputedStyle(host).backgroundColor,
     );
+    // Once the user pans or zooms, the camera is theirs: a selection's check
+    // that still waits is dropped and the glide it waited for is over.
+    const stopSheetWait = (): void => {
+      if (sheetTimerRef.current !== null) {
+        window.clearTimeout(sheetTimerRef.current);
+        sheetTimerRef.current = null;
+      }
+      zoomGlideEndRef.current = 0;
+      sheetCheckedRef.current = sheetUserMoved(
+        useGraphStore.getState().selection,
+      );
+    };
     try {
       cosmos = new Graph(host, {
         ...(background === null ? {} : { backgroundColor: background }),
@@ -848,6 +878,7 @@ export function GraphCanvas({
         },
         onZoomStart: (_event, userDriven) => {
           zoomStartLevelRef.current = cosmos.getZoomLevel();
+          if (userDriven) stopSheetWait();
           const probe = probeRef.current;
           if (!probe || !userDriven) return;
           if (probe.startedAt === null) probe.startedAt = performance.now();
@@ -923,6 +954,11 @@ export function GraphCanvas({
     host.addEventListener("dblclick", preventNativeDoubleClick, {
       capture: true,
     });
+    host.addEventListener("pointerdown", stopSheetWait, { capture: true });
+    host.addEventListener("wheel", stopSheetWait, {
+      capture: true,
+      passive: true,
+    });
 
     const removeZoomCeiling = installZoomCeiling(host, () =>
       cosmos.getZoomLevel(),
@@ -941,12 +977,13 @@ export function GraphCanvas({
         fitDrawn(
           cosmos,
           host,
-          sheetRef.current,
+          mountedBox(sheetRef.current),
           currentInput,
           currentInput.pointPositions,
           FIT_DURATION_MS,
           FIT_PADDING,
         );
+        zoomGlideEndRef.current = performance.now() + FIT_DURATION_MS;
         initiallyLoadedInputRef.current = currentInput;
         readyRaf1Ref.current = window.requestAnimationFrame(() => {
           readyRaf1Ref.current = null;
@@ -982,6 +1019,12 @@ export function GraphCanvas({
       host.removeEventListener("dblclick", preventNativeDoubleClick, {
         capture: true,
       });
+      host.removeEventListener("pointerdown", stopSheetWait, { capture: true });
+      host.removeEventListener("wheel", stopSheetWait, { capture: true });
+      if (sheetTimerRef.current !== null) {
+        window.clearTimeout(sheetTimerRef.current);
+        sheetTimerRef.current = null;
+      }
       removeZoomCeiling();
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
@@ -1083,6 +1126,8 @@ export function GraphCanvas({
   // Selection is a Cosmos config concern, independent from fold data uploads.
   useEffect(() => {
     focusedNodeRef.current = null;
+    const shownBefore = detailPanelShown(shownSelectionRef.current);
+    shownSelectionRef.current = selection;
     const cosmos = cosmosRef.current;
     if (
       !cosmos?.isReady ||
@@ -1093,6 +1138,9 @@ export function GraphCanvas({
     focusedNodeRef.current = applySelectionFocus(cosmos, input, selection);
     paintLabels();
     const host = hostRef.current;
+    // The info box mounts in this same commit, still loading and short: a
+    // move aims above the sheet's cap until a box was shown before.
+    const aimed = aimedBox(mountedBox(sheetRef.current), shownBefore);
     let moved = false;
     const pending = pendingFocusRef.current;
     const pendingIndex = visiblePointIndex(input, pending);
@@ -1101,11 +1149,12 @@ export function GraphCanvas({
       focusPoint(
         cosmos,
         host,
-        sheetRef.current,
+        aimed,
         pendingIndex,
         FOCUS_SCALE,
         motionMs(FOCUS_DURATION_MS),
       );
+      zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
       moved = true;
     }
     // A key move keeps the zoom and pans only when the node is off screen.
@@ -1123,7 +1172,7 @@ export function GraphCanvas({
         focusPoint(
           cosmos,
           host,
-          sheetRef.current,
+          aimed,
           revealIndex,
           cosmos.getZoomLevel(),
           motionMs(FOCUS_DURATION_MS),
@@ -1134,7 +1183,8 @@ export function GraphCanvas({
     // At phone width the info box is a sheet over the lower part of the
     // screen. A new selection the camera did not just bring into view moves
     // only when its node lies under the sheet; the camera then pans it above
-    // the sheet, so a second tap finds the node where the reader sees it.
+    // the sheet, so a second tap finds the node where the reader sees it. The
+    // pan comes at once, or, while a zoom glide still runs, at its end.
     const picked = pickFocusedRef.current === selection;
     pickFocusedRef.current = null;
     const selectedIndex = visiblePointIndex(input, selection);
@@ -1146,19 +1196,48 @@ export function GraphCanvas({
     );
     sheetCheckedRef.current = check.checked;
     if (
-      check.run &&
-      !moved &&
-      !picked &&
-      host !== null &&
-      selectedIndex !== undefined
+      !check.run ||
+      moved ||
+      picked ||
+      host === null ||
+      selectedIndex === undefined
     )
+      return;
+    if (sheetTimerRef.current !== null) {
+      window.clearTimeout(sheetTimerRef.current);
+      sheetTimerRef.current = null;
+    }
+    const wait = sheetCheckDelay(performance.now(), zoomGlideEndRef.current);
+    if (wait === 0) {
       panAboveSheet(
         cosmos,
         host,
-        sheetRef.current,
+        aimed,
         selectedIndex,
         motionMs(FOCUS_DURATION_MS),
       );
+      return;
+    }
+    const waiting = selection;
+    sheetTimerRef.current = window.setTimeout(() => {
+      sheetTimerRef.current = null;
+      const current = inputRef.current;
+      if (
+        current === null ||
+        current.pinned ||
+        useGraphStore.getState().selection !== waiting
+      )
+        return;
+      const index = visiblePointIndex(current, waiting);
+      if (index === undefined) return;
+      panAboveSheet(
+        cosmos,
+        host,
+        aimedBox(mountedBox(sheetRef.current), shownBefore),
+        index,
+        motionMs(FOCUS_DURATION_MS),
+      );
+    }, wait);
   }, [input, paintLabels, readyGeneration, selection]);
 
   // A pin frames its chain, once per pinned node, never past the zoom ceiling.
@@ -1181,50 +1260,14 @@ export function GraphCanvas({
     fitDrawn(
       cosmos,
       host,
-      sheetRef.current,
+      mountedBox(sheetRef.current),
       input,
       cosmos.getPointPositions(),
       motionMs(FOCUS_DURATION_MS),
       FIT_PADDING,
     );
+    zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
   }, [input, readyGeneration, selection]);
-
-  // The sheet grows once the node's detail loads, so its covered share at the
-  // first check can be short. Once its size settles and a glide has ended, the
-  // selection is checked again against the sheet as it now is.
-  useEffect(() => {
-    if (sheet === null || typeof ResizeObserver === "undefined") return;
-    let timer: number | null = null;
-    const recheck = (): void => {
-      timer = null;
-      const cosmos = cosmosRef.current;
-      const host = hostRef.current;
-      const current = inputRef.current;
-      if (
-        !cosmos?.isReady ||
-        !projectionReadyRef.current ||
-        host === null ||
-        current === null ||
-        current.pinned
-      )
-        return;
-      const index = visiblePointIndex(
-        current,
-        useGraphStore.getState().selection,
-      );
-      if (index === undefined) return;
-      panAboveSheet(cosmos, host, sheet, index, motionMs(FOCUS_DURATION_MS));
-    };
-    const observer = new ResizeObserver(() => {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(recheck, motionMs(FOCUS_DURATION_MS));
-    });
-    observer.observe(sheet);
-    return () => {
-      observer.disconnect();
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [sheet]);
 
   const focusNode = useCallback((id: string): boolean => {
     const cosmos = cosmosRef.current;
@@ -1244,14 +1287,18 @@ export function GraphCanvas({
       pendingFocusRef.current = id;
       return true;
     }
+    // The pick comes before the info box renders for it: the move aims above
+    // the box shown now, or above the sheet's cap when none is shown yet.
+    const box = mountedBox(sheetRef.current);
     focusPoint(
       cosmos,
       hostRef.current,
-      sheetRef.current,
+      aimedBox(box, box !== null),
       index,
       FOCUS_SCALE,
       motionMs(FOCUS_DURATION_MS),
     );
+    zoomGlideEndRef.current = performance.now() + motionMs(FOCUS_DURATION_MS);
     pickFocusedRef.current = id;
     return true;
   }, []);
@@ -1968,7 +2015,7 @@ export function GraphCanvas({
               )}
             </div>
             <div
-              className={legendClassName(sheet !== null)}
+              className={legendClassName(detailPanelShown(selection))}
               data-testid="graph-legend"
             >
               {/* A real heading, not an aria-label on a div: the name a screen

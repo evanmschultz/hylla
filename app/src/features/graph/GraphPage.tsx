@@ -41,8 +41,9 @@ function GraphBody(): React.ReactElement {
   const selection = useGraphStore((s) => s.selection);
   const [rendererReady, setRendererReady] = React.useState(false);
   const markRendererReady = React.useCallback(() => setRendererReady(true), []);
-  /** The node's info box while it is mounted, handed to the canvas. */
-  const [sheet, setSheet] = React.useState<HTMLElement | null>(null);
+  /** The node's info box, set while it is mounted. The canvas reads it as a
+   * ref, so it measures a box mounted in the same commit as its selection. */
+  const sheetRef = React.useRef<HTMLElement | null>(null);
 
   // Build the graphology model from the current view OFF a single frame: at
   // dogfood scale (~65k nodes) a synchronous `toGraphology` froze the main thread
@@ -182,7 +183,7 @@ function GraphBody(): React.ReactElement {
           fold={fold}
           selectedFold={selectedFold}
           onReady={markRendererReady}
-          sheet={sheet}
+          sheet={sheetRef}
         />
         {/* FE1b data-layer acceptance testids retained sr-only (screen-reader +
             Playwright assertable) — the visible HUD lives in GraphCanvas. */}
@@ -206,8 +207,8 @@ function GraphBody(): React.ReactElement {
           would refit, and the node just clicked would jump from under the
           pointer, so the second click that pins it would miss. Overlaying keeps
           the canvas full width and every node where it was across a select.
-          NodeDetailPanel's own `md:static` fills this wrapper; below md its
-          `fixed inset-0` overlay escapes the wrapper unchanged.
+          NodeDetailPanel's own `md:static` fills this wrapper; below md it is
+          a bottom sheet, `fixed` to the screen, outside the wrapper's box.
           The wrapper, not the panel, scrolls from md up: a `md:static` child
           takes the height of its content, so its own `overflow-y-auto` never
           scrolls, and tall detail (edge lists) would fall below GraphBody's
@@ -216,7 +217,7 @@ function GraphBody(): React.ReactElement {
           scrollbar. Below md the wrapper has no classes and the panel escapes
           through `fixed`. */}
       <div className="md:absolute md:inset-y-0 md:right-0 md:z-30 md:overflow-y-auto">
-        <NodeDetailPanel selectedFold={selectedFold} sheetRef={setSheet} />
+        <NodeDetailPanel selectedFold={selectedFold} sheetRef={sheetRef} />
       </div>
     </div>
   );

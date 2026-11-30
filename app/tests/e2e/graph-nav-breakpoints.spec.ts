@@ -1,3 +1,4 @@
+import { PHONE_SHEET_SHARE } from "../../src/features/graph/stage";
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { pickCandidateNode } from "./hover-sweep";
 import { expect, type Page, test } from "./protocol-capture";
@@ -246,10 +247,10 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
-  // At phone width the info box is a bottom sheet of at most 45% of the
-  // screen, with no backdrop. A tap keeps the zoom: the camera pans only when
-  // the node lies under the sheet, and then just far enough to lift it above
-  // it, so a second tap on the node lands on the canvas and pins through the
+  // At phone width the info box is a bottom sheet of at most
+  // PHONE_SHEET_SHARE of the screen, with no backdrop. A tap keeps the zoom:
+  // the camera pans only when the node lies under the sheet, and then just
+  // far enough to lift it above it, so a second tap on the node lands on the canvas and pins through the
   // normal click path. The legend, which sits under the sheet, is hidden while
   // the sheet is open. While pinned the box sits in the lower half and the
   // pinned chain shows above it.
@@ -284,7 +285,8 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     await expect(panel).toHaveAttribute("data-pinned", "false");
     await expect(page.getByTestId("graph-legend")).toBeHidden();
 
-    // The sheet: anchored to the bottom, no taller than 45% of the screen.
+    // The sheet: anchored to the bottom, no taller than its share of the
+    // screen.
     const viewport = page.viewportSize();
     const sheet = await panel.boundingBox();
     const root = await page.getByTestId("graph-canvas-root").boundingBox();
@@ -293,7 +295,9 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     expect(root).not.toBeNull();
     if (!viewport || !sheet || !root) return;
     expect(sheet.y + sheet.height).toBeCloseTo(viewport.height, 0);
-    expect(sheet.height).toBeLessThanOrEqual(viewport.height * 0.45 + 1);
+    expect(sheet.height).toBeLessThanOrEqual(
+      viewport.height * PHONE_SHEET_SHARE + 1,
+    );
 
     // The node's point settles above the sheet's top edge, at the zoom the
     // tap found.

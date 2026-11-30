@@ -29,8 +29,9 @@
  *
  * Lifecycle mirrors {@link useGraphData}: an `AbortController` per selection
  * gates post-await store writes (StrictMode double-mount safe — an aborted
- * fetch from a throwaway mount can never land). `scope === null` (pre-
- * bootstrap) or `selection === null` (nothing picked) both render nothing.
+ * fetch from a throwaway mount can never land). `selection === null`
+ * (nothing picked) renders nothing; `scope === null` (pre-bootstrap) with a
+ * selection renders an error box.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -43,7 +44,12 @@ import {
   type NodeId,
 } from "@/lib/hylla";
 import * as React from "react";
-import { chooseFromList, type StepList, togglePin } from "./stage";
+import {
+  chooseFromList,
+  detailPanelShown,
+  type StepList,
+  togglePin,
+} from "./stage";
 import { useGraphStore } from "./store";
 import { type SelectedFoldControl, selectedFoldLabel } from "./useFold";
 
@@ -207,7 +213,7 @@ export function NodeDetailPanel({
     return () => ac.abort();
   }, [selection, scope, client]);
 
-  if (selection === null) return null;
+  if (!detailPanelShown(selection)) return null;
   const pinRefused = !pinned && pinReach(selection) === "filtered";
 
   return (

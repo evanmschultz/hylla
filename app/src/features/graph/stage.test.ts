@@ -1,22 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  aimedBox,
   clickBackground,
   clickNode,
+  detailPanelShown,
   EMPTY_STAGE,
   escapeStep,
   type FrameView,
   fitPadding,
   fitTarget,
+  focusTarget,
   frameBox,
   outsidePick,
   PHONE_PINNED_SHARE,
   PHONE_SHEET_SHARE,
+  SHEET_AT_CAP,
   SHEET_MARGIN_PX,
   type Stage,
   type StageNav,
   type StepItem,
   sheetCheck,
+  sheetCheckDelay,
   sheetPan,
+  sheetUserMoved,
   sheetViewFor,
   stageKey,
   togglePin,
@@ -532,6 +538,17 @@ describe("the phone's camera checks a selection against the sheet once it is dra
       run: true,
     });
   });
+
+  it("checks A again after a selection a fold hid", () => {
+    const a = sheetCheck(null, "A", false, true);
+    expect(a).toEqual({ checked: "A", run: true });
+    const folded = sheetCheck(a.checked, "B", false, false);
+    expect(folded).toEqual({ checked: null, run: false });
+    expect(sheetCheck(folded.checked, "A", false, true)).toEqual({
+      checked: "A",
+      run: true,
+    });
+  });
 });
 
 describe("the share of the phone's canvas the shown info box covers", () => {
@@ -545,16 +562,23 @@ describe("the share of the phone's canvas the shown info box covers", () => {
   });
 
   it("covers nothing when no box is shown", () => {
-    expect(sheetViewFor(canvas, viewport, null)).toEqual({
+    expect(sheetViewFor(canvas, viewport, null, true)).toEqual({
       width: 375,
       height: 600,
       coveredShare: 0,
     });
-    expect(sheetViewFor({ ...canvas, height: 0 }, viewport, null)).toBeNull();
+    expect(
+      sheetViewFor({ ...canvas, height: 0 }, viewport, null, true),
+    ).toBeNull();
   });
 
   it("takes the pinned box's share, so a pinned node at the centre is lifted above it", () => {
-    const pinned = sheetViewFor(canvas, viewport, { pinned: true, height: 10 });
+    const pinned = sheetViewFor(
+      canvas,
+      viewport,
+      { pinned: true, top: null },
+      true,
+    );
     expect(pinned?.coveredShare).toBeCloseTo(
       (canvas.bottom - viewport * (1 - PHONE_PINNED_SHARE)) / canvas.height,
     );
@@ -562,20 +586,125 @@ describe("the share of the phone's canvas the shown info box covers", () => {
     expect(sheetPan({ x: 187, y: 300 }, pinned, 0)).not.toBeNull();
   });
 
-  it("takes a short sheet's own height, so it causes no needless pan", () => {
-    const short = sheetViewFor(canvas, viewport, {
-      pinned: false,
-      height: 120,
-    });
+  it("takes a mounted sheet's own top edge, so it causes no needless pan", () => {
+    const short = sheetViewFor(
+      canvas,
+      viewport,
+      { pinned: false, top: viewport - 120 },
+      true,
+    );
     expect(short?.coveredShare).toBeCloseTo(120 / canvas.height);
     if (short === null) return;
     expect(sheetPan({ x: 187, y: 300 }, short, 0)).toBeNull();
   });
 
-  it("caps a tall sheet at its largest share", () => {
-    const tall = sheetViewFor(canvas, viewport, { pinned: false, height: 900 });
-    expect(tall?.coveredShare).toBeCloseTo(
+  it("aims at the sheet's cap when no sheet is mounted", () => {
+    const cap = sheetViewFor(canvas, viewport, SHEET_AT_CAP, true);
+    expect(cap?.coveredShare).toBeCloseTo(
       (canvas.bottom - viewport * (1 - PHONE_SHEET_SHARE)) / canvas.height,
     );
+  });
+
+  it("is null above phone width", () => {
+    expect(sheetViewFor(canvas, viewport, SHEET_AT_CAP, false)).toBeNull();
+  });
+});
+
+describe("one camera move on a phone selection, with no added wait", () => {
+  // The canvas fills the screen below a 67 px header.
+  const canvas = { width: 375, height: 600, bottom: 667 };
+  const viewport = 667;
+  const canvasTop = canvas.bottom - canvas.height;
+  /** The highest a node may sit, in canvas pixels, above the sheet at its cap. */
+  const capTarget =
+    viewport * (1 - PHONE_SHEET_SHARE) - canvasTop - SHEET_MARGIN_PX;
+  /** The sheet as it first mounts, loading: short. */
+  const loading = { pinned: false, top: viewport - 80 };
+
+  const reduced = (matches: boolean) =>
+    vi.stubGlobal("window", { matchMedia: () => ({ matches }) });
+  beforeEach(() => {
+    reduced(false);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("aims a first tap above the sheet's cap: one pan, at once", () => {
+    const box = aimedBox(loading, false);
+    expect(box).toEqual(SHEET_AT_CAP);
+    const view = sheetViewFor(canvas, viewport, box, true);
+    expect(view).not.toBeNull();
+    if (view === null) return;
+    // A node in the lower half.
+    const pan = sheetPan({ x: 187, y: 450 }, view, 500);
+    expect(pan).toEqual({ dx: 0, dy: capTarget - 450, ms: 500 });
+    expect(sheetCheckDelay(1_000, 0)).toBe(0);
+  });
+
+  it("aims a later tap above the sheet as it is mounted", () => {
+    expect(aimedBox(loading, true)).toEqual(loading);
+    expect(aimedBox(null, true)).toEqual(SHEET_AT_CAP);
+  });
+
+  it("aims a first search pick above the sheet's cap", () => {
+    const view = sheetViewFor(canvas, viewport, aimedBox(null, false), true);
+    expect(focusTarget(canvas, view)).toEqual({
+      x: canvas.width / 2,
+      y: capTarget,
+    });
+  });
+
+  it("moves nothing on a resize after the first check", () => {
+    const first = sheetCheck(null, "X", false, true);
+    expect(first.run).toBe(true);
+    // A resize, a rotation or an error line re-runs nothing that moves.
+    expect(sheetCheck(first.checked, "X", false, true).run).toBe(false);
+  });
+
+  it("waits for a zoom glide that runs, then moves once, at its end", () => {
+    // The glide ends at 1500; the check comes at 1100.
+    expect(sheetCheckDelay(1_100, 1_500)).toBe(400);
+    // Once it has ended, nothing is left to wait for.
+    expect(sheetCheckDelay(1_600, 1_500)).toBe(0);
+  });
+
+  it("moves nothing after the user moved the camera", () => {
+    // The user's pan counts as the selection's check.
+    const moved = sheetUserMoved("X");
+    expect(sheetCheck(moved, "X", false, true).run).toBe(false);
+    expect(sheetUserMoved(null)).toBeNull();
+  });
+
+  it("aims at the same target with no glide under reduced motion", () => {
+    const view = sheetViewFor(canvas, viewport, SHEET_AT_CAP, true);
+    if (view === null) throw new Error("no view");
+    const glide = sheetPan({ x: 187, y: 450 }, view, 500);
+    reduced(true);
+    expect(sheetPan({ x: 187, y: 450 }, view, 500)).toEqual({
+      dx: glide?.dx,
+      dy: glide?.dy,
+      ms: 0,
+    });
+    expect(focusTarget(canvas, view)).toEqual({
+      x: canvas.width / 2,
+      y: capTarget,
+    });
+  });
+
+  it("moves nothing on the desktop", () => {
+    const view = sheetViewFor(canvas, viewport, SHEET_AT_CAP, false);
+    expect(view).toBeNull();
+    expect(focusTarget(canvas, view)).toEqual({
+      x: canvas.width / 2,
+      y: canvas.height / 2,
+    });
+  });
+});
+
+describe("the node's info box is shown", () => {
+  it("for every selection, and never without one", () => {
+    expect(detailPanelShown("X")).toBe(true);
+    expect(detailPanelShown(null)).toBe(false);
   });
 });

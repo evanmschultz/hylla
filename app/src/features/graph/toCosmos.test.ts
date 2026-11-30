@@ -466,7 +466,7 @@ describe("toCosmos lights the whole chain of a selection", () => {
       expect(l).toBeLessThan(input.linkCount);
   });
 
-  it("lists each of 20,000 folded members behind one pair once, repeated edges too, in linear time", () => {
+  it("lists each of 20,000 folded members behind one pair once, repeated edges too", () => {
     // B uses X0..X19999, all inside the folded K: one drawn pair B>K carries
     // every one of them. A second B>X edge per member must not list it twice.
     const n = 20_000;
