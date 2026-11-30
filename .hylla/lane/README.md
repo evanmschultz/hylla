@@ -60,7 +60,9 @@ Nobody commits on `main` or in the main checkout.
   while its round runs is skipped and named. The round runs while the gate's e2e mark
   (`/Volumes/HyllaGate/gate-e2e-running`) is younger than 14400 s, or while a run holds the lock
   on `/Volumes/HyllaGate/gate-checkout-run.lock` (xtask's `gate_checkout::hold_checkout`, held
-  for the whole round). The check runs when the sync reaches the gate's checkout. The lock is
+  for the whole round). `LANE_GATE_VOLUME` names another folder to read both files from, as PATH
+  names where `wt`, `git`, `gh` and `cargo` are found; only the tests set it. A value that is
+  not an absolute path to an existing folder counts as a round that runs. The check runs when the sync reaches the gate's checkout. The lock is
   tried shared without waiting and never created; when the sync gets it, it holds it through that
   lane's merge, so a round that starts meanwhile waits on xtask's own retry. A lane with uncommitted, untracked or ignored files
   is merged when none of them sits at a path that differs between the lane's merge base and
@@ -230,4 +232,7 @@ put a stub `gh` and a stub `cargo` on PATH and prove first that PATH finds them:
 keeps pull requests as files and merges through a seed clone into the bare `origin`, and the stub
 `cargo` prints the proof line the test wrote. Origin's URL reads as a GitHub repository and
 `insteadOf` sends git to the bare `origin`; the stub `gh` refuses any call without that `--repo`. `GH_CONFIG_DIR` is a temp folder and `GH_HOST` an
-invalid host. Nothing reaches the real lanes, the real repository, the network or GitHub.
+invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
+gate round unless the test holds the gate lock there. The test repositories set
+`commit.gpgsign` false. Nothing reaches the real lanes, the real repository, the real gate, the
+network or GitHub.
