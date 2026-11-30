@@ -893,7 +893,7 @@ fn a_gatekeeper_kill_of_the_tried_job_reads_as_killed_by_the_system() {
         background::system_end(Ok(GATEKEEPER_KILL_LOG), &first),
         background::SystemEnd::NotKilled
     );
-    let report = background::system_log_report(Ok(GATEKEEPER_KILL_LOG), &job, TAKE_TURNS);
+    let report = background::system_log_report(Ok(GATEKEEPER_KILL_LOG), &job, &[], TAKE_TURNS);
     let (own, others) = report
         .split_once("\nunder other jobs of the id:\n")
         .expect("the first launch's lines are named apart");
@@ -957,6 +957,14 @@ fn an_earlier_trys_kill_is_never_read_as_the_next_trys() {
     assert_eq!(
         background::system_end_after(Ok(second_end("(9, 8, 9)").as_str()), &job, &[97986]),
         background::SystemEnd::Killed(98001)
+    );
+    // The report names the second try's own lines, never the first's kill.
+    let report = background::system_log_report(Ok(crashed.as_str()), &job, &[97986], TAKE_TURNS);
+    assert!(report.contains(":98001]"), "{report}");
+    assert!(!report.contains("97986"), "an earlier try's kill shown as this try's:\n{report}");
+    assert_eq!(
+        background::system_log_report(Ok(killed_first.as_str()), &job, &[97986], TAKE_TURNS),
+        format!("launchd spawned nothing under {job}")
     );
 }
 
@@ -1043,11 +1051,11 @@ fn an_empty_or_failed_read_is_not_known() {
         background::SystemEnd::NotKnown
     );
     assert_eq!(
-        background::system_log_report(Err(why), &job, TAKE_TURNS),
+        background::system_log_report(Err(why), &job, &[], TAKE_TURNS),
         format!("the system log read failed: {why}")
     );
     assert_eq!(
-        background::system_log_report(Ok(""), &job, TAKE_TURNS),
+        background::system_log_report(Ok(""), &job, &[], TAKE_TURNS),
         format!("launchd spawned nothing under {job}")
     );
 }
@@ -1069,7 +1077,7 @@ fn a_spawn_with_no_end_yet_is_not_known_and_another_exec_failure_is_no_kill() {
         background::SystemEnd::NotKnown
     );
     assert!(
-        background::system_log_report(Ok(spawned.as_str()), &job, TAKE_TURNS)
+        background::system_log_report(Ok(spawned.as_str()), &job, &[], TAKE_TURNS)
             .ends_with("\nno end of it reached the system log within the read"),
         "the report does not say no end came"
     );
@@ -1149,6 +1157,44 @@ fn only_a_proven_kill_of_a_silent_app_launches_again() {
         2,
         "a launch tries three times at most"
     );
+}
+
+/// Only another app blocks a relaunch after a kill: of what runs from the
+/// wrapper, its daemon program, a daemon handed over from the earlier launch
+/// and an older build's daemon run as the app's executable keep running beside
+/// a relaunch by design, and another wrapper's app is not this one's. Catches:
+/// the check counting every process in the wrapper's `Contents/MacOS`, as
+/// [`background::owned_by`] does, so a relaunch beside a live handed-over
+/// daemon panics instead of launching again.
+#[test]
+fn only_the_wrappers_app_blocks_a_relaunch() {
+    let macos = PathBuf::from("/b/app.hylla.test.bg-x-1.app/Contents/MacOS");
+    let exe = macos.join("hylla-app");
+    let at = |name: &str| macos.join(name).to_string_lossy().into_owned();
+    let table = [
+        (21, at("hylla-app")),
+        (22, at(background::DAEMON_PROGRAM)),
+        (23, at(background::DAEMON_PROGRAM)),
+        (24, at("hylla-app")),
+        (25, at("hylla-app")),
+        (26, "/b/app.hylla.test.bg-x-2.app/Contents/MacOS/hylla-app".to_owned()),
+    ];
+    // 23 and 24 are daemons the earlier launch handed over, 24 run as the
+    // app's executable; 25 is an older build's daemon run so, never handed.
+    let handed = [23, 24];
+    let is_daemon = |pid: u32| pid == 25;
+    assert_eq!(
+        background::apps_from_wrapper(&table, &exe, &handed, is_daemon),
+        [21]
+    );
+    // With the app gone, the daemons alone never block it.
+    assert_eq!(
+        background::apps_from_wrapper(&table[1..], &exe, &handed, is_daemon),
+        Vec::<u32>::new()
+    );
+    // The control: everything the wrapper's folder runs holds every daemon.
+    let (in_folder, _) = background::owned_by(&table[1..], std::slice::from_ref(&macos));
+    assert_eq!(in_folder, [22, 23, 24, 25]);
 }
 
 /// The daemons the app's log names: the one it started, the one it moved its

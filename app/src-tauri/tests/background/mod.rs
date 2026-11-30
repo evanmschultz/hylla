@@ -367,12 +367,10 @@ pub fn exit_lines<'a>(text: &'a str, id: &str, pid: u32) -> Vec<&'a str> {
 }
 
 /// The label launchd runs an app from one wrapper under, up to its last part:
-/// `application.<id>.<the wrapper's file number>.<its executable's>.`. Read
-/// from the system log: a wrapper made new gave numbers four apart (its
-/// folder, then `Contents`, `MacOS`, `Info.plist`, the executable), and
-/// wrappers whose executables were links to one binary shared the second. A
-/// wrapper made again holds new files, so the label names one try's app
-/// alone, never an earlier launch of the same id at the same path.
+/// `application.<id>.<the wrapper folder's file number>.<its executable's>.`,
+/// as the system log writes it. A wrapper made again holds new files, so the
+/// label names one wrapper's apps alone, never an earlier launch of the same
+/// id at the same path.
 pub fn job_label(id: &str, wrapper: u64, exe: u64) -> String {
     format!("application.{id}.{wrapper}.{exe}.")
 }
@@ -546,15 +544,16 @@ pub fn system_end_after(read: Result<&str, &str>, job: &str, earlier: &[u32]) ->
 }
 
 /// The system log's account of one try's job, for the "NO PID" report: the
-/// spawn and end lines found under its label `job`, then the lines the id's
-/// other jobs left, which are never read as this try's, or why the read
-/// failed.
-pub fn system_log_report(read: Result<&str, &str>, job: &str, id: &str) -> String {
+/// spawn and end lines found under its label `job` for this try's own pid,
+/// never the pids of the earlier tries (`earlier`, as [`job_record_after`]
+/// leaves them out), then the lines the id's other jobs left, which are never
+/// read as this try's, or why the read failed.
+pub fn system_log_report(read: Result<&str, &str>, job: &str, earlier: &[u32], id: &str) -> String {
     let text = match read {
         Ok(text) => text,
         Err(why) => return format!("the system log read failed: {why}"),
     };
-    let record = job_record(text, job);
+    let record = job_record_after(text, job, earlier);
     let mut said = if record.lines.is_empty() {
         format!("launchd spawned nothing under {job}")
     } else {
@@ -597,22 +596,18 @@ const END_PREDICATE: &str = "(process == \"launchd\" AND (eventMessage CONTAINS 
 #[cfg(target_os = "macos")]
 const SYSTEM_LOG_WITHIN: Duration = Duration::from_secs(15);
 
-/// The system log as far back as `opened`, through [`END_PREDICATE`]. Read
-/// once, or, when `until_ended`, read again every 500 ms until it holds an
-/// end of the job `job`'s app ([`system_end`] is no longer `NotKnown`): the
-/// log can land after `open` has seen the app gone. Every read together is
-/// bounded by [`SYSTEM_LOG_WITHIN`]; the last text read is returned when the
-/// bound comes first.
+/// The system log as far back as `opened`, through [`END_PREDICATE`], read
+/// again every 500 ms until it holds an end of this try's app under the job
+/// `job` ([`system_end_after`] is no longer `NotKnown`): the log can land
+/// after `open` has seen the app gone. Every read together is bounded by
+/// [`SYSTEM_LOG_WITHIN`]. When too little of it is left for another read,
+/// the last text read is returned.
 ///
 /// # Errors
-/// `log show` could not run, failed, or ran past the bound.
+/// `log show` could not run or failed, or a read ran past what was left of
+/// the bound.
 #[cfg(target_os = "macos")]
-fn system_log_since(
-    opened: Instant,
-    job: &str,
-    earlier: &[u32],
-    until_ended: bool,
-) -> Result<String, String> {
+fn system_log_since(opened: Instant, job: &str, earlier: &[u32]) -> Result<String, String> {
     let deadline = Instant::now() + SYSTEM_LOG_WITHIN;
     loop {
         let within = deadline.saturating_duration_since(Instant::now());
@@ -627,7 +622,7 @@ fn system_log_since(
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let settled = system_end_after(Ok(&text), job, earlier) != SystemEnd::NotKnown;
         let pause = Duration::from_millis(500);
-        if !until_ended || settled || Instant::now() + pause >= deadline {
+        if settled || Instant::now() + pause >= deadline {
             return Ok(text);
         }
         std::thread::sleep(pause);
@@ -1306,6 +1301,26 @@ pub fn daemon_pids(wrapper: &Path) -> Vec<u32> {
 fn pids_under(dir: &Path) -> Vec<u32> {
     let (ours, _) = owned_by(&running(), &[dir.to_path_buf()]);
     ours
+}
+
+/// Of `table`, (pid, the file it runs), the pids that run the wrapper's app
+/// executable `exe` (resolved) as an app: never its daemon program, a pid in
+/// `handed` (the daemons an earlier launch handed over), or one `is_daemon`
+/// says is the daemon run as the app's executable, as an older build ran it.
+/// Each of those runs from the wrapper beside a relaunch by design.
+pub fn apps_from_wrapper(
+    table: &[(u32, String)],
+    exe: &Path,
+    handed: &[u32],
+    is_daemon: impl Fn(u32) -> bool,
+) -> Vec<u32> {
+    let want = exe.to_string_lossy();
+    table
+        .iter()
+        .filter(|(pid, comm)| *comm == want && !handed.contains(pid))
+        .map(|(pid, _)| *pid)
+        .filter(|pid| !is_daemon(*pid))
+        .collect()
 }
 
 /// Pids whose executable is exactly `exe`, taken as resolved.
@@ -2253,22 +2268,22 @@ fn open_once(app: &mut Reaped, plan: &Plan<'_>, kills: &[SystemKill]) -> Opened 
                     .unwrap_or_default();
                 // Only a silent app after an `open` that ended well can be
                 // launched again, so only then is its end waited for.
-                let until_ended = status.success() && !wrote;
+                let look_up = status.success() && !wrote;
                 // A try after a kill has the earlier tries' label: their pids
                 // are never read as this try's.
                 let earlier: Vec<u32> = kills.iter().map(|kill| kill.pid).collect();
                 // The read costs a second or more, so no other gone app pays
                 // for it.
-                let read = if until_ended {
+                let read = if look_up {
                     files
                         .clone()
-                        .and_then(|_| system_log_since(opened, &job, &earlier, true))
+                        .and_then(|_| system_log_since(opened, &job, &earlier))
                 } else {
                     Err(NOT_LOOKED_UP.to_owned())
                 };
                 let read = read.as_deref().map_err(String::as_str);
-                let system = if until_ended {
-                    system_log_report(read, &job, id)
+                let system = if look_up {
+                    system_log_report(read, &job, &earlier, id)
                 } else {
                     NOT_LOOKED_UP.to_owned()
                 };
@@ -2301,10 +2316,20 @@ fn open_once(app: &mut Reaped, plan: &Plan<'_>, kills: &[SystemKill]) -> Opened 
                     }
                     AfterGone::LaunchAgain => {
                         let pid = killed.expect("only a proven kill launches again");
+                        // Only an app blocks a relaunch: the wrapper's daemon
+                        // program, a daemon handed over from the earlier launch
+                        // and an older build's daemon run as the app's
+                        // executable keep running beside it by design.
+                        let apps_running = apps_from_wrapper(
+                            &running(),
+                            &wrapper_keys.exe,
+                            &app.handed_daemons,
+                            |pid| args_of(pid).is_some_and(|args| runs_as_daemon(&args)),
+                        );
                         assert!(
-                            from_wrapper.is_empty(),
-                            "GATEKEEPER-KILL: {id}: the system killed pid {pid}, but {from_wrapper:?} \
-                             still run from the wrapper; refusing to launch again beside them. \
+                            apps_running.is_empty(),
+                            "GATEKEEPER-KILL: {id}: the system killed pid {pid}, but {apps_running:?} \
+                             still run the wrapper's app; refusing to launch again beside them. \
                              The system log said:\n{system}"
                         );
                         return Opened::KilledBySystem(SystemKill { pid, said: system });
