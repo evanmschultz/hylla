@@ -50,10 +50,12 @@ function firstLine(message: string): string {
 }
 
 /**
- * Whether one failure message is a timeout, by the words the gate reads as
- * one in a vitest report (`vitest_signal` in xtask/src/gate_flakes.rs): the
- * runner's own `Test timed out in <n>ms.`, the `Error: STACK_TRACE_ERROR` line
- * vitest's JSON report records in its place, or an owned bound's typed expiry.
+ * Whether one failure message is a timeout, by the same words the gate reads
+ * as one in a vitest report (`vitest_signal` in xtask/src/gate_flakes.rs), so
+ * what the gate would rerun alone reads here as a timeout too: the runner's
+ * own `Test timed out in <n>ms.` or `Hook timed out in <n>ms.`, the
+ * `Error: STACK_TRACE_ERROR` line vitest's JSON report records in their place,
+ * an expired `waitFor` or `waitUntil`, or an owned bound's typed expiry.
  */
 export function isTimeoutMessage(message: string): boolean {
   const first = firstLine(message);
@@ -62,7 +64,9 @@ export function isTimeoutMessage(message: string): boolean {
     ? first.slice("Error: ".length)
     : first;
   return (
-    /^Test timed out in \d+ms\./.test(words) ||
+    /^(?:Test|Hook) timed out in \d+ms\./.test(words) ||
+    words === "Timed out in waitFor!" ||
+    words === "Timed out in waitUntil!" ||
     words.startsWith(`${FIXTURE_BOUND_PROTOCOL.timeout}: `)
   );
 }

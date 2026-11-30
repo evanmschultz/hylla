@@ -27,9 +27,10 @@ const NESTED_RUN_MS = 240_000;
  *
  * Its suite starts real Node and Playwright programs, so it runs in the
  * `real-programs` vitest project, alone, never in the unit run beside every
- * other worker. A nested test that only ran out of time fails this test as a
- * bound's expiry, which the gate reruns alone; a failed assertion, a test that
- * did not run or a folder left behind fails it as real.
+ * other worker. A nested test that only ran out of time, or a nested run killed
+ * at its bound, fails this test as a bound's expiry, which the gate reruns
+ * alone; a failed assertion, a test that did not run or a folder left behind
+ * fails it as real.
  */
 it("page-server.test.ts leaves no hylla-page-* folder behind", () => {
   const tmp = mkdtempSync(path.join(tmpdir(), "page-server-leak-probe-"));
@@ -55,9 +56,14 @@ it("page-server.test.ts leaves no hylla-page-* folder behind", () => {
         timeout: NESTED_RUN_MS,
       },
     );
+    // A run killed at its bound cannot be judged: vitest writes its JSON
+    // report only when the run ends, and its default reporter prints a file's
+    // tests only once that file ends, so neither names a failed assertion of
+    // this one-file run. It reads as the bound's expiry, which the gate reruns
+    // alone; a real failure shows itself in a rerun that ends.
     if ((run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
       throw new FixtureBoundExpired(
-        `the nested page-server.test.ts run passed its ${NESTED_RUN_MS} ms bound\n${run.stdout}\n${run.stderr}`,
+        `the nested page-server.test.ts run passed its ${NESTED_RUN_MS} ms bound and was killed before it wrote a report, so none of its tests could be judged\n${run.stdout}\n${run.stderr}`,
       );
     expect(run.error, run.stderr).toBeUndefined();
     const left = readdirSync(tmp);

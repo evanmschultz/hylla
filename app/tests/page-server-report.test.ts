@@ -108,6 +108,8 @@ const STACK =
 const RUNNER =
   "Error: Test timed out in 5000ms.\nIf this is a long-running test";
 const BOUND = "Error: HYLLA_FIXTURE_BOUND_EXPIRED: nested runner: a bound";
+const HOOK =
+  "Error: Hook timed out in 10000ms.\nIf this is a long-running hook";
 const ASSERTION = "AssertionError: expected 1 to be +0 // Object.is equality";
 const RED = `${String.fromCharCode(27)}[31m`;
 
@@ -147,7 +149,14 @@ describe("a failure message read as a timeout", () => {
     ["Error: Test timed out in ms.", false],
     ["Error: STACK_TRACE_ERROR and more", false],
     ["Error: HYLLA_FIXTURE_BOUND_EXPIRED_extra: foreign", false],
-    ["Error: Hook timed out in 10000ms.", false],
+    // The gate reruns a hook's timeout and an expired wait alone, so they read
+    // as timeouts here too.
+    [HOOK, true],
+    ["Error: Timed out in waitFor!", true],
+    ["Error: Timed out in waitUntil!", true],
+    ["Error: Hook timed out in ms.", false],
+    ["Error: Timed out in waitFor! and more", false],
+    ["TypeError: Hook timed out in 10000ms.", false],
   ])("%s", (message, timeout) => {
     expect(isTimeoutMessage(message)).toBe(timeout);
   });
@@ -168,6 +177,7 @@ describe("what a nested page-server run means", () => {
     ["the runner's own words", [RUNNER]],
     ["the line the JSON report keeps", [STACK]],
     ["an owned bound's expiry", [BOUND]],
+    ["a hook's timeout", [HOOK]],
   ])("a test that only ran out of time is a timeout: %s", (_, messages) => {
     const failure = nestedRunFailure(
       1,
