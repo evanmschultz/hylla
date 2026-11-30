@@ -1297,7 +1297,7 @@ fn a_set_from_an_unreadable_file_never_shows_key_like_text_in_a_start_component_
 
 /// A start component is read and set by its key: `set` stores the words through the store's
 /// own checks and `get` prints them back whole, in the shape `set` takes. A set says whether
-/// it made the component or replaced it. A set that would
+/// it made the component, replaced it, or changed nothing. A set that would
 /// break a start profile that names the component is refused, names that profile, and writes
 /// nothing.
 ///
@@ -1330,8 +1330,23 @@ async fn a_start_component_is_set_and_read_back_by_its_key() {
     assert_eq!(got["row"], wrapped, "{got}");
     let said = said_by_set(data, own, value.as_str());
     assert!(
+        said.starts_with("no change to start_components/my-program: "),
+        "{said}"
+    );
+    let other = json!({ "words": [[{ "text": "claude" }]] });
+    let said = said_by_set(data, own, &other.to_string());
+    assert!(
         said.starts_with("replaced start_components/my-program: "),
         "{said}"
+    );
+    let line = format!("  words: {} -> {}", wrapped["words"], other["words"]);
+    assert!(said.lines().any(|l| l == line), "{said}");
+    let set = json_out(data, &["set", own, value.as_str()]);
+    assert_eq!(set["previous"], other, "{set}");
+    assert_eq!(
+        set["changes"],
+        json!([{ "field": "words", "old": other["words"], "new": wrapped["words"] }]),
+        "{set}"
     );
 
     let breaks = json!({ "words": [[{ "text": "-oops" }]] }).to_string();
@@ -1447,6 +1462,105 @@ async fn a_start_profile_is_set_and_read_back_by_its_key() {
     assert!(stderr.contains("\"no-such-component\""), "{stderr}");
     let got = json_out(data, &["get", key]);
     assert_eq!(got["row"], declaration, "a refusal wrote nothing: {got}");
+}
+
+/// A set that replaces a stored start profile names each field it changes, with the stored
+/// value and then the new one, read before the write; a field one side lacks shows as unset.
+/// The JSON form carries the replaced row and the same changes.
+///
+/// Red: in `start_row_report` in `crates/hylla-cli/src/cmd/settings.rs`, change
+/// `|previous| field_changes(previous, &set.stored)` to `|_| Vec::new()`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_that_replaces_a_start_profile_shows_each_changed_field_old_then_new() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let shipped = json_out(data, &["get", "start_profiles/claude-code"]);
+    let mut first = shipped["row"].clone();
+    first["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-500000");
+    let key = "start_profiles/claude-other";
+    let said = said_by_set(data, key, &first.to_string());
+    assert!(
+        said.starts_with("made start_profiles/claude-other: "),
+        "{said}"
+    );
+
+    let mut second = first.clone();
+    second["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-733000");
+    let said = said_by_set(data, key, &second.to_string());
+    assert!(
+        said.starts_with("replaced start_profiles/claude-other: "),
+        "{said}"
+    );
+    let line = "  before_text: \"CLAUDE_CONFIG_DIR=$HOME/.claude-500000\" -> \
+                \"CLAUDE_CONFIG_DIR=$HOME/.claude-733000\"";
+    assert!(said.lines().any(|l| l == line), "{said}");
+    assert!(
+        !said.contains("components:"),
+        "an unchanged field is not shown: {said}"
+    );
+
+    let mut third = second.clone();
+    third["before_text"] = json!("CLAUDE_CONFIG_DIR=$HOME/.claude-300000");
+    let set = json_out(data, &["set", key, &third.to_string()]);
+    assert_eq!(set["made"], json!(false), "{set}");
+    assert_eq!(set["stored"], third, "{set}");
+    assert_eq!(set["previous"], second, "{set}");
+    assert_eq!(
+        set["changes"],
+        json!([{
+            "field": "before_text",
+            "old": "CLAUDE_CONFIG_DIR=$HOME/.claude-733000",
+            "new": "CLAUDE_CONFIG_DIR=$HOME/.claude-300000",
+        }]),
+        "{set}"
+    );
+    let got = json_out(data, &["get", key]);
+    assert_eq!(got["row"], third, "{got}");
+
+    let mut fourth = third.clone();
+    fourth["model"] = json!("claude-opus-5-5");
+    let said = said_by_set(data, key, &fourth.to_string());
+    assert!(
+        said.lines()
+            .any(|l| l == "  model: unset -> \"claude-opus-5-5\""),
+        "a field the stored row lacks shows as unset: {said}"
+    );
+}
+
+/// A set whose row equals the stored start profile says "no change" and names the key; its
+/// JSON form has no changes and the replaced row equal to the stored one.
+///
+/// Red: in `SettingsReport::human` in `crates/hylla-cli/src/cmd/settings.rs`, change
+/// `} if changes.is_empty() => format!("no change to {key}: {stored}"),` to
+/// `} if false => format!("no change to {key}: {stored}"),`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_of_an_equal_start_profile_says_no_change_and_names_its_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .seed_default_start_rows()
+        .await
+        .expect("the shipped start rows");
+    let key = "start_profiles/claude-code";
+    let shipped = json_out(data, &["get", key])["row"].clone();
+    let said = said_by_set(data, key, &shipped.to_string());
+    assert!(
+        said.starts_with("no change to start_profiles/claude-code: "),
+        "{said}"
+    );
+    assert!(!said.contains(" -> "), "{said}");
+    let set = json_out(data, &["set", key, &shipped.to_string()]);
+    assert_eq!(set["made"], json!(false), "{set}");
+    assert_eq!(set["changes"], json!([]), "{set}");
+    assert_eq!(set["previous"], set["stored"], "{set}");
 }
 
 /// A settings.db under `data` with the shipped start rows, and with `types` the shipped agent

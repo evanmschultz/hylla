@@ -23,11 +23,11 @@ use hylla_settings::{
     BoardSettled, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
     LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
     PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, START_COMPONENT_KEY_PREFIX,
-    START_PROFILE_KEY_PREFIX, SettingsDb, ShippedDifference, VIEW_AND_TYPE, model_setting_key,
-    provider_setting_key, settings_key_shown, shipped_attachment_limits, shipped_board_aliases,
-    shipped_board_fresh_or_kept, shipped_board_queue, shipped_board_recipients,
-    shipped_board_sessions, shipped_board_settled, shipped_lsp_session_bounds,
-    shipped_lsp_session_pool,
+    START_PROFILE_KEY_PREFIX, SettingsDb, ShippedDifference, StartRowSet, VIEW_AND_TYPE,
+    model_setting_key, provider_setting_key, settings_key_shown, shipped_attachment_limits,
+    shipped_board_aliases, shipped_board_fresh_or_kept, shipped_board_queue,
+    shipped_board_recipients, shipped_board_sessions, shipped_board_settled,
+    shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -60,7 +60,9 @@ pub enum SettingsAction {
     /// it whole. `start_components/<name>` makes a start component or replaces
     /// its words whole, after every start profile that names it is checked
     /// with them. `start_profiles/<name>` makes a start profile or replaces it
-    /// whole, after its line is checked. Each says "made" or "replaced".
+    /// whole, after its line is checked. Each says "made", "no change" when the row equals
+    /// the stored one, or "replaced" with each field that changed: its stored value, then
+    /// its new value.
     /// In `board.queue`, `holds_by` is one board name or a list of name
     /// patterns (`["orch", "orch{n}"]`); a build from before lists cannot
     /// read a stored list, and a reset replaces the whole row, so to keep the
@@ -190,6 +192,60 @@ pub struct RowEntry {
     pub fields: Vec<FieldEntry>,
 }
 
+/// One top-level field a set of a start row changed.
+#[derive(Debug, Serialize)]
+pub struct FieldChange {
+    /// The field's name.
+    pub field: String,
+    /// Its value in the row the set replaced; `null` when that row had no such field.
+    pub old: Option<Json>,
+    /// Its value in the stored row; `null` when the stored row has no such field.
+    pub new: Option<Json>,
+}
+
+/// The report of a start row set: what it stored and, field by field, what it replaced.
+fn start_row_report(key: String, set: StartRowSet) -> SettingsReport {
+    let changes = set
+        .previous
+        .as_ref()
+        .map_or_else(Vec::new, |previous| field_changes(previous, &set.stored));
+    SettingsReport::SetStartRow {
+        key,
+        stored: set.stored,
+        made: set.made,
+        previous: set.previous,
+        changes,
+    }
+}
+
+/// Each top-level field whose value differs between `old` and `new`, in `old`'s field
+/// order and then `new`'s. A row that is no JSON object counts as one field, `row`.
+fn field_changes(old: &Json, new: &Json) -> Vec<FieldChange> {
+    let (Json::Object(old_fields), Json::Object(new_fields)) = (old, new) else {
+        return (old != new)
+            .then(|| FieldChange {
+                field: "row".to_owned(),
+                old: Some(old.clone()),
+                new: Some(new.clone()),
+            })
+            .into_iter()
+            .collect();
+    };
+    let added = new_fields.keys().filter(|k| !old_fields.contains_key(*k));
+    old_fields
+        .keys()
+        .chain(added)
+        .filter_map(|field| {
+            let (old, new) = (old_fields.get(field), new_fields.get(field));
+            (old != new).then(|| FieldChange {
+                field: field.clone(),
+                old: old.cloned(),
+                new: new.cloned(),
+            })
+        })
+        .collect()
+}
+
 /// `hylla settings`'s typed result.
 #[derive(Debug, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -201,8 +257,8 @@ pub enum SettingsReport {
         /// The stored row.
         stored: Json,
     },
-    /// `set` of a start component or a start profile: the row as stored, and whether the
-    /// set made it.
+    /// `set` of a start component or a start profile: the row as stored, whether the set
+    /// made it, and what it replaced.
     #[serde(rename = "set")]
     SetStartRow {
         /// Row key.
@@ -211,6 +267,11 @@ pub enum SettingsReport {
         stored: Json,
         /// Whether the set made the row; `false` when it replaced one of that name.
         made: bool,
+        /// The row the set replaced, as it was stored; `null` when the set made the row.
+        previous: Option<Json>,
+        /// Each top-level field whose value differs between [`Self::SetStartRow::previous`]
+        /// and the stored row. Empty when the set made the row or changed nothing.
+        changes: Vec<FieldChange>,
     },
     /// `get`.
     Get(RowEntry),
@@ -348,9 +409,34 @@ impl SettingsReport {
         };
         match self {
             Self::Set { key, stored } => format!("saved {key}: {stored}"),
-            Self::SetStartRow { key, stored, made } => {
-                let did = if *made { "made" } else { "replaced" };
-                format!("{did} {key}: {stored}")
+            Self::SetStartRow {
+                key, stored, made, ..
+            } if *made => format!("made {key}: {stored}"),
+            Self::SetStartRow {
+                key,
+                stored,
+                changes,
+                ..
+            } if changes.is_empty() => format!("no change to {key}: {stored}"),
+            Self::SetStartRow {
+                key,
+                stored,
+                changes,
+                ..
+            } => {
+                let mut out = format!("replaced {key}: {stored}");
+                for change in changes {
+                    let old = change
+                        .old
+                        .as_ref()
+                        .map_or_else(|| "unset".to_owned(), Json::to_string);
+                    let new = change
+                        .new
+                        .as_ref()
+                        .map_or_else(|| "unset".to_owned(), Json::to_string);
+                    out.push_str(&format!("\n  {}: {old} -> {new}", change.field));
+                }
+                out
             }
             Self::SetPhoneLink { key, changed, .. } if changed.is_empty() => {
                 format!("saved {key}: nothing changed")
@@ -842,8 +928,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                         let shown = settings_key_shown(&key);
                         format!("refused `{shown}`; nothing was written")
                     })?;
-                let (stored, made) = (set.stored, set.made);
-                return Ok(SettingsReport::SetStartRow { key, stored, made });
+                return Ok(start_row_report(key, set));
             }
             if let Some(name) = key.strip_prefix(START_PROFILE_KEY_PREFIX) {
                 let db = common::open_settings_db(env).await?;
@@ -854,8 +939,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                         let shown = settings_key_shown(&key);
                         format!("refused `{shown}`; nothing was written")
                     })?;
-                let (stored, made) = (set.stored, set.made);
-                return Ok(SettingsReport::SetStartRow { key, stored, made });
+                return Ok(start_row_report(key, set));
             }
             if let Some(expected) = expected {
                 let row: Json = serde_json::from_str(&value)
