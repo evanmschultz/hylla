@@ -357,6 +357,11 @@ pub const RULES: &[Rule] = &[
         why: "the build-folder cleaner, a workspace package",
     },
     Rule {
+        pat: Pat::Under(".hylla/lane/"),
+        effects: &[Owner],
+        why: "the git-write tool, a workspace package",
+    },
+    Rule {
         pat: Pat::File(".config/wt.toml"),
         effects: &[PackageAt(".hylla/build-clean/")],
         why: "worktrunk's hooks, which run the build-folder cleaner",
@@ -2658,6 +2663,8 @@ mod tests {
             (".hylla/launcher/tests/roles.rs", "hylla-agent-launch"),
             (".hylla/build-clean/src/lib.rs", "hylla-build-clean"),
             (".hylla/build-clean/wt.toml.example", "hylla-build-clean"),
+            (".hylla/lane/src/lib.rs", "hylla-lane"),
+            (".hylla/lane/tests/commit.rs", "hylla-lane"),
             (".config/wt.toml", "hylla-build-clean"),
             (".worktreeinclude", "hylla-build-clean"),
         ] {
@@ -4176,6 +4183,10 @@ GATE_FAILURES=''
         assert_eq!(leaf["test"], "true");
         assert_eq!(leaf["tauri_suites"], "false", "{leaf:?}");
         assert_eq!(leaf["test_packages"], "hylla-build-clean xtask", "{leaf:?}");
+        let lane = outputs(&pkgs, &of(&pkgs, &[".hylla/lane/src/lib.rs"]));
+        assert_eq!(lane["test"], "true");
+        assert_eq!(lane["tauri_suites"], "false", "{lane:?}");
+        assert_eq!(lane["test_packages"], "hylla-lane xtask", "{lane:?}");
         let mapeq = outputs(&pkgs, &of(&pkgs, &["crates/mapeq/src/lib.rs"]));
         let names: BTreeSet<&str> = mapeq["test_packages"].split(' ').collect();
         assert!(

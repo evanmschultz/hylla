@@ -17,8 +17,8 @@ use crate::gate_flakes::RERUNS;
 use crate::gate_stamp::Rerun;
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, test_doubles_guard,
-    tree_leaks,
+    foundation, gate_checkout, gate_map, incremental_cap, job_log, job_times, licences,
+    test_doubles_guard, tree_leaks,
 };
 
 mod reruns;
@@ -1724,6 +1724,7 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("all") => run_jobs(
             root,
+            "all",
             &per_push_jobs(),
             &[],
             keep_going_flag("all", &args[1..])?,
@@ -1731,6 +1732,7 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
         Some("changed") => changed(root, &args[1..]),
         Some(LINT_NO_CLIPPY) => run_jobs_keeping(
             root,
+            LINT_NO_CLIPPY,
             &[job("lint").expect("lint is registered")],
             &[],
             &|s| !is_workspace_build(s),
@@ -1749,7 +1751,7 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             Ok(())
         }
         Some(name) => match job(name) {
-            Some(j) => run_jobs(root, &[j], &[], false),
+            Some(j) => run_jobs(root, j.name, &[j], &[], false),
             None => bail!("unknown ci-job '{name}'.\n{}", usage()),
         },
         None => bail!("{}", usage()),
@@ -1814,24 +1816,27 @@ pub(crate) struct RealPass(());
 /// steps, a job stopping at its first failed step as a hosted job does. The run stops at the first
 /// failed job and names the rest NOT RUN; `keep_going` runs them all so one run reports every red.
 /// The summary's `CI_JOB_RESULT` token is the verdict.
+/// `mode` names the run in the gate log ([`job_log`]).
 fn run_jobs(
     root: &Path,
+    mode: &str,
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep_going: bool,
 ) -> Result<()> {
-    run_jobs_keeping(root, jobs, not_selected, &|_| true, keep_going)
+    run_jobs_keeping(root, mode, jobs, not_selected, &|_| true, keep_going)
 }
 
 /// [`run_jobs`], running only the steps `keep` admits.
 fn run_jobs_keeping(
     root: &Path,
+    mode: &str,
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
     keep_going: bool,
 ) -> Result<()> {
-    run_jobs_results(root, jobs, not_selected, keep, None, keep_going).map(|_| ())
+    run_jobs_results(root, mode, jobs, not_selected, keep, None, keep_going).map(|_| ())
 }
 
 /// Keeps process substitution outside planning, internal checks and completion evidence.
@@ -1840,15 +1845,18 @@ struct CommandRunner<'a> {
     output: &'a mut dyn FnMut(&mut Command) -> std::io::Result<std::process::Output>,
 }
 
+/// Runs the jobs with real commands, each job's line going to the gate log as run `mode`.
 fn run_jobs_results(
     root: &Path,
+    mode: &str,
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
     mapped: Option<&Mapped>,
     keep_going: bool,
 ) -> Result<Vec<(String, Verdict)>> {
-    run_jobs_results_with(
+    let round = job_log::Round::open(root, mode);
+    run_jobs_reusing_with(
         root,
         jobs,
         not_selected,
@@ -1858,29 +1866,10 @@ fn run_jobs_results(
             status: &mut Command::status,
             output: &mut Command::output,
         },
-        keep_going,
-    )
-}
-
-fn run_jobs_results_with(
-    root: &Path,
-    jobs: &[&'static Job],
-    not_selected: &[(&'static Job, String)],
-    keep: &dyn Fn(&Step) -> bool,
-    mapped: Option<&Mapped>,
-    runner: &mut CommandRunner<'_>,
-    keep_going: bool,
-) -> Result<Vec<(String, Verdict)>> {
-    run_jobs_reusing_with(
-        root,
-        jobs,
-        not_selected,
-        keep,
-        mapped,
-        runner,
         None,
         None,
         keep_going,
+        round.as_ref(),
     )
 }
 
@@ -1976,6 +1965,7 @@ fn run_jobs_reusing_with(
     mut reuse: Option<&mut RecipeReuse>,
     ledger: Option<&mut crate::gate_stamp::JobLedger>,
     keep_going: bool,
+    log: Option<&job_log::Round>,
 ) -> Result<Vec<(String, Verdict)>> {
     // The run service's marker is read once, here; the e2e job's step runner judges it.
     let job_marker = gate_checkout::job_marker();
@@ -2086,15 +2076,29 @@ fn run_jobs_reusing_with(
             mine,
         )
     };
+    let mut logged: BTreeSet<&'static str> = BTreeSet::new();
     let (mut results, reruns) = job_verdicts_recording(plan, keep_going, ledger, |j| {
         let start = std::time::Instant::now();
         let mut mine = Vec::new();
         let verdict = run_one(j, &mut mine);
-        job_took.push((j.name, start.elapsed()));
+        let took = start.elapsed();
+        job_took.push((j.name, took));
+        // Written the moment the job ends, so a run killed later keeps this job's line.
+        if let Some(log) = log {
+            log_job(log, j.name, &verdict, Some(took), mine.iter());
+            logged.insert(j.name);
+        }
         (verdict, mine)
     });
     for (j, why) in not_selected {
         results.push((j.name, Verdict::NotSelected(why.clone())));
+    }
+    // Reused, skipped, not-run and not-selected jobs ran nothing here, so they have no time.
+    if let Some(log) = log {
+        for (name, verdict) in results.iter().filter(|(n, _)| !logged.contains(n)) {
+            let theirs = reruns.iter().filter(|(j, _)| j == name).map(|(_, r)| r);
+            log_job(log, name, verdict, None, theirs);
+        }
     }
     let times = job_times::Times {
         jobs: job_took,
@@ -2106,6 +2110,32 @@ fn run_jobs_reusing_with(
         .into_iter()
         .map(|(name, verdict)| (name.to_owned(), verdict))
         .collect())
+}
+
+/// Appends job `name`'s line to the gate log. The verdict is only read.
+fn log_job<'a>(
+    log: &job_log::Round,
+    name: &str,
+    verdict: &Verdict,
+    took: Option<std::time::Duration>,
+    reruns: impl Iterator<Item = &'a Rerun>,
+) {
+    let (result, pass, why) = match verdict {
+        Verdict::Pass => ("pass", true, None),
+        Verdict::Reused(w) => ("reused", true, Some(w.as_str())),
+        Verdict::Fail(w) => ("fail", false, Some(w.as_str())),
+        Verdict::Skip(w) => ("skip", false, Some(w.as_str())),
+        Verdict::NotSelected(w) => ("not-selected", false, Some(w.as_str())),
+        Verdict::NotRun(w) => ("not-run", false, Some(w.as_str())),
+    };
+    log.job(&job_log::JobLine {
+        job: name,
+        result,
+        pass,
+        secs: took.map(|d| d.as_secs_f64()),
+        rerun_tests: reruns.map(|r| r.test.clone()).collect(),
+        why,
+    });
 }
 
 /// The build folder and the run service's marker job `name` takes: only the e2e job holds a mark
@@ -2699,6 +2729,7 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     if no_reuse {
         println!("ci-job changed: {NO_REUSE}: every selected job runs");
     }
+    let round = job_log::Round::open(root, "changed");
     let results = run_jobs_reusing_with(
         root,
         &run,
@@ -2712,6 +2743,7 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         Some(&mut reuse),
         Some(&mut ledger),
         keep_going,
+        round.as_ref(),
     )?;
     let jobs: Vec<_> = run.iter().map(|j| j.name).collect();
     let path = complete_changed_reusing(root, &before, &reuse, Some(&ledger), &jobs, &results)?;
@@ -2799,7 +2831,7 @@ fn require_selected_passes(jobs: &[&str], results: &[(String, Verdict)]) -> Resu
 
 /// Every per-push check on the local host; no hosted-platform proof is implied.
 fn release_check(root: &Path, keep_going: bool) -> Result<()> {
-    let result = run_jobs(root, &per_push_jobs(), &[], keep_going);
+    let result = run_jobs(root, "release-check", &per_push_jobs(), &[], keep_going);
     println!(
         "RELEASE_CHECK_RESULT: {}",
         if result.is_ok() { "PASS" } else { "FAIL" }
@@ -2830,6 +2862,152 @@ pub(crate) mod tests {
 
     fn root() -> PathBuf {
         crate::workspace_root().expect("the test binary runs inside the workspace")
+    }
+
+    /// A temp repository on `main` that holds what the frontend-static probes look for.
+    #[cfg(unix)]
+    fn log_fixture() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for project in ["app", "mobile"] {
+            std::fs::create_dir_all(root.join(project)).unwrap();
+            std::fs::write(root.join(project).join("package.json"), "{}").unwrap();
+        }
+        let bin = root.join("app/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["tsc", "biome"] {
+            std::fs::write(bin.join(name), "external command boundary\n").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "app/node_modules/\n/.hylla/\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "fixture"]);
+        d
+    }
+
+    /// Every gate log line under `root`, parsed.
+    #[cfg(unix)]
+    fn gate_log_lines(root: &Path) -> Vec<serde_json::Value> {
+        let Ok(read) = std::fs::read_dir(root.join(job_log::LOG_DIR)) else {
+            return Vec::new();
+        };
+        let mut files: Vec<_> = read.map(|e| e.unwrap().path()).collect();
+        files.sort();
+        files
+            .iter()
+            .flat_map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .map(|l| serde_json::from_str(l).unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_appends_one_line_per_job() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let d = log_fixture();
+        let root = d.path();
+        let round = job_log::Round::open(root, "changed").expect("a temp root is logged");
+        let mut status = |_: &mut Command| Ok(std::process::ExitStatus::from_raw(0));
+        let mut output = |_: &mut Command| panic!("no output probe");
+        let lint = job("lint").unwrap();
+        let result = run_jobs_reusing_with(
+            root,
+            &[job("frontend-static").unwrap()],
+            &[(lint, "not in the plan".to_owned())],
+            &|_| false,
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+            None,
+            false,
+            Some(&round),
+        );
+        assert!(result.is_err(), "a job with no admitted step fails");
+        let lines = gate_log_lines(root);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let (ran, unselected) = (&lines[0], &lines[1]);
+        assert_eq!(ran["job"], "frontend-static");
+        assert_eq!(ran["result"], "fail");
+        assert_eq!(ran["pass"], false);
+        assert!(ran["secs"].is_number(), "{ran}");
+        assert!(
+            ran["why"]
+                .as_str()
+                .unwrap()
+                .starts_with("no admitted steps"),
+            "{ran}"
+        );
+        assert_eq!(unselected["job"], "lint");
+        assert_eq!(unselected["result"], "not-selected");
+        assert_eq!(unselected["secs"], serde_json::Value::Null);
+        assert_eq!(unselected["why"], "not in the plan");
+        for line in &lines {
+            assert_eq!(line["round"], lines[0]["round"]);
+            assert_eq!(line["mode"], "changed");
+            assert_eq!(line["clean"], true);
+            assert_eq!(line["rerun"], false);
+            let head = line["head"].as_str().unwrap();
+            assert!(line["round"].as_str().unwrap().starts_with(head), "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_log_keeps_the_verdict() {
+        let d = log_fixture();
+        let root = d.path();
+        std::fs::create_dir_all(root.join(".hylla/logs")).unwrap();
+        std::fs::write(root.join(job_log::LOG_DIR), "a plain file\n").unwrap();
+        let round = job_log::Round::open(root, "all").expect("a temp root is logged");
+        let lint = job("lint").unwrap();
+        let mut status = |_: &mut Command| panic!("nothing runs");
+        let mut output = |_: &mut Command| panic!("nothing runs");
+        let results = run_jobs_reusing_with(
+            root,
+            &[],
+            &[(lint, "not in the plan".to_owned())],
+            &|_| true,
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+            None,
+            false,
+            Some(&round),
+        )
+        .expect("a not-selected job is no failure");
+        assert_eq!(results.len(), 1);
+        assert!(
+            matches!(&results[0], (name, Verdict::NotSelected(why)) if name == "lint" && why == "not in the plan")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(job_log::LOG_DIR)).unwrap(),
+            "a plain file\n"
+        );
     }
 
     #[test]
@@ -4072,6 +4250,7 @@ pub(crate) mod tests {
                 Some(&mut reuse),
                 None,
                 false,
+                None,
             );
             (result, dispatched)
         };
@@ -4162,6 +4341,7 @@ pub(crate) mod tests {
             Some(&mut reuse),
             Some(&mut ledger),
             false,
+            None,
         )
         .unwrap();
         let Verdict::Reused(from) = &results[0].1 else {
@@ -4216,6 +4396,7 @@ pub(crate) mod tests {
             Some(&mut reuse),
             None,
             false,
+            None,
         )
         .unwrap();
         assert_eq!(reuse.reused.len(), expected.len());
@@ -4240,6 +4421,7 @@ pub(crate) mod tests {
             Some(&mut reuse),
             None,
             false,
+            None,
         );
         assert!(
             failed.is_err(),
@@ -4257,6 +4439,7 @@ pub(crate) mod tests {
                 Some(&mut reuse),
                 None,
                 false,
+                None,
             )
             .is_err(),
             "empty filtering passed"
