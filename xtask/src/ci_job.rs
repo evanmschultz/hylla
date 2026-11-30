@@ -465,6 +465,14 @@ pub const JOBS: &[Job] = &[
         per_push: false,
         tools: &[PYTHON],
     },
+    // By name, and in `ci-job changed` for a change that only moves the shared version: one
+    // build of the workspace and of each app, and no test.
+    Job {
+        name: BUILD,
+        host: Host::MacOs,
+        per_push: false,
+        tools: &[],
+    },
     // By name only: it only builds; no hosted job runs it.
     Job {
         name: CACHE_WARM,
@@ -476,6 +484,10 @@ pub const JOBS: &[Job] = &[
 
 /// The build-only job on main.
 pub const CACHE_WARM: &str = "cache-warm";
+/// The job that builds the workspace and each app once and runs nothing.
+pub const BUILD: &str = "build";
+/// The root workspace's build in [`BUILD`]: the feature set the test job builds.
+const WORKSPACE_BUILD: [&str; 4] = ["build", "--locked", "--workspace", "--all-features"];
 /// The whole real-app tier: [`gate_map::REAL_APP_FILTER`], whatever changed.
 pub const REAL_APP: &str = "real-app";
 /// The root workspace's `timing` test group, the board cost and speed tests and the `hylla`
@@ -1682,6 +1694,19 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             out
         }
         REAL_APP => real_app_steps(root, &RealAppPlaces::from_env(root)),
+        // Each app in its own sibling folder, as tauri-suites builds it.
+        BUILD => std::iter::once(cmd(root, "cargo", &WORKSPACE_BUILD))
+            .chain(TAURI_MANIFESTS.iter().map(|(manifest, suffix)| {
+                with_sibling_target(
+                    cmd(
+                        root,
+                        "cargo",
+                        &["build", "--locked", "--manifest-path", manifest],
+                    ),
+                    suffix,
+                )
+            }))
+            .collect(),
         TIMING => timing_steps(root),
         HOOK_SUITES => hook_suite_steps(root),
         "coverage" => {
@@ -2540,7 +2565,7 @@ fn run_jobs_reusing_with(
     runner: &mut CommandRunner<'_>,
     reuse: Option<&mut RecipeReuse>,
     ledger: Option<&mut crate::gate_stamp::JobLedger>,
-    keep_going: bool,
+    keep_going: impl Into<PastRed>,
     log: Option<&job_log::Round>,
 ) -> Result<Vec<(String, Verdict)>> {
     let run = run_jobs_summarised(
@@ -2584,9 +2609,10 @@ fn run_jobs_summarised(
     runner: &mut CommandRunner<'_>,
     mut reuse: Option<&mut RecipeReuse>,
     ledger: Option<&mut crate::gate_stamp::JobLedger>,
-    keep_going: bool,
+    keep_going: impl Into<PastRed>,
     log: Option<&job_log::Round>,
 ) -> Result<RunSummary> {
+    let past = keep_going.into();
     // The run service's marker is read once, here; the e2e job's step runner judges it.
     let job_marker = gate_checkout::job_marker();
     let mut plan: Vec<(&'static Job, Option<String>)> =
@@ -2594,6 +2620,8 @@ fn run_jobs_summarised(
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
 
     let mut missing: Vec<String> = Vec::new();
+    // Each job that needs a missing tool, with the tools it lacks.
+    let mut unready: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
     let mut probed: BTreeSet<&str> = BTreeSet::new();
     for (j, skip) in &plan {
         if skip.is_some() {
@@ -2606,6 +2634,9 @@ fn run_jobs_summarised(
                     .filter(|(k, s)| s.is_none() && k.tools.iter().any(|t| t.what == tool.what))
                     .map(|(k, _)| k.name)
                     .collect();
+                for user in &users {
+                    unready.entry(user).or_default().push(tool.what);
+                }
                 missing.push(format!(
                     "  missing {} (needed by {})\n      install: {}",
                     tool.what,
@@ -2615,7 +2646,15 @@ fn run_jobs_summarised(
             }
         }
     }
-    if !missing.is_empty() {
+    if !missing.is_empty() && past == PastRed::EveryJob {
+        eprintln!(
+            "\x1b[31mci-job: prerequisites missing; the jobs that need them fail, the rest \
+             run:\x1b[0m"
+        );
+        for m in &missing {
+            eprintln!("{m}");
+        }
+    } else if !missing.is_empty() {
         eprintln!("\x1b[31mci-job: prerequisites missing; nothing was run:\x1b[0m");
         for m in &missing {
             eprintln!("{m}");
@@ -2656,6 +2695,9 @@ fn run_jobs_summarised(
     let left_out = not_selected_step_lines(plan.iter().map(|(j, _)| *j), mapped);
     let mut run_one = |j: &'static Job, mine: &mut Vec<Rerun>| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
+        if let Some(tools) = unready.get(j.name) {
+            return Verdict::Fail(format!("prerequisites missing: {}", tools.join(", ")));
+        }
         let kept: Vec<Step> = match mapped {
             Some(m) => steps_with_packages(j, root, Some(m)),
             None => steps(j, root),
@@ -2731,7 +2773,7 @@ fn run_jobs_summarised(
             .map(|(j, _)| (j.name, Verdict::NotRun(why.clone())));
         (not_run.collect(), Vec::new())
     } else {
-        job_verdicts_recording(plan, keep_going, ledger, |j| {
+        job_verdicts_recording(plan, past, ledger, |j| {
             let start = std::time::Instant::now();
             let mut mine = Vec::new();
             let verdict = run_one(j, &mut mine);
@@ -2859,9 +2901,10 @@ fn run_job_steps(
 /// a skipped or reused quick job ends nothing.
 fn job_verdicts(
     plan: Vec<(&'static Job, Option<String>)>,
-    keep_going: bool,
+    keep_going: impl Into<PastRed>,
     mut run: impl FnMut(&'static Job) -> Verdict,
 ) -> Vec<(&'static str, Verdict)> {
+    let past = keep_going.into();
     let mut results = Vec::new();
     let mut first_failed: Option<&'static str> = None;
     let mut quick_failed: Option<&'static str> = None;
@@ -2876,8 +2919,8 @@ fn job_verdicts(
             ));
             continue;
         }
-        if let Some(failed) = first_failed.filter(|_| !keep_going) {
-            results.push((j.name, Verdict::NotRun(stopped_after(failed))));
+        if let Some(failed) = first_failed.filter(|_| !past.keeps_going()) {
+            results.push((j.name, Verdict::NotRun(stopped_after(failed, past))));
             continue;
         }
         let verdict = match skip {
@@ -2889,7 +2932,7 @@ fn job_verdicts(
         };
         if matches!(verdict, Verdict::Fail(_)) {
             first_failed.get_or_insert(j.name);
-            if keep_going && QUICK_JOBS.contains(&j.name) {
+            if past.keeps_going() && QUICK_JOBS.contains(&j.name) {
                 quick_failed = Some(j.name);
             }
         }
@@ -2898,9 +2941,44 @@ fn job_verdicts(
     results
 }
 
-/// Why a job is NOT RUN after the run stopped at job `failed`, its first red one.
-fn stopped_after(failed: &str) -> String {
-    format!("{failed} failed first; the run stops at its first red job")
+/// Why a job is NOT RUN after the run stopped at job `failed`, its first red one. Where
+/// [`KEEP_GOING`] works, it says so.
+fn stopped_after(failed: &str, past: PastRed) -> String {
+    if past == PastRed::RoundStop {
+        format!("{failed} failed first; a gate round stops at its first red job")
+    } else {
+        format!("{failed} failed first; {KEEP_GOING} runs it")
+    }
+}
+
+/// What a multi-job run does after a red job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PastRed {
+    /// It stops; [`KEEP_GOING`] would run past the red.
+    Stop,
+    /// A gate round: it stops, and [`KEEP_GOING`] is ignored ([`round_keeps_going`]).
+    RoundStop,
+    /// [`KEEP_GOING`]: it runs past a red job, but not past a red first step or quick job.
+    KeepGoing,
+    /// The nightly: it runs every job, whatever the others' verdicts, and a missing tool fails
+    /// only the jobs that need it.
+    EveryJob,
+}
+
+impl PastRed {
+    fn keeps_going(self) -> bool {
+        matches!(self, PastRed::KeepGoing | PastRed::EveryJob)
+    }
+}
+
+impl From<bool> for PastRed {
+    fn from(keep_going: bool) -> Self {
+        if keep_going {
+            PastRed::KeepGoing
+        } else {
+            PastRed::Stop
+        }
+    }
 }
 
 /// Each test a job passed only by its reruns, with the job.
@@ -2913,7 +2991,7 @@ type JobReruns = Vec<(&'static str, Rerun)>;
 /// job, a reused pass's own among them, so the summary and its token name each one.
 fn job_verdicts_recording(
     plan: Vec<(&'static Job, Option<String>)>,
-    keep_going: bool,
+    keep_going: impl Into<PastRed>,
     mut ledger: Option<&mut crate::gate_stamp::JobLedger>,
     mut run: impl FnMut(&'static Job) -> (Verdict, Vec<Rerun>),
 ) -> (Vec<(&'static str, Verdict)>, JobReruns) {
@@ -3373,7 +3451,9 @@ fn changed_args(args: &[String]) -> Result<ChangedArgs> {
 
 /// Select full local check groups against the resolved base, including working-tree changes.
 /// A job with a recorded PASS on this exact clean tree, base and fingerprint is reused, not run,
-/// unless [`NO_REUSE`]; each job that passes here is recorded as it passes.
+/// unless [`NO_REUSE`]; each job that passes here is recorded as it passes. When origin/main is
+/// past HEAD's merge-base by docs or rules alone, the base is that merge-base
+/// ([`crate::gate_stamp::pin_tested_base`]).
 fn changed(root: &Path, args: &[String]) -> Result<()> {
     let ChangedArgs {
         base: explicit_base,
@@ -3382,35 +3462,46 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     } = changed_args(args)?;
     let keep_going = round_keeps_going(root, keep_going);
     refuse_merge_narrowing(|key| std::env::var_os(key).is_some())?;
-    let before = crate::gate_stamp::completion_identity(root)?;
+    let observed = crate::gate_stamp::completion_identity(root)?;
     let requested = explicit_base.as_deref().unwrap_or("origin/main");
     let resolved = git(
         root,
         &["rev-parse", "--verify", &format!("{requested}^{{commit}}")],
     )?
     .context("ci-job changed: cannot resolve base")?;
-    if before["base"].as_str() != Some(resolved.as_str()) {
+    if observed["base"].as_str() != Some(resolved.as_str()) {
         bail!("ci-job changed: merge proof requires the resolved origin/main base");
     }
+    let before = crate::gate_stamp::pin_tested_base(root, observed)?;
     let (label, base) = ("--base", resolved);
     let pkgs = gate_map::Packages::load(root)?;
-    let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some(&base))?;
+    let (_, files, mut plan) = gate_map::plan_since(root, &pkgs, Some(&base))?;
     println!(
         "ci-job changed: {} file(s) differ from {} ({label})",
         files.len(),
         &base[..base.len().min(12)]
     );
-    let (run, skip) = partition(&plan);
+    let merge_base = git(root, &["merge-base", "HEAD", &base])?.context("no merge base")?;
+    let bump = version_bump_of(root, &merge_base, &files);
+    if bump.is_some() {
+        plan = gate_map::plan(&pkgs, &version_readers(root)?);
+    }
+    let (run, skip) = match &bump {
+        Some(b) => version_only_partition(b, &plan),
+        None => partition(&plan),
+    };
     let packages = gate_map::test_packages(&pkgs, &plan);
     if run.iter().any(|j| j.name == TEST) && packages.is_empty() {
         bail!("ci-job changed: selected test job has no mapped packages");
     }
     let selection = mapped(&packages, &plan);
-    let merge_base = git(root, &["merge-base", "HEAD", &base])?.context("no merge base")?;
     let mut scope = gate_map::stamp_scope(&pkgs, &plan, &merge_base);
     scope["backend_base"] = before["base"].clone();
+    if let Some(b) = &bump {
+        scope["version_only"] = serde_json::json!({"from": b.from, "to": b.to});
+    }
     let mut reuse = RecipeReuse::load(root, scope)?;
-    if reuse.producer["identity"] != before {
+    if crate::gate_stamp::moved_since(root, &before, &reuse.producer["identity"])?.is_some() {
         bail!("ci-job changed: identity moved before execution");
     }
     let mut ledger = crate::gate_stamp::job_ledger(root, &before, &reuse.scope, !no_reuse)?;
@@ -3440,20 +3531,105 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The bump `files`, changed since `base`, make when they move the shared version and nothing
+/// else ([`crate::version_bump`]); `None` selects as for any change. It says which, when the
+/// root manifest is among them.
+fn version_bump_of(root: &Path, base: &str, files: &[String]) -> Option<crate::version_bump::Bump> {
+    if !files.iter().any(|f| f == "Cargo.toml") {
+        return None;
+    }
+    match crate::version_bump::prove_since(root, base, files) {
+        Ok(b) => {
+            println!(
+                "ci-job changed: the change only moves the shared version from {} to {}: \
+                 {FIRST_STEPS}, deps-security, {BUILD} and the tests of the packages that \
+                 compile the version in run",
+                b.from, b.to
+            );
+            Some(b)
+        }
+        Err(why) => {
+            println!("ci-job changed: not a version bump alone: {why}");
+            None
+        }
+    }
+}
+
+/// What a change that only moves the shared version runs: `deps-security` and [`BUILD`], after
+/// the first steps every `changed` run takes, and [`TEST`] when `readers`, the gate map's plan
+/// of [`version_readers`], selects it. Every other per-push job is NOT SELECTED, naming the bump.
+/// The ruling: such a change runs the format and lock checks, the dependency scans and one build
+/// of the workspace and the apps, and no clippy or doc. The tests stay for the code that compiles
+/// the version in: a bump changes the provenance stored on edges, and with it the first ingest's
+/// writes and an ingest checkpoint's digest, and the version a server or a tool reports.
+fn version_only_partition(bump: &crate::version_bump::Bump, readers: &gate_map::Plan) -> Partition {
+    let why = format!(
+        "the change only moves the shared version from {} to {}",
+        bump.from, bump.to
+    );
+    let mut run = Vec::new();
+    let mut skip = Vec::new();
+    let tests = partition(readers).0.iter().any(|j| j.name == TEST);
+    for j in per_push_jobs() {
+        if j.name == "deps-security" || (j.name == TEST && tests) {
+            run.push(j);
+        } else {
+            skip.push((j, why.clone()));
+        }
+    }
+    run.push(job(BUILD).expect("the build job is registered"));
+    (run, skip)
+}
+
+/// The tracked Rust files outside `xtask/` that compile the package version in (`env!` of
+/// `CARGO_PKG_VERSION`), whose packages a version bump still tests ([`version_only_partition`]).
+/// xtask does not read it, and as a path of the gate itself it would select everything.
+fn version_readers(root: &Path) -> Result<Vec<String>> {
+    let out = Command::new("git")
+        .args([
+            "grep",
+            "-l",
+            "-z",
+            "-F",
+            "CARGO_PKG_VERSION",
+            "--",
+            "*.rs",
+            ":(exclude)xtask/",
+        ])
+        .current_dir(root)
+        .output()
+        .context("spawning git grep for the version's readers")?;
+    match out.status.code() {
+        Some(0) => Ok(String::from_utf8(out.stdout)
+            .context("a path that reads the version is not UTF-8")?
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect()),
+        Some(1) => Ok(Vec::new()),
+        _ => bail!(
+            "git grep for the version's readers failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    }
+}
+
 /// Whether `changed` in `root` runs past a red job when `asked` ([`KEEP_GOING`]). A gate round
 /// never does: it stops at its first red job, because every job after a red one only adds time to
 /// a round that cannot land. A test that only timed out is no red here: its step reruns it alone
 /// twice first, and the job passes when both reruns pass ([`reruns`]). Outside the gate's
 /// checkout the flag still reports every red in one run.
-fn round_keeps_going(root: &Path, asked: bool) -> bool {
-    let gate = gate_checkout::is_gate(root);
-    if asked && gate {
+fn round_keeps_going(root: &Path, asked: bool) -> PastRed {
+    if !gate_checkout::is_gate(root) {
+        return asked.into();
+    }
+    if asked {
         println!(
             "ci-job changed: {KEEP_GOING} is ignored in the gate's checkout: a gate round stops \
              at its first red job"
         );
     }
-    asked && !gate
+    PastRed::RoundStop
 }
 
 /// The receipt needs every selected job PASSED or REUSED, and, with a ledger, the run that
@@ -3587,7 +3763,9 @@ fn nightly_ledger(root: &Path) -> Result<crate::gate_stamp::JobLedger> {
     crate::gate_stamp::job_ledger(root, &before, &scope, true)
 }
 
-/// Runs every job of [`NIGHTLY_JOBS`], each whatever the verdict of the one before.
+/// Runs every job of [`NIGHTLY_JOBS`], each whatever the verdict of the one before. A missing
+/// tool fails only the jobs that need it ([`PastRed::EveryJob`]): a night without the pinned
+/// CPython still runs `real-app` and `timing`.
 fn run_nightly_jobs(
     root: &Path,
     keep: &dyn Fn(&Step) -> bool,
@@ -3609,7 +3787,7 @@ fn run_nightly_jobs(
         runner,
         None,
         ledger,
-        true,
+        PastRed::EveryJob,
         round.as_ref(),
     )
 }
@@ -3978,7 +4156,7 @@ pub(crate) mod tests {
         let Verdict::NotRun(why) = &stopped[2].1 else {
             panic!("e2e was not marked NOT RUN");
         };
-        assert_eq!(why, "test failed first; the run stops at its first red job");
+        assert_eq!(why, "test failed first; --keep-going runs it");
         assert_eq!(
             report(&stopped, &[], &[], &Default::default())
                 .unwrap_err()
@@ -4060,7 +4238,7 @@ pub(crate) mod tests {
                          --keep-going too"
                     )
                 } else {
-                    stopped_after(quick)
+                    stopped_after(quick, PastRed::Stop)
                 };
                 for (n, v) in &got[at + 1..] {
                     let Verdict::NotRun(w) = v else {
@@ -4326,7 +4504,7 @@ pub(crate) mod tests {
     fn run_recording(
         ledger: &mut crate::gate_stamp::JobLedger,
         names: &[&str],
-        keep_going: bool,
+        keep_going: impl Into<PastRed>,
         red: &[&str],
     ) -> (Vec<&'static str>, Vec<(&'static str, Verdict)>) {
         let plan = names
@@ -4471,10 +4649,10 @@ pub(crate) mod tests {
     fn a_gate_round_never_keeps_going() {
         let gate = gate_checkout::tests::checkout(true);
         let lane = gate_checkout::tests::checkout(false);
-        assert!(!round_keeps_going(gate.path(), true));
-        assert!(!round_keeps_going(gate.path(), false));
-        assert!(round_keeps_going(lane.path(), true));
-        assert!(!round_keeps_going(lane.path(), false));
+        assert_eq!(round_keeps_going(gate.path(), true), PastRed::RoundStop);
+        assert_eq!(round_keeps_going(gate.path(), false), PastRed::RoundStop);
+        assert_eq!(round_keeps_going(lane.path(), true), PastRed::KeepGoing);
+        assert_eq!(round_keeps_going(lane.path(), false), PastRed::Stop);
     }
 
     /// The per-push jobs of a gate round, in [`JOBS`] order.
@@ -4490,8 +4668,9 @@ pub(crate) mod tests {
 
     /// An assertion red in frontend-unit ends a gate round that asked for `--keep-going`: no job
     /// after it runs, each is NOT RUN and says why, and the round fails with no receipt. The passes
-    /// before the red are recorded, so the run after the fix on the same tree reuses them and
-    /// starts again at frontend-unit (deps-security always runs).
+    /// before the red are recorded, so a rerun on the same tree reuses them and starts again at
+    /// frontend-unit (deps-security always runs). A fix changes the tree, so the run after a fix
+    /// runs every selected job again.
     #[test]
     fn an_assertion_red_in_frontend_unit_ends_a_gate_round_and_keeps_the_passes_before_it() {
         let gate = gate_checkout::tests::checkout(true);
@@ -4517,7 +4696,15 @@ pub(crate) mod tests {
             let Verdict::NotRun(why) = v else {
                 panic!("{n} is not NOT RUN");
             };
-            assert_eq!(*why, stopped_after(FRONTEND_UNIT), "{n}");
+            assert_eq!(
+                *why,
+                stopped_after(FRONTEND_UNIT, PastRed::RoundStop),
+                "{n}"
+            );
+            assert_eq!(
+                *why,
+                "frontend-unit failed first; a gate round stops at its first red job"
+            );
         }
         assert_eq!(
             report(&got, &[], &[], &Default::default())
@@ -4548,47 +4735,6 @@ pub(crate) mod tests {
                 (E2E, "PASS"),
             ]
         );
-    }
-
-    /// A test that only timed out and then passed alone twice leaves its job a PASS
-    /// (`reruns::tests` holds the step's side): a gate round goes on to the next job, and the
-    /// recorded pass names the rerun test.
-    #[test]
-    fn a_timeout_that_passes_twice_alone_lets_a_gate_round_go_on() {
-        let gate = gate_checkout::tests::checkout(true);
-        let keep_going = round_keeps_going(gate.path(), true);
-        let d = tempfile::tempdir().unwrap();
-        let mut l = ledger(d.path(), ('a', 'b', "t"), true, false);
-        let plan = [FRONTEND_UNIT, TEST, E2E]
-            .iter()
-            .map(|n| (job(n).unwrap(), None))
-            .collect();
-        let mut ran = Vec::new();
-        let (got, named) = job_verdicts_recording(plan, keep_going, Some(&mut l), |j| {
-            ran.push(j.name);
-            let reruns = if j.name == TEST {
-                vec![Rerun {
-                    suite: "nextest".to_owned(),
-                    test: "hylla-ingest::reingest_parity a_slow_test".to_owned(),
-                }]
-            } else {
-                Vec::new()
-            };
-            (Verdict::Pass, reruns)
-        });
-        assert_eq!(ran, [FRONTEND_UNIT, TEST, E2E]);
-        assert_eq!(
-            words(&got),
-            [(FRONTEND_UNIT, "PASS"), (TEST, "PASS"), (E2E, "PASS")]
-        );
-        assert_eq!(
-            named
-                .iter()
-                .map(|(j, r)| (*j, r.test.as_str()))
-                .collect::<Vec<_>>(),
-            [(TEST, "hylla-ingest::reingest_parity a_slow_test")]
-        );
-        assert_eq!(recorded(d.path(), 'a', 'b'), [FRONTEND_UNIT, TEST, E2E]);
     }
 
     /// Another tree, base or fingerprint is another key and reuses nothing; `--no-reuse` runs
@@ -5020,7 +5166,7 @@ pub(crate) mod tests {
             complete_changed(root, &before, &scope, &[TEST], &pass())
                 .unwrap_err()
                 .to_string(),
-            "changed-job receipt: HEAD, tree or origin/main moved during the run"
+            format!("changed-job receipt: {}", crate::gate_stamp::MOVED)
         );
         let moved = crate::gate_stamp::completion_identity(root).unwrap();
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -5028,9 +5174,227 @@ pub(crate) mod tests {
             complete_changed(root, &moved, &scope, &[TEST], &pass())
                 .unwrap_err()
                 .to_string(),
-            "changed-job receipt: HEAD, tree or origin/main moved during the run"
+            format!("changed-job receipt: {}", crate::gate_stamp::MOVED)
         );
         assert!(!path.exists());
+    }
+
+    /// A repository whose origin/main is its first commit, with a branch `batch` one code commit
+    /// past it checked out; returns the base and the branch's head.
+    fn batch_repo() -> (tempfile::TempDir, String, String) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        repo_git(root, &["init", "-q", "-b", "main"]);
+        let base = repo_commit(root, &[("src/lib.rs", "pub fn a() {}\n")]);
+        repo_git(root, &["update-ref", "refs/remotes/origin/main", &base]);
+        repo_git(root, &["switch", "-q", "-c", "batch"]);
+        let head = repo_commit(root, &[("src/lib.rs", "pub fn b() {}\n")]);
+        (d, base, head)
+    }
+
+    fn repo_git(root: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}: {o:?}");
+        String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    }
+
+    /// Commits `files` on the current branch and returns the commit.
+    fn repo_commit(root: &Path, files: &[(&str, &str)]) -> String {
+        for (path, text) in files {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+            repo_git(root, &["add", path]);
+        }
+        repo_git(root, &["commit", "-qm", files[0].0]);
+        repo_git(root, &["rev-parse", "HEAD"])
+    }
+
+    /// Lands `files` on main as one commit while `batch` stays checked out, and moves
+    /// origin/main to it.
+    fn land_on_main(root: &Path, files: &[(&str, &str)]) -> String {
+        repo_git(root, &["switch", "-q", "main"]);
+        let landed = repo_commit(root, files);
+        repo_git(root, &["switch", "-q", "batch"]);
+        repo_git(root, &["update-ref", "refs/remotes/origin/main", &landed]);
+        landed
+    }
+
+    /// The scope a ledger in these tests is keyed by.
+    fn ledger_scope() -> serde_json::Value {
+        serde_json::json!({"recipe_producer": {"toolchain": {"rustc": "fixture"}}})
+    }
+
+    /// A rules change that lands in main while a round runs keeps the round's passes: each pass is
+    /// recorded, the receipt names the tested base, `gate-proof` (what `lane land` asks) lands
+    /// it, and a rerun on the same tree tests the same base and reuses the passes.
+    #[test]
+    fn a_docs_only_move_of_main_keeps_a_rounds_passes_and_its_receipt_lands() {
+        let (d, base, head) = batch_repo();
+        let root = d.path();
+        let start = crate::gate_stamp::completion_identity(root).unwrap();
+        let before = crate::gate_stamp::pin_tested_base(root, start.clone()).unwrap();
+        assert_eq!(before, start, "nothing moved yet");
+        let mut ledger =
+            crate::gate_stamp::job_ledger(root, &before, &ledger_scope(), true).unwrap();
+        let landed = land_on_main(
+            root,
+            &[
+                ("AGENTS.md", "rules\n"),
+                (".hylla/constitutions.json", "{}\n"),
+            ],
+        );
+        assert!(
+            ledger.record("lint", RealPass(()), &[]).unwrap().is_some(),
+            "a docs-only move of main voided the pass"
+        );
+        let receipt = crate::gate_stamp::record_changed(
+            root,
+            &before,
+            &serde_json::json!({"mode": "t"}),
+            &["lint"],
+        )
+        .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(doc["base"], base);
+        let verdict = crate::gate_proof::judge(root, crate::gate_proof::Mode::Gate, &head).unwrap();
+        assert!(verdict.landable, "{}", verdict.line);
+
+        let rerun = crate::gate_stamp::pin_tested_base(
+            root,
+            crate::gate_stamp::completion_identity(root).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            rerun["base"], base,
+            "the rerun tests main {landed}, not the round's base"
+        );
+        assert_eq!(rerun["tree"], before["tree"]);
+        let mut again = crate::gate_stamp::job_ledger(root, &rerun, &ledger_scope(), true).unwrap();
+        assert!(again.reuse("lint").is_some(), "the rerun reused nothing");
+    }
+
+    /// A rules move of main keeps a round's passes only beside a batch that changes no rules file,
+    /// nothing under `.claude/` and nothing under `xtask/`, which holds lint's constitution check:
+    /// the merge then holds main's rules beside the checker main has. Beside any of those the pass
+    /// is void, the receipt does not land and a rerun tests origin/main. A prose move of main keeps
+    /// the passes beside them all.
+    #[test]
+    fn a_rules_move_of_main_beside_a_change_to_rules_or_their_checker_voids_the_pass() {
+        for path in [
+            "AGENTS.md",
+            ".hylla/constitutions.json",
+            ".claude/skills/build/SKILL.md",
+            ".claude/settings.json",
+            "xtask/src/constitution.rs",
+            "xtask/src/ci_job.rs",
+        ] {
+            let (d, base, _) = batch_repo();
+            let root = d.path();
+            let head = repo_commit(root, &[(path, "batch\n")]);
+            let before = crate::gate_stamp::completion_identity(root).unwrap();
+            crate::gate_stamp::record_changed(root, &before, &serde_json::json!({}), &["lint"])
+                .unwrap();
+            let mut ledger =
+                crate::gate_stamp::job_ledger(root, &before, &ledger_scope(), true).unwrap();
+            land_on_main(root, &[("AGENTS.md", "main rules\n")]);
+            assert_eq!(
+                ledger.record("lint", RealPass(()), &[]).unwrap(),
+                None,
+                "{path}: the pass was recorded"
+            );
+            let verdict =
+                crate::gate_proof::judge(root, crate::gate_proof::Mode::Gate, &head).unwrap();
+            assert!(!verdict.landable, "{path}: {}", verdict.line);
+            assert!(verdict.line.contains("rules beside"), "{}", verdict.line);
+            let now = crate::gate_stamp::completion_identity(root).unwrap();
+            let rerun = crate::gate_stamp::pin_tested_base(root, now.clone()).unwrap();
+            assert_eq!(rerun, now, "{path}: the rerun pinned a base");
+            assert_ne!(rerun["base"], base);
+
+            let (d, base, _) = batch_repo();
+            let root = d.path();
+            repo_commit(root, &[(path, "batch\n")]);
+            let before = crate::gate_stamp::completion_identity(root).unwrap();
+            let mut ledger =
+                crate::gate_stamp::job_ledger(root, &before, &ledger_scope(), true).unwrap();
+            land_on_main(root, &[("docs/notes.md", "prose\n")]);
+            assert!(
+                ledger.record("lint", RealPass(()), &[]).unwrap().is_some(),
+                "{path}: a prose move of main voided the pass"
+            );
+            let now = crate::gate_stamp::completion_identity(root).unwrap();
+            let rerun = crate::gate_stamp::pin_tested_base(root, now).unwrap();
+            assert_eq!(rerun["base"], base, "{path}");
+        }
+    }
+
+    /// Any move of main but docs or rules alone, and any move of HEAD or the tree, records no pass
+    /// and writes no receipt; a rerun then tests origin/main itself.
+    #[test]
+    fn a_move_of_main_by_code_or_of_head_or_tree_voids_the_pass() {
+        type Move = fn(&Path);
+        let moves: [(&str, Move); 5] = [
+            ("one code path", |root| {
+                land_on_main(root, &[("src/other.rs", "pub fn c() {}\n")]);
+            }),
+            ("code and rules in one commit", |root| {
+                land_on_main(
+                    root,
+                    &[
+                        ("AGENTS.md", "rules\n"),
+                        ("src/other.rs", "pub fn c() {}\n"),
+                    ],
+                );
+            }),
+            ("rules, then code", |root| {
+                land_on_main(root, &[("AGENTS.md", "rules\n")]);
+                land_on_main(root, &[("src/other.rs", "pub fn c() {}\n")]);
+            }),
+            ("HEAD", |root| {
+                repo_commit(root, &[("src/lib.rs", "pub fn d() {}\n")]);
+            }),
+            ("the tree", |root| {
+                std::fs::write(root.join("src/lib.rs"), "pub fn e() {}\n").unwrap();
+            }),
+        ];
+        for (what, moved) in moves {
+            let (d, base, _) = batch_repo();
+            let root = d.path();
+            let before = crate::gate_stamp::completion_identity(root).unwrap();
+            let mut ledger =
+                crate::gate_stamp::job_ledger(root, &before, &ledger_scope(), true).unwrap();
+            moved(root);
+            assert_eq!(
+                ledger.record("lint", RealPass(()), &[]).unwrap(),
+                None,
+                "{what}: the pass was recorded"
+            );
+            assert!(
+                crate::gate_stamp::record_changed(root, &before, &serde_json::json!({}), &["lint"])
+                    .is_err(),
+                "{what}: a receipt was written"
+            );
+            if let Ok(now) = crate::gate_stamp::completion_identity(root) {
+                let rerun = crate::gate_stamp::pin_tested_base(root, now.clone()).unwrap();
+                assert_eq!(rerun, now, "{what}: the rerun pinned a base");
+                assert!(
+                    rerun["base"] != base || rerun["head"] != before["head"],
+                    "{what}: nothing moved"
+                );
+            }
+        }
     }
 
     /// The completion receipt is written only for a clean tree whose selected jobs all PASSED, and
@@ -7893,6 +8257,170 @@ pub(crate) mod tests {
                 || line.ends_with("nextest --version")
                 || line.contains("--no-run")),
             "{ran:?}"
+        );
+    }
+
+    /// A missing pinned CPython fails only the nightly's hook-suites job: the real-app and timing
+    /// jobs still run, no hook suite runs, and the night is red.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_pinned_python_fails_only_the_nightlys_hook_suites() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bin = root.join("app/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in ["tsc", "vite"] {
+            std::fs::write(bin.join(tool), "").unwrap();
+        }
+        let ran = std::cell::RefCell::new(Vec::<String>::new());
+        let mut status = |command: &mut Command| {
+            ran.borrow_mut().push(command_words(command).join(" "));
+            Ok(std::process::ExitStatus::from_raw(0))
+        };
+        // Every interpreter reports another version than the pin: none is the pinned one.
+        let mut output = |_: &mut Command| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"Python 3.0.0\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        };
+        let keep = |s: &Step| matches!(s.action, Action::Cmd { .. });
+        let result = run_nightly_jobs(
+            root,
+            &keep,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+        );
+        assert!(result.is_err(), "a night without its pinned CPython is red");
+        let group = format!("-E group(={TIMING})");
+        assert!(
+            ran.borrow().iter().any(|line| line.contains(&group)),
+            "the timing job never ran its group: {:?}",
+            ran.borrow()
+        );
+        assert!(
+            !ran.borrow().iter().any(|line| line.contains("_test.py")),
+            "a hook suite ran without its interpreter: {:?}",
+            ran.borrow()
+        );
+        let jobs: Vec<&'static Job> = NIGHTLY_JOBS.iter().map(|n| job(n).unwrap()).collect();
+        let run = run_jobs_summarised(
+            root,
+            &[],
+            &jobs,
+            &[],
+            &keep,
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+            None,
+            PastRed::EveryJob,
+            None,
+        )
+        .unwrap();
+        let missing =
+            |v: &Verdict| matches!(v, Verdict::Fail(w) if w.starts_with("prerequisites missing"));
+        for (name, verdict) in &run.results {
+            assert_eq!(
+                missing(verdict),
+                *name == HOOK_SUITES,
+                "{name}: {}",
+                word(verdict)
+            );
+        }
+        assert_eq!(
+            run.results.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            NIGHTLY_JOBS
+        );
+    }
+
+    /// The map's note on `hook-suites` names every input that makes `lint` run the suites.
+    #[test]
+    fn the_maps_hook_suites_note_names_every_input() {
+        let (_, when) = gate_map::NOT_MAPPED
+            .iter()
+            .find(|(job, _)| *job == HOOK_SUITES)
+            .expect("hook-suites has a place in the map");
+        for input in std::iter::once(HOOK_SUITE_DIR).chain(HOOK_SUITE_CODE) {
+            assert!(when.contains(&format!("`{input}`")), "{input}: {when}");
+        }
+        assert!(when.contains("runs everything"), "{when}");
+    }
+
+    /// A bump alone runs deps-security, the tests of the packages that compile the version in,
+    /// and the build job, after the first steps; every other per-push job is NOT SELECTED and names
+    /// the bump. The build job builds the workspace and each app once, locked, and runs no test.
+    /// With no reader of the version, no test runs.
+    #[test]
+    fn a_version_bump_alone_runs_the_scans_the_version_readers_tests_and_one_build() {
+        let bump = crate::version_bump::Bump {
+            from: "0.0.14".to_owned(),
+            to: "0.0.15".to_owned(),
+        };
+        let root = root();
+        let readers = version_readers(&root).unwrap();
+        for known in [
+            "crates/hylla-checks/src/sarif_ingest.rs",
+            "crates/hylla-deps/src/join.rs",
+            "crates/hylla-deps/src/nav.rs",
+            "crates/hylla-mcp/src/lib.rs",
+            "crates/hylla-cli/tests/serve_server_info.rs",
+        ] {
+            assert!(readers.iter().any(|r| r == known), "{known}: {readers:?}");
+        }
+        assert!(
+            !readers.iter().any(|r| r.starts_with("xtask/")),
+            "{readers:?}"
+        );
+        let pkgs = gate_map::Packages::load(&root).unwrap();
+        let plan = gate_map::plan(&pkgs, &readers);
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        for name in ["hylla-checks", "hylla-deps", "hylla-mcp", "hylla-cli"] {
+            assert!(packages.split(' ').any(|p| p == name), "{name}: {packages}");
+        }
+        let (run, skip) = version_only_partition(&bump, &plan);
+        assert_eq!(
+            run.iter().map(|j| j.name).collect::<Vec<_>>(),
+            ["deps-security", TEST, BUILD]
+        );
+        let skipped: Vec<&str> = skip.iter().map(|(j, _)| j.name).collect();
+        let rest: Vec<&str> = per_push_jobs()
+            .iter()
+            .map(|j| j.name)
+            .filter(|n| *n != "deps-security" && *n != TEST)
+            .collect();
+        assert_eq!(skipped, rest);
+        let (run, _) = version_only_partition(&bump, &gate_map::plan(&pkgs, &[]));
+        assert_eq!(
+            run.iter().map(|j| j.name).collect::<Vec<_>>(),
+            ["deps-security", BUILD]
+        );
+        for (_, why) in &skip {
+            assert_eq!(
+                why,
+                "the change only moves the shared version from 0.0.14 to 0.0.15"
+            );
+        }
+        let labels = labels(BUILD);
+        let mut want = vec!["cargo build --locked --workspace --all-features".to_owned()];
+        want.extend(
+            TAURI_MANIFESTS
+                .iter()
+                .map(|(m, _)| format!("cargo build --locked --manifest-path {m}")),
+        );
+        assert_eq!(labels, want);
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l.contains("nextest") || l.contains("clippy"))
         );
     }
 

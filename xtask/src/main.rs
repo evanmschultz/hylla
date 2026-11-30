@@ -134,6 +134,7 @@ mod size;
 mod test_doubles_guard;
 mod tree_leaks;
 mod ts_imports;
+mod version_bump;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

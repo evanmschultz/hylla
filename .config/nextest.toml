@@ -70,15 +70,16 @@ threads-required = 4
 # `xtask/tests/nextest_groups.rs` fails when one no longer exists in the tree.
 #
 # TIMING: the board cost and speed tests, which seed big boards or long histories and measure a
-# read or a write, and the three measures of the `hylla` program. No gate round runs this group,
+# read or a write, the front-end API's scale measures, and the three measures of the `hylla` program. No gate round runs this group,
 # whatever changed: every round's nextest selection leaves it out (`gate_map::OFF_GATE_GROUP`), so
 # a regression here lands and the next nightly run finds it. `cargo xtask ci-job timing` runs the
 # group by name, and `cargo xtask ci-job nightly` runs it with the real-app tier. The Tauri crate's
 # own `timing` group is not this one and still runs in a round.
 #
 # DEADLINE: tests of a behaviour that has a time limit: the session daemon's open time limits, a
-# dead daemon's typed error, the agent start deadline and stop, the land-forward retry wait, and a
-# search answering while work.db is held. They run in every round that reaches them, one at a time.
+# dead daemon's typed error, the agent start deadline and stop, the land-forward retry wait, a
+# search answering while work.db is held, and the run service tests' helper killing a hung child.
+# They run in every round that reaches them, one at a time.
 [test-groups]
 timing = { max-threads = 1 }
 deadline = { max-threads = 1 }
@@ -223,15 +224,14 @@ filter = '''package(=hylla-fe-api) & kind(lib) & (
 )'''
 test-group = 'timing'
 
-# The run service's two tests of the test helper's own deadline: each starts a child that never
-# ends and waits 10 s for the helper to kill it. They measure the helper's wait, no run-service
-# behaviour.
+# Deadline: the run service tests' helper must kill a child that never ends by its 10 s deadline
+# and fail with a named message. They measure no cost, so they stay in the round.
 [[profile.default.overrides]]
 filter = '''package(=xtask) & binary(=heavy_queue_service) & (
     test(=a_child_that_writes_nothing_before_the_deadline_fails_as_no_output_before_deadline)
     | test(=a_child_that_writes_and_then_hangs_fails_as_client_did_not_finish)
 )'''
-test-group = 'timing'
+test-group = 'deadline'
 
 [[profile.default.overrides]]
 filter = '''package(=hylla-work) & (

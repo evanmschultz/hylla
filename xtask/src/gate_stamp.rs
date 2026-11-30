@@ -378,6 +378,63 @@ pub fn completion_identity(root: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"head": head, "tree": tree, "base": base}))
 }
 
+/// Why a run that started at `before` cannot count its passes at `now`, both
+/// [`completion_identity`] values; `None` when it can. HEAD and the tree must be the same.
+/// origin/main may differ only as [`tested_base_holds`] allows: such a change may land while a
+/// round runs, and the round's result stays on the batch's own commit. The pass ledger, the
+/// receipt, the start of a run and `gate-proof` all ask this one question.
+pub(crate) fn moved_since(
+    root: &Path,
+    before: &serde_json::Value,
+    now: &serde_json::Value,
+) -> Result<Option<&'static str>> {
+    if now["head"] != before["head"] || now["tree"] != before["tree"] {
+        return Ok(Some(MOVED));
+    }
+    let (Some(old), Some(new), Some(head)) = (
+        before["base"].as_str(),
+        now["base"].as_str(),
+        before["head"].as_str(),
+    ) else {
+        return Ok(Some(MOVED));
+    };
+    Ok((!tested_base_holds(root, old, new, head)?).then_some(MOVED))
+}
+
+/// Why a run's passes do not count: [`moved_since`].
+pub(crate) const MOVED: &str =
+    "HEAD or the tree moved, or origin/main moved by more than docs or rules, during the run";
+
+/// `identity`, a [`completion_identity`], with its base pinned to HEAD's merge-base with
+/// origin/main when origin/main has moved past that merge-base only as [`tested_base_holds`]
+/// allows. A rerun after a rules change landed mid-round then keys its passes as
+/// the first run did, reuses them, and writes a receipt on a base the commit holds, which
+/// `gate-proof` accepts by the same rule. Any other move of main leaves the base as origin/main.
+pub(crate) fn pin_tested_base(
+    root: &Path,
+    mut identity: serde_json::Value,
+) -> Result<serde_json::Value> {
+    let origin = identity["base"]
+        .as_str()
+        .context("changed-job receipt needs origin/main")?
+        .to_owned();
+    let head = identity["head"]
+        .as_str()
+        .context("changed-job receipt needs HEAD")?
+        .to_owned();
+    let Some(fork) = ci_job::git(root, &["merge-base", &head, &origin])? else {
+        return Ok(identity);
+    };
+    if fork != origin && tested_base_holds(root, &fork, &origin, &head)? {
+        println!(
+            "ci-job changed: origin/main {origin} is past HEAD's merge-base {fork} by docs or rules \
+             only; the run tests that merge-base"
+        );
+        identity["base"] = serde_json::json!(fork);
+    }
+    Ok(identity)
+}
+
 /// Why `doc` is not a schema 1 changed-job receipt for `head`, naming the field; `None` when it
 /// is one. Prune and gate-proof both read receipts through this, so they agree on what counts.
 pub(crate) fn changed_receipt_fault(doc: &serde_json::Value, head: &str) -> Option<String> {
@@ -428,7 +485,40 @@ pub(crate) fn receipt_docs_path(path: &str) -> bool {
             && crate::gate_map::rule_for(path).is_some_and(crate::gate_map::is_prose))
 }
 
+/// Whether a receipt tested on `base` still proves `head` once origin/main is at `origin`.
+/// Yes when they are the same. Else main must have moved by docs or rules alone
+/// ([`docs_base_advance`]). When that move touched a path the gate map does not call prose (the
+/// rules files, which lint's constitution check reads), the batch's own change since `base` must
+/// touch no rules file and nothing under `.claude/` or `xtask/`: the merge then holds main's rules
+/// beside an unchanged checker, as main does. A batch that also changes rules or their checker is
+/// tested again on main.
+pub(crate) fn tested_base_holds(root: &Path, base: &str, origin: &str, head: &str) -> Result<bool> {
+    if base == origin {
+        return Ok(true);
+    }
+    if !docs_base_advance(root, base, origin)? {
+        return Ok(false);
+    }
+    let prose = |p: &str| crate::gate_map::rule_for(p).is_some_and(crate::gate_map::is_prose);
+    let mains = ci_job::changed_files(root, &[base, origin])?;
+    if mains.iter().all(|p| prose(p)) {
+        return Ok(true);
+    }
+    let batch = ci_job::changed_files(root, &[&format!("{base}...{head}")])?;
+    Ok(!batch.iter().any(|p| rules_input(p)))
+}
+
+/// A path whose change can make main's new rules fail lint's constitution check: the rules
+/// files themselves, the contributor configuration, and xtask, which holds the check.
+fn rules_input(path: &str) -> bool {
+    matches!(path, "AGENTS.md" | ".hylla/constitutions.json")
+        || path.starts_with(".claude/")
+        || path.starts_with("xtask/")
+}
+
 /// Inspect each landing on main, not just the net diff: a later revert cannot hide a code move.
+/// The walk follows first parents from `new` and is bounded by that chain: a base that reached
+/// main only through a merge's second parent is no docs advance.
 pub(crate) fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<bool> {
     if !std::process::Command::new("git")
         .args(["merge-base", "--is-ancestor", old, new])
@@ -438,9 +528,14 @@ pub(crate) fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<boo
     {
         return Ok(false);
     }
+    let chain = ci_job::git(
+        root,
+        &["rev-list", "--first-parent", new, &format!("^{old}")],
+    )?
+    .context("listing the first-parent chain of origin/main")?;
     let mut tip = new.to_owned();
     let mut changed = false;
-    while tip != old {
+    for _ in chain.lines() {
         let Some(parent) = ci_job::git(root, &["rev-parse", "--verify", &format!("{tip}^1")])?
         else {
             return Ok(false);
@@ -476,7 +571,7 @@ pub(crate) fn docs_base_advance(root: &Path, old: &str, new: &str) -> Result<boo
         }
         tip = parent;
     }
-    Ok(changed)
+    Ok(changed && tip == old)
 }
 
 #[cfg(test)]
@@ -508,16 +603,15 @@ pub(crate) fn record_changed_reusing(
     let new_base = after["base"]
         .as_str()
         .context("receipt has no observed base")?;
-    if after["head"] != before["head"]
-        || after["tree"] != before["tree"]
-        || (old_base != new_base && !docs_base_advance(root, old_base, new_base)?)
-    {
-        bail!("changed-job receipt: HEAD, tree or origin/main moved during the run");
+    if let Some(why) = moved_since(root, before, &after)? {
+        bail!("changed-job receipt: {why}");
     }
     if let Some(producer) = scope.get("recipe_producer") {
         let mut expected = producer.clone();
         expected["identity"] = after.clone();
-        if producer["identity"] != *before || expected != recipe_producer(root)? {
+        if moved_since(root, before, &producer["identity"])?.is_some()
+            || expected != recipe_producer(root)?
+        {
             bail!("changed-job receipt: recipe identity or actual toolchain moved during the run");
         }
     }
@@ -933,7 +1027,8 @@ pub(crate) fn job_fingerprint(scope: &serde_json::Value) -> Result<serde_json::V
 }
 
 /// The ledger for a `ci-job changed` run that starts on `before` with `scope`. It records only
-/// while the checkout is still exactly `before`: clean, the same HEAD, tree and base.
+/// while the checkout is still `before` ([`moved_since`]): clean, the same HEAD and tree, and
+/// origin/main the same or moved by docs or rules alone.
 pub(crate) fn job_ledger(
     root: &Path,
     before: &serde_json::Value,
@@ -952,10 +1047,13 @@ pub(crate) fn job_ledger(
         fingerprint: job_fingerprint(scope)?,
     };
     let (owned_root, owned_before) = (root.to_path_buf(), before.clone());
-    let still: Still = Box::new(move || match completion_identity(&owned_root) {
-        Ok(now) if now == owned_before => Ok(()),
-        Ok(_) => Err("HEAD, tree or origin/main moved during the run".to_owned()),
-        Err(e) => Err(format!("{e:#}")),
+    let still: Still = Box::new(move || {
+        let now = completion_identity(&owned_root).map_err(|e| format!("{e:#}"))?;
+        match moved_since(&owned_root, &owned_before, &now) {
+            Ok(None) => Ok(()),
+            Ok(Some(why)) => Err(why.to_owned()),
+            Err(e) => Err(format!("{e:#}")),
+        }
     });
     JobLedger::open(&dir(root)?, key, &field("head")?, reuse, still)
 }
@@ -1138,6 +1236,26 @@ mod tests {
         git(root, &["revert", "--no-edit", &mixed]);
         let reverted = git(root, &["rev-parse", "HEAD"]);
         assert!(!docs_base_advance(root, &start, &reverted).unwrap());
+    }
+
+    /// A base that reached main only through a merge's second parent is no docs advance: the walk
+    /// ends with the first-parent chain and never reaches it.
+    #[test]
+    fn a_base_off_mains_first_parent_chain_is_no_docs_advance() {
+        let d = repo();
+        let root = d.path();
+        let start = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["switch", "-q", "-c", "side"]);
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/notes.md"), "notes\n").unwrap();
+        git(root, &["add", "docs/notes.md"]);
+        git(root, &["commit", "-qm", "notes"]);
+        let side = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["switch", "-q", "main"]);
+        git(root, &["merge", "-q", "--no-ff", "--no-edit", "side"]);
+        let merged = git(root, &["rev-parse", "HEAD"]);
+        assert!(docs_base_advance(root, &start, &merged).unwrap());
+        assert!(!docs_base_advance(root, &side, &merged).unwrap());
     }
 
     #[test]
