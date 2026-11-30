@@ -1,11 +1,11 @@
-//! Disk reclaim + growth tripwire (DL-167).
+//! Disk reclaim + growth tripwire.
 //!
 //! WHY THIS COMMAND EXISTS: Cargo never GCs `target/` (rust-lang/cargo#13136, open) and
 //! `cache.auto-clean-frequency` bounds `$CARGO_HOME` only, so `target/` grows without bound —
 //! measured 266 GB on 2026-08-08, which filled the volume to 291 MiB and broke `git` mid-commit.
 //!
 //! WHY GATE DIRS ARE MEASURED BY SIZE, NOT JUST COUNTED: the same class has now recurred twice.
-//! DL-167 was `mktemp -d` per gate run → 166 orphan dirs / 91 GB. Its fix — ONE stable REUSED
+//! The first was `mktemp -d` per gate run → 166 orphan dirs / 91 GB. Its fix — ONE stable REUSED
 //! dir — was right, but it converted unbounded COUNT into unbounded SIZE, and nothing watched
 //! size: the standing dirs hit ~64 GB by 2026-08-09, found only by a hand-run `du`. Standing
 //! dirs are therefore exempt from RECLAIM, never from MEASUREMENT.
@@ -18,7 +18,7 @@
 //! reclaim subcommands, and every non-Cargo reclaim is PRINTED for a human to approve and run.
 //!
 //! WHY THE TRIPWIRE ONLY WARNS: a measured size value is a review tripwire, never an automatic
-//! merge veto (`docs/constitution/quality.md`, DL-111). It exits 0.
+//! merge veto (`docs/constitution/quality.md`). It exits 0.
 
 use std::path::{Path, PathBuf};
 
@@ -48,7 +48,7 @@ const STANDING_GATE_DIRS: [&str; 3] = ["hylla-gate", "hylla-gate-tauri", "hylla-
 const LANE_DIR_PREFIXES: [&str; 2] = ["hylla-gate-lane-", "hylla-gate-mut-"];
 
 /// Gate dirs' combined size above this warns. WHY a SIZE tripwire on top of the COUNT one:
-/// DL-167 fixed unbounded COUNT by mandating reuse, and thereby traded it for unbounded SIZE —
+/// Mandated reuse fixed unbounded COUNT, and thereby traded it for unbounded SIZE —
 /// the standing dirs reached ~64 GB by 2026-08-09 and nothing reported it; a human found it with
 /// `du`. Cargo GCs a target dir never (rust-lang/cargo#13136, open) and
 /// `cache.auto-clean-frequency` bounds `$CARGO_HOME` only, so this report is the sole detector.
@@ -103,7 +103,7 @@ fn tripwire(target_bytes: u64, gate_bytes: u64, oneoff_dirs: usize) -> Option<St
     if reasons.is_empty() {
         return None;
     }
-    Some(format!("DL-167 tripwire: {}", reasons.join("; ")))
+    Some(format!("disk tripwire: {}", reasons.join("; ")))
 }
 
 /// Apparent size of `root`, recursively. Explicit stack (no recursion → no deep-tree
@@ -191,7 +191,7 @@ fn largest(mut entries: Vec<(PathBuf, u64)>, n: usize) -> Vec<(PathBuf, u64)> {
 /// no-op.
 pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
     let target = target_dir(workspace_root);
-    println!("\ndisk reclaim report (DL-167) — measurement only, nothing is deleted\n");
+    println!("\ndisk reclaim report — measurement only, nothing is deleted\n");
 
     let mut target_total = 0u64;
     for name in REPORTED_TARGET_DIRS {
@@ -305,7 +305,7 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
     );
 
     if let Some(warning) = tripwire(target_total, gate_measured, oneoff.len()) {
-        // WARN + exit 0: a measured size is a review tripwire, never a merge veto (DL-111).
+        // WARN + exit 0: a measured size is a review tripwire, never a merge veto.
         eprintln!("\n\x1b[33m⚠ {warning}\x1b[0m");
     }
 
@@ -366,7 +366,7 @@ mod tests {
     fn target_threshold_is_inclusive_then_warns() {
         assert!(tripwire(TARGET_WARN_GIB * GIB, 0, 0).is_none());
         let warning = tripwire(TARGET_WARN_GIB * GIB + 1, 0, 0).expect("one byte over warns");
-        assert!(warning.contains("DL-167"), "{warning}");
+        assert!(warning.contains("disk tripwire"), "{warning}");
         assert!(warning.contains("50.0 GiB"), "{warning}");
     }
 
@@ -383,7 +383,7 @@ mod tests {
         );
     }
 
-    /// A non-standing gate dir is the DL-167 `mktemp -d` regression → warn, at zero tolerance.
+    /// A non-standing gate dir is the `mktemp -d` regression → warn, at zero tolerance.
     #[test]
     fn oneoff_gate_dir_warns() {
         let warning = tripwire(0, 0, MAX_ONEOFF_GATE_DIRS + 1).expect("a one-off dir warns");

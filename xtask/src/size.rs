@@ -1,5 +1,4 @@
-//! `cargo xtask size`: report the full `hylla` CLI's size and what grew. Never fails on size
-//! (DL-401).
+//! `cargo xtask size`: report the full `hylla` CLI's size and what grew. Never fails on size.
 //!
 //! Size is information, not a veto: a gate that fails on bytes alone pushes people to cut
 //! capability for a number. What fails instead is unused and duplicate dependencies
@@ -209,7 +208,7 @@ pub fn parse_bloat_crates(json: &str) -> Result<BTreeMap<String, u64>> {
     Ok(out)
 }
 
-/// The active Cargo target dir. Honors `CARGO_TARGET_DIR` (CI and the DL-167
+/// The active Cargo target dir. Honors `CARGO_TARGET_DIR` (CI and the
 /// gate redirect it); falls back to `<workspace>/target`. xtask is exempt from
 /// the env-guard (it never ships), so a direct read is legitimate. Single-sourced
 /// here so `size` and `reclaim` can never disagree about which tree they measure.
@@ -326,7 +325,7 @@ mod tests {
         assert_eq!(signed_kib(2048), "+2.0 KiB");
     }
 
-    /// The whole point of DL-401: however far the binary grew, the report returns and nothing
+    /// The whole point of this report: however far the binary grew, the report returns and nothing
     /// in it reads as a verdict.
     #[test]
     fn a_huge_growth_is_reported_never_refused() {
