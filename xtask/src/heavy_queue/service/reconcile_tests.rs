@@ -1132,7 +1132,7 @@ fn a_lock_folder_with_no_holder_file_stops_the_attested_reconcile_until_a_person
 }
 
 #[test]
-fn an_ordinary_claim_with_no_slot_whose_holder_left_the_config_is_freed_on_the_operators_word() {
+fn an_ordinary_claim_with_no_slot_of_a_lane_no_config_names_is_freed_on_the_operators_word() {
     let mut h = Harness::start(&["ada", "bo"]);
     h.slots.state.lock().unwrap().panic_take_once = true;
     let a = h.submit("ada", "k1");
@@ -1142,7 +1142,6 @@ fn an_ordinary_claim_with_no_slot_whose_holder_left_the_config_is_freed_on_the_o
         recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
         "{recorded:?}"
     );
-    h.config.holders.remove("ada");
     h.restart();
 
     // The record names no job, so the claim stays an ordinary one and the plain form names the

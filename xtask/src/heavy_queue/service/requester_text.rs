@@ -171,8 +171,8 @@ pub(super) fn tell_ends(store: &Store, principal: &Principal, records: &mut [Rec
 }
 
 /// Gives each notice in `records` the session and card of `principal`'s holder's assignment in
-/// `config`, or empty ones when it has none, in place of what the notices file stored: an older
-/// service's file is not checked. A principal with a grant is handed only notices of runs
+/// `config` ([`Config::assignment`]), in place of what the notices file stored: an older service's
+/// file is not checked. A principal with a grant is handed only notices of runs
 /// submitted under a grant of the same authority, which this service addressed to the run's
 /// submitting session on the grant's card, so their stored address stands.
 pub(super) fn address(config: &Config, principal: &Principal, records: &mut [Record]) {
@@ -182,10 +182,7 @@ pub(super) fn address(config: &Config, principal: &Principal, records: &mut [Rec
     let assignment = config.assignment(&principal.holder);
     for record in records {
         let event = &mut record.event;
-        (event.session, event.card) = match assignment {
-            Some(assignment) => (assignment.session.clone(), assignment.card.clone()),
-            None => (String::new(), String::new()),
-        };
+        (event.session, event.card) = (assignment.session.clone(), assignment.card.clone());
     }
 }
 

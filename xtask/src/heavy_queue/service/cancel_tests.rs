@@ -14,8 +14,7 @@ const BUSY: &str = "all 2 slots busy";
 /// `who`'s cancel of run `id`, naming `who` as the holder.
 fn cancel(h: &Harness, who: &str, id: RunId) -> Reply {
     let op = Op::Cancel {
-        credential: h.creds[who].clone(),
-        holder: who.into(),
+        from: h.creds[who].clone(),
         id,
     };
     h.client().call(&op).unwrap()
@@ -101,8 +100,7 @@ fn another_sessions_cancel_is_refused_as_a_run_that_does_not_exist() {
     assert_eq!(cancel(&h, "bo", RunId(999)), none);
     // A holder the credential does not name is refused before any run is looked at.
     let op = Op::Cancel {
-        credential: h.creds["bo"].clone(),
-        holder: "ada".into(),
+        from: h.creds["bo"].clone(),
         id: a,
     };
     assert!(matches!(

@@ -1459,7 +1459,7 @@ impl Shared {
     /// `max_wait_secs`, `max_drain_secs`, a stopped scheduler, or a job no longer declared, all
     /// through `cancel_pending`), one whose admitting or spawning write failed, or one a restart
     /// found admitting, spawning or running and freed on its evidence. Such a record has no slot
-    /// and no lock line, and its holder is no holder, so the slotless test covers it whatever marks
+    /// and no lock line, so the slotless test covers it whatever marks
     /// its record carries. It holds nothing, so a repeated clear says so; an ordinary run it also
     /// matches is ended and free too, so the answer stays true for it.
     fn job_already_cleared(&self, inner: &Inner, id: RunId) -> bool {
@@ -1468,9 +1468,7 @@ impl Shared {
         }
         match inner.store.meta(id) {
             Ok(Some(meta)) => {
-                let slotless = meta.slot.is_none()
-                    && meta.lock_line.is_none()
-                    && !self.config.holders.contains_key(&meta.holder);
+                let slotless = meta.slot.is_none() && meta.lock_line.is_none();
                 meta.state.is_finished()
                     && meta.lock_released_at.is_some()
                     && (slotless || self.operator_run(inner, &meta))
@@ -1947,6 +1945,27 @@ fn floor_wait(declared: &OperatorJob) -> Option<String> {
 /// record and a later clear finds it. Every such run is audited.
 ///
 /// One hold is kept, the first found; one job runs at a time, so a second is not expected.
+/// Whether leftover `left`, with its record `meta`, is an operator job whose operator left the
+/// config. An ordinary run past its admission has its slot recorded, so a run with no slot and no
+/// lock line that is marked a job's, was found spawning or running, or ended with a job's hold is
+/// such a job. Its job mark comes with its admitting write, and its spawn comes only after its
+/// spawning write, so one found admitting has no child: [`recovered`] frees it as a run that
+/// started nothing. An unmarked run found admitting is not one: an ordinary admission may hold a
+/// lock its record does not name yet, so freeing it as a job is unsafe. Such a run stays an
+/// ordinary claim that `reconcile` frees once it finds no lock of its line; until then every
+/// strict job waits on it, each up to its `max_wait_secs`. The start's leftover lines name only
+/// runs this is false for, so a leftover is either a job [`recovered`] takes or a claim the
+/// console frees, never both.
+pub(super) fn orphan_job(left: &Leftover, meta: Option<&Meta>) -> bool {
+    let job_hold = meta
+        .and_then(|meta| meta.held.as_deref())
+        .is_some_and(Held::is_record_text);
+    let job_mark = meta.is_some_and(|meta| meta.job);
+    left.slot.is_none()
+        && left.lock_line.is_none()
+        && (job_mark || job_hold || matches!(left.interrupted, State::Spawning | State::Running))
+}
+
 pub(super) fn recovered(
     config: &Config,
     store: &mut Store,
@@ -1957,27 +1976,7 @@ pub(super) fn recovered(
     let mut kept = None;
     for left in leftovers {
         let meta = store.meta(left.id).ok().flatten();
-        let job_hold = meta
-            .as_ref()
-            .and_then(|meta| meta.held.as_deref())
-            .is_some_and(Held::is_record_text);
-        let job_mark = meta.as_ref().is_some_and(|meta| meta.job);
-        // An ordinary run past its admission has its slot recorded, and a name is a holder or an
-        // operator, never both: a slotless run of a holder in neither table, marked a job's, found
-        // spawning or running, or ended with a job's hold, is a job whose operator left the
-        // config. Its job mark comes with its admitting write, and its spawn comes only after its
-        // spawning write, so one found admitting has no child: it is freed below, as a run that
-        // started nothing. An unmarked run found admitting is left out: an ordinary admission may
-        // hold a lock its record does not name yet, so freeing it here is unsafe. Such a run, from
-        // a record written without the mark, stays an ordinary claim that `reconcile` frees once
-        // it finds no lock of its line; until then every strict job waits on it, each up to its
-        // `max_wait_secs`.
-        let orphan = !config.holders.contains_key(&left.holder)
-            && left.slot.is_none()
-            && left.lock_line.is_none()
-            && (job_mark
-                || job_hold
-                || matches!(left.interrupted, State::Spawning | State::Running));
+        let orphan = orphan_job(left, meta.as_ref());
         if !orphan && !config.operators.contains_key(&left.holder) {
             continue;
         }

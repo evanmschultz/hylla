@@ -6,27 +6,28 @@
 //! one end of a socket pair per connection ([`PrivateService::serve_stream`]) and keeps the other,
 //! so only that process reaches it. `heavy serve-fixture` runs one this way.
 //!
-//! The service opens the run store first, which takes `serve.lock`, so only one service binds
-//! the socket and a socket file left behind is stale. Only a peer of the service's own uid is
-//! served. Neither the peer's uid nor a holder name proves who asks: every request carries a
-//! credential, the trusted [`Issuer`] names the session and holder it was issued to, and the
-//! holder the request names must be that holder. A wait asks the issuer again before each line it
-//! sends, so a credential revoked mid-wait gets no more of the run. A submit is looked up by
-//! holder and key first, then checked, stored with the submitting session and its grant, its
-//! submitted notice recorded, and queued. Only that session, presenting a grant of the same
-//! authority ([`grants_match`]), may wait on the run, cancel it while it is still queued, read
-//! its result, see it in a list, or look at, claim or settle its notices; a list counts other
-//! runs and names none of them. Another session's run, and a run submitted under another grant,
-//! get the same denial as a run that does not exist. Only an operator's act (below) reaches
-//! another session's run. A submit whose key names its own session's
-//! run under a retired grant is denied with a fixed text and starts nothing; the run itself goes
-//! on. A submit the run counter cannot number safely is denied. A counter restored at or past
-//! every number already given out resumes numbering safely, and a restart renews the store
-//! epoch. A client in a wait blocks on a condition variable the run's end signals, so it is woken
-//! without polling. The service makes no board call: the submitting session's client claims its
-//! notices and reports what became of each; a claim whose reply the service could not send
-//! becomes uncertain. Every event goes to `audit.jsonl` with env key names only, never their
-//! values, and never a credential.
+//! The service opens the run store first, which takes `serve.lock`, so only one service binds the
+//! socket and a socket file left behind is stale. Only a peer of the service's own uid is served.
+//! Neither the peer's uid nor a name a client sends proves who asks. A lane names its own checkout,
+//! and the facts reader proves it is a worktree git lists for this repository; that folder's name
+//! is the lane's holder and session, with no grant ([`request::lane_of`]). An operator presents a
+//! credential, the trusted [`Issuer`] names the session and holder it was issued to, and the holder
+//! an operator op names must be that holder. A wait asks the issuer again before each line it
+//! sends, so a credential revoked mid-wait gets no more of the run. A submit proves its lane first,
+//! then is looked up by holder and key, then checked, stored with the submitting session and its
+//! grant, its submitted notice recorded, and queued. Only that session, presenting a grant of the
+//! same authority ([`grants_match`]), may wait on the run, cancel it while it is still queued, read
+//! its result, see it in a list, or look at, claim or settle its notices; a list counts other runs
+//! and names none of them. Another session's run, and a run submitted under another grant, get the
+//! same denial as a run that does not exist. Only an operator's act (below) reaches another
+//! session's run. A submit whose key names its own session's run under a retired grant is denied
+//! with a fixed text and starts nothing; the run itself goes on. A submit the run counter cannot
+//! number safely is denied. A counter restored at or past every number already given out resumes
+//! numbering safely, and a restart renews the store epoch. A client in a wait blocks on a condition
+//! variable the run's end signals, so it is woken without polling. The service makes no board call:
+//! the submitting session's client claims its notices and reports what became of each; a claim
+//! whose reply the service could not send becomes uncertain. Every event goes to `audit.jsonl` with
+//! env key names only, never their values, and never a credential.
 //!
 //! The scheduler calls the slots' checks under a panic guard. A panic there, or any exit of its
 //! thread while the service runs, marks the scheduler stopped with one audit line: every submit is
@@ -143,10 +144,13 @@ use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
 use super::lock_slots::{self, GatePastLimit};
 use super::operator_job::{Active, JobControl};
 use super::outbox::{
-    ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
+    ClientReport, Delivery, EventId, EventKind, NO_OWNER, Outbox, REPLY_UNSENT, Record,
+    ReportRefused,
 };
 use super::owned::{self, Owned};
-use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow, capacity_held};
+use super::protocol::{
+    self, Hello, ListView, Op, OtherRuns, Reply, Requester, RunRow, capacity_held,
+};
 use super::request::{
     self, Admitted, Denied, Facts, Request, RunHome, cut_to, echo, valid_holder, valid_key,
 };
@@ -1129,9 +1133,6 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
         audit_unreadable(&audit, &bad);
     }
     let reconciled = outbox.reconcile(&config, &at_start.metas, now)?;
-    for id in &reconciled.unassigned {
-        audit.write("notice-unassigned", json!({ "id": id.to_string() }));
-    }
     for id in &reconciled.unbound {
         audit.write("notice-unbound", json!({ "id": id.to_string() }));
     }
@@ -1145,6 +1146,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             }),
         );
     }
+    settle_no_owner(&audit, &mut outbox, &config, &*facts, now);
     let mut broken_seen = HashSet::new();
     report_broken(&audit, &outbox, &mut broken_seen);
     let leftover_ids: BTreeSet<RunId> = leftovers
@@ -1191,8 +1193,14 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
         bound: output_max,
     };
     let unslotted = held_without_slot(&store, &leftovers);
-    let mut leftover_lines =
-        leftover_lines(&config, &leftovers, &unslotted, frees_leftovers, &past);
+    let mut leftover_lines = leftover_lines(
+        &config,
+        &store,
+        &leftovers,
+        &unslotted,
+        frees_leftovers,
+        &past,
+    );
     leftover_lines.extend(replaced_service_id);
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
@@ -1373,13 +1381,15 @@ fn held_without_slot(
 }
 
 /// The start's line for each ordinary run in `leftovers` that may keep a slot: one whose record
-/// names its slot, one found admitting, whose lock may stand before its record names it, or one
-/// in `unslotted`, which keeps a claim with that reason though its record names no slot. An
-/// operator job's run takes no slot, so it has none. Each line names, from the run's record, what
+/// names its slot, one found admitting, whose lock may stand before its record names it, or one in
+/// `unslotted`, which keeps a claim with that reason though its record names no slot. An operator
+/// job's run takes no slot, so it has none, and neither has a run [`operator::orphan_job`] names:
+/// the operator job's recovery takes that one instead. Each line names, from the run's record, what
 /// at the console frees it, and, when `frees`, that the scheduler frees it on its own on the same
 /// proof; a run in `past` adds that its output is past the bound.
 fn leftover_lines(
     config: &Config,
+    store: &Store,
     leftovers: &[super::store::Leftover],
     unslotted: &BTreeMap<RunId, String>,
     frees: bool,
@@ -1397,14 +1407,15 @@ fn leftover_lines(
         }
         let (id, holder, was) = (left.id, &left.holder, left.interrupted);
         let Some(slot) = &left.slot else {
-            if was == State::Admitting && config.holders.contains_key(holder) {
+            let orphan = operator::orphan_job(left, store.meta(id).ok().flatten().as_ref());
+            if was == State::Admitting && !orphan {
                 lines.push(format!(
                     "heavy: {id} ({holder}) was found admitting by a restart, so it started \
                      nothing, and may keep a slot its record does not name; reconcile {id} at \
                      the console finds and frees it{by_itself}"
                 ));
             } else if let Some(held) = unslotted.get(&id)
-                && config.holders.contains_key(holder)
+                && !orphan
             {
                 // No proof names its lock, so only the attested reconcile frees its record.
                 let held = cut_to(held, AUDIT_DETAIL_MAX);
@@ -2353,15 +2364,55 @@ impl Shared {
         Ok(principal)
     }
 
-    /// `authorize` again, for a reply sent long after the request: the credential must still be
-    /// accepted, and still name the same session and a grant of the same authority.
+    /// Who `from` is: the lane its checkout proves ([`Shared::lane`]), with no grant, or the
+    /// operator its credential names ([`Shared::authorize`]). Otherwise the denial to send.
+    fn authorize_from(
+        &self,
+        op: &str,
+        from: &Requester,
+        conn: &Conn,
+    ) -> std::result::Result<Principal, Reply> {
+        match from {
+            Requester::Credential(credential) => self.authorize(op, credential, None, conn),
+            Requester::Checkout(checkout) => {
+                let fields = json!({
+                    "op": op,
+                    "checkout": checkout.to_string_lossy(),
+                    "peer_uid": conn.peer_uid,
+                    "peer_pid": conn.peer_pid,
+                });
+                self.lane(checkout)
+                    .map(lane_principal)
+                    .map_err(|denied| self.deny_with(&fields, denied))
+            }
+        }
+    }
+
+    /// The lane `checkout` names, by its folder name, once the facts reader proves it is a worktree
+    /// git lists for this repository ([`request::lane_of`]). The read runs with the lock let go. The
+    /// probe asks for no run: it carries no argv and no env. The reader still reads the checkout's
+    /// run inputs, such as its cargo config, but only a failed read of who the checkout is changes
+    /// the answer ([`Facts::identity_unreadable`](request::Facts::identity_unreadable)).
+    fn lane(&self, checkout: &Path) -> std::result::Result<String, Denied> {
+        let probe = Request::lane_probe(checkout);
+        let facts = self.read_facts(&probe).map_err(Denied::new)?;
+        request::lane_of(&self.config, checkout, &facts)
+    }
+
+    /// `authorize_from` again, for a reply sent long after the request. A lane's checkout is the
+    /// same one the request named, so it is not read again: a run that goes on is not cut off by a
+    /// passing failure of that read. An operator's credential must still be accepted, and still
+    /// name the same session and a grant of the same authority.
     fn reauthorize(
         &self,
         op: &str,
-        credential: &Credential,
+        from: &Requester,
         principal: &Principal,
         conn: &Conn,
     ) -> std::result::Result<(), Reply> {
+        let Requester::Credential(credential) = from else {
+            return Ok(());
+        };
         let now = self.authorize(op, credential, Some(principal.holder.as_str()), conn)?;
         if now.session_id != principal.session_id {
             let reason = "the credential now names another session".to_string();
@@ -2412,11 +2463,20 @@ impl Shared {
         })
     }
 
-    fn submit(&self, credential: &Credential, request: &Request, conn: &Conn) -> Result<Reply> {
-        let authorized = self.authorize("submit", credential, Some(request.holder.as_str()), conn);
-        let principal = match authorized {
+    fn submit(&self, request: &Request, conn: &Conn) -> Result<Reply> {
+        // The lane is proven before the key lookup, so a path that only looks like a lane's never
+        // gets that lane's run back. Its holder is the proven folder name, never the client's.
+        let principal = match self.authorize_from(
+            "submit",
+            &Requester::Checkout(request.checkout.clone()),
+            conn,
+        ) {
             Ok(principal) => principal,
             Err(reply) => return Ok(reply),
+        };
+        let request = &Request {
+            holder: principal.holder.clone(),
+            ..request.clone()
         };
         let env_keys: Vec<&String> = request.env.keys().collect();
         let fields = json!({
@@ -3798,7 +3858,7 @@ impl Shared {
     fn wait(
         &self,
         conn: &mut Conn,
-        credential: &Credential,
+        from: &Requester,
         principal: &Principal,
         id: RunId,
         timeout: Option<Duration>,
@@ -3857,7 +3917,7 @@ impl Shared {
                     hold,
                 };
                 drop(inner);
-                if let Err(denied) = self.reauthorize("wait", credential, principal, conn) {
+                if let Err(denied) = self.reauthorize("wait", from, principal, conn) {
                     inner = self.lock();
                     break Some(denied);
                 }
@@ -3880,7 +3940,7 @@ impl Shared {
         let reply = match reply {
             Some(reply @ Reply::Denied { .. }) => reply,
             Some(reply) => self
-                .reauthorize("wait", credential, principal, conn)
+                .reauthorize("wait", from, principal, conn)
                 .map_or_else(|denied| denied, |()| reply),
             None => return Err(io::Error::other("the wait ended without an end line")),
         };
@@ -4540,22 +4600,20 @@ fn next_line(reader: &mut BufReader<LineDeadline>) -> io::Result<Option<String>>
 fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
     let reply = match op {
         Op::Submit {
-            credential,
-            holder,
             key,
             checkout,
             argv,
             env,
         } => {
             let request = Request {
-                holder,
+                holder: String::new(),
                 key,
                 checkout,
                 argv,
                 env,
             };
             shared
-                .submit(&credential, &request, conn)
+                .submit(&request, conn)
                 .unwrap_or_else(|e| shared.error_reply("submit", &e))
         }
         Op::SubmitJob {
@@ -4567,61 +4625,45 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
             .submit_job(&credential, &holder, &job, &key, conn)
             .unwrap_or_else(|e| shared.error_reply("submit-job", &e)),
         Op::Wait {
-            credential,
+            from,
             id,
             timeout_secs,
-        } => match shared.authorize("wait", &credential, None, conn) {
+        } => match shared.authorize_from("wait", &from, conn) {
             Ok(principal) => {
                 let timeout = timeout_secs.map(Duration::from_secs);
-                return shared.wait(conn, &credential, &principal, id, timeout);
+                return shared.wait(conn, &from, &principal, id, timeout);
             }
             Err(reply) => reply,
         },
-        Op::RunResult { credential, id } => {
-            match shared.authorize("result", &credential, None, conn) {
-                Ok(principal) => shared.result(&principal, id),
-                Err(reply) => reply,
-            }
-        }
-        Op::Cancel {
-            credential,
-            holder,
-            id,
-        } => match shared.authorize("cancel", &credential, Some(holder.as_str()), conn) {
+        Op::RunResult { from, id } => match shared.authorize_from("result", &from, conn) {
+            Ok(principal) => shared.result(&principal, id),
+            Err(reply) => reply,
+        },
+        Op::Cancel { from, id } => match shared.authorize_from("cancel", &from, conn) {
             Ok(principal) => shared.cancel(&principal, id),
             Err(reply) => reply,
         },
-        Op::List { credential } => match shared.authorize("list", &credential, None, conn) {
+        Op::List { from } => match shared.authorize_from("list", &from, conn) {
             Ok(principal) => shared
                 .list(&principal)
                 .unwrap_or_else(|e| shared.error_reply("list", &e)),
             Err(reply) => reply,
         },
-        Op::Notices { credential, holder } => {
-            match shared.authorize("notices", &credential, Some(holder.as_str()), conn) {
-                Ok(principal) => shared
-                    .notices(&principal)
-                    .unwrap_or_else(|e| shared.error_reply("notices", &e)),
-                Err(reply) => reply,
-            }
-        }
-        Op::NoticesClaim { credential, holder } => {
-            match shared.authorize("notices-claim", &credential, Some(holder.as_str()), conn) {
-                Ok(principal) => match shared.claim_notices(&principal) {
-                    Ok(records) => return shared.hand_over(conn, &principal, records),
-                    Err(e) => shared.error_reply("notices-claim", &e),
-                },
-                Err(reply) => reply,
-            }
-        }
-        Op::NoticeAck {
-            credential,
-            event,
-            holder,
-            item,
-        } => {
-            let authorized =
-                shared.authorize("notice-ack", &credential, Some(holder.as_str()), conn);
+        Op::Notices { from } => match shared.authorize_from("notices", &from, conn) {
+            Ok(principal) => shared
+                .notices(&principal)
+                .unwrap_or_else(|e| shared.error_reply("notices", &e)),
+            Err(reply) => reply,
+        },
+        Op::NoticesClaim { from } => match shared.authorize_from("notices-claim", &from, conn) {
+            Ok(principal) => match shared.claim_notices(&principal) {
+                Ok(records) => return shared.hand_over(conn, &principal, records),
+                Err(e) => shared.error_reply("notices-claim", &e),
+            },
+            Err(reply) => reply,
+        },
+        Op::NoticeAck { from, event, item } => {
+            let authorized = shared.authorize_from("notice-ack", &from, conn);
             let principal = match authorized {
                 Ok(principal) => principal,
                 Err(reply) => return conn.send(&reply),
@@ -4641,13 +4683,11 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
             }
         }
         Op::NoticeUncertain {
-            credential,
+            from,
             event,
-            holder,
             reason,
         } => {
-            let authorized =
-                shared.authorize("notice-uncertain", &credential, Some(holder.as_str()), conn);
+            let authorized = shared.authorize_from("notice-uncertain", &from, conn);
             let principal = match authorized {
                 Ok(principal) => principal,
                 Err(reply) => return conn.send(&reply),
@@ -4694,6 +4734,16 @@ fn cancelled_end(inner: &Inner, meta: &Meta, reason: &str) -> Option<Reply> {
     }
 }
 
+/// The principal of the lane named `lane`: its holder and session are the lane's folder name, and
+/// it has no grant, so no operator's run matches it ([`grants_match`]).
+fn lane_principal(lane: String) -> Principal {
+    Principal {
+        session_id: lane.clone(),
+        holder: lane,
+        grant: None,
+    }
+}
+
 /// Whether `principal` may see run `meta`: its session submitted the run under a grant of the
 /// same authority.
 fn owns(principal: &Principal, meta: &Meta) -> bool {
@@ -4716,6 +4766,69 @@ fn own_rows<'a>(
         }
     }
     (rows, others)
+}
+
+/// Fails, once per state folder, the owed notices of runs whose holder is no lane and no operator
+/// ([`Outbox::settle_no_owner`]), with one audit line for each. The lanes are the folder names of
+/// the worktrees git lists, read as a lane's identity is ([`Request::lane_probe`]). When that read
+/// fails, nothing is settled and the next open tries again.
+fn settle_no_owner(
+    audit: &Audit,
+    outbox: &mut Outbox,
+    config: &Config,
+    facts: &dyn FactsReader,
+    now: u64,
+) {
+    // The state folder is no worktree, so the probe binds nothing and reads no checkout's files.
+    let probe = Request::lane_probe(&config.state_dir);
+    let read = match panic::catch_unwind(AssertUnwindSafe(|| facts.read(config, &probe))) {
+        Ok(read) if !read.identity_unreadable => read,
+        Ok(read) => {
+            let why = read.unreadable.join("; ");
+            audit.write(
+                "notice-owners-unread",
+                json!({ "error": cut_to(&why, AUDIT_DETAIL_MAX) }),
+            );
+            return;
+        }
+        Err(_) => {
+            audit.write(
+                "notice-owners-unread",
+                json!({ "error": "reading the worktree list panicked" }),
+            );
+            return;
+        }
+    };
+    let lanes: HashSet<&str> = read
+        .worktrees
+        .iter()
+        .filter(|tree| **tree != read.main_checkout)
+        .filter_map(|tree| tree.file_name()?.to_str())
+        .collect();
+    let known = |holder: &str| lanes.contains(holder) || config.operators.contains_key(holder);
+    match outbox.settle_no_owner(known, now) {
+        Ok(None) => {}
+        Ok(Some(failed)) => {
+            for (id, event, holder) in failed {
+                audit.write(
+                    "notice-no-owner",
+                    json!({
+                        "id": id.to_string(),
+                        "notice": event.0,
+                        "holder": holder,
+                        "reason": NO_OWNER,
+                    }),
+                );
+            }
+        }
+        Err(e) => audit.write(
+            "notice-error",
+            json!({
+                "kind": "no-owner",
+                "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX),
+            }),
+        ),
+    }
 }
 
 /// Writes the one audit line of a run record that was set aside because it does not parse.

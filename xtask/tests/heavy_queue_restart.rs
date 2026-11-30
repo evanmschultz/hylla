@@ -30,9 +30,7 @@ use std::time::{Duration, Instant};
 
 use hylla_test_support::warm_up::{self, ADMISSION_BOUND};
 use serde_json::Value;
-use xtask::heavy_queue::file_issuer::read_credential_file;
-use xtask::heavy_queue::identity::Credential;
-use xtask::heavy_queue::protocol::{Client, Op, Reply};
+use xtask::heavy_queue::protocol::{Client, Op, Reply, Requester};
 use xtask::heavy_queue::service::{AUDIT_FILE, SOCKET_FILE};
 use xtask::heavy_queue::store::{self, RunId, State};
 
@@ -42,16 +40,13 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(50);
 /// The longest one client read may block, so a stuck service fails the test in seconds.
 const READ_LIMIT: Duration = Duration::from_secs(15);
-const HOLDER: &str = "ada";
-/// The lane's folder name, which names its build folder on the volume.
+/// The lane's folder name, which names its build folder on the volume and is its holder.
 const LANE: &str = "wt-hq-restart";
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
 /// The first run of a new state folder.
 const RUN: RunId = RunId(1);
 /// The longest socket path macOS can bind: `sun_path` holds 104 bytes with its closing zero.
 const SOCKET_PATH_LIMIT: usize = 104;
-/// What the service prints for the holder's secret file, before its path.
-const CREDENTIAL_LINE: &str = "heavy: holder ada: HEAVY_CREDENTIAL_FILE=";
 /// The stand-in cargo: its pid first, then a line every 200 ms, for at most one minute, so a
 /// child the test fails to end still ends by itself soon after the test.
 const STAND_IN: &str = "#!/bin/sh
@@ -335,19 +330,14 @@ impl Place {
              ci_jobs = []\n\
              max_runs = 1\n\
              max_load_1m = 100000\n\
-             run_env = \"operator\"\n\n\
-             [holders]\n\
-             {HOLDER} = \"{lane}\"\n\n\
-             [notices.{HOLDER}]\n\
-             session = \"ada-session\"\n\
-             card = \"lane-ada\"\n",
+             run_env = \"operator\"\n\
+             lane_notice_card = \"lanes-card\"\n",
             volume = volume.display(),
             marker = base.join("gate-e2e-running").display(),
             state = state.display(),
             python = python.display(),
             cargo = cargo.display(),
             node = base.join("node-bin").display(),
-            lane = lane.display(),
         );
         let config = base.join("heavy-queue.toml");
         fs::write(&config, text).unwrap();
@@ -426,16 +416,6 @@ impl Serve {
             self.stderr().contains(part)
         });
         self.stderr()
-    }
-
-    /// The holder's credential, read from the file the service's start line names.
-    fn credential(&self) -> Credential {
-        let stderr = self.wait_for(CREDENTIAL_LINE);
-        let path = stderr
-            .lines()
-            .find_map(|line| line.strip_prefix(CREDENTIAL_LINE))
-            .unwrap();
-        read_credential_file(Path::new(path)).unwrap()
     }
 
     /// Ends the service's input, which stops it, and gives its exit code once it has exited
@@ -520,19 +500,20 @@ fn call(socket: &Path, op: &Op) -> Reply {
     client.call(op).unwrap()
 }
 
-/// Blocks until the service takes `credential`: it refuses every one until its issuer is set.
-fn wait_ready(socket: &Path, credential: &Credential) {
-    let list = Op::List {
-        credential: credential.clone(),
-    };
-    eventually("the service took the holder's credential", || {
-        !matches!(call(socket, &list), Reply::Denied { .. })
+/// Blocks until the service on `socket` answers the lane `from`'s list.
+fn wait_ready(socket: &Path, from: &Requester) {
+    let list = Op::List { from: from.clone() };
+    eventually("the service answered the lane's list", || {
+        Client::connect(socket).is_ok_and(|mut client| {
+            client.set_read_timeout(Some(READ_LIMIT)).is_ok()
+                && matches!(client.call(&list), Ok(Reply::List { .. }))
+        })
     });
 }
 
-fn result_of(socket: &Path, credential: &Credential) -> Reply {
+fn result_of(socket: &Path, from: &Requester) -> Reply {
     let op = Op::RunResult {
-        credential: credential.clone(),
+        from: from.clone(),
         id: RUN,
     };
     call(socket, &op)
@@ -540,10 +521,8 @@ fn result_of(socket: &Path, credential: &Credential) -> Reply {
 
 /// Whether the list's rows of runs a restart found live, whose slot is not yet free, name the
 /// test's run.
-fn listed_lost(socket: &Path, credential: &Credential) -> bool {
-    let list = Op::List {
-        credential: credential.clone(),
-    };
+fn listed_lost(socket: &Path, from: &Requester) -> bool {
+    let list = Op::List { from: from.clone() };
     match call(socket, &list) {
         Reply::List { view } => view.lost.iter().any(|row| row.id == RUN),
         other => panic!("no list: {other:?}"),
@@ -609,11 +588,9 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
     let output = place.output();
 
     let mut first = Serve::start(&place, &base, 1);
-    let credential = first.credential();
-    wait_ready(&socket, &credential);
+    let from = Requester::Checkout(place.lane.clone());
+    wait_ready(&socket, &from);
     let submit = Op::Submit {
-        credential: credential.clone(),
-        holder: HOLDER.into(),
         key: "k1".into(),
         checkout: place.lane.clone(),
         argv: CHECK.iter().map(|a| a.to_string()).collect(),
@@ -628,7 +605,7 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
             group = child_pid(&output).map(Group);
         }
         let running = matches!(
-            result_of(&socket, &credential),
+            result_of(&socket, &from),
             Reply::NotFinished {
                 state: State::Running,
                 ..
@@ -655,7 +632,7 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
 
     let mut second = Serve::start(&place, &base, 2);
     let kept = format!(
-        "heavy: {RUN} ({HOLDER}) was found running by a restart and keeps slot {}",
+        "heavy: {RUN} ({LANE}) was found running by a restart and keeps slot {}",
         place.slot.display()
     );
     let started = second.wait_for(&kept);
@@ -663,9 +640,8 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
         started.contains("the scheduler also frees it on its own on that proof"),
         "{started}"
     );
-    let credential = second.credential();
-    wait_ready(&socket, &credential);
-    match result_of(&socket, &credential) {
+    wait_ready(&socket, &from);
+    match result_of(&socket, &from) {
         Reply::RunResult { run } => {
             assert_eq!(run.state, State::Lost, "{run:?}");
             // The held text names a claim that waits for an operator check. The scheduler frees
@@ -675,7 +651,7 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
         other => panic!("no result of the leftover: {other:?}"),
     }
     assert!(
-        listed_lost(&socket, &credential),
+        listed_lost(&socket, &from),
         "the leftover is not listed as lost"
     );
     let leftovers = audit_lines(&place.state, "leftover");
@@ -691,9 +667,9 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
         !place.slot.exists()
     });
     eventually("the list no longer shows the leftover as lost", || {
-        !listed_lost(&socket, &credential)
+        !listed_lost(&socket, &from)
     });
-    match result_of(&socket, &credential) {
+    match result_of(&socket, &from) {
         Reply::RunResult { run } => assert_eq!(run.held, None, "{run:?}"),
         other => panic!("no result of the freed run: {other:?}"),
     }

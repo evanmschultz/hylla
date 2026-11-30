@@ -20,7 +20,7 @@ use tempfile::TempDir;
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind, Record};
 use xtask::heavy_queue::protocol::{
-    self, CAPACITY_HELD, Client, ClientError, ListView, Op, OtherRuns, Reply,
+    self, CAPACITY_HELD, Client, ClientError, ListView, Op, OtherRuns, Reply, Requester,
 };
 use xtask::heavy_queue::request::{Facts, JobEnv, JobsCap, Request};
 use xtask::heavy_queue::service::{
@@ -286,6 +286,11 @@ impl FactsReader for FakeFacts {
             .clone()
             .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
             .ok_or_else(|| "the checkout does not resolve".to_string());
+        // The harness's lanes are canonical worktree paths, so each resolves to itself.
+        let bound = checkout
+            .clone()
+            .filter(|c| self.worktrees.contains(c))
+            .ok_or_else(|| "is named by no worktree admin folder of this repository".into());
         Facts {
             main_checkout: self.main.clone(),
             checkout,
@@ -298,14 +303,10 @@ impl FactsReader for FakeFacts {
                 from: PathBuf::from(".hylla/cargo-build.toml"),
             }),
             unreadable: Vec::new(),
+            identity_unreadable: false,
             service_env,
             job,
-            // The harness configures canonical lane paths, so each resolves to itself.
-            bound: config
-                .holders
-                .get(&request.holder)
-                .cloned()
-                .ok_or_else(|| "is not in the config's [holders]".to_string()),
+            bound,
             holder_unproven: None,
             // The fixture runner starts only its dependency-free fixture job.
             dependency_inputs: Ok(()),
@@ -322,8 +323,8 @@ struct Harness {
     runner: Arc<FixtureRunner>,
     slots: Arc<FakeSlots>,
     issuer: Arc<TestIssuer>,
-    /// Each holder's own session's credential.
-    creds: BTreeMap<String, Credential>,
+    /// How each holder asks: a lane by its checkout, the operator by its credential.
+    creds: BTreeMap<String, Requester>,
     peer_uid: Option<u32>,
     status_every: Duration,
     _tmp: TempDir,
@@ -345,24 +346,19 @@ impl Harness {
         let mut lanes = BTreeMap::new();
         let issuer = Arc::new(TestIssuer::new());
         let mut creds = BTreeMap::new();
-        let mut holder_lines = String::new();
-        let mut notice_tables = String::new();
+        // A lane's folder name is its holder.
         for holder in holders {
-            let lane = root.join("lanes").join(format!("wt-{holder}"));
+            let lane = root.join("lanes").join(holder);
             fs::create_dir_all(&lane).unwrap();
-            fs::create_dir_all(disk.join(format!("hylla-build-wt-{holder}"))).unwrap();
-            holder_lines.push_str(&format!("{holder} = \"{}\"\n", lane.display()));
-            notice_tables.push_str(&format!(
-                "[notices.{holder}]\nsession = \"{holder}-session\"\ncard = \"lane-{holder}\"\n\n"
-            ));
-            lanes.insert(holder.to_string(), lane);
-            let session = format!("{holder}-requester");
-            creds.insert(holder.to_string(), issuer.issue(&session, holder).unwrap());
+            fs::create_dir_all(disk.join(format!("hylla-build-{holder}"))).unwrap();
+            lanes.insert(holder.to_string(), lane.clone());
+            creds.insert(holder.to_string(), Requester::Checkout(lane));
         }
         let (run_env, operator_table) = match operator {
             Some(name) => {
                 let session = format!("{name}-session");
-                creds.insert(name.to_string(), issuer.issue(&session, name).unwrap());
+                let credential = issuer.issue(&session, name).unwrap();
+                creds.insert(name.to_string(), Requester::Credential(credential));
                 let table = format!(
                     "[operators.{name}]\nsession = \"{session}\"\ncard = \"card-{name}\"\n"
                 );
@@ -380,8 +376,8 @@ impl Harness {
              path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
              cargo = \"{root}/no-such-cargo\"\n\
              node_bin = \"{root}/no-such-node-bin\"\n\
-             ci_jobs = [\"lint\"]\n{run_env}\n\
-             [holders]\n{holder_lines}\n{notice_tables}{operator_table}",
+             ci_jobs = [\"lint\"]\n\
+             lane_notice_card = \"lanes-card\"\n{run_env}\n{operator_table}",
             disk = disk.display(),
             root = root.display(),
         );
@@ -461,32 +457,27 @@ impl Harness {
         client
     }
 
-    /// The credential of the holder's own session.
-    fn cred(&self, holder: &str) -> Credential {
+    /// How the holder asks: a lane by its checkout, the operator by its credential.
+    fn cred(&self, holder: &str) -> Requester {
         self.creds[holder].clone()
     }
 
-    /// A second session, which shares the holder's folder, assigned `holder` by the issuer.
-    fn intruder(&self, session: &str, holder: &str) -> Credential {
-        self.issuer.issue(session, holder).unwrap()
+    /// The operator's credential text, as its credential file holds it.
+    fn secret(&self, name: &str) -> String {
+        match &self.creds[name] {
+            Requester::Credential(credential) => credential.expose().to_string(),
+            Requester::Checkout(_) => panic!("{name} is a lane, with no credential"),
+        }
     }
 
+    /// Another session with a credential the issuer assigned `holder`: no lane and no operator.
+    fn intruder(&self, session: &str, holder: &str) -> Requester {
+        Requester::Credential(self.issuer.issue(session, holder).unwrap())
+    }
+
+    /// The submit of `holder`'s lane, which names only its checkout.
     fn submit_op(&self, holder: &str, key: &str, argv: &[&str], env: &[(&str, &str)]) -> Op {
-        self.submit_op_as(&self.cred(holder), holder, key, argv, env)
-    }
-
-    /// A submit sent with `credential`, naming `holder` and its folder.
-    fn submit_op_as(
-        &self,
-        credential: &Credential,
-        holder: &str,
-        key: &str,
-        argv: &[&str],
-        env: &[(&str, &str)],
-    ) -> Op {
         Op::Submit {
-            credential: credential.clone(),
-            holder: holder.into(),
             key: key.into(),
             checkout: self.lanes[holder].clone(),
             argv: argv.iter().map(|a| a.to_string()).collect(),
@@ -509,10 +500,8 @@ impl Harness {
         self.list_as(&first)
     }
 
-    fn list_as(&self, credential: &Credential) -> ListView {
-        let op = Op::List {
-            credential: credential.clone(),
-        };
+    fn list_as(&self, from: &Requester) -> ListView {
+        let op = Op::List { from: from.clone() };
         match self.client().call(&op).unwrap() {
             Reply::List { view } => *view,
             other => panic!("list gave {other:?}"),
@@ -540,16 +529,14 @@ impl Harness {
     /// A look at the holder's owed notices, as its own session.
     fn notices(&self, holder: &str) -> Vec<Record> {
         self.notices_by(&Op::Notices {
-            credential: self.cred(holder),
-            holder: holder.into(),
+            from: self.cred(holder),
         })
     }
 
     /// The holder's own session claiming its owed notices to write them.
     fn claim(&self, holder: &str) -> Vec<Record> {
         self.notices_by(&Op::NoticesClaim {
-            credential: self.cred(holder),
-            holder: holder.into(),
+            from: self.cred(holder),
         })
     }
 
@@ -944,7 +931,7 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
         reader.read_line(&mut line).unwrap();
         assert!(line.contains("\"hello\""), "{line}");
         let wait = serde_json::to_string(&Op::Wait {
-            credential: h.cred("ada"),
+            from: h.cred("ada"),
             id: a,
             timeout_secs: None,
         })
@@ -979,7 +966,7 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
         }
     );
     let result = Op::RunResult {
-        credential: h.cred("ada"),
+        from: h.cred("ada"),
         id: a,
     };
     match h.client().call(&result).unwrap() {
@@ -1003,7 +990,7 @@ fn a_second_submit_with_the_same_key_returns_the_same_id() {
     }
     // The key lookup comes before the check: with the build folder gone, the check would deny,
     // and the same key still gets its run back.
-    fs::remove_dir(h.config.disk.join("hylla-build-wt-ada")).unwrap();
+    fs::remove_dir(h.config.disk.join("hylla-build-ada")).unwrap();
     let (second, _, dedup) = submitted(h.submit("ada", "k1", CHECK, &env));
     assert_eq!(second, first);
     assert!(dedup);
@@ -1097,9 +1084,8 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
     // A notice is settled only once it was handed out: a pending one gets the no-notice refusal.
     let early = client
         .call(&Op::NoticeAck {
-            credential: h.cred("ada"),
+            from: h.cred("ada"),
             event: ada_submitted.clone(),
-            holder: "ada".into(),
             item: "entry-1".into(),
         })
         .unwrap();
@@ -1116,9 +1102,8 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
 
     let stolen = client
         .call(&Op::NoticeAck {
-            credential: h.cred("bo"),
+            from: h.cred("bo"),
             event: ada_submitted.clone(),
-            holder: "bo".into(),
             item: "entry-1".into(),
         })
         .unwrap();
@@ -1128,9 +1113,8 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
     }
     let acked = client
         .call(&Op::NoticeAck {
-            credential: h.cred("ada"),
+            from: h.cred("ada"),
             event: ada_submitted.clone(),
-            holder: "ada".into(),
             item: "entry-1".into(),
         })
         .unwrap();
@@ -1147,9 +1131,8 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
 
     let uncertain = client
         .call(&Op::NoticeUncertain {
-            credential: h.cred("bo"),
+            from: h.cred("bo"),
             event: bo_submitted.clone(),
-            holder: "bo".into(),
             reason: "the board write timed out".into(),
         })
         .unwrap();
@@ -1217,9 +1200,8 @@ fn a_returned_wait_leaves_the_notice_pending_until_it_is_acked() {
     let acked = h
         .client()
         .call(&Op::NoticeAck {
-            credential: h.cred("ada"),
+            from: h.cred("ada"),
             event: ended.clone(),
-            holder: "ada".into(),
             item: "entry-9".into(),
         })
         .unwrap();
@@ -1771,14 +1753,11 @@ fn credential_file(dir: &Path, text: &str) -> PathBuf {
 #[test]
 fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
     let h = Harness::new(&["ada"], 1).start(None);
-    // Guarded and draining from its spawn, so a failure in the steps below still reaps it.
-    let secrets = tempfile::tempdir().unwrap();
+    // Guarded and draining from its spawn, so a failure in the steps below still reaps it. A
+    // lane's run reads no credential file.
     let child = OwnedChild::spawn(
         Command::new(env!("CARGO_BIN_EXE_heavy"))
-            .env(
-                "HEAVY_CREDENTIAL_FILE",
-                credential_file(secrets.path(), h.cred("ada").expose()),
-            )
+            .env("HEAVY_CREDENTIAL_FILE", "/no/such/credential")
             .arg("--socket")
             .arg(h.socket())
             .args(["run", "--holder", "ada", "--key", "k1", "--checkout"])
@@ -1837,8 +1816,10 @@ fn heavy_operator_cancel_run_by_an_operator_ends_a_queued_run_and_a_holder_is_re
     assert_eq!(state, State::Queued);
     let ada_dir = tempfile::tempdir().unwrap();
     let orch_dir = tempfile::tempdir().unwrap();
-    let ada = credential_file(ada_dir.path(), h.cred("ada").expose());
-    let orch = credential_file(orch_dir.path(), h.cred("orch").expose());
+    // A credential the issuer gave a session that is no operator.
+    let not_operator = h.issuer.issue("ada-session", "ada").unwrap();
+    let ada = credential_file(ada_dir.path(), not_operator.expose());
+    let orch = credential_file(orch_dir.path(), &h.secret("orch"));
     let run = b.to_string();
     let reason = "the queue is blocked behind it; freed for the retro";
     let by_ada = cancel_run_args(&run, "ada", reason);
@@ -1949,13 +1930,23 @@ fn heavy_on(socket: &Path, credential: &Path, args: &[&str]) -> Output {
     )
 }
 
-/// Submits r1 as ada, writes its output file, and ends it with exit 3. Gives the client's
-/// credential file, inside `secrets`.
-fn run_r1_to_a_failed_end(h: &Harness, secrets: &Path) -> PathBuf {
-    let credential = credential_file(secrets, h.cred("ada").expose());
+/// Runs the heavy client on `socket` with `args`, as a lane, with no credential file.
+fn heavy_lane(socket: &Path, args: &[&str]) -> Output {
+    run_within(
+        Command::new(env!("CARGO_BIN_EXE_heavy"))
+            .env_remove("HEAVY_CREDENTIAL_FILE")
+            .arg("--socket")
+            .arg(socket)
+            .args(args),
+    )
+}
+
+/// Submits r1 as ada's lane, writes its output file, and ends it with exit 3. Gives ada's
+/// checkout, as the lane's client names it.
+fn run_r1_to_a_failed_end(h: &Harness) -> String {
     let child = OwnedChild::spawn(
         Command::new(env!("CARGO_BIN_EXE_heavy"))
-            .env("HEAVY_CREDENTIAL_FILE", &credential)
+            .env_remove("HEAVY_CREDENTIAL_FILE")
             .arg("--socket")
             .arg(h.socket())
             .args(["submit", "--holder", "ada", "--key", "k1", "--checkout"])
@@ -1973,18 +1964,20 @@ fn run_r1_to_a_failed_end(h: &Harness, secrets: &Path) -> PathBuf {
     let a = h.runner.wait_starts(1)[0];
     fs::write(output_file(h), "the run's output\n").unwrap();
     h.runner.finish(a, 3);
-    credential
+    h.lanes["ada"].display().to_string()
 }
 
 #[test]
 fn the_heavy_client_names_the_runs_output_file_before_its_end_line_on_result_and_wait() {
     let h = Harness::new(&["ada"], 1).start(None);
-    let secrets = tempfile::tempdir().unwrap();
-    let credential = run_r1_to_a_failed_end(&h, secrets.path());
+    let lane = run_r1_to_a_failed_end(&h);
     let named = format!("heavy: r1 output {}", output_file(&h).display());
     // The wait comes first, so the result reads a run the service has surely ended.
-    for command in [&["wait", "r1"][..], &["result", "r1"]] {
-        let out = heavy_on(&h.socket(), &credential, command);
+    for command in [
+        &["wait", "r1", "--checkout", &lane][..],
+        &["result", "r1", "--checkout", &lane],
+    ] {
+        let out = heavy_lane(&h.socket(), command);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(3), "{command:?}: {stderr}");
         let mut tail = stderr.lines().rev();
@@ -2004,11 +1997,10 @@ fn the_heavy_client_names_the_runs_output_file_before_its_end_line_on_result_and
 #[test]
 fn the_heavy_client_json_stdout_is_unchanged_by_the_output_line() {
     let h = Harness::new(&["ada"], 1).start(None);
-    let secrets = tempfile::tempdir().unwrap();
-    let credential = run_r1_to_a_failed_end(&h, secrets.path());
+    let lane = run_r1_to_a_failed_end(&h);
     let named = format!("heavy: r1 output {}", output_file(&h).display());
 
-    let wait = heavy_on(&h.socket(), &credential, &["wait", "r1", "--json"]);
+    let wait = heavy_lane(&h.socket(), &["wait", "r1", "--json", "--checkout", &lane]);
     let stdout = String::from_utf8_lossy(&wait.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 1, "{stdout}");
@@ -2019,7 +2011,10 @@ fn the_heavy_client_json_stdout_is_unchanged_by_the_output_line() {
     assert_eq!(tail.next(), Some("heavy: r1 failed exit 3"), "{stderr}");
     assert_eq!(tail.next(), Some(named.as_str()), "{stderr}");
 
-    let result = heavy_on(&h.socket(), &credential, &["result", "r1", "--json"]);
+    let result = heavy_lane(
+        &h.socket(),
+        &["result", "r1", "--json", "--checkout", &lane],
+    );
     let stdout = String::from_utf8_lossy(&result.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 1, "{stdout}");
@@ -2034,12 +2029,11 @@ fn the_heavy_client_json_stdout_is_unchanged_by_the_output_line() {
 #[test]
 fn a_socket_not_named_sock_names_no_output_path() {
     let h = Harness::new(&["ada"], 1).start(None);
-    let secrets = tempfile::tempdir().unwrap();
-    let credential = run_r1_to_a_failed_end(&h, secrets.path());
+    let lane = run_r1_to_a_failed_end(&h);
     let elsewhere = tempfile::tempdir().unwrap();
     let other = elsewhere.path().join("other");
     std::os::unix::fs::symlink(h.socket(), &other).unwrap();
-    let out = heavy_on(&other, &credential, &["wait", "r1"]);
+    let out = heavy_lane(&other, &["wait", "r1", "--checkout", &lane]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     let mut tail = stderr.lines().rev();
@@ -2136,25 +2130,15 @@ fn the_heavy_client_refuses_a_malformed_operator_job_command_before_it_connects(
 }
 
 #[test]
-fn the_heavy_client_refuses_a_request_with_no_credential() {
+fn the_heavy_client_refuses_a_request_with_no_checkout_and_no_credential() {
     let h = Harness::new(&["ada"], 1).start(None);
     for command in [
-        &[
-            "submit",
-            "--holder",
-            "ada",
-            "--key",
-            "k1",
-            "--checkout",
-            "/x",
-            "--",
-            "cargo",
-        ][..],
-        &["wait", "r1"],
+        &["wait", "r1"][..],
         &["result", "r1"],
         &["list"],
         &["notices", "--holder", "ada"],
         &["notice-ack", "e", "--holder", "ada", "--item", "i"],
+        &["submit-job", "gate", "--holder", "orch", "--key", "k1"],
     ] {
         let out = run_within(
             Command::new(env!("CARGO_BIN_EXE_heavy"))
@@ -2187,102 +2171,54 @@ fn denied(reply: Reply, what: &str) -> String {
 }
 
 #[test]
-fn a_second_session_claiming_the_same_holder_cannot_reach_the_first_sessions_run() {
+fn another_session_with_a_credential_cannot_reach_a_lanes_run() {
     let h = Harness::new(&["ada", "bo"], 1).start(None);
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     h.runner.wait_starts(1);
     h.wait_running(a);
     let ada_submitted = h.event(a, EventKind::Submitted);
-    // Assigned bo, it names ada and ada's folder.
+    // Bo's lane, and a session the issuer assigned ada, which is no lane.
     let bo = h.cred("bo");
-    // Assigned ada too, as a second session in the same folder.
     let twin = h.intruder("ada-twin", "ada");
-
     let call = |op: &Op| h.client().call(op).unwrap();
-    let reason = denied(
-        call(&h.submit_op_as(&bo, "ada", "k1", CHECK, &[])),
-        "bo's submit as ada",
-    );
-    assert!(reason.contains("not the credential's holder"), "{reason}");
-    let reason = denied(
-        call(&h.submit_op_as(&twin, "ada", "k1", CHECK, &[])),
-        "the twin's submit of ada's key",
-    );
-    assert!(reason.contains("did not submit"), "{reason}");
-    assert!(!reason.contains(&a.to_string()), "{reason}");
-    let reason = denied(
-        call(&h.submit_op_as(&twin, "ada", "k2", CHECK, &[])),
-        "the twin's second live run of ada",
-    );
-    assert!(reason.contains("already has a run"), "{reason}");
-    assert!(!reason.contains(&a.to_string()), "{reason}");
 
     let missing = RunId(a.0 + 100);
-    for cred in [&bo, &twin] {
+    for from in [&bo, &twin] {
         // Another session's run and a run that does not exist get one and the same denial.
         for id in [a, missing] {
             let result = Op::RunResult {
-                credential: cred.clone(),
+                from: from.clone(),
                 id,
             };
             let reason = denied(call(&result), "a result of another session's run");
             assert_eq!(reason, "no such run for this session");
-            let reply = h.client().wait(cred, id, Some(1), |_| {}).unwrap();
+            let reply = h.client().wait(from, id, Some(1), |_| {}).unwrap();
             let reason = denied(reply, "a wait on another session's run");
             assert_eq!(reason, "no such run for this session");
         }
-    }
-
-    let as_bo = [
-        Op::Notices {
-            credential: bo.clone(),
-            holder: "ada".into(),
-        },
-        Op::NoticesClaim {
-            credential: bo.clone(),
-            holder: "ada".into(),
-        },
-        Op::NoticeAck {
-            credential: bo.clone(),
+        for op in [
+            Op::Notices { from: from.clone() },
+            Op::NoticesClaim { from: from.clone() },
+        ] {
+            assert!(h.notices_by(&op).is_empty(), "{op:?}");
+        }
+        let ack = Op::NoticeAck {
+            from: from.clone(),
             event: ada_submitted.clone(),
-            holder: "ada".into(),
             item: "entry-1".into(),
-        },
-    ];
-    for op in &as_bo {
-        let reason = denied(call(op), "bo naming ada");
-        assert!(reason.contains("not the credential's holder"), "{reason}");
+        };
+        let reason = denied(call(&ack), "another session's ack");
+        assert!(reason.contains("no notice"), "{reason}");
+        let uncertain = Op::NoticeUncertain {
+            from: from.clone(),
+            event: ada_submitted.clone(),
+            reason: "made up".into(),
+        };
+        let reason = denied(call(&uncertain), "another session's report");
+        assert!(reason.contains("no notice"), "{reason}");
     }
-    for op in [
-        Op::Notices {
-            credential: twin.clone(),
-            holder: "ada".into(),
-        },
-        Op::NoticesClaim {
-            credential: twin.clone(),
-            holder: "ada".into(),
-        },
-    ] {
-        assert!(h.notices_by(&op).is_empty(), "{op:?}");
-    }
-    let ack = Op::NoticeAck {
-        credential: twin.clone(),
-        event: ada_submitted.clone(),
-        holder: "ada".into(),
-        item: "entry-1".into(),
-    };
-    let reason = denied(call(&ack), "the twin's ack");
-    assert!(reason.contains("no notice"), "{reason}");
-    let uncertain = Op::NoticeUncertain {
-        credential: twin.clone(),
-        event: ada_submitted.clone(),
-        holder: "ada".into(),
-        reason: "made up".into(),
-    };
-    let reason = denied(call(&uncertain), "the twin's report");
-    assert!(reason.contains("no notice"), "{reason}");
 
-    // The first session's notice is as it was: owed, never handed out.
+    // The lane's notice is as it was: owed, never handed out.
     let owed = h.notices("ada");
     assert_eq!(
         owed.iter().map(|r| r.event.id.clone()).collect::<Vec<_>>(),
@@ -2293,20 +2229,20 @@ fn a_second_session_claiming_the_same_holder_cannot_reach_the_first_sessions_run
     assert_eq!(h.runner.starts(), 1);
     assert_eq!(h.list().waiters, 0);
     assert!(!h.audit_events("access-denied").is_empty());
-    assert!(!h.audit_events("identity-refused").is_empty());
     let audit = serde_json::to_string(&h.audit()).unwrap();
-    for cred in [h.cred("ada"), bo.clone(), twin.clone()] {
-        assert!(
-            !audit.contains(cred.expose()),
-            "the audit holds a credential"
-        );
-    }
+    let Requester::Credential(secret) = &twin else {
+        panic!("the twin asks with a credential");
+    };
+    assert!(
+        !audit.contains(secret.expose()),
+        "the audit holds a credential"
+    );
 
     h.runner.finish(a, 3);
     assert_eq!(protocol::exit_code(&h.wait("ada", a, None)), 3);
     // A list shows the twin and bo only a count of ada's run, never the run or its result.
-    for cred in [&bo, &twin] {
-        let view = h.list_as(cred);
+    for from in [&bo, &twin] {
+        let view = h.list_as(from);
         assert!(
             view.finished.is_empty()
                 && view.running.is_empty()
@@ -2322,36 +2258,53 @@ fn a_second_session_claiming_the_same_holder_cannot_reach_the_first_sessions_run
 }
 
 #[test]
-fn a_wait_whose_credential_is_revoked_meanwhile_gets_a_denial_not_the_end() {
+fn a_path_that_is_no_registered_lane_is_denied_for_every_request() {
     let h = Harness::new(&["ada"], 1).start(None);
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     h.runner.wait_starts(1);
-    let cred = h.cred("ada");
-    let mut client = h.client();
-    let waiter = {
-        let cred = cred.clone();
-        bounded(move || {
-            client
-                .wait(&cred, a, Some(PATIENCE.as_secs()), |_| {})
-                .unwrap()
-        })
-    };
-    eventually("the client waits", || h.list().waiters == 1);
-    h.issuer.revoke(&cred);
+    // A folder named like ada's lane that git does not list.
+    let fake = h.root.join("elsewhere").join("ada");
+    fs::create_dir_all(&fake).unwrap();
+    let from = Requester::Checkout(fake.clone());
+    let mut submit = h.submit_op("ada", "k1", CHECK, &[]);
+    if let Op::Submit { checkout, .. } = &mut submit {
+        *checkout = fake.clone();
+    }
+    let ops = [
+        submit,
+        Op::RunResult {
+            from: from.clone(),
+            id: a,
+        },
+        Op::Cancel {
+            from: from.clone(),
+            id: a,
+        },
+        Op::Notices { from: from.clone() },
+        Op::NoticesClaim { from: from.clone() },
+        Op::NoticeAck {
+            from: from.clone(),
+            event: h.event(a, EventKind::Submitted),
+            item: "entry-1".into(),
+        },
+        Op::NoticeUncertain {
+            from: from.clone(),
+            event: h.event(a, EventKind::Submitted),
+            reason: "the board's reply was lost".into(),
+        },
+        Op::List { from: from.clone() },
+    ];
+    for op in &ops {
+        let reason = denied(h.client().call(op).unwrap(), "a path that is no lane");
+        assert!(
+            reason.contains("is not a canonical worktree path of this repository"),
+            "{op:?}: {reason}"
+        );
+    }
+    let reply = h.client().wait(&from, a, Some(1), |_| {}).unwrap();
+    assert!(denied(reply, "a wait from no lane").contains("is not a canonical worktree path"),);
+    assert_eq!(h.runner.starts(), 1);
     h.runner.finish(a, 0);
-    let reason = denied(
-        waiter.join("the revoked wait"),
-        "a wait whose credential was revoked",
-    );
-    assert_eq!(reason, "credential refused");
-    let refused = h.audit_events("identity-refused");
-    assert_eq!(refused.len(), 1);
-    assert!(
-        refused[0]["detail"]
-            .as_str()
-            .is_some_and(|d| d.contains("revoked")),
-        "{refused:?}"
-    );
 }
 
 #[test]
@@ -2359,37 +2312,27 @@ fn a_revoked_or_unknown_credential_is_refused_for_every_request() {
     let h = Harness::new(&["ada"], 1).start(None);
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     h.runner.wait_starts(1);
-    let cred = h.cred("ada");
-    h.issuer.revoke(&cred);
+    let credential = h.issuer.issue("ada-session", "ada").unwrap();
+    h.issuer.revoke(&credential);
+    let cred = Requester::Credential(credential);
     let ops = [
-        h.submit_op("ada", "k1", CHECK, &[]),
         Op::RunResult {
-            credential: cred.clone(),
+            from: cred.clone(),
             id: a,
         },
-        Op::Notices {
-            credential: cred.clone(),
-            holder: "ada".into(),
-        },
-        Op::NoticesClaim {
-            credential: cred.clone(),
-            holder: "ada".into(),
-        },
+        Op::Notices { from: cred.clone() },
+        Op::NoticesClaim { from: cred.clone() },
         Op::NoticeAck {
-            credential: cred.clone(),
+            from: cred.clone(),
             event: h.event(a, EventKind::Submitted),
-            holder: "ada".into(),
             item: "entry-1".into(),
         },
         Op::NoticeUncertain {
-            credential: cred.clone(),
+            from: cred.clone(),
             event: h.event(a, EventKind::Submitted),
-            holder: "ada".into(),
             reason: "the board's reply was lost".into(),
         },
-        Op::List {
-            credential: cred.clone(),
-        },
+        Op::List { from: cred.clone() },
     ];
     for op in &ops {
         let reason = denied(
@@ -2401,7 +2344,7 @@ fn a_revoked_or_unknown_credential_is_refused_for_every_request() {
     let reply = h.client().wait(&cred, a, Some(1), |_| {}).unwrap();
     assert_eq!(denied(reply, "a revoked wait"), "credential refused");
     let forged = Op::RunResult {
-        credential: Credential::new("forged"),
+        from: Requester::Credential(Credential::new("forged")),
         id: a,
     };
     let reason = denied(h.client().call(&forged).unwrap(), "a forged credential");
@@ -2668,9 +2611,8 @@ fn a_lost_reply_leaves_a_claimed_notice_uncertain_and_it_is_never_claimed_again(
     ));
 
     let lost = Op::NoticeUncertain {
-        credential: h.cred("ada"),
+        from: h.cred("ada"),
         event: event.clone(),
-        holder: "ada".into(),
         reason: "the board's reply was lost".into(),
     };
     let uncertain = Delivery::Uncertain {
@@ -2735,9 +2677,8 @@ fn a_claim_cut_off_before_its_report_is_uncertain_after_a_restart_and_never_clai
 
     // A client that finds its entry on the board still settles the notice with the entry's id.
     let found = Op::NoticeAck {
-        credential: h.cred("ada"),
+        from: h.cred("ada"),
         event: owed[0].event.id.clone(),
-        holder: "ada".into(),
         item: "entry-7".into(),
     };
     assert!(matches!(
@@ -2758,9 +2699,8 @@ fn an_ack_with_an_empty_entry_id_is_refused_and_the_notice_stays_claimed() {
     let event = h.event(a, EventKind::Submitted);
     assert_eq!(event_ids(&h.claim("ada")), vec![event.clone()]);
     let ack = |item: &str| Op::NoticeAck {
-        credential: h.cred("ada"),
+        from: h.cred("ada"),
         event: event.clone(),
-        holder: "ada".into(),
         item: item.into(),
     };
     let reason = denied(h.client().call(&ack("")).unwrap(), "an empty entry id");
@@ -2780,50 +2720,6 @@ fn an_ack_with_an_empty_entry_id_is_refused_and_the_notice_stays_claimed() {
         }
     );
     assert!(h.notices("ada").is_empty());
-    h.runner.finish(a, 0);
-}
-
-#[test]
-fn a_credential_revoked_while_the_wait_sends_status_lines_is_denied_before_the_end() {
-    let h = Harness::new(&["ada"], 1)
-        .status_every(Duration::from_millis(50))
-        .start(None);
-    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
-    h.runner.wait_starts(1);
-    h.wait_running(a);
-    let cred = h.cred("ada");
-    let (lines, heard) = mpsc::channel();
-    let mut client = h.client();
-    let waiter = {
-        let cred = cred.clone();
-        bounded(move || {
-            client
-                // No timeout of its own: only a status line's check can end this wait early.
-                .wait(&cred, a, None, |line| {
-                    let _ = lines.send(line.clone());
-                })
-                .unwrap()
-        })
-    };
-    // The wait is sending status lines on a live run.
-    let first = heard.recv_timeout(PATIENCE).expect("a status line");
-    assert!(
-        matches!(first, Reply::Waiting { id, state: State::Running, .. } if id == a),
-        "{first:?}"
-    );
-    h.issuer.revoke(&cred);
-    let reason = denied(
-        waiter.join("the wait revoked mid-stream"),
-        "a wait whose credential was revoked between status lines",
-    );
-    assert_eq!(reason, "credential refused");
-    // The run has not ended: the denial came from a status line's own check.
-    let same_session = h.intruder("ada-requester", "ada");
-    let view = h.list_as(&same_session);
-    assert_eq!(ids(&view.running), vec![a], "{view:?}");
-    assert_eq!(view.running[0].state, State::Running);
-    assert_eq!(view.waiters, 0);
-    assert_eq!(h.audit_events("identity-refused").len(), 1);
     h.runner.finish(a, 0);
 }
 

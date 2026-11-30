@@ -75,9 +75,14 @@ pub const JOBS_MAX: u32 = 6;
 pub const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
 
 const HOLDER_MAX: usize = 64;
+/// The folder Cargo makes beside a build folder for the Tauri build.
+const CARGO_SIBLING_TAURI: &str = "-tauri";
+/// The folder Cargo makes beside a build folder for the mobile build.
+const CARGO_SIBLING_MOBILE: &str = "-mobile";
 const KEY_MAX: usize = 128;
 
-/// One submit, as the client sends it.
+/// One submit. The client names its checkout; the service sets `holder` to the lane that checkout
+/// proves ([`lane_of`]), never to a name the client sends.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -88,6 +93,24 @@ pub struct Request {
     pub argv: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+impl Request {
+    /// The request a facts read for `checkout`'s identity alone is made with: it names the lane by
+    /// the checkout's folder name and asks for no run, so only [`lane_of`] reads the facts.
+    pub fn lane_probe(checkout: &Path) -> Self {
+        Self {
+            holder: checkout
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_string(),
+            key: "lane".into(),
+            checkout: checkout.to_path_buf(),
+            argv: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
 }
 
 /// What the caller read for this request, so the check itself touches nothing.
@@ -116,18 +139,22 @@ pub struct Facts {
     /// path the requester never hears. Any entry denies the request first: doubt never admits a
     /// run.
     pub unreadable: Vec<String>,
+    /// Whether an `unreadable` entry comes from a read that decides which lane the checkout is:
+    /// the main checkout, git's worktree records, resolving, holding and re-proving the checkout,
+    /// and its gate mark. A run input, such as a cargo config or a Cargo home, never sets it.
+    pub identity_unreadable: bool,
     /// The service's own environment as the reader read it. A run takes only the [`BASE_ENV`] keys
     /// from it, and under `run_env = "operator"` the [`OPERATOR_ENV`] keys too.
     pub service_env: Vec<(String, String)>,
     /// The run's controlled working directory and environment, as the reader computed them and
     /// checked cargo's config against, or why it could not.
     pub job: Result<JobEnv, String>,
-    /// The requesting holder's configured checkout, canonical, when that path resolves to itself;
-    /// otherwise why not, for the operator alone. A configured path that resolves elsewhere binds
-    /// nothing: a link there must never lend the holder another lane, so the check refuses every
-    /// request of that holder as unbound.
+    /// The request's checkout, canonical, when an admin folder of the repository names it, its
+    /// folder name is no other registered worktree's, and its path resolves to itself; otherwise
+    /// why not, for the operator alone. A path that resolves elsewhere binds nothing: a link there
+    /// must never lend the request another lane, so the check refuses it as unbound.
     pub bound: Result<PathBuf, String>,
-    /// The operator's diagnostic when the requesting holder's own checkout is not registered
+    /// The operator's diagnostic when the request's own checkout is not registered
     /// because its `.git` is there but its read was refused (a read budget or another refusal of
     /// that one file), so the registration is not proven; `None` otherwise, a missing `.git`
     /// among them. It concerns this holder alone: nothing about another holder's `.git` is kept
@@ -503,93 +530,158 @@ const SEALED_ENV_DIFFERS: &str = "the run's environment is not the allow-list's 
 const OPERATOR_ENV_DIFFERS: &str = "the run's environment is not the allow-list's keys with the \
      service's own HOME, CARGO_HOME, RUSTUP_HOME and TMPDIR";
 
-/// The checkout is the holder's one bound worktree, whose configured path resolves to itself, a
-/// live worktree, and neither main nor the gate's.
+/// The lane `checkout` names, by its folder name: the checkout is a worktree git lists for this
+/// repository, whose path resolves to itself, neither main nor the gate's, and whose folder name
+/// is a valid holder that main, a build folder sibling, an operator and no other registered
+/// worktree has not. No config names a
+/// lane. That its run builds into its own build folder is proven by [`check`] at every submit and
+/// dispatch, never here: a lane whose cargo config is broken still reaches its own runs. When no
+/// lane is proven and the reader could not read who the checkout is, the denial says so, so a lane
+/// is never told its own path is wrong because the service could not read git's records.
+pub fn lane_of(config: &Config, checkout: &Path, facts: &Facts) -> Result<String, Denied> {
+    check_lane(config, checkout, facts)
+        .map(|(_, name)| name.to_string())
+        .map_err(|denied| {
+            if facts.identity_unreadable {
+                Denied::unreadable(&facts.unreadable)
+            } else {
+                denied
+            }
+        })
+}
+
+/// The checkout is a lane's ([`check_lane`]), and that lane is the request's holder, which the
+/// service set from the same proof at submit, so a stored request still names its own lane when
+/// the dispatch recheck reads it again.
 fn check_checkout<'a>(
     config: &Config,
     request: &Request,
     facts: &'a Facts,
 ) -> Result<&'a Path, Denied> {
-    let Some(bound) = config.holders.get(&request.holder) else {
-        return deny(format!(
-            "holder {} has no worktree in the config's [holders]",
-            echo(&request.holder)
-        ));
-    };
-    if !request.checkout.is_absolute() {
+    let (checkout, name) = check_lane(config, &request.checkout, facts)?;
+    if name != request.holder {
+        return Err(Denied {
+            reason: format!(
+                "checkout {} is not the worktree of holder {}",
+                echo_path(&request.checkout),
+                echo(&request.holder)
+            ),
+            detail: Some(format!("its folder name is {}", echo(name))),
+        });
+    }
+    Ok(checkout)
+}
+
+/// The checkout a lane's request names, canonical, with its folder name, when it is a registered
+/// worktree that resolves to itself, neither main nor the gate's (by its marker or an operator
+/// job's folder), with a folder name that is a valid holder, not main's, no build folder
+/// sibling's, no operator's or operator session's, and no other registered worktree's.
+fn check_lane<'a>(
+    config: &Config,
+    requested: &Path,
+    facts: &'a Facts,
+) -> Result<(&'a Path, &'a str), Denied> {
+    if !requested.is_absolute() {
         return deny(format!(
             "checkout {} is not an absolute path",
-            echo_path(&request.checkout)
+            echo_path(requested)
         ));
     }
-    // A checkout that is not the holder's own gets one reason, whether it is another holder's
-    // or none of the service's, so the reason tells the requester nothing about other bindings.
-    // It names the checkout as the request wrote it: the bound worktree is the service's setting,
-    // and the resolved path may lead where a link points. Which case it was goes to the operator.
+    if facts.checkout.as_deref() == Some(facts.main_checkout.as_path()) {
+        return deny("the main checkout never runs here");
+    }
+    // One reason whatever the cause, naming the checkout as the request wrote it: the resolved
+    // path may lead where a link points. Which case it was goes to the operator.
     let unbound = |detail: String| Denied {
         reason: format!(
-            "checkout {} is not the worktree the service binds to holder {}",
-            echo_path(&request.checkout),
-            echo(&request.holder)
+            "checkout {} is not a canonical worktree path of this repository",
+            echo_path(requested)
         ),
         detail: Some(detail),
     };
-    // The one binding rule the reader applies too: the configured path must resolve to itself,
-    // compared by components, or it binds no checkout at all.
-    match &facts.bound {
-        Ok(own) if own.as_path() == bound.as_path() => {}
-        Ok(own) => {
-            return Err(unbound(format!(
-                "the configured path {} for holder {} resolves elsewhere, to {}",
-                bound.display(),
-                echo(&request.holder),
-                own.display()
-            )));
-        }
-        Err(why) => {
-            return Err(unbound(format!(
-                "the configured path {} for holder {} {why}",
-                bound.display(),
-                echo(&request.holder)
-            )));
-        }
-    }
+    let bound = match &facts.bound {
+        Ok(own) => own,
+        Err(why) => return Err(unbound(format!("the checkout {why}"))),
+    };
     let Some(checkout) = facts.checkout.as_deref() else {
         return Err(unbound("it is none of the service's checkouts".to_string()));
     };
-    if checkout == facts.main_checkout {
-        return deny("the main checkout never runs here");
+    if checkout != bound || !checkout.components().eq(requested.components()) {
+        return Err(unbound(format!(
+            "it resolves to {}, which is not the path it names",
+            checkout.display()
+        )));
     }
-    if checkout != bound {
-        let other = config
-            .holders
-            .iter()
-            .find(|(_, path)| path.as_path() == checkout)
-            .map(|(holder, _)| echo(holder));
-        return Err(unbound(match other {
-            Some(holder) => format!(
-                "it is {}, the checkout the service binds to holder {holder}",
-                checkout.display()
-            ),
-            None => format!(
-                "it is {}, a checkout of the service's bound to no holder",
-                checkout.display()
-            ),
-        }));
+    let Some(name) = checkout.file_name().and_then(|name| name.to_str()) else {
+        return Err(unbound("its folder name is not text".to_string()));
+    };
+    if !valid_holder(name) {
+        return deny(format!(
+            "checkout {} has the folder name {}, which is not 1 to {HOLDER_MAX} of [A-Za-z0-9._-] \
+             starting with no '-'",
+            echo_path(requested),
+            echo(name)
+        ));
     }
-    if facts.gate_marked {
+    if facts
+        .main_checkout
+        .file_name()
+        .and_then(|main| main.to_str())
+        == Some(name)
+    {
+        // The build folder and the run records are keyed by the folder name, so this lane would
+        // share main's.
+        return deny(format!(
+            "checkout {} has the folder name {}, which is the main checkout's",
+            echo_path(requested),
+            echo(name)
+        ));
+    }
+    if let Some(sibling) = [CARGO_SIBLING_TAURI, CARGO_SIBLING_MOBILE]
+        .into_iter()
+        .find(|suffix| name.ends_with(suffix))
+    {
+        // Cargo makes `hylla-build-<lane>-tauri` and `-mobile` beside each lane's build folder,
+        // so this lane's own build folder could be another lane's.
+        return deny(format!(
+            "checkout {} has the folder name {}, which ends in {sibling}, the name of a build \
+             folder sibling",
+            echo_path(requested),
+            echo(name)
+        ));
+    }
+    // An operator's notices go to its session, so a lane of that name would take them.
+    if config.operators.contains_key(name)
+        || config
+            .operators
+            .values()
+            .any(|operator| operator.session == name)
+    {
+        return deny(format!(
+            "checkout {} has the folder name {}, which is an operator's",
+            echo_path(requested),
+            echo(name)
+        ));
+    }
+    // The marker is an untracked file; an operator job's folder is the gate's by the config too.
+    if facts.gate_marked
+        || config
+            .operator_jobs
+            .values()
+            .any(|job| checkout.starts_with(&job.cwd))
+    {
         return deny(format!(
             "checkout {} is the gate's checkout",
-            echo_path(&request.checkout)
+            echo_path(requested)
         ));
     }
     if !facts.worktrees.iter().any(|w| w == checkout) {
-        // One reason whether the holder's `.git` is missing or its read was refused: which one
+        // One reason whether the checkout's `.git` is missing or its read was refused: which one
         // it was reaches only the operator's detail.
         return Err(Denied {
             reason: format!(
                 "checkout {} is not in the worktree list",
-                echo_path(&request.checkout)
+                echo_path(requested)
             ),
             detail: facts
                 .holder_unproven
@@ -597,7 +689,7 @@ fn check_checkout<'a>(
                 .map(|why| cut_to(why, UNREADABLE_ENTRY_MAX)),
         });
     }
-    Ok(checkout)
+    Ok((checkout, name))
 }
 
 /// The checkout builds into its own folder on `disk`, the one the worktree hook claims for it
@@ -1200,6 +1292,7 @@ mod tests {
             build_folder_is_dir: true,
             config_jobs: Ok(cap(6)),
             unreadable: Vec::new(),
+            identity_unreadable: false,
             service_env: [
                 ("HOME", "/Users/u"),
                 ("USER", "u"),
@@ -1254,9 +1347,10 @@ mod tests {
         args.iter().map(|a| a.to_string()).collect()
     }
 
+    /// The request of the lane `wt-ada`, whose holder the service sets to that folder name.
     fn request(argv: &[&str]) -> Request {
         Request {
-            holder: "ada".into(),
+            holder: "wt-ada".into(),
             key: "build-1".into(),
             checkout: ADA.into(),
             argv: argv.iter().map(|a| a.to_string()).collect(),
@@ -1429,7 +1523,7 @@ mod tests {
                 "USER"
             ]
         );
-        let home = RunHome::of(&config().state_dir, "ada", "build-1");
+        let home = RunHome::of(&config().state_dir, "wt-ada", "build-1");
         assert_eq!(admitted.home, home);
         assert_eq!(env["HOME"], home.home().display().to_string());
         assert_eq!(env["CARGO_HOME"], home.cargo_home().display().to_string());
@@ -1504,7 +1598,8 @@ mod tests {
         }
 
         let mut facts = self::facts();
-        facts.job.as_mut().unwrap().home = RunHome::of(Path::new("/elsewhere"), "ada", "build-1");
+        facts.job.as_mut().unwrap().home =
+            RunHome::of(Path::new("/elsewhere"), "wt-ada", "build-1");
         let why = denied(&config(), &request(CARGO_OK), &facts);
         assert!(why.contains("owned CARGO_HOME"), "{why}");
     }
@@ -1594,10 +1689,125 @@ mod tests {
     }
 
     #[test]
-    fn a_holder_with_no_bound_worktree_is_denied() {
+    fn a_lane_is_admitted_by_its_own_registered_folder() {
+        assert_eq!(
+            lane_of(&config(), Path::new(ADA), &facts()).as_deref(),
+            Ok("wt-ada")
+        );
+        assert!(check(&config(), &request(CARGO_OK), &facts()).is_ok());
+    }
+
+    #[test]
+    fn a_stored_request_whose_holder_is_not_its_folder_name_is_denied() {
         let mut req = request(CARGO_OK);
-        req.holder = "cy".into();
-        assert!(denied(&config(), &req, &facts()).contains("[holders]"));
+        req.holder = "wt-bo".into();
+        let denied = check(&config(), &req, &facts()).unwrap_err();
+        assert!(
+            denied.reason.contains("is not the worktree of holder"),
+            "{denied:?}"
+        );
+        assert_eq!(
+            denied.detail.as_deref(),
+            Some(format!("its folder name is {}", echo("wt-ada")).as_str())
+        );
+    }
+
+    #[test]
+    fn a_lane_named_like_an_operator_is_denied() {
+        let text = format!(
+            "run_env = \"operator\"\n{GOOD}\n[operators.wt-ada]\nsession = \"s\"\ncard = \"c\"\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        let denied = lane_of(&config, Path::new(ADA), &facts()).unwrap_err();
+        assert!(
+            denied.reason.contains("which is an operator's"),
+            "{denied:?}"
+        );
+    }
+
+    #[test]
+    fn a_lane_named_like_an_operators_session_is_denied() {
+        let text = format!(
+            "run_env = \"operator\"\n{GOOD}\n[operators.orch]\nsession = \"wt-ada\"\ncard = \"c\"\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        let denied = lane_of(&config, Path::new(ADA), &facts()).unwrap_err();
+        assert!(
+            denied.reason.contains("which is an operator's"),
+            "{denied:?}"
+        );
+    }
+
+    /// Admits `path` as a registered lane that resolves to itself.
+    fn lane_facts(path: &str) -> Facts {
+        let mut facts = facts();
+        facts.checkout = Some(path.into());
+        facts.bound = Ok(path.into());
+        facts.worktrees.push(path.into());
+        facts
+    }
+
+    #[test]
+    fn a_lane_named_like_the_main_checkout_is_denied() {
+        let path = "/repo/lanes/main";
+        let denied = lane_of(&config(), Path::new(path), &lane_facts(path)).unwrap_err();
+        assert!(
+            denied.reason.contains("which is the main checkout's"),
+            "{denied:?}"
+        );
+    }
+
+    #[test]
+    fn a_lane_named_like_a_build_folder_sibling_is_denied() {
+        for path in ["/repo/lanes/wt-ada-tauri", "/repo/lanes/wt-ada-mobile"] {
+            let denied = lane_of(&config(), Path::new(path), &lane_facts(path)).unwrap_err();
+            assert!(
+                denied.reason.contains("the name of a build folder sibling"),
+                "{path}: {denied:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operator_jobs_folder_is_the_gates_without_its_marker() {
+        let text = format!(
+            "run_env = \"operator\"\n{GOOD}\n[operators.orch]\nsession = \"s\"\ncard = \"c\"\n\n\
+             [operator_jobs.gate]\ncwd = \"{GATE}\"\nargv = [\"/bin/gate\"]\nrequesters = [\"orch\"]\n\
+             max_secs = 60\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        let facts = lane_facts(GATE);
+        assert!(!facts.gate_marked);
+        let denied = lane_of(&config, Path::new(GATE), &facts).unwrap_err();
+        assert!(
+            denied.reason.contains("is the gate's checkout"),
+            "{denied:?}"
+        );
+        let mut inside = lane_facts(GATE);
+        let below = format!("{GATE}/sub");
+        inside.checkout = Some(below.clone().into());
+        inside.bound = Ok(below.clone().into());
+        inside.worktrees.push(below.clone().into());
+        let denied = lane_of(&config, Path::new(&below), &inside).unwrap_err();
+        assert!(
+            denied.reason.contains("is the gate's checkout"),
+            "{denied:?}"
+        );
+        assert_eq!(
+            lane_of(&config, Path::new(ADA), &self::facts()).as_deref(),
+            Ok("wt-ada")
+        );
+    }
+
+    #[test]
+    fn a_lane_whose_folder_name_is_no_holder_name_is_denied() {
+        let path = "/repo/lanes/a da";
+        let mut facts = facts();
+        facts.checkout = Some(path.into());
+        facts.bound = Ok(path.into());
+        facts.worktrees.push(path.into());
+        let denied = lane_of(&config(), Path::new(path), &facts).unwrap_err();
+        assert!(denied.reason.contains("is not 1 to 64"), "{denied:?}");
     }
 
     #[test]
@@ -1610,15 +1820,13 @@ mod tests {
     }
 
     #[test]
-    fn a_holder_bound_to_the_main_checkout_is_denied() {
-        let mut config = config();
-        config.holders.insert("ada".into(), MAIN.into());
+    fn a_main_checkout_registered_as_a_lane_is_denied() {
         let mut req = request(CARGO_OK);
         req.checkout = MAIN.into();
         let mut facts = facts();
         facts.checkout = Some(MAIN.into());
         facts.bound = Ok(MAIN.into());
-        assert!(denied(&config, &req, &facts).contains("main checkout"));
+        assert!(denied(&config(), &req, &facts).contains("main checkout"));
     }
 
     #[test]
@@ -1629,62 +1837,49 @@ mod tests {
     }
 
     #[test]
-    fn another_holders_lane_is_denied() {
+    fn another_lanes_checkout_is_that_lane_and_denied_to_this_holder() {
         let mut req = request(CARGO_OK);
         req.checkout = BO.into();
         let mut facts = facts();
         facts.checkout = Some(BO.into());
-        let why = denied(&config(), &req, &facts);
-        assert!(why.contains("not the worktree the service binds"), "{why}");
-        assert!(
-            !why.contains(ADA),
-            "the bound worktree is the service's setting: {why}"
+        facts.bound = Ok(BO.into());
+        facts.build_folder = Some("/Volumes/HyllaBuild/hylla-build-wt-bo".into());
+        assert_eq!(
+            lane_of(&config(), Path::new(BO), &facts).as_deref(),
+            Ok("wt-bo")
         );
+        let why = denied(&config(), &req, &facts);
+        assert!(why.contains("is not the worktree of holder"), "{why}");
     }
 
     #[test]
-    fn another_holders_checkout_and_an_unknown_path_get_one_reason_and_distinct_details() {
-        let mut req = request(CARGO_OK);
-        req.checkout = BO.into();
-        let mut bound_elsewhere = facts();
-        bound_elsewhere.checkout = Some(BO.into());
+    fn an_unknown_path_and_one_that_resolves_elsewhere_get_one_reason_and_distinct_details() {
         let mut unknown = facts();
         unknown.checkout = None;
-        let other = check(&config(), &req, &bound_elsewhere).unwrap_err();
-        let none = check(&config(), &req, &unknown).unwrap_err();
+        unknown.bound = Err("is named by no worktree admin folder of this repository".into());
+        let mut linked = facts();
+        linked.checkout = None;
+        linked.bound = Err(format!("resolves elsewhere, to {BO}"));
+        let none = check(&config(), &request(CARGO_OK), &unknown).unwrap_err();
+        let other = check(&config(), &request(CARGO_OK), &linked).unwrap_err();
         assert_eq!(other.reason, none.reason);
         assert_eq!(
-            other.reason,
-            format!(
-                "checkout {BO} is not the worktree the service binds to holder {}",
-                echo("ada")
-            )
+            none.reason,
+            format!("checkout {ADA} is not a canonical worktree path of this repository")
         );
-        let other = other.detail.expect("the operator hears which case it was");
         let none = none.detail.expect("the operator hears which case it was");
-        assert_ne!(other, none);
-        assert!(other.contains(&echo("bo")), "{other}");
-        assert!(none.contains("none of the service's checkouts"), "{none}");
-    }
-
-    #[test]
-    fn a_holder_whose_configured_path_resolves_elsewhere_gets_the_unbound_reason() {
-        let mut unknown = facts();
-        unknown.checkout = None;
-        let none = check(&config(), &request(CARGO_OK), &unknown).unwrap_err();
-        let mut by_reader = facts();
-        by_reader.checkout = None;
-        by_reader.bound = Err(format!("resolves elsewhere, to {BO}"));
-        let mut by_value = facts();
-        by_value.checkout = Some(BO.into());
-        by_value.bound = Ok(BO.into());
-        for facts in [by_reader, by_value] {
-            let denied = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
-            assert_eq!(denied.reason, none.reason);
-            let detail = denied.detail.expect("the operator hears the cause");
-            assert!(detail.contains("resolves elsewhere"), "{detail}");
-            assert!(detail.contains(&echo("ada")), "{detail}");
-        }
+        let other = other.detail.expect("the operator hears which case it was");
+        assert!(none.contains("named by no worktree admin folder"), "{none}");
+        assert!(other.contains("resolves elsewhere"), "{other}");
+        // A checkout that is not the path it names is refused the same way.
+        let mut elsewhere = facts();
+        elsewhere.checkout = Some(BO.into());
+        elsewhere.bound = Ok(BO.into());
+        let denied = check(&config(), &request(CARGO_OK), &elsewhere).unwrap_err();
+        assert_eq!(
+            denied.reason,
+            format!("checkout {ADA} is not a canonical worktree path of this repository")
+        );
     }
 
     #[test]
@@ -1730,7 +1925,7 @@ mod tests {
         facts.checkout = None;
         let reason = denied(&config(), &request(CARGO_OK), &facts);
         assert!(
-            reason.contains("is not the worktree the service binds to holder"),
+            reason.contains("is not a canonical worktree path of this repository"),
             "{reason}"
         );
     }
@@ -1781,6 +1976,37 @@ mod tests {
             .detail
             .expect("the operator keeps the reader's entries");
         assert_eq!(detail, "the main checkout /repo/main cannot be resolved");
+    }
+
+    #[test]
+    fn a_lane_the_reader_could_not_identify_hears_that_and_not_that_its_path_is_wrong() {
+        let mut facts = facts();
+        facts.bound = Err("is named by no worktree admin folder of this repository".into());
+        facts.unreadable = vec!["git's worktree records cannot be read".into()];
+        facts.identity_unreadable = true;
+        let denied = lane_of(&config(), Path::new(ADA), &facts).unwrap_err();
+        assert_eq!(denied.reason, UNREADABLE_FACTS);
+        assert_eq!(
+            denied.detail.as_deref(),
+            Some("git's worktree records cannot be read")
+        );
+    }
+
+    #[test]
+    fn only_a_run_input_the_reader_could_not_read_leaves_the_lane_its_own() {
+        let mut facts = facts();
+        facts.unreadable = vec!["the Cargo home's config cannot be read".into()];
+        assert_eq!(
+            lane_of(&config(), Path::new(ADA), &facts).as_deref(),
+            Ok("wt-ada")
+        );
+        // An unbound path with only a run input unread hears why it is no lane.
+        facts.bound = Err("is named by no worktree admin folder of this repository".into());
+        let denied = lane_of(&config(), Path::new(ADA), &facts).unwrap_err();
+        assert!(
+            denied.reason.contains("is not a canonical worktree path"),
+            "{denied:?}"
+        );
     }
 
     #[test]
@@ -2543,7 +2769,7 @@ mod tests {
         assert_eq!(env["RUSTUP_HOME"], "/Users/u/.rustup");
         assert_eq!(env["TMPDIR"], "/tmp/u");
         assert_eq!(env["PATH"], config().path);
-        let home = RunHome::of(&config().state_dir, "ada", "build-1");
+        let home = RunHome::of(&config().state_dir, "wt-ada", "build-1");
         assert_eq!(admitted.home, home, "the owned folders are still named");
         let owned = home.root.display().to_string();
         assert!(
