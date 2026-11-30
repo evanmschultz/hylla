@@ -10,7 +10,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crate::cmd::commit::unmerged;
 use crate::cmd::few;
 use crate::git::Git;
-use crate::lanes::{Here, Lane, Repo, gate_round_runs};
+use crate::lanes::{GateHold, Here, Lane, Repo, hold_gate};
 use crate::name::SessionName;
 use crate::rules::{Cmd, decide};
 use crate::{DEFAULT_BRANCH, Done, REMOTE, Result};
@@ -67,11 +67,10 @@ pub fn sync_lanes(
 ) -> Result<Vec<(Utf8PathBuf, Outcome)>> {
     repo.main_git().run(&["fetch", "--quiet", REMOTE])?;
     let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
-    let gate_busy = gate_round_runs();
     let mut outcomes = Vec::new();
     for lane in lanes {
         // One lane's error is named and the rest still run.
-        let outcome = sync_one(lane, &base, gate_busy, keep_conflict)
+        let outcome = sync_one(lane, &base, &hold_gate, keep_conflict)
             .unwrap_or_else(|e| Outcome::Aborted(format!("error: {e}")));
         println!("{} {}", lane.path, describe(&outcome));
         outcomes.push((lane.path.clone(), outcome));
@@ -92,14 +91,26 @@ fn describe(outcome: &Outcome) -> String {
     }
 }
 
-fn sync_one(lane: &Lane, base: &str, gate_busy: bool, keep_conflict: bool) -> Result<Outcome> {
+/// `hold_gate` is asked only when the lane is the gate's checkout, at the moment it is reached;
+/// its hold lives until this returns, so it spans the merge.
+fn sync_one(
+    lane: &Lane,
+    base: &str,
+    hold_gate: &dyn Fn() -> Option<GateHold>,
+    keep_conflict: bool,
+) -> Result<Outcome> {
     let git = lane.git();
     let Some(branch) = lane.branch.as_deref() else {
         return Ok(Outcome::Skipped("no branch".into()));
     };
-    if lane.is_gate && gate_busy {
-        return Ok(Outcome::Skipped("the gate's round runs".into()));
-    }
+    let _gate_hold = if lane.is_gate {
+        let Some(hold) = hold_gate() else {
+            return Ok(Outcome::Skipped("the gate's round runs".into()));
+        };
+        Some(hold)
+    } else {
+        None
+    };
     if let Some(op) = git.operation()? {
         return Ok(Outcome::Skipped(format!("a {op} is in progress")));
     }
@@ -328,7 +339,89 @@ fn first_line(out: &std::process::Output) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::overlapping;
+    use super::{Lane, Outcome, overlapping, sync_one};
+    use crate::lanes::hold_gate_at;
+    use camino::Utf8PathBuf;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new(crate::machine::GIT)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn the_gate_checkout_is_skipped_only_while_its_round_runs() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = tmp.path().join("wt-batch3");
+        std::fs::create_dir(&dir).expect("dir");
+        git(&dir, &["init", "-q", "-b", "batch"]);
+        // The merge sync_one makes runs without this test's -c, so its identity is the repo's own.
+        git(&dir, &["config", "user.name", "t"]);
+        git(&dir, &["config", "user.email", "t@t"]);
+        std::fs::write(dir.join("a.txt"), "a\n").expect("a");
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        git(&dir, &["branch", "base"]);
+        std::fs::write(dir.join("b.txt"), "b\n").expect("b");
+        git(&dir, &["add", "b.txt"]);
+        git(&dir, &["commit", "-q", "-m", "two"]);
+        git(&dir, &["switch", "-q", "base"]);
+        git(&dir, &["switch", "-q", "-c", "gate", "HEAD"]);
+        std::fs::write(dir.join("c.txt"), "c\n").expect("c");
+        git(&dir, &["add", "c.txt"]);
+        git(&dir, &["commit", "-q", "-m", "three"]);
+        let path = Utf8PathBuf::from_path_buf(dir.canonicalize().expect("canon")).expect("utf8");
+        let lane = Lane {
+            path,
+            branch: Some("gate".into()),
+            is_main: false,
+            is_gate: true,
+            clean: true,
+        };
+        let asked = std::cell::Cell::new(0);
+        let busy = || {
+            asked.set(asked.get() + 1);
+            None
+        };
+        assert_eq!(
+            sync_one(&lane, "batch", &busy, false).expect("busy"),
+            Outcome::Skipped("the gate's round runs".into())
+        );
+        assert_eq!(asked.get(), 1, "asked when the gate's checkout is reached");
+        let lock = tmp.path().join("checkout.lock");
+        std::fs::write(&lock, "").expect("lock");
+        let free = || hold_gate_at(&tmp.path().join("no-marker"), &lock);
+        assert_eq!(
+            sync_one(&lane, "batch", &free, false).expect("free"),
+            Outcome::Merged
+        );
+        // A child another test forks shares a dropped descriptor until it starts its program.
+        let after = std::fs::File::open(&lock).expect("open");
+        let free = (0..100).any(|_| {
+            after.try_lock().is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(free, "the hold is released once the merge is done");
+    }
 
     #[test]
     fn overlap_is_the_same_path_or_a_folder_above_or_below_it() {

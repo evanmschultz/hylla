@@ -192,9 +192,6 @@ fn finish(
         set_owner(main, branch, builder.as_str())?;
     }
     println!("{what} {branch} at {path} for {builder}");
-    if let Some(folder) = path.file_name() {
-        println!("add {folder} to the run service's config");
-    }
     Ok(Done::All)
 }
 
