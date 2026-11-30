@@ -2899,6 +2899,7 @@ dependencies = [
  "hylla-test-support",
  "hylla-workflow",
  "ignore",
+ "libc",
  "pretty_assertions",
  "reqwest",
  "serde",
