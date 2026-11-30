@@ -1622,7 +1622,7 @@ mod tests {
         assert_eq!(content_digest(&d).unwrap(), digest);
         assert_eq!(
             skill_md(&d.skills[0]),
-            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: test\n"
+            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n"
         );
         d.skills[0].disable_model_invocation = true;
         assert_ne!(content_digest(&d).unwrap(), digest);
@@ -1771,7 +1771,7 @@ mod tests {
         let mut d = doc();
         d.budget.hook_char_cap = 200;
         // These literal totals keep the oracle independent of the cost arithmetic:
-        // shared 24, listing 16, orch context 126, builder context 83.
+        // shared 24, listing 16, orch context 112, builder context 83.
         // The notice has two characters, plus two separator newlines.
         assert_eq!(shared_md_light(&d), "# S\n\nI\n\n## T s-a\n\nB s-a\n");
         assert_eq!(
@@ -1779,10 +1779,10 @@ mod tests {
             vec![
                 RoleCost {
                     role: "orch".into(),
-                    role_chars: 49,
-                    context_chars: 126,
-                    hook_char_margin: 74,
-                    tokens: 42,
+                    role_chars: 35,
+                    context_chars: 112,
+                    hook_char_margin: 88,
+                    tokens: 38,
                 },
                 RoleCost {
                     role: "builder".into(),
@@ -1796,24 +1796,24 @@ mod tests {
         // Removing the 16-character listing removes exactly four estimated tokens.
         d.skills.clear();
         let without_listing = costs_with_notice(&d, Some("鷺é"));
-        assert_eq!(without_listing[0].tokens, 38);
+        assert_eq!(without_listing[0].tokens, 34);
         assert_eq!(without_listing[1].tokens, 27);
-        d.budget.hook_char_cap = 125;
+        d.budget.hook_char_cap = 111;
         let margins = costs_with_notice(&d, Some("鷺é"));
         assert_eq!(margins[0].hook_char_margin, -1);
-        assert_eq!(margins[1].hook_char_margin, 42);
+        assert_eq!(margins[1].hook_char_margin, 28);
     }
 
     #[test]
     fn notice_token_budget_admits_exact_cap_and_names_one_token_over() {
         let mut d = doc();
-        d.budget.max_tokens = 42;
+        d.budget.max_tokens = 38;
         assert!(over_budget_with_notice(&d, Some("鷺é")).is_empty());
-        d.budget.max_tokens = 41;
+        d.budget.max_tokens = 37;
         assert_eq!(
             over_budget_with_notice(&d, Some("鷺é")),
             vec![
-                "role \"orch\" starts at ~42 tokens, over its budget of 41 (the lower of 41 and 0.15 of 200000)"
+                "role \"orch\" starts at ~38 tokens, over its budget of 37 (the lower of 37 and 0.15 of 200000)"
             ]
         );
     }
@@ -2123,6 +2123,7 @@ mod tests {
             md.contains("Requires: shared.") && md.contains("(rule b-a)"),
             "{md}"
         );
+        assert!(!md.contains("Source:"), "{md}");
     }
 
     #[test]
