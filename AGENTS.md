@@ -357,18 +357,10 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   (Developer, 2026-11-24, "Yes" on card
   rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.)
 - A tooling change needs no gate round and never waits for one: `xtask/`, `.claude/hooks/`, the
-  contributor tools under `.hylla/` (the `lane` tool, the launcher, `build-clean`), and `scripts/`
-  other than the install script named above. Orch lands it at once, by its own pull request, when
-  `cargo xtask ci-job lint` and the tool's own tests pass on the exact commit: xtask's tests for
-  `xtask/`, the hook test files for `.claude/hooks/`, the crate's tests for a tool under `.hylla/`,
-  the script's test file where it has one. Orch names both results on the piece's card. A pull
-  request that also holds app or core code takes a gate round. After it lands, orch merges main
-  into every open worktree in the same turn, except the gate's checkout while its round runs, so
-  every session has the fix at once. (Developer, 2026-11-29, on card
-  agent-starts-every-start-line-and-prompt-to-pick-back-up-2026-11-29-3-profiles: "toooling does NOT
-  need to gate and should NOT run through gate. they are local fucking things and we need them
-  immediately they are not run through or wait for fucking gate!" This replaces his answer B of
-  2026-11-23, which kept the gate round.)
+  tools under `.hylla/`, and `scripts/` other than the install script. Orch lands it at once by
+  its own pull request when `cargo xtask ci-job lint` and the tool's own tests pass on the exact
+  commit, names both results on the card, and merges main into every worktree as for a docs
+  change. A pull request that also changes app or core code takes a round.
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
