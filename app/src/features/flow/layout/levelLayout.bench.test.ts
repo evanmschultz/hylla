@@ -95,9 +95,9 @@ const median = (values: number[]) =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
 /**
- * The page's cost to send the graph to the worker, in ms: the object form
- * posted as it was before (a structured clone of every object), and the packed
- * form (packing plus a post that transfers its arrays). Both through a real
+ * The page's cost to send the graph to the worker, in ms: the graph posted as
+ * objects (a structured clone of every object), and the packed form (packing
+ * plus a post that transfers its arrays). Both through a real
  * MessageChannel, whose postMessage serialises on the sender's thread.
  */
 function postCost(
@@ -151,9 +151,15 @@ function measure(
   }
   let atStart = 0;
   for (const l of last.level) if (l === 0) atStart += 1;
+  // The points held, and what they would be if each edge on a trunk held
+  // the trunk's part of its line again.
+  let trunkParts = 0;
+  for (let k = 0; k < last.shared.length; k += 1) {
+    if (last.shared[k] > 1) trunkParts += 2 * (last.shared[k] - 1);
+  }
   // CPU time is the whole process's, garbage collection threads included.
   console.log(
-    `level layout ${name} ${nodes.length} nodes ${edges.length} edges ${last.waypoints} waypoints ${last.trunkSource.length} trunks ${last.levels} levels ${last.sweepsRun} of ${last.sweeps} sweeps ${atStart} at level 0, ${Math.round(last.width)} x ${Math.round(last.height)}: median ${median(times).toFixed(1)} ms wall, ${median(cpu).toFixed(1)} ms process cpu, of ${RUNS}; page post: objects ${median(objects).toFixed(1)} ms, packed ${median(pack).toFixed(1)} ms pack + ${median(send).toFixed(2)} ms transfer; crossings ${last.crossingsBefore} before, ${last.crossingsAfter} after`,
+    `level layout ${name} ${nodes.length} nodes ${edges.length} edges ${last.waypoints} waypoints ${last.trunkSource.length} trunks ${last.levels} levels ${last.sweepsRun} of ${last.sweeps} sweeps ${atStart} at level 0, ${Math.round(last.width)} x ${Math.round(last.height)}: median ${median(times).toFixed(1)} ms wall, ${median(cpu).toFixed(1)} ms process cpu, of ${RUNS}; page post: objects ${median(objects).toFixed(1)} ms, packed ${median(pack).toFixed(1)} ms pack + ${median(send).toFixed(2)} ms transfer; crossings ${last.crossingsBefore} before, ${last.crossingsAfter} after; points ${last.points.length} values, ${last.points.length + trunkParts} with trunk parts repeated; ${last.unrouted} unrouted, ${last.waitsDirect} waits direct`,
   );
 }
 

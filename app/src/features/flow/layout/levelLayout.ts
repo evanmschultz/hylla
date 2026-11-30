@@ -23,19 +23,33 @@
  * - A given level wins; every other node sits below all its level parents. A
  *   cycle is cut at one edge, which is reported in broken and still drawn. An
  *   edge to a missing node is reported in dropped and not drawn.
- * - No two boxes overlap, and no routed edge or trunk passes through a box.
+ * - No two boxes overlap, and no routed edge, trunk or routed wait edge
+ *   passes through a box.
  * - The long edges that leave one node share one trunk: one waypoint per
  *   crossed level, so the waypoints grow with each node's longest edge, not
  *   with the sum of all edge spans. Crossing counts count a shared trunk once.
+ *   An edge on a trunk keeps only its own points, from where it leaves the
+ *   trunk (edgePath gives its whole line).
+ * - The waypoints are at most waypointLimit: past it, the level edges that
+ *   cross the most levels are drawn as their two end points, marked
+ *   EdgeRoute.unrouted and counted in unrouted.
+ * - A wait edge moves nothing: every level, order and coordinate is the same
+ *   without it. After them, it is routed through the free lanes: out of its
+ *   upper end's box into the gap after it, across the flow in that gap, along
+ *   the flow between two rows of boxes or a block's edge, across the gap
+ *   before its lower end, and into that box. It tries at most WAIT_CANDIDATES
+ *   rows, each checked level by level; with none free it is drawn as its two
+ *   end points, marked EdgeRoute.waitDirect and counted in waitsDirect.
  * - Each separate chain is a block of its own; blocks and sections stay
  *   contiguous in every level.
  * - The crossings after ordering are never more than before it.
  * - The same input gives the same output: no randomness, and every sort ends
  *   on a tie rank (the ids' order for objects) or an index.
- * - Bad input throws: a repeated node or edge id, a size that is not a finite
- *   number from 0, a given level that is not a whole number from 0 to
- *   MAX_GIVEN_LEVEL, an order or block key that is NaN, or an option that is
- *   NaN, negative or infinite.
+ * - Bad input throws: a repeated node or edge id, a missing array, a size that
+ *   is not a finite number from 0, a given level that is not a whole number
+ *   from 0 to MAX_GIVEN_LEVEL, an order or block key that is NaN, an option
+ *   that is NaN, negative or infinite, or a direction or root placement it
+ *   does not know.
  */
 
 /** RIGHT: level 0 at the left (the default on every screen). DOWN: at the top. */
@@ -156,7 +170,10 @@ export interface LevelLayoutOptions {
 export const EdgeRoute = {
   /** Routed from upper to lower through one waypoint per crossed level. */
   routed: 0,
-  /** A wait edge: its two end points only, drawn in its own style. */
+  /**
+   * A wait edge, routed through the free lanes between the boxes and drawn
+   * in its own style; it moved nothing.
+   */
   wait: 1,
   /** Routed, but runs against the flow (a broken cycle or given levels). */
   reversed: 2,
@@ -164,19 +181,30 @@ export const EdgeRoute = {
   flat: 3,
   /** It names a node that is not in the input: no points. */
   dropped: 4,
+  /** A wait edge with no free route within the bound: its two end points only. */
+  waitDirect: 5,
+  /** A level edge past the waypoint bound: its two end points only. */
+  unrouted: 6,
 } as const;
 
 /**
- * How a view draws the points of a routed edge or a trunk. A step between two
- * points at the same place across the flow is a straight line. A step that
- * changes it crosses a gap between level bands and is a cubic curve whose two
- * control points sit along the flow from its ends, at the place across of the
- * end they belong to (an S curve). bendControls gives the control points.
+ * How a view draws a run of points, an edge's or a trunk's; traceRun draws
+ * it, so every view draws the same line. A step that keeps its place across
+ * the flow, or its place along it, is straight, and the corner between two
+ * such steps at a right angle is rounded with the radius `corner`. A step
+ * that changes both crosses a gap between level bands: as an S curve, a cubic
+ * whose control points sit along the flow from its ends (see bendControls),
+ * when it goes no further across than along; else as a rounded elbow that
+ * turns near its start, runs straight across in the middle of the gap and
+ * turns back into its end, so it never runs along the boxes. Either way the
+ * line stays between the step's two ends along the flow.
  */
-interface EdgeBend {
+export interface EdgeBend {
   readonly shape: "curve";
   /** The least distance from an end to its control point, along the flow. */
   readonly control: number;
+  /** The radius of a rounded corner between two straight steps. */
+  readonly corner: number;
 }
 
 /** The result of a packed layout: typed arrays and numbers only. */
@@ -188,9 +216,11 @@ export interface PackedLevelLayoutResult {
   readonly level: Int32Array;
   /**
    * The points of edge i are pairs (x, y) in points, from pair pointStart[i]
-   * to pair pointStart[i + 1]; they run from the edge's upper end to its lower
-   * end. A routed edge starts and ends on the facing sides of its two boxes;
-   * a wait or flat edge joins the two box centres.
+   * to pair pointStart[i + 1]; they run towards the edge's lower end. A
+   * routed edge starts on its top box's far side, or where it leaves its
+   * trunk, and ends on the facing side of its other box; a routed wait edge
+   * leaves its upper box's far side and enters its lower box's near side; a
+   * flat, unrouted or waitDirect edge joins the two box centres.
    */
   readonly pointStart: Uint32Array;
   readonly points: Float64Array;
@@ -201,9 +231,10 @@ export interface PackedLevelLayoutResult {
    */
   readonly trunkOf: Int32Array;
   /**
-   * How many of edge i's first points lie on its trunk (0 with no trunk). A
-   * view draws each trunk once, then each edge from its point shared[i] - 1,
-   * where it leaves the trunk.
+   * How many of edge i's line's first points lie on its trunk (0 with no
+   * trunk): its line is trunk point 0 to trunk point shared[i] - 2, then its
+   * own points, which start at trunk point shared[i] - 1, where it leaves.
+   * A view draws each trunk once and each edge's own points.
    */
   readonly shared: Uint32Array;
   /** The points of trunk t: pairs from trunkStart[t] to trunkStart[t + 1]. */
@@ -237,6 +268,10 @@ export interface PackedLevelLayoutResult {
   /** The sweeps it ran before it stopped. */
   readonly sweepsRun: number;
   readonly waypoints: number;
+  /** Level edges drawn as their two end points to keep within waypointLimit. */
+  readonly unrouted: number;
+  /** Wait edges with no free route within the bound, drawn as two end points. */
+  readonly waitsDirect: number;
 }
 
 /** The result of a layout of objects: the packed one, plus edges by id. */
@@ -252,6 +287,22 @@ const DEFAULT_NODE_GAP = 16;
 const DEFAULT_WAYPOINT_GAP = 8;
 const DEFAULT_BLOCK_GAP = 48;
 const DEFAULT_BEND_CONTROL = 24;
+/** The most rows a wait edge tries for its run along the flow. */
+const WAIT_CANDIDATES = 16;
+/** The most room one wait lane takes in a gap. */
+const WAIT_LANE_STEP = 8;
+/** The fewest waypoints waypointLimit allows, whatever the graph's size. */
+const WAYPOINT_FLOOR = 1_000_000;
+
+/**
+ * The most waypoints a layout makes: the larger of WAYPOINT_FLOOR and 16 for
+ * each node and each level edge. Given levels far apart, or many sources of
+ * edges into one deep node, could otherwise ask for a waypoint in every level
+ * of every long edge.
+ */
+export function waypointLimit(nodes: number, levelEdges: number): number {
+  return Math.max(WAYPOINT_FLOOR, 16 * (nodes + levelEdges));
+}
 const DEFAULT_STRAIGHTEN = 8;
 /** A waypoint pulls harder than a box, so long edges run straight. */
 const WAYPOINT_WEIGHT = 4;
@@ -312,32 +363,156 @@ export function bendControls(
 }
 
 /**
- * The drawing of one point run (an edge's or a trunk's, pairs from pair
- * `from` to pair `to`) as cubic pieces, eight numbers each: start, first
- * control, second control, end. A straight step has its controls on its ends.
+ * What a run is drawn onto. A canvas context and a Path2D are sinks as they
+ * are; the page's SVG path is built through one too.
+ */
+export interface PathSink {
+  moveTo(x: number, y: number): void;
+  lineTo(x: number, y: number): void;
+  bezierCurveTo(
+    c1x: number,
+    c1y: number,
+    c2x: number,
+    c2y: number,
+    x: number,
+    y: number,
+  ): void;
+}
+
+/** A quarter circle as a cubic: its control points sit this share of the radius out. */
+const QUARTER = 0.5523;
+
+/**
+ * Draws one point run (an edge's or a trunk's, pairs from pair `from` to pair
+ * `to`) onto a sink, by the rule EdgeBend states. Every view draws a run
+ * through this function, so the canvas and the page draw the same line.
+ */
+export function traceRun(
+  points: ArrayLike<number>,
+  from: number,
+  to: number,
+  direction: FlowDirection,
+  bend: EdgeBend,
+  sink: PathSink,
+): void {
+  if (to - from < 2) return;
+  const right = direction === "RIGHT";
+  // Work in (along, across) and write each point back in (x, y).
+  const along = (p: number) => (right ? points[2 * p] : points[2 * p + 1]);
+  const across = (p: number) => (right ? points[2 * p + 1] : points[2 * p]);
+  const move = (a: number, c: number) =>
+    right ? sink.moveTo(a, c) : sink.moveTo(c, a);
+  const line = (a: number, c: number) =>
+    right ? sink.lineTo(a, c) : sink.lineTo(c, a);
+  const cubic = (
+    a1: number,
+    c1: number,
+    a2: number,
+    c2: number,
+    a: number,
+    c: number,
+  ) =>
+    right
+      ? sink.bezierCurveTo(a1, c1, a2, c2, a, c)
+      : sink.bezierCurveTo(c1, a1, c2, a2, c, a);
+  // The pen: where the last piece ended, short of a point when a corner was rounded.
+  let pa = along(from);
+  let pc = across(from);
+  move(pa, pc);
+  for (let s = from; s + 1 < to; s += 1) {
+    const a0 = along(s);
+    const c0 = across(s);
+    const a1 = along(s + 1);
+    const c1 = across(s + 1);
+    const da = a1 - a0;
+    const dc = c1 - c0;
+    if (da !== 0 && dc !== 0) {
+      // A gap step; the pen is on its start, as only straight steps round corners.
+      if (Math.abs(dc) > Math.abs(da)) {
+        const sa = Math.sign(da);
+        const sc = Math.sign(dc);
+        const r = Math.abs(da) / 2;
+        const mid = a0 + sa * r;
+        const q = QUARTER * r;
+        cubic(a0 + sa * q, c0, mid, c0 + sc * (r - q), mid, c0 + sc * r);
+        line(mid, c1 - sc * r);
+        cubic(mid, c1 - sc * (r - q), a1 - sa * q, c1, a1, c1);
+      } else {
+        const c = bendControls(a0, c0, a1, c1, "RIGHT", bend.control);
+        cubic(c[0], c[1], c[2], c[3], a1, c1);
+      }
+      pa = a1;
+      pc = c1;
+      continue;
+    }
+    if (da === 0 && dc === 0) continue;
+    // A straight step. When the next step is straight too and turns at a
+    // right angle, the line stops short and a quarter curve takes the corner.
+    let na = 0;
+    let nc = 0;
+    if (s + 2 < to) {
+      na = along(s + 2) - a1;
+      nc = across(s + 2) - c1;
+    }
+    const turns =
+      (da === 0 && nc === 0 && na !== 0) || (dc === 0 && na === 0 && nc !== 0);
+    const r = turns
+      ? Math.min(bend.corner, Math.abs(da + dc) / 2, Math.abs(na + nc) / 2)
+      : 0;
+    if (r <= 0) {
+      if (a1 !== pa || c1 !== pc) line(a1, c1);
+      pa = a1;
+      pc = c1;
+      continue;
+    }
+    const ua = Math.sign(da);
+    const uc = Math.sign(dc);
+    const va = Math.sign(na);
+    const vc = Math.sign(nc);
+    const sa = a1 - ua * r;
+    const sc = c1 - uc * r;
+    if (sa !== pa || sc !== pc) line(sa, sc);
+    const ea = a1 + va * r;
+    const ec = c1 + vc * r;
+    const k = r * QUARTER;
+    cubic(sa + ua * k, sc + uc * k, ea - va * k, ec - vc * k, ea, ec);
+    pa = ea;
+    pc = ec;
+  }
+}
+
+/**
+ * A point run as traceRun draws it, as cubic pieces of eight numbers each:
+ * start, first control, second control, end. A straight piece has its
+ * controls on its ends.
  */
 export function curvePieces(
   points: ArrayLike<number>,
   from: number,
   to: number,
   direction: FlowDirection,
-  control: number,
+  bend: EdgeBend,
 ): Float64Array {
-  const count = Math.max(0, to - from - 1);
-  const out = new Float64Array(count * 8);
-  for (let s = 0; s < count; s += 1) {
-    const p = 2 * (from + s);
-    const ax = points[p];
-    const ay = points[p + 1];
-    const bx = points[p + 2];
-    const by = points[p + 3];
-    const across = direction === "RIGHT" ? ay !== by : ax !== bx;
-    const c = across
-      ? bendControls(ax, ay, bx, by, direction, control)
-      : [ax, ay, bx, by];
-    out.set([ax, ay, c[0], c[1], c[2], c[3], bx, by], s * 8);
-  }
-  return out;
+  const out: number[] = [];
+  let px = 0;
+  let py = 0;
+  traceRun(points, from, to, direction, bend, {
+    moveTo(x, y) {
+      px = x;
+      py = y;
+    },
+    lineTo(x, y) {
+      out.push(px, py, px, py, x, y, x, y);
+      px = x;
+      py = y;
+    },
+    bezierCurveTo(c1x, c1y, c2x, c2y, x, y) {
+      out.push(px, py, c1x, c1y, c2x, c2y, x, y);
+      px = x;
+      py = y;
+    },
+  });
+  return Float64Array.from(out);
 }
 
 const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -503,11 +678,6 @@ function reverse(count: number, adj: Adjacency): Adjacency {
   return adjacency(count, adj.list, from, m);
 }
 
-const DEFAULT_BEND: EdgeBend = {
-  shape: "curve",
-  control: DEFAULT_BEND_CONTROL,
-};
-
 /** With no node, every edge names a missing node. */
 function emptyResult(
   direction: FlowDirection,
@@ -542,6 +712,8 @@ function emptyResult(
     sweeps: 0,
     sweepsRun: 0,
     waypoints: 0,
+    unrouted: 0,
+    waitsDirect: 0,
   };
 }
 
@@ -657,6 +829,21 @@ const MEASURED_OPTIONS = [
 ] as const;
 
 function checkOptions(options: LevelLayoutOptions): void {
+  const { direction, roots } = options;
+  if (
+    direction !== undefined &&
+    direction !== "RIGHT" &&
+    direction !== "DOWN"
+  ) {
+    throw new RangeError(
+      `The flow layout got direction ${String(direction)}; a direction is RIGHT or DOWN.`,
+    );
+  }
+  if (roots !== undefined && roots !== "levelZero" && roots !== "beforeChild") {
+    throw new RangeError(
+      `The flow layout got roots ${String(roots)}; roots is levelZero or beforeChild.`,
+    );
+  }
   for (const name of MEASURED_OPTIONS) {
     const value = options[name];
     if (value === undefined) continue;
@@ -670,6 +857,24 @@ function checkOptions(options: LevelLayoutOptions): void {
 
 /** Throws on input the engine cannot lay out; names a node or edge by index. */
 function checkPacked(g: PackedLevelGraph): void {
+  const required: [string, { length?: unknown } | undefined][] = [
+    ["width", g.width],
+    ["height", g.height],
+    ["upper", g.upper],
+    ["lower", g.lower],
+    ["kind", g.kind],
+  ];
+  for (const [name, array] of required) {
+    if (
+      array === undefined ||
+      array === null ||
+      typeof array.length !== "number"
+    ) {
+      throw new RangeError(
+        `The flow layout got no ${name} array; ${name} is required.`,
+      );
+    }
+  }
   const n = g.width.length;
   const m = g.upper.length;
   const lengths: [string, { length: number } | undefined, number][] = [
@@ -789,10 +994,13 @@ function layoutPacked(
   const straighten = options.straighten ?? DEFAULT_STRAIGHTEN;
   const blockGap = options.blockGap ?? DEFAULT_BLOCK_GAP;
   const header = options.blockHeader ?? 0;
-  const bend: EdgeBend =
-    options.bendControl === undefined
-      ? DEFAULT_BEND
-      : { shape: "curve", control: options.bendControl };
+  const control = options.bendControl ?? DEFAULT_BEND_CONTROL;
+  // A corner stays inside the middle half of a gap, where the wait lanes run.
+  const bend: EdgeBend = {
+    shape: "curve",
+    control,
+    corner: Math.min(control / 2, levelGap / 4),
+  };
   const n = g.width.length;
   const m = g.upper.length;
   const right = direction === "RIGHT";
@@ -991,7 +1199,8 @@ function layoutPacked(
       }
       if (idRank[i] < firstId[r]) firstId[r] = idRank[i];
     }
-    // A lone node has no level edge and no given level.
+    // A lone node joins no other node by a level edge (a loop to itself
+    // joins none) and has no given level.
     const lone = (r: number) =>
       size[r] === 1 && givenLevel(r) === NO_LEVEL ? 1 : 0;
     heads.sort((a, b) => {
@@ -1036,7 +1245,12 @@ function layoutPacked(
   let waypoints = 0;
   let segments = 0;
   const perLevel = new Int32Array(levels + 1);
+  // How many levels each edge crosses; an edge whose ends share a level is
+  // flat, and one whose upper end sits lower is reversed.
+  const crossed = new Int32Array(m);
+  let levelEdges = 0;
   for (let k = 0; k < m; k += 1) {
+    if (eu[k] >= 0 && route[k] !== EdgeRoute.wait) levelEdges += 1;
     if (!isLeveling(k)) continue;
     const a = level[eu[k]];
     const b = level[ev[k]];
@@ -1044,9 +1258,53 @@ function layoutPacked(
       route[k] = EdgeRoute.flat;
       continue;
     }
+    if (a > b) route[k] = EdgeRoute.reversed;
+    crossed[k] = Math.abs(b - a) - 1;
+  }
+  // The waypoints if no edge crossed more than cap levels: a reversed edge
+  // has one per level it crosses, each node's trunk one per level its
+  // deepest edge crosses.
+  const deepest = new Int32Array(n);
+  const waypointsWithin = (cap: number) => {
+    deepest.fill(0);
+    let total = 0;
+    for (let k = 0; k < m; k += 1) {
+      const c = crossed[k];
+      if (c === 0 || c > cap) continue;
+      if (route[k] === EdgeRoute.reversed) total += c;
+      else if (c > deepest[eu[k]]) deepest[eu[k]] = c;
+    }
+    for (let i = 0; i < n; i += 1) total += deepest[i];
+    return total;
+  };
+  let unrouted = 0;
+  {
+    const limit = waypointLimit(n, levelEdges);
+    if (waypointsWithin(levels) > limit) {
+      // The largest cap within the limit, by bisection: the count only grows
+      // with the cap. Each edge past it is drawn as its two end points.
+      let lo = 0;
+      let hi = levels;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >>> 1;
+        if (waypointsWithin(mid) <= limit) lo = mid;
+        else hi = mid;
+      }
+      for (let k = 0; k < m; k += 1) {
+        if (crossed[k] > lo) {
+          route[k] = EdgeRoute.unrouted;
+          unrouted += 1;
+        }
+      }
+    }
+  }
+  for (let k = 0; k < m; k += 1) {
+    const r = route[k];
+    if (r !== EdgeRoute.routed && r !== EdgeRoute.reversed) continue;
+    const a = level[eu[k]];
+    const b = level[ev[k]];
     segments += 1;
-    if (a > b) {
-      route[k] = EdgeRoute.reversed;
+    if (r === EdgeRoute.reversed) {
       firstWay[k] = waypoints;
       waypoints += a - b - 1;
       segments += a - b - 1;
@@ -1164,7 +1422,8 @@ function layoutPacked(
   // Sections: unsectioned nodes first, then sections by their smallest order
   // key, then by section number. A waypoint goes with its edge's top end. Each item's
   // sort key puts its block first and its section second.
-  const sortKey = new Int32Array(t);
+  // Float64: the key reaches blocks times sections, past an Int32Array's range.
+  const sortKey = new Float64Array(t);
   {
     // Rank 0 is "no section"; sections take 1 on.
     const sectionRank = new Int32Array(n);
@@ -1572,6 +1831,13 @@ function layoutPacked(
     into[4 * b + 3] = right ? acrossLen : alongLen;
   };
   const shift = new Float64Array(blockCount);
+  // Each chain block's room across the flow, header and body, and its
+  // header's rectangle along and across.
+  const blockAcross0 = new Float64Array(chainBlocks);
+  const blockAcross1 = new Float64Array(chainBlocks);
+  const headAlong0 = new Float64Array(chainBlocks);
+  const headAlong1 = new Float64Array(chainBlocks);
+  const headAcross1 = new Float64Array(chainBlocks);
   let stackEnd = 0;
   for (let b = 0; b < chainBlocks; b += 1) {
     const span = blockMax[b] - blockMin[b];
@@ -1582,6 +1848,11 @@ function layoutPacked(
       if (right) rect(blockHeader, b, along, stackEnd, alongLen, header);
       else rect(blockHeader, b, 0, stackEnd, header, span);
     }
+    blockAcross0[b] = stackEnd;
+    blockAcross1[b] = stackEnd + headAcross + span;
+    headAlong0[b] = right ? along : 0;
+    headAlong1[b] = right ? along + alongLen : header;
+    headAcross1[b] = stackEnd + (right ? header : span);
     shift[b] = stackEnd + headAcross - blockMin[b];
     rect(blockBox, b, along, stackEnd + headAcross, alongLen, span);
     stackEnd += headAcross + span + blockGap;
@@ -1598,51 +1869,58 @@ function layoutPacked(
   let acrossSpan = chainBlocks > 0 ? stackEnd - blockGap : 0;
 
   // Lone nodes: a grid after the chains, as wide as the chains along the
-  // flow, each box under its own header room.
+  // flow, each box under its own header room. A cell is loneHeadAlong plus
+  // loneLongest plus the level gap along the flow, and loneHeadAcross plus
+  // loneWidest plus half the block gap across it.
   const loneCount = blockCount - chainBlocks;
+  const loneHeadAlong = right ? 0 : header;
+  const loneHeadAcross = right ? header : 0;
+  let loneLongest = 0;
+  let loneWidest = 0;
+  let cellAlong = 0;
+  let cellAcross = 0;
+  let perRow = 1;
+  let loneRows = 0;
+  const loneBase = chainBlocks > 0 ? stackEnd : 0;
   if (loneCount > 0) {
-    let longest = 0;
-    let widest = 0;
     for (let b = chainBlocks; b < blockCount; b += 1) {
       const i = blockMembers[blockStart[b]];
-      longest = Math.max(longest, alongSize(i));
-      widest = Math.max(widest, acrossSize(i));
+      loneLongest = Math.max(loneLongest, alongSize(i));
+      loneWidest = Math.max(loneWidest, acrossSize(i));
     }
-    const headAlong = right ? 0 : header;
-    const headAcross = right ? header : 0;
-    const cellAlong = headAlong + longest + levelGap;
-    const cellAcross = headAcross + widest + blockGap / 2;
-    const perRow =
-      chainBlocks > 0
-        ? Math.max(3, Math.floor((alongSpan + levelGap) / cellAlong))
-        : Math.max(1, Math.ceil(Math.sqrt(loneCount)));
-    const base = chainBlocks > 0 ? stackEnd : 0;
+    cellAlong = loneHeadAlong + loneLongest + levelGap;
+    cellAcross = loneHeadAcross + loneWidest + blockGap / 2;
+    // A cell with no length along the flow puts each box on a row of its own.
+    if (cellAlong <= 0) perRow = 1;
+    else if (chainBlocks > 0) {
+      perRow = Math.max(3, Math.floor((alongSpan + levelGap) / cellAlong));
+    } else perRow = Math.max(1, Math.ceil(Math.sqrt(loneCount)));
     for (let j = 0; j < loneCount; j += 1) {
       const b = chainBlocks + j;
       const i = blockMembers[blockStart[b]];
       const along = (j % perRow) * cellAlong;
-      const across = base + Math.floor(j / perRow) * cellAcross;
+      const across = loneBase + Math.floor(j / perRow) * cellAcross;
       if (header > 0) {
         if (right) rect(blockHeader, b, along, across, alongSize(i), header);
         else rect(blockHeader, b, along, across, header, acrossSize(i));
       }
-      alongAt[i] = along + headAlong;
-      centre[i] = across + headAcross + acrossSize(i) / 2;
+      alongAt[i] = along + loneHeadAlong;
+      centre[i] = across + loneHeadAcross + acrossSize(i) / 2;
       rect(
         blockBox,
         b,
         alongAt[i],
-        across + headAcross,
+        across + loneHeadAcross,
         alongSize(i),
         acrossSize(i),
       );
     }
-    const rows = Math.ceil(loneCount / perRow);
+    loneRows = Math.ceil(loneCount / perRow);
     alongSpan = Math.max(
       alongSpan,
       Math.min(perRow, loneCount) * cellAlong - levelGap,
     );
-    acrossSpan = base + rows * cellAcross - blockGap / 2;
+    acrossSpan = loneBase + loneRows * cellAcross - blockGap / 2;
   }
 
   const x = new Float64Array(n);
@@ -1653,10 +1931,315 @@ function layoutPacked(
     y[i] = right ? across : alongAt[i];
   }
 
-  // 6. Edge points, written as (along, across) into a buffer sized for the
-  // longest case, then swapped to (x, y) for DOWN and cut to length. A trunk
-  // runs as far as its second deepest edge; an edge leaves it at the
-  // waypoint before its target, or where the trunk ends.
+  // 6. Wait edges. Every box stands where it ends: a wait edge is routed now,
+  // through what is free, and moves nothing. Its points: out of its upper
+  // box's far side to a lane in the gap after that box; across the flow in
+  // that lane to a row; along the flow in that row to a lane in the gap before
+  // its lower box; across to that box's middle; into its near side. A row is
+  // tried only when the two lanes and the run between them meet no box: a
+  // lane is checked against the level whose band it is in, the run against
+  // each level it crosses, each by a binary search among that level's boxes,
+  // so a wait edge costs at most WAIT_CANDIDATES times the levels it crosses
+  // times a search. With no free row it keeps its two end points only.
+  const waitPath = new Map<number, number[]>();
+  let waitsDirect = 0;
+  let waitEdges = 0;
+  for (let k = 0; k < m; k += 1) {
+    if (route[k] === EdgeRoute.wait) waitEdges += 1;
+  }
+  if (waitEdges > 0) {
+    // Room kept between a wait edge and a box it passes.
+    const pad = Math.min(nodeGap, waypointGap) / 2;
+    // The chain boxes of each level in their order, which is their order
+    // across the flow: in one level they never overlap, so starts and ends
+    // both rise.
+    const rowStart = new Int32Array(levels + 1);
+    const rowLo = new Float64Array(n);
+    const rowHi = new Float64Array(n);
+    {
+      let r = 0;
+      for (let l = 0; l < levels; l += 1) {
+        rowStart[l] = r;
+        for (let p = levelStart[l]; p < levelStart[l + 1]; p += 1) {
+          const it = order[p];
+          if (it >= n || isLone(it)) continue;
+          rowLo[r] = centre[it] - acrossSize(it) / 2;
+          rowHi[r] = centre[it] + acrossSize(it) / 2;
+          r += 1;
+        }
+      }
+      rowStart[levels] = r;
+    }
+    /** The first box of level l that ends past c, as an index into rowLo. */
+    const firstEndingPast = (l: number, c: number) => {
+      let lo = rowStart[l];
+      let hi = rowStart[l + 1];
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (rowHi[mid] > c) hi = mid;
+        else lo = mid + 1;
+      }
+      return lo;
+    };
+    /** Whether a box of level l, with the pad round it, meets c0 to c1 across. */
+    const levelMeets = (l: number, c0: number, c1: number) => {
+      const j = firstEndingPast(l, c0 - pad);
+      return j < rowStart[l + 1] && rowLo[j] - pad < c1;
+    };
+    /** The first level whose band, with the pad, ends past along a. */
+    const firstBandPast = (a: number) => {
+      let lo = 0;
+      let hi = levels;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (bandEnd(mid) + pad > a) hi = mid;
+        else lo = mid + 1;
+      }
+      return lo;
+    };
+    /** Whether a chain block's header meets a run at across c, a0 to a1 along. */
+    const headerMeets = (c: number, a0: number, a1: number) => {
+      if (header <= 0 || chainBlocks === 0) return false;
+      // Headers rise across with the block's rank: the last one starting
+      // before c is the only one that can hold it.
+      let lo = 0;
+      let hi = chainBlocks;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (blockAcross0[mid] - pad < c) lo = mid + 1;
+        else hi = mid;
+      }
+      const b = lo - 1;
+      return (
+        b >= 0 &&
+        headAcross1[b] + pad > c &&
+        headAlong0[b] - pad < a1 &&
+        headAlong1[b] + pad > a0
+      );
+    };
+    /** Whether a lone box or its header meets a run at across c, a0 to a1 along. */
+    const loneRowMeets = (c: number, a0: number, a1: number) => {
+      if (loneCount === 0) return false;
+      const rel = c - loneBase;
+      if (rel < -pad || rel > loneRows * cellAcross + pad) return false;
+      if (cellAcross <= 0) return a0 < cellAlong * perRow + pad && a1 > -pad;
+      const r = Math.min(
+        loneRows - 1,
+        Math.max(0, Math.floor(rel / cellAcross)),
+      );
+      const inRow = rel - r * cellAcross;
+      let row = -1;
+      if (inRow < loneHeadAcross + loneWidest + pad) row = r;
+      else if (r + 1 < loneRows && inRow > cellAcross - pad) row = r + 1;
+      if (row < 0) return false;
+      const cols = Math.min(perRow, loneCount - row * perRow);
+      return a0 < cols * cellAlong + pad && a1 > -pad;
+    };
+    /** Whether a lone box or its header meets a lane at along a, c0 to c1 across. */
+    const loneColumnMeets = (a: number, c0: number, c1: number) => {
+      if (loneCount === 0) return false;
+      const top = loneBase + loneRows * cellAcross;
+      if (c1 < loneBase - pad || c0 > top + pad) return false;
+      if (cellAlong <= 0 || cellAcross <= 0) return true;
+      const col = Math.floor(a / cellAlong);
+      const inCell = a - col * cellAlong;
+      let use = -1;
+      if (
+        col >= 0 &&
+        col < perRow &&
+        inCell < loneHeadAlong + loneLongest + pad
+      )
+        use = col;
+      else if (col + 1 >= 0 && col + 1 < perRow && inCell > cellAlong - pad)
+        use = col + 1;
+      if (use < 0) return false;
+      // Rows fill from the first, so the first row the lane meets holds the
+      // column if any row it meets does.
+      const reach = loneHeadAcross + loneWidest + pad;
+      let row = Math.max(0, Math.floor((c0 - loneBase - reach) / cellAcross));
+      if (loneBase + row * cellAcross + reach <= c0) row += 1;
+      return (
+        row < loneRows &&
+        loneBase + row * cellAcross - pad < c1 &&
+        row * perRow + use < loneCount
+      );
+    };
+    /** Whether a lane at along a, from c0 to c1 across, meets no box. */
+    const laneFree = (a: number, c0: number, c1: number) => {
+      for (
+        let l = firstBandPast(a);
+        l < levels && bandStart[l] - pad < a;
+        l += 1
+      )
+        if (levelMeets(l, c0, c1)) return false;
+      return !loneColumnMeets(a, c0, c1);
+    };
+    /** Whether a run at across c, from a0 to a1 along, meets no box or header. */
+    const runFree = (c: number, a0: number, a1: number) => {
+      for (
+        let l = firstBandPast(a0);
+        l < levels && bandStart[l] - pad < a1;
+        l += 1
+      )
+        if (levelMeets(l, c, c)) return false;
+      return !headerMeets(c, a0, a1) && !loneRowMeets(c, a0, a1);
+    };
+    // The middle of the gap after and before a box, along the flow.
+    const gapAfter = (i: number) =>
+      isLone(i)
+        ? alongAt[i] + loneLongest + levelGap / 2
+        : bandEnd(level[i]) + levelGap / 2;
+    const gapBefore = (i: number) => {
+      if (isLone(i)) return alongAt[i] - loneHeadAlong - levelGap / 2;
+      const l = level[i];
+      return l === 0
+        ? bandStart[0] - levelGap / 2
+        : bandEnd(l - 1) + levelGap / 2;
+    };
+    // Each upper end gets a lane of its own in each gap its wait edges use,
+    // so the lines of two boxes never lie on each other there; the lanes of
+    // one gap take its middle half.
+    const lanes = new Map<number, number[]>();
+    const takeLane = (g: number, from: number) => {
+      const list = lanes.get(g);
+      if (list === undefined) lanes.set(g, [from]);
+      else list.push(from);
+    };
+    for (let k = 0; k < m; k += 1) {
+      if (route[k] !== EdgeRoute.wait) continue;
+      takeLane(gapAfter(eu[k]), eu[k]);
+      takeLane(gapBefore(ev[k]), eu[k]);
+    }
+    for (const [g, list] of lanes) {
+      list.sort((a, b) => a - b);
+      lanes.set(
+        g,
+        list.filter((from, j) => j === 0 || list[j - 1] !== from),
+      );
+    }
+    const laneAt = (g: number, from: number) => {
+      const list = lanes.get(g) ?? [from];
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (list[mid] < from) lo = mid + 1;
+        else hi = mid;
+      }
+      const step = Math.min(WAIT_LANE_STEP, levelGap / 2 / list.length);
+      return g + (lo - (list.length - 1) / 2) * step;
+    };
+    const rowCandidates: number[] = [];
+    const offer = (c: number) => {
+      if (
+        rowCandidates.length < WAIT_CANDIDATES &&
+        Number.isFinite(c) &&
+        !rowCandidates.includes(c)
+      )
+        rowCandidates.push(c);
+    };
+    /** The rows beside the box of level l that holds c, if one does. */
+    const offerBeside = (l: number, c: number) => {
+      const j = firstEndingPast(l, c - pad);
+      const end = rowStart[l + 1];
+      if (!(j < end && rowLo[j] - pad < c)) return;
+      offer(
+        j > rowStart[l]
+          ? (rowHi[j - 1] + rowLo[j]) / 2
+          : rowLo[j] - blockGap / 2,
+      );
+      offer(
+        j + 1 < end ? (rowHi[j] + rowLo[j + 1]) / 2 : rowHi[j] + blockGap / 2,
+      );
+    };
+    /** The rows past each side of a node's block, or of its lone row. */
+    const offerEdges = (i: number) => {
+      if (!isLone(i)) {
+        const b = blockOf[i];
+        offer(blockAcross0[b] - blockGap / 2);
+        offer(blockAcross1[b] + blockGap / 2);
+        return;
+      }
+      const rowAt =
+        loneBase +
+        Math.floor((centre[i] - loneBase) / Math.max(cellAcross, 1e-9)) *
+          cellAcross;
+      const free = cellAcross - loneHeadAcross - loneWidest;
+      offer(rowAt - free / 2);
+      offer(rowAt + loneHeadAcross + loneWidest + free / 2);
+    };
+    for (let k = 0; k < m; k += 1) {
+      if (route[k] !== EdgeRoute.wait) continue;
+      const from = eu[k];
+      const to = ev[k];
+      const cu = centre[from];
+      const cv = centre[to];
+      const exit = alongAt[from] + alongSize(from);
+      const entry = alongAt[to];
+      const gA = gapAfter(from);
+      const gB = gapBefore(to);
+      const lA = laneAt(gA, from);
+      const lB = laneAt(gB, from);
+      let row = Number.NaN;
+      if (gA === gB) {
+        if (laneFree(lA, Math.min(cu, cv), Math.max(cu, cv))) row = cv;
+      } else {
+        rowCandidates.length = 0;
+        offer(cu);
+        offer(cv);
+        const a0 = Math.min(lA, lB);
+        const a1 = Math.max(lA, lB);
+        const firstCrossed = firstBandPast(a0);
+        let lastCrossed = firstCrossed - 1;
+        while (
+          lastCrossed + 1 < levels &&
+          bandStart[lastCrossed + 1] - pad < a1
+        )
+          lastCrossed += 1;
+        if (lastCrossed >= firstCrossed) {
+          for (const c of [cu, cv]) {
+            offerBeside(firstCrossed, c);
+            offerBeside(lastCrossed, c);
+          }
+        }
+        offerEdges(from);
+        offerEdges(to);
+        offer(-Math.max(blockGap / 2, 2 * pad, 1));
+        rowCandidates.sort(
+          (p, q) =>
+            Math.abs(p - cu) +
+              Math.abs(p - cv) -
+              (Math.abs(q - cu) + Math.abs(q - cv)) || p - q,
+        );
+        for (const c of rowCandidates) {
+          if (
+            laneFree(lA, Math.min(cu, c), Math.max(cu, c)) &&
+            runFree(c, a0, a1) &&
+            laneFree(lB, Math.min(c, cv), Math.max(c, cv))
+          ) {
+            row = c;
+            break;
+          }
+        }
+      }
+      if (Number.isNaN(row)) {
+        route[k] = EdgeRoute.waitDirect;
+        waitsDirect += 1;
+        continue;
+      }
+      waitPath.set(
+        k,
+        gA === gB
+          ? [exit, cu, lA, cu, lA, cv, entry, cv]
+          : [exit, cu, lA, cu, lA, row, lB, row, lB, cv, entry, cv],
+      );
+    }
+  }
+
+  // 7. Edge points, written as (along, across), then swapped to (x, y) for
+  // DOWN. A trunk runs as far as its second deepest edge; an edge leaves it
+  // at the waypoint before its target, or where the trunk ends, and keeps
+  // only its own points, from the one where it leaves.
   const trunkIndex = new Int32Array(n).fill(-1);
   const sources: number[] = [];
   let trunkBound = 0;
@@ -1666,13 +2249,61 @@ function layoutPacked(
     sources.push(u);
     trunkBound += 2 + 2 * (trunkSecond[u] - 1 - level[u]);
   }
+  // Each trunk's points: the same steps as its edges, as far as it runs.
+  // branchAt holds, by the trunk's waypoint slot, the trunk's point where an
+  // edge leaving at that level leaves.
+  const trunkBuffer = new Float64Array(trunkBound * 2);
+  const trunkStart = new Uint32Array(sources.length + 1);
+  const branchAt = new Int32Array(waypoints);
+  let tp = 0;
+  const addTrunk = (first: number, along: number, across: number) => {
+    if (
+      tp > first &&
+      trunkBuffer[tp - 2] === along &&
+      trunkBuffer[tp - 1] === across
+    ) {
+      return;
+    }
+    trunkBuffer[tp] = along;
+    trunkBuffer[tp + 1] = across;
+    tp += 2;
+  };
+  sources.forEach((u, tr) => {
+    const first = tp;
+    trunkStart[tr] = tp / 2;
+    const a = level[u];
+    addTrunk(first, alongAt[u] + alongSize(u), centre[u]);
+    addTrunk(first, bandEnd(a), centre[u]);
+    for (let l = a + 1; l < trunkSecond[u]; l += 1) {
+      const slot = trunkFirst[u] + (l - a - 1);
+      const wp = wayPool[slot];
+      addTrunk(first, bandStart[l], centre[wp]);
+      addTrunk(first, bandEnd(l), centre[wp]);
+      branchAt[slot] = (tp - first) / 2 - 1;
+    }
+  });
+  trunkStart[sources.length] = tp / 2;
+  const trunkPoints = trunkBuffer.slice(0, tp);
+
+  /** The trunk edge k runs on, or -1, and the level where it leaves it. */
+  const trunkOfEdge = (k: number) => {
+    if (route[k] !== EdgeRoute.routed) return -1;
+    const a = level[eu[k]];
+    const b = level[ev[k]];
+    return b - a < 2 ? -1 : trunkIndex[eu[k]];
+  };
+  const leaveOf = (k: number) =>
+    Math.min(level[ev[k]] - 1, trunkSecond[eu[k]] - 1);
   let bound = 0;
   for (let k = 0; k < m; k += 1) {
     const r = route[k];
-    if (r === EdgeRoute.wait || r === EdgeRoute.flat) bound += 2;
-    else if (r !== EdgeRoute.dropped) {
-      bound += 4 + 2 * Math.abs(level[ev[k]] - level[eu[k]]);
-    }
+    if (r === EdgeRoute.dropped) continue;
+    if (r === EdgeRoute.wait) bound += 6;
+    else if (r === EdgeRoute.routed || r === EdgeRoute.reversed) {
+      const a = Math.min(level[eu[k]], level[ev[k]]);
+      const b = Math.max(level[eu[k]], level[ev[k]]);
+      bound += 4 + 2 * (b - (trunkOfEdge(k) < 0 ? a : leaveOf(k)));
+    } else bound += 2;
   }
   const buffer = new Float64Array(bound * 2);
   const pointStart = new Uint32Array(m + 1);
@@ -1694,7 +2325,12 @@ function layoutPacked(
     if (r === EdgeRoute.dropped) continue;
     const u = eu[k];
     const v = ev[k];
-    if (r === EdgeRoute.wait || r === EdgeRoute.flat) {
+    const path = waitPath.get(k);
+    if (path !== undefined) {
+      for (let p = 0; p < path.length; p += 2) add(first, path[p], path[p + 1]);
+      continue;
+    }
+    if (r !== EdgeRoute.routed && r !== EdgeRoute.reversed) {
       buffer[o] = alongAt[u] + alongSize(u) / 2;
       buffer[o + 1] = centre[u];
       buffer[o + 2] = alongAt[v] + alongSize(v) / 2;
@@ -1707,21 +2343,29 @@ function layoutPacked(
     const bottom = reversed ? u : v;
     const a = level[top];
     const b = level[bottom];
-    const trunk = reversed || b - a < 2 ? -1 : trunkIndex[top];
-    const leave = trunk < 0 ? -1 : Math.min(b - 1, trunkSecond[top] - 1);
-    // Out of the box's far side, level with its centre, to its band's edge;
-    // then through each waypoint's slot, band edge to band edge.
-    add(first, alongAt[top] + alongSize(top), centre[top]);
-    add(first, bandEnd(a), centre[top]);
-    for (let l = a + 1; l < b; l += 1) {
+    const trunk = trunkOfEdge(k);
+    let from = a + 1;
+    if (trunk < 0) {
+      // Out of the box's far side, level with its centre, to its band's
+      // edge; then through each waypoint's slot, band edge to band edge.
+      add(first, alongAt[top] + alongSize(top), centre[top]);
+      add(first, bandEnd(a), centre[top]);
+    } else {
+      // From the point where it leaves its trunk.
+      const leave = leaveOf(k);
+      const slot = trunkFirst[top] + (leave - a - 1);
+      add(first, bandEnd(leave), centre[wayPool[slot]]);
+      shared[k] = branchAt[slot] + 1;
+      trunkOf[k] = trunk;
+      from = leave + 1;
+    }
+    for (let l = from; l < b; l += 1) {
       const wp = wayAt(k, l);
       add(first, bandStart[l], centre[wp]);
       add(first, bandEnd(l), centre[wp]);
-      if (l === leave) shared[k] = (o - first) / 2;
     }
     add(first, bandStart[b], centre[bottom]);
     add(first, alongAt[bottom], centre[bottom]);
-    trunkOf[k] = trunk;
     if (reversed) {
       // Points run from the edge's upper end, which here is the bottom one.
       for (let i = first, j = o - 2; i < j; i += 2, j -= 2) {
@@ -1736,37 +2380,6 @@ function layoutPacked(
   }
   pointStart[m] = o / 2;
   const points = buffer.slice(0, o);
-
-  // Each trunk's own points: the same steps as its edges, as far as it runs.
-  const trunkBuffer = new Float64Array(trunkBound * 2);
-  const trunkStart = new Uint32Array(sources.length + 1);
-  let tp = 0;
-  const addTrunk = (first: number, along: number, across: number) => {
-    if (
-      tp > first &&
-      trunkBuffer[tp - 2] === along &&
-      trunkBuffer[tp - 1] === across
-    ) {
-      return;
-    }
-    trunkBuffer[tp] = along;
-    trunkBuffer[tp + 1] = across;
-    tp += 2;
-  };
-  sources.forEach((u, tr) => {
-    const first = tp;
-    trunkStart[tr] = tp / 2;
-    const a = level[u];
-    addTrunk(first, alongAt[u] + alongSize(u), centre[u]);
-    addTrunk(first, bandEnd(a), centre[u]);
-    for (let l = a + 1; l < trunkSecond[u]; l += 1) {
-      const wp = wayPool[trunkFirst[u] + (l - a - 1)];
-      addTrunk(first, bandStart[l], centre[wp]);
-      addTrunk(first, bandEnd(l), centre[wp]);
-    }
-  });
-  trunkStart[sources.length] = tp / 2;
-  const trunkPoints = trunkBuffer.slice(0, tp);
   if (!right) {
     for (const run of [points, trunkPoints]) {
       for (let i = 0; i < run.length; i += 2) {
@@ -1805,5 +2418,33 @@ function layoutPacked(
     sweeps,
     sweepsRun,
     waypoints,
+    unrouted,
+    waitsDirect,
   };
+}
+
+/**
+ * Edge k's whole line as pairs (x, y): the trunk's points up to where it
+ * leaves, then its own. A view draws an edge's own points beside its trunk;
+ * a lit edge draws this, so its light follows it from its box.
+ */
+export function edgePath(
+  result: PackedLevelLayoutResult,
+  k: number,
+): Float64Array {
+  const own = result.points.subarray(
+    2 * result.pointStart[k],
+    2 * result.pointStart[k + 1],
+  );
+  const trunk = result.trunkOf[k];
+  if (trunk < 0 || result.shared[k] < 2) return own.slice();
+  const from = 2 * result.trunkStart[trunk];
+  const head = result.trunkPoints.subarray(
+    from,
+    from + 2 * (result.shared[k] - 1),
+  );
+  const out = new Float64Array(head.length + own.length);
+  out.set(head);
+  out.set(own, head.length);
+  return out;
 }

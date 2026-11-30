@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { benchGraph } from "./benchGraph";
-import { FlowSurface, type FlowSurfaceProps, steepStep } from "./FlowSurface";
+import { FlowSurface, type FlowSurfaceProps } from "./FlowSurface";
 import { EdgeRoute, levelLayout } from "./layout/levelLayout";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -84,32 +84,6 @@ const pairs = (d: string) => {
   return out;
 };
 
-describe("steepStep", () => {
-  it("turns near its start, crosses in the middle of the gap and ends level with its end", () => {
-    const d = steepStep(100, 0, 164, 500, true);
-    const p = pairs(d);
-    // Every point stays between the two ends.
-    for (const [x, y] of p) {
-      expect(x).toBeGreaterThanOrEqual(100);
-      expect(x).toBeLessThanOrEqual(164);
-      expect(y).toBeGreaterThanOrEqual(0);
-      expect(y).toBeLessThanOrEqual(500);
-    }
-    // The straight run across sits in the middle of the gap.
-    const line = d.slice(d.indexOf("L") + 1).split("C")[0];
-    expect(pairs(line)[0]).toEqual([132, 468]);
-    // It ends at the end, its last control level with it, so an arrow there points along.
-    expect(p[p.length - 1]).toEqual([164, 500]);
-    expect(p[p.length - 2][1]).toBe(500);
-  });
-
-  it("swaps the axes for a flow that runs down, and goes either way across", () => {
-    const p = pairs(steepStep(500, 100, 0, 164, false));
-    expect(p[p.length - 1]).toEqual([0, 164]);
-    expect(p[2]).toEqual([468, 132]);
-  });
-});
-
 describe("FlowSurface", () => {
   it("draws every box as a button named by its title, and every edge as a path", () => {
     const { bench, layout, view } = setup();
@@ -124,6 +98,25 @@ describe("FlowSurface", () => {
     expect(
       view.container.querySelectorAll("path.flow-line:not(.flow-trunk)"),
     ).toHaveLength(drawn);
+  });
+
+  it("draws every line, on the page and on the canvas, through the engine's one function", () => {
+    // traceRun holds the bend, elbow and corner rule; the surface has none of its own.
+    expect(flowSurfaceSource.match(/traceRun\(/g)).toHaveLength(2);
+    expect(flowSurfaceSource).not.toMatch(/QUARTER|steepStep|bendControls/);
+    const { layout, view } = setup();
+    // A routed wait edge's path turns its corners with curves.
+    const k = layout.route.indexOf(EdgeRoute.wait);
+    expect(k).toBeGreaterThanOrEqual(0);
+    const wait = view.container.querySelectorAll("path.flow-line--wait")[0];
+    const d = wait?.getAttribute("d") ?? "";
+    expect(d).toMatch(/^M/);
+    expect(d).toMatch(/C/);
+    const [first] = pairs(d);
+    expect(first).toEqual([
+      Math.round(layout.points[2 * layout.pointStart[k]] * 10) / 10,
+      Math.round(layout.points[2 * layout.pointStart[k] + 1] * 10) / 10,
+    ]);
   });
 
   it("draws a wait edge dashed, in its own class", () => {

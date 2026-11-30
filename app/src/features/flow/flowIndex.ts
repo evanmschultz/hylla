@@ -9,8 +9,8 @@
  * across; a view reads only its slabs. Blocks: sorted across, as one list.
  *
  * "In view" means the item's bounds touch the rectangle, edges included. A
- * run's bounds hold its curves too: each curve's control points sit between
- * its two ends (see bendControls).
+ * run's bounds hold its drawn line too: traceRun keeps every curve between
+ * the two ends of its step, and rounds a corner inside it.
  */
 
 import type { Rect } from "./flowView";
@@ -102,17 +102,15 @@ export interface Visible {
 
 /**
  * The points edge k draws itself, as pair indices [from, to) into
- * layout.points: from where it leaves its trunk (or its start) to its end.
- * Null for an edge with fewer than two such points.
+ * layout.points: its own points, from where it leaves its trunk (or its
+ * start) to its end. Null for an edge with fewer than two.
  */
 export function edgeRun(
   layout: FlowLayout,
   k: number,
 ): [number, number] | null {
-  const start = layout.pointStart[k];
+  const from = layout.pointStart[k];
   const end = layout.pointStart[k + 1];
-  const shared = layout.shared[k];
-  const from = start + (shared > 0 ? shared - 1 : 0);
   return end - from >= 2 ? [from, end] : null;
 }
 

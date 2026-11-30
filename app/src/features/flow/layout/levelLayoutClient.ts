@@ -1,7 +1,8 @@
 /**
  * The page's side of the flow layout worker. One layout runs at a time: a new
- * request ends the worker that runs an older one, whose promise rejects with
- * an AbortError, so a stale layout never reaches the view. A reply whose
+ * request, once it is posted to a fresh worker, ends the worker that runs an
+ * older one, whose promise rejects with an AbortError, so a stale layout never
+ * reaches the view; a request that cannot be posted ends nothing. A reply whose
  * request number is not the pending one is dropped. A caller catches that
  * rejection. An error from the worker reaches the caller with its text, and a
  * failed worker is replaced on the next call.
@@ -117,8 +118,8 @@ export function createLevelLayoutClient(
     worker = null;
     p.reject(reason);
   };
-  const ready = (): LayoutWorker => {
-    if (worker !== null) return worker;
+  /** A new worker, wired to this client but not yet its current one. */
+  const spawn = (): LayoutWorker => {
     const w = makeWorker();
     w.onmessage = (event) => {
       const reply = event.data;
@@ -143,8 +144,11 @@ export function createLevelLayoutClient(
     w.onmessageerror = () => {
       cancel(new Error("The flow layout reply could not be read."));
     };
-    worker = w;
     return w;
+  };
+  const ready = (): LayoutWorker => {
+    if (worker === null) worker = spawn();
+    return worker;
   };
 
   return {
@@ -154,26 +158,34 @@ export function createLevelLayoutClient(
       if (signal?.aborted) {
         return Promise.reject(aborted("The flow layout was aborted."));
       }
-      cancel(aborted("A newer flow layout replaced this one."));
       nextId += 1;
       const id = nextId;
       return new Promise((resolve, reject) => {
+        // A running layout keeps its worker until this request is posted to
+        // a fresh one, so a request that cannot be sent ends nothing.
+        const busy = pending !== null;
+        const target = busy ? spawn() : ready();
+        try {
+          target.postMessage(
+            index ? { id, graph, options, index } : { id, graph, options },
+            keep ? [] : graphBuffers(graph),
+          );
+        } catch (error) {
+          // The input could not be sent; nothing reached a worker.
+          if (busy) target.terminate();
+          reject(error);
+          return;
+        }
+        if (busy) {
+          cancel(aborted("A newer flow layout replaced this one."));
+          worker = target;
+        }
         const onAbort = () => {
           if (pending?.id === id)
             cancel(aborted("The flow layout was aborted."));
         };
         pending = { id, resolve, reject, signal, onAbort };
         signal?.addEventListener("abort", onAbort);
-        try {
-          ready().postMessage(
-            index ? { id, graph, options, index } : { id, graph, options },
-            keep ? [] : graphBuffers(graph),
-          );
-        } catch (error) {
-          // The input could not be sent; nothing reached the worker.
-          settle();
-          reject(error);
-        }
       });
     },
     dispose() {

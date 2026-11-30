@@ -178,6 +178,24 @@ describe("levelLayoutClient", () => {
     await expect(again).resolves.toBeDefined();
   });
 
+  it("leaves the running layout alone when a newer request cannot be posted", async () => {
+    const { client, workers } = setup();
+    const sent = graph();
+    const running = client.layout(sent);
+    // The same graph again: its buffers moved with the first post.
+    await expect(client.layout(sent)).rejects.toMatchObject({
+      name: "DataCloneError",
+    });
+    expect(workers[0].terminated).toBe(false);
+    expect(workers[1].terminated).toBe(true);
+    workers[0].reply(workers[0].received[0]);
+    expect([...(await running).result.level]).toEqual([0, 1]);
+    const next = client.layout(graph());
+    expect(workers).toHaveLength(2);
+    workers[0].reply(workers[0].received[1]);
+    await expect(next).resolves.toBeDefined();
+  });
+
   it("replaces a worker that fails while idle", async () => {
     const { client, workers } = setup();
     const ok = client.layout(graph());

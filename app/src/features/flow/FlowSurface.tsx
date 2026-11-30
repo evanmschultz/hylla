@@ -59,7 +59,7 @@ import {
   zoomBand,
   zoomLimits,
 } from "./flowView";
-import { curvePieces, EdgeRoute } from "./layout/levelLayout";
+import { EdgeRoute, edgePath, traceRun } from "./layout/levelLayout";
 
 export type { FlowTone } from "./flowColors";
 
@@ -156,83 +156,41 @@ function nextWindow(old: Rect | null, cam: Camera, w: number, h: number): Rect {
 
 const round = (v: number) => Math.round(v * 10) / 10;
 
-/** A quarter circle as a cubic: its control points sit this share of the radius out. */
-const QUARTER = 0.5523;
+/** A wait edge's route, found or not: drawn in the wait style either way. */
+const isWaitRoute = (route: number) =>
+  route === EdgeRoute.wait || route === EdgeRoute.waitDirect;
 
-/**
- * The path commands, after a move to its start, for one gap step that goes
- * further across the flow than along it. An S curve there would run nearly
- * along the boxes at both ends and hug them, so the step turns once near its
- * start, runs straight across in the middle of the gap, and turns back into
- * its end: every part stays between the two ends, as the curve's would.
- */
-export function steepStep(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  right: boolean,
-): string {
-  // Work in (along, across) and write the points back in (x, y).
-  const a0 = right ? ax : ay;
-  const c0 = right ? ay : ax;
-  const a1 = right ? bx : by;
-  const c1 = right ? by : bx;
-  const sa = Math.sign(a1 - a0);
-  const sc = Math.sign(c1 - c0);
-  const r = Math.abs(a1 - a0) / 2;
-  const mid = a0 + sa * r;
-  const q = QUARTER * r;
-  const pt = (along: number, across: number) =>
-    right
-      ? `${round(along)} ${round(across)}`
-      : `${round(across)} ${round(along)}`;
-  return (
-    `C${pt(a0 + sa * q, c0)} ${pt(mid, c0 + sc * (r - q))} ${pt(mid, c0 + sc * r)}` +
-    `L${pt(mid, c1 - sc * r)}` +
-    `C${pt(mid, c1 - sc * (r - q))} ${pt(a1 - sa * q, c1)} ${pt(a1, c1)}`
-  );
+/** Builds an SVG path's text from the moves traceRun makes. */
+class SvgPath {
+  d = "";
+  moveTo(x: number, y: number) {
+    this.d += `M${round(x)} ${round(y)}`;
+  }
+  lineTo(x: number, y: number) {
+    this.d += `L${round(x)} ${round(y)}`;
+  }
+  bezierCurveTo(
+    c1x: number,
+    c1y: number,
+    c2x: number,
+    c2y: number,
+    x: number,
+    y: number,
+  ) {
+    this.d += `C${round(c1x)} ${round(c1y)} ${round(c2x)} ${round(c2y)} ${round(x)} ${round(y)}`;
+  }
 }
 
-/**
- * An SVG path through a run of points: a gap step as an S curve, or, when it
- * goes further across than along, as a steep step.
- */
+/** An SVG path through a run of points, as traceRun draws it. */
 function runPath(
   points: ArrayLike<number>,
   from: number,
   to: number,
   layout: FlowLayout,
 ): string {
-  const pieces = curvePieces(
-    points,
-    from,
-    to,
-    layout.direction,
-    layout.bend.control,
-  );
-  if (pieces.length === 0) return "";
-  const right = layout.direction === "RIGHT";
-  let d = `M${round(pieces[0])} ${round(pieces[1])}`;
-  for (let p = 0; p < pieces.length; p += 8) {
-    const along = Math.abs(
-      right ? pieces[p + 6] - pieces[p] : pieces[p + 7] - pieces[p + 1],
-    );
-    const across = Math.abs(
-      right ? pieces[p + 7] - pieces[p + 1] : pieces[p + 6] - pieces[p],
-    );
-    d +=
-      across > along && along > 0
-        ? steepStep(
-            pieces[p],
-            pieces[p + 1],
-            pieces[p + 6],
-            pieces[p + 7],
-            right,
-          )
-        : `C${round(pieces[p + 2])} ${round(pieces[p + 3])} ${round(pieces[p + 4])} ${round(pieces[p + 5])} ${round(pieces[p + 6])} ${round(pieces[p + 7])}`;
-  }
-  return d;
+  const path = new SvgPath();
+  traceRun(points, from, to, layout.direction, layout.bend, path);
+  return path.d;
 }
 
 /** Where the boxes of the first level lie across the flow; none when it has none. */
@@ -508,12 +466,14 @@ export function FlowSurface({
   const content = useMemo(() => {
     if (win === null || overview) return null;
     const shown = lit !== null && dimmed;
-    const litTrunk = new Set<number>();
+    // A lit edge draws its whole line, its trunk's part too, so it is drawn
+    // when that part is in view even if its own points are not.
+    const drawn = new Set(visible.edges);
+    const trunkShown = new Set(visible.trunks);
     if (litEdges !== null) {
       for (const id of litEdges) {
         const e = edgeIndex.get(id);
-        if (e !== undefined && layout.trunkOf[e] >= 0)
-          litTrunk.add(layout.trunkOf[e]);
+        if (e !== undefined && trunkShown.has(layout.trunkOf[e])) drawn.add(e);
       }
     }
     const lines: {
@@ -525,7 +485,6 @@ export function FlowSurface({
       arrow: string | null;
     }[] = [];
     for (const t of visible.trunks) {
-      const on = litTrunk.has(t);
       lines.push({
         key: `t${t}`,
         d: runPath(
@@ -535,23 +494,27 @@ export function FlowSurface({
           layout,
         ),
         cls: "flow-line flow-trunk",
-        on,
-        dim: shown && !on,
+        on: false,
+        dim: shown,
         arrow: null,
       });
     }
-    for (const e of visible.edges) {
+    for (const e of drawn) {
       const run = edgeRun(layout, e);
       if (run === null) continue;
       const route = layout.route[e];
-      const wait = route === EdgeRoute.wait || edges[e]?.kind === "wait";
+      const wait = isWaitRoute(route) || edges[e]?.kind === "wait";
       const on = litEdges?.has(edges[e]?.id ?? "") ?? false;
+      const whole = on && layout.trunkOf[e] >= 0 ? edgePath(layout, e) : null;
       let cls = "flow-line";
       if (wait) cls += " flow-line--wait";
       if (route === EdgeRoute.reversed) cls += " flow-line--reversed";
       lines.push({
         key: `e${e}`,
-        d: runPath(layout.points, run[0], run[1], layout),
+        d:
+          whole === null
+            ? runPath(layout.points, run[0], run[1], layout)
+            : runPath(whole, 0, whole.length / 2, layout),
         cls,
         on,
         dim: shown && !on,
@@ -721,7 +684,7 @@ export function FlowSurface({
     markerId,
   ]);
 
-  // The canvas, when zoomed far out: boxes as marks, lines as polylines.
+  // The canvas, when zoomed far out: boxes as marks, lines as the page draws them.
   // biome-ignore lint/correctness/useExhaustiveDependencies: theme.version: the colours are read from the surface's style, which a theme change moves.
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -748,34 +711,9 @@ export function FlowSurface({
     ctx.setTransform(dpr * cam.k, 0, 0, dpr * cam.k, dpr * cam.x, dpr * cam.y);
     const now = queryVisible(index, visibleRect(cam, size.w, size.h, 0));
     const shown = lit !== null && dimmed;
-    const right = layout.direction === "RIGHT";
-    // A step that goes further across than along turns in the middle of its
-    // gap, as the page draws it, so it never runs along the boxes.
-    const polyline = (pts: ArrayLike<number>, from: number, to: number) => {
-      let ax = pts[2 * from];
-      let ay = pts[2 * from + 1];
-      ctx.moveTo(ax, ay);
-      for (let p = from + 1; p < to; p += 1) {
-        const bx = pts[2 * p];
-        const by = pts[2 * p + 1];
-        const along = Math.abs(right ? bx - ax : by - ay);
-        const across = Math.abs(right ? by - ay : bx - ax);
-        if (across > along && along > 0) {
-          if (right) {
-            const mid = (ax + bx) / 2;
-            ctx.lineTo(mid, ay);
-            ctx.lineTo(mid, by);
-          } else {
-            const mid = (ay + by) / 2;
-            ctx.lineTo(ax, mid);
-            ctx.lineTo(bx, mid);
-          }
-        }
-        ctx.lineTo(bx, by);
-        ax = bx;
-        ay = by;
-      }
-    };
+    // Each run as the page draws it: one function draws both.
+    const trace = (pts: ArrayLike<number>, from: number, to: number) =>
+      traceRun(pts, from, to, layout.direction, layout.bend, ctx);
     const stroke = (
       color: string,
       alpha: number,
@@ -788,11 +726,11 @@ export function FlowSurface({
       for (const e of now.edges) {
         if (!pick(e)) continue;
         const run = edgeRun(layout, e);
-        if (run !== null) polyline(layout.points, run[0], run[1]);
+        if (run !== null) trace(layout.points, run[0], run[1]);
       }
       if (trunks) {
         for (const t of now.trunks)
-          polyline(
+          trace(
             layout.trunkPoints,
             layout.trunkStart[t],
             layout.trunkStart[t + 1],
@@ -805,7 +743,7 @@ export function FlowSurface({
       ctx.stroke();
     };
     const isWait = (e: number) =>
-      layout.route[e] === EdgeRoute.wait || edges[e]?.kind === "wait";
+      isWaitRoute(layout.route[e]) || edges[e]?.kind === "wait";
     const isLit = (e: number) => litEdges?.has(edges[e]?.id ?? "") ?? false;
     stroke(
       colors.line,
@@ -825,8 +763,18 @@ export function FlowSurface({
       (e) => isWait(e) && !isLit(e),
       false,
     );
-    stroke(colors.lit, 1, 2, [], isLit, false);
+    // A lit edge, its trunk's part too.
+    ctx.beginPath();
+    for (const e of now.edges) {
+      if (!isLit(e)) continue;
+      const whole = edgePath(layout, e);
+      trace(whole, 0, whole.length / 2);
+    }
+    ctx.strokeStyle = colors.lit;
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 2 / cam.k;
     ctx.setLineDash([]);
+    ctx.stroke();
     // Each mark as the page draws one: its card, then its tone over it at
     // the mark band's strength; a lit mark in the lit colour. One path per
     // colour and strength, so the canvas fills a few paths, not a box each.
