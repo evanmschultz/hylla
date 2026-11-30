@@ -13,7 +13,9 @@
       "Bash(git status *)",
       "Bash(git log *)",
       "Bash(git show *)",
-      "Bash(gh run *)"
+      "Bash(gh run *)",
+      "Bash(/Volumes/HyllaBuild/lane-bin/lane *)",
+      "Bash(/Volumes/HyllaBuild/heavy-bin/heavy *)"
     ],
     "deny": [
       "Bash(git push --force:*)",

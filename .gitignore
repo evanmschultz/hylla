@@ -28,6 +28,7 @@ playwright-report/
 /.hylla/*
 !/.hylla/launcher/
 !/.hylla/build-clean/
+!/.hylla/lane/
 **/.hylla/runtime/
 **/.hylla/blobs/
 
