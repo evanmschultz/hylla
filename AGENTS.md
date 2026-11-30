@@ -21,7 +21,7 @@ you ("Talking").
 ## Where things live
 
 - The order of work is the queue: its ranked rows. No file holds it.
-- Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
+- Lasting rules and procedures live in `.hylla/constitutions.json`. `cargo xtask constitution
   install` writes the shared rules into this file between its marker lines, and the role files
   and the skills, from it. Edit the JSON, then run the install. Never edit a written file.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
@@ -280,32 +280,31 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane.
   `lane sync --all` merges into every lane whose uncommitted and untracked files sit at no path
   main brings, and exits 3 when it skipped or aborted one. `lane land`, after its merge, runs the
-  same sync on every other lane and, when the merge changed `constitutions/hylla.json`, the rules install in the main
+  same sync on every other lane and, when the merge changed `.hylla/constitutions.json`, the rules install in the main
   checkout and each lane it merged into; what is left undone it prints and exits 3. The
   tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
-  and git for these itself: where a line below has orch run a `wt` or git command for one of them, read
-  "through the tool"; what those lines forbid stays forbidden. Push, pull request and merge stay
-  orch's own git and `gh` until the tool lands them too.
-- Orch makes every worktree with worktrunk. Who may change git state: the shared rule "non-orch
-  agents use read-only git". Installs: any orch, as the orch rule "perform only the
-  authorized release duties" says.
-- Worktrunk (`wt`) makes, lists and removes worktrees and copies their ignored files. Only orch
-  runs a `wt` command that changes anything; any agent may run `wt list` and `wt ... --help`.
-  Plain git does the rest. Worktrunk has no fetch, push or pull-request command: orch fetches with
-  `git fetch origin`, and one fetch serves every worktree. (`wt switch pr:N` fetches by itself:
-  orch only.)
-- Never use `git worktree add` or `git worktree remove`. Never use `wt merge`, or `wt step` with
-  `push`, `rebase`, `squash`, `commit`, `prune`, `relocate`, `promote` or `for-each`. They move
-  main with no pull request, rewrite history, write a commit message no one wrote, remove or move
-  a standing worktree, swap a worktree's branch into main, or run in every worktree at once.
+  and git for these itself. `lane land` pushes the branch, opens the pull request and merges it.
+  It lands a commit with a `ci-job changed` receipt, or with `--docs-only` a change of docs or
+  rules paths only. A change with neither proof, such as a tooling change or the install script,
+  orch pushes and merges with its own git and `gh`.
+- No tool resolves a merge conflict. Orch runs `lane sync --keep-conflict <lane>`: the merge stays
+  open and the tool names the conflicting files. The builder, or an Opus helper it briefs, resolves
+  them by hand. The tests of the touched crates pass. A second helper reads the hand-made lines.
+  Then orch stages each resolved file with `git add` and closes the merge with
+  `lane commit --conclude-merge`. A big conflict stops until the owners of both sides agree. (card 98e40122-9318-4f15-a063-87ea69b6c85b)
+- Who may change git state: the shared rule "non-orch agents use read-only git". Installs: any
+  orch, as the orch rule "perform only the authorized release duties" says.
+- Only the lane tool makes, syncs and removes lanes. No agent, orch too, runs a `wt` or
+  `git worktree` command that changes anything: a hook refuses it. `wt list`, `wt config show`,
+  `wt config approvals list`, `git worktree list` and `--help` pass. Orch fetches with
+  `git fetch origin`, and one fetch serves every worktree.
 - A worktree is a standing slot: the next branch starts in the same folder, so the folder's name
-  is often not its branch. Name a worktree by its absolute path in `wt remove` and every `git -C`
-  command. `wt switch --create` and `wt step copy-ignored` take a branch. `wt list --format json`
-  shows the branch and state of each.
+  is often not its branch. Name a worktree by its absolute path in `lane own`, `lane sync`,
+  `lane release` and every `git -C` command. `wt list --format json` shows the branch and state
+  of each.
 - Worktrunk runs the hooks in `.config/wt.toml` unasked only when the developer has approved them
-  (`wt config approvals list`). Orch's `--yes` skips that check for one run and saves nothing, so orch
-  reads the list before it makes or removes a worktree. After a change to that file, or a move of
-  the project's folder, orch asks him to approve them again.
+  (`wt config approvals list`). After a change to that file, or a move of the project's folder,
+  orch asks him to approve them again.
   (card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f)
 - A builder's branch lives under one day and takes in only main, merged by orch; only orch's batch branch merges
   builders' branches. (card
@@ -416,10 +415,10 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   the developer starts in a Ghostty window with `sh /Volumes/HyllaBuild/serve.sh`. Its own files
   (its program, logs, grants, locks and `serve.sh`) live on `/Volumes/HyllaBuild`. Send a run like
   this, from anywhere:
-  `HEAVY_CREDENTIAL_FILE=/Volumes/HyllaBuild/heavy-queue/grants/<holder>/credential /Volumes/HyllaBuild/heavy-bin/heavy run --holder <holder> --key <short word> --checkout <absolute path of your lane> -- cargo <...> --locked <...>`
-  - `<holder>` is the name orch bound to your lane in the main checkout's
-    `.hylla/heavy-queue.toml` (you may read that file; a session with two lanes has two holders).
-    Never read the credential file; only name its path.
+  `/Volumes/HyllaBuild/heavy-bin/heavy run --key <short word> --checkout <absolute path of your lane> -- cargo <...> --locked <...>`
+  - The service knows a lane by the folder `--checkout` names: any worktree of this repository may
+    send, with no name and no credential. `--holder <your session name>` is a label only. Only an
+    operator job (the gate) reads a credential.
   - `--key` is one short plain word of your choice, new for each new run. The same key sent twice is
     the same run.
   - Write the client path `/Volumes/HyllaBuild/heavy-bin/heavy` out; never a variable, never the copy
@@ -433,13 +432,9 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   `/Volumes/HyllaBuild/fable-heavy-1.lock` and `fable-heavy-2.lock`; `cargo xtask heavy-run --status`
   says who holds each. It needs `.hylla/heavy-run.toml` with `lock_root = "/Volumes/HyllaBuild"` in
   the checkout; worktrunk copies that file into a new lane from the main checkout.
-  Start it with `cargo xtask heavy-run --holder <your session name> --wait -- <program>`: its holder
-  is your session name, not route 1's holder. Use route 2 for everything while the service is
+  Start it with `cargo xtask heavy-run --holder <your session name> --wait -- <program>`. Use route 2 for everything while the service is
   closed: orch's newest line of "closed" or "open" on the card "Ghostty run service: one Rust queue
   for local builds and tests" (93d6c5b7-f1b7-4d98-9db9-ef06bec2908e) says which.
-- A lane with no name in the run service's config sends its heavy runs by route 2. A new name in
-  that config counts only after the developer restarts the service, so orch adds names in groups,
-  with a restart ask.
 - Never send a heavy command by neither route.
 - Before a ready call, a builder runs `cargo xtask ci-job lint` by route 2 on its exact commit. The
   gate runs `frontend-static` and `tauri-suites`.
