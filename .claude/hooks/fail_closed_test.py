@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -84,12 +85,31 @@ failures = []
 count = 0
 
 
+# Set on a thread whose case overlaps others: its checks wait there and print in order after it.
+_held = threading.local()
+
+
 def check(ok, label, detail=""):
     global count
+    held = getattr(_held, "checks", None)
+    if held is not None:
+        held.append((ok, label, detail))
+        return
     count += 1
     print("%s  %s" % ("ok  " if ok else "FAIL", label))
     if not ok:
         failures.append("%s: %s" % (label, detail))
+
+
+def holding(case, *args):
+    """Runs `case` with its checks held: (its result, its checks, what it raised)."""
+    _held.checks = held = []
+    try:
+        return case(*args), held, None
+    except BaseException as exc:  # noqa: BLE001 - re-raised once its checks are printed
+        return None, held, exc
+    finally:
+        _held.checks = None
 
 
 def blocked(code, out):
@@ -573,7 +593,7 @@ def timing_log(tmp):
           "exit=%s kept=%r err=%r" % (code, failure_lines(root), err[-300:]))
     log.rmdir()
     failures_file.unlink(missing_ok=True)
-    load_fails(root)
+    return root
 
 
 def load_fails(root):
@@ -743,9 +763,23 @@ def main():
     try:
         settings_wiring()
         synthetic(tmp)
-        timeouts(tmp)
-        stalls(tmp)
-        timing_log(tmp)
+        # Each waits out the real budget, in its own folders and scratch root, so they overlap.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            waits = [pool.submit(holding, case, tmp) for case in (timeouts, stalls, timing_log)]
+        # Every case has run by now, so each one's checks print before the first error is raised.
+        results, raised = [], None
+        for wait in waits:
+            result, held, exc = wait.result()
+            for args in held:
+                check(*args)
+            results.append(result)
+            if raised is None:
+                raised = exc
+        if raised is not None:
+            raise raised
+        # In process and on os.environ, so it runs alone, on the scratch root timing_log made.
+        _, _, log_root = results
+        load_fails(log_root)
         found = interpreters()
         newer = next((p for p in found if version_of(p)[:2] >= GUARD_PYTHON), None)
         if newer is None:

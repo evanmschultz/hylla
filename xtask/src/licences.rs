@@ -6,7 +6,7 @@
 //!   its own.
 //! - `licence-texts.json`, every licence and NOTICE text those packages ship, stored once however
 //!   many packages share it. MIT and Apache-2.0 attribution in a binary needs the texts, not only
-//!   their names (DL-254, DL-409 item 5).
+//!   their names.
 //!
 //! A package's texts are every licence, notice, copying, patents or third-party file anywhere in
 //! it, and every file inside a licence-named folder: code a package took from someone else keeps

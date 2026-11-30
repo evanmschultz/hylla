@@ -36,7 +36,9 @@
       "DesignSync",
       "NotebookEdit",
       "PushNotification",
-      "RemoteTrigger"
+      "RemoteTrigger",
+      "SendMessage",
+      "ListAgents"
     ]
   },
   "disableWorkflows": false,
@@ -61,6 +63,16 @@
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" app_control_guard.py || exit 2",
             "onFailure": "block",
             "timeout": 35
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"SubagentStart\",\"additionalContext\":\"You are a helper, not a session. Read-only git. No board call unless your brief says so. No build or test unless your brief names it. Skip the lines of AGENTS.md written for sessions.\"}}'"
           }
         ]
       }

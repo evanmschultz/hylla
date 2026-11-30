@@ -1,7 +1,8 @@
 //! Gate: every dependency this repository declares names ONE version, in both
 //! trees. A range hands the choice of what gets built to a package manager and
 //! a resolution date; an exact pin keeps it here, where a bump is a decision
-//! someone made and the §2 freshness rules can bite.
+//! someone made and the freshness rules of the shared rule "dependency authority
+//! remains explicit" can bite.
 //!
 //! The test is "does this requirement admit exactly one version", never "does
 //! this string carry a caret". `^1.2.3`, `~1.2`, `>=1.0, <2.0`, `1.*`, `*`, a
@@ -2891,7 +2892,7 @@ mod tests {
         }
     }
 
-    /// DL-407 item 4: `workspace:^` and `workspace:~` become a caret or tilde
+    /// `workspace:^` and `workspace:~` become a caret or tilde
     /// RANGE on publish, so they fail like one; `workspace:*`, the bare
     /// `workspace:` pnpm reads as `*`, and an exact `workspace:X.Y.Z` all
     /// publish as one version and pass.

@@ -109,7 +109,9 @@ case "$1 $2" in
 esac
 "#;
 
-/// The stub cargo: logs its folder and argv, then prints the proof the test wrote for this call
+/// The stub cargo: logs its folder and argv. A rules install prints its list and question, names
+/// the path in `install.changed` as changed when that file exists, logs the line it reads on
+/// stdin and says it wrote nothing; any answer but yes fails as the install does. Any other call prints the proof the test wrote for this call
 /// (`proof.<n>` for the n-th call when present, else `proof`). With `origin-moves.<n>`, the
 /// n-th call puts a new commit on origin's main through the seed clone and fetches it into the
 /// main checkout, as another session's landing and fetch would while the proof runs.
@@ -117,6 +119,14 @@ const CARGO: &str = r#"#!/bin/sh
 n=$(( $(cat "$STUB_DIR/cargo.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_DIR/cargo.count"
 printf '%s|%s\n' "$PWD" "$*" >> "$STUB_DIR/cargo.log"
+case "$*" in *"constitution install"*)
+  echo "constitution install will write, in $PWD:"
+  [ -f "$STUB_DIR/install.changed" ] && echo "  changed since the last install: will be replaced: $(cat "$STUB_DIR/install.changed")"
+  echo "Type yes to write them:"
+  read -r answer; printf '%s\n' "$answer" >> "$STUB_DIR/install.stdin"
+  [ "$answer" = yes ] || { echo "constitution install not accepted; nothing written" >&2; exit 1; }
+  echo "constitution install: wrote 0 files"; exit 0;;
+esac
 if [ -f "$STUB_DIR/origin-moves.$n" ]; then
   G=/opt/homebrew/bin/git
   ( cd '__SEED__' && "$G" fetch -q origin && "$G" checkout -q main && "$G" reset -q --hard origin/main \
@@ -296,6 +306,10 @@ impl Land {
     }
 }
 
+fn first_line(out: &std::process::Output) -> String {
+    stdout(out).lines().next().unwrap_or_default().to_owned()
+}
+
 fn assert_refused(out: &std::process::Output, words: &str) {
     assert_eq!(code(out), REFUSED, "{}\n{}", stdout(out), stderr(out));
     assert!(stderr(out).contains(words), "{}", stderr(out));
@@ -385,7 +399,7 @@ fn the_proven_commit_is_pushed_opened_merged_and_checked() {
     assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
     let h = &l.head;
     let m = l.merged(1);
-    assert_eq!(stdout(&out), format!("landed {h} as {m} (#1)\n"));
+    assert_eq!(first_line(&out), format!("landed {h} as {m} (#1)"));
     assert!(l.in_origin_main(h));
     let second =
         l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
@@ -447,8 +461,13 @@ fn a_second_run_after_success_writes_nothing() {
     let out = l.land(&["--as", "orch"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(
-        stdout(&out),
-        format!("already landed {} as {m} (#1)\n", l.head)
+        first_line(&out),
+        format!("already landed {} as {m} (#1)", l.head)
+    );
+    assert!(
+        stdout(&out).contains(&format!("{} already current", l.fx.main)),
+        "{}",
+        stdout(&out)
     );
     let calls = l.gh_calls();
     assert_eq!(calls.len(), gh + 1);
@@ -655,7 +674,7 @@ fn a_fork_pull_request_with_the_same_branch_and_head_is_never_used() {
     let out = l.land(&["--as", "orch"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let m = l.merged(2);
-    assert_eq!(stdout(&out), format!("landed {} as {m} (#2)\n", l.head));
+    assert_eq!(first_line(&out), format!("landed {} as {m} (#2)", l.head));
     assert_eq!(l.pr_state(1), "OPEN");
     assert!(!l.gh_calls().iter().any(|c| c.starts_with("pr merge 1")));
 }
@@ -765,4 +784,154 @@ fn a_main_checkout_with_changed_xtask_refuses_before_the_proof() {
     assert!(l.cargo_calls().is_empty(), "{:?}", l.cargo_calls());
     assert!(l.gh_calls().is_empty(), "{:?}", l.gh_calls());
     assert_eq!(l.origin_ref("feat-l"), None);
+}
+
+#[test]
+fn a_landing_syncs_every_lane_after_its_merge() {
+    let l = Land::new();
+    let dirty = l.fx.make_lane("dirty-l");
+    l.fx.commit_in(&dirty, "own.txt", "mine\n");
+    l.fx.write(&dirty, "b.txt", "local edit\n");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    let m = l.merged(1);
+    let text = stdout(&out);
+    assert!(text.contains(&format!("{} merged", l.fx.main)), "{text}");
+    assert!(
+        text.contains(&format!("{} kept at the commit that landed", l.lane)),
+        "{text}"
+    );
+    assert!(text.contains(&format!("{dirty} merged")), "{text}");
+    assert_eq!(l.fx.head(&l.fx.main), m);
+    assert_eq!(l.fx.head(&l.lane), l.head);
+    assert_eq!(
+        l.fx.git_code(&dirty, &["merge-base", "--is-ancestor", &m, "HEAD"]),
+        0
+    );
+    assert_eq!(
+        fs::read_to_string(dirty.join("b.txt")).expect("b"),
+        "local edit\n"
+    );
+    assert!(
+        !l.cargo_calls().iter().any(|c| c.contains("constitution")),
+        "{:?}",
+        l.cargo_calls()
+    );
+}
+
+#[test]
+fn a_lane_the_sync_after_a_landing_skips_is_named_and_the_landing_stands() {
+    let l = Land::new();
+    let other = l.fx.make_lane("other-l");
+    l.fx.write(&other, "c.txt", "mine\n");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 3, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(l.in_origin_main(&l.head));
+    assert!(
+        stdout(&out).contains(&format!(
+            "{other} skipped: uncommitted or untracked files at paths main brings: c.txt"
+        )),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(other.join("c.txt")).expect("c"),
+        "mine\n"
+    );
+}
+
+#[test]
+fn a_landing_that_changes_the_rules_installs_them_in_main_and_each_synced_lane() {
+    let mut l = Land::new();
+    let other = l.fx.make_lane("other-l");
+    let skipped = l.fx.make_lane("skipped-l");
+    l.fx.write(&skipped, "constitutions/hylla.json", "mine\n");
+    l.fx.write(&l.lane, "constitutions/hylla.json", "{}\n");
+    l.fx.git(&l.lane, &["add", "constitutions/hylla.json"]);
+    l.fx.git(&l.lane, &["commit", "-q", "-m", "docs: rules"]);
+    l.head = l.fx.head(&l.lane);
+    l.proof(
+        &format!("gate-proof: landable {} receipt /r base /b", l.head),
+        0,
+    );
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 3, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(l.in_origin_main(&l.head));
+    let main = l.fx.main.as_str();
+    let installs: Vec<String> = l
+        .cargo_calls()
+        .into_iter()
+        .filter(|c| c.contains("constitution"))
+        .collect();
+    let call = |root: &str| {
+        format!("{main}|run --locked --quiet --package xtask -- constitution install --root {root}")
+    };
+    assert_eq!(installs, vec![call(main), call(other.as_str())]);
+    assert_eq!(l.lines("install.stdin"), vec!["yes"; 2]);
+    let text = stdout(&out);
+    assert!(
+        text.contains(&format!(
+            "{main} rules installed: constitution install: wrote 0 files"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{skipped} rules not installed: not synced")),
+        "{text}"
+    );
+    assert_eq!(
+        fs::read_to_string(skipped.join("constitutions/hylla.json")).expect("rules"),
+        "mine\n"
+    );
+}
+
+#[test]
+fn an_install_that_names_a_generated_file_a_person_changed_is_answered_no_and_left_to_orch() {
+    let mut l = Land::new();
+    l.fx.write(&l.lane, "constitutions/hylla.json", "{}\n");
+    l.fx.git(&l.lane, &["add", "constitutions/hylla.json"]);
+    l.fx.git(&l.lane, &["commit", "-q", "-m", "docs: rules"]);
+    l.head = l.fx.head(&l.lane);
+    l.proof(
+        &format!("gate-proof: landable {} receipt /r base /b", l.head),
+        0,
+    );
+    fs::write(
+        l.fx.stub.join("install.changed"),
+        ".claude/agents/builder.md\n",
+    )
+    .expect("changed");
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 3, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(l.in_origin_main(&l.head));
+    assert_eq!(l.lines("install.stdin"), vec!["no"]);
+    let main = l.fx.main.as_str();
+    let text = stdout(&out);
+    assert!(
+        text.contains(&format!(
+            "{main} rules not installed: it names generated files a person changed since the last install (will be replaced: .claude/agents/builder.md), so it was answered no; read its list, then run: cd {main} && cargo run"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_second_run_after_a_merge_whose_reply_was_lost_does_the_sync_it_missed() {
+    let l = Land::new();
+    assert_eq!(code(&l.land(&["--as", "orch"])), 0);
+    let m = l.merged(1);
+    // The first run died after the merge: the main checkout never moved.
+    l.fx.git(&l.fx.main, &["reset", "-q", "--hard", &format!("{m}^1")]);
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert_eq!(
+        first_line(&out),
+        format!("already landed {} as {m} (#1)", l.head)
+    );
+    assert!(
+        stdout(&out).contains(&format!("{} merged", l.fx.main)),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(l.fx.head(&l.fx.main), m);
 }
