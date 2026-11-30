@@ -1,4 +1,4 @@
-//! Unused and duplicate dependencies, in every Cargo graph we ship (DL-401).
+//! Unused and duplicate dependencies, in every Cargo graph we ship.
 //!
 //! These are what bloat actually is, so they fail where binary size is only reported.
 //!
@@ -43,7 +43,7 @@ const BANS_KEYS: [&str; 3] = ["multiple-versions", "skip", "deny"];
 const DENY_ENTRY_KEYS: [&str; 2] = ["crate", "reason"];
 
 /// Crates every graph's bans file must deny: each one is, links or fronts a second SQLite engine,
-/// and stock SQLite is the only one (DL-363). cargo-deny reads only the list it is handed, so a
+/// and stock SQLite is the only one. cargo-deny reads only the list it is handed, so a
 /// ban deleted from a file passes it in silence; this list is what notices.
 const REQUIRED_BANS: [&str; 7] = [
     "libsql",
@@ -83,14 +83,16 @@ pub fn unused_args() -> Vec<Vec<String>> {
         .collect()
 }
 
-/// `cargo` argument lists for the duplicate check, one per graph. `--config` and `--manifest-path`
-/// are cargo-deny's own options and must precede `check`.
+/// `cargo` argument lists for the duplicate check, one per graph. `--locked`, `--manifest-path` and
+/// `--config` are cargo-deny's own options and must precede `check`; `--locked` makes cargo-deny
+/// judge the graph Cargo.lock commits, and fail if resolving would change it.
 pub fn duplicate_args() -> Vec<Vec<String>> {
     DENY_MANIFESTS
         .iter()
         .map(|m| {
             let mut a: Vec<String> = [
                 "deny",
+                "--locked",
                 "--manifest-path",
                 m,
                 "--config",
@@ -671,7 +673,7 @@ mod tests {
             let s = a.join(" ");
             assert!(
                 s.starts_with(&format!(
-                    "deny --manifest-path {m} --config {} check bans",
+                    "deny --locked --manifest-path {m} --config {} check bans",
                     bans_file(m)
                 )),
                 "{s}"
@@ -761,7 +763,7 @@ mod tests {
         }
     }
 
-    /// A comment beside the entry is what DL-401 found unchecked; it must not count.
+    /// A comment beside the entry is not a checked reason; it must not count.
     #[test]
     fn a_comment_is_not_a_reason() {
         let src =
