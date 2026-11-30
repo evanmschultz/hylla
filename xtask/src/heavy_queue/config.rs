@@ -28,9 +28,22 @@ use super::request::{valid_holder, valid_key};
 /// The config file, relative to the main checkout.
 pub const CONFIG_FILE: &str = ".hylla/heavy-queue.toml";
 
-/// ci-job names the config may never list: they reach every job, or need a scratch root the
-/// service does not give.
-pub const EXCLUDED_CI_JOBS: [&str; 4] = ["all", "changed", "e2e", "e2e-full"];
+/// ci-job names the config may never list: every run that holds the gate's checkout
+/// (`checkout_holder` in `xtask/src/ci_job.rs`, whose tests keep the two in step). `all`,
+/// `changed`, `release-check` and `nightly` reach many jobs; the rest start and close test apps
+/// under fixed ids, seed big boards or need a scratch root the service does not give, so a lane's
+/// run of one would meet a gate round.
+pub const EXCLUDED_CI_JOBS: [&str; 9] = [
+    "all",
+    "changed",
+    "release-check",
+    "nightly",
+    "real-app",
+    "timing",
+    "e2e",
+    "e2e-full",
+    "tauri-suites",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,7 +60,8 @@ pub struct Config {
     pub path: String,
     /// The cargo program every cargo run starts.
     pub cargo: PathBuf,
-    /// The folder that holds the `playwright` and `knip` programs.
+    /// A Node folder the config must still name. No run starts a program from it: `playwright`,
+    /// `knip` and `vitest` start the checkout's own `node_modules/.bin` programs.
     pub node_bin: PathBuf,
     /// The ci-job names a request may run.
     pub ci_jobs: Vec<String>,
@@ -370,7 +384,8 @@ impl Config {
             }
             if EXCLUDED_CI_JOBS.contains(&name.as_str()) {
                 return Err(format!(
-                    "lists the ci-job {name:?}, which the queue never runs"
+                    "lists the ci-job {name:?}, which the queue never runs: it reaches every \
+                     job or holds the gate's checkout; take it off `ci_jobs`"
                 ));
             }
         }
@@ -928,6 +943,28 @@ lane_notice_card = "lanes-card"
             let err = Config::parse(&with(r#""lint", "#, &format!("\"{job}\", "))).unwrap_err();
             assert!(err.contains("never runs"), "{job}: {err}");
         }
+    }
+
+    /// A list of only a checkout job is refused naming it; the plain jobs beside it parse.
+    #[test]
+    fn a_checkout_job_alone_on_ci_jobs_fails_to_parse_naming_it_and_plain_jobs_parse() {
+        let list = r#"ci_jobs = ["lint", "frontend-static"]"#;
+        for job in [
+            "tauri-suites",
+            "real-app",
+            "timing",
+            "release-check",
+            "nightly",
+        ] {
+            let err = Config::parse(&with(list, &format!("ci_jobs = [\"{job}\"]"))).unwrap_err();
+            assert!(
+                err.contains(&format!("the ci-job \"{job}\"")),
+                "{job}: {err}"
+            );
+            assert!(err.contains("holds the gate's checkout"), "{job}: {err}");
+        }
+        let config = Config::parse(&with(list, list)).unwrap();
+        assert_eq!(config.ci_jobs, ["lint", "frontend-static"]);
     }
 
     #[test]

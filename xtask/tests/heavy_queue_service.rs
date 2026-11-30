@@ -308,6 +308,8 @@ impl FactsReader for FakeFacts {
             identity_unreadable: false,
             service_env,
             job,
+            // No playwright program is read, so a playwright run is denied.
+            playwright: Err("not read".into()),
             bound,
             holder_unproven: None,
             // The fixture runner starts only its dependency-free fixture job.

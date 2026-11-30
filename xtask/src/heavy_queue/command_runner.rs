@@ -3257,6 +3257,7 @@ pub(crate) mod tests {
                 jobs: 1,
                 from: PathBuf::from(".cargo/config.toml"),
             },
+            tauri: false,
         }
     }
 
