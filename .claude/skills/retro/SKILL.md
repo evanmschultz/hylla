@@ -1,6 +1,6 @@
 ---
 name: retro
-description: Use before every hand-off card (bounded mode), or when the developer asks for a retrospective of a session or of all sessions (full mode).
+description: Use only when the developer asks for a retrospective, of a session or of all sessions.
 ---
 
 # retro
@@ -10,7 +10,7 @@ constitution and your role's limits still apply.
 
 **retro: what it is for.** A retro proposes changes to the agent's environment so future sessions run better: steering files, verifier rules, checks, tools, access. It never changes the code under work. It changes nothing at all without the developer's yes. Write proposals with the writing-for-agents skill.
 
-**retro: two modes.** Bounded mode runs before every hand-off card. Full mode runs when the developer asks for a retro of a session, or of all sessions. A retro of all sessions runs in a helper the asking session starts, with a brief that allows its board writes, so running work never slows.
+**retro: two modes.** A retro runs only when the developer asks for one; none runs before a hand-off. Bounded mode is the short form he may ask for. Full mode is a retro of a session, or of all sessions. A retro of all sessions runs in a helper the asking session starts, with a brief that allows its board writes, so running work never slows.
 
 **retro: bounded mode budget.** At most 5 tool calls and about 6,000 tokens. Read no logs and no files: the evidence is what this session already holds. If the budget runs out, write the card with what you have and say what you skipped.
 
@@ -20,7 +20,7 @@ constitution and your role's limits still apply.
 3. Write one card:
    - With any proposal: a `Q:` card in Discussions titled `Q: retro <session>: <n> proposals`. One question per proposal, worst first. Each says what the change is, the evidence, what a yes changes, what a no keeps, and your recommendation.
    - With none: a card in Done titled `RETRO: <session>: nothing to propose`, sent to nobody.
-4. Link the card from the hand-off card. A session whose board tools cannot create or search cards puts the same text on its hand-off card, addressed to its orch, who files it.
+4. Link the card from the hand-off card, if one is written. A session whose board tools cannot create or search cards puts the same text on its hand-off card, addressed to its orch, who files it.
 
 **retro: full mode steps.**
 1. Read the sources for the session named, or this one: its context, its cards and hand-off cards, and its transcript if needed. For all sessions: first make the retro's own card, titled `RETRO: all sessions`. Then read each session's cards and hand-off cards, and ask each live session, in one short line addressed to it on the retro's card, what failed, what wasted tokens and which tool was awkward. A session answers in a comment on that card; the retro never waits for an answer. This is an exception to the notify rule in AGENTS.md: a full retro, which only the developer starts, may address each live session once on the retro's own card.
