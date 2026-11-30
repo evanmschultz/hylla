@@ -857,7 +857,10 @@ pub const REGISTRY: &[ToolSpec] = &[
                   board name, in an absolute folder, and tells it the prompt first. Only a \
                   serve that holds by its live lock a name the board queue's holds_by matches may call \
                   it. launch-unknown means it may have started: hylla_terminal_list shows a terminal \
-                  named for it if it did. Never launch again under a new name.",
+                  named for it if it did. Never launch again under a new name. It may give a \
+                  start profile, a model, and changes to the start line (set, unset, use, word, \
+                  add, drop), each in the form hylla launch takes it; the core checks each and \
+                  the whole line, and refuses one that does not fit with the reason.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

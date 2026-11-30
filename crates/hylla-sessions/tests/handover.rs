@@ -2628,7 +2628,7 @@ fn a_daemon_that_took_over_refuses_a_launch_ask_and_makes_nothing() {
         prompt: "a prompt".into(),
         folder: "/".into(),
         space: None,
-        profile: None,
+        ..hylla_sessions::AgentLaunchAsk::default()
     };
     let refused_unhosted = |when: &str| {
         let before = list(&socket, TIMEOUT).expect("list before").len();

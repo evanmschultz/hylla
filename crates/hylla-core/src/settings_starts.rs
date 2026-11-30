@@ -24,10 +24,12 @@ use hylla_runtime::{
     AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, GateProgram, LaunchAsk, LaunchError,
     LaunchFault, LaunchPreview, LaunchWho, PreviewProgram, PromptFrom, draw_agent, launch_preview,
 };
-use hylla_settings::{AgentHost, AgentTypeStartLineError, SettingsDb, ShortId, StartRowsError};
+use hylla_settings::{
+    AgentHost, AgentTypeStartLineError, LaunchCall, SettingsDb, ShortId, StartRowsError,
+};
 
 use crate::launch_in_tab::{
-    AgentStarts, LaunchRequest, RemovalFailed, SaveRefused, Saved, StartRefused,
+    AgentStarts, CallRefusal, LaunchRequest, RemovalFailed, SaveRefused, Saved, StartRefused,
 };
 
 /// One call's work, as the runner gets it.
@@ -234,7 +236,7 @@ impl AgentStarts for SettingsStarts {
         agent_type: &str,
         prompt: &str,
         extra_words: &[String],
-        profile: Option<&str>,
+        call: &LaunchCall,
     ) -> Result<(), StartRefused> {
         let Some(folder) = self.start_folder.clone() else {
             return Err(StartRefused::StartFolderNotText);
@@ -264,8 +266,15 @@ impl AgentStarts for SettingsStarts {
             search_path,
         } = self.preview.clone();
         let (prompt, extra) = (prompt.to_owned(), extra_words.to_vec());
-        let profile = profile.map(str::to_owned);
-        let asked = profile.is_some();
+        let asked = Asked {
+            profile: call.profile.is_some(),
+            edits: !LaunchCall {
+                profile: None,
+                ..call.clone()
+            }
+            .is_empty(),
+        };
+        let call = call.clone();
         let fits = self.ask(async move {
             let ask = LaunchAsk {
                 settings,
@@ -280,7 +289,7 @@ impl AgentStarts for SettingsStarts {
                 home,
                 program,
                 search_path,
-                profile,
+                call,
             };
             preview_fits(launch_preview(&ask).await, &type_id, asked)
         });
@@ -370,15 +379,24 @@ fn refused(refusal: &AgentStartError) -> SaveRefused {
     }
 }
 
+/// What a launch's call asks for beyond its type's own line.
+#[derive(Clone, Copy)]
+struct Asked {
+    /// A start profile of its own.
+    profile: bool,
+    /// Changes to the line: a model, the before text or the components.
+    edits: bool,
+}
+
 /// The check's answer for `preview`, read for the type `type_id`: the line must be of that
 /// type, and the file it starts must be found (the program, or the first wrapper of a wrapped
 /// line), so the typed command starts what the check read.
 fn preview_fits(
     preview: Result<LaunchPreview, LaunchError>,
     type_id: &str,
-    profile_asked: bool,
+    asked: Asked,
 ) -> Result<(), StartRefused> {
-    let preview = preview.map_err(|stopped| preview_refusal(&stopped.source, profile_asked))?;
+    let preview = preview.map_err(|stopped| preview_refusal(&stopped.source, asked))?;
     if preview.type_id != type_id {
         return Err(StartRefused::TypeChanged);
     }
@@ -390,30 +408,52 @@ fn preview_fits(
     }
 }
 
-/// The check's refusal for the preview's `fault`, for a launch that asked for a start profile
-/// of its own when `profile_asked`.
-fn preview_refusal(fault: &LaunchFault, profile_asked: bool) -> StartRefused {
+/// The check's refusal for the preview's `fault`, for a launch whose call `asked` for what it
+/// says.
+fn preview_refusal(fault: &LaunchFault, asked: Asked) -> StartRefused {
     match fault {
         LaunchFault::NoPlaceForPrompt { .. } => StartRefused::NoPromptPlace,
         LaunchFault::RepeatedFlag(_) => StartRefused::RepeatedFlag,
         LaunchFault::ProfileNameBlank => StartRefused::NoSuchProfile,
-        LaunchFault::Line(line) => line_refusal(line, profile_asked),
+        LaunchFault::Call(edit) => StartRefused::CallRefused(CallRefusal::Edit(edit.clone())),
+        LaunchFault::Line(line) => line_refusal(line, asked),
         _ => StartRefused::LineNotFilled,
     }
 }
 
 /// The check's refusal for the store's refusal of a start line. The type was read by its id
 /// just before, so a name no type holds now means the type changed. A missing profile is the
-/// one the launch asked for when it asked for one, else the type's own.
-fn line_refusal(line: &AgentTypeStartLineError, profile_asked: bool) -> StartRefused {
+/// one the launch asked for when it asked for one, else the type's own. A missing profile whose
+/// asked name looks like a key value is still a missing profile; its name is not shown. An edit
+/// that does not fit, a component it names that no row has, and a line the edits leave unable
+/// to start are the call's refusal when the call asked for edits, each with its reason: the
+/// reason shows no value the person typed, so a caller that cannot preview learns why.
+fn line_refusal(line: &AgentTypeStartLineError, asked: Asked) -> StartRefused {
+    let profile_asked = asked.profile;
     match line {
         AgentTypeStartLineError::UnknownId { .. } => StartRefused::NoSuchType,
         AgentTypeStartLineError::UnknownName { .. } => StartRefused::TypeChanged,
         AgentTypeStartLineError::NoStartProfile { .. } => StartRefused::NoStartLine,
         AgentTypeStartLineError::NoModel { .. } => StartRefused::LineNotFilled,
         AgentTypeStartLineError::Line(rows) => match rows.as_ref() {
-            StartRowsError::ProfileNotFound { .. } if profile_asked => StartRefused::NoSuchProfile,
+            StartRowsError::ProfileNotFound { .. } | StartRowsError::KeyLikeName { .. }
+                if profile_asked =>
+            {
+                StartRefused::NoSuchProfile
+            }
             StartRowsError::ProfileNotFound { .. } => StartRefused::NoStartLine,
+            StartRowsError::Edit(edit) => {
+                StartRefused::CallRefused(CallRefusal::Edit(edit.clone()))
+            }
+            StartRowsError::ComponentNotFound { name } if asked.edits => {
+                StartRefused::CallRefused(CallRefusal::NoComponent(name.as_str().to_owned()))
+            }
+            StartRowsError::Profile { fault, .. } if asked.edits => {
+                StartRefused::CallRefused(CallRefusal::Line(fault.kind()))
+            }
+            StartRowsError::KeyLikeName { .. } if asked.edits => {
+                StartRefused::CallRefused(CallRefusal::KeyLikeName)
+            }
             StartRowsError::Storage(_) => StartRefused::NotRead,
             _ => StartRefused::LineNotFilled,
         },
@@ -514,13 +554,15 @@ mod tests {
     };
     use hylla_runtime::{GateProgram, board_admission};
     use hylla_settings::launcher_arguments::VALUE_LIMIT;
-    use hylla_settings::{ProfileName, SettingsDb, StartEntry, StartPart};
+    use hylla_settings::{LaunchCall, ProfileName, SettingsDb, StartEntry, StartPart};
 
     use super::{
-        OneStart, PreviewParts, RecordJob, RunRecordJob, SettingsStarts, TellUnheard, Unheard,
-        answer_ends,
+        Asked, OneStart, PreviewParts, RecordJob, RunRecordJob, SettingsStarts, TellUnheard,
+        Unheard, answer_ends, line_refusal,
     };
-    use crate::launch_in_tab::{AgentStarts, LaunchRequest, SaveRefused, StartRefused, Terminal};
+    use crate::launch_in_tab::{
+        AgentStarts, CallRefusal, LaunchRequest, SaveRefused, StartRefused, Terminal,
+    };
 
     /// The failure bound of every wait. A passing test never waits this long.
     const BOUND: Duration = Duration::from_secs(10);
@@ -532,8 +574,45 @@ mod tests {
     const PROGRAM_WORD: &str = "claude";
     /// The prompt every check passes.
     const PROMPT: &str = "a prompt\n";
+    /// A start profile name no row has, in the shape of a live key: made up.
+    const KEY_LIKE_PROFILE: &str = "sk_live_FAKEfake0FAKEfake0FA";
+
+    /// A launch's call that asks only for the start profile `profile`.
+    fn profiled(profile: &str) -> LaunchCall {
+        LaunchCall {
+            profile: Some(profile.to_owned()),
+            ..LaunchCall::default()
+        }
+    }
     /// The terminal session every save names.
     const SESSION: &str = "agent-tab-1";
+
+    /// A component no row has is the launch's own change refused only when the launch asked for
+    /// changes; with none asked it is the stored profile's, and the line is not filled.
+    ///
+    /// Red: in `line_refusal`, drop `if asked.edits` from the `ComponentNotFound` arm.
+    #[test]
+    fn a_missing_component_is_the_calls_refusal_only_when_it_asked_for_changes() {
+        let missing = || {
+            hylla_settings::AgentTypeStartLineError::Line(Box::new(
+                hylla_settings::StartRowsError::ComponentNotFound {
+                    name: ProfileName::parse("no-such-component").expect("a name"),
+                },
+            ))
+        };
+        let asked = |edits| Asked {
+            profile: false,
+            edits,
+        };
+        assert_eq!(
+            line_refusal(&missing(), asked(true)),
+            StartRefused::CallRefused(CallRefusal::NoComponent("no-such-component".to_owned()))
+        );
+        assert_eq!(
+            line_refusal(&missing(), asked(false)),
+            StartRefused::LineNotFilled
+        );
+    }
 
     /// It fails when an answer sent after its caller stopped waiting, while the caller's end
     /// still stands, is taken by the channel instead of going back to its job.
@@ -676,7 +755,7 @@ mod tests {
                 hylla: self.root.join("hylla"),
                 prompt: PROMPT.into(),
                 extra_words: Vec::new(),
-                profile: None,
+                call: LaunchCall::default(),
                 within: CALL,
                 terminal: Terminal {
                     argv: vec!["/bin/sh".into()],
@@ -832,25 +911,25 @@ mod tests {
         let request = place.request(&store.type_id);
         let found = store.starts(exec.runner(), &place.with_program, &request);
         assert_eq!(
-            found.check_start(&store.type_id, PROMPT, &[], None),
+            found.check_start(&store.type_id, PROMPT, &[], &LaunchCall::default()),
             Ok(()),
             "control: the search path holds the program"
         );
         let missing = store.starts(exec.runner(), &place.without_program, &request);
         assert_eq!(
-            missing.check_start(&store.type_id, PROMPT, &[], None),
+            missing.check_start(&store.type_id, PROMPT, &[], &LaunchCall::default()),
             Err(StartRefused::NoProgram)
         );
         assert_eq!(store.given(&exec), 0);
     }
 
     /// It fails when the check reads the type's own profile in place of the one the launch asks
-    /// for, or when a profile no row has is refused as anything but a missing profile. The
-    /// stand-in program is `claude`, so the shipped `codex` profile is refused as no program:
-    /// that shows the asked profile was read. Nothing is saved.
+    /// for, or when a profile no row has, its name in a key value's shape too, is refused as
+    /// anything but a missing profile. The stand-in program is `claude`, so the shipped `codex`
+    /// profile is refused as no program: that shows the asked profile was read. Nothing is saved.
     ///
-    /// Red: in `line_refusal`, drop
-    /// `StartRowsError::ProfileNotFound { .. } if profile_asked => StartRefused::NoSuchProfile,`.
+    /// Red: in `line_refusal`, drop `StartRowsError::ProfileNotFound { .. } |` or
+    /// `StartRowsError::KeyLikeName { .. }` from the arm that gives `NoSuchProfile`.
     #[test]
     fn the_check_reads_the_profile_the_launch_asks_for() {
         let place = Place::new();
@@ -859,19 +938,108 @@ mod tests {
         let request = place.request(&store.type_id);
         let starts = store.starts(exec.runner(), &place.with_program, &request);
         assert_eq!(
-            starts.check_start(&store.type_id, PROMPT, &[], Some("claude-code")),
+            starts.check_start(&store.type_id, PROMPT, &[], &profiled("claude-code")),
             Ok(()),
             "control: the type's own profile, asked for by name"
         );
         let starts = store.starts(exec.runner(), &place.with_program, &request);
         assert_eq!(
-            starts.check_start(&store.type_id, PROMPT, &[], Some("codex")),
+            starts.check_start(&store.type_id, PROMPT, &[], &profiled("codex")),
             Err(StartRefused::NoProgram)
         );
         let starts = store.starts(exec.runner(), &place.with_program, &request);
         assert_eq!(
-            starts.check_start(&store.type_id, PROMPT, &[], Some("no-such-profile")),
+            starts.check_start(&store.type_id, PROMPT, &[], &profiled("no-such-profile")),
             Err(StartRefused::NoSuchProfile)
+        );
+        let starts = store.starts(exec.runner(), &place.with_program, &request);
+        assert_eq!(
+            starts.check_start(&store.type_id, PROMPT, &[], &profiled(KEY_LIKE_PROFILE)),
+            Err(StartRefused::NoSuchProfile),
+            "a missing profile whose name looks like a key value"
+        );
+        assert_eq!(store.given(&exec), 0);
+    }
+
+    /// It fails when a launch's call with changes that fit is refused, or when a change that
+    /// does not fit, a component no row has, or a line the changes leave unable to start is
+    /// refused as anything but the call's refusal with its own reason, which a caller with no
+    /// preview reads. Nothing is saved.
+    ///
+    /// Red: in `line_refusal`, drop the `StartRowsError::Edit(edit) => ...` arm, and the place
+    /// no profile has is refused as a line not filled.
+    #[test]
+    fn the_check_reads_the_changes_the_launchs_call_makes() {
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let request = place.request(&store.type_id);
+        let changes = |call: LaunchCall| {
+            let starts = store.starts(exec.runner(), &place.with_program, &request);
+            starts.check_start(&store.type_id, PROMPT, &[], &call)
+        };
+        let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            changes(LaunchCall {
+                model: Some("claude-made-up-1".to_owned()),
+                words: words(&["6.2=plan"]),
+                ..LaunchCall::default()
+            }),
+            Ok(()),
+            "control: changes that fit"
+        );
+        let refused = |call: LaunchCall| match changes(call) {
+            Err(StartRefused::CallRefused(why)) => why,
+            other => panic!("not the call's refusal: {other:?}"),
+        };
+        let place = refused(LaunchCall {
+            drops: words(&["9"]),
+            ..LaunchCall::default()
+        });
+        assert_eq!(
+            place,
+            CallRefusal::Edit(hylla_settings::CallEditError::NoPlace {
+                flag: "drop",
+                place: 9,
+                places: 8
+            })
+        );
+        assert_eq!(
+            StartRefused::CallRefused(place).to_string(),
+            "a change the launch asks for to its start line is refused: --drop names place 9, \
+             and the start profile has 8; places are counted from one, in the order the profile \
+             lists its components"
+        );
+        assert_eq!(
+            refused(LaunchCall {
+                uses: words(&["2=no-such-component"]),
+                ..LaunchCall::default()
+            }),
+            CallRefusal::NoComponent("no-such-component".to_owned())
+        );
+        let cannot_start = refused(LaunchCall {
+            adds: words(&["8=claude-channels"]),
+            ..LaunchCall::default()
+        });
+        assert!(
+            matches!(cannot_start, CallRefusal::Line(_)),
+            "{cannot_start:?}"
+        );
+        assert!(
+            cannot_start
+                .to_string()
+                .starts_with("after the changes the line cannot start: "),
+            "{cannot_start}"
+        );
+        assert!(
+            matches!(
+                refused(LaunchCall {
+                    drops: words(&["x"]),
+                    ..LaunchCall::default()
+                }),
+                CallRefusal::Edit(hylla_settings::CallEditError::Shape { flag: "drop", .. })
+            ),
+            "a change not in its flag's form"
         );
         assert_eq!(store.given(&exec), 0);
     }
@@ -911,13 +1079,13 @@ mod tests {
 
         let found = store.starts(exec.runner(), &with_wrapper, &request);
         assert_eq!(
-            found.check_start(&store.type_id, PROMPT, &[], None),
+            found.check_start(&store.type_id, PROMPT, &[], &LaunchCall::default()),
             Ok(()),
             "the search path holds the wrapper and not the program"
         );
         let missing = store.starts(exec.runner(), &place.with_program, &request);
         assert_eq!(
-            missing.check_start(&store.type_id, PROMPT, &[], None),
+            missing.check_start(&store.type_id, PROMPT, &[], &LaunchCall::default()),
             Err(StartRefused::NoProgram),
             "the search path holds the program and not the wrapper"
         );
@@ -941,9 +1109,12 @@ mod tests {
         let bin = &place.with_program;
         let check = |type_id: &str, prompt: &str| {
             let request = place.request(type_id);
-            store
-                .starts(exec.runner(), bin, &request)
-                .check_start(type_id, prompt, &[], None)
+            store.starts(exec.runner(), bin, &request).check_start(
+                type_id,
+                prompt,
+                &[],
+                &LaunchCall::default(),
+            )
         };
 
         assert_eq!(check("no-such-type", PROMPT), Err(StartRefused::NoSuchType));
@@ -979,18 +1150,18 @@ mod tests {
         for extra in [vec!["--model", "x"], vec!["--model=x"]] {
             let extra: Vec<String> = extra.into_iter().map(str::to_owned).collect();
             assert_eq!(
-                starts.check_start(&store.type_id, PROMPT, &extra, None),
+                starts.check_start(&store.type_id, PROMPT, &extra, &LaunchCall::default()),
                 Err(StartRefused::RepeatedFlag),
                 "{extra:?}"
             );
         }
         assert_eq!(
-            starts.check_start("another-type", PROMPT, &[], None),
+            starts.check_start("another-type", PROMPT, &[], &LaunchCall::default()),
             Err(StartRefused::OtherType)
         );
         let drops = store.starts(Box::new(drop::<RecordJob>), bin, &request);
         assert_eq!(
-            drops.check_start(&store.type_id, PROMPT, &[], None),
+            drops.check_start(&store.type_id, PROMPT, &[], &LaunchCall::default()),
             Err(StartRefused::NoAnswer)
         );
         assert_eq!(store.given(&exec), 0);

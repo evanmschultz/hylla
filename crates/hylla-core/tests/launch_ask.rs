@@ -68,6 +68,8 @@ const HYLLA_ENV_FILE: &str = "hylla-env";
 const ZSH: &str = "/bin/zsh";
 /// What the made-up home's `.zshrc` exports, which must reach the launched `hylla`.
 const ZSHRC_MARK: &str = "HYLLA_ZSHRC_MARK=from-zshrc";
+/// What the made-up home's `.zprofile` exports, which only a login zsh reads.
+const ZPROFILE_MARK: &str = "HYLLA_ZPROFILE_MARK=from-zprofile";
 /// What the made-up home's `.zshrc` sets and does not export, which must not reach it.
 const UNEXPORTED: &str = "HYLLA_UNEXPORTED";
 /// The variables a shell running a script sets and exports by itself.
@@ -171,8 +173,9 @@ impl Rig {
         fs::create_dir(root.join("lane")).expect("make the start folder");
         if matches!(shell, Shell::Zsh) {
             // `.zshenv` moves zsh's other startup files into `zdot`, as a person's ZDOTDIR does.
-            // `.zshrc` is read only by an interactive zsh. Its PATH line is also what lets the
-            // start line's check find the shipped type's program.
+            // `.zprofile` is read only by a login zsh, `.zshrc` only by an interactive one.
+            // The PATH line of `.zshrc` is also what lets the start line's check find the
+            // shipped type's program.
             fs::write(
                 root.join("home").join(".zshenv"),
                 "export ZDOTDIR=\"$HOME/zdot\"\n",
@@ -188,6 +191,11 @@ impl Rig {
                 ),
             )
             .expect("write .zshrc");
+            fs::write(
+                root.join("home").join("zdot").join(".zprofile"),
+                format!("export {ZPROFILE_MARK}\n"),
+            )
+            .expect("write .zprofile");
         }
         let host = CoreHost::spawn(
             CoreRegistry::new(),
@@ -266,7 +274,7 @@ impl Rig {
             prompt: format!("{SECRET} for the agent\n"),
             folder: self.root().join("lane").to_str().expect("utf-8").to_owned(),
             space: None,
-            profile: None,
+            ..AgentLaunchAsk::default()
         }
     }
 
@@ -493,8 +501,8 @@ fn a_taken_name_opens_no_tab_and_leaves_no_prompt_file() {
 }
 
 /// It fails when the start profile a board ask names does not reach the launched line, or when
-/// a profile no row has opens a tab, saves a record, or is refused with words that do not name
-/// it. The type's own profile asked for by name is the control: its program is the stand-in's.
+/// a profile no row has opens a tab, saves a record, uses a terminal id, or is refused with
+/// words that do not name it. The type's own profile asked for by name is the control: its program is the stand-in's.
 #[test]
 fn a_board_ask_carries_its_start_profile_and_an_unknown_one_saves_nothing() {
     let rig = Rig::new(true);
@@ -513,6 +521,7 @@ fn a_board_ask_carries_its_start_profile_and_an_unknown_one_saves_nothing() {
         "{words}"
     );
     let tabs = list(&rig.socket, CALL).expect("a listing").len();
+    let ids = fs::read_to_string(rig.root().join("terminal-ids")).expect("the first launch's id");
 
     let unknown = AgentLaunchAsk {
         profile: Some("no-such-profile".to_owned()),
@@ -525,6 +534,80 @@ fn a_board_ask_carries_its_start_profile_and_an_unknown_one_saves_nothing() {
     };
     assert!(words.contains("\"no-such-profile\""), "{words}");
     assert_eq!(list(&rig.socket, CALL).expect("a listing").len(), tabs);
+    assert_eq!(
+        fs::read_to_string(rig.root().join("terminal-ids")).expect("the id file"),
+        ids,
+        "the refused launch used a terminal id"
+    );
+    let settings = rig.settings.clone().expect("a seeded database");
+    let given = rig
+        .block(async move { settings.agent_short_ids_given().await })
+        .expect("read the given short ids");
+    assert_eq!(given.len(), 1, "only the first launch saved a record");
+}
+
+/// It fails when the model and the changes a board ask makes to its start line do not reach the
+/// launched line, each in its option's word, or when a change not in its form or one that does
+/// not fit the profile opens a tab or saves a record, comes back without its reason, or, not
+/// in its form, uses a terminal id. The check of the line, which finds a change that does not fit, runs after the
+/// id is handed out, as for every other refusal of the start.
+#[test]
+fn a_board_ask_carries_its_call_and_a_bad_change_saves_nothing() {
+    let rig = Rig::new(true);
+    let asked = AgentLaunchAsk {
+        model: Some("claude-made-up-1".to_owned()),
+        words: vec!["6.2=plan".to_owned()],
+        ..rig.ask(TYPE_NAME, NAME)
+    };
+    let answer = rig.ask_hosted(&asked);
+    assert!(
+        matches!(answer, AgentLaunchAnswer::Typed { .. }),
+        "{answer:?}"
+    );
+    let words = rig.wait_for(ARGS_FILE);
+    assert!(
+        words.lines().any(|word| word == "--model=claude-made-up-1"),
+        "{words}"
+    );
+    assert!(
+        words.lines().any(|word| word == "--word=6.2=plan"),
+        "{words}"
+    );
+    let tabs = list(&rig.socket, CALL).expect("a listing").len();
+    let ids = fs::read_to_string(rig.root().join("terminal-ids")).expect("the first launch's id");
+
+    for (bad, code, reason) in [
+        (
+            vec!["x".to_owned()],
+            "call-refused",
+            "--drop number 1 is not <place>, a place counted from one",
+        ),
+        (
+            vec!["9".to_owned()],
+            "start-call-refused",
+            "--drop names place 9, and the start profile has 8; places are counted from one, in \
+             the order the profile lists its components",
+        ),
+    ] {
+        let refused = AgentLaunchAsk {
+            drops: bad,
+            ..rig.ask(TYPE_NAME, "other-name")
+        };
+        let answer = rig.ask_hosted(&refused);
+        assert_eq!(code_of(&answer), Some(code), "{answer:?}");
+        let AgentLaunchAnswer::Refused { words, .. } = &answer else {
+            panic!("not a refusal: {answer:?}");
+        };
+        assert!(words.contains(reason), "{words}");
+        assert_eq!(list(&rig.socket, CALL).expect("a listing").len(), tabs);
+        if code == "call-refused" {
+            assert_eq!(
+                fs::read_to_string(rig.root().join("terminal-ids")).expect("the id file"),
+                ids,
+                "the form check runs before a terminal id is used"
+            );
+        }
+    }
     let settings = rig.settings.clone().expect("a seeded database");
     let given = rig
         .block(async move { settings.agent_short_ids_given().await })
@@ -569,11 +652,14 @@ fn the_tab_opens_in_the_asked_space_or_in_default() {
     assert_eq!(rig.space_of(&session).as_deref(), Some("work"));
 }
 
-/// It fails when a launch from the board does not get what the user's `.zshrc` exports, as a
-/// launch typed into a zsh tab does: when the tab's shell loses its terminal, when something
-/// between the shell and the launch clears the environment, or when a variable the startup files
-/// set but do not export gets through. Its control shows that a zsh with no
-/// terminal does not read `.zshrc`, so the check tells the two apart.
+/// It fails when a launch from the board does not get what the user's `.zprofile` and `.zshrc`
+/// export, as a launch typed into a zsh tab does: when the tab's shell is not a login shell,
+/// when it loses its terminal, or when a variable the startup files set but do not export gets
+/// through. Its control shows that a zsh with no terminal does not read `.zshrc`, so the check
+/// tells the two apart. It reads the environment of the `hylla` the typed line starts; that
+/// the agent's program inherits it is checked in `hylla-runtime`'s launch tests.
+///
+/// Red: drop `"-l"` from the tab's argv in `Asks`, and the `.zprofile` mark is missing.
 #[test]
 fn a_board_launch_gets_what_the_users_zshrc_exports_as_a_zsh_tab_does() {
     if !Path::new(ZSH).is_file() {
@@ -610,6 +696,7 @@ fn a_board_launch_gets_what_the_users_zshrc_exports_as_a_zsh_tab_does() {
         .filter_map(|line| line.split_once('='))
         .collect();
     assert!(env.lines().any(|line| line == ZSHRC_MARK), "{env}");
+    assert!(env.lines().any(|line| line == ZPROFILE_MARK), "{env}");
     assert!(!pairs.contains_key(UNEXPORTED), "{env}");
     let zdotdir = format!("{home}/zdot");
     assert_eq!(pairs.get("ZDOTDIR").copied(), Some(zdotdir.as_str()));

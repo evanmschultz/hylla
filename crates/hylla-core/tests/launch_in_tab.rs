@@ -28,6 +28,7 @@ use hylla_sessions::proto::{self, Tag};
 use hylla_sessions::{
     Client, ClientError, Config, Daemon, Event, Listed, Open, Watch, list, watch,
 };
+use hylla_settings::LaunchCall;
 use hylla_settings::launcher_arguments::VALUE_LIMIT;
 
 /// The failure bound of every wait. A passing test never waits this long.
@@ -213,7 +214,7 @@ done
             hylla: self.hylla.clone(),
             prompt: PROMPT.into(),
             extra_words: Vec::from(WORDS.map(str::to_owned)),
-            profile: None,
+            call: LaunchCall::default(),
             within: CALL,
             terminal: terminal(&self.folder),
         }
@@ -376,7 +377,7 @@ impl AgentStarts for Records {
         agent_type: &str,
         prompt: &str,
         extra_words: &[String],
-        _profile: Option<&str>,
+        _call: &LaunchCall,
     ) -> Result<(), StartRefused> {
         self.record(Call::Check {
             agent_type: agent_type.into(),
@@ -385,7 +386,7 @@ impl AgentStarts for Records {
         });
         match self.check {
             Check::Passes => Ok(()),
-            Check::Refuses(why) => Err(why),
+            Check::Refuses(ref why) => Err(why.clone()),
         }
     }
 
@@ -663,10 +664,10 @@ fn a_start_the_check_refuses_saves_writes_and_opens_nothing() {
         StartRefused::NoProgram,
     ];
     for cause in causes {
-        let records = Records::new(Check::Refuses(cause), Save::Saves);
+        let records = Records::new(Check::Refuses(cause.clone()), Save::Saves);
 
         let launch = launch_in_tab(place.request(Some(NAME)), &records);
-        assert_eq!(launch, Launch::Refused(Refusal::Start(cause)));
+        assert_eq!(launch, Launch::Refused(Refusal::Start(cause.clone())));
         assert!(launch.to_string().contains(&cause.to_string()), "{launch}");
         says_nothing_secret(&launch);
         assert_eq!(records.calls(), [check_call(&WORDS)]);
@@ -884,7 +885,7 @@ fn a_wrong_program_or_folder_is_refused_before_the_check() {
         change(&mut request);
 
         let launch = launch_in_tab(request, &records);
-        assert_eq!(launch, Launch::Refused(refusal));
+        assert_eq!(launch, Launch::Refused(refusal.clone()));
         assert!(
             records.calls().is_empty(),
             "{refusal}: {:?}",
@@ -929,7 +930,7 @@ fn what_the_daemon_would_refuse_after_the_open_is_refused_before_the_check() {
         let records = Records::new(Check::Passes, Save::Saves);
 
         let launch = launch_in_tab(request, &records);
-        assert_eq!(launch, Launch::Refused(refusal));
+        assert_eq!(launch, Launch::Refused(refusal.clone()));
         assert!(
             records.calls().is_empty(),
             "{refusal}: {:?}",

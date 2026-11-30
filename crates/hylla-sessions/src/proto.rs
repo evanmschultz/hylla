@@ -545,7 +545,7 @@ pub struct Refused {
 
 /// Start an agent of a type in a new tab. No `Debug`: the prompt must never
 /// reach a log line or an error's words.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentLaunchAsk {
     /// The agent type's shown name, never its id.
@@ -563,6 +563,29 @@ pub struct AgentLaunchAsk {
     /// the type's. Left off the wire when `None`, so an ask without it reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The model that fills the start line's `{model}` slot for this launch, before the start
+    /// profile's and the type's own. Each change below, as this one, is left off the wire when
+    /// not given, so an ask without it reads as before; the core reads and checks each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `NAME=VALUE` words set in the start line's before text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<String>,
+    /// Names taken out of the before text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset: Vec<String>,
+    /// `<place>=<component>`: a stored component in place of the one at that place.
+    #[serde(default, rename = "use", skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+    /// `<place>.<word>=<text>`: one word of the component at that place.
+    #[serde(default, rename = "word", skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
+    /// `<place>=<component>`: a stored component put in before that place.
+    #[serde(default, rename = "add", skip_serializing_if = "Vec::is_empty")]
+    pub adds: Vec<String>,
+    /// `<place>`: a place taken out of the line.
+    #[serde(default, rename = "drop", skip_serializing_if = "Vec::is_empty")]
+    pub drops: Vec<String>,
 }
 
 /// What became of an [`AgentLaunchAsk`]. It holds no prompt, so it may be

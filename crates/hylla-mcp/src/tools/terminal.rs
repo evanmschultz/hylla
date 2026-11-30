@@ -154,6 +154,34 @@ pub struct AgentLaunchParams {
     /// The space the tab opens in. Left out, the core picks its default.
     #[serde(default)]
     pub space: Option<String>,
+    /// The stored start profile this launch uses in place of its type's own. Left out, the
+    /// type's own. This and every change below are this launch's alone: the core checks each,
+    /// applies it to the start line, checks the whole line again, and keeps the call on the
+    /// agent's record.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// The model that fills the line's `{model}` slot, before the profile's and the type's.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `NAME=VALUE` words set in the line's before text.
+    #[serde(default)]
+    pub set: Vec<String>,
+    /// Names taken out of the line's before text.
+    #[serde(default)]
+    pub unset: Vec<String>,
+    /// `<place>=<component>`: a stored component in place of the one at that place, places
+    /// counted from one in the profile's order.
+    #[serde(default, rename = "use")]
+    pub uses: Vec<String>,
+    /// `<place>.<word>=<text>`: one word of the component at that place, as literal text.
+    #[serde(default, rename = "word")]
+    pub words: Vec<String>,
+    /// `<place>=<component>`: a stored component put in before that place.
+    #[serde(default, rename = "add")]
+    pub adds: Vec<String>,
+    /// `<place>`: a place taken out of the line.
+    #[serde(default, rename = "drop")]
+    pub drops: Vec<String>,
 }
 
 /// An agent whose launch line was typed into its new tab.
@@ -529,6 +557,14 @@ fn launch(
         prompt,
         folder,
         space,
+        profile,
+        model,
+        set,
+        unset,
+        uses,
+        words,
+        adds,
+        drops,
     } = params;
     let ask = AgentLaunchAsk {
         agent_type,
@@ -536,7 +572,14 @@ fn launch(
         prompt,
         folder,
         space,
-        profile: None,
+        profile,
+        model,
+        set,
+        unset,
+        uses,
+        words,
+        adds,
+        drops,
     };
     match hylla_sessions::agent_launch(&service.socket, &ask, service.timeout) {
         Ok(AgentLaunchAnswer::Typed {
@@ -651,7 +694,11 @@ impl HyllaServer {
                        free board name, in an absolute folder, and tells it the prompt first. \
                        Only a serve that holds by its live lock a name the board queue's holds_by matches \
                        may call it. launch-unknown means it may have started: hylla_terminal_list shows \
-                       a terminal named for it if it did. Never launch again under a new name."
+                       a terminal named for it if it did. Never launch again under a new name. \
+                       It may give a start profile, a model, and changes to the start line \
+                       (set, unset, use, word, add, drop), each in the form hylla launch takes \
+                       it; the core checks each and the whole line, and refuses one that does \
+                       not fit with the reason."
     )]
     async fn hylla_agent_launch_tool(
         &self,
@@ -851,6 +898,14 @@ mod tests {
                 prompt: SECRET.into(),
                 folder: "/abs/lane".into(),
                 space: None,
+                profile: None,
+                model: None,
+                set: Vec::new(),
+                unset: Vec::new(),
+                uses: Vec::new(),
+                words: Vec::new(),
+                adds: Vec::new(),
+                drops: Vec::new(),
             }
         }
 
@@ -995,6 +1050,84 @@ mod tests {
                 let stopgap = out.stopgap.expect("a launch by the held name says so");
                 assert!(stopgap.contains(holder), "{holder}: {stopgap}");
             }
+        }
+
+        /// It fails when a part of the launch's call the tool is given does not reach the core's
+        /// ask as given, or reaches it under another field: the tool parses the fields and
+        /// decides nothing about them.
+        ///
+        /// Red: in `launch`, change `words,` in the `AgentLaunchAsk` to `words: Vec::new(),`.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_launchs_call_reaches_the_cores_ask_whole() {
+            let heard = Arc::new(std::sync::Mutex::new(None));
+            let kept = Arc::clone(&heard);
+            let (_dir, socket) = launching(Box::new(move |ask: AgentLaunchAsk| {
+                let call = (
+                    ask.profile.clone(),
+                    ask.model.clone(),
+                    ask.set.clone(),
+                    ask.unset.clone(),
+                    ask.uses.clone(),
+                    ask.words.clone(),
+                    ask.adds.clone(),
+                    ask.drops.clone(),
+                );
+                *kept.lock().expect("the call") = Some(call);
+                AgentLaunchAnswer::Typed {
+                    short_id: "k3f9".into(),
+                    name: ask.name,
+                    session: "desktop-57".into(),
+                    terminal: Some(57),
+                    words: "started".into(),
+                }
+            }));
+            let locks = tempfile::tempdir().expect("locks");
+            let serve = speaking_as(
+                launcher(&socket, Some(HOLDER)).await,
+                &locks,
+                HOLDER,
+                Some(HOLDER),
+            );
+            let one = |word: &str| vec![word.to_owned()];
+            let params = AgentLaunchParams {
+                profile: Some("codex".into()),
+                model: Some("m".into()),
+                set: one("A=1"),
+                unset: one("B"),
+                uses: one("2=c"),
+                words: one("1.1=x"),
+                adds: one("3=d"),
+                drops: one("4"),
+                ..asked("b-ada")
+            };
+            serve.run_agent_launch(params).await.expect("typed");
+            let call = heard
+                .lock()
+                .expect("the call")
+                .take()
+                .expect("the core was asked");
+            assert_eq!(
+                call,
+                (
+                    Some("codex".to_owned()),
+                    Some("m".to_owned()),
+                    one("A=1"),
+                    one("B"),
+                    one("2=c"),
+                    one("1.1=x"),
+                    one("3=d"),
+                    one("4"),
+                )
+            );
+            let wire: AgentLaunchParams = serde_json::from_value(serde_json::json!({
+                "type": "builder", "name": "b", "prompt": "p", "folder": "/f",
+                "use": ["2=c"], "word": ["1.1=x"], "add": ["3=d"], "drop": ["4"]
+            }))
+            .expect("the tool's fields");
+            assert_eq!(
+                (wire.uses, wire.words, wire.adds, wire.drops),
+                (one("2=c"), one("1.1=x"), one("3=d"), one("4"))
+            );
         }
 
         /// It fails when a serve started by hand launches without holding the queue holder's

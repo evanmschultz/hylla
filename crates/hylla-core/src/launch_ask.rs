@@ -12,9 +12,14 @@
 //! that hold no prompt. No log line and no panic holds a word of the ask.
 //!
 //! The tab's shell is the account's login shell, started with `-l` on a terminal of its own, so
-//! it is also interactive and reads the user's own startup files, `.zshrc` too, as a terminal
-//! app's shell does. The agent the typed line starts inherits every variable they export, its
-//! `PATH` included. The `PATH` read before the tab opens only checks the start line.
+//! it is also interactive and reads the user's own startup files, `.zprofile` and `.zshrc` too,
+//! as a terminal app's shell does. The agent the typed line starts inherits every variable they
+//! export, its `PATH` included. The `PATH` read before the tab opens only checks the start line.
+//! The tab's shell starts from the launch's own variables alone, so a variable the daemon has
+//! only from `launchctl setenv` reaches the agent only when a startup file exports it.
+//!
+//! This is the one launch that opens a tab: a launch ask to the daemon, as the board's launch
+//! tool sends it. A workflow step's headless agent start opens no tab and does not come here.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -27,13 +32,13 @@ use hylla_config::{
     Account, AccountError, DATA_DIR_VAR, DataDirs, ResolvedPath, TERMINAL_IDENTITY_VAR,
     installed_hylla,
 };
-use hylla_runtime::{GateProgram, board_admission};
+use hylla_runtime::{GateProgram, board_admission, start_scope};
 use hylla_sessions::ids::{self, IdFile};
 use hylla_sessions::serve::LaunchHandler;
 use hylla_sessions::terminals;
 use hylla_sessions::{AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, NOT_HOSTED_CODE};
 use hylla_settings::{
-    OpenLockBudget, ProfileName, SettingsDb, StartRowsError, TerminalSessionBounds,
+    LaunchCall, OpenLockBudget, ProfileName, SettingsDb, StartRowsError, TerminalSessionBounds,
 };
 
 use crate::entry::{Runner, Runtimes};
@@ -175,7 +180,34 @@ impl Asks {
             folder,
             space,
             profile,
+            model,
+            set,
+            unset,
+            uses,
+            words: call_words,
+            adds,
+            drops,
         } = ask;
+        // A board launch is always a new agent, so it has no kept call to reset.
+        let call = LaunchCall {
+            reset: false,
+            profile,
+            model,
+            set,
+            unset,
+            uses,
+            words: call_words,
+            adds,
+            drops,
+        };
+        if let Err(why) = call.edits() {
+            return Err(refused(
+                "call-refused",
+                format!(
+                    "this launch's change to its start line is refused: {why}; nothing was started"
+                ),
+            ));
+        }
         let run = self
             .runtimes
             .runner()
@@ -207,7 +239,13 @@ impl Asks {
                 "settings.db is not there; open the app once",
             ));
         }
-        let read = read_settings(&run, dirs.settings_db.clone(), agent_type, profile.clone())?;
+        let read = read_settings(
+            &run,
+            dirs.settings_db.clone(),
+            agent_type,
+            call.profile.clone(),
+            folder.clone(),
+        )?;
         let admission = board_admission(&dirs).map_err(|_| {
             refused(
                 "settings-unreadable",
@@ -249,7 +287,7 @@ impl Asks {
             hylla: link.into_std_path_buf(),
             prompt,
             extra_words: Vec::new(),
-            profile,
+            call,
             within: OPEN_WITHIN,
             terminal: Terminal {
                 argv: vec![shell, "-l".to_owned()],
@@ -266,8 +304,8 @@ impl Asks {
 }
 
 /// Opens the settings database at `settings_db` and reads the terminals' bounds, the type
-/// named `type_name` and the start profile `profile` when the ask names one, in one job on the
-/// host's runtime, waited for up to [`SETTINGS_WAIT`]. A
+/// named `type_name` and the start profile `profile` when the ask names one, as a launch in
+/// `folder` finds it, in one job on the host's runtime, waited for up to [`SETTINGS_WAIT`]. A
 /// job that answers late finishes its open and its reads, and nobody hears them. A job that is
 /// dropped unrun, as a stopped runtime drops it, is refused as not hosted.
 fn read_settings(
@@ -275,10 +313,11 @@ fn read_settings(
     settings_db: ResolvedPath,
     type_name: String,
     profile: Option<String>,
+    folder: String,
 ) -> Result<Read, AgentLaunchAnswer> {
     let (sent, heard) = mpsc::sync_channel(1);
     run(Box::pin(async move {
-        let read = read_rows(settings_db, type_name, profile).await;
+        let read = read_rows(settings_db, type_name, profile, folder).await;
         // WHY: the caller stopped waiting, so nobody needs the answer.
         let _ = sent.try_send(read);
     }));
@@ -297,6 +336,7 @@ async fn read_rows(
     settings_db: ResolvedPath,
     type_name: String,
     profile: Option<String>,
+    folder: String,
 ) -> Result<Read, AgentLaunchAnswer> {
     let unreadable = |_| refused("settings-unreadable", SETTINGS_UNREADABLE_WORDS);
     // Never the open that makes the file: one moved away after the check above is refused.
@@ -319,7 +359,7 @@ async fn read_rows(
         .map_err(unreadable)?
         .ok_or_else(|| refused("no-such-type", NO_SUCH_TYPE_WORDS))?;
     if let Some(profile) = profile {
-        stored_profile(&settings, &profile).await?;
+        stored_profile(&settings, &folder, &profile).await?;
     }
     Ok(Read {
         settings,
@@ -328,14 +368,20 @@ async fn read_rows(
     })
 }
 
-/// Refuses a start profile name no stored profile has, naming it, before any terminal id is
-/// used. The store's words for a missing profile do not show a name that looks like a key
+/// Refuses a start profile name that no row a launch in `folder` reads has, naming it,
+/// before any terminal id is used: the rows of the project the folder is in and the user's
+/// rows. The store's words for a missing profile do not show a name that looks like a key
 /// value.
-async fn stored_profile(settings: &SettingsDb, profile: &str) -> Result<(), AgentLaunchAnswer> {
+async fn stored_profile(
+    settings: &SettingsDb,
+    folder: &str,
+    profile: &str,
+) -> Result<(), AgentLaunchAnswer> {
     let Ok(name) = ProfileName::parse(profile) else {
         return Err(refused("no-such-profile", NO_PROFILE_NAME_WORDS));
     };
-    match settings.start_profile_get(&name).await {
+    let scope = start_scope(folder);
+    match settings.start_profile_get_in(&scope, &name).await {
         Ok(_) => Ok(()),
         Err(
             missing @ (StartRowsError::ProfileNotFound { .. } | StartRowsError::KeyLikeName { .. }),
@@ -440,10 +486,10 @@ pub(crate) fn refusal_code(why: &Refusal) -> &'static str {
         Refusal::NoOutputKept => "no-output-kept",
         Refusal::SpaceNotOneLine => "space-not-one-line",
         Refusal::PromptTooLarge => "prompt-too-large",
-        Refusal::Start(start) => start_code(*start),
+        Refusal::Start(start) => start_code(start),
         Refusal::Name(_) => "name-not-a-word",
         Refusal::PromptFilePath(_) => "prompt-file-path-not-a-word",
-        Refusal::Profile(_) => "profile-not-a-word",
+        Refusal::CallWord(_) => "call-word-not-a-word",
         Refusal::ExtraWord { .. } => "extra-word-not-a-word",
         Refusal::PromptFileExists => "prompt-file-exists",
         Refusal::PromptFileNotWritten(_) => "prompt-file-not-written",
@@ -453,11 +499,12 @@ pub(crate) fn refusal_code(why: &Refusal) -> &'static str {
     }
 }
 
-fn start_code(why: StartRefused) -> &'static str {
+fn start_code(why: &StartRefused) -> &'static str {
     match why {
         StartRefused::NoSuchType => "start-no-such-type",
         StartRefused::NoStartLine => "start-no-start-line",
         StartRefused::NoSuchProfile => "start-no-such-profile",
+        StartRefused::CallRefused(_) => "start-call-refused",
         StartRefused::NoPromptPlace => "start-no-prompt-place",
         StartRefused::LineNotFilled => "start-line-not-filled",
         StartRefused::NoProgram => "start-no-program",
@@ -481,13 +528,13 @@ mod tests {
 
     use super::*;
     use crate::entry::{Backoff, HostState, KeptHost, SpawnFn, kept_host_with};
-    use crate::launch_in_tab::WordFault;
+    use crate::launch_in_tab::{CallRefusal, WordFault};
 
     /// The failure bound of every wait. A passing test never waits this long.
     const BOUND: Duration = Duration::from_secs(10);
 
     /// The codes this module gives besides the launch's own refusals.
-    const OWN_CODES: [&str; 12] = [
+    const OWN_CODES: [&str; 13] = [
         NOT_HOSTED_CODE,
         "account-unreadable",
         "hylla-not-installed",
@@ -498,6 +545,7 @@ mod tests {
         "no-terminal-bounds",
         "no-such-type",
         "no-such-profile",
+        "call-refused",
         "no-terminal-id",
         "name-taken",
     ];
@@ -535,7 +583,7 @@ mod tests {
                 Refusal::PromptFilePath(fault),
                 "prompt-file-path-not-a-word",
             ),
-            (Refusal::Profile(fault), "profile-not-a-word"),
+            (Refusal::CallWord(fault), "call-word-not-a-word"),
             (Refusal::ExtraWord { at: 1, fault }, "extra-word-not-a-word"),
             (Refusal::PromptFileExists, "prompt-file-exists"),
             (
@@ -551,6 +599,10 @@ mod tests {
                 (StartRefused::NoSuchType, "start-no-such-type"),
                 (StartRefused::NoStartLine, "start-no-start-line"),
                 (StartRefused::NoSuchProfile, "start-no-such-profile"),
+                (
+                    StartRefused::CallRefused(CallRefusal::KeyLikeName),
+                    "start-call-refused",
+                ),
                 (StartRefused::NoPromptPlace, "start-no-prompt-place"),
                 (StartRefused::LineNotFilled, "start-line-not-filled"),
                 (StartRefused::NoProgram, "start-no-program"),
@@ -620,7 +672,7 @@ mod tests {
             prompt: "the first words".to_owned(),
             folder: "/abs/lane".to_owned(),
             space: None,
-            profile: None,
+            ..AgentLaunchAsk::default()
         }
     }
 
@@ -713,6 +765,7 @@ mod tests {
             dirs.settings_db.clone(),
             "builder".to_owned(),
             None,
+            dir.path().to_str().expect("utf8").to_owned(),
         ));
         assert_ne!(there, "settings-unreadable", "a file that is there");
         assert!(path.exists(), "the control file stays");
@@ -724,9 +777,76 @@ mod tests {
             dirs.settings_db.clone(),
             "builder".to_owned(),
             None,
+            dir.path().to_str().expect("utf8").to_owned(),
         ));
         assert_eq!(gone, "settings-unreadable");
         assert!(!path.exists(), "the read made a settings.db");
+    }
+
+    /// The profile check reads the rows of the project the launch's folder is in and the
+    /// user's rows, never its repository file: a profile saved for the project passes there and
+    /// is missing in another project, and a profile only the repository file names is missing,
+    /// even once the file does not read.
+    ///
+    /// Red: in `stored_profile`, change `settings.start_profile_get_in(&scope, &name)` to
+    /// `settings.start_profile_get_in(&hylla_settings::StartScope::user(), &name)`.
+    #[test]
+    fn the_profile_check_reads_the_rows_of_the_launchs_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("sessions.sock");
+        let host = kept(&socket, Box::new(CoreHost::spawn_gated));
+        let run = host.runtimes().runner().expect("a running host");
+        let project = dir.path().join("project");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(project.join(".git")).expect("the project's .git");
+        std::fs::create_dir_all(project.join(".hylla")).expect("the project's own folder");
+        std::fs::create_dir_all(&other).expect("another folder");
+        let file = project.join(hylla_settings::REPO_FILE);
+        std::fs::write(
+            &file,
+            r#"{"version": 1, "start_profiles": [{"name": "shared",
+                "declaration": {"before_text": "", "components": []}}]}"#,
+        )
+        .expect("the repository file");
+        let (sent, heard) = mpsc::sync_channel(1);
+        let here = project.to_str().expect("utf8").to_owned();
+        let there = other.to_str().expect("utf8").to_owned();
+        let broken = file.clone();
+        run(Box::pin(async move {
+            let settings = SettingsDb::open_in_memory().await.expect("settings");
+            settings.seed_default_start_rows().await.expect("seed");
+            settings
+                .seed_default_agent_types()
+                .await
+                .expect("seed the types");
+            let save = hylla_settings::CallSave {
+                profile: Some("mine".to_owned()),
+                ..hylla_settings::CallSave::default()
+            };
+            settings
+                .agent_type_call_save_in(
+                    &start_scope(&here),
+                    hylla_settings::AgentTypeKey::Name("builder"),
+                    None,
+                    &hylla_settings::LineEdits::default(),
+                    &save.read().expect("the save reads"),
+                )
+                .await
+                .expect("a project row");
+            let found = stored_profile(&settings, &here, "mine").await;
+            let missing = stored_profile(&settings, &there, "mine").await;
+            let unread = stored_profile(&settings, &here, "shared").await;
+            std::fs::write(&broken, "not json").expect("a file that does not read");
+            let still = stored_profile(&settings, &here, "shared").await;
+            // WHY: the receiver is gone only once the check has already failed.
+            let _ = sent.try_send((found, missing, unread, still));
+        }));
+        let (found, missing, unread, still) = heard.recv_timeout(BOUND).expect("the job ran");
+        assert!(found.is_ok(), "{found:?}");
+        for refused in [missing, unread, still] {
+            let refused = refused.expect_err("missing");
+            assert_eq!(code_of(&refused), "no-such-profile", "{refused:?}");
+        }
     }
 
     /// It fails when the answer finds the host's runtime once, when it is made, and not at each

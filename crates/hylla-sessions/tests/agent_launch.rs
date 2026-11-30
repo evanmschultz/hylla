@@ -46,7 +46,7 @@ fn ask(name: &str, prompt: &str, space: Option<&str>) -> AgentLaunchAsk {
         prompt: prompt.into(),
         folder: "/abs/lane".into(),
         space: space.map(str::to_owned),
-        profile: None,
+        ..AgentLaunchAsk::default()
     }
 }
 
