@@ -1154,7 +1154,8 @@ mod tests {
         let hylla = Path::new("/bin/hylla");
         let path = Path::new("/p/f");
         let head = "'/bin/hylla' 'launch' '--saved=n' '--prompt-file=/p/f' ";
-        let options: [(&str, fn(String) -> LaunchCall); 8] = [
+        type Build = fn(String) -> LaunchCall;
+        let options: [(&str, Build); 8] = [
             ("--profile=", |value| LaunchCall {
                 profile: Some(value),
                 ..LaunchCall::default()
