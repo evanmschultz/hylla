@@ -2,12 +2,13 @@
 //!
 //! It joins the parts: the config in the main checkout's [`CONFIG_FILE`], the facts reader for
 //! that checkout, admission by measurement ([`MeasuredSlots`]), the runner of each run's own
-//! command ([`CommandRunner`]), and one secret file per configured holder ([`FileIssuer`]).
+//! command ([`CommandRunner`]), and one secret file per configured operator ([`FileIssuer`]).
 //!
 //! What it does not prove, which its start line says each time it starts:
-//! - A holder is bound by the operator's config alone. No board row is read, so a session that
-//!   lost its assignment keeps its holder until the operator changes the config and restarts.
-//! - A secret file names its holder to any process of this user that reads it. Nothing checks
+//! - A lane is any worktree git lists for this repository; its runs build only into its own
+//!   build folder. No config names it and no board row is read: any process of this user that
+//!   names a lane's checkout is that lane, and a new lane needs no restart.
+//! - A secret file names its operator to any process of this user that reads it. Nothing checks
 //!   which process tree presents it.
 //! - Under `run_env = "operator"` a run uses the operator's own home, Cargo home and network.
 //! - A process of this user can replace the socket, write a bound worktree, or run a build with
@@ -81,7 +82,7 @@ impl Runner for CargoOnly {
     }
 }
 
-/// The holder binding of a service whose operator's config is the only assignment: a grant the
+/// The operator binding of a service whose operator's config is the only assignment: a grant the
 /// file issuer made from that config holds for as long as the service runs, since the config is
 /// read once.
 // MARK(refactor-run-queue-assignment-check-moves-behind-core-daemon-his-2a-2026-11-21): no board
@@ -382,8 +383,10 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
         "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
          more runs can start than the limit above"
             .into(),
-        "heavy: LIMIT: holders are bound by this config alone; no board row is read".into(),
-        "heavy: LIMIT: a secret file names its holder to any process of this user; no process \
+        "heavy: LIMIT: a lane is any worktree git lists for this repository; no board row is \
+         read, and whoever names its checkout is that lane"
+            .into(),
+        "heavy: LIMIT: a secret file names its operator to any process of this user; no process \
          tree is checked"
             .into(),
         "heavy: LIMIT: a process of this user can replace the socket or build with no queue; \
@@ -405,14 +408,6 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
                  can write that file, and rustup picks the toolchain from settings this \
                  service does not read",
                 config.cargo.display()
-            ));
-        }
-    }
-    for holder in config.holders.keys() {
-        if let Some(path) = issuer.credential_path(holder) {
-            lines.push(format!(
-                "heavy: holder {holder}: HEAVY_CREDENTIAL_FILE={}",
-                path.display()
             ));
         }
     }
