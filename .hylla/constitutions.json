@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "de9e05ea378526877620072a5ab76ad366c9008942ff8cf54ee0d1a44e4aa977",
+  "digest": "a96dca739b41745d7a1958586f0abb3f767e834f2b02613bcfeaea7b1bf7d493",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -63,7 +63,7 @@
         {
           "id": "shared-ask-once-with-a-clear-decision",
           "title": "shared: ask once with a clear decision",
-          "body": "Check current rulings/state and search before an ask/create, in mixed mode (keywords and embeddings). A helper searches the board in mixed mode too; no brief limits a helper to keyword search. Use a short top-level Q card with unblock, choices, consequence, recommendation, reply form and an optional detail link; the question never depends on it. Several decisions go on one `Q:` card as separately answerable questions, in one batch.\n\nEvery question to the developer explains itself in full. He must be able to answer from the question alone, with no other card open. In plain words, each question says: what the thing is (what it does or was for, who made it, when, how big); where it stands now (what is done elsewhere, what is not, what is broken); what each answer does (exactly what happens, what is lost or kept, what can be undone); the recommendation and why. Ask one thing per question; never ask about several items in one question: give each its own question, or explain each item on its own lines. A lane, branch, card or file name is never enough on its own; say what it is. A short question is good only when it is still complete.",
+          "body": "Check current rulings/state and search before an ask/create, in mixed mode (keywords and embeddings). A helper that searches the board uses mixed mode too; no brief limits a helper's search to keywords. Use a short top-level Q card with unblock, choices, consequence, recommendation, reply form and an optional detail link; the question never depends on it. Several decisions go on one `Q:` card as separately answerable questions, in one batch.\n\nEvery question to the developer explains itself in full. He must be able to answer from the question alone, with no other card open. In plain words, each question says: what the thing is (what it does or was for, who made it, when, how big); where it stands now (what is done elsewhere, what is not, what is broken); what each answer does (exactly what happens, what is lost or kept, what can be undone); the recommendation and why. Ask one thing per question; never ask about several items in one question: give each its own question, or explain each item on its own lines. A lane, branch, card or file name is never enough on its own; say what it is. A short question is good only when it is still complete.",
           "source": "card constitution-shared-asks-draft; developer 2026-11-10"
         },
         {
