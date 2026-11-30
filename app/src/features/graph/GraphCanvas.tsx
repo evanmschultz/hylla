@@ -39,7 +39,6 @@ import {
   aimedBox,
   clickBackground,
   clickNode,
-  detailPanelShown,
   type FrameView,
   fitPadding,
   fitTarget,
@@ -53,6 +52,7 @@ import {
   type StageNav,
   sheetCheck,
   sheetCheckDelay,
+  sheetOpen,
   sheetPan,
   sheetUserMoved,
   sheetViewFor,
@@ -471,7 +471,8 @@ function focusPoint(
 
 /**
  * At phone width, pans the camera, keeping the zoom, only when point `index`
- * lies under the info sheet or off screen ({@link sheetPan}).
+ * lies under the info sheet or off screen ({@link sheetPan}). With no box to
+ * aim above, nothing pans.
  */
 function panAboveSheet(
   cosmos: Graph,
@@ -480,6 +481,7 @@ function panAboveSheet(
   index: number,
   durationMs: number,
 ): void {
+  if (box === null) return;
   const sheet = sheetViewOf(host, box);
   if (sheet === null) return;
   const positions = cosmos.getPointPositions();
@@ -558,8 +560,8 @@ export function GraphCanvas({
   const framedPinRef = useRef<string | null>(null);
   /** The unpinned selection the phone's camera last kept clear of the sheet. */
   const sheetCheckedRef = useRef<string | null>(null);
-  /** The selection the last selection effect saw: the info box was shown
-   * before a new selection exactly when this one was not null. */
+  /** The selection the last selection effect saw: the one the mounted info
+   * box shows, until the next selection renders. */
   const shownSelectionRef = useRef<string | null>(null);
   /** A selection's check that waits for the rest of a zoom glide. */
   const sheetTimerRef = useRef<number | null>(null);
@@ -845,6 +847,8 @@ export function GraphCanvas({
         sheetTimerRef.current = null;
       }
       zoomGlideEndRef.current = 0;
+      // Under a pin too: the user moved the camera, so after the unpin the
+      // camera stays where they left it and the node is not checked again.
       sheetCheckedRef.current = sheetUserMoved(
         useGraphStore.getState().selection,
       );
@@ -1126,7 +1130,7 @@ export function GraphCanvas({
   // Selection is a Cosmos config concern, independent from fold data uploads.
   useEffect(() => {
     focusedNodeRef.current = null;
-    const shownBefore = detailPanelShown(shownSelectionRef.current);
+    const shown = shownSelectionRef.current;
     shownSelectionRef.current = selection;
     const cosmos = cosmosRef.current;
     if (
@@ -1138,9 +1142,18 @@ export function GraphCanvas({
     focusedNodeRef.current = applySelectionFocus(cosmos, input, selection);
     paintLabels();
     const host = hostRef.current;
-    // The info box mounts in this same commit, still loading and short: a
-    // move aims above the sheet's cap until a box was shown before.
-    const aimed = aimedBox(mountedBox(sheetRef.current), shownBefore);
+    // A new selection's info box is measured while it is still loading, or
+    // still shows the last selection's detail: a move on it aims above the
+    // sheet's cap, and only the same selection checked again uses the box as
+    // it is measured.
+    const aimFor = (): ShownBox | null =>
+      aimedBox({
+        mounted: mountedBox(sheetRef.current),
+        shown,
+        target: selection,
+        sheetGiven: sheetRef.current !== undefined,
+      });
+    const aimed = aimFor();
     let moved = false;
     const pending = pendingFocusRef.current;
     const pendingIndex = visiblePointIndex(input, pending);
@@ -1230,13 +1243,7 @@ export function GraphCanvas({
         return;
       const index = visiblePointIndex(current, waiting);
       if (index === undefined) return;
-      panAboveSheet(
-        cosmos,
-        host,
-        aimedBox(mountedBox(sheetRef.current), shownBefore),
-        index,
-        motionMs(FOCUS_DURATION_MS),
-      );
+      panAboveSheet(cosmos, host, aimFor(), index, motionMs(FOCUS_DURATION_MS));
     }, wait);
   }, [input, paintLabels, readyGeneration, selection]);
 
@@ -1288,12 +1295,17 @@ export function GraphCanvas({
       return true;
     }
     // The pick comes before the info box renders for it: the move aims above
-    // the box shown now, or above the sheet's cap when none is shown yet.
-    const box = mountedBox(sheetRef.current);
+    // the box shown now only when it already shows this node, else above the
+    // sheet's cap.
     focusPoint(
       cosmos,
       hostRef.current,
-      aimedBox(box, box !== null),
+      aimedBox({
+        mounted: mountedBox(sheetRef.current),
+        shown: shownSelectionRef.current,
+        target: id,
+        sheetGiven: sheetRef.current !== undefined,
+      }),
       index,
       FOCUS_SCALE,
       motionMs(FOCUS_DURATION_MS),
@@ -2015,7 +2027,9 @@ export function GraphCanvas({
               )}
             </div>
             <div
-              className={legendClassName(detailPanelShown(selection))}
+              className={legendClassName(
+                sheetOpen(sheet !== undefined, selection),
+              )}
               data-testid="graph-legend"
             >
               {/* A real heading, not an aria-label on a div: the name a screen

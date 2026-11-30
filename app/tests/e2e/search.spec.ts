@@ -218,10 +218,17 @@ test.describe("FE2 search pane vs live corpus", () => {
         },
     );
 
-    // The info box as the pick finds it: the focus aims above it, or above
-    // the sheet's cap when none is shown yet.
+    // The info box as the pick finds it: the focus aims above it when it
+    // already shows the picked node, else above the sheet's cap. Nothing may
+    // be selected yet, and then no box is in the page.
+    const selectionAtPick = await page
+      .getByTestId("graph-selection")
+      .textContent();
     const panelAtPick = page.getByTestId("node-detail-panel");
-    const sheetAtPick = await panelAtPick.boundingBox();
+    const sheetAtPick =
+      (await panelAtPick.count()) === 0
+        ? null
+        : await panelAtPick.boundingBox();
     const boxAtPick: ShownBox | null =
       sheetAtPick === null
         ? null
@@ -360,7 +367,13 @@ test.describe("FE2 search pane vs live corpus", () => {
             bottom: canvasBox.y + canvasBox.height,
           },
           viewport.height,
-          aimedBox(boxAtPick, boxAtPick !== null),
+          aimedBox({
+            mounted: boxAtPick,
+            shown:
+              selectionAtPick === `selected: ${targetId}` ? targetId : null,
+            target: targetId,
+            sheetGiven: true,
+          }),
           phone,
         ),
       );
@@ -397,6 +410,29 @@ test.describe("FE2 search pane vs live corpus", () => {
     const expected = expectedAt();
     expect(Math.abs(targetPosition.x - expected.x)).toBeLessThanOrEqual(2);
     expect(Math.abs(targetPosition.y - expected.y)).toBeLessThanOrEqual(2);
+
+    // An anchor measured from the page alone: once the picked node's detail
+    // has loaded, the sheet is at its full height, and the node's point still
+    // sits above the sheet's top edge.
+    if (phone) {
+      await expect(page.getByTestId("node-detail-id")).toHaveText(targetId);
+      const sheetLoaded = await page
+        .getByTestId("node-detail-panel")
+        .boundingBox();
+      expect(sheetLoaded).not.toBeNull();
+      if (!sheetLoaded) throw new Error("the loaded sheet has no bounding box");
+      const pointLoaded = await page.evaluate(
+        (id) =>
+          (
+            window as unknown as CosmosWindow
+          ).__hyllaCosmos?.getPointScreenPosition(id) ?? null,
+        targetId,
+      );
+      expect(pointLoaded).not.toBeNull();
+      if (!pointLoaded)
+        throw new Error("focused point position is unavailable");
+      expect(canvasBox.y + pointLoaded.y).toBeLessThan(sheetLoaded.y);
+    }
     await expect(page.getByTestId("graph-selection")).toHaveText(
       `selected: ${targetId}`,
     );

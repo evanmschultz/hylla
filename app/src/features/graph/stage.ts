@@ -393,8 +393,8 @@ export interface ShownBox {
 export const SHEET_AT_CAP: ShownBox = { pinned: false, top: null };
 
 /**
- * Whether the node's info box is shown: NodeDetailPanel renders for every
- * selection. The panel renders by it and the legend hides by it.
+ * Whether the node's info box is shown: NodeDetailPanel, where a page mounts
+ * it, renders for every selection. The comparison preview mounts none.
  */
 export function detailPanelShown(
   selection: string | null,
@@ -403,16 +403,34 @@ export function detailPanelShown(
 }
 
 /**
- * The box a camera move on a selection aims above: the mounted box as it is
- * measured when the panel was already shown before this selection, else the
- * sheet at its cap. A sheet that just mounted is still loading and short, and
- * grows once the node's detail arrives.
+ * Whether the info box covers the lower part of the canvas below `md`, so
+ * the legend under it is hidden: only where the canvas is given a sheet, and
+ * only while a selection shows it.
  */
-export function aimedBox(
-  mounted: ShownBox | null,
-  shownBefore: boolean,
-): ShownBox {
-  return shownBefore && mounted !== null ? mounted : SHEET_AT_CAP;
+export function sheetOpen(
+  sheetGiven: boolean,
+  selection: string | null,
+): boolean {
+  return sheetGiven && detailPanelShown(selection);
+}
+
+/**
+ * The box a camera move on selection `target` aims above. With no sheet
+ * given, none, so nothing pans for it. When the mounted box already shows
+ * `target`, the box as it is measured. Otherwise the sheet at its cap: the
+ * box still shows the last selection's detail, or none, and grows once
+ * `target`'s detail arrives.
+ */
+export function aimedBox(aim: {
+  readonly mounted: ShownBox | null;
+  readonly shown: string | null;
+  readonly target: string | null;
+  readonly sheetGiven: boolean;
+}): ShownBox | null {
+  if (!aim.sheetGiven) return null;
+  return aim.shown === aim.target && aim.mounted !== null
+    ? aim.mounted
+    : SHEET_AT_CAP;
 }
 
 /**

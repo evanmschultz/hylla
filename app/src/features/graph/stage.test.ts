@@ -21,6 +21,7 @@ import {
   type StepItem,
   sheetCheck,
   sheetCheckDelay,
+  sheetOpen,
   sheetPan,
   sheetUserMoved,
   sheetViewFor,
@@ -631,7 +632,12 @@ describe("one camera move on a phone selection, with no added wait", () => {
   });
 
   it("aims a first tap above the sheet's cap: one pan, at once", () => {
-    const box = aimedBox(loading, false);
+    const box = aimedBox({
+      mounted: loading,
+      shown: null,
+      target: "X",
+      sheetGiven: true,
+    });
     expect(box).toEqual(SHEET_AT_CAP);
     const view = sheetViewFor(canvas, viewport, box, true);
     expect(view).not.toBeNull();
@@ -642,13 +648,39 @@ describe("one camera move on a phone selection, with no added wait", () => {
     expect(sheetCheckDelay(1_000, 0)).toBe(0);
   });
 
-  it("aims a later tap above the sheet as it is mounted", () => {
-    expect(aimedBox(loading, true)).toEqual(loading);
-    expect(aimedBox(null, true)).toEqual(SHEET_AT_CAP);
+  it("aims a new selection above the sheet's cap while the last one's short box shows", () => {
+    // The box still shows A's detail; B's may be taller.
+    expect(
+      aimedBox({ mounted: loading, shown: "A", target: "B", sheetGiven: true }),
+    ).toEqual(SHEET_AT_CAP);
+  });
+
+  it("aims the same selection, checked again, above the box as it is measured", () => {
+    expect(
+      aimedBox({ mounted: loading, shown: "X", target: "X", sheetGiven: true }),
+    ).toEqual(loading);
+    expect(
+      aimedBox({ mounted: null, shown: "X", target: "X", sheetGiven: true }),
+    ).toEqual(SHEET_AT_CAP);
+  });
+
+  it("aims at no box when the canvas has no sheet", () => {
+    // The comparison preview mounts the canvas with no info box.
+    expect(
+      aimedBox({ mounted: null, shown: null, target: "X", sheetGiven: false }),
+    ).toBeNull();
+    expect(
+      aimedBox({ mounted: null, shown: "X", target: "X", sheetGiven: false }),
+    ).toBeNull();
   });
 
   it("aims a first search pick above the sheet's cap", () => {
-    const view = sheetViewFor(canvas, viewport, aimedBox(null, false), true);
+    const view = sheetViewFor(
+      canvas,
+      viewport,
+      aimedBox({ mounted: null, shown: null, target: "X", sheetGiven: true }),
+      true,
+    );
     expect(focusTarget(canvas, view)).toEqual({
       x: canvas.width / 2,
       y: capTarget,
@@ -706,5 +738,12 @@ describe("the node's info box is shown", () => {
   it("for every selection, and never without one", () => {
     expect(detailPanelShown("X")).toBe(true);
     expect(detailPanelShown(null)).toBe(false);
+  });
+
+  it("as a sheet over the legend only where the canvas has a sheet", () => {
+    expect(sheetOpen(true, "X")).toBe(true);
+    expect(sheetOpen(true, null)).toBe(false);
+    // The comparison preview has no sheet, so its legend stays.
+    expect(sheetOpen(false, "X")).toBe(false);
   });
 });
