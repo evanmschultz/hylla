@@ -993,6 +993,27 @@ impl Shared {
             .then(|| Hold::with_detail(reason, active.detail()))
     }
 
+    /// The hold on queued run `id` when it is a run on a Tauri crate and a job of
+    /// [`operator_job::GATE_JOBS`] waits, runs or keeps its hold, with
+    /// [`operator_job::TAURI_WAITS_FOR_GATE`]: its test apps and the job's would share ids. A hold
+    /// its limit lifted holds no Tauri run either. Asked after [`Shared::operator_hold`], which
+    /// brings the job's phase up to date.
+    pub(super) fn tauri_hold(&self, inner: &Inner, id: RunId) -> Option<Hold> {
+        let tauri = inner
+            .admitted
+            .get(&id)
+            .is_some_and(|queued| queued.admitted.tauri);
+        let active = inner.operator.as_ref()?;
+        let gate = operator_job::GATE_JOBS.contains(&active.job.as_str());
+        if !tauri || !gate || active.phase.lifted_at_limit() {
+            return None;
+        }
+        Some(Hold::with_detail(
+            operator_job::TAURI_WAITS_FOR_GATE,
+            active.detail(),
+        ))
+    }
+
     /// Lifts the hold on ordinary admission of a kept hold, or of a job live past its
     /// `max_secs`, once its limit has passed at unix second `now`, and audits that once with what
     /// the hold still waited on and what the service reads now. Nothing is signalled and nothing

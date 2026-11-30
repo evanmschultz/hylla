@@ -116,7 +116,10 @@
 //! and audit as a run. A strict job starts once no ordinary run is live, and while it waits to
 //! start, runs, or its marker still stands, every session's admission is held with one fixed
 //! reason. A beside job starts with ordinary runs live, and holds their admission, with another
-//! fixed reason, only while its marker stands. A second job is refused, never queued.
+//! fixed reason, only while its marker stands. While the gate's job waits, runs or keeps its hold,
+//! a run on a Tauri crate at the queue's head is held with one more fixed reason, since its test
+//! apps would share ids with the gate's, and the first queued run behind it that is no Tauri run
+//! goes ahead of it. A second job is refused, never queued.
 //!
 //! Slots, the facts a submit check reads, the runner and the process table the console reads are
 //! traits, so tests drive the whole service with stand-ins and no real job starts.
@@ -2202,6 +2205,24 @@ impl Inner {
         Some(id)
     }
 
+    /// Moves the first queued run that is no run on a Tauri crate to the head, ahead of the Tauri
+    /// runs before it. False when every queued run is one. The generation moves, so a head read
+    /// under way starts nothing.
+    fn promote_past_tauri(&mut self) -> bool {
+        let tauri = |id: &RunId| self.admitted.get(id).is_some_and(|q| q.admitted.tauri);
+        let Some(at) = self.queue.iter().position(|id| !tauri(id)) else {
+            return false;
+        };
+        if at == 0 {
+            return false;
+        }
+        if let Some(id) = self.queue.remove(at) {
+            self.queue.push_front(id);
+        }
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+
     /// Takes run `id` out of the queue wherever it stands, with what its submit admitted. False
     /// when it is not queued. The generation moves, so a head read under way for it starts
     /// nothing.
@@ -2861,6 +2882,12 @@ impl Shared {
             return Head::Next;
         }
         if self.head_held_at(inner, id, now) {
+            // Only the gate's job holds a Tauri run alone, so a run behind it that is no Tauri
+            // run goes first rather than wait the whole job out.
+            let tauri = inner.hold.as_deref() == Some(super::operator_job::TAURI_WAITS_FOR_GATE);
+            if tauri && inner.promote_past_tauri() {
+                return Head::Next;
+            }
             return Head::Idle;
         }
         let Some(queued) = inner.admitted.get(&id).cloned() else {
@@ -2875,9 +2902,9 @@ impl Shared {
         }))
     }
 
-    /// Whether an operator job or the slots' hold keeps head `id` waiting. The job's hold is asked
-    /// first, so its text is the one shown when both hold. A hold check that panics stops the
-    /// scheduler, which holds the head too.
+    /// Whether an operator job, the gate's job for a Tauri run, or the slots' hold keeps head `id`
+    /// waiting. The job's hold is asked first, so its text is the one shown when both hold. A hold
+    /// check that panics stops the scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
         self.head_held_at(inner, id, unix_now())
     }
@@ -2885,6 +2912,10 @@ impl Shared {
     /// [`Shared::head_held`] at unix second `now`, which the slots' wait is measured on.
     fn head_held_at(&self, inner: &mut Inner, id: RunId, now: u64) -> bool {
         if let Some(hold) = self.operator_hold(inner) {
+            self.set_hold(inner, id, hold);
+            return true;
+        }
+        if let Some(hold) = self.tauri_hold(inner, id) {
             self.set_hold(inner, id, hold);
             return true;
         }

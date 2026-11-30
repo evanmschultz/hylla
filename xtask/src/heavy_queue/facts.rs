@@ -55,7 +55,9 @@
 //! user as the service. A writer with that user's rights can register any folder as a worktree,
 //! and so as a lane, or unregister one; no folder counts without git metadata that names it.
 //!
-//! The run: the reader names its one working directory, the canonical checkout, and its one
+//! The run: the reader names its one working directory, the canonical checkout or, for a
+//! `playwright` or `knip` run, its `app` folder, or for a `vitest` run, the `app` or `mobile`
+//! folder it names ([`run_cwd`]), and its one
 //! environment ([`JobEnv`]): the allow-listed keys of the service's env, `PATH` from config, an
 //! owned `CARGO_HOME` and `HOME` under the service's `state_dir`, and `CARGO_NET_OFFLINE=true`.
 //! Everything below is read against exactly that directory and that environment, and the service
@@ -216,8 +218,9 @@ use std::sync::Arc;
 
 use super::config::{Config, RunEnv};
 use super::request::{
-    BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, OPERATOR_ENV, Request, RunHome,
-    UNREADABLE_ENTRY_MAX, cut_to, own_build_folder, toml_jobs,
+    AppProgram, BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, OPERATOR_ENV,
+    Request, RunHome, UNREADABLE_ENTRY_MAX, app_program_bin, cut_to, own_build_folder, run_cwd,
+    toml_jobs,
 };
 use super::service::{FactsReader, effective_uid};
 use crate::tauri_crates::{TAURI_MANIFESTS, sibling_target_dir};
@@ -537,11 +540,16 @@ impl GitFactsReader {
         // The checkout's own files are read only once git names it a worktree: a folder the
         // request names authorizes no read by itself.
         let authorized = ours.filter(|root| worktrees.contains(root));
-        // A cargo run starts in the checkout itself; the argv check refuses every other program.
+        // The run starts where the argv check says it does: the checkout itself, or a folder of it.
         let mut job = match ours {
             None => Err(NO_WORKTREE.to_string()),
-            Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env))
-                .map_err(|why| outside(&mut unreadable, why)),
+            Some(root) => fresh_job(JobEnv::new(
+                config,
+                request,
+                run_cwd(root, &request.argv),
+                &service_env,
+            ))
+            .map_err(|why| outside(&mut unreadable, why)),
         };
         let (gate_marked, build_folder, build_folder_is_dir, tauri_crates, config_jobs) =
             match authorized {
@@ -592,6 +600,14 @@ impl GitFactsReader {
                     }
                 }
             };
+        // Only a playwright, knip or vitest run starts the checkout's own program, so only it
+        // looks for one, and only for the file its words name.
+        let playwright = match (authorized, app_program_bin(&request.argv)) {
+            (Some(root), Some(bin)) => {
+                app_program(Root::checkout(root).held_by(own_held.as_deref()), root, bin)
+            }
+            _ => Err(APP_PROGRAM_UNREAD.to_string()),
+        };
         // Last, after every run input was read from the retained handle: the folder that handle
         // holds must still stand at the checkout's canonical path, and still be what its name there
         // names.
@@ -625,6 +641,7 @@ impl GitFactsReader {
             identity_unreadable,
             service_env,
             job,
+            playwright,
             bound,
             holder_unproven,
             dependency_inputs: match (self.job, config.run_env) {
@@ -638,6 +655,44 @@ impl GitFactsReader {
             },
         }
     }
+}
+
+/// What [`Facts::playwright`] holds when nothing was looked for: the request is no `playwright`,
+/// `knip` or `vitest` run of a checkout git names.
+const APP_PROGRAM_UNREAD: &str = "the checkout's own program was not read";
+
+/// The checkout's own `bin` ([`app_program_bin`]) with the canonical path it reaches, or why it
+/// may not run. The folder `bin` lies in (`app` or `mobile`), where the run starts, must be a
+/// real folder of the checkout, not a link. The program is walked
+/// to from the held checkout as a config file is: a link on the way or at its name is followed
+/// name by name only while it stays inside the checkout, and one that leads out gets the fixed
+/// refusal. What it reaches must be a regular file with one name and an execute bit, and the path
+/// the system holds for the opened file, inside the checkout, is the path the run starts. A
+/// reason names only paths inside the checkout. Only that file is proven: what it loads (a pnpm
+/// shim's `NODE_PATH`, the `node` it finds on `PATH`) is not, and the folder is checked when the
+/// facts are read, not again at the spawn.
+fn app_program(checkout: Root<'_>, root: &Path, bin: &'static str) -> Result<AppProgram, String> {
+    let folder = bin.split_once('/').map_or(bin, |(folder, _)| folder);
+    match kind_inside(&root.join(folder), checkout) {
+        Ok(Some(Kind::Folder)) => {}
+        Ok(Some(Kind::Link)) => return Err(format!("{folder} in the checkout is a link")),
+        Ok(None) => return Err(format!("{folder} in the checkout is missing")),
+        Ok(Some(_)) => return Err(format!("{folder} in the checkout is not a folder")),
+        Err(_) => return Err(format!("{folder} in the checkout cannot be read")),
+    }
+    let cannot = |e: io::Error| match e.kind() {
+        ErrorKind::NotFound => format!("{bin} in the checkout is missing"),
+        _ => format!("{bin} in the checkout cannot be run ({e})"),
+    };
+    let dir = resolved(checkout).map_err(cannot)?;
+    let file = open_inside(&root.join(bin), checkout, &dir, WALK_HANDLES_MAX).map_err(cannot)?;
+    one_regular_name(&file).map_err(cannot)?;
+    confine(&file, checkout, &dir).map_err(cannot)?;
+    if file.metadata().map_err(cannot)?.mode() & 0o111 == 0 {
+        return Err(format!("{bin} in the checkout is not executable"));
+    }
+    let path = opened_path(&file).map_err(cannot)?;
+    Ok(AppProgram { bin, path })
 }
 
 /// Keeps `why`, which names a path outside the checkout, for the operator alone, and gives what
@@ -3048,7 +3103,10 @@ mod tests {
 
     use super::*;
     use crate::heavy_queue::config::tests::GOOD;
-    use crate::heavy_queue::request::{self, Admitted, Denied, JOBS_ENV, UNREADABLE_FACTS};
+    use crate::heavy_queue::request::{
+        self, APP_DIR, Admitted, Denied, JOBS_ENV, KNIP_BIN, MOBILE_DIR, PLAYWRIGHT_BIN,
+        UNREADABLE_FACTS, VITEST_BINS, VITEST_NO_ONLY, VITEST_WORKERS_ENV,
+    };
 
     /// The one denial a job gets that passes every other check.
     fn unqualified() -> String {
@@ -7058,5 +7116,463 @@ mod tests {
         }
         fs::write(&sibling, "").unwrap();
         assert_eq!(tauri_state(&t.read("ada", &ada), APP), unfit);
+    }
+
+    /// ada's lane with its own `playwright` program as pnpm writes it: an executable regular file.
+    fn playwright_lane(t: &mut Tree) -> PathBuf {
+        let ada = t.lane("ada");
+        let bin = ada.join(PLAYWRIGHT_BIN);
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "#!/bin/sh\n").unwrap();
+        set_mode(&bin, 0o755);
+        ada
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn playwright_request(lane: &Path) -> Request {
+        Request {
+            argv: ["playwright", "test", "--grep", "drag"]
+                .map(String::from)
+                .to_vec(),
+            ..request_for("ada", lane)
+        }
+    }
+
+    fn read_playwright(t: &Tree, lane: &Path) -> Result<PathBuf, String> {
+        let found = t
+            .reader()
+            .read(&t.config, &playwright_request(lane))
+            .playwright?;
+        assert_eq!(found.bin, PLAYWRIGHT_BIN);
+        Ok(found.path)
+    }
+
+    /// The fixed refusal of a playwright program a link leads out of the checkout to.
+    fn playwright_outside() -> Result<PathBuf, String> {
+        Err(format!(
+            "{PLAYWRIGHT_BIN} in the checkout cannot be run (it resolves outside the checkout, the \
+             only folder it is read from)"
+        ))
+    }
+
+    #[test]
+    fn a_lanes_own_playwright_is_read_and_admitted_in_app_with_the_services_workers() {
+        let mut t = tree();
+        let ada = playwright_lane(&mut t);
+        let request = playwright_request(&ada);
+        let mut facts = t.reader().read(&t.config, &request);
+        assert_eq!(
+            facts.playwright,
+            Ok(AppProgram {
+                bin: PLAYWRIGHT_BIN,
+                path: ada.join(PLAYWRIGHT_BIN)
+            })
+        );
+        assert_eq!(facts.job.as_ref().unwrap().cwd, ada.join(APP_DIR));
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        let denied = request::check(&t.config, &request, &facts).unwrap_err();
+        assert_eq!(denied.reason, unqualified());
+        facts.dependency_inputs = Ok(());
+        let admitted = request::check(&t.config, &request, &facts).unwrap();
+        assert_eq!(admitted.program, ada.join(PLAYWRIGHT_BIN));
+        assert_eq!(admitted.cwd, ada.join(APP_DIR));
+        assert_eq!(admitted.env[request::PLAYWRIGHT_WORKERS_ENV], "4");
+    }
+
+    #[test]
+    fn a_playwright_link_that_stays_inside_the_checkout_runs_its_target() {
+        let mut t = tree();
+        let ada = playwright_lane(&mut t);
+        let bin = ada.join(PLAYWRIGHT_BIN);
+        let cli = ada.join("app/node_modules/@playwright/test/cli.js");
+        fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        fs::rename(&bin, &cli).unwrap();
+        std::os::unix::fs::symlink("../@playwright/test/cli.js", &bin).unwrap();
+        assert_eq!(read_playwright(&t, &ada), Ok(cli));
+    }
+
+    #[test]
+    fn a_playwright_link_out_of_the_checkout_is_refused_alike_whatever_lies_outside() {
+        let mut t = tree();
+        let ada = playwright_lane(&mut t);
+        let bin = ada.join(PLAYWRIGHT_BIN);
+        fs::remove_file(&bin).unwrap();
+        let outside = t.root.join("outside-playwright");
+        std::os::unix::fs::symlink(&outside, &bin).unwrap();
+        assert_eq!(read_playwright(&t, &ada), playwright_outside(), "absent");
+        fs::write(&outside, "#!/bin/sh\n").unwrap();
+        set_mode(&outside, 0o755);
+        assert_eq!(read_playwright(&t, &ada), playwright_outside(), "present");
+        fs::remove_file(&bin).unwrap();
+        std::os::unix::fs::symlink("../../../../../outside-playwright", &bin).unwrap();
+        assert_eq!(read_playwright(&t, &ada), playwright_outside(), "relative");
+
+        // The requester hears the refusal, and no path outside the checkout.
+        let request = playwright_request(&ada);
+        let mut facts = t.reader().read(&t.config, &request);
+        facts.dependency_inputs = Ok(());
+        let denied = request::check(&t.config, &request, &facts).unwrap_err();
+        assert!(
+            denied.reason.starts_with("playwright cannot start: "),
+            "{denied:?}"
+        );
+        assert!(
+            !denied.reason.contains(&t.root.display().to_string()),
+            "{denied:?}"
+        );
+    }
+
+    #[test]
+    fn a_node_modules_folder_linked_out_of_the_checkout_reads_no_playwright() {
+        let mut t = tree();
+        let ada = playwright_lane(&mut t);
+        let modules = ada.join("app/node_modules");
+        let outside = t.root.join("outside-modules");
+        fs::rename(&modules, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &modules).unwrap();
+        assert_eq!(read_playwright(&t, &ada), playwright_outside());
+    }
+
+    #[test]
+    fn an_app_folder_that_is_a_link_or_missing_reads_no_playwright() {
+        let mut t = tree();
+        let ada = playwright_lane(&mut t);
+        fs::rename(ada.join(APP_DIR), ada.join("moved")).unwrap();
+        std::os::unix::fs::symlink("moved", ada.join(APP_DIR)).unwrap();
+        assert_eq!(
+            read_playwright(&t, &ada),
+            Err(format!("{APP_DIR} in the checkout is a link"))
+        );
+        fs::remove_file(ada.join(APP_DIR)).unwrap();
+        assert_eq!(
+            read_playwright(&t, &ada),
+            Err(format!("{APP_DIR} in the checkout is missing"))
+        );
+    }
+
+    #[test]
+    fn a_playwright_not_executable_hard_linked_missing_or_a_folder_is_refused() {
+        let mut t = tree();
+        let ada = playwright_lane(&mut t);
+        let bin = ada.join(PLAYWRIGHT_BIN);
+        set_mode(&bin, 0o644);
+        assert_eq!(
+            read_playwright(&t, &ada),
+            Err(format!(
+                "{PLAYWRIGHT_BIN} in the checkout is not executable"
+            ))
+        );
+        set_mode(&bin, 0o755);
+        let second = t.root.join("second-name");
+        fs::hard_link(&bin, &second).unwrap();
+        let why = read_playwright(&t, &ada).unwrap_err();
+        assert!(why.contains("more than one link"), "{why}");
+        fs::remove_file(&second).unwrap();
+        fs::remove_file(&bin).unwrap();
+        assert_eq!(
+            read_playwright(&t, &ada),
+            Err(format!("{PLAYWRIGHT_BIN} in the checkout is missing"))
+        );
+        fs::create_dir(&bin).unwrap();
+        let why = read_playwright(&t, &ada).unwrap_err();
+        assert!(why.contains("not a regular file"), "{why}");
+    }
+
+    #[test]
+    fn only_a_playwright_or_knip_request_looks_for_the_program() {
+        let mut t = tree();
+        let ada = playwright_lane(&mut t);
+        knip_in(&ada);
+        let facts = t.read("ada", &ada);
+        assert_eq!(facts.playwright, Err(APP_PROGRAM_UNREAD.to_string()));
+        assert_eq!(
+            facts.job.unwrap().cwd,
+            ada,
+            "a cargo run starts in the checkout"
+        );
+    }
+
+    /// Puts an executable `knip` program, as pnpm writes it, into `lane`'s `app`.
+    fn knip_in(lane: &Path) {
+        let bin = lane.join(KNIP_BIN);
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "#!/bin/sh\n").unwrap();
+        set_mode(&bin, 0o755);
+    }
+
+    fn knip_request(lane: &Path, argv: &[&str]) -> Request {
+        Request {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            ..request_for("ada", lane)
+        }
+    }
+
+    fn read_knip(t: &Tree, lane: &Path) -> Result<AppProgram, String> {
+        t.reader()
+            .read(&t.config, &knip_request(lane, &["knip"]))
+            .playwright
+    }
+
+    #[test]
+    fn a_lanes_own_knip_is_read_and_admitted_bare_in_app() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        knip_in(&ada);
+        let request = knip_request(&ada, &["knip"]);
+        let mut facts = t.reader().read(&t.config, &request);
+        assert_eq!(
+            facts.playwright,
+            Ok(AppProgram {
+                bin: KNIP_BIN,
+                path: ada.join(KNIP_BIN)
+            })
+        );
+        assert_eq!(facts.job.as_ref().unwrap().cwd, ada.join(APP_DIR));
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        facts.dependency_inputs = Ok(());
+        let admitted = request::check(&t.config, &request, &facts).unwrap();
+        assert_eq!(admitted.program, ada.join(KNIP_BIN));
+        assert!(admitted.args.is_empty(), "{:?}", admitted.args);
+        assert_eq!(admitted.cwd, ada.join(APP_DIR));
+        assert!(!admitted.env.contains_key(request::PLAYWRIGHT_WORKERS_ENV));
+        assert!(!admitted.program.starts_with(&t.config.node_bin));
+    }
+
+    #[test]
+    fn a_knip_request_reads_knip_alone_and_a_lane_without_it_is_refused() {
+        let mut t = tree();
+        // The lane holds playwright but no knip: a knip request never runs playwright.
+        let ada = playwright_lane(&mut t);
+        assert_eq!(
+            read_knip(&t, &ada),
+            Err(format!("{KNIP_BIN} in the checkout is missing"))
+        );
+        knip_in(&ada);
+        assert_eq!(read_knip(&t, &ada).map(|found| found.bin), Ok(KNIP_BIN));
+        set_mode(&ada.join(KNIP_BIN), 0o644);
+        assert_eq!(
+            read_knip(&t, &ada),
+            Err(format!("{KNIP_BIN} in the checkout is not executable"))
+        );
+    }
+
+    #[test]
+    fn a_knip_link_out_of_the_checkout_is_refused_and_one_inside_runs_its_target() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        knip_in(&ada);
+        let bin = ada.join(KNIP_BIN);
+        let cli = ada.join("app/node_modules/knip/bin/knip.js");
+        fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        fs::rename(&bin, &cli).unwrap();
+        std::os::unix::fs::symlink("../knip/bin/knip.js", &bin).unwrap();
+        assert_eq!(read_knip(&t, &ada).map(|found| found.path), Ok(cli));
+
+        fs::remove_file(&bin).unwrap();
+        let outside = t.root.join("outside-knip");
+        fs::write(&outside, "#!/bin/sh\n").unwrap();
+        set_mode(&outside, 0o755);
+        std::os::unix::fs::symlink(&outside, &bin).unwrap();
+        let outside_refusal = Err(format!(
+            "{KNIP_BIN} in the checkout cannot be run (it resolves outside the checkout, the only \
+             folder it is read from)"
+        ));
+        assert_eq!(read_knip(&t, &ada), outside_refusal);
+
+        // The requester hears the refusal, and no path outside the checkout.
+        let request = knip_request(&ada, &["knip"]);
+        let mut facts = t.reader().read(&t.config, &request);
+        facts.dependency_inputs = Ok(());
+        let denied = request::check(&t.config, &request, &facts).unwrap_err();
+        assert!(
+            denied.reason.starts_with("knip cannot start: "),
+            "{denied:?}"
+        );
+        assert!(
+            !denied.reason.contains(&t.root.display().to_string()),
+            "{denied:?}"
+        );
+    }
+
+    #[test]
+    fn knip_with_an_argument_is_refused_though_the_lanes_program_is_read() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        knip_in(&ada);
+        for argv in [
+            &["knip", "--fix"][..],
+            &["knip", "--config", "x.json"],
+            &["knip", "src"],
+        ] {
+            let request = knip_request(&ada, argv);
+            let mut facts = t.reader().read(&t.config, &request);
+            assert!(facts.playwright.is_ok(), "{argv:?}: {:?}", facts.playwright);
+            facts.dependency_inputs = Ok(());
+            let denied = request::check(&t.config, &request, &facts).unwrap_err();
+            assert!(
+                denied.reason.contains("no arguments"),
+                "{argv:?}: {denied:?}"
+            );
+        }
+    }
+
+    /// Puts an executable `vitest` program, as pnpm writes it, into `lane`'s `dir`, and gives
+    /// its [`VITEST_BINS`] file.
+    fn vitest_in(lane: &Path, dir: &str) -> &'static str {
+        let (_, bin) = *VITEST_BINS.iter().find(|(d, _)| *d == dir).unwrap();
+        let path = lane.join(bin);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        set_mode(&path, 0o755);
+        bin
+    }
+
+    fn vitest_request(lane: &Path, dir: &str) -> Request {
+        knip_request(
+            lane,
+            &["vitest", dir, "run", "src/a.test.ts", "--shard", "1/2"],
+        )
+    }
+
+    fn read_vitest(t: &Tree, lane: &Path, dir: &str) -> Result<AppProgram, String> {
+        t.reader()
+            .read(&t.config, &vitest_request(lane, dir))
+            .playwright
+    }
+
+    #[test]
+    fn a_lanes_own_vitest_is_read_and_admitted_in_its_folder_with_the_services_workers() {
+        for dir in [APP_DIR, MOBILE_DIR] {
+            let mut t = tree();
+            let ada = t.lane("ada");
+            let bin = vitest_in(&ada, dir);
+            let request = vitest_request(&ada, dir);
+            let mut facts = t.reader().read(&t.config, &request);
+            assert_eq!(
+                facts.playwright,
+                Ok(AppProgram {
+                    bin,
+                    path: ada.join(bin)
+                })
+            );
+            assert_eq!(facts.job.as_ref().unwrap().cwd, ada.join(dir));
+            assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+            let denied = request::check(&t.config, &request, &facts).unwrap_err();
+            assert_eq!(denied.reason, unqualified());
+            facts.dependency_inputs = Ok(());
+            let admitted = request::check(&t.config, &request, &facts).unwrap();
+            assert_eq!(admitted.program, ada.join(bin));
+            assert_eq!(admitted.cwd, ada.join(dir));
+            assert_eq!(admitted.args.first().map(String::as_str), Some("run"));
+            assert_eq!(
+                admitted.args.last().map(String::as_str),
+                Some(VITEST_NO_ONLY)
+            );
+            assert_eq!(admitted.env[VITEST_WORKERS_ENV], "4");
+            assert!(!admitted.env.contains_key(request::PLAYWRIGHT_WORKERS_ENV));
+            assert!(!admitted.program.starts_with(&t.config.node_bin));
+        }
+    }
+
+    #[test]
+    fn a_vitest_request_reads_its_own_folders_program_alone() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let app_bin = vitest_in(&ada, APP_DIR);
+        // A mobile run never starts app's vitest: with no mobile folder, or none of its own.
+        assert_eq!(
+            read_vitest(&t, &ada, MOBILE_DIR),
+            Err(format!("{MOBILE_DIR} in the checkout is missing"))
+        );
+        fs::create_dir(ada.join(MOBILE_DIR)).unwrap();
+        let (_, mobile_bin) = VITEST_BINS[1];
+        assert_eq!(
+            read_vitest(&t, &ada, MOBILE_DIR),
+            Err(format!("{mobile_bin} in the checkout is missing"))
+        );
+        assert_eq!(
+            read_vitest(&t, &ada, APP_DIR).map(|found| found.bin),
+            Ok(app_bin)
+        );
+        vitest_in(&ada, MOBILE_DIR);
+        assert_eq!(
+            read_vitest(&t, &ada, MOBILE_DIR).map(|found| found.bin),
+            Ok(mobile_bin)
+        );
+        set_mode(&ada.join(mobile_bin), 0o644);
+        assert_eq!(
+            read_vitest(&t, &ada, MOBILE_DIR),
+            Err(format!("{mobile_bin} in the checkout is not executable"))
+        );
+        // A mobile folder that is a link reads nothing, even one that stays inside the checkout.
+        fs::rename(ada.join(MOBILE_DIR), ada.join("moved")).unwrap();
+        std::os::unix::fs::symlink("moved", ada.join(MOBILE_DIR)).unwrap();
+        assert_eq!(
+            read_vitest(&t, &ada, MOBILE_DIR),
+            Err(format!("{MOBILE_DIR} in the checkout is a link"))
+        );
+    }
+
+    #[test]
+    fn a_vitest_link_out_of_the_checkout_is_refused_and_names_no_outside_path() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bin = vitest_in(&ada, MOBILE_DIR);
+        let path = ada.join(bin);
+        fs::remove_file(&path).unwrap();
+        let outside = t.root.join("outside-vitest");
+        fs::write(&outside, "#!/bin/sh\n").unwrap();
+        set_mode(&outside, 0o755);
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert_eq!(
+            read_vitest(&t, &ada, MOBILE_DIR),
+            Err(format!(
+                "{bin} in the checkout cannot be run (it resolves outside the checkout, the only \
+                 folder it is read from)"
+            ))
+        );
+        let request = vitest_request(&ada, MOBILE_DIR);
+        let mut facts = t.reader().read(&t.config, &request);
+        facts.dependency_inputs = Ok(());
+        let denied = request::check(&t.config, &request, &facts).unwrap_err();
+        assert!(
+            denied.reason.starts_with("vitest cannot start: "),
+            "{denied:?}"
+        );
+        assert!(
+            !denied.reason.contains(&t.root.display().to_string()),
+            "{denied:?}"
+        );
+    }
+
+    #[test]
+    fn a_vitest_request_without_its_exact_folder_reads_no_program_and_is_refused() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        vitest_in(&ada, APP_DIR);
+        for argv in [
+            &["vitest"][..],
+            &["vitest", "run"],
+            &["vitest", "app/", "run"],
+        ] {
+            let request = knip_request(&ada, argv);
+            let mut facts = t.reader().read(&t.config, &request);
+            assert_eq!(
+                facts.playwright,
+                Err(APP_PROGRAM_UNREAD.to_string()),
+                "{argv:?}"
+            );
+            assert_eq!(facts.job.as_ref().unwrap().cwd, ada, "{argv:?}");
+            facts.dependency_inputs = Ok(());
+            let denied = request::check(&t.config, &request, &facts).unwrap_err();
+            assert!(
+                denied.reason.starts_with("vitest folder "),
+                "{argv:?}: {denied:?}"
+            );
+        }
     }
 }
