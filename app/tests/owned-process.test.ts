@@ -142,6 +142,15 @@ it("refuses a TERM wait that is not a whole number of ms", () => {
   ).toThrow("stopWaitMs must be a whole number");
 });
 
+it("refuses a TERM wait longer than a Node timer holds", () => {
+  // Node would run a timer this long after 1 ms; nothing is started.
+  for (const stopWaitMs of [2_147_483_647, 2_147_483_648]) {
+    expect(() =>
+      spawnOwned(process.execPath, ["-e", ""], {}, { stopWaitMs }),
+    ).toThrow("stopWaitMs must be a whole number of ms from 0 to 2147481647");
+  }
+});
+
 it("reports the command's own exit, and ends what it left running in its group", async () => {
   // The grandchild keeps the observed pipes and would live 20 s.
   const run = start(
@@ -275,6 +284,25 @@ it("a wrapper that dies is a reported leak, and nothing signals its command", as
   await expect(
     withinBound(run.ended, 10_000, "the command's own end"),
   ).rejects.toThrow(/without reporting the command's end/);
+});
+
+it("a report line cut off by a dying wrapper names the wrapper's end, not a JSON error", async () => {
+  const run = start(
+    process.execPath,
+    ["-e", ""],
+    { stdio: "ignore" },
+    { wrapper: path.join(FIXTURES, "cut-report.mjs") },
+  );
+  const failure = await run.ended.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure).not.toBeInstanceOf(SyntaxError);
+  expect(String(failure)).toContain(
+    "its wrapper ended 9/null without reporting the command's end",
+  );
+  expect(String(failure)).toContain('unreadable report "{\\"ended\\":{\\"co"');
 });
 
 it("refuses to stop what spawnOwned did not start", async () => {

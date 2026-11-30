@@ -18,6 +18,11 @@ export const NESTED_PLAYWRIGHT_STOP_WAIT_MS = 15_000;
 const OWNED_CHILD_DEFAULT_STOP_WAIT_MS = 3_000;
 /** Time past the TERM wait for the KILL and the pipes to close. */
 const STOP_MARGIN_MS = 2_000;
+/**
+ * The longest TERM wait: Node runs a timer longer than 2147483647 ms after
+ * 1 ms, and the stop bound adds the margin to the wait.
+ */
+const MAX_STOP_WAIT_MS = 2_147_483_647 - STOP_MARGIN_MS;
 
 /** The wrapper's exit when it started nothing: no stop pipe, or no group of its own. */
 export const OWNED_CHILD_SETUP_FAILED = 70;
@@ -104,10 +109,12 @@ export function spawnOwned(
 ): OwnedProcess {
   if (
     stopWaitMs !== undefined &&
-    (!Number.isSafeInteger(stopWaitMs) || stopWaitMs < 0)
+    (!Number.isSafeInteger(stopWaitMs) ||
+      stopWaitMs < 0 ||
+      stopWaitMs > MAX_STOP_WAIT_MS)
   )
     throw new Error(
-      `stopWaitMs must be a whole number of ms, not ${stopWaitMs}`,
+      `stopWaitMs must be a whole number of ms from 0 to ${MAX_STOP_WAIT_MS}, not ${stopWaitMs}`,
     );
   const { stdio = "pipe", ...rest } = options;
   const three = typeof stdio === "string" ? [stdio, stdio, stdio] : stdio;
@@ -143,17 +150,25 @@ export function spawnOwned(
   });
   const ended = gone.then((): OwnedEnd => {
     if (spawnError) throw spawnError;
-    const lines = reports
-      .split("\n")
-      .filter((line) => line !== "")
-      .map(
-        (line) => JSON.parse(line) as { ended?: OwnedEnd; refused?: string },
-      );
+    const lines: { ended?: OwnedEnd; refused?: string }[] = [];
+    // A wrapper that dies mid-line leaves a cut line; the wrapper's own end is the cause.
+    const unread: string[] = [];
+    for (const line of reports.split("\n")) {
+      if (line === "") continue;
+      try {
+        lines.push(JSON.parse(line));
+      } catch {
+        unread.push(line);
+      }
+    }
     const end = lines.find((line) => line.ended)?.ended;
     if (end) return end;
     const refused = lines.find((line) => line.refused)?.refused;
+    const cut = unread.length
+      ? `; it left an unreadable report ${JSON.stringify(unread.join("\n"))}`
+      : "";
     throw new Error(
-      `owned child ${label}: ${refused ?? `its wrapper ended ${child.exitCode}/${child.signalCode} without reporting the command's end`}`,
+      `owned child ${label}: ${refused ?? `its wrapper ended ${child.exitCode}/${child.signalCode} without reporting the command's end`}${cut}`,
     );
   });
   // Callers that only stop the child need not read its end.

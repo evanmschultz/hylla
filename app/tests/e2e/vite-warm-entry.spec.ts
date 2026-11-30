@@ -6,6 +6,7 @@ import { createServer, type ViteDevServer } from "vite";
 import { FixtureBoundExpired } from "../fixture-bound";
 import { nestedEnv, nestedRunFailure } from "../nested-runner";
 import {
+  NESTED_PLAYWRIGHT_STOP_WAIT_MS,
   type OwnedProcess,
   spawnOwned,
   stopOwnedProcess,
@@ -285,6 +286,10 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
         env,
         stdio: ["ignore", "pipe", "pipe"],
       },
+      // Its browser runs in a session of its own, which the runner's teardown
+      // ends. The body awaits the runner's end first, so the stop meets a live
+      // runner only in a test that has already failed.
+      { stopWaitMs: NESTED_PLAYWRIGHT_STOP_WAIT_MS },
     );
     runner.child.stdout?.on("data", (bytes) => output.push(String(bytes)));
     runner.child.stderr?.on("data", (bytes) => output.push(String(bytes)));

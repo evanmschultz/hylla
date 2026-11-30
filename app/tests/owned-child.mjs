@@ -3,9 +3,11 @@
  * itself. The test that starts it (`spawnOwned` in `owned-process.ts`) sends
  * no signal. It closes the stop pipe on fd 3, or the command ends by itself;
  * the wrapper then signals only the group it is in (pid 0, which names the
- * sender's own group), which it holds by being its leader: TERM, a bounded
- * wait for the command, then KILL, which ends the wrapper too. So no member of the group outlives
- * its owner by the wrapper's choice.
+ * sender's own group), which it holds by being its leader: TERM, then KILL,
+ * which ends the wrapper too. Between them it waits for the command, up to the
+ * stop wait; a command that has already ended gets no wait, so what it left in
+ * the group gets TERM and then KILL at once. So no member of the group
+ * outlives its owner by the wrapper's choice.
  *
  * Not covered: a member that left the group (a process that starts its own
  * session, as Playwright does for its web servers and browsers), and a wrapper
@@ -92,7 +94,11 @@ function stop() {
   if (was === "running") void endGroup();
 }
 
-/** Ends the group this wrapper leads; reached only after the group check passed. */
+/**
+ * Ends the group this wrapper leads; reached only after the group check passed.
+ * The wait between TERM and KILL is for the command alone: once it has ended,
+ * KILL follows TERM at once.
+ */
 async function endGroup() {
   await reportEnd();
   process.kill(0, "SIGTERM");
@@ -101,7 +107,17 @@ async function endGroup() {
     new Promise((resolve) => setTimeout(resolve, STOP_WAIT_MS)),
   ]);
   await reportEnd();
-  if (!ended) say(`${file} did not end within ${STOP_WAIT_MS}ms of TERM; KILL ends the group`);
+  if (!ended) {
+    say(`${file} did not end within ${STOP_WAIT_MS}ms of TERM; KILL ends the group`);
+    // The KILL ends this process too: the line goes out first, as in leave().
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, REPORT_BOUND_MS);
+      process.stderr.write("", () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      });
+    });
+  }
   process.kill(0, "SIGKILL");
 }
 
