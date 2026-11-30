@@ -319,7 +319,7 @@ pub fn head_hash(repo_root: &Utf8Path) -> Result<String, GitError> {
 
 /// `HEAD`'s [`CommitProvenance`] — hash plus first-parent ordinal — resolved at
 /// a git-repo ingest. Both are load-bearing now: with no explicit
-/// `--release-version`, `build_release_mapping` records the `ordinal` as the
+/// `--release-version`, [`crate::release::build_release_mapping`] records the `ordinal` as the
 /// `GitOrdinal`-scheme `snapshot_versions.version` value and the `hash` as
 /// `git_hash`. An explicit `--release-version` takes precedence, recording a
 /// `SemverBitpack` value and dropping the ordinal (the hash still kept). Shares

@@ -83,8 +83,8 @@ pub fn release_mapping(
 ///
 /// SCHEME-TAGGED `version` ([`ReleaseStamp`]). The recorded release
 /// value is one of two scheme-tagged encodings, chosen by precedence:
-/// - EXPLICIT `--release-version` ⇒ a `SemverBitpack` stamp (the pre-bit-packed
-///   value). An explicit release WINS even on a git repo, so the git ordinal is
+/// - EXPLICIT `--release-version` ⇒ a `SemverBitpack` stamp of the value the
+///   caller has already bit-packed. An explicit release WINS even on a git repo, so the git ordinal is
 ///   NOT recorded — only `git_hash` rides along as raw provenance.
 /// - AUTO-GIT (git provenance present, no explicit release) ⇒ a `GitOrdinal`
 ///   stamp of the HEAD first-parent `ordinal`. The ordinal is a first-class

@@ -6041,7 +6041,7 @@ mod tests {
             .expect("a zero-eligible ingest is never refused");
         assert_eq!(
             summary.nodes_written, 1,
-            "the artifact node is minted even when nothing is eligible (DL-348 item 2)"
+            "the artifact node is minted even when nothing is eligible"
         );
         assert_eq!(
             summary.embedded,

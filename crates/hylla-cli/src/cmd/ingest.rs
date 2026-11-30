@@ -399,7 +399,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // flag must leave the band uncommitted. The packed value, when present,
     // takes precedence as a `SemverBitpack` release stamp; with no
     // `--release-version` a git ingest records a `GitOrdinal` stamp,
-    // resolved in `build_release_mapping`.
+    // resolved in `hylla_ingest::release::build_release_mapping`.
     let release_version = args
         .release_version
         .as_deref()

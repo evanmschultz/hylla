@@ -2105,11 +2105,10 @@ impl HyllaServer {
 
         // Snapshot = auto ingest-count committed band (next band after the
         // artifact's current max; first ingest = committed(1)), the same band
-        // every host takes. This KILLS the raw sub-SCALE band-0
-        // `Snapshot::new(params.version)` a later GDD edit / reconcile sweep
-        // would treat as working-band residue and destroy — a reachable
-        // data-loss path. The caller's `version` is a release identity,
-        // recorded in the mapping below.
+        // every host takes. The caller's `version` is a release identity,
+        // recorded in the mapping below, never the snapshot: a raw sub-SCALE
+        // band-0 snapshot is what a later GDD edit or reconcile sweep treats
+        // as working-band residue and destroys.
         let snapshot = next_committed_snapshot(storage.as_ref(), &artifact).await?;
 
         let repo = Utf8PathBuf::from(params.repo);
