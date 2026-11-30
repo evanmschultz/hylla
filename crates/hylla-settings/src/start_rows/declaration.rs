@@ -33,7 +33,7 @@ const PROFILE_SHAPE: &str = "a start profile is {\"before_text\": ..., \"compone
 
 /// The kind of start row a key or a declaration is for.
 #[derive(Clone, Copy)]
-enum Row {
+pub(super) enum Row {
     Component,
     Profile,
 }
@@ -117,7 +117,7 @@ struct Declaration {
 
 /// The row name `raw` gives, for a row of kind `row`. A key-like name is refused and not
 /// shown.
-fn row_name(row: Row, raw: &str) -> Result<ProfileName, StartRowsError> {
+pub(super) fn row_name(row: Row, raw: &str) -> Result<ProfileName, StartRowsError> {
     if let Some(rule) = key_like(raw) {
         return Err(StartRowsError::KeyLikeName { rule });
     }
@@ -143,12 +143,12 @@ fn not_parsed(row: Row, e: &serde_json::Error) -> StartRowsError {
 }
 
 /// The declaration of `words`, in the shape it is read in.
-fn declared(words: &[StartWord]) -> Json {
+pub(super) fn declared(words: &[StartWord]) -> Json {
     serde_json::json!({ "words": words })
 }
 
 /// The declaration of `profile`, in the shape it is read in.
-fn declared_profile(profile: &StartProfile) -> Json {
+pub(super) fn declared_profile(profile: &StartProfile) -> Json {
     let components = stored_entries(&profile.components);
     let mut declared =
         serde_json::json!({ "before_text": profile.before, "components": components });

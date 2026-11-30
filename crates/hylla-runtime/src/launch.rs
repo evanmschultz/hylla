@@ -192,8 +192,9 @@ pub struct LaunchPreview {
     /// Each component the line's places hold, once each, in line order, with where it was
     /// found.
     pub component_homes: Vec<(ProfileName, RowHome)>,
-    /// The project the launch runs in, by the real path of its root folder; `None` when its
-    /// start folder is in none, and the user's rows alone are read.
+    /// The project the launch runs in, by its key ([`start_scope`]): the real path of its
+    /// repository's common git folder, else of its root folder; `None` when its start folder
+    /// is in none, and the user's rows alone are read.
     pub project: Option<String>,
     /// The project's repository file when the launch read one. No launch reads it until a
     /// trust step for its rows is ruled, so it is `None`.
@@ -1213,9 +1214,11 @@ async fn filled(
 }
 
 /// Where a launch in `start_folder` reads its start rows: the project whose root holds that
-/// folder, keyed by the root's real path, as every per-project setting is, before the user's
-/// own rows. The root is the nearest folder at or above it that holds `.git`, else the folder
-/// itself. A folder that is not there, or whose real path is not UTF-8, is in no project: the
+/// folder, before the user's own rows. The root is the nearest folder at or above it that holds
+/// `.git`, else the folder itself. A git repository is one project for its main checkout and
+/// every linked worktree, so a root holding `.git` is keyed by the real path of the
+/// repository's common git folder (`common_git_folder`); a root outside git is keyed by its
+/// own real path. A folder that is not there, or whose key is not UTF-8, is in no project: the
 /// launch reads the user's rows alone, its preview says so, and a save for its project is
 /// refused ([`LaunchFault::SaveInNoProject`]).
 ///
@@ -1227,10 +1230,46 @@ pub fn start_scope(start_folder: &str) -> StartScope {
     let Ok((root, _)) = hylla_work::new_file::project_root(Path::new(start_folder)) else {
         return StartScope::user();
     };
-    let Some(key) = root.to_str() else {
+    let key = common_git_folder(&root).unwrap_or(root);
+    let Some(key) = key.to_str() else {
         return StartScope::user();
     };
     StartScope::project(key.to_owned(), RepoRows::default())
+}
+
+/// The real path of the common git folder of the repository whose root folder `root` holds
+/// `.git`, read from files alone: `.git` itself when it is a folder; else the folder its
+/// `gitdir:` line names, relative to `root` or absolute, and then the folder that folder's
+/// `commondir` file names, relative to it or absolute, when it has that file. The main
+/// checkout and each linked worktree of one repository give the same folder. `None` when
+/// `root` holds no `.git` or a step does not read (unreadable, malformed, not UTF-8, a
+/// folder that is not there): the caller keys the root by itself, so a launch never fails for
+/// it.
+fn common_git_folder(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    let git = if std::fs::metadata(&dot_git).ok()?.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let named = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+        if named.is_empty() {
+            return None;
+        }
+        root.join(named)
+    };
+    let common = match std::fs::read_to_string(git.join("commondir")) {
+        Ok(text) => {
+            let named = text.trim_end();
+            if named.is_empty() {
+                return None;
+            }
+            git.join(named)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => git,
+        Err(_) => return None,
+    };
+    let real = std::fs::canonicalize(common).ok()?;
+    real.is_dir().then_some(real)
 }
 
 /// The start folder of a new start as text: it must be absolute and UTF-8.
@@ -3927,7 +3966,7 @@ mod tests {
                 "declaration": {"words": [[{"text": "--permission-mode"}], [{"text": "plan"}]]}}]}"#,
         )
         .expect("the repository file");
-        let real = std::fs::canonicalize(&root).expect("the real root");
+        let real = std::fs::canonicalize(root.join(".git")).expect("the real git folder");
         let key = real.to_str().expect("utf8").to_owned();
         let who = |folder: &Path| LaunchWho::Type {
             name: "builder".to_owned(),
@@ -3995,6 +4034,130 @@ mod tests {
         launch_preview(&f.ask(who(&start), None))
             .await
             .expect("a file that is not read stops nothing");
+    }
+
+    /// The key of a launch's start rows in `folder`.
+    fn start_rows_key(folder: &Path) -> Option<String> {
+        start_scope(folder.to_str().expect("utf8"))
+            .project_key()
+            .map(str::to_owned)
+    }
+
+    /// A main checkout and a linked worktree of one repository, made by hand in `temp`: the
+    /// main checkout's `.git` folder, with the worktree's git folder `worktrees/w1` below it,
+    /// and the worktree's `.git` file naming that folder. Returns both roots and the real path
+    /// of the common git folder as text.
+    fn repository_with_a_worktree(temp: &Path) -> (PathBuf, PathBuf, String) {
+        let main = temp.join("main");
+        let admin = main.join(".git/worktrees/w1");
+        std::fs::create_dir_all(&admin).expect("the worktree's git folder");
+        std::fs::write(admin.join("commondir"), "../..\n").expect("its commondir");
+        let lane = temp.join("lane");
+        std::fs::create_dir_all(lane.join("crates/one")).expect("the worktree");
+        std::fs::write(lane.join(".git"), format!("gitdir: {}\n", admin.display()))
+            .expect("the worktree's .git file");
+        let common = std::fs::canonicalize(main.join(".git"))
+            .expect("the real common folder")
+            .to_str()
+            .expect("utf8")
+            .to_owned();
+        (main, lane, common)
+    }
+
+    /// A git repository is one project for its start rows: its main checkout, a linked worktree
+    /// and a folder below the worktree all key it by the real path of its common git folder.
+    ///
+    /// Red: in `start_scope`, change `common_git_folder(&root).unwrap_or(root)` to `root`, and
+    /// each worktree keys a project of its own.
+    #[test]
+    fn every_worktree_of_one_repository_keys_one_project() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (main, lane, common) = repository_with_a_worktree(temp.path());
+        assert_eq!(start_rows_key(&main).as_deref(), Some(common.as_str()));
+        assert_eq!(start_rows_key(&lane).as_deref(), Some(common.as_str()));
+        assert_eq!(
+            start_rows_key(&lane.join("crates/one")).as_deref(),
+            Some(common.as_str())
+        );
+    }
+
+    /// A worktree's `gitdir:` line may name its git folder relative to the worktree's root, and
+    /// its `commondir` file may name the common folder by an absolute path; a git folder with
+    /// no `commondir` file is the common folder itself.
+    ///
+    /// Red: in `common_git_folder`, change `root.join(named)` to `PathBuf::from(named)`, and
+    /// the relative line does not resolve, so the worktree keys itself.
+    #[test]
+    fn a_relative_gitdir_line_resolves_from_the_worktrees_root() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (main, _, common) = repository_with_a_worktree(temp.path());
+        let admin = main.join(".git/worktrees/w2");
+        std::fs::create_dir_all(&admin).expect("the second worktree's git folder");
+        std::fs::write(admin.join("commondir"), format!("{common}\n")).expect("its commondir");
+        let lane = temp.path().join("lane2");
+        std::fs::create_dir_all(&lane).expect("the second worktree");
+        std::fs::write(lane.join(".git"), "gitdir: ../main/.git/worktrees/w2\n")
+            .expect("a relative .git file");
+        assert_eq!(start_rows_key(&lane).as_deref(), Some(common.as_str()));
+
+        let alone = temp.path().join("alone-git");
+        std::fs::create_dir_all(&alone).expect("a git folder of its own");
+        let bare = temp.path().join("bare");
+        std::fs::create_dir_all(&bare).expect("a folder whose git folder has no commondir");
+        std::fs::write(bare.join(".git"), "gitdir: ../alone-git").expect("its .git file");
+        let real = std::fs::canonicalize(&alone).expect("the real git folder");
+        assert_eq!(start_rows_key(&bare).as_deref(), real.to_str());
+    }
+
+    /// Two repositories are two projects, and a folder outside git keys a project of its own by
+    /// its real path.
+    ///
+    /// Red: in `common_git_folder`, return `Some(PathBuf::from("/"))` first, and every folder
+    /// keys one project.
+    #[test]
+    fn another_repository_and_a_folder_outside_git_key_their_own_projects() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (main, _, common) = repository_with_a_worktree(temp.path());
+        let other = temp.path().join("other");
+        std::fs::create_dir_all(other.join(".git")).expect("another repository");
+        let other_key = start_rows_key(&other).expect("a project");
+        assert_ne!(other_key, common);
+        assert_eq!(start_rows_key(&main).as_deref(), Some(common.as_str()));
+        let plain = temp.path().join("plain");
+        std::fs::create_dir_all(&plain).expect("a folder outside git");
+        let real = std::fs::canonicalize(&plain).expect("the real folder");
+        assert_eq!(start_rows_key(&plain).as_deref(), real.to_str());
+    }
+
+    /// A `.git` file that does not read as a worktree's keys the root by its own real path, and
+    /// the launch goes on: a file with no `gitdir:` line, an empty line, a line naming a folder
+    /// that is not there, and a `commondir` naming one.
+    ///
+    /// Red: in `start_scope`, change `common_git_folder(&root).unwrap_or(root)` to
+    /// `common_git_folder(&root).unwrap_or_default()`, and each key is empty.
+    #[test]
+    fn a_git_file_that_does_not_read_keys_the_root_by_itself() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let admin = temp.path().join("admin");
+        std::fs::create_dir_all(&admin).expect("a git folder");
+        std::fs::write(admin.join("commondir"), "../no-such-common\n")
+            .expect("a commondir to nowhere");
+        let cases = [
+            ("no-line", "not a git file".to_owned()),
+            ("empty", "gitdir:   \n".to_owned()),
+            (
+                "gone",
+                format!("gitdir: {}\n", temp.path().join("no-such-git").display()),
+            ),
+            ("no-common", format!("gitdir: {}\n", admin.display())),
+        ];
+        for (name, text) in cases {
+            let root = temp.path().join(name);
+            std::fs::create_dir_all(&root).expect("a root");
+            std::fs::write(root.join(".git"), text).expect("a .git file");
+            let real = std::fs::canonicalize(&root).expect("the real root");
+            assert_eq!(start_rows_key(&root).as_deref(), real.to_str(), "{name}");
+        }
     }
 
     /// A save of a saved start whose start folder Hylla made is refused unless it asks for the

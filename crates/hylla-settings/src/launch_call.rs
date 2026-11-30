@@ -622,8 +622,8 @@ pub struct SavedRow {
     /// Whether a row of that name was replaced: for a project, a row of the project, the
     /// repository file or the user's rows that the saved row now stands in place of.
     pub replaced: bool,
-    /// The project the row was saved for, by the real path of its root folder; `None` for the
-    /// user's rows.
+    /// The project the row was saved for, by its key ([`crate::StartScope::project_key`]);
+    /// `None` for the user's rows.
     pub project: Option<String>,
 }
 

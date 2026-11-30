@@ -40,12 +40,14 @@ use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned
 use crate::util::{self, Listing, list_drained};
 use crate::{AgentTypeRow, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
+mod by_key;
 mod declaration;
 mod edited;
 mod project;
 mod saved;
 mod shipped;
 
+pub use by_key::{StartRowDeclared, StartRowDeleteError};
 pub use declaration::{
     START_COMPONENT_KEY_PREFIX, START_PROFILE_KEY_PREFIX, StartRowSet, settings_key_shown,
 };
@@ -734,8 +736,8 @@ pub struct AgentTypeStartLine {
     /// Each component the line's places hold, once each, in line order, with where it was
     /// found.
     pub component_homes: Vec<(ProfileName, RowHome)>,
-    /// The project the line was read for, by the real path of its root folder; `None` for the
-    /// user's rows alone.
+    /// The project the line was read for, by its key ([`StartScope::project_key`]); `None` for
+    /// the user's rows alone.
     pub project: Option<String>,
     /// The project's repository file, when it has one.
     pub repo_file: Option<std::path::PathBuf>,
@@ -1627,6 +1629,33 @@ fn remove_component(tx: &Transaction, name: &ProfileName) -> Result<(), Settings
     Ok(())
 }
 
+/// Deletes the start component `name` in the caller's transaction, or refuses when a profile
+/// names it: one of the user's, or one of a project's that reads this row. `Ok(false)` means
+/// none was stored. The caller commits.
+fn delete_component_in(tx: &Transaction, name: ProfileName) -> Result<bool, StartRowsError> {
+    if !component_present(tx, &name)? {
+        return Ok(false);
+    }
+    let profiles: Vec<ProfileName> = profiles_naming(tx, &name)?
+        .into_iter()
+        .map(|(profile, _, _)| profile)
+        .collect();
+    let project_profiles = project_profiles_reading(tx, &name)?;
+    if !profiles.is_empty() || !project_profiles.is_empty() {
+        let shown = std::iter::once(&name)
+            .chain(&profiles)
+            .chain(project_profiles.iter().map(|(_, profile)| profile));
+        screen_stored(shown.map(ProfileName::as_str))?;
+        return Err(StartRowsError::NamedByProfiles {
+            component: name,
+            profiles,
+            project_profiles,
+        });
+    }
+    remove_component(tx, &name)?;
+    Ok(true)
+}
+
 /// Writes a new profile row in the caller's transaction. The caller has
 /// checked it.
 fn insert_profile(
@@ -1988,28 +2017,11 @@ impl SettingsDb {
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
-                if !component_present(&tx, &name)? {
-                    return Ok(false);
+                let removed = delete_component_in(&tx, name)?;
+                if removed {
+                    commit_with_lock_retry(tx)?;
                 }
-                let profiles: Vec<ProfileName> = profiles_naming(&tx, &name)?
-                    .into_iter()
-                    .map(|(profile, _, _)| profile)
-                    .collect();
-                let project_profiles = project_profiles_reading(&tx, &name)?;
-                if !profiles.is_empty() || !project_profiles.is_empty() {
-                    let shown = std::iter::once(&name)
-                        .chain(&profiles)
-                        .chain(project_profiles.iter().map(|(_, profile)| profile));
-                    screen_stored(shown.map(ProfileName::as_str))?;
-                    return Err(StartRowsError::NamedByProfiles {
-                        component: name,
-                        profiles,
-                        project_profiles,
-                    });
-                }
-                remove_component(&tx, &name)?;
-                commit_with_lock_retry(tx)?;
-                Ok(true)
+                Ok(removed)
             })
             .await
     }

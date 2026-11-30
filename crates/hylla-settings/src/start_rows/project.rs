@@ -1,10 +1,14 @@
 //! Start rows by project: the rows one project keeps in the user's database, and the rows its
 //! repository shares in its own file, each read before the user's own rows.
 //!
-//! A project is named by the real path of its root folder, the key every per-project setting
-//! uses. A launch finds each row by its name in three homes, and the first home that holds it
-//! wins: the project's rows in the user's database, then the repository file
-//! [`REPO_FILE`] below the project's root, then the user's own rows. The start profile, the
+//! A project's start rows are held by its key. A git repository is one project for its main
+//! checkout and every linked worktree, keyed by the real path of the repository's common git
+//! folder; a folder outside git is keyed by its own real path. The launch works the key out from
+//! its start folder.
+//!
+//! A launch finds each row by its name in three homes, and the first home that holds it wins:
+//! the project's rows in the user's database, then the repository file [`REPO_FILE`] below the
+//! project's root folder, then the user's own rows. The start profile, the
 //! type's default profile and each component are found this way each on its own, so a profile
 //! of the repository file may use a component of the user's, and a project may change one
 //! component of a profile it does not change.
@@ -321,8 +325,8 @@ fn repo_name(raw: &str) -> Result<ProfileName, String> {
         .ok_or_else(|| "is not a start row's name: it is empty or has blank ends".to_owned())
 }
 
-/// Where one launch reads its start rows: the project it runs in, by the key of its root
-/// folder, and that project's repository file; or the user's rows alone.
+/// Where one launch reads its start rows: the project it runs in, by its key, and that
+/// project's repository file; or the user's rows alone.
 #[derive(Debug, Clone, Default)]
 pub struct StartScope {
     project: Option<String>,
@@ -347,8 +351,8 @@ impl StartScope {
         Self::default()
     }
 
-    /// The rows of the project whose root folder's real path is `key`, with the rows of its
-    /// repository file `repo`, before the user's own.
+    /// The rows of the project whose key is `key`, with the rows of its repository file `repo`,
+    /// before the user's own.
     #[must_use]
     pub fn project(key: String, repo: RepoRows) -> Self {
         Self {
@@ -357,7 +361,8 @@ impl StartScope {
         }
     }
 
-    /// The project's key: the real path of its root folder.
+    /// The project's key: the real path of its repository's common git folder, else of its root
+    /// folder.
     #[must_use]
     pub fn project_key(&self) -> Option<&str> {
         self.project.as_deref()

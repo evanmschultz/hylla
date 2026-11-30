@@ -18,8 +18,9 @@ use crate::launch::start_scope;
 /// The start rows a launch in one folder may pick from.
 #[derive(Debug, Clone, Default)]
 pub struct LaunchRows {
-    /// The project the folder is in, by the real path of its root folder; `None` when it is in
-    /// none, and the user's rows alone are listed.
+    /// The project the folder is in, by its key ([`crate::start_scope`]): the real path of its
+    /// repository's common git folder, else of its root folder; `None` when it is in none, and
+    /// the user's rows alone are listed.
     pub project: Option<String>,
     /// Every start profile, by name, each once.
     pub profiles: Vec<RowProfile>,
@@ -239,7 +240,7 @@ mod tests {
             .expect("the project's save");
 
         let listed = launch_rows(&settings, &root).await.expect("the rows");
-        assert_eq!(listed.project.as_deref(), root.to_str());
+        assert_eq!(listed.project.as_deref(), root.join(".git").to_str());
         let mine = listed.profile("mine").expect("the project's profile");
         assert_eq!(mine.home, RowHome::Project);
         assert_eq!(mine.places.len(), 8, "{mine:?}");

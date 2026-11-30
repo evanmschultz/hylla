@@ -153,8 +153,8 @@ pub struct LaunchArgs {
     #[arg(long, requires = "save")]
     pub replace: bool,
     /// With --save-profile or --save-component: save the rows in your own rows, which every
-    /// project reads. Without it they are saved for the project this folder is in (the nearest
-    /// folder at or above it that holds .git, else this folder), and only launches in that
+    /// project reads. Without it they are saved for the project this folder is in (its git
+    /// repository, shared by every worktree of it, else this folder), and only launches in that
     /// project read them. A --saved start whose folder Hylla made for it, or a folder that is
     /// not there, is in no project a later launch finds, so its save needs --user.
     #[arg(long, requires = "save")]
@@ -298,7 +298,8 @@ pub struct PreviewRows {
     pub profile_home: &'static str,
     /// Each component of the line, once each, in line order, with where it was found.
     pub component_homes: Vec<ComponentHome>,
-    /// The project the launch runs in, by its root folder's real path; `None` for none.
+    /// The project the launch runs in, by its key: the real path of its repository's common git
+    /// folder, else of its root folder; `None` for none.
     pub project: Option<String>,
     /// The project's repository file when the launch read one. No launch reads it until a
     /// trust step for its rows is ruled, so it is `None`.
