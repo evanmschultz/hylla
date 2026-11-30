@@ -1,14 +1,19 @@
 //! `heavy`: the heavy queue's thin client. It sends one request over the service's socket and
 //! turns the reply into output and an exit code; it decides nothing itself.
 //!
-//! Every command but `serve`, `serve-fixture` and `accept` sends the requester's credential,
-//! read from the file `HEAVY_CREDENTIAL_FILE` names
-//! ([`xtask::heavy_queue::file_issuer::read_credential_file`]). The client refuses a path that is
-//! not absolute, a link, anything but a regular file, a file another user owns or one group or
-//! other may open, and a file over 256 bytes; it never prints the credential. The file's mode
+//! A lane is known by its own checkout. `submit` and `run` send only `--checkout`, the absolute
+//! path of the lane's own worktree, and never read a credential file. `wait`, `cancel`,
+//! `result`, `list` and the notice commands send `--checkout` when it is given. `--holder` is an
+//! optional label on those commands: the client prints it on stderr and sends nothing of it, since
+//! the lane's folder name is its holder.
+//!
+//! An operator is known by its credential: `submit-job`, `run-job` and `operator`, and the other
+//! commands without `--checkout`, send the credential read from the file `HEAVY_CREDENTIAL_FILE`
+//! names ([`xtask::heavy_queue::file_issuer::read_credential_file`]). The client refuses a path
+//! that is not absolute, a link, anything but a regular file, a file another user owns or one group
+//! or other may open, and a file over 256 bytes; it never prints the credential. The file's mode
 //! keeps other users out, not this user's own processes: any of them can read it. This keeps
-//! honest agents in order; it is no defence against a hostile process of the same user. Those
-//! commands refuse to run without a credential file.
+//! honest agents in order; it is no defence against a hostile process of the same user.
 //!
 //! `serve` starts the service real sessions submit to ([`xtask::heavy_queue::serve`]), from the
 //! main checkout, and prints what it does not prove each time it starts.
@@ -18,12 +23,12 @@
 //! only the job's name, the requester and a key; the wait, result, list, notices, dedup by key and
 //! reconnect are an ordinary run's.
 //!
-//! `cancel <id> --holder <h>` ends the asker's own run while it is still queued: it took no slot
-//! and has no process, so nothing is signalled. It prints the run's end as `wait` does, with the
-//! same exit code (70 for the cancelled run). A run that is running or has ended, another
+//! `cancel <id> --checkout <abs>` ends the asker's own run while it is still queued: it took no
+//! slot and has no process, so nothing is signalled. It prints the run's end as `wait` does, with
+//! the same exit code (70 for the cancelled run). A run that is running or has ended, another
 //! session's run and an operator job are denied (77), and nothing changes. A service older than
-//! this op answers with its parse refusal, `heavy: error: not a request: ...`, exit 1, and
-//! nothing changes there either.
+//! this op answers with its parse refusal, `heavy: error: not a request: ...`, exit 1, and nothing
+//! changes there either.
 //!
 //! `operator <action> <id> --holder <operator> --reason <text>` is an operator's act on any run of
 //! any holder, for a holder the service's config names in `[operators]`
@@ -45,7 +50,7 @@
 //! not a request: ...`, exit 1, and nothing changes there.
 //!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
-//! one process it runs a private service with no socket, one in-memory requester and the fixture
+//! one process it runs a private service with no socket, one in-process lane and the fixture
 //! runner's fixed offline job twice, one run after the other, then stops it
 //! ([`xtask::heavy_queue::demo`]). Its exit codes are its own: 0 for two passed runs and a
 //! confirmed stop, 64 for a config refused, 1 for anything else.
@@ -91,7 +96,7 @@ mod cli {
     use xtask::heavy_queue::identity::Credential;
     use xtask::heavy_queue::outbox::EventId;
     use xtask::heavy_queue::protocol::{
-        self, Client, ListView, Op, OperatorAction, Reply, RunRow, exit,
+        self, Client, ListView, Op, OperatorAction, Reply, Requester, RunRow, exit,
     };
     use xtask::heavy_queue::serve;
     use xtask::heavy_queue::service::SOCKET_FILE;
@@ -101,7 +106,7 @@ mod cli {
     /// elsewhere.
     const DEFAULT_SOCKET: &str = "/Volumes/HyllaBuild/heavy-queue/sock";
 
-    /// Names the file the requester's credential is read from.
+    /// Names the file an operator's credential is read from.
     const CREDENTIAL_FILE_ENV: &str = "HEAVY_CREDENTIAL_FILE";
 
     const USAGE: &str = "usage: heavy [--socket <path>] <command>
@@ -113,31 +118,33 @@ mod cli {
                                     (no --socket; orch's live acceptance of serve-fixture under
                                     a reservation it holds; orch prints the full command; see
                                     accept --help)
-  submit --holder <h> --key <k> --checkout <abs> [--env K=V]... -- <program> [args...]
-  run    --holder <h> --key <k> --checkout <abs> [--env K=V]... [--timeout S] [--json] -- <program> [args...]
+  submit --key <k> --checkout <abs> [--holder <label>] [--env K=V]... -- <program> [args...]
+  run    --key <k> --checkout <abs> [--holder <label>] [--env K=V]... [--timeout S] [--json] -- <program> [args...]
   submit-job <job> --holder <requester> --key <k>
   run-job    <job> --holder <requester> --key <k> [--timeout S] [--json]
-  wait   <id> [--timeout S] [--json]
-  cancel <id> --holder <h> [--json]
-  result <id> [--json]
-  list   [--json]
-  notices --holder <h> [--claim]
-  notice-ack <event id> --holder <h> --item <board entry id>
-  notice-uncertain <event id> --holder <h> --reason <text>
+  wait   <id> [--checkout <abs>] [--timeout S] [--json]
+  cancel <id> [--checkout <abs>] [--json]
+  result <id> [--checkout <abs>] [--json]
+  list   [--checkout <abs>] [--json]
+  notices [--checkout <abs>] [--claim]
+  notice-ack <event id> [--checkout <abs>] --item <board entry id>
+  notice-uncertain <event id> [--checkout <abs>] --reason <text>
   operator <action> <id> --holder <operator> --reason <text>
                                     (an operator's act; action is one of clear-job,
                                     clear-job-attest, cancel-run, reconcile,
                                     reconcile-attest, stop-job, stop-run,
                                     stop-job-attest, stop-run-attest)
-Every command but serve, serve-fixture and accept reads the requester's credential from
-the owner-only file HEAVY_CREDENTIAL_FILE names.";
+A lane is known by its own checkout: --checkout is the absolute path of your own lane, and
+submit and run never read a credential. --holder on those commands is a label only. An
+operator's commands (submit-job, run-job, operator), and the others without --checkout, read
+the operator's credential from the owner-only file HEAVY_CREDENTIAL_FILE names.";
 
     const SERVE_FIXTURE_HELP: &str = "\
 usage: heavy serve-fixture --config <toml>
 
 Fixture proof only. Runs one private heavy queue service in this process: no socket, no
-listener, no credential file, no board delivery and no repository job. One requester inside
-this process, with a credential minted in memory, runs two jobs through that one service, one
+listener, no credential file, no board delivery and no repository job. One lane inside this
+process, known by its own worktree, runs two jobs through that one service, one
 after the other: each submits the fixture runner's fixed offline job (a cargo build of the
 dependency-free hq-fixture package) under its own key on a private connection of its own, then
 reconnects over a fresh private connection to read that run's result. The second job is
@@ -315,7 +322,31 @@ folder's path (on stderr at the start).";
         }
     }
 
-    /// The requester's credential, from the file [`CREDENTIAL_FILE_ENV`] names.
+    /// Who asks: the lane `checkout` names when it is given, or else the operator whose credential
+    /// the file [`CREDENTIAL_FILE_ENV`] names.
+    fn requester(checkout: Option<PathBuf>) -> Result<Requester, Stop> {
+        match checkout {
+            Some(checkout) => Ok(Requester::Checkout(checkout)),
+            None => credential()
+                .map(Requester::Credential)
+                .map_err(|stop| match stop {
+                    Stop::NoCredential(why) => Stop::NoCredential(format!(
+                        "{why}; a lane passes --checkout <its own worktree>; only an operator uses \
+                     {CREDENTIAL_FILE_ENV}"
+                    )),
+                    usage => usage,
+                }),
+        }
+    }
+
+    /// Prints the optional `--holder` label a lane's command was given; nothing of it is sent.
+    fn print_label(label: Option<&str>) {
+        if let Some(label) = label {
+            eprintln!("heavy: label {label}");
+        }
+    }
+
+    /// An operator's credential, from the file [`CREDENTIAL_FILE_ENV`] names.
     fn credential() -> Result<Credential, Stop> {
         // MARK(refactor-run-queue-session-secret-file-best-practice-his-yes-2026-11-21): a stored session secret; review its home with Valv or the core daemon.
         let path = std::env::var_os(CREDENTIAL_FILE_ENV).unwrap_or_default();
@@ -374,6 +405,7 @@ folder's path (on stderr at the start).";
                 if submit.timeout.is_some() || submit.json {
                     return Err("submit takes no --timeout or --json".into());
                 }
+                print_label(submit.label.as_deref());
                 Ok(with_client(&socket, |client| {
                     match client.call(&submit.op) {
                         Ok(reply) => print_submitted(&reply),
@@ -383,7 +415,8 @@ folder's path (on stderr at the start).";
             }
             "run" => {
                 let submit = parse_submit(rest)?;
-                let credential = submit.credential.clone();
+                print_label(submit.label.as_deref());
+                let from = submit.from.clone();
                 Ok(with_client(&socket, |client| {
                     let reply = match client.call(&submit.op) {
                         Ok(reply) => reply,
@@ -393,14 +426,7 @@ folder's path (on stderr at the start).";
                         return print_submitted(&reply);
                     };
                     print_submitted(&reply);
-                    wait_for(
-                        client,
-                        &socket,
-                        &credential,
-                        id,
-                        submit.timeout,
-                        submit.json,
-                    )
+                    wait_for(client, &socket, &from, id, submit.timeout, submit.json)
                 }))
             }
             "submit-job" | "run-job" => {
@@ -435,24 +461,26 @@ folder's path (on stderr at the start).";
                         return print_submitted(&reply);
                     };
                     print_submitted(&reply);
-                    wait_for(client, &socket, &credential, *id, flags.timeout, flags.json)
+                    let from = Requester::Credential(credential);
+                    wait_for(client, &socket, &from, *id, flags.timeout, flags.json)
                 }))
             }
             "wait" => {
                 let (id, flags) = id_and_flags(rest)?;
-                let flags = Flags::parse(flags, &["--timeout", "--json"])?;
-                let credential = credential()?;
+                let flags =
+                    Flags::parse(flags, &["--checkout", "--holder", "--timeout", "--json"])?;
+                print_label(flags.holder.as_deref());
+                let from = requester(flags.checkout)?;
                 Ok(with_client(&socket, |client| {
-                    wait_for(client, &socket, &credential, id, flags.timeout, flags.json)
+                    wait_for(client, &socket, &from, id, flags.timeout, flags.json)
                 }))
             }
             "cancel" => {
                 let (id, flags) = id_and_flags(rest)?;
-                let flags = Flags::parse(flags, &["--holder", "--json"])?;
-                let holder = flags.holder.ok_or("cancel needs --holder")?;
+                let flags = Flags::parse(flags, &["--checkout", "--holder", "--json"])?;
+                print_label(flags.holder.as_deref());
                 let op = Op::Cancel {
-                    credential: credential()?,
-                    holder,
+                    from: requester(flags.checkout)?,
                     id,
                 };
                 Ok(with_client(&socket, |client| match client.call(&op) {
@@ -463,20 +491,22 @@ folder's path (on stderr at the start).";
             }
             "result" => {
                 let (id, flags) = id_and_flags(rest)?;
-                let flags = Flags::parse(flags, &["--json"])?;
-                let credential = credential()?;
+                let flags = Flags::parse(flags, &["--checkout", "--holder", "--json"])?;
+                print_label(flags.holder.as_deref());
+                let from = requester(flags.checkout)?;
                 Ok(with_client(&socket, |client| {
-                    match client.call(&Op::RunResult { credential, id }) {
+                    match client.call(&Op::RunResult { from, id }) {
                         Ok(reply) => print_result(&reply, &socket, flags.json),
                         Err(e) => client_error(&e),
                     }
                 }))
             }
             "list" => {
-                let flags = Flags::parse(rest, &["--json"])?;
-                let credential = credential()?;
+                let flags = Flags::parse(rest, &["--checkout", "--holder", "--json"])?;
+                print_label(flags.holder.as_deref());
+                let from = requester(flags.checkout)?;
                 Ok(with_client(&socket, |client| {
-                    match client.call(&Op::List { credential }) {
+                    match client.call(&Op::List { from }) {
                         Ok(Reply::List { view }) => {
                             if flags.json {
                                 print_json(&view);
@@ -491,14 +521,14 @@ folder's path (on stderr at the start).";
                 }))
             }
             "notices" => {
-                let flags = Flags::parse(rest, &["--holder", "--claim"])?;
-                let holder = flags.holder.ok_or("notices needs --holder")?;
-                let credential = credential()?;
+                let flags = Flags::parse(rest, &["--checkout", "--holder", "--claim"])?;
+                print_label(flags.holder.as_deref());
+                let from = requester(flags.checkout)?;
                 // A claim marks each pending notice maybe sent; a plain look marks nothing.
                 let op = if flags.claim {
-                    Op::NoticesClaim { credential, holder }
+                    Op::NoticesClaim { from }
                 } else {
-                    Op::Notices { credential, holder }
+                    Op::Notices { from }
                 };
                 Ok(with_client(&socket, |client| match client.call(&op) {
                     Ok(Reply::Notices { records }) => {
@@ -517,23 +547,21 @@ folder's path (on stderr at the start).";
                 };
                 let event = EventId(event.clone());
                 let op = if command == "notice-ack" {
-                    let flags = Flags::parse(flags, &["--holder", "--item"])?;
-                    let holder = flags.holder.ok_or("notice-ack needs --holder")?;
+                    let flags = Flags::parse(flags, &["--checkout", "--holder", "--item"])?;
+                    print_label(flags.holder.as_deref());
                     let item = flags.item.ok_or("notice-ack needs --item")?;
                     Op::NoticeAck {
-                        credential: credential()?,
+                        from: requester(flags.checkout)?,
                         event,
-                        holder,
                         item,
                     }
                 } else {
-                    let flags = Flags::parse(flags, &["--holder", "--reason"])?;
-                    let holder = flags.holder.ok_or("notice-uncertain needs --holder")?;
+                    let flags = Flags::parse(flags, &["--checkout", "--holder", "--reason"])?;
+                    print_label(flags.holder.as_deref());
                     let reason = flags.reason.ok_or("notice-uncertain needs --reason")?;
                     Op::NoticeUncertain {
-                        credential: credential()?,
+                        from: requester(flags.checkout)?,
                         event,
-                        holder,
                         reason,
                     }
                 };
@@ -583,7 +611,10 @@ folder's path (on stderr at the start).";
 
     struct SubmitArgs {
         op: Op,
-        credential: Credential,
+        /// The lane the submit names, for the wait after it.
+        from: Requester,
+        /// The optional `--holder` label; it is never sent.
+        label: Option<String>,
         timeout: Option<u64>,
         json: bool,
     }
@@ -607,22 +638,20 @@ folder's path (on stderr at the start).";
                 "--json",
             ],
         )?;
-        let holder = flags.holder.ok_or("--holder is required")?;
         let key = flags.key.ok_or("--key is required")?;
         let checkout = flags.checkout.ok_or("--checkout is required")?;
-        let credential = credential()?;
+        // A lane's checkout is its whole identity: no credential file is read here.
         Ok(SubmitArgs {
+            from: Requester::Checkout(checkout.clone()),
             op: Op::Submit {
-                credential: credential.clone(),
-                holder,
                 key,
                 checkout,
                 argv,
                 env: flags.env,
             },
+            label: flags.holder,
             timeout: flags.timeout,
             json: flags.json,
-            credential,
         })
     }
 
@@ -745,12 +774,12 @@ folder's path (on stderr at the start).";
     fn wait_for(
         client: &mut Client,
         socket: &Path,
-        credential: &Credential,
+        from: &Requester,
         id: RunId,
         timeout: Option<u64>,
         json: bool,
     ) -> i32 {
-        let reply = client.wait(credential, id, timeout, |progress| {
+        let reply = client.wait(from, id, timeout, |progress| {
             if let Reply::Waiting { id, state, hold } = progress {
                 match hold {
                     Some(hold) => eprintln!("heavy: {id} {state}: {hold}"),
@@ -907,9 +936,53 @@ folder's path (on stderr at the start).";
 
     #[cfg(test)]
     mod tests {
-        use xtask::heavy_queue::lock_slots::{GATE_ON, GATE_PAST_LIMIT};
+        use std::path::PathBuf;
 
-        use super::hold_lines;
+        use xtask::heavy_queue::lock_slots::{GATE_ON, GATE_PAST_LIMIT};
+        use xtask::heavy_queue::protocol::{Op, Requester};
+
+        use super::{hold_lines, parse_submit, requester};
+
+        fn args(words: &[&str]) -> Vec<String> {
+            words.iter().map(|w| w.to_string()).collect()
+        }
+
+        #[test]
+        fn without_a_credential_file_run_sends_its_checkout() {
+            let submit = parse_submit(&args(&[
+                "--holder",
+                "orch",
+                "--key",
+                "k1",
+                "--checkout",
+                "/lanes/wt-ada",
+                "--",
+                "cargo",
+                "check",
+            ]))
+            .unwrap_or_else(|_| panic!("a lane's run parses with no credential file"));
+            assert_eq!(
+                submit.from,
+                Requester::Checkout(PathBuf::from("/lanes/wt-ada"))
+            );
+            assert_eq!(submit.label.as_deref(), Some("orch"));
+            let Op::Submit { key, checkout, .. } = &submit.op else {
+                panic!("not a submit");
+            };
+            assert_eq!(
+                (key.as_str(), checkout.as_path()),
+                ("k1", "/lanes/wt-ada".as_ref())
+            );
+            let line = serde_json::to_string(&submit.op).unwrap();
+            for word in ["credential", "holder", "orch"] {
+                assert!(!line.contains(word), "{line}");
+            }
+            let named = requester(Some(PathBuf::from("/lanes/wt-ada")));
+            assert!(
+                matches!(named, Ok(Requester::Checkout(_))),
+                "a named checkout never reads the credential file"
+            );
+        }
 
         #[test]
         fn a_gate_marker_past_its_limit_alone_prints_as_a_note_and_not_as_held() {

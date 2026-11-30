@@ -4,8 +4,13 @@
 //! shows the requester none of that in its list, result, wait end and notices, keeps every run id,
 //! held claim, key record, notice id and delivery as stored, starts and replays nothing (a run the
 //! older service left queued is cancelled once, never run), and never hands out an acked notice.
-//! The older metas carry no grant: they read back with none, gain no grant field, and are shown
-//! only to their ungranted requester; the same session presenting a grant sees none of them.
+//! These older records name ada's lane as their holder and session, so the lane sees them. The
+//! older metas carry no grant: they read back with none, gain no grant field, and are shown only to
+//! their lane; the same session presenting a granted credential sees none of them.
+//!
+//! A run in the shape the credential-era service wrote it, whose holder is no folder name and
+//! whose record carries a grant, is shown to no lane. At the first open its owed notices are
+//! failed once, with a plain reason and one audit line each; a claim stays uncertain.
 
 use serde_json::{Value, json};
 
@@ -18,7 +23,7 @@ use super::requester_text::DETAIL;
 use super::*;
 use crate::heavy_queue::fixture_runner::NO_EOF;
 use crate::heavy_queue::identity::GrantRef;
-use crate::heavy_queue::outbox::NOTICES_DIR;
+use crate::heavy_queue::outbox::{NO_OWNER, NOTICES_DIR};
 use crate::heavy_queue::protocol::CAPACITY_HELD;
 use crate::heavy_queue::store::{OUTPUT_FILE, RESTARTED};
 
@@ -38,7 +43,7 @@ fn older_meta(id: RunId, now: u64, fields: Value) -> Value {
         "id": id.0,
         "holder": "ada",
         "key": format!("k{}", id.0),
-        "session": "ada-requester",
+        "session": "ada",
         "epoch": EPOCH,
         "request_hash": format!("hash-older-{id}"),
         "checkout": format!("/{PATH_MARK}/lanes/wt-ada"),
@@ -101,7 +106,7 @@ fn older_notices(id: RunId, now: u64, events: Vec<Value>) -> Value {
         "epoch": EPOCH,
         "run": id.0,
         "holder": "ada",
-        "requester": "ada-requester",
+        "requester": "ada",
         "submitted_at": now - 120,
         "events": events,
     })
@@ -309,8 +314,7 @@ fn notices_reply(h: &Harness, what: &str, op: &Op) -> Vec<Record> {
 /// Ada's owed notices, as a look shows them.
 fn notices_of(h: &Harness) -> Vec<Record> {
     let op = Op::Notices {
-        credential: h.creds["ada"].clone(),
-        holder: "ada".into(),
+        from: h.creds["ada"].clone(),
     };
     notices_reply(h, "the notices", &op)
 }
@@ -318,8 +322,7 @@ fn notices_of(h: &Harness) -> Vec<Record> {
 /// The notices a claim of ada's hands out.
 fn claim(h: &Harness) -> Vec<Record> {
     let op = Op::NoticesClaim {
-        credential: h.creds["ada"].clone(),
-        holder: "ada".into(),
+        from: h.creds["ada"].clone(),
     };
     notices_reply(h, "the claim", &op)
 }
@@ -386,13 +389,13 @@ fn assert_runs_shown(h: &Harness) {
     assert!(slots.releases.is_empty(), "{:?}", slots.releases);
 }
 
-/// Every notice in `records` names the session and card of ada's assignment in the config.
+/// Every notice in `records` names the session and card of ada's lane in the config.
 fn assert_addressed(records: &[Record]) {
     for record in records {
         let event = &record.event;
         assert_eq!(
             (event.session.as_str(), event.card.as_str()),
-            ("ada-session", "lane-ada"),
+            ("ada", "lanes-card"),
             "{record:?}"
         );
     }
@@ -541,14 +544,14 @@ fn an_older_run_with_no_grant_is_shown_to_its_ungranted_requester_and_to_no_gran
     // The same session, presenting a grant, sees none of the older runs or their notices.
     let grant = GrantRef {
         assignment_id: "a-ada".into(),
-        assignee: "ada-requester".into(),
+        assignee: "ada".into(),
         generation: 1,
         job: "check".into(),
         card: "card-ada-grant".into(),
     };
     let ungranted = h.creds["ada"].clone();
-    let granted = h.issue_granted("ada-requester", "ada", grant);
-    h.creds.insert("ada".into(), granted);
+    let granted = h.issue_granted("ada", "ada", grant);
+    h.creds.insert("ada".into(), Requester::Credential(granted));
     let view = h.list_as("ada");
     let rows = [
         &view.running,
@@ -573,6 +576,127 @@ fn an_older_run_with_no_grant_is_shown_to_its_ungranted_requester_and_to_no_gran
     h.creds.insert("ada".into(), ungranted);
     assert_runs_shown(&h);
     assert_notices_shown(&h, &older);
+}
+
+/// The grant the credential-era service bound fable's run to.
+fn fable_grant() -> Value {
+    json!({
+        "assignment_id": "a-fable",
+        "assignee": "fable-requester",
+        "generation": 1,
+        "job": "check",
+        "card": "card-fable-grant",
+    })
+}
+
+/// Lays out run r1 as the credential-era service wrote it: holder `fable`, which names no
+/// folder, submitted by the session `fable-requester` under [`fable_grant`], cancelled, with its
+/// submitted notice pending and its ended notice claimed. Returns its notices file's path.
+fn write_fable(state_dir: &Path, now: u64) -> PathBuf {
+    let meta = older_meta(
+        R1,
+        now,
+        json!({
+            "holder": "fable",
+            "session": "fable-requester",
+            "checkout": format!("/{PATH_MARK}/lanes/wt-fable"),
+            "grant": fable_grant(),
+        }),
+    );
+    let event = |kind, body: &str, fields| {
+        let mut record = older_notice(R1, kind, now, body.into(), fields);
+        record["event"]["holder"] = "fable".into();
+        record["event"]["session"] = "fable-requester".into();
+        record["event"]["card"] = "card-fable-grant".into();
+        record
+    };
+    let submitted = event(EventKind::Submitted, "r1 submitted by fable", json!({}));
+    let ended = event(
+        EventKind::Ended,
+        "r1 ended cancelled",
+        json!({
+            "delivery": { "state": "claimed", "at": now - 60 },
+            "claimed": true,
+        }),
+    );
+    let mut notices = older_notices(R1, now, vec![submitted, ended]);
+    notices["holder"] = "fable".into();
+    notices["requester"] = "fable-requester".into();
+    notices["grant"] = fable_grant();
+    let path = state_dir.join(NOTICES_DIR).join(format!("{EPOCH}-r1.json"));
+    let files = [
+        (state_dir.join("runs/r1/meta.json"), meta),
+        (path.clone(), notices),
+        (
+            state_dir.join("state/keys/fable/k1.json"),
+            older_key(R1, now, "cancelled"),
+        ),
+    ];
+    for (file, value) in &files {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, serde_json::to_vec_pretty(value).unwrap()).unwrap();
+    }
+    fs::write(state_dir.join("runs/r1").join(OUTPUT_FILE), "").unwrap();
+    let state = state_dir.join("state");
+    fs::write(state.join("next_id"), "2\n").unwrap();
+    fs::write(state.join("epoch"), format!("{EPOCH} 2\n")).unwrap();
+    path
+}
+
+#[test]
+fn an_older_granted_run_of_a_holder_that_is_no_lane_is_shown_to_no_lane_and_its_notices_fail_once()
+{
+    let mut h = Harness::unstarted(&["ada", "bo"]);
+    let path = write_fable(&h.config.state_dir, unix_now());
+    let no_such_run = Reply::Denied {
+        reason: NO_SUCH_RUN.into(),
+    };
+    let mut settled = None;
+    for open in 0..2 {
+        if open == 0 {
+            h.serve();
+        } else {
+            h.restart();
+        }
+        for lane in ["ada", "bo"] {
+            let view = h.list_as(lane);
+            let rows = [
+                &view.running,
+                &view.queued,
+                &view.lost,
+                &view.held,
+                &view.finished,
+            ];
+            assert!(rows.iter().all(|rows| rows.is_empty()), "{lane}: {view:?}");
+            assert_eq!(result_of(&h, lane, R1), no_such_run, "{lane}");
+            assert_eq!(h.wait(lane, R1), no_such_run, "{lane}");
+            let op = Op::Notices {
+                from: h.creds[lane].clone(),
+            };
+            let records = notices_reply(&h, "a lane's notices", &op);
+            assert!(records.is_empty(), "{lane}: {records:?}");
+        }
+        // The pending notice is failed with the plain reason; the claim stays uncertain, since its
+        // client may have written it.
+        let stored = Older::on_disk(&path)["events"].clone();
+        assert_eq!(
+            stored[0]["delivery"],
+            json!({ "state": "failed", "reason": NO_OWNER }),
+            "{stored}"
+        );
+        assert_eq!(stored[1]["delivery"]["state"], "uncertain", "{stored}");
+        let audited = events(&h, "notice-no-owner");
+        assert_eq!(audited.len(), 1, "once, at the first open: {audited:?}");
+        assert_eq!(audited[0]["holder"], "fable", "{audited:?}");
+        assert_eq!(audited[0]["reason"], NO_OWNER, "{audited:?}");
+        assert_eq!(
+            audited[0]["notice"],
+            EventId::of(EPOCH, R1, EventKind::Submitted).0
+        );
+        let now = stored;
+        assert_eq!(*settled.get_or_insert_with(|| now.clone()), now);
+    }
+    assert!(h.runner.starts().is_empty(), "nothing is replayed");
 }
 
 /// Writes the identity file an older program wrote beside the output file at `output`, which it
