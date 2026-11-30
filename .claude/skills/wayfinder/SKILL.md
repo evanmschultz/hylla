@@ -44,19 +44,18 @@ text is the question, sized to one session. The answer is not in the text; it is
 when it is done.
 
 - **research** (the agent alone): find a fact a decision waits on, from documents, outside sources
-  or the code. Use the research-and-debate skill. Findings go on the card.
+  or the code. Use the research skill. Findings go on the card.
 - **grilling** (with the developer): the default. Run the grilling skill; it rules how a question
   is asked and where its answer lives. The map is the grilling's parent card. A grilling ticket is
   one group of connected questions: they are board questions on the ticket's own card, and no
   other card is made for them. The agent never answers for him.
 - **prototype** (with the developer): a cheap, rough thing to react to, when "how should it look or
-  behave" is the question. Attach it to the card. Until our prototype skill exists, say on the card
-  what will be made and get his word first.
+  behave" is the question. Run the prototype skill.
 - **task** (either): manual work a decision waits on, such as an account or a data move. Done when
   the work is done; the outcome records what was done and the facts later tickets need. Never a
   key or a secret.
 
-A session **claims** a ticket before any work: its name as owner on the card, the card moved to
+A session **claims** a ticket before any work: its queue row reported started, the card moved to
 Running. A ticket that waits on another has that blocker on its board queue row (`blocked_by` in
 `hylla_assignment_set`) and a titled link to it in its text. There is no Blocked column. The
 **frontier** is what the queue offers next: the map's tickets whose blockers are all done.

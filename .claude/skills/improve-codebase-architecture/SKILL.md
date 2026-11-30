@@ -16,7 +16,7 @@ intake module", not "the FooHandler" or "the card service".
 **improve-codebase-architecture: scope before you scan.**
 A deeper module pays off in easier future change, so weigh recent change. If the asker named an
 area, take it. Otherwise read a good stretch of `git log --oneline` for hot spots and look there
-first; if changes are scattered, widen. Read the glossary cards and the DL rulings for the area
+first; if changes are scattered, widen. Read the glossary cards and the ruling cards for the area
 first.
 
 **improve-codebase-architecture: explore by friction.**
@@ -38,8 +38,8 @@ signal.
   together. The session posts the Q card, orch adds its view. He rules the map.
 - Logic goes toward the core daemon, never into a client crate (`hylla-cli`, `hylla-mcp`,
   `hylla-fe-api`, the app's or the phone's Rust).
-- If it goes against a DL ruling, list it only when the friction is real, and mark it: "goes
-  against DL-NNN, worth reopening because…". Do not list every refactor a ruling forbids.
+- If it goes against a ruling card, list it only when the friction is real, and mark it: "goes
+  against [the ruling card, as a link], worth reopening because…". Do not list every refactor a ruling forbids.
 
 **improve-codebase-architecture: write the candidates on one card.**
 Make one card `ARCH: <area>` in Backlog, owned by you. One section per candidate:
@@ -64,6 +64,6 @@ you go: a new concept name gets its glossary entry; a sharpened term is updated 
 the developer rejects a candidate for a reason a later scan would need, offer to record it as a
 ruling card through orch, so no scan proposes it again. Skip reasons that are passing ("not now")
 or obvious. To compare interfaces, use design it twice in codebase-design. Each agreed piece
-becomes its own card with an owner, through orch.
+becomes its own card with an owner, and orch2 gives it its queue row.
 
 Adapted from "improve-codebase-architecture" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.

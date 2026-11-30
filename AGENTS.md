@@ -1,33 +1,35 @@
 # Hylla: rules for agents
 
 Hylla is a local-first knowledge-graph app: a Rust workspace, a Tauri and React desktop app, and
-an iPhone and iPad app. Its kanban board is served over MCP. These are contributor rules, not a
-product feature. This file holds what must be in view at every start.
+an iPhone and iPad app. Its kanban board is served over MCP. This file holds what must be in view
+at every start. An orch is a session of the orch agent type; the board says which orch manages
+you ("Talking").
 
-## Standing order
+## Versions
 
-- Each app update bumps the version by one patch step (0.0.2, 0.0.3, ...); orch does it as part of
-  the install duty. At release, when the repository moves to the hylla-up organisation, every
-  version goes back to 0.0.1. (Developer, 2026-11-23, on card
-  build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23: "We should bump the
-  version nums starting now. Each build gets its semver bumped.")
+- Each app update bumps the shared version (the `hylla` program and the Mac app) by one patch
+  step (0.0.2, 0.0.3, ...); orch does it as part of the install duty. At release, when the
+  repository moves to the hylla-up organisation, every version, the phone app's too, goes back to
+  0.0.1. (card build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23)
+- The phone app has its own version; it moves one patch step only when the phone app is built and
+  uploaded. Orch builds it and uploads it to TestFlight only when a change reaches it: a file the
+  phone app is built from changed since its last upload, or no record says when it was last
+  uploaded. (cards
+  progress-where-we-are-and-how-we-move-again-2026-11-19,
+  q-orch-phone-app-build-bump-and-upload-only-when-the-phone-changed-2026-11-24)
 
 ## Where things live
 
-- The order of work is the board: the newest order card, the Running column, and Discussions.
-  No file holds it.
+- The order of work is the queue: its ranked rows. No file holds it.
 - Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
   install` writes the shared rules into this file between its marker lines, and the role files
   and the skills, from it. Edit the JSON, then run the install. Never edit a written file.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
   off. At every start, read the titles of the Memory column's cards and open the ones your work
-  touches. (The launcher will put those titles into the first prompt; this line goes then.)
-  Write a memory card rarely. A lasting rule found in memory moves to `constitutions/hylla.json`
-  or AGENTS.md only with the developer's yes. A lasting fact moves to its card at once.
+  touches. Write a memory card rarely.
 - At every start, read the glossary on the board: card `glossary-2026-11-16` and the cards it
   links. Use its words. If it has no word for a thing you must name, ask the developer on your own
-  Q card. (The launcher will put the glossary's titles and summaries into the first prompt; this
-  line goes then.)
+  Q card.
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
@@ -42,14 +44,12 @@ product feature. This file holds what must be in view at every start.
   true.
 - Docs match code and decisions. When a number, a path or a rule changes, the same turn changes
   every file that states it; whoever changes it reads those files back and says so on the
-  card of the change.
-  (Developer, 2026-11-24, on card
-  order-gate-only-on-the-gate-volume-and-every-heavy-run-through-the-run-service-find-the-gap-and-fix-it-2026-11-24:
-  "docs need to ALWASY match code and decisions!")
+  card of the change. (card
+  order-gate-only-on-the-gate-volume-and-every-heavy-run-through-the-run-service-find-the-gap-and-fix-it-2026-11-24)
 
 ## Architecture: no new debt, and moves apart from improvements
 
-Developer's order, 2026-11-13. The crates are too coupled and the build is slow because of it.
+The crates are too coupled and the build is slow because of it.
 
 - Add no new debt. Nothing new makes ingest depend on the CLI. Leave a module you touch cleaner
   than you found it, inside its own crate, with no behaviour change, in its own commit.
@@ -61,156 +61,172 @@ Developer's order, 2026-11-13. The crates are too coupled and the build is slow 
 
 ## No trash: what runs cleans up after itself
 
-Developer's order, 2026-11-14.
-
-- We leave no trash, whoever made it. Clean what is yours. Report what is not, in the same turn:
-  a plain small fix goes to orch2; a complex one goes to the developer on your own Q card, and orch2
-  adds its view there.
+- We leave no trash, whoever made it. Clean what is yours. Report what is not, in the same turn,
+  as "Bad code found on the way" says.
 - Whatever you start, you clean up: a test removes what it made, a script its scratch files, a
   session its helpers' output, a tool its old state. No separate watcher does it for you.
 - Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, saved
   incremental state within its limit, a running language server). It has a stated limit and a tool
   that holds it, never a habit.
-- Write evidence only when a run fails, and remove it when its card is done.
 - Write a log or probe output only in your session scratchpad, or in the evidence folder of the
-  card it serves when a run fails. Never write one loose on the build disk. (Developer,
-  2026-11-23, answer A on card
-  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
+  card it serves when a run fails. Never write one loose on the build disk. Remove evidence when its
+  card is done. (card
+  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23)
+- The output of a check that passed may be shown on the card of its piece: a short part of it,
+  pasted into the comment or result entry that reports the check; no file is added to the card for
+  it.
+  (card q-orch2-the-verifiers-result-on-a-card-and-proofs-in-the-cascade-eight-decisions-2026-11-25)
 - Code for an idea we dropped goes out when you meet it: a dead leftover as its own small piece;
   anything a person could still want, by the developer's ruling.
 
 ## Meaningful work runs as Claude Code workflows
 
-Developer's order, 2026-11-15 and 2026-11-19.
-
-- You manage; a workflow does the work. Run every meaningful piece as a Claude Code workflow:
-  workers side by side, a stage that tries to refute, a synthesis. Do only a small mechanical step
-  by hand.
+- You manage. A meaningful piece has several parts, high risk or real judgement. It runs as a
+  Claude Code workflow: workers side by side, a stage that tries to refute, a synthesis. One
+  helper, or the session itself, does a small or mechanical piece. Orch runs the gate, landing and
+  its own git itself.
+  (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
 - Why: your context stays small, and the work gets its extra reviews before a verifier session
   sees it.
 - Scout the work-list first. Read the result and check it yourself after. In the ready call, say
-  which workflow ran and what its refuters found.
-- Workflow agents keep your limits. They use read-only git, write to the board only when the
-  brief says so, and run at most one heavy run at a time, as the shared rule "read-only work never
-  waits for load" says.
-- Every agent a session starts, in a workflow or not, runs on its session's model family: a
+  which Claude Code workflow ran, if one ran, and what its refuters found.
+- The agents of a Claude Code workflow keep your limits: see "What no hook checks" and the shared rules "non-orch agents
+  use read-only git" and "read-only work never waits for load".
+- Every agent a session starts, in a Claude Code workflow or not, runs on its session's model family: a
   Claude session's agents on Claude, an OpenAI session's on OpenAI, a Kimi session's on Kimi.
-  (Developer, 2026-10-29, on card q-unblock-agents-2026-10-29: "yes, all agents should always
-  inherit their own model families.")
-- A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
-- A workflow agent runs no test unless its brief names it.
-  (Orch removes these two lines once every agent's commands run through Hylla.)
+  (card q-unblock-agents-2026-10-29)
+- A workflow helper runs on the session's model unless the script sets `model`. Set `model` on
+  every helper, by its task. Never leave it to the session's model, and never Fable.
+- In a Claude session: Haiku for a lookup or a count, Sonnet for a mechanical edit or a plain
+  read, Opus for building, judging, refuting and synthesis. Size, complexity and risk decide. When
+  unsure, go one step up. A session of another family picks the matching tier of its own family.
+- Try a workflow on a slice first. Keep it under 10 helpers unless the work is wider; then say why.
+- A research workflow compares independent alternatives on the same criteria and ends with a
+  refuter.
+  (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
+- Every verifier read uses Claude Code's `/code-review` skill, in its workflows too.
+  (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
+- Say in the report which model each helper ran on. (cards
+  find-agent-rules-and-workflows-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29,
+  q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
+- An agent of a Claude Code workflow runs no test unless its brief names it.
 
 ## Bad code found on the way: report it, do not fix it alone
 
-Developer's order, 2026-11-15, with his answer of 2026-11-21 on card
-afa0052d-574f-4846-8de2-5a9eafd3f7ca ("B. Big still need to get to me!"). No bad code stays, even
-if old.
+No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
 
 - When you meet an anti-pattern, bad code, a poor test or a wrong structure, old or new, put it on a
   card in the same turn: what it is, where, why it is wrong, and how big the fix looks. Go on with
   your own piece.
-- A plain, small fix goes to orch2 only. Orch2 has it done then or soon after, when it fits the
+- A plain, small fix goes only to the orch that owns the queue row. That orch has it done then or soon after, when it fits the
   developer's intent, and notes it on the progress card.
 - A complex or heavy one goes to the developer, with the research and a recommendation: you post
-  the Q card, and orch2 adds its view there.
-- Do not fix it yourself beyond the module you are already touching, unless orch2 or the developer
+  the Q card, and the orch that owns the queue row adds its view there.
+- Do not fix it yourself beyond the module you are already touching, unless that orch or the developer
   says so in words.
 
 ## Nothing is dropped: the queue keeps us honest
 
-Developer's order, 2026-11-21, on card
-q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-19.
-
-- Every open question, owed step and later refinement gets a card. Orch2 gives it a queue row and
+- Every open question, owed step and later refinement gets a card. The orch that owns the queue row gives it a queue row and
   links it to the cards it touches.
 - A question is asked and answered before its work can start. Until then keep moving on the rest,
   in the order of his priorities.
-- The queue row reminds its owner, or orch2, to bring him the question, the wayfinding or the
-  grilling in time, with what we learned.
+- The queue row reminds its assignee to bring him the question, the wayfinding or the grilling in
+  time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
-- Orch2 gives the card of an answer of his its queue row in the same turn orch2 reads the answer. The
-  row names who does it (its assignee) and its rank: a row without both is never handed out. Orch2
+- A row without an assignee and a rank is never handed out. The orch that owns the queue row
   keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
   sees its next piece at once; orch still cuts its branch.
-- Before the work of a queued piece starts, its owner runs a research and debate pass. The pass
-  checks that the ticket is still right and good, and asks him where needed. (Developer,
-  2026-11-23, on card bc-performance-keep-1-2026-11-23: "before each of their work gets done
-  research and debate are done to make sure the work ticket is actually good and ask me as needed.
-  That rule goes for all queued stuff.")
+- Before the work of a queued piece starts, its assignee checks that the ticket is still right and
+  good, and asks him where needed. A large or risky piece gets a full research workflow. A
+  small or mechanical piece gets a short check: one Sonnet helper reads the ticket against the code
+  and the board. (cards
+  bc-performance-keep-1-2026-11-23,
+  q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
 - The daily audit of his words (see "Board state") lists three more things: every queue row with no
   rank or no assignee; every row blocked by a card that is Done or archived; every worktree or branch
-  that holds unlanded work and has no row. Orch2 fixes or cards each the same day. (Developer,
-  2026-11-23, on card
-  answer-the-load-balancer-in-hylla-and-work-queued-to-a-ready-agent-where-it-stands-2026-11-23:
-  "we NEED to make sure this shit NEVER happens again!")
-- Queue first, then anything else. The moment an answer or an order of his is read, orch2 (the
-  second orch; see "Talking") gives it its card and a ranked row with an assignee, placed by his
-  priorities and beside the work it fits. Nothing else happens with it before that, an
-  acknowledgement aside: no reply to him, no build, no research on it. An answer given now does not
-  mean its work starts now. The queue order holds unless he changes the priority. (Developer,
-  2026-11-24, on card f64edf49-d0d3-4f01-a8c0-faea038a7afc: "the shit needs to be fucking properly
-  queued before anything else happens so it doesn't get lost!!!")
-- An answer or a new idea of his does not change the order of work. He often speaks of things
-  several steps ahead. It changes what we build, not when: that he answered now does not mean its
-  work starts now. Keep the order. An answer unblocks its piece; the piece keeps its place in the
-  queue.
+  that holds unlanded work and has no row. The orch that owns the queue row fixes or cards each the
+  same day. (card
+  answer-the-load-balancer-in-hylla-and-work-queued-to-a-ready-agent-where-it-stands-2026-11-23)
+- Queue first, then anything else. The moment an answer or an order of his is read, the orch that owns the queue row gives it
+  its card and a ranked row with an assignee, placed by his priorities and beside the work it fits.
+  Nothing else happens with it before that, an acknowledgement aside: no reply to him, no build, no
+  research on it. (card f64edf49-d0d3-4f01-a8c0-faea038a7afc)
+- An answer or a new idea of his changes what we build, not when: he often speaks of things
+  several steps ahead. An answer unblocks its piece; the piece keeps its place in the queue.
+- A standing order of his that moves rows: gate and tooling fixes are always the highest priority.
+  The orch that owns the queue row ranks them ahead of every other row of the builder that holds them, and gives a second
+  builder the follow-ups when one fix would wait behind another fix; there too they rank first.
+  (cards
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24,
+  q-orch2-the-rules-read-ten-decisions-that-change-what-agents-do-2026-11-24)
+- A fix he said yes to (to the gate, the tooling, the machine set-up, or a fault) ranks within its
+  assignee's first three rows, unless he ranks it lower in words. It does not wait more than three days
+  unstarted: on day three the orch that owns the queue row brings it to him with the reason. No two rows of one assignee share a
+  rank. "Done" names a commit in main, or it is not done. An ask he repeats folds into its open
+  row; no second row is made beside it. The daily audit also lists every such row older than three
+  days with no branch, every row whose fix is already in main, every branch with a green ready call
+  that is in no batch after a day, and every live setting that is only in an untracked file. (card
+  order-find-why-the-agreed-gate-tooling-and-machine-fixes-are-still-not-in-the-repo-and-get-them-in-2026-11-24)
 - Only he changes the order, in words. One exception: orch may run a small queued piece beside
-  big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
-  q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
+  big pieces when a heavy slot is free and it slows nothing.
+  (card q-fable4-workflow-step-agents-and-agent-types-2026-11-21)
 
 ## Talking
 
-- All communication goes through the board. Chat is three to five words plus a card's title and
-  column, unless the developer asks in chat.
+- Chat is one short line: a card's title and column and a few words. The board holds the rest.
+  Write more in chat only when the developer asks there.
 - One exception: if your connection to the board is lost, say so at once in chat, in one line that
   ends your turn, so the developer's terminal notifies him. Write nothing else in chat. When the
-  connection is back, put what you did meanwhile on the progress card. (Developer, 2026-11-24, on card progress-where-we-are-and-how-we-move-again-2026-11-19:
-  "if any agent loses its connection to the board channel it should try to notify me through chat.")
-- Two orchs split the load. Orch owns git, the gate, landing, installs and the build disks. Orch2
-  owns the developer's questions and answers, the research teams and every queue row, and uses
-  read-only git. Where this file gives orch a developer's question or answer, a queue row or the
-  daily audit, that is orch2's. Ask each for its part. (Developer, 2026-11-24, on card
-  split-orch-and-orch2-who-owns-what-and-who-talks-to-whom-2026-11-24: "you guys decide where the
-  split is".)
+  connection is back, put what you did meanwhile on the progress card.
+  (card progress-where-we-are-and-how-we-move-again-2026-11-19)
+- Your orch is the owner of your queue row. An orch takes a row over by writing its name as
+  owner; the board tells the one who had it and you. The duties only one orch holds at a time (the
+  gate and landing, filing his answers and the queue, the daily audit) are standing
+  rows on the board, each owned by one orch; no file names which orch. "Orch" is only the default
+  name of the orch agent type. (cards
+  q-orch-many-orchs-the-queue-rows-owner-is-the-managing-orch-four-questions-2026-11-24,
+  q-orch2-nine-hand-off-cards-of-sessions-that-are-gone-sit-in-running-may-orch-read-and-archive-them-2026-11-24)
 - A decision of yours about what a name, an id or a record means goes to the developer first, as a
-  question on your own Q card. "No user sees it" is not a reason to decide alone. (Developer, 2026-11-24, "Yes" on card
-  q-orch-i-ruled-the-name-lock-without-asking-you-do-you-agree-with-what-i-change-2026-11-24.)
-- Write the Karpathy way: short sentences, one idea each, common words, active voice.
+  question on your own Q card. "No user sees it" is not a reason to decide alone.
+  (card q-orch-i-ruled-the-name-lock-without-asking-you-do-you-agree-with-what-i-change-2026-11-24)
+- Write short sentences, one idea each, common words, active voice.
 - Write no clock time or date of writing in a card or comment: the board stamps every entry. Write
   a time only for a goal or an estimate, when needed.
 - Notify the developer only to ask him something or to answer him. Address a session (`to`) only
   for a state change it must act on. Progress goes on the card with `notify: false` and no `to`.
   Never pass both `to` and `notify: false`.
-- In board text, every mention of a card, sub-card, comment, question, answer or file is a link,
-  every time: pass it in the item's `links` and write `[its title](./ref/<key>)` in the text. A
-  file is linked the same way, by its absolute path. Never write "that card", "the ask above", a
-  bare key or a bare title. A person types `[[` for the same thing. Links are what a reader clicks
+- Write each link the shared rule "communicate through the board only" asks for, a sub-card's too,
+  as `[its title](./ref/<key>)`. A file is linked the same way, by its absolute path. Never write
+  "that card" or "the ask above". A person types `[[` for the same thing. Links are what a reader clicks
   and what builds the board's graph.
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
 - Every session asks the developer directly, on its own Q card, when the thing needs him. Other
-  work goes to the agents it touches, on the piece's card. Ask orch for the big picture and for
-  architecture. Ask orch also for load, heavy slots, the gate, landing and untangling two
-  sessions; ask orch2 for queue order. When that needs the developer, you both bring it: you post
-  the Q card, and the orch you asked adds its view there. No session relays another's question. A
-  helper is not a session: its parent asks its question, on the parent's own Q card. (Developer,
-  2026-11-21, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
-- Before you ask him, search the board (mixed search; keyword for a helper). Where the question
+  work goes to the agents it touches, on the piece's card. Ask your orch for the big picture and
+  for architecture; ask the orch that owns the gate row for load, heavy slots, the gate, landing
+  and untangling two sessions; ask the orch that owns the queue row for queue order. The orch
+  answers on the piece's card. When the answer needs the developer, you post the Q card and the
+  orch adds its view on it. It opens no second Q card for that question. No session relays
+  another's question. A helper is not a session: its parent asks its question, on the parent's own
+  Q card. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
+- Before you ask him, search the board. Search his answers, his comments and archived cards too,
+  and name each search in the question. If his words or a rule already give the answer, do not
+  ask: act on them and link them on the card. Where the question
   says where things stand, name the cards the search found, or write "searched for <words>, found
   none". Check each claim in the question against the code, a log or his own words, or mark it
-  unverified. The view of the orch you asked follows the same rule. (Developer, 2026-11-21.)
+  unverified. The view of the orch you asked follows the same rule. (card
+  order-agents-search-the-board-for-his-answers-before-they-ask-him-what-is-settled-his-words-2026-11-25)
 - A question's text never changes after it is asked. When a fact or a word must change, close it
   and ask it again, whole, on the same card. To close it, answer it yourself: "Closed by <your
   name>. This is not the developer's answer. Replaced by <the new question, as a link>." Never
-  correct or extend a question by a comment: he cannot read comments beside a question.
-  (Developer, 2026-11-21.)
+  correct or extend a question by a comment: he cannot read comments beside a question. This rule
+  must be rewritten soon, shorter and narrower.
 - If orch has not answered within 30 minutes of your addressed line on a thing only orch can do (a
   gate round, a branch, a landing, a merge of main into your lane), write one line on the progress
   card, addressed to both orch and the developer, with a link to the card that holds your ask. This
   is the one exception to the notify rule above. Write it once, and go on with your other work
-  meanwhile. (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23: "Yes. I need
-  to be contacted!")
+  meanwhile. (card q-retro-orch-three-proposals-2026-11-23)
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
@@ -219,28 +235,57 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 - The board is a kanban: every card sits in its true column, and moves in the same turn its state
   changes.
-- Discussions holds only what the developer must answer or acknowledge, as the shared rule "keep
-  developer questions and answers in their true state" says. The moment he is not needed, move the
-  card to where its work is.
-- A decision of the developer is held only when a contract, a ticket or a rule carries it in his
-  words, with a link to his answer. A "settled" list holds nothing. Orch2 runs the audit of his
+- The board shows the real state, always. The moment he has answered every question on a card, or
+  has heard an answer he asked for, the session that asked moves it in the same turn: out of
+  Discussions to where its work now is (Ready, Running, Backlog, Done or Deferred).
+- Before a session ends any turn, it checks every card it owns or asked on against the shared rule
+  "keep owned work in its true state". A wrong column is fixed then, not later.
+- The orch that owns the queue row reads every column once an hour and moves, or names to its owner, every card in a wrong
+  column. (card
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24)
+- A decision of the developer is held only when a contract, a ticket or a rule carries it. A
+  ticket or a contract quotes him and links his answer; a rule states the decision and names the
+  card. A "settled" list holds nothing. The orch that owns the audit row runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
-- Before a compaction, a restart or a close, write the hand-off card the `handoff-guard:handoff`
-  skill asks for. After a compaction, a resume or a start under an earlier session's name, read
-  your newest hand-off card, check it against git and the board, then archive it.
-- A session may read every hand-off card written under its name, archived or not, and every card
+- Before a restart or a close, use the handoff skill: one hand-off card that names the session
+  that gets it. No hand-off is written for a compaction. A session that starts or resumes reads the
+  hand-off card for its name, checks it against git and the board, then archives it. If the board
+  sent it none, it searches the board for `HANDOFF` and its name.
+  (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
+- A session may read every hand-off card written under or addressed to its name, archived or not, and every card
   assigned or reassigned to it. Orch may read any hand-off card it needs. None of this needs the
-  developer's yes. (Developer, 2026-11-21.)
+  developer's yes.
 - The board queue holds who owns what. A session reads it before starting, asking or creating.
-  A card in Ready or Running has a queue row with its owner; orch2 writes the rows, and a session
-  reports the state of its own row. The state `failed` is a verifier's finding: only orch2 sets and
+  A card in Ready or Running has a queue row with its owner; the orch that owns the queue row writes the rows, and a session
+  reports the state of its own row. The state `failed` is a verifier's finding: only that orch sets and
   clears it.
 
 ## Git and worktrees
 
-- Only orch touches main: the gate, pushes, pull requests, merges, new branches, worktrees (always
-  with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
-  and changes no other git state. Every other agent uses read-only git.
+- Every commit goes through our git tool, `/Volumes/HyllaBuild/lane-bin/lane`, never through
+  `git commit`: `lane commit --as <your board name> -m '<subject>' [paths]`. A builder commits
+  only in the lane recorded as its own; an orch may run every command on any worktree; a helper
+  never runs `lane commit`. This is how a builder makes the commit that the shared rule "non-orch
+  agents use read-only git" allows it. Exit 77 is a rule's refusal: do what its sentence says,
+  and never retry with git. `lane status` shows every lane, its branch and its owner;
+  `lane --help` shows the rest. With no paths, `lane commit` refuses when untracked files exist:
+  name the paths.
+  The name you pass is your honest claim; the tool cannot check it.
+  (card q-orch-auto-mode-was-right-about-commits-and-should-git-go-through-the-one-tool-2026-11-29)
+- Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into
+  lanes with `lane sync` and removes a lane with `lane release`. `lane cut --for <builder>` records
+  the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane.
+  `lane sync --all` merges into every lane whose uncommitted and untracked files sit at no path
+  main brings, and exits 3 when it skipped or aborted one. `lane land`, after its merge, runs the
+  same sync on every other lane and, when the merge changed `constitutions/hylla.json`, the rules install in the main
+  checkout and each lane it merged into; what is left undone it prints and exits 3. The
+  tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
+  and git for these itself: where a line below has orch run a `wt` or git command for one of them, read
+  "through the tool"; what those lines forbid stays forbidden. Push, pull request and merge stay
+  orch's own git and `gh` until the tool lands them too.
+- Orch makes every worktree with worktrunk. Who may change git state: the shared rule "non-orch
+  agents use read-only git". Installs: any orch, as the orch rule "perform only the
+  authorized release duties" says.
 - Worktrunk (`wt`) makes, lists and removes worktrees and copies their ignored files. Only orch
   runs a `wt` command that changes anything; any agent may run `wt list` and `wt ... --help`.
   Plain git does the rest. Worktrunk has no fetch, push or pull-request command: orch fetches with
@@ -258,63 +303,200 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   (`wt config approvals list`). Orch's `--yes` skips that check for one run and saves nothing, so orch
   reads the list before it makes or removes a worktree. After a change to that file, or a move of
   the project's folder, orch asks him to approve them again.
-  (Developer, 2026-11-22, on card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f.)
-- A builder's branch lives under one day and merges only main; only orch's batch branch merges
-  builders' branches. (Developer, 2026-11-23, answer B on card
-  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23.)
+  (card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f)
+- A builder's branch lives under one day and takes in only main, merged by orch; only orch's batch branch merges
+  builders' branches. (card
+  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23)
 - Land through a pull request. The local gate passes on the exact commit
-  (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI is off by the
-  developer's ruling, so the local gate stands alone.
-- Two changes need no gate round: docs or rules only, and the install script alone
-  (`scripts/stable-install.sh` and its test file). Each lands by its own pull request. The install
-  script's own tests run first, and a verifier reads it. (Developer, 2026-11-21.)
-- Neither of those two changes lands while a gate round runs: a moved main voids the round. After
-  a docs or rules change lands, orch merges main into every worktree in the same turn and tells
-  every session the new words. After the merge into each lane, orch runs the constitution install
-  there, runs that lane's session start hook, and writes on the rules change's card the list of
-  checkouts whose start hook loads the new rules.
-  (Developer, 2026-11-24, "Yes" on card
-  rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24.)
-- A tooling change lands through its gate round: `xtask/`, `.claude/hooks/`, and `scripts/` other
-  than the install script named above. After it lands, orch merges main into every open worktree
-  in the same turn, so every session has the fix at once. (Developer, 2026-11-23, on card
-  answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23,
-  asked whether tooling may land without a gate round: "B. But we need to get those fixes super
-  fast! And they always need to go into main and pulled to open worktrees so they get the benefit
-  immediately." B was: keep the gate round.)
+  (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI runs only the
+  format check and the dependency scans and holds no merge, so the local gate stands alone. A docs
+  or rules change, the install script and a tooling change land with no round, as the bullets
+  below say.
+- A docs-only or rules-only change needs no gate round, and neither does a change to the install
+  script alone (`scripts/stable-install.sh` and its test file). Each lands by its own pull
+  request. The install
+  script's own tests run first, and a verifier reads it.
+- A docs or rules change (AGENTS.md, the constitutions, a skill) is merged into main at once,
+  also while a gate round runs. A round that was
+  running goes on: its result is on the batch's own commit. In the same turn orch merges main into
+  every worktree, except the gate's checkout while its round runs, and tells every session the new
+  words. The install script alone waits for a running round to end. After the merge into each
+  lane, orch runs the constitution install there, runs that lane's session start hook, and writes
+  on the rules change's card the list of checkouts whose start hook loads the new rules. (cards
+  order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24,
+  rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24)
+- A tooling change needs no gate round and never waits for one: `xtask/`, `.claude/hooks/`, the
+  tools under `.hylla/`, and `scripts/` other than the install script. Orch lands it at once by
+  its own pull request when `cargo xtask ci-job lint` and the tool's own tests pass on the exact
+  commit, names both results on the card, and merges main into every worktree as for a docs
+  change. A pull request that also changes app or core code takes a round.
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
-  reports anything confusing, contradicting or said twice. When several files change, a workflow
+  reports anything confusing, contradicting or said twice. When several files change, a Claude Code workflow
   with a refuter does that. Orch fixes what the read finds with the smallest change, lands it as
   the bullets above say, and runs the install. Each session then reads each changed file again,
-  whole, and confirms on the card orch names. (Developer, 2026-11-21.)
+  whole, and confirms on the card orch names.
 
 ## What no hook checks: these rules hold by your own hand
 
-Developer's ruling, 2026-11-15: five guards are removed. Three stay: they protect his app, his
-keys and his data folder.
-
-- A helper writes to the board only when its brief says so. Its git is read-only, whatever the
-  brief says.
-- Images go under the folders named for them, never beside code.
+- A helper writes to the board only when its brief says so.
+- An image made for a test or for development is scratch: keep it in your session scratchpad, or
+  in the evidence folder of its card when a run fails, and remove it when the work is done. An
+  image a card needs is attached to the card with the board's attach tool and linked. Never leave
+  an image beside code.
 - We do not build telemetry into Hylla.
-- Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
-  asks for access, the answer is deny.
 - Library source (a crate's or a package's) is read from a public download of the version the lock
   file names, unpacked in your scratch folder and removed when the work is done; never from
   `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
-  (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23.)
-- Every card, comment, question, answer or file named in board text is a link. Nothing checks it;
-  you do.
+  (card q-retro-orch-three-proposals-2026-11-23)
+
+## This Mac: build folders and heavy runs
+
+This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 GiB). The gate's
+volume is `/Volumes/HyllaGate` (130 GiB at most).
+
+### Session and build folders
+
+- The session's environment holds `CASCADE_SCRATCH_ROOT=/Volumes/HyllaBuild`, and `hylla-build` is
+  on the path (`~/.cargo/bin/hylla-build`): the hooks need both.
+- A worktree is `lanes/wt-<name>`. Its worktrunk hook claims and marks
+  `/Volumes/HyllaBuild/hylla-build-wt-<name>` and writes it into the worktree's
+  `.hylla/cargo-build.toml`. A plain `cargo ...` in the worktree builds there, with no prefix.
+  Cargo makes the `-tauri` and `-mobile` siblings on first build, unmarked. Removing the worktree
+  deletes only a build folder that carries its owner marker.
+- Nothing refuses a build outside the build volume. A worktree made without worktrunk builds into
+  `target/` on the boot disk: never make one.
+- The main checkout builds in `hylla-build-main` and has no `jobs` cap.
+- Never copy or clone a build folder. Cargo decides by file time, so a clone rebuilds every crate of
+  ours anyway, and test programs keep the donor's paths.
+- A run beside the gate is capped by config, with no flags. Cargo compiles by `jobs = 6` in the
+  worktree's `.hylla/cargo-build.toml`. `cargo nextest run` takes 6 threads by its default profile.
+  Vitest takes 4 workers by its config; `XTASK_VITEST_WORKERS` changes that.
+- Never pass vitest `--maxWorkers`. Never make the file `.hylla/gate-checkout` outside the gate's
+  checkout: it gives a checkout every core.
+
+### The gate
+
+- The gate has one fixed checkout, `lanes/wt-batch3`. Never remove it. Batch branches are switched
+  into it. Its build folders are `hylla-build-wt-batch3`, set in that checkout's
+  `.hylla/cargo-build.toml`, and its `-tauri` and `-mobile` siblings, all on `/Volumes/HyllaGate`.
+- Every gate build, the end-to-end one too, is on `/Volumes/HyllaGate`, and nothing else builds
+  there. Only the heavy-run locks and the run service's own state (its run logs) stay on
+  `/Volumes/HyllaBuild`.
+- The run service's operator job `gate` (or `gate-e2e`) starts every round with
+  `CASCADE_SCRATCH_ROOT=/Volumes/HyllaGate CARGO_TARGET_DIR=/Volumes/HyllaGate/hylla-build-wt-batch3`:
+  only then do the `-tauri` and `-mobile` folders land on that volume. The end-to-end job refuses a
+  build folder outside the declared scratch root; `/Volumes/HyllaGate` holds its own
+  `.hylla-scratch-root` marker. After any change to how a round starts, run the shortest job that
+  reaches it first (`cargo xtask ci-job e2e`), then the round.
+- Only the orch that owns the gate row starts a round. First: the format and lock checks of the
+  three cargo workspaces, and `cargo xtask ci-job deps-security`. Then:
+  `HEAVY_CREDENTIAL_FILE=/Volumes/HyllaBuild/heavy-queue/grants/orch/credential /Volumes/HyllaBuild/heavy-bin/heavy run-job gate --holder orch --key <new word>`.
+  Every other orch hands its branch to that orch on the piece's card.
+- The gate writes its marker `gate-e2e-running` beside its build folder, so on `/Volumes/HyllaGate`.
+  While `/Volumes/HyllaGate/gate-e2e-running` is younger than 14400 s by its modified time (the gate
+  job's 10800 s plus 3600 s), start nothing heavy on route 2 and no vitest folder or whole-suite
+  run. Never remove that marker.
+- While a gate round runs, start no `cargo xtask ci-job tauri-suites`: two checkouts give their test
+  apps the same ids and each run fails the other (card
+  gate-red-r875-two-tauri-suite-runs-at-once-share-test-app-ids-and-fail-each-other-2026-11-24).
+  Orch writes on the progress card when a round starts and when it has ended.
+
+### Heavy runs: which route
+
+- Heavy: any cargo build, check, test, clippy or doc; a Tauri build; an end-to-end suite; a
+  simulator; `pnpm knip`; any `cargo xtask ci-job`. Light: the Vite dev server with one browser,
+  the type check, biome, vitest unit tests of one file.
+- The developer wants the machine at its edge. The service judges load; you send.
+- Route 1, the run service, whenever it takes the command. It is one program, `heavy serve`, that
+  the developer starts in a Ghostty window with `sh /Volumes/HyllaBuild/serve.sh`. Its own files
+  (its program, logs, grants, locks and `serve.sh`) live on `/Volumes/HyllaBuild`. Send a run like
+  this, from anywhere:
+  `HEAVY_CREDENTIAL_FILE=/Volumes/HyllaBuild/heavy-queue/grants/<holder>/credential /Volumes/HyllaBuild/heavy-bin/heavy run --holder <holder> --key <short word> --checkout <absolute path of your lane> -- cargo <...> --locked <...>`
+  - `<holder>` is the name orch bound to your lane in the main checkout's
+    `.hylla/heavy-queue.toml` (you may read that file; a session with two lanes has two holders).
+    Never read the credential file; only name its path.
+  - `--key` is one short plain word of your choice, new for each new run. The same key sent twice is
+    the same run.
+  - Write the client path `/Volumes/HyllaBuild/heavy-bin/heavy` out; never a variable, never the copy
+    in a build folder.
+  - The run builds in your lane's own build folder, as a plain cargo would. Its whole output is in
+    `/Volumes/HyllaBuild/heavy-queue/runs/<run id>/output.log`. Read it with the Read tool.
+    `heavy: <id> ok exit 0` or `failed exit N` is the end line.
+- Route 2, the old two locks, only for what the service does not take yet: `cargo xtask ci-job ...`,
+  Playwright, vitest suites, knip, a Tauri build, and a cargo call the service refused for a flag.
+  Use it for nothing the service takes. It runs two at a time, on the locks
+  `/Volumes/HyllaBuild/fable-heavy-1.lock` and `fable-heavy-2.lock`; `cargo xtask heavy-run --status`
+  says who holds each. It needs `.hylla/heavy-run.toml` with `lock_root = "/Volumes/HyllaBuild"` in
+  the checkout; worktrunk copies that file into a new lane from the main checkout.
+  Start it with `cargo xtask heavy-run --holder <your session name> --wait -- <program>`: its holder
+  is your session name, not route 1's holder. Use route 2 for everything while the service is
+  closed: orch's newest line of "closed" or "open" on the card "Ghostty run service: one Rust queue
+  for local builds and tests" (93d6c5b7-f1b7-4d98-9db9-ef06bec2908e) says which.
+- A lane with no name in the run service's config sends its heavy runs by route 2. A new name in
+  that config counts only after the developer restarts the service, so orch adds names in groups,
+  with a restart ask.
+- Never send a heavy command by neither route.
+- Before a ready call, a builder runs `cargo xtask ci-job lint` by route 2 on its exact commit. The
+  gate runs `frontend-static` and `tauri-suites`.
+
+### Heavy runs: when one refuses or waits
+
+- `heavy: denied: ...` (exit 77): nothing ran. Report the words on the run service card and use
+  route 2 for that command.
+- `queued` or `held` with a reason: the run waits in the queue. Do not send it again under a new key.
+  A hold is never a reason to use route 2. If it is held longer than ten minutes, tell orch on the
+  run service card with the reason line.
+- A hook refuses your command: stop, report the exact words, and send no other spelling. One
+  exception: when the refusal says it cannot tell which program your command runs (you used a
+  variable for the program), send the command again with the program's full path written out.
+- Nobody but the developer restarts the service. Whoever needs a restart first announces it on the
+  run service card, then asks him on its own Q card: a restart loses the result of a run in flight.
+- Only orch takes an old lock by hand, and frees it only after reading its own name there.
+
+### Free space
+
+- Free space yourself, in this order: clear `debug/incremental` in your own lane's build folder when
+  no run of yours is live in it; then `cargo xtask object-prune`; last, the owner of a build folder
+  may empty it whole when `lsof +D <folder>` shows nothing and its piece is ready or landed.
+- Never a full `cargo clean`. For one broken crate: `cargo clean -p <crate>`, with no cargo running
+  in that folder.
+- Any orch may remove files on `/Volumes/HyllaBuild` and `/Volumes/HyllaGate` to free space, without
+  asking the developer: the contents of build folders, test apps, saved compile state, old run logs.
+  Before a removal, check that the path is inside one of the two volumes and that no round or run is
+  live in it (`lsof +D <folder>`). Never the folders under "Never touch" while in use, never the run
+  service's own files, never a path outside the two volumes. Any other agent asks the developer on
+  its own Q card before such a removal.
+- Incremental compilation is on. Every `cargo xtask ci-job` run trims its checkout's saved state to
+  `XTASK_INCREMENTAL_CAP_GIB` (60 by default) at its start and at its end.
+- A plain cargo run never trims saved state: it fills a lane folder first (61 of about 70 GiB
+  measured in one lane), old files in `debug/deps` second. Remove those with
+  `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`. It refuses a folder a cargo
+  build holds. Use no shorter age: this disk moves a file's read time only once. Never prune the gate's folder while its round runs.
+
+### Never touch
+
+- `hylla-stable-dda8-*` while a stable build is in use.
+- His simulators `iPhone 17 Pro` and `iPhone 17e`.
+- Never `simctl delete unavailable`, and no broad prune of a volume.
+
+### Tools
+
+- Every `cargo xtask ci-job` needs Python 3.14 first:
+  `PATH=/opt/homebrew/opt/python@3.14/libexec/bin:$HOME/.cargo/bin:$PATH`.
+- `cargo xtask constitution install` shows what it writes and waits for `yes` on its input.
+- Apps: always `open -g`, never an app binary from a shell. The window manager is AeroSpace.
+- If AeroSpace stops parking new windows: launch test apps with `open -g`, ask the developer on a Q
+  card to restart it, then run one control launch. Never restart it yourself.
+- Never run `graphify hook install`. Before a graphify query, if `graphify-out/graph.json` is older
+  than HEAD's commit, run `graphify update <absolute checkout>`.
 
 <!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->
 
 # shared contributor rules
 
-Shared contributor authority, safety and communication. Task procedures belong in plan/build/review/test/FE/research-and-debate; Orch authority belongs in its constitution.
-
-Sources: approved map on 9aba3981; developer decisions on 31106d4e.
+Shared contributor authority, safety and communication. Task procedures belong in the role texts and the skills; Orch authority belongs in its constitution.
 
 ## shared: preserve authority and ruled scope
 
@@ -334,7 +516,7 @@ Keep text scannable; offer detail on request. Default to about 80% ASD-STE100, n
 
 Meet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.
 
-No agent accepts a surface it has not run and used in the real app or simulator, as a person would. Read every screenshot and judge design as well as accessibility. A green suite is not visual acceptance. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release; running and seeing every surface does not wait.
+Every UI piece gets one real-app check before it lands: one agent its card names runs and uses it in the real app or simulator, as a person would, reads every screenshot and judges design as well as accessibility. Vitest and the browser suite on the real core accept UI logic. A green suite is not the real-app check. A change that reaches native code, UI or not (the bridge, windows, drag and drop, the clipboard, a native plugin), is accepted only in the real app or simulator. A full real-app pass over every surface runs before release. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release; the real-app check does not wait.
 
 ## shared: communicate through the board only
 
@@ -344,41 +526,31 @@ Acknowledge addressed channel items after reading them.
 
 Immediately before dispatching a code-only helper, the parent reads its current assignment and gives the helper its assignment, version and scope. The helper uses the parent’s check and makes no board calls. The parent rechecks the assignment before accepting the result.
 
-Source: developer answer A on f3f1bf26-c5de-4616-a01d-ef50db1c5c17.
-
-Source: developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph).
-
 ## shared: note every card edit
 
 When you change a card's title or text, add one short comment in the same turn: what changed, with a short before and after. Add one 'See what changed' link when the board has it. This holds for every card edit. A new comment, a move or an answer needs no note.
 
-Source: developer on q-ledger-progress-change-notes-2026-10-31 ("Any edit, gets this treatment. NOT any new thread comment") and on q-card-edit-line-links-2026-10-31 ("One link is fine for now").
-
 ## shared: keep owned work in its true state
 
-Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.
+Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling.
 
-No agent sits idle behind a block. Tell orch2 the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch2. Orch2 reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
+No agent sits idle behind a block. Tell your orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for your orch. The orch that owns the queue row reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
 
-An agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to orch and orch2: "stopped by the developer's hand, waiting for his word". It starts no work after that until he speaks in its terminal. This stop is not a block: orch2 dispatches nothing for it.
+An agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to every orch: "stopped by the developer's hand, waiting for his word". It starts no work after that until he speaks in its terminal. This stop is not a block: no orch dispatches work for it.
 
 Archive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.
 
 Archive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite a title or body the developer wrote without his yes; comment instead.
 
-Source: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”; developer’s “Yes” on card q-retro-fable4-two-proposals-2026-11-22 (an agent stopped by his hand says so).
-
 ## shared: ask once with a clear decision
 
-Check current rulings/state and search before an ask/create: mixed for top-level sessions, keyword for subagents. Use a short top-level Q card with unblock, choices, consequence, recommendation, reply form and an optional detail link; the question never depends on it. Several decisions go on one `Q:` card as separately answerable questions, in one batch. A helper gives its question to the session that started it.
+Check current rulings/state and search before an ask/create: mixed for top-level sessions, keyword for subagents. Use a short top-level Q card with unblock, choices, consequence, recommendation, reply form and an optional detail link; the question never depends on it. Several decisions go on one `Q:` card as separately answerable questions, in one batch.
 
-Every question to the developer explains itself in full. He must be able to answer from the question alone, with no other card open. In plain words, each question says: what the thing is (what it does or was for, who made it, when, how big); where it stands now (what is done elsewhere, what is not, what is broken); what each answer does (exactly what happens, what is lost or kept, what can be undone); the recommendation and why. Ask one thing per question; never ask about several items in one question: give each its own question, or explain each item on its own lines. A lane, branch, card, file or DL number is never enough on its own; say what it is. A short question is good only when it is still complete.
+Every question to the developer explains itself in full. He must be able to answer from the question alone, with no other card open. In plain words, each question says: what the thing is (what it does or was for, who made it, when, how big); where it stands now (what is done elsewhere, what is not, what is broken); what each answer does (exactly what happens, what is lost or kept, what can be undone); the recommendation and why. Ask one thing per question; never ask about several items in one question: give each its own question, or explain each item on its own lines. A lane, branch, card or file name is never enough on its own; say what it is. A short question is good only when it is still complete.
 
 ## shared: never silence an addressed recipient
 
 An addressed recipient receives their message with a receipt; a sender cannot silence that delivery. Read receipts serve the sender, not the person reading their own inbox.
-
-Source: developer answer on 31106d4e.
 
 ## shared: distinguish claims, proof and inference
 
@@ -390,13 +562,11 @@ Use pinned-version Context7 evidence for library/tool facts; cite source/query a
 
 ## shared: never work around a refusal
 
-Do not repeat a refused effect through another spelling, script, tool or agent. One case is not going around: when the safety checker refuses a shell command that only read or edited a file inside the work's folders, do the same thing with the Read or Edit tool and report the refusal on your card. Anything else refused (a delete, a search outside the work's folders, a network call) stops and goes to the developer; the one retry below is the only other exception. Report the exact attempted action and refusal. An honest-work refusal is a tooling defect; a correct refusal changes the work.
+Do not repeat a refused effect through another spelling, script, tool or agent. One case is not going around: when the safety checker refuses a shell command that only read or edited a file inside the work's folders, do the same thing with the Read or Edit tool and report the refusal on your card. Anything else refused (a delete, a search outside the work's folders, a network call) stops and goes to the developer on your own Q card; the one retry below is the only other exception. Report the exact attempted action and refusal. An honest-work refusal is a tooling defect; a correct refusal changes the work.
 
 A refused try at a forbidden act still fails the piece. A forbidden action that succeeds is an immediate stop and security finding. A permission's prerequisites run before the act; an exception cannot silently weaken its governing refusal.
 
 A refusal that only says the safety checker is unavailable judges nothing about the command. Retry the exact same command, unchanged, once, after a few minutes. If the second attempt is refused for any reason, stop and report it.
-
-Source: developer answer A on card e472aeb2 (checker unavailable, 2026-10-25).
 
 ## shared: use dedicated file I/O in the assigned root
 
@@ -416,11 +586,9 @@ PLANNING.md remains the developer/planner prototype until they approve its move.
 
 ## shared: keep lasting knowledge on the board, not in agent memory
 
-Board constitutions, skills and work cards take priority over agent memory. Put each lasting rule or procedure in `constitutions/hylla.json`, and each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
+Board constitutions, skills and work cards take priority over agent memory. A rule enters `constitutions/hylla.json` or AGENTS.md only with the developer's yes. Put each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
 
 Use memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.
-
-Source: developer on the drain card, 2026-10-25 ("we prioritize board skills and constitutions over memory. Memory is meant to be temp").
 
 ## shared: non-orch agents use read-only git
 
@@ -436,7 +604,7 @@ Never put secret values in argv or stored configuration. Persist key names only;
 
 ## shared: protect stable and exact process ownership
 
-Never signal the stable app or its session daemon. A graceful quit of the stable app needs the developer naming stable, or orch's install after a green merge. The daemon stays untouched.
+Never signal the stable app or its session daemon. A graceful quit of the stable app needs the developer naming stable, or an orch's install after a green merge. The daemon stays untouched.
 
 For other authorized stops, recheck exact PID, command and ownership; never `pkill -f`. Test apps never steal focus. Permission for an owned test process does not cover another agent's work or the developer's apps.
 
@@ -458,29 +626,35 @@ Dependency state belongs in manifests/locks, not a prose pin ledger.
 
 ## shared: preserve explicit temporary-order homes
 
-The KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report alongside the next step. Its stated hard-blocker/fork/approval/completion stops remain; creating or approving these cards does not end it.
+The KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report as you go on to the next step. Its stated stops remain: a hard blocker, a fork, an approval, completion. Making or approving the card of one does not end it.
 
-Current sequence/staffing live on board order cards.
+Current sequence and staffing live in the board queue.
 
 MVP order (developer, 2026-11-04; card order-mvp-edge-cases-never-block-2026-11-04; removed at MVP only on his confirmation). We need the MVP, working, now. Blocks: anything slow (a Rust and TS app; nothing may be slow); anything unsafe (leak, data loss, security hole); anything that stops a core idea working (ingest, db schema, proper refactors, GDD, search, the board, and the like); core look or UI/UX not solid in normal use. Does not block: a rare edge case, even in core (small-phone landscape, an unlikely race, an a11y corner). For one: find it; comment it in the code naming its card; turn its test off as a declared skip, "turn back on and fix once the feature is built; card <key>"; make it a child card of release card 7a432ca1; make sure it fails neither the local gate nor hosted CI; move on. Foundation tests are core: never turned off. Accessibility is deferred to before release, never dropped. Merge small: land a ready piece through a pull request at once, the local gate green on the exact commit, install each part the change reaches, move on. Checkers: a rare-edge finding is a card, never a block; slow, unsafe or core-breaking findings block. Every agent puts this order in its handoff.
 
-Source: release card 7a432ca1; order-mvp-edge-cases-never-block-2026-11-04.
+The skip forms of the MVP order: Rust `#[ignore = "…"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. A declared skip counts as SKIP, never PASS. Some gate jobs fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL (the setting that makes a suite require its real tool) fail a skip. There, stop and tell your orch; never bypass the tier. If the fix needs a cut, you and your orch bring it to the developer on your Q card. Never turn off a test of normal core behaviour.
 
 ## shared: dependency authority remains explicit
 
 A new external dependency needs developer approval on written justification. Only orch runs cargo add or cargo update. A builder may add a workspace-internal path dependency. Moving an existing dependency within the ruled pin/freshness/licence policy needs no new approval.
 
+Pin every manifest exactly.
+
+A dependency deviation requires a card with the evidence, linked from a WHY at the pin. Record the failure or security evidence, rejected alternatives and reevaluation trigger. Never downgrade silently.
+
+For a dependency update, orch selects the latest stable release older than 72 hours, except a named security patch. Verify the release and its files, its date, whether it was yanked, and its advisories; do not infer freshness from green CI. A held pin has a WHY comment beside it, with the condition for looking again.
+
+Prefer Rust and MIT/Apache dependencies with current credit; justify non-Rust. No strong copyleft in the shipped binary and no licence violation. Permitted weak copyleft is not itself a blocker; do not modify its files.
+
 ## shared: keep developer questions and answers in their true state
 
-Discussions holds only what the developer must address: a question he must answer, or an answer he asked for. Requested answers stay until “heard”; info-only answer cards use kind note and end “Reply heard”. Move a card out to where its work is as soon as that need/acknowledgement condition ends. Routine status stays on its work card without paging the developer.
+Discussions holds only what the developer must address: a question he must answer, or an answer he asked for. Requested answers stay until “heard”; info-only answer cards use kind note and end “Reply heard”.
 
 ## shared: read-only work never waits for load
 
-Only heavy runs wait: the machine file lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.
+Only heavy runs wait: AGENTS.md "This Mac: build folders and heavy runs" lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.
 
 A real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.
-
-Source: developer, 2026-10-24 ("What the fuck else are we stupidly queueing when load doesn't affect them?").
 
 ## shared: a failing test means we built something wrong
 
@@ -500,9 +674,6 @@ This is the crate map's target, which only the developer rules. It starts no pie
 
 ## shared: verifiers read main as work goes on
 
-Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A change to a stored data format, or to code that signals processes, is read by a verifier before it lands. Everything else lands on a green gate and is read after. Where AGENTS.md names its own read or no gate round (a crate move, the install script, docs only), that rule holds. A read after landing holds an install or a merge only when it finds something unsafe.
+Verifiers read what is in main as work goes on, and note what was already wrong. Builders fix it as it comes in. A change to a stored data format, or to code that signals processes, is read by a verifier before it lands. Everything else lands on a green gate and is read after. Where AGENTS.md names its own read or no gate round (a crate move, the install script, docs only, a tooling change), that rule holds. A read after landing holds an install or a merge only when it finds something unsafe.
 
 <!-- constitution:shared:end -->
-
-<!-- This import leaves for orch's constitution once sessions are started by the launcher. -->
-@.hylla/MACHINE.md
