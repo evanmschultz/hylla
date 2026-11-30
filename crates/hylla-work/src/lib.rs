@@ -13,6 +13,7 @@ mod attachment;
 mod board;
 pub mod board_embed;
 mod card_duties;
+mod card_graph;
 mod declared;
 mod draft;
 mod embed;
@@ -60,6 +61,9 @@ pub use board::{
     OpenLink, RecipientsSet, board_columns, board_order, check_entry_label, taken_off,
 };
 pub use card_duties::{CardDuties, CardDuty};
+pub use card_graph::{
+    CardEdge, CardEdgeKind, CardGraph, CardGraphBounds, CardGraphLeftOut, GraphCard,
+};
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
