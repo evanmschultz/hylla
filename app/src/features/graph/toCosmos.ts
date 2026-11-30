@@ -53,6 +53,19 @@ export const SPACE_SIZE = 4096;
 const SEED_RADIUS = SPACE_SIZE * 0.3;
 /** Vogel spiral turn. Irrational vs 2π, so neighbouring indices never share a
  * ray: the property that stops an index-ordered seed reading as spokes. */
+/**
+ * Below this many nodes a graph is a board, not a codebase: bigger dots, a
+ * stronger pull to the centre and a quicker settle.
+ */
+export const SMALL_GRAPH = 1000;
+
+/** A dot's size by degree: a small graph draws big dots, a codebase small ones. */
+function dotSize(degree: number, small: boolean): number {
+  return small
+    ? 7 + Math.min(Math.sqrt(degree) * 3, 12)
+    : 3 + Math.min(Math.sqrt(degree) * 1.6, 14);
+}
+
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 /** Selected point accent. Immediate neighbors retain their semantic kind hue. */
@@ -77,15 +90,13 @@ const COLOR_LINK_UNRELATED: readonly [number, number, number, number] = [
 ];
 /** A summarised node is drawn solid and an unsummarised one faded. Enrichment is
  * STATE, and state on a second hue collapses a categorical palette, so it takes
- * its own channel (Tol; Cambridge Intelligence, `docs/evidence/GRAPH_VISUAL_RESEARCH.md` at
- * commit 54510fe6e, §2-§3). */
+ * its own channel (Tol; Cambridge Intelligence). */
 const ENRICHED_ALPHA = 1;
 const UNENRICHED_ALPHA = 0.55;
 
 /**
  * Paul Tol's `bright` scheme minus its grey, from
- * `docs/evidence/GRAPH_VISUAL_RESEARCH.md` at commit 54510fe6e, §3 (source
- * https://sronpersonalpages.nl/~pault/). Colour-blind safe and high-chroma
+ * https://sronpersonalpages.nl/~pault/. Colour-blind safe and high-chroma
  * enough to read on both a light and a dark canvas.
  */
 export const KIND_COLORS: readonly string[] = [
@@ -345,6 +356,7 @@ export function toCosmos(
   selection: string | null = null,
 ): CosmosInput {
   const total = graph.order;
+  const small = total < SMALL_GRAPH;
   const pointPositions = new Float32Array(total * 2);
   const pointColors = new Float32Array(total * 4);
   const pointSizes = new Float32Array(total);
@@ -385,7 +397,7 @@ export function toCosmos(
     pointDegrees[i] = degree;
     // Size-by-degree (hubs read bigger); hidden ⇒ 0 so the point stays indexed
     // but is not drawn — no node silently dropped.
-    pointSizes[i] = isHidden ? 0 : 2 + Math.min(Math.sqrt(degree), 8);
+    pointSizes[i] = isHidden ? 0 : dotSize(degree, small);
 
     i += 1;
   });

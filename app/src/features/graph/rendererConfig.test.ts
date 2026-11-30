@@ -1,31 +1,51 @@
 import { describe, expect, it } from "vitest";
-import { graphRendererConfig } from "./rendererConfig";
+import { graphRendererConfig, sizeDependentForces } from "./rendererConfig";
 import { SPACE_SIZE } from "./toCosmos";
 
+const STATIC = {
+  enableSimulation: true,
+  enableSimulationDuringZoom: false,
+  spaceSize: SPACE_SIZE,
+  randomSeed: "hylla-graph",
+  simulationRepulsion: 1.3,
+  simulationLinkSpring: 0.9,
+  simulationLinkDistance: 10,
+  simulationFriction: 0.86,
+  simulationCollision: 1,
+  simulationCollisionPadding: 0.5,
+  curvedLinks: true,
+  linkVisibilityDistanceRange: [80, 900],
+  linkVisibilityMinTransparency: 0.35,
+  rescalePositions: false,
+  transitionDuration: 0,
+  fitViewOnInit: true,
+  fitViewDelay: 0,
+  fitViewDuration: 0,
+  enableZoom: true,
+  enableDrag: false,
+  renderHoveredPointRing: false,
+  hoveredPointCursor: "auto",
+};
+
 describe("graphRendererConfig", () => {
-  it("pins every static renderer setting", () => {
-    expect(graphRendererConfig({ total: 10 })).toEqual({
-      enableSimulation: true,
-      enableSimulationDuringZoom: false,
-      spaceSize: SPACE_SIZE,
-      randomSeed: "hylla-graph",
-      simulationCollision: 0.7,
-      simulationCollisionPadding: 1,
-      rescalePositions: false,
-      transitionDuration: 0,
-      fitViewOnInit: true,
-      fitViewDelay: 0,
-      fitViewDuration: 0,
-      enableZoom: true,
-      enableDrag: false,
-      renderHoveredPointRing: false,
-      hoveredPointCursor: "auto",
+  it("gives a small graph the strong pull and the quick settle", () => {
+    expect(graphRendererConfig({ total: 50 })).toEqual({
+      ...STATIC,
+      simulationGravity: 0.4,
+      simulationDecay: 300,
     });
   });
 
-  it("gives the same settings for any graph size today", () => {
-    expect(graphRendererConfig({ total: 0 })).toEqual(
-      graphRendererConfig({ total: 100000 }),
-    );
+  it("gives a large graph the weak pull and the slow settle", () => {
+    expect(graphRendererConfig({ total: 5000 })).toEqual({
+      ...STATIC,
+      simulationGravity: 0.12,
+      simulationDecay: 5000,
+    });
+  });
+
+  it("switches at 1000 nodes", () => {
+    expect(sizeDependentForces({ total: 999 }).simulationDecay).toBe(300);
+    expect(sizeDependentForces({ total: 1000 }).simulationDecay).toBe(5000);
   });
 });

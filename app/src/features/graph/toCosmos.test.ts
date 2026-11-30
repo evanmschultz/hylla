@@ -110,6 +110,33 @@ describe("toCosmos id↔index maps", () => {
   });
 });
 
+describe("toCosmos dot size by graph size", () => {
+  /** One hub of degree 4 among `total` nodes; the rest have no edges. */
+  function hubGraph(total: number) {
+    const nodes = [node("hub")];
+    for (let k = 0; k < total - 1; k += 1) nodes.push(node(`n${k}`));
+    const edges = [1, 2, 3, 4].map((k) => edge("hub", `n${k}`));
+    return toGraphology(view(nodes, edges));
+  }
+
+  it("sizes a degree-4 node at 13 in a graph under 1000 nodes", () => {
+    const c = toCosmos(hubGraph(50));
+    expect(c.pointSizes[c.idToIndex.get("hub") as number]).toBeCloseTo(13, 5);
+  });
+
+  it("sizes a degree-4 node at 6.2 in a graph of 1000 nodes or more", () => {
+    const c = toCosmos(hubGraph(1000));
+    expect(c.pointSizes[c.idToIndex.get("hub") as number]).toBeCloseTo(6.2, 5);
+  });
+
+  it("keeps a hidden node at 0 in either size", () => {
+    for (const total of [50, 1000]) {
+      const c = toCosmos(hubGraph(total), new Set(["hub"]));
+      expect(c.pointSizes[c.idToIndex.get("hub") as number]).toBe(0);
+    }
+  });
+});
+
 describe("toCosmos fold visible-count math (NO SILENT CAPS)", () => {
   it("(b) hidden nodes are size-0 with EXACT counts and ZERO nodes dropped", () => {
     const g = toGraphology(sampleView());

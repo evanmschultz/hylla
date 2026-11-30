@@ -14,7 +14,7 @@ import { ConceptPane } from "./ConceptPane";
 import { isPinnedLabel } from "./labelPin";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
-import { graphRendererConfig } from "./rendererConfig";
+import { graphRendererConfig, sizeDependentForces } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
 import {
@@ -174,6 +174,8 @@ export interface GraphCanvasProps {
 }
 
 function loadProjection(cosmos: Graph, input: CosmosInput): void {
+  // The renderer was made before this node count was known.
+  cosmos.setConfigPartial(sizeDependentForces({ total: input.total }));
   cosmos.setPointPositions(input.pointPositions, true);
   cosmos.setPointColors(input.pointColors);
   cosmos.setPointSizes(input.pointSizes);
