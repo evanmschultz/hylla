@@ -1122,6 +1122,15 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
         "every other night, on dispatch, and before a release publishes: the whole \
          browser matrix",
     ),
+    (
+        "real-app",
+        "no hosted job: in a local round as the real-app tier, which calls this job, and in \
+         `ci-job nightly`, which runs the whole filter whatever changed",
+    ),
+    (
+        "timing",
+        "no hosted job and never in a round: by name, and in `ci-job nightly`",
+    ),
 ];
 
 /// The tiers no hosted job runs, each with why: the local gate is their only gate.
@@ -1821,6 +1830,32 @@ pub fn package_filterset<S: AsRef<str>>(names: &[S]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" | "))
 }
 
+/// The nextest test group a gate round leaves out: the root workspace's `timing` group, the board
+/// cost and speed tests and the `hylla` program's three measures (`.config/nextest.toml` names
+/// each with its reason). `cargo xtask ci-job timing` and `cargo xtask ci-job nightly` run it by
+/// name. The `deadline` group, the tests of behaviour with a time limit, stays in every round.
+pub const OFF_GATE_GROUP: &str = "timing";
+
+/// The filterset a gate round's nextest runs take: the packages `names` holds, or every package
+/// when it is empty, less [`OFF_GATE_GROUP`]. nextest intersects it with the profile's
+/// `default-filter`, so the foundation stays out as well.
+pub fn gate_filterset<S: AsRef<str>>(names: &[S]) -> String {
+    let off = format!("not group(={OFF_GATE_GROUP})");
+    match package_filterset(names) {
+        Some(packages) => format!("({packages}) & {off}"),
+        None => off,
+    }
+}
+
+/// The real-app tier's filterset over the Tauri crate's ignored tests. It runs every real-app
+/// suite but three standalone board diagnostics, whose cases the six-spec board loop already runs,
+/// and one declared skip: `real_app_quit_at_once_keeps_a_burst_of_stored_writes` measures WebKit's
+/// own localStorage flush, which drafts no longer rely on; turn back on and fix once the feature
+/// is built; card quitflush-webkit-localstorage-flush-2026-11-09. The tier runs ignored tests on
+/// purpose, so an `#[ignore]` alone would not keep a test out. `cargo xtask ci-job real-app`
+/// runs it whole, whatever changed.
+pub const REAL_APP_FILTER: &str = "test(real_app_files) | binary(=real_app_card_text) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_search_setup) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) & not test(=real_app_quit_at_once_keeps_a_burst_of_stored_writes) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)";
+
 /// How many nextest partitions a whole-workspace test run is split into: the gate recipe's
 /// `GATE_PARTITIONS`, and the runs `ci-job changed` makes of its test job one after another.
 /// nextest's run ceiling (`global-timeout`) is per run, and one run of every test does not fit it.
@@ -1830,22 +1865,24 @@ pub const TEST_PARTITIONS: u32 = 6;
 /// discovery step's own configuration, so only what the change touched compiles; the filterset
 /// runs only the reached packages. A narrowed run can reach a package with no tests of its own;
 /// that is the truth about the package, so nextest says so and passes. No reached package is no
-/// arguments at all, never an empty filter: the tests tier is skipped then.
+/// arguments at all, never an empty filter: the tests tier is skipped then. Every selection leaves
+/// out [`OFF_GATE_GROUP`] ([`gate_filterset`]).
 fn test_scope(p: &Plan, ws: &[&Package]) -> Vec<String> {
+    let whole = |filter: String| vec!["--workspace".to_owned(), "-E".to_owned(), filter];
     if p.everything.is_some() {
-        return vec!["--workspace".to_owned()];
+        return whole(gate_filterset::<&str>(&[]));
     }
     let names: Vec<&str> = ws
         .iter()
         .map(|x| x.name.as_str())
         .filter(|n| *n != FOUNDATION)
         .collect();
-    match package_filterset(&names) {
-        Some(filter) => ["--workspace", "-E", &filter, "--no-tests=warn"]
-            .map(str::to_owned)
-            .to_vec(),
-        None => Vec::new(),
+    if names.is_empty() {
+        return Vec::new();
     }
+    let mut args = whole(gate_filterset(&names));
+    args.push("--no-tests=warn".to_owned());
+    args
 }
 
 type Decisions = [(Tier, Result<String, String>)];
@@ -2601,9 +2638,11 @@ mod tests {
             assert!(!runs.contains("gate-tests") && runs.contains("tests"));
             assert_eq!(p.app, Vitest::Full);
             let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
-            for var in ["GATE_TEST_SCOPE", "GATE_DOC_SCOPE"] {
-                let line = format!("{var}=('--workspace')");
-                assert!(sh.contains(&line), "{line}: {sh:?}");
+            for line in [
+                "GATE_TEST_SCOPE=('--workspace' '-E' 'not group(=timing)')",
+                "GATE_DOC_SCOPE=('--workspace')",
+            ] {
+                assert!(sh.contains(&line.to_owned()), "{line}: {sh:?}");
             }
             assert!(!sh.iter().any(|l| l.contains("package(")), "{sh:?}");
             assert!(sh.contains(&"GATE_PARTITIONS=6".to_owned()), "{sh:?}");
@@ -3025,6 +3064,7 @@ mod tests {
             .collect();
         let filter = package_filterset(&tested).expect("mapeq is reached");
         assert!(filter.contains("package(=mapeq)"), "{filter}");
+        let filter = gate_filterset(&tested);
         assert_eq!(
             &lines[3..7],
             ["--workspace", "-E", filter.as_str(), "--no-tests=warn"],
@@ -3033,6 +3073,85 @@ mod tests {
         assert_eq!(lines[7], "--", "{out}");
         let odd = root().join("app/src/it's $(odd).ts");
         assert!(lines.contains(&odd.to_str().unwrap()), "{out}");
+    }
+
+    /// Every selection the recipe's partitions run leaves the timing group out, for a change that
+    /// runs everything and for a narrowed one; the run by name is `ci-job timing`.
+    #[test]
+    fn the_recipe_partitions_leave_the_timing_group_out() {
+        let pkgs = real();
+        for files in [&["Cargo.lock"][..], &["crates/mapeq/src/lib.rs"]] {
+            let p = of(&pkgs, files);
+            let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
+            let line = sh
+                .iter()
+                .find(|l| l.starts_with("GATE_TEST_SCOPE="))
+                .expect("a test scope line");
+            assert!(
+                line.contains(&format!("not group(={OFF_GATE_GROUP})")),
+                "{files:?}: {line}"
+            );
+        }
+        assert_eq!(OFF_GATE_GROUP, "timing");
+        assert_eq!(
+            gate_filterset(&["a", "b"]),
+            "(package(=a) | package(=b)) & not group(=timing)"
+        );
+        assert_eq!(gate_filterset::<&str>(&[]), "not group(=timing)");
+    }
+
+    /// The groups a filterset leaves out: each `not group(=<name>)` term in it.
+    fn left_out_groups(filter: &str) -> Vec<&str> {
+        filter
+            .match_indices("not group(=")
+            .map(|(at, call)| {
+                let rest = &filter[at + call.len()..];
+                &rest[..rest.find(')').expect("a closed call")]
+            })
+            .collect()
+    }
+
+    /// A round leaves out the off-gate group and no other: every test the root config puts in
+    /// `timing` is out of the round, and every test it puts in `deadline` is in it. Each group the
+    /// config declares is checked against the filterset a whole round and a narrowed round take.
+    #[test]
+    fn a_round_leaves_out_the_timing_group_and_keeps_the_deadline_group() {
+        let text = std::fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
+        let config: toml::Table = text.parse().expect("the nextest config parses");
+        let groups: Vec<&str> = config["test-groups"]
+            .as_table()
+            .expect("[test-groups]")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(groups.contains(&OFF_GATE_GROUP), "{groups:?}");
+        assert!(groups.contains(&"deadline"), "{groups:?}");
+        let members = |group: &str| {
+            config["profile"]["default"]["overrides"]
+                .as_array()
+                .expect("overrides")
+                .iter()
+                .filter(|o| o.get("test-group").and_then(toml::Value::as_str) == Some(group))
+                .count()
+        };
+        assert!(
+            members(OFF_GATE_GROUP) > 0,
+            "no test is in {OFF_GATE_GROUP}"
+        );
+        assert!(members("deadline") > 0, "no test is in deadline");
+        for filter in [
+            gate_filterset::<&str>(&[]),
+            gate_filterset(&["hylla-work", "hylla-cli"]),
+        ] {
+            let out = left_out_groups(&filter);
+            for group in &groups {
+                assert_eq!(
+                    out.contains(group),
+                    *group == OFF_GATE_GROUP,
+                    "group {group} in the round's filter {filter}"
+                );
+            }
+        }
     }
 
     /// The partitions build what the seed and discovery build (`--workspace`) and run exactly the
@@ -3063,7 +3182,7 @@ mod tests {
                 *line,
                 format!(
                     "GATE_TEST_SCOPE=('--workspace' '-E' {} '--no-tests=warn')",
-                    sh_quote(&filter)
+                    sh_quote(&gate_filterset(&want.iter().collect::<Vec<_>>()))
                 ),
                 "{files:?}"
             );
@@ -3204,11 +3323,6 @@ mod tests {
             }
             if line.contains("--no-run") {
                 assert!(!line.contains(profile), "a build takes no profile: {line}");
-            } else if line.contains("gate-flakes real-app") {
-                assert!(
-                    !line.contains(profile),
-                    "the real-app tier runs `gate-flakes`'s profile alone: {line}"
-                );
             } else {
                 runs += 1;
                 let run = line.find("nextest run").unwrap();
@@ -3218,8 +3332,9 @@ mod tests {
                 );
             }
         }
-        // The partitions, gate-tests, tauri-test, mobile-test and real-app-policy.
-        assert_eq!(runs, 5, "{recipe}");
+        // The partitions, gate-tests, tauri-test and mobile-test. The real-app tier's runs are
+        // `ci-job real-app`'s.
+        assert_eq!(runs, 4, "{recipe}");
     }
 
     /// The recipe's partitions, run under bash with the plan of a marked and an unmarked
@@ -3555,14 +3670,21 @@ mod tests {
         }
     }
 
-    /// The real-app tier's executed command carries the card-text binary in its filter.
+    /// The recipe runs the real-app tier as one call of its job, `ci-job real-app`, which holds
+    /// the tier's steps and its filter: the recipe holds neither, so no second copy can drift.
+    /// The command is captured, not matched in a comment: a step runs only when it is an `env`
+    /// command, and `env` only prints its arguments.
     #[test]
-    fn the_real_app_gate_executes_the_card_text_binary() {
+    fn the_recipe_runs_the_real_app_tier_through_its_one_job() {
         let recipe = recipe();
-        let assignment = recipe
-            .lines()
-            .find(|line| line.starts_with("GATE_REALAPP_FILTER="))
-            .expect("the real-app filter is assigned");
+        assert!(
+            !recipe.contains("GATE_REALAPP_FILTER"),
+            "a second home of the filter"
+        );
+        assert!(
+            !recipe.contains("gate-flakes real-app"),
+            "a second home of the tier's steps"
+        );
         let block = recipe
             .split_once("if runs real-app; then\n")
             .expect("the real-app tier is gated")
@@ -3570,24 +3692,15 @@ mod tests {
             .split_once("\nfi\n")
             .expect("the real-app tier ends")
             .0;
-        // Capture the command's arguments, not a matching word in a comment or unused filter.
-        // No app, build or user data is reached by these shell functions: a step runs only when
-        // it is an `env` command, and `env` only prints its arguments.
         let script = format!(
             r#"
 set -eu
-runs() {{ return 0; }}
 step() {{ shift; if [ "$1" = env ]; then "$@"; fi; }}
 env() {{ printf '%s\n' COMMAND "$@" END; }}
-GATE_TARGET=unused
-GATE_TAURI=unused
-GATE_XTASK=unused
-GATE_ROOT=unused
-GATE_NAME=unused
-GATE_FLAKES=/nonexistent-gate-flakes
-GATE_NEXTEST_PROFILE=()
-GATE_FAILURES=''
-{assignment}
+GATE_TARGET=/owned/workspace
+GATE_XTASK=/owned/xtask
+GATE_ROOT=/owned
+GATE_FLAKES=/owned/flakes
 {block}
 "#
         );
@@ -3606,78 +3719,35 @@ GATE_FAILURES=''
             .skip(1)
             .map(|command| command.split("\nEND\n").next().unwrap().lines().collect())
             .collect();
-        // The tier also runs a policy proof through `cargo nextest run`; the load-flake step is
-        // the one command that carries the real-app filter.
-        let runner: &[&str] = &["gate-flakes", "real-app"];
-        let runners: Vec<_> = commands
-            .iter()
-            .filter(|args| args.windows(runner.len()).any(|part| part == runner))
-            .collect();
-        assert_eq!(runners.len(), 1, "{stdout}");
-        let filters: Vec<&str> = runners[0]
-            .windows(2)
-            .filter(|args| args[0] == "--filter")
-            .map(|args| args[1])
-            .collect();
-        assert_eq!(filters.len(), 1, "{stdout}");
-        assert!(
-            filters[0].split(" | ").any(|term| matches!(
-                term.trim(),
-                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
-            )),
-            "the executed real-app command excludes real_app_card_text: {}",
-            filters[0]
+        assert_eq!(
+            commands,
+            [vec![
+                "CARGO_TARGET_DIR=/owned/workspace",
+                "CASCADE_SCRATCH_ROOT=/owned",
+                "GATE_FLAKES=/owned/flakes",
+                "/owned/xtask",
+                "ci-job",
+                "real-app",
+            ]],
+            "{stdout}"
         );
     }
 
-    /// The real-app tier proves the app host's board gate beside the real-app files.
+    /// The real-app filter carries the card-text binary.
     #[test]
-    fn the_policy_host_proof_runs_with_the_real_app_tier() {
-        let recipe = recipe();
-        let tier = recipe
-            .split_once("if runs real-app; then\n")
-            .unwrap()
-            .1
-            .split("\nfi\n")
-            .next()
-            .unwrap();
-        let script = format!(
-            "set -eu\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_NAME=hylla-gate\nGATE_REALAPP_FILTER=fixture\nGATE_NEXTEST_PROFILE=()\nGATE_FAILURES=''\nif true; then\n{tier}\nfi\n"
-        );
-        let output = Command::new("bash")
-            .args(["-c", &script])
-            .output()
-            .expect("bash");
+    fn the_real_app_filter_runs_the_card_text_binary() {
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            REAL_APP_FILTER.split(" | ").any(|term| matches!(
+                term.trim(),
+                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
+            )),
+            "the real-app filter leaves out real_app_card_text: {REAL_APP_FILTER}"
         );
-        let out = String::from_utf8(output.stdout).unwrap();
-        let steps: Vec<&str> = out.lines().collect();
-        assert_eq!(
-            steps,
-            [
-                "real-app-evidence",
-                "real-app-frontend",
-                "real-app-files",
-                "real-app-policy"
-            ],
-            "{out}"
-        );
-        assert!(tier.contains("env CARGO_TARGET_DIR=\"$GATE_TARGET\" \\\n    HYLLA_POLICY_APP_BIN=\"$GATE_TAURI/debug/hylla-app\""));
-        assert!(tier.contains("-p hylla-cli --test policy_mint_board --run-ignored only"));
-        assert!(tier.contains("test(=the_app_host_serves_the_board_gate_and_channel)"));
     }
 
     #[test]
     fn the_real_app_filter_does_not_repeat_cases_in_the_board_suite() {
-        let recipe = recipe();
-        let filter = recipe
-            .lines()
-            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
-            .and_then(|line| line.strip_suffix('\''))
-            .expect("one declared real-app filter");
+        let filter = REAL_APP_FILTER;
         for diagnostic in [
             "real_app_board_column_readiness_passes_against_the_real_desktop",
             "real_app_links_pass_against_the_real_desktop",
@@ -3695,12 +3765,7 @@ GATE_FAILURES=''
     /// selects stays out only by name in the filter.
     #[test]
     fn the_real_app_filter_leaves_out_each_declared_skip() {
-        let recipe = recipe();
-        let filter = recipe
-            .lines()
-            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
-            .and_then(|line| line.strip_suffix('\''))
-            .expect("one declared real-app filter");
+        let filter = REAL_APP_FILTER;
         let board = filter
             .split(" | ")
             .find(|term| term.starts_with("binary(real_app_board_specs)"))
@@ -3718,45 +3783,11 @@ GATE_FAILURES=''
 
     #[test]
     fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
-        let recipe = recipe();
-        let filter = recipe
-            .lines()
-            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
-            .and_then(|line| line.strip_suffix('\''))
-            .expect("one declared real-app filter");
-        let inventory: BTreeSet<&str> = filter.split(" | ").collect();
+        let inventory: BTreeSet<&str> = REAL_APP_FILTER.split(" | ").collect();
         assert!(
             inventory.contains("binary(real_app_exit_failure_visual)"),
-            "the exit-failure visual tests must run: {filter}"
+            "the exit-failure visual tests must run: {REAL_APP_FILTER}"
         );
-        // The filter runs through the load-flake step, which alone re-runs a timeout by id;
-        // a bare nextest run of it would fail the gate on one.
-        assert_eq!(
-            recipe.matches("--filter \"$GATE_REALAPP_FILTER\"").count(),
-            1,
-            "{recipe}"
-        );
-        assert_eq!(
-            recipe
-                .matches("\"$GATE_XTASK\" gate-flakes real-app")
-                .count(),
-            1,
-            "{recipe}"
-        );
-        assert!(!recipe.contains("-E \"$GATE_REALAPP_FILTER\""), "{recipe}");
-        let tier = recipe
-            .split_once("if runs real-app; then\n")
-            .unwrap()
-            .1
-            .split("\nfi\n")
-            .next()
-            .unwrap();
-        let evidence = tier.find("export HYLLA_REALAPP_SHOT_DIR=").unwrap();
-        let create = tier
-            .find("step real-app-evidence mkdir -p \"$HYLLA_REALAPP_SHOT_DIR\"")
-            .unwrap();
-        let run = tier.find("step real-app-files ").unwrap();
-        assert!(evidence < create && create < run, "{tier}");
     }
 
     /// Real-app suites no gate runs, each with why. A suite left out of the tier goes stale
@@ -3777,16 +3808,11 @@ GATE_FAILURES=''
         ),
     ];
 
-    /// The recipe's real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or
-    /// the suite is in `REAL_APP_OUTSIDE_THE_GATE`; never both.
+    /// The real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or the suite is in
+    /// `REAL_APP_OUTSIDE_THE_GATE`; never both.
     #[test]
     fn the_real_app_filter_names_every_real_app_suite() {
-        let recipe = recipe();
-        let filter = recipe
-            .lines()
-            .find_map(|l| l.strip_prefix("GATE_REALAPP_FILTER='"))
-            .and_then(|l| l.strip_suffix('\''))
-            .expect("the recipe assigns GATE_REALAPP_FILTER on one line");
+        let filter = REAL_APP_FILTER;
         let named: Vec<&str> = filter
             .split(" | ")
             .map(|term| {
@@ -3823,7 +3849,7 @@ GATE_FAILURES=''
             assert!(
                 in_filter != outside,
                 "{suite}: in the filter {in_filter}, listed outside the gate {outside}; \
-                 add it to GATE_REALAPP_FILTER in gate.md or to REAL_APP_OUTSIDE_THE_GATE"
+                 add it to REAL_APP_FILTER in xtask/src/gate_map.rs or to REAL_APP_OUTSIDE_THE_GATE"
             );
         }
         for name in named

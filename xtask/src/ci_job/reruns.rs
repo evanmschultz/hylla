@@ -84,7 +84,9 @@ pub(super) fn command(
         bail!("`{}` runs no command", step.label);
     };
     let mut c = Command::new(program);
-    c.args(args).current_dir(cwd).envs(env.iter().copied());
+    c.args(args)
+        .current_dir(cwd)
+        .envs(env.iter().map(|(k, v)| (*k, v.as_str())));
     if let Some(dir) = target_dir(step, child_target) {
         c.env("CARGO_TARGET_DIR", dir);
     }
