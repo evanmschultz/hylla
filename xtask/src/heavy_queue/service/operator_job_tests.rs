@@ -1352,6 +1352,7 @@ fn operator_act(h: &Harness, action: OperatorAction, id: RunId) -> Reply {
         action,
         id,
         reason: KILL_WHY.into(),
+        pid: None,
     };
     h.client().call(&op).unwrap()
 }
@@ -2334,6 +2335,38 @@ fn a_plain_run_beside_the_gate_job_is_admitted_where_a_tauri_run_waits() {
     assert_eq!(h.wait_starts(2), vec![plain, tauri]);
     h.runner.finish(plain);
     h.runner.finish(tauri);
+}
+
+#[test]
+fn a_waiting_tauri_run_and_its_list_row_name_the_gates_hold_at_the_head_and_behind_it() {
+    let h = beside(gated, |_| {});
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    let first = submit_tauri(&h, "ada", "k1");
+    let second = submit_tauri(&h, "bo", "k1");
+    until("the gate's hold", || held_for_the_gate(&h, "ada"));
+    let behind = format!("{TAURI_WAITS_FOR_GATE}; queued behind 1 run");
+    for (who, id, want) in [
+        ("ada", first, TAURI_WAITS_FOR_GATE),
+        ("bo", second, behind.as_str()),
+    ] {
+        let holds: Vec<String> = wait_holds(&h, who, id).into_iter().flatten().collect();
+        assert!(!holds.is_empty(), "{id}: no reason heard");
+        assert!(holds.iter().all(|hold| hold == want), "{id}: {holds:?}");
+        let rows = h.list_as(who).queued;
+        assert_eq!(rows.len(), 1, "{who}: {rows:?}");
+        assert_eq!(rows[0].id, id);
+        assert_eq!(rows[0].reason.as_deref(), Some(want), "{who}");
+    }
+    assert!(h.runner.starts().is_empty());
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    assert_eq!(h.wait_starts(2), vec![first, second]);
+    h.runner.finish(first);
+    h.runner.finish(second);
 }
 
 #[test]
