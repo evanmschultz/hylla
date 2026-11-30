@@ -283,29 +283,28 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   same sync on every other lane and, when the merge changed `.hylla/constitutions.json`, the rules install in the main
   checkout and each lane it merged into; what is left undone it prints and exits 3. The
   tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
-  and git for these itself: where a line below has orch run a `wt` or git command for one of them, read
-  "through the tool"; what those lines forbid stays forbidden. Push, pull request and merge stay
-  orch's own git and `gh` until the tool lands them too.
-- Orch makes every worktree with worktrunk. Who may change git state: the shared rule "non-orch
-  agents use read-only git". Installs: any orch, as the orch rule "perform only the
-  authorized release duties" says.
-- Worktrunk (`wt`) makes, lists and removes worktrees and copies their ignored files. Only orch
-  runs a `wt` command that changes anything; any agent may run `wt list` and `wt ... --help`.
-  Plain git does the rest. Worktrunk has no fetch, push or pull-request command: orch fetches with
-  `git fetch origin`, and one fetch serves every worktree. (`wt switch pr:N` fetches by itself:
-  orch only.)
-- Never use `git worktree add` or `git worktree remove`. Never use `wt merge`, or `wt step` with
-  `push`, `rebase`, `squash`, `commit`, `prune`, `relocate`, `promote` or `for-each`. They move
-  main with no pull request, rewrite history, write a commit message no one wrote, remove or move
-  a standing worktree, swap a worktree's branch into main, or run in every worktree at once.
+  and git for these itself. `lane land` pushes the branch, opens the pull request and merges it.
+  It lands a commit with a `ci-job changed` receipt, or with `--docs-only` a change of docs or
+  rules paths only. A change with neither proof, such as a tooling change or the install script,
+  orch pushes and merges with its own git and `gh`.
+- No tool resolves a merge conflict. Orch runs `lane sync --keep-conflict <lane>`: the merge stays
+  open and the tool names the conflicting files. The builder, or an Opus helper it briefs, resolves
+  them by hand. The tests of the touched crates pass. A second helper reads the hand-made lines.
+  Then orch stages each resolved file with `git add` and closes the merge with
+  `lane commit --conclude-merge`. A big conflict stops until the owners of both sides agree. (card 98e40122-9318-4f15-a063-87ea69b6c85b)
+- Who may change git state: the shared rule "non-orch agents use read-only git". Installs: any
+  orch, as the orch rule "perform only the authorized release duties" says.
+- Only the lane tool makes, syncs and removes lanes. No agent, orch too, runs a `wt` or
+  `git worktree` command that changes anything: a hook refuses it. `wt list`, `wt config show`,
+  `wt config approvals list`, `git worktree list` and `--help` pass. Orch fetches with
+  `git fetch origin`, and one fetch serves every worktree.
 - A worktree is a standing slot: the next branch starts in the same folder, so the folder's name
-  is often not its branch. Name a worktree by its absolute path in `wt remove` and every `git -C`
-  command. `wt switch --create` and `wt step copy-ignored` take a branch. `wt list --format json`
-  shows the branch and state of each.
+  is often not its branch. Name a worktree by its absolute path in `lane own`, `lane sync`,
+  `lane release` and every `git -C` command. `wt list --format json` shows the branch and state
+  of each.
 - Worktrunk runs the hooks in `.config/wt.toml` unasked only when the developer has approved them
-  (`wt config approvals list`). Orch's `--yes` skips that check for one run and saves nothing, so orch
-  reads the list before it makes or removes a worktree. After a change to that file, or a move of
-  the project's folder, orch asks him to approve them again.
+  (`wt config approvals list`). After a change to that file, or a move of the project's folder,
+  orch asks him to approve them again.
   (card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f)
 - A builder's branch lives under one day and takes in only main, merged by orch; only orch's batch branch merges
   builders' branches. (card
