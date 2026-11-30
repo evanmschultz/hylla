@@ -177,7 +177,8 @@
 //! ended run, and a record with no spawn, are refused too. The SIGTERM goes once per run while this
 //! service runs: the same act again sends nothing, and after another restart it may be sent again.
 //! No SIGKILL ever follows from this form, and it frees nothing: the scheduler's tick frees the
-//! slot, or lifts the hold, once the group has ended. Each attempt writes an intent line and a
+//! slot, or lifts the hold, once the group has ended; a playwright, knip or vitest run's slot only
+//! `reconcile <run id> attest` frees. Each attempt writes an intent line and a
 //! result line with the readings, whether the SIGTERM was sent and why. A run whose record does
 //! not parse is refused, as every act but the reconcile above refuses it: its state is unknown.
 //!
@@ -223,7 +224,7 @@ use std::io::{BufRead, IsTerminal};
 
 use super::lost_slots::FolderClass;
 use super::*;
-use crate::heavy_queue::command_runner::KeptPipe;
+use crate::heavy_queue::command_runner::{Boundary, KeptPipe};
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::operator_job::{self, StopBy};
 use crate::heavy_queue::store::Mine;
@@ -2230,12 +2231,30 @@ pub(super) fn output_kept(held: Option<&str>) -> bool {
     }
 }
 
+/// Whether run `meta` is one whose processes may leave its group: a `playwright`, `knip` or
+/// `vitest` run ([`Boundary::Run`]). Its owner keeps its slot until the whole run reads empty,
+/// and no plain proof here reads the whole run, so once its claim is kept, by a held end or a
+/// restart, only the attested reconcile frees it.
+pub(super) fn run_wide_claim(meta: &Meta) -> bool {
+    Boundary::of_argv(&meta.argv) == Boundary::Run
+}
+
+/// Why the plain reconcile of run `id`, a [`run_wide_claim`], refuses.
+fn run_wide_refusal(id: RunId) -> String {
+    format!(
+        "it is a playwright, knip or vitest run, whose processes can leave its process group, so \
+         no proof read here covers them; {}",
+        checked_by_hand(id)
+    )
+}
+
 /// Whether ended run `meta`'s claim has the group's plain proof to rest on: it was kept for its
 /// group, with its child, group, start time, slot and lock line recorded, and no other proof.
 /// The runners record a child only once it leads a group of its own, so a recorded group's number
-/// is always its leader's pid.
+/// is always its leader's pid. A [`run_wide_claim`] never has it.
 fn group_proof_applies(meta: &Meta) -> bool {
-    meta.evidence.is_none()
+    !run_wide_claim(meta)
+        && meta.evidence.is_none()
         && group_kept(meta.held.as_deref())
         && spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time)
         && meta.slot.is_some()
@@ -2244,9 +2263,10 @@ fn group_proof_applies(meta: &Meta) -> bool {
 
 /// Whether ended run `meta`'s claim has the output's plain proof to rest on: it was kept because
 /// its output stayed open, with its child, group, start time, slot and lock line recorded, and no
-/// other proof.
+/// other proof. A [`run_wide_claim`] never has it.
 fn output_proof_applies(meta: &Meta) -> bool {
-    meta.evidence.is_none()
+    !run_wide_claim(meta)
+        && meta.evidence.is_none()
         && output_kept(meta.held.as_deref())
         && spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time)
         && meta.slot.is_some()
@@ -2314,6 +2334,9 @@ pub(super) fn assess_claim(
     }
     if attest {
         return assess_attested(shared, inner, meta);
+    }
+    if meta.evidence.is_none() && run_wide_claim(meta) {
+        return Err(run_wide_refusal(meta.id));
     }
     let output = inner.store.output_path(meta.id);
     if meta.evidence.is_none()
@@ -2476,6 +2499,12 @@ fn assess_restarted(
             }),
             attested: true,
         });
+    }
+    if run_wide_claim(meta) {
+        return Err(format!(
+            "a restart found the run {was}; {}",
+            run_wide_refusal(id)
+        ));
     }
     let start_now = child_start_now(shared, meta)?;
     let (Some(pid), Some(pgid), Some(start)) = (meta.child_pid, meta.pgid, meta.child_start_time)
@@ -2873,6 +2902,9 @@ impl<'a> Kept<'a> {
 /// at `output`: a run a restart found spawning or running, or one that ended with its slot kept
 /// for `no-eof` or for its group. `None` for every other claim.
 pub(super) fn kept_of<'a>(inner: &'a Inner, meta: &Meta, output: &'a Path) -> Option<Kept<'a>> {
+    if run_wide_claim(meta) {
+        return None;
+    }
     let held = meta.held.as_deref();
     match meta.interrupted {
         Some(was @ (State::Spawning | State::Running)) => Some(Kept::Restart(was, output)),
@@ -3298,6 +3330,19 @@ fn try_attested_stop(shared: &Shared, inner: &mut Inner, id: RunId, survivor: Su
             survivor.frees(id)
         )
     };
+    // A whole run's claim is never freed by the tick: no proof it reads covers the whole run.
+    let freed = if survivor == Survivor::Run && run_wide_claim(&meta) {
+        format!(
+            "the tick never frees a playwright, knip or vitest run: {} once every process of the \
+             run has ended",
+            survivor.frees(id)
+        )
+    } else {
+        format!(
+            "the tick frees {} once the group has ended",
+            survivor.kept()
+        )
+    };
     match signal {
         Signal::Sent => {
             inner.attested_stops.insert(id);
@@ -3307,8 +3352,7 @@ fn try_attested_stop(shared: &Shared, inner: &mut Inner, id: RunId, survivor: Su
                 line: format!(
                     "{id}: sent group {pgid} one SIGTERM on your word: its leader, pid {pid}, \
                      still had its recorded start time {start}; no SIGKILL follows from this form, \
-                     and nothing is freed here: the tick frees {} once the group has ended",
-                    survivor.kept()
+                     and nothing is freed here: {freed}"
                 ),
                 why: format!("pid {pid} still had its recorded start time {start}"),
                 readings,

@@ -16,7 +16,7 @@
 //! - An operator job's end is its program's exit and its marker, not a process-group proof, and a
 //!   process of this user can make or remove that marker.
 //!
-//! An operator job ([`super::operator_job`]) does not go through the runner, so `CargoOnly` and
+//! An operator job ([`super::operator_job`]) does not go through the runner, so `ByProgram` and
 //! the measured slots never see it: the service starts it itself, with no slot.
 //!
 //! Before anything can spawn, the service raises its own soft limit on open files to at least the
@@ -41,7 +41,9 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use super::command_runner::{CommandRunner, RUN_KILL_GRACE};
+use super::command_runner::{
+    Boundary, CommandRunner, RUN_KILL_GRACE, RUN_TOKEN_ENV, SHARED_DAEMONS,
+};
 use super::config::{CONFIG_FILE, Config, RunEnv};
 use super::facts::GitFactsReader;
 use super::file_issuer::FileIssuer;
@@ -49,6 +51,7 @@ use super::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refus
 use super::measured_slots::{Limits, MeasuredSlots};
 use super::operator_job::Form;
 use super::protocol::{self, exit};
+use super::request::{KNIP_BIN, PLAYWRIGHT_BIN, VITEST_BINS};
 use super::service::{self, Completion, Parts, Runner, Slots, StartError, StartRun};
 use super::store::RunId;
 
@@ -57,24 +60,40 @@ use prepared::{Prepared, Raised, prepare};
 /// The exit code for a config the service refuses.
 pub const CONFIG_REFUSED: i32 = 64;
 
-/// Runs only the configured cargo program. Other allowed programs start children outside their
-/// process group (a browser, a web server), which the runner's end-of-work proof does not see,
-/// so their slot would be freed while they run.
-struct CargoOnly {
+/// Runs each admitted program with the evidence its slot's release needs: the configured cargo
+/// with its process group's ([`Boundary::Group`]); the checkout's own `playwright`, `knip` and
+/// `vitest` with the whole run's ([`Boundary::Run`]), since they start children that leave the
+/// group (a browser, a web server). Any other program is refused before its spawn.
+struct ByProgram {
     cargo: PathBuf,
     inner: CommandRunner,
 }
 
-impl Runner for CargoOnly {
-    fn start(&self, run: StartRun, done: Completion) -> Result<(), StartError> {
-        if run.admitted.program != self.cargo {
-            return Err(StartError::SpawnNotAttempted(format!(
-                "only {} runs through this service; {} does not yet",
-                self.cargo.display(),
-                run.admitted.program.display()
-            )));
+impl ByProgram {
+    /// The boundary of a run of `program`, or `None` for a program this runner never starts.
+    fn boundary(&self, program: &Path) -> Option<Boundary> {
+        if program == self.cargo {
+            return Some(Boundary::Group);
         }
-        self.inner.start(run, done)
+        let app = [PLAYWRIGHT_BIN, KNIP_BIN]
+            .into_iter()
+            .chain(VITEST_BINS.iter().map(|(_, bin)| *bin));
+        let front_end = program.is_absolute() && { app }.any(|bin| program.ends_with(bin));
+        front_end.then_some(Boundary::Run)
+    }
+}
+
+impl Runner for ByProgram {
+    fn start(&self, run: StartRun, done: Completion) -> Result<(), StartError> {
+        let Some(boundary) = self.boundary(&run.admitted.program) else {
+            return Err(StartError::SpawnNotAttempted(format!(
+                "spawn not attempted: {} is neither {} nor a checkout's own playwright, knip or \
+                 vitest",
+                run.admitted.program.display(),
+                self.cargo.display()
+            )));
+        };
+        self.inner.start_as(run, done, boundary)
     }
 
     fn cancel(&self, id: RunId) -> Result<(), String> {
@@ -345,6 +364,21 @@ mod prepared {
     }
 }
 
+/// The start line that names each program's boundary, and what neither covers.
+fn boundary_line() -> String {
+    format!(
+        "heavy: LIMIT: a cargo run's slot is freed on its process group ({group}); a playwright, \
+         knip or vitest run's only once its whole run reads empty ({run}): its group, every \
+         process it started, followed from parent to child, and every process of this user that \
+         carries its {RUN_TOKEN_ENV}; a process none of these reach (an app started through \
+         launchd, or an orphan that rebuilt its environment) is not seen, and {daemons} serve \
+         every run, so they neither hold a slot nor are stopped",
+        group = Boundary::Group.word(),
+        run = Boundary::Run.word(),
+        daemons = SHARED_DAEMONS.join(", "),
+    )
+}
+
 /// Starts the service from `parts`. It takes `_raised`, which only [`prepare`] builds, so
 /// `serve`, which starts the service only through this function, raises the open-files limit
 /// first, and every run, job and leftover act the service spawns inherits it. `service::start`
@@ -380,6 +414,7 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             secs = config.waiting_limit_secs
         ),
         open_files.line(),
+        boundary_line(),
         "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
          more runs can start than the limit above"
             .into(),
@@ -522,7 +557,7 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
     let started = start_service(
         Parts {
             config: config.clone(),
-            runner: Arc::new(CargoOnly {
+            runner: Arc::new(ByProgram {
                 cargo: config.cargo.clone(),
                 inner: CommandRunner::new()
                     .with_run_limit(config.max_run_secs.map(Duration::from_secs)),
@@ -637,6 +672,34 @@ fn drain_on_signals() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cargo_runs_on_its_group_the_front_end_programs_on_the_whole_run_and_nothing_else() {
+        let runner = ByProgram {
+            cargo: PathBuf::from("/opt/cargo/bin/cargo"),
+            inner: CommandRunner::new(),
+        };
+        let lane = Path::new("/lanes/wt-a");
+        assert_eq!(runner.boundary(&runner.cargo), Some(Boundary::Group));
+        for bin in [PLAYWRIGHT_BIN, KNIP_BIN, VITEST_BINS[0].1, VITEST_BINS[1].1] {
+            assert_eq!(
+                runner.boundary(&lane.join(bin)),
+                Some(Boundary::Run),
+                "{bin}"
+            );
+            assert_eq!(runner.boundary(Path::new(bin)), None, "a relative {bin}");
+        }
+        for other in [
+            "/bin/sh",
+            "/lanes/wt-a/app/node_modules/.bin/node",
+            "/usr/bin/cargo",
+        ] {
+            assert_eq!(runner.boundary(Path::new(other)), None, "{other}");
+        }
+        let line = boundary_line();
+        assert!(line.contains(RUN_TOKEN_ENV), "{line}");
+        assert!(line.contains("sccache"), "{line}");
+    }
 
     #[test]
     fn the_start_line_names_the_run_limit_or_off_and_the_one_sigkill() {

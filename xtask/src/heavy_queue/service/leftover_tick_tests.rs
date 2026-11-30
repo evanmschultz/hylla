@@ -439,6 +439,61 @@ fn a_run_held_group_live_or_cancelled_under_a_live_service_is_freed_once_its_gro
 }
 
 #[test]
+fn a_playwright_run_kept_for_its_group_is_never_freed_by_the_tick_or_the_plain_reconcile() {
+    let h = ticking();
+    // The attested form frees only a lock line in the run's holder form, as a take writes it.
+    h.slots.state.lock().unwrap().whole_lines = true;
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let (a, a_line) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::GROUP_LIVE),
+        fixture::GROUP_LIVE,
+    );
+    // Its record names a playwright run, whose processes can leave its group.
+    let path = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .run_dir(a)
+        .join("meta.json");
+    let mut record: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    record["argv"] = json!(["playwright", "test"]);
+    // Whole, by a rename, so the scheduler's own tick never reads half a record.
+    let staged = path.with_extension("json.new");
+    fs::write(&staged, serde_json::to_string(&record).unwrap()).unwrap();
+    fs::rename(&staged, &path).unwrap();
+    assert_eq!(meta(&h, a).argv, ["playwright", "test"]);
+    // Its group empties and its child is gone: a cargo run's whole proof.
+    h.processes.state.lock().unwrap().groups.clear();
+    for _ in 0..3 {
+        tick(&h);
+    }
+    still_held_and_silent(&h, a);
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("frees it: reconcile {a} attest")),
+        "{shown}"
+    );
+    let refused = reconcile(&h, a);
+    assert!(
+        refused.contains("it is a playwright, knip or vitest run"),
+        "{refused}"
+    );
+    assert!(releases(&h).is_empty());
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(releases(&h), vec![a_line]);
+}
+
+#[test]
 fn a_run_stopped_at_its_run_limit_ends_cancelled_with_the_fixed_reason_and_its_slot_is_freed_once_its_group_empties()
  {
     use crate::heavy_queue::command_runner::{RUN_LIMIT_KILLED, RUN_LIMITED};

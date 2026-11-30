@@ -29,8 +29,11 @@
 //! never frees on a readable record is never freed here either. A restart keeps none of it in
 //! memory, so after a restart only `reconcile <run id> attest` frees such a slot.
 //!
-//! Never here: a run held as not our child, as an uncertain watch, as a spawn not recorded, as an
-//! owner that failed, as a child the log does not account for or as a child that did not exit; a
+//! Never here: a `playwright`, `knip` or `vitest` run whose claim was kept by its end or found
+//! live by a restart, since its processes can leave its group and no proof here reads the whole
+//! run ([`super::console::run_wide_claim`]); a run held as not our child, as an uncertain watch, as
+//! a spawn not recorded, as an owner that failed, as a child the log does not account for or as a
+//! child that did not exit; a
 //! run kept for `no-eof` whose held pipe this service keeps no read end of and that was started
 //! with no hold file, and one kept for its group that was started with no hold file; a release
 //! that failed; a record with no exact slot and lock line; and an operator job's run.
@@ -61,7 +64,7 @@
 
 use super::console::{
     FreeFailed, assess, assess_claim, group_kept, kept_of, output_kept, rest_of_proof,
-    without_hold_file,
+    run_wide_claim, without_hold_file,
 };
 use super::*;
 
@@ -106,8 +109,12 @@ pub(super) fn proof_of_claim(shared: &Shared, inner: &Inner, meta: &Meta) -> Opt
     let kept = group_kept(held) || output_kept(held);
     match meta.interrupted {
         Some(State::Admitting) if exact || meta.lock_line.is_none() => Some(Proof::StartedNothing),
+        // Its group's proof does not cover a run whose processes may leave it.
+        Some(State::Spawning | State::Running) if run_wide_claim(meta) => None,
         Some(State::Spawning | State::Running) if spawned && exact => Some(Proof::ChildGone),
-        None if spawned && exact && kept && meta.evidence.is_none() => Some(Proof::ChildGone),
+        None if spawned && exact && kept && meta.evidence.is_none() && !run_wide_claim(meta) => {
+            Some(Proof::ChildGone)
+        }
         _ => None,
     }
 }
