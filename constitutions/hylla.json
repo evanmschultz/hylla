@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "a96f1fcd9306e7cbabfe88238a3cc9fcd1dc60983348864db91897cf3bc361bb",
+  "digest": "39ca835cbc0f3ac30c67fe71b84cea02d882d1dc3b12956695d20df7d6063848",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -22,7 +22,7 @@
       "title": "shared contributor rules",
       "shared": true,
       "roles": [],
-      "index": "Shared contributor authority, safety and communication. Task procedures belong in plan/build/review/test/FE/research-and-debate; Orch authority belongs in its constitution.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e.",
+      "index": "Shared contributor authority, safety and communication. Task procedures belong in build/test/research-and-debate; Orch authority belongs in its constitution.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e.",
       "rules": [
         {
           "id": "shared-preserve-authority-and-ruled-scope",
@@ -236,7 +236,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.\n\nBefore every gate round, run the format check and the lock-file check of all three cargo workspaces (the repository root, `app/src-tauri` and `mobile/src-tauri`), so a round never fails late on formatting or a stale lock file. This line goes when the gate does it itself.",
+          "body": "Use the approved batch flow: exact clean-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.\n\nBefore every gate round, run the format check and the lock-file check of all three cargo workspaces (the repository root, `app/src-tauri` and `mobile/src-tauri`), so a round never fails late on formatting or a stale lock file.",
           "source": "card constitution-orch-land-draft"
         },
         {
@@ -383,13 +383,13 @@
       "roles": [
         "verifier"
       ],
-      "index": "Owner: orch. Type: constitution. The verifier's own rules. Verifiers are their own type, by the developer's ruling. The review skill holds how a read is done.",
+      "index": "Owner: orch. Type: constitution. The verifier's own rules. Verifiers are their own type, by the developer's ruling. A read uses Claude Code's `/code-review` skill.",
       "rules": [
         {
           "id": "verifier-stay-read-only",
           "title": "Verifier: stay read-only",
           "body": "A verifier changes no file, git state, app or user data, and uses read-only git. One exception: a mutation or hand break its duty names, in a lane orch gave it, as a heavy run sent the way `.hylla/MACHINE.md` says, restored and shown restored before it reports. On the board it writes only its own verdicts, finding cards, comments, Q cards and acks. A review never grants cleanup or delete authority.",
-          "source": "developer, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca, question 3: \"Verifiers are their own type with their own constitutions\"; shared rule \"non-orch agents use read-only git\"; review skill rule \"review: judge mutation results and blind spots\""
+          "source": "developer, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca, question 3: \"Verifiers are their own type with their own constitutions\"; shared rule \"non-orch agents use read-only git\""
         },
         {
           "id": "verifier-read-the-bytes-yourself",
@@ -420,42 +420,10 @@
   ],
   "skills": [
     {
-      "name": "plan",
-      "title": "plan",
-      "trigger": "Before designing work or acceptance.",
-      "index": "Owner: planner. Type: skill. Trigger: before designing work or acceptance.\n\nRequired: shared constitution and applicable role limits. Read the children for this task; no skill grants authority.\n\nSource: approved map 9aba3981; developer 1C/2B/3A on 31106d4e.",
-      "requires": [
-        "shared"
-      ],
-      "roles": [
-        "planner"
-      ],
-      "rules": [
-        {
-          "id": "plan-establish-current-premises",
-          "title": "plan: establish current premises",
-          "body": "Read the newest board order and applicable rulings before planning. Derive current base, available dependencies and implementation premises from bytes/git; label unverified reports. Use graphify to locate unknown code, then real source and LSP. Known file/exact text permits direct reads.\n\nKeep intent, shipped state and proposed mechanism separate. Preserve ruled-but-unbuilt work.",
-          "source": "card skill-plan-premises-draft"
-        },
-        {
-          "id": "plan-frame-choices-from-the-consumer-contract",
-          "title": "plan: frame choices from the consumer contract",
-          "body": "Start with the consumer's contract and simple existing option. Allow neither offered option to be correct. Give alternatives, consequences and a recommendation; distinguish requirement from analogy or inferred design. Scope changes need the developer; only dependent work waits.\n\nAsk orch about shared decisions and the big picture. Ask the developer yourself, on your own Q card; the orch you asked adds its view there. Match question pictures to labels/order and have an independent reader open them before posting.",
-          "source": "card skill-plan-choices-draft"
-        },
-        {
-          "id": "plan-define-observable-acceptance-and-owned-handoff",
-          "title": "plan: define observable acceptance and owned handoff",
-          "body": "Define acceptance as observable outcomes independent of a mechanism. Cover real caller inputs, accepted/rejected and absent/malformed cases, meaningful partial states and realistic transport sizes.\n\nName impact, isolated resources, red-before-green, the independent check, careless-use checks of a surface (the FE skill's entropy rule) and omitted coverage. Reference shared owned-work and approval rules rather than copying them.\n\nFor constitution/skill migration, obtain developer approval of the IN/OUT map before authoring. Authoring approval is not deletion, adoption or loader proof.",
-          "source": "card skill-plan-proof-draft"
-        }
-      ]
-    },
-    {
       "name": "build",
       "title": "build",
       "trigger": "Implementation, dependency or build-resource work.",
-      "index": "Owner: planner. Type: skill. Trigger: implementation, dependency or build-resource work.\n\nRequired: shared constitution, role limits and test skill; add FE for surfaces. Graphify is never implementation proof. Source: quality/dependencies. This skill grants no git authority.",
+      "index": "Owner: planner. Type: skill. Trigger: implementation, dependency or build-resource work.\n\nRequired: shared constitution, role limits and test skill. Graphify is never implementation proof. Source: quality/dependencies. This skill grants no git authority.",
       "requires": [
         "shared",
         "test"
@@ -491,7 +459,7 @@
         {
           "id": "build-hand-back-proof-and-scoped-cleanup",
           "title": "build: hand back proof and scoped cleanup",
-          "body": "Use test/review skills for mutation, mapped checks and independent judgement. Report survivors, counts, skips, exact failures and actual model. Surface work uses FE proof; FE-only classification requires no Rust change.\n\nClean owned resources through approved lifecycle. Saved literal-argv components preserve shared caller authority and lost-response controls. Keep incumbent Python guards until replacement enforcement is proved.\n\nCommit on your branch, as the shared git rule allows. Hand back the commit hash, the base and the evidence on the piece's card. Shared git/approval rules govern landing and publication.",
+          "body": "Use the test skill for mutation and mapped checks. Independent judgement is the verifier's. Report survivors, counts, skips, exact failures and actual model. Surface work gets its real-app check. FE-only classification requires no Rust change.\n\nClean owned resources through approved lifecycle. Saved literal-argv components preserve shared caller authority and lost-response controls. Keep incumbent Python guards until replacement enforcement is proved.\n\nCommit on your branch, as the shared git rule allows. Hand back the commit hash, the base and the evidence on the piece's card. Shared git/approval rules govern landing and publication.",
           "source": "card skill-build-handoff-draft"
         },
         {
@@ -515,57 +483,10 @@
       ]
     },
     {
-      "name": "review",
-      "title": "review",
-      "trigger": "Independent verification or review.",
-      "index": "Owner: planner. Type: skill. Trigger: independent verification or review.\n\nRequired: shared constitution, role limits, test skill; FE where reached. No git authority or user-state probe permission.",
-      "requires": [
-        "shared",
-        "test"
-      ],
-      "roles": [
-        "orch",
-        "researcher",
-        "verifier"
-      ],
-      "rules": [
-        {
-          "id": "review-rederive-claims-and-actual-effects",
-          "title": "review: rederive claims and actual effects",
-          "body": "Independently read changed bytes and consumers; compare actual effects to declared scope and pre/post status/HEAD. Verify alleged defect and repair; uncertain means not proven.\n\nCheck universal guarantees and counterfactual reasons against actual boundaries. A helper test is not route coverage; derive wiring from bytes. Apply shared evidence/absence requirements rather than duplicating their authority here.",
-          "source": "card skill-review-independent-draft"
-        },
-        {
-          "id": "review-repeat-mutation-tools-and-judge-blind-spots",
-          "title": "review: judge mutation results and blind spots",
-          "body": "Read the builder's mutation result on the card and judge each survivor explanation. Add aimed hand breaks only where tools cannot reach: device/real-app behaviour, external wiring/CSS/CI/filter lists and untested paths. Use own isolated lane; do not poison another run.\n\nBreak production behaviour, not the test into agreement. Observe intended assertion/refusal with accepted green control, not setup failure. Restore mutations and show restored state. Mutation score is not a gate veto; report equivalent survivors with reasons and tool/trial limits.",
-          "source": "card skill-review-mutation-draft"
-        },
-        {
-          "id": "review-audit-the-work-and-narrow-the-verdict",
-          "title": "review: audit the work and narrow the verdict",
-          "body": "UNTIL MVP (card order-mvp-edge-cases-never-block-2026-11-04): a rare-edge finding (rare layout, unlikely race, a11y corner) is a card under release card 7a432ca1, never a block. Check that its test is a declared skip naming the card, the code comment names the card, and the gate stays green, and hosted CI when it is on. Slow, unsafe (leak, data loss, security hole) or core-breaking findings, core look, and UI/UX not solid in normal use still block. A turned-off foundation test blocks.\n\nCheck red-before-green, touched-package quality, required tier wiring, actual test counts/skips, screenshot reading and no refusal workaround. Refuse stand-ins for Hylla's own implementation as sole proof. Green compile is not runtime proof; green browser suite is not desktop IPC or seen design.\n\nSurface checks include entropy/relaunch/data and retained old behaviour. For a service or daemon: restart it while one of its jobs is still running, and quote what the next start reports; check that its test of restart states exists. A wait or hold that can stop every agent session's work, with no time limit or no test of the limit, is a blocking finding, also under the MVP order. Re-map consumers and realistic transport boundaries. Name unrun/sampled coverage, original flakes and reruns, tool/model mismatch and remaining risk. Record reproducing findings as owned work, not report-only promises.",
-          "source": "card skill-review-verdict-draft"
-        },
-        {
-          "id": "review-pin-the-commit-and-read-on-two-axes",
-          "title": "review: pin the commit and read on two axes",
-          "body": "Take the commit hash and the base from the piece's card; if either is missing, ask on the card. Check both resolve and that the diff between them is not empty, and list the commits. A bad hash or empty diff stops here.\n\nRead on two axes, kept apart, with two readers of fresh context where the piece is large. Standards: each place the diff breaks a written rule (AGENTS.md, the shared constitution, the skills the change touches), citing the rule's title; watch for a move and an improvement in one commit, new logic in a client crate, an old SPEC, HYLLA or DL- citation left in a touched file, and a test turned off without its card. Spec: what the card asked for that is missing or partial; behaviour the card did not ask for; what looks done but looks wrong; quote the card's line for each. Scope comparison itself stays in \"review: rederive claims and actual effects\".\n\nReport the axes side by side in one comment on the piece's card, under Standards and Spec; do not merge or re-rank across them. End with findings per axis and the worst in each.",
-          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15"
-        },
-        {
-          "id": "review-check-the-smell-baseline",
-          "title": "review: check the smell baseline",
-          "body": "Each smell is a labelled guess (\"possible Feature Envy\"), never a hard breach; a written rule of ours overrides it. Name the smell and quote the hunk.\n\n- Mysterious Name: a name that hides what it does or holds.\n- Duplicated Code: the same logic shape in more than one hunk or file.\n- Feature Envy: a function that uses another type's data more than its own.\n- Data Clumps: the same few fields or arguments always travel together.\n- Primitive Obsession: a string or number standing for a domain idea.\n- Repeated Switches: the same match on the same enum in several places.\n- Shotgun Surgery: one logical change forces edits scattered over many files.\n- Divergent Change: one module edited for several unrelated reasons.\n- Speculative Generality: a trait, parameter or hook the spec does not need.\n- Message Chains: long call walks the caller should not depend on.\n- Middle Man: a type or function that mostly passes calls on.\n- Refused Bequest: a trait implementation that stubs most of its methods.",
-          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15"
-        }
-      ]
-    },
-    {
       "name": "test",
       "title": "test",
       "trigger": "Test design, execution, acceptance or test-resource cleanup.",
-      "index": "Owner: planner. Type: skill. Trigger: test design, execution, acceptance or test-resource cleanup.\n\nRequired: shared constitution and role limits; build for resources/dependencies, FE for surfaces. Use graphify to locate cross-surface consumers, then actual executable tier definitions. Source: quality/gate. Special acceptance specs remain required references, not copied wholesale.",
+      "index": "Owner: planner. Type: skill. Trigger: test design, execution, acceptance or test-resource cleanup.\n\nRequired: shared constitution and role limits; build for resources/dependencies. Use graphify to locate cross-surface consumers, then actual executable tier definitions. Source: quality/gate. Special acceptance specs remain required references, not copied wholesale.",
       "requires": [
         "shared"
       ],
@@ -612,7 +533,7 @@
         {
           "id": "test-run-builder-mutation-tools-and-explain-survivors",
           "title": "test: run builder mutation tools and explain survivors",
-          "body": "Before handback, the builder runs cargo-mutants for changed Rust code or StrykerJS for changed TypeScript code. Mark every surviving mutant “test added”, “equivalent, because …” or “no test, because …”, with its reason. Write only tests that guard behaviour a person or caller relies on; never add a test just because a mutant survived, unless it is clear, obvious and not an anti-pattern. Use the isolated lane and restore mutated state.\n\nThe review skill owns the judgement of the survivors. Tool limits do not become proof; report unexercised coverage. Mutation score is not a gate veto.",
+          "body": "Before handback, the builder runs cargo-mutants for changed Rust code or StrykerJS for changed TypeScript code. Mark every surviving mutant “test added”, “equivalent, because …” or “no test, because …”, with its reason. Write only tests that guard behaviour a person or caller relies on; never add a test just because a mutant survived, unless it is clear, obvious and not an anti-pattern. Use the isolated lane and restore mutated state.\n\nThe verifier judges the survivors. Tool limits do not become proof; report unexercised coverage. Mutation score is not a gate veto.",
           "source": "card skill-test-mutation-draft"
         },
         {
@@ -654,44 +575,10 @@
       ]
     },
     {
-      "name": "fe",
-      "title": "FE",
-      "trigger": "User-surface or frontend work.",
-      "index": "Owner: planner. Type: skill. Trigger: user-surface or frontend work.\n\nRequired: shared constitution, build/test and applicable role limits. Use graphify to find related MCP/CLI/FE/DB layers, then current bytes. Product rendering/trust/model-row contracts remain required technical references, not copied role law. Source: `docs/constitution/fe.md`.",
-      "requires": [
-        "shared",
-        "build",
-        "test"
-      ],
-      "roles": [
-        "builder"
-      ],
-      "rules": [
-        {
-          "id": "fe-use-the-narrow-instrument-that-sees-the-property",
-          "title": "FE: use the narrow instrument that sees the property",
-          "body": "Use real binary/stdio integration for nonvisual contracts; Playwright for rendering, breakpoints, a11y, canvas and errors. Use a real backend, never binding-less Vite as acceptance. Recorded HTTP/devserver proof does not prove Tauri IPC: check each reached desktop/mobile native crate and actual app packaging separately.\n\nAssert visible error roles/tones, not only console output. Preserve desktop/phone build-target distinctions. Read the current FE/product contract before graph/trust/model-settings work; no arbitrary renderer version snapshot in this skill.",
-          "source": "card skill-fe-instrument-draft"
-        },
-        {
-          "id": "fe-accept-the-seen-design-and-accessible-defaults",
-          "title": "FE: accept the seen design and accessible defaults",
-          "body": "Apply the shared rule \"make every surface accessible and seen\" in component defaults. Use the developer's wanted/unwanted visual anchors; show a real before/after and resolve the needed style decision before a broad sweep.\n\nCover reached desktop and phone layouts, and the iPad as the test skill's device rule says. Corpus-scale graph/performance claims need real inputs and retained raw evidence. State when loopback preview does not cover shipped packaging.",
-          "source": "card skill-fe-accept-draft"
-        },
-        {
-          "id": "fe-check-entropy-and-retained-behaviour",
-          "title": "FE: check entropy and retained behaviour",
-          "body": "The real-app check of a UI piece includes entropy: careless actions, errors, relaunch, persisted data and retained working behaviour. Each failure needs a reproducing test and owned fix.\n\nFollow test capture/device/cleanup children rather than alternate host instruments. Re-map cross-layer consumers in the independent check.",
-          "source": "card skill-fe-entropy-draft"
-        }
-      ]
-    },
-    {
       "name": "research-and-debate",
       "title": "research and debate",
       "trigger": "Before research/debate Claude Code workflow design or investigation.",
-      "index": "Owner: planner. Type: skill. Trigger: before research/debate Claude Code workflow design or investigation.\n\nRequired: shared constitution and role limits; plan/test where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive.\n\nSource: approved research-and-debate addition on 31106d4e.",
+      "index": "Owner: planner. Type: skill. Trigger: before research/debate Claude Code workflow design or investigation.\n\nRequired: shared constitution and role limits; the test skill where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive.\n\nSource: approved research-and-debate addition on 31106d4e.",
       "requires": [
         "shared"
       ],
