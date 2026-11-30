@@ -1,7 +1,7 @@
 # WHY an exact version, not `stable`: a floating channel lets rustup move the compiler under us, so
 # CI and each developer machine build with whatever was newest that day. 1.99.0 = newest stable
-# older than 72h (2026-09-28, rustc's own date). The workflows install this same version by name, and
-# `cargo xtask ci-job lint` (action pins) fails when they differ.
+# older than 72h (2026-09-28, rustc's own date). The workflow names this same version by hand;
+# nothing checks that the two match.
 # WHY rust-analyzer and rust-src: the language server ingest and editors run is this toolchain's own,
 # so it can never drift from the compiler.
 [toolchain]
