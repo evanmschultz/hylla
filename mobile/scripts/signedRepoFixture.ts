@@ -98,6 +98,10 @@ function buildRepo(tauri: boolean): string {
     linkStubTool(join(root, "mobile/node_modules/.bin"), "tauri");
   }
   git(root, "init", "-q", "-b", "main", ".");
+  // A commit otherwise starts a detached `git maintenance run --auto`, which
+  // writes and removes .git/objects/maintenance.lock while a test copies the
+  // repo. Set before the first commit, it holds for the template and every copy.
+  git(root, "config", "maintenance.auto", "false");
   commitAll(root, "init");
   return root;
 }
