@@ -1,6 +1,8 @@
 //! The crate's integration tests in one program, so they build and link once. The shared
 //! helpers are declared here, once. `app_serve`, `background_exit` and `background_launch`
 //! stay programs of their own: their tests run their own program again by test name.
+//! `fs_protected_cmd` stays a program of its own too: it asserts that no protected set is
+//! installed, then installs a process-wide one, so no other test may share its process.
 
 #[path = "../background/mod.rs"]
 mod background;
@@ -18,7 +20,6 @@ mod cli_command;
 mod comment_fault_feature;
 mod desktop_settings_refusal;
 mod fs_protected;
-mod fs_protected_cmd;
 mod fs_search;
 mod git_operations;
 mod hg_group_tauri;
