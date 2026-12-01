@@ -990,10 +990,10 @@ packages:
         assert_eq!(got_pins, scan.pins, "pins");
         // A scanned edge whose target the scan found no pin for is the
         // reader's unresolved request.
-        let (to_pinned, to_nothing): (BTreeSet<_>, BTreeSet<_>) =
-            scan.edges.into_iter().partition(|(_, _, to, version)| {
-                scan.pins.contains(&(to.clone(), version.clone()))
-            });
+        let (to_pinned, to_nothing): (BTreeSet<_>, BTreeSet<_>) = scan
+            .edges
+            .into_iter()
+            .partition(|(_, _, to, version)| scan.pins.contains(&(to.clone(), version.clone())));
         assert_eq!(got_edges, to_pinned, "edges");
         assert_eq!(got_unresolved, to_nothing, "unresolved");
         assert_eq!(got_importers.len(), scan.importer_deps, "importers");
