@@ -8,9 +8,9 @@
  *     at an id nothing rendered, which no snapshot and no wire test can see.
  *     The assertion below resolves each value through `getElementById`, so a
  *     body that is conditionally mounted — the usual way this breaks — fails.
- * (2) THE ROW IS LABELLED FROM THE SLUG. The pane derives words from the slug
- *     and does not show the wire `summary` (the grounded sentence), which is
- *     asserted on rendered text.
+ * (2) THE ROW IS LABELLED FROM THE SLUG, and an open row shows the wire
+ *     `summary` (the grounded sentence) under the label; a row without one
+ *     shows nothing there. Both are asserted on rendered text.
  */
 
 import type { GraphView } from "@/lib/hylla";
@@ -58,7 +58,7 @@ function view(): GraphView {
       {
         concept_id: "__corpus__@concepts/money-in-minor-units",
         slug: "money-in-minor-units",
-        // The grounded summary the seeded corpus mints; the pane does not show it.
+        // The grounded summary the seeded corpus mints.
         summary: "money handled as whole minor units",
         members: [
           member("src/pricing.rs/line_cents"),
@@ -86,7 +86,7 @@ afterEach(() => {
 });
 
 describe("ConceptPane", () => {
-  it("names the group in words, never the raw slug or the wire summary", () => {
+  it("names the group in words, never the raw slug, and hides the summary while closed", () => {
     mount();
     expect(screen.getByTestId("concept-row").textContent).toContain(
       "Money in minor units",
@@ -99,6 +99,32 @@ describe("ConceptPane", () => {
       "money handled as whole minor units",
     );
     expect(screen.getByTestId("concept-row").hasAttribute("title")).toBe(false);
+  });
+
+  it("shows the summary of an expanded row", () => {
+    mount();
+    fireEvent.click(screen.getByTestId("concept-row"));
+    const summary = screen.getByTestId("concept-summary");
+    expect(summary.textContent).toBe("money handled as whole minor units");
+    expect(screen.getByTestId("concept-row").contains(summary)).toBe(false);
+  });
+
+  it("shows no summary for a row that has none", () => {
+    const base = view();
+    useGraphStore.setState({
+      view: {
+        ...base,
+        concept_groups: [{ ...base.concept_groups[0], summary: "  " }],
+      },
+      selection: null,
+      status: "ready",
+    });
+    render(<ConceptPane focusNode={() => true} />);
+    fireEvent.click(screen.getByTestId("concept-row"));
+    expect(screen.queryByTestId("concept-summary")).toBeNull();
+    expect(screen.getByTestId("concept-pane").textContent).not.toContain(
+      "undefined",
+    );
   });
 
   it("points every aria-controls at an element that exists", () => {
