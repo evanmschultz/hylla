@@ -18,11 +18,16 @@
 //! Every other version is refused with
 //! [`ManifestError::UnsupportedLockVersion`]. In both formats the `importers`
 //! hold each workspace project's declared dependencies.
+//!
+//! A dependency gives an edge only to a package the lock pins. One that
+//! names no pinned package (a `link:` to a workspace project, a source the
+//! lock has no entry for) is unresolved, with pnpm's own text as its request.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::manifest::{
-    DeclaredDep, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser, NpmManifestParser,
+    DeclaredDep, GraphBuilder, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
+    NpmManifestParser,
 };
 use crate::yaml;
 
@@ -73,20 +78,15 @@ impl ManifestParser for PnpmManifestParser {
     }
 
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
-        Ok(read_lock(content)?.packages)
+        Ok(read_lock(content)?.graph.packages)
     }
 
     fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
-        Ok(read_lock(content)?.edges)
+        Ok(read_lock(content)?.graph.edges)
     }
 
     fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
-        let lock = read_lock(content)?;
-        Ok(LockGraph {
-            packages: lock.packages,
-            edges: lock.edges,
-            unresolved: Vec::new(),
-        })
+        Ok(read_lock(content)?.graph)
     }
 }
 
@@ -109,12 +109,16 @@ enum Format {
     V9,
 }
 
-/// Everything one lock yields, each list free of repeats.
+/// Everything one lock yields.
 struct PnpmLock {
-    packages: Vec<LockedDep>,
-    edges: Vec<LockEdge>,
+    graph: LockGraph,
     importers: Vec<PnpmImporterDep>,
 }
+
+/// The pin each v6 package keyed by its source names in its fields, by that
+/// key without its peer suffix: a dependency on it writes the key, not the
+/// version.
+type SourcePins = BTreeMap<String, (String, String)>;
 
 fn malformed(line: usize, detail: impl Into<String>) -> ManifestError {
     ManifestError::MalformedLock {
@@ -129,38 +133,30 @@ fn read_lock(content: &str) -> Result<PnpmLock, ManifestError> {
     let doc = project_document(&documents)?;
     let format = lock_format(doc)?;
 
-    let mut packages = BTreeSet::new();
-    let mut edges = BTreeSet::new();
-    for entry in section(&doc.body, "packages")? {
+    let packages = section(&doc.body, "packages")?;
+    let mut graph = GraphBuilder::default();
+    let mut sources = SourcePins::new();
+    for entry in packages {
         let (name, version) = package_key(entry, format)?;
-        if format == Format::V6 {
-            read_edges(entry, &name, &version, format, &mut edges)?;
+        if format == Format::V6 && !entry.key.starts_with('/') {
+            sources.insert(
+                strip_peers(&entry.key).to_owned(),
+                (name.clone(), version.clone()),
+            );
         }
-        packages.insert((name, version));
+        graph.pin(&name, &version);
     }
-    if format == Format::V9 {
-        for entry in section(&doc.body, "snapshots")? {
-            let (name, version) = package_key(entry, format)?;
-            read_edges(entry, &name, &version, format, &mut edges)?;
-        }
+    let edge_entries = match format {
+        Format::V6 => packages,
+        Format::V9 => section(&doc.body, "snapshots")?,
+    };
+    for entry in edge_entries {
+        let (name, version) = package_key(entry, format)?;
+        read_edges(entry, &name, &version, format, &sources, &mut graph)?;
     }
 
     Ok(PnpmLock {
-        packages: packages
-            .into_iter()
-            .map(|(package, version)| LockedDep { package, version })
-            .collect(),
-        edges: edges
-            .into_iter()
-            .map(
-                |(from_package, from_version, to_package, to_version)| LockEdge {
-                    from_package,
-                    from_version,
-                    to_package,
-                    to_version: Some(to_version),
-                },
-            )
-            .collect(),
+        graph: graph.finish(),
         importers: read_importers(&doc.body, format)?,
     })
 }
@@ -248,8 +244,13 @@ fn package_key(entry: &yaml::Entry, format: Format) -> Result<(String, String), 
 fn split_key(key: &str) -> Option<(&str, &str)> {
     let at = key.get(1..)?.find('@')? + 1;
     let name = &key[..at];
-    let version = key[at + 1..].split('(').next().unwrap_or_default();
+    let version = strip_peers(&key[at + 1..]);
     (!version.is_empty()).then_some((name, version))
+}
+
+/// `text` without its peer suffix `(peer@1.0.0)`.
+fn strip_peers(text: &str) -> &str {
+    text.split('(').next().unwrap_or_default()
 }
 
 /// The package and version a dependency value installs. The value is a
@@ -257,7 +258,7 @@ fn split_key(key: &str) -> Option<(&str, &str)> {
 /// (`real@1.0.0`, or `/real@1.0.0` in v6), or a local or remote source
 /// (`link:../lib`), kept as pnpm wrote it.
 fn resolve_dep(name: &str, value: &str, format: Format) -> (String, String) {
-    let base = value.split('(').next().unwrap_or_default();
+    let base = strip_peers(value);
     let alias = match format {
         Format::V6 => base.strip_prefix('/').and_then(split_key),
         Format::V9 => split_key(base).filter(|(real, _)| !real.contains(':')),
@@ -268,14 +269,16 @@ fn resolve_dep(name: &str, value: &str, format: Format) -> (String, String) {
     }
 }
 
-type EdgeKey = (String, String, String, String);
-
+/// Adds the edges of one pin. A v6 dependency that writes a source key goes
+/// to the package that key pins; one whose target the lock does not pin is
+/// given as unresolved by [`GraphBuilder::finish`].
 fn read_edges(
     entry: &yaml::Entry,
     from_package: &str,
     from_version: &str,
     format: Format,
-    edges: &mut BTreeSet<EdgeKey>,
+    sources: &SourcePins,
+    graph: &mut GraphBuilder,
 ) -> Result<(), ManifestError> {
     for block in EDGE_BLOCKS {
         for dep in section(&entry.value, block)? {
@@ -283,13 +286,11 @@ fn read_edges(
                 .value
                 .as_text()
                 .ok_or_else(|| malformed(dep.line, "dependency has no version"))?;
-            let (to_package, to_version) = resolve_dep(&dep.key, value, format);
-            edges.insert((
-                from_package.to_owned(),
-                from_version.to_owned(),
-                to_package,
-                to_version,
-            ));
+            let (to_package, to_version) = match sources.get(strip_peers(value)) {
+                Some(pinned) => pinned.clone(),
+                None => resolve_dep(&dep.key, value, format),
+            };
+            graph.edge(from_package, from_version, &to_package, &to_version);
         }
     }
     Ok(())
@@ -339,7 +340,7 @@ fn read_importer(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use pretty_assertions::assert_eq;
 
@@ -359,15 +360,90 @@ mod tests {
             .parse_lock_edges(lock)
             .unwrap()
             .into_iter()
-            .map(|e| {
-                (
-                    e.from_package,
-                    e.from_version,
-                    e.to_package,
-                    e.to_version.expect("pnpm states every child version"),
-                )
-            })
+            .map(|e| (e.from_package, e.from_version, e.to_package, e.to_version))
             .collect()
+    }
+
+    fn unresolved(lock: &str) -> Vec<(String, String, String, String)> {
+        PnpmManifestParser
+            .parse_lock_graph(lock)
+            .unwrap()
+            .unresolved
+            .into_iter()
+            .map(|u| (u.from_package, u.from_version, u.dependency, u.requested))
+            .collect()
+    }
+
+    /// A v6 dependency on a git or `file:` package writes that package's
+    /// source key, peer suffix and all; the edge goes to the pin the entry's own
+    /// fields name. A source key the lock has no entry for is unresolved.
+    #[test]
+    fn v6_source_dependencies_go_to_the_pin_their_entry_names() {
+        let lock = "lockfileVersion: '6.0'
+
+packages:
+
+  /app@1.0.0:
+    resolution: {integrity: sha512-a}
+    dependencies:
+      tool: github.com/me/tool/abc123
+      x: file:../x(react@19.0.0)
+      gone: github.com/me/gone/def456
+
+  github.com/me/tool/abc123:
+    resolution: {tarball: https://codeload.github.com/me/tool/tar.gz/abc123}
+    name: tool
+    version: 0.1.0
+
+  'file:../x(react@19.0.0)':
+    resolution: {directory: ../x, type: directory}
+    name: x
+    version: 1.0.0
+";
+        assert_eq!(
+            edges(lock),
+            [
+                (s("app"), s("1.0.0"), s("tool"), s("0.1.0")),
+                (s("app"), s("1.0.0"), s("x"), s("1.0.0")),
+            ]
+        );
+        assert_eq!(
+            unresolved(lock),
+            [(
+                s("app"),
+                s("1.0.0"),
+                s("gone"),
+                s("github.com/me/gone/def456")
+            )]
+        );
+    }
+
+    /// A dependency on a workspace project (`link:`) or on a version the lock
+    /// does not pin gives no edge: it is unresolved, with pnpm's text.
+    #[test]
+    fn a_dependency_on_nothing_pinned_is_unresolved_with_pnpms_text() {
+        let lock = "lockfileVersion: '9.0'
+
+packages:
+
+  a@1.0.0:
+    resolution: {integrity: sha512-a}
+
+snapshots:
+
+  a@1.0.0:
+    dependencies:
+      lib: link:../lib
+      b: 2.0.0
+";
+        assert!(edges(lock).is_empty());
+        assert_eq!(
+            unresolved(lock),
+            [
+                (s("a"), s("1.0.0"), s("b"), s("2.0.0")),
+                (s("a"), s("1.0.0"), s("lib"), s("link:../lib")),
+            ]
+        );
     }
 
     type ImporterRow = (String, String, String, bool, String, String);
@@ -634,8 +710,12 @@ packages:
             [
                 (s("@scope/app"), s("1.2.0"), s("react"), s("19.0.0")),
                 (s("@scope/app"), s("1.2.0"), s("string-width"), s("4.2.3")),
-                (s("string-width"), s("4.2.3"), s("fsevents"), s("2.3.3")),
             ]
+        );
+        // fsevents is not pinned, so that dependency gives no edge.
+        assert_eq!(
+            unresolved(V6),
+            [(s("string-width"), s("4.2.3"), s("fsevents"), s("2.3.3"))]
         );
         assert_eq!(
             importers(V6),
@@ -846,10 +926,18 @@ packages:
             let scan = line_scan(&content);
             let got_pins: BTreeSet<(String, String)> = pins(&content).into_iter().collect();
             let got_edges: BTreeSet<_> = edges(&content).into_iter().collect();
+            let got_unresolved: BTreeSet<_> = unresolved(&content).into_iter().collect();
             let got_importers = PnpmManifestParser.parse_importers(&content).unwrap();
             assert!(!scan.pins.is_empty() && !scan.edges.is_empty(), "{rel}");
             assert_eq!(got_pins, scan.pins, "{rel} pins");
-            assert_eq!(got_edges, scan.edges, "{rel} edges");
+            // A scanned edge whose target the scan found no pin for is the
+            // reader's unresolved request.
+            let (to_pinned, to_nothing): (BTreeSet<_>, BTreeSet<_>) =
+                scan.edges.into_iter().partition(|(_, _, to, version)| {
+                    scan.pins.contains(&(to.clone(), version.clone()))
+                });
+            assert_eq!(got_edges, to_pinned, "{rel} edges");
+            assert_eq!(got_unresolved, to_nothing, "{rel} unresolved");
             assert_eq!(got_importers.len(), scan.importer_deps, "{rel} importers");
             assert_eq!(
                 got_importers.iter().filter(|d| d.dev).count(),

@@ -5,15 +5,25 @@
 //! (`"idna<4,>=2.5"`, `"Brotli; implementation_name == 'cpython'"`). A package
 //! locked with extras is written again under the same name and version, with
 //! the extras' dependencies and a dependency on itself.
+//!
+//! pdm installs a dependency as the package its lock holds under that name,
+//! so a dependency goes to the one version locked for its name. A name locked
+//! at several versions, or at none, leaves the dependency unresolved.
+//!
+//! Lock format 4 (`[metadata] lock_version = "4.x"`) is read; every other is
+//! refused with [`ManifestError::UnsupportedLockVersion`].
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
 use crate::manifest::{
-    DeclaredDep, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
+    DeclaredDep, GraphBuilder, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
     PoetryManifestParser, pep503_normalize,
 };
+
+/// The lockfile name every error of this reader carries.
+const FORMAT: &str = "pdm.lock";
 
 /// [`ManifestParser`] for `pyproject.toml` / `pdm.lock`.
 ///
@@ -23,8 +33,14 @@ pub struct PdmManifestParser;
 
 #[derive(Deserialize)]
 struct PdmLock {
+    metadata: Option<PdmMetadata>,
     #[serde(default)]
     package: Vec<PdmPackage>,
+}
+
+#[derive(Deserialize)]
+struct PdmMetadata {
+    lock_version: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -54,37 +70,49 @@ impl ManifestParser for PdmManifestParser {
 
     fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
         let lock: PdmLock = toml::from_str(content)?;
-        let mut pins = BTreeSet::new();
-        let mut edges = BTreeSet::new();
-        for package in lock.package {
+        check_version(lock.metadata.as_ref())?;
+        let mut versions: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for package in &lock.package {
+            let locked = versions.entry(pep503_normalize(&package.name)).or_default();
+            if !locked.contains(&package.version.as_str()) {
+                locked.push(&package.version);
+            }
+        }
+        let mut graph = GraphBuilder::default();
+        for package in &lock.package {
             let name = pep503_normalize(&package.name);
+            graph.pin(&name, &package.version);
             for spec in &package.dependencies {
                 let child = pep503_normalize(pep508_name(spec));
                 // An extras entry depends on its own base package.
-                if !child.is_empty() && child != name {
-                    edges.insert((name.clone(), package.version.clone(), child));
+                if child.is_empty() || child == name {
+                    continue;
+                }
+                match versions.get(&child).map(Vec::as_slice) {
+                    Some([only]) => graph.edge(&name, &package.version, &child, only),
+                    _ => graph.unresolved(&name, &package.version, &child, spec),
                 }
             }
-            pins.insert((name, package.version));
         }
-        Ok(LockGraph {
-            packages: pins
-                .into_iter()
-                .map(|(package, version)| LockedDep { package, version })
-                .collect(),
-            // A dependency string gives a range, not a version: the child is the
-            // one version this lock pins for that name.
-            edges: edges
-                .into_iter()
-                .map(|(from_package, from_version, to_package)| LockEdge {
-                    from_package,
-                    from_version,
-                    to_package,
-                    to_version: None,
-                })
-                .collect(),
-            unresolved: Vec::new(),
-        })
+        Ok(graph.finish())
+    }
+}
+
+/// Refuses a lock whose `lock_version` is absent or not 4.x.
+fn check_version(metadata: Option<&PdmMetadata>) -> Result<(), ManifestError> {
+    let version = metadata.and_then(|m| m.lock_version.as_ref());
+    match version.and_then(toml::Value::as_str) {
+        Some(text) if text.split('.').next() == Some("4") => Ok(()),
+        _ => Err(ManifestError::UnsupportedLockVersion {
+            format: FORMAT,
+            version: version.map_or_else(
+                || "absent".to_owned(),
+                |v| match v.as_str() {
+                    Some(text) => text.to_owned(),
+                    None => v.to_string(),
+                },
+            ),
+        }),
     }
 }
 
@@ -183,28 +211,70 @@ dependencies = [
         assert_eq!(pins, want);
     }
 
-    /// Each requirement string names its child; the extras entry's own base
-    /// is no edge.
+    /// Each requirement string names its child, which is the one version
+    /// locked for that name; the extras entry's own base is no edge. A child
+    /// the lock does not hold is unresolved, with its requirement string.
     #[test]
-    fn pdm_lock_edges_name_each_requirement() {
-        let edges: Vec<_> = PdmManifestParser
-            .parse_lock_edges(LOCK)
-            .unwrap()
+    fn pdm_lock_edges_go_to_the_one_version_locked_for_each_name() {
+        let graph = PdmManifestParser.parse_lock_graph(LOCK).unwrap();
+        let edges: Vec<_> = graph
+            .edges
             .into_iter()
             .map(|e| (e.from_package, e.to_package, e.to_version))
             .collect();
-        let want: Vec<(String, String, Option<String>)> = [
-            ("requests", "certifi"),
-            ("requests", "charset-normalizer"),
-            ("requests", "idna"),
-            ("requests", "pysocks"),
-            ("requests", "urllib3"),
-            ("urllib3", "brotli"),
+        let want: Vec<(String, String, String)> = [
+            ("requests", "certifi", "2024.8.30"),
+            ("requests", "charset-normalizer", "3.4.0"),
+            ("requests", "idna", "3.10"),
+            ("requests", "pysocks", "1.7.1"),
+            ("requests", "urllib3", "2.2.3"),
         ]
         .into_iter()
-        .map(|(f, t)| (f.into(), t.into(), None))
+        .map(|(f, t, v)| (f.into(), t.into(), v.into()))
         .collect();
         assert_eq!(edges, want);
+        let unresolved: Vec<_> = graph
+            .unresolved
+            .into_iter()
+            .map(|u| (u.from_package, u.dependency, u.requested))
+            .collect();
+        assert_eq!(
+            unresolved,
+            vec![(
+                "urllib3".to_owned(),
+                "brotli".to_owned(),
+                "brotli>=1.0.9; platform_python_implementation == \"CPython\"".to_owned()
+            )]
+        );
+    }
+
+    /// A name locked at two versions does not settle which one a range means.
+    #[test]
+    fn a_name_locked_at_two_versions_leaves_the_dependency_unresolved() {
+        let lock = "[metadata]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"app\"\nversion = \"1.0\"\ndependencies = [\"numpy>=1\"]\n\n[[package]]\nname = \"numpy\"\nversion = \"1.26.4\"\nmarker = \"python_version < '3.13'\"\n\n[[package]]\nname = \"numpy\"\nversion = \"2.1.0\"\nmarker = \"python_version >= '3.13'\"\n";
+        let graph = PdmManifestParser.parse_lock_graph(lock).unwrap();
+        assert!(graph.edges.is_empty(), "{:?}", graph.edges);
+        assert_eq!(graph.unresolved.len(), 1, "{:?}", graph.unresolved);
+        assert_eq!(graph.unresolved[0].requested, "numpy>=1");
+    }
+
+    #[test]
+    fn a_lock_version_other_than_4_is_refused_naming_it() {
+        for (lock, want) in [
+            ("[metadata]\nlock_version = \"3.1\"\n", "3.1"),
+            ("[metadata]\ngroups = [\"default\"]\n", "absent"),
+            ("[[package]]\nname = \"a\"\nversion = \"1\"\n", "absent"),
+        ] {
+            let err = PdmManifestParser.parse_lock(lock).unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    ManifestError::UnsupportedLockVersion { format: "pdm.lock", version }
+                        if version == want
+                ),
+                "{lock}: {err:?}"
+            );
+        }
     }
 
     #[test]

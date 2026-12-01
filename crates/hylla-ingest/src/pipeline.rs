@@ -248,7 +248,7 @@ where
     /// version. Raised BEFORE any walking/building/writing, so a rejected
     /// re-ingest never has a partial side effect to clean up.
     #[error(
-        "re-ingest rejected: version {attempted} is not forward of the artifact's current version {current} (forward-only ingest, SPEC §3.1.13/§3.7)"
+        "re-ingest rejected: version {attempted} is not forward of the artifact's current version {current} (forward-only ingest)"
     )]
     NotForward {
         /// The version this call attempted to ingest at.
@@ -273,7 +273,7 @@ where
     /// stale meta can never let a same-band re-ingest rewrite graph content in
     /// place.
     #[error(
-        "ingest rejected: snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; working-band or negative snapshots carry no committed identity at the ingest entry, DL-66/M-D1b)"
+        "ingest rejected: snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; working-band or negative snapshots carry no committed identity at the ingest entry, M-D1b)"
     )]
     NonCommittedSnapshot {
         /// The non-committed snapshot value the call attempted to ingest at.
@@ -543,18 +543,18 @@ where
     /// the edge grounding the re-exporter's summary cannot be built.
     #[error("build `re-exports` edges from the language servers: {0}")]
     ReExportEdges(#[from] ReExportError),
-    /// The lockfile build-surface walk failed (unreadable lockfile, malformed
-    /// dependency surface). Fail-loud: a swallowed lockfile
-    /// error would silently drop the within-corpus `deps.Package`/`depends_on`
-    /// graph the cross-surface JOIN + `trace-dependencies` skill read back.
+    /// The lockfile build-surface walk failed (an unreadable lockfile, or two
+    /// lockfiles giving one identity different content). Fail-loud: a
+    /// swallowed lockfile error would silently drop the within-corpus
+    /// `deps.Package`/`depends_on` graph the cross-surface JOIN +
+    /// `trace-dependencies` skill read back. A lockfile its reader refuses
+    /// does not fail the walk; its report carries the warning.
     #[error("lockfile surface for {repo}: {source}")]
     LockfileSurface {
         /// The repo root whose lockfile surface failed.
         repo: Utf8PathBuf,
-        // Boxed: `LockfileError::Manifest` embeds a `toml::de::Error`, which
-        // alone is large enough to push `IngestError` (and every `Result` that
-        // returns it) over clippy's `result_large_err` threshold — box the cold
-        // error path rather than bloat the hot `Ok` return.
+        // Boxed: a cold error path, kept out of the size of `IngestError` and
+        // of every `Result` that returns it.
         #[source]
         source: Box<LockfileError>,
     },
@@ -5132,6 +5132,108 @@ mod tests {
             Some(&SkipList::shipped()),
             "the report names the list that governed"
         );
+    }
+
+    /// End to end: a lockfile its reader refuses (an unread format version,
+    /// a binary `bun.lockb`, a malformed file) never stops the ingest. Each
+    /// keeps its node and is named in the report with the reader and the reason;
+    /// a readable lockfile beside them is read whole.
+    #[tokio::test]
+    async fn a_refused_lockfile_warns_and_the_ingest_goes_on() {
+        let refused: [(&str, &[u8], &str); 6] = [
+            (
+                "old/pnpm-lock.yaml",
+                b"lockfileVersion: 5.4\n\npackages: {}\n",
+                "Pnpm",
+            ),
+            (
+                "bin/bun.lockb",
+                b"#!/usr/bin/env bun\nbun-lockfile-format-v0\n\x00\x01\xff",
+                "Bun",
+            ),
+            ("new/Cargo.lock", b"version = 9\n", "Cargo"),
+            (
+                "py/poetry.lock",
+                b"[metadata]\nlock-version = \"3.0\"\n",
+                "Poetry",
+            ),
+            ("npm/npm-shrinkwrap.json", br#"{ "packages": {} }"#, "Npm"),
+            (
+                "bad/yarn.lock",
+                b"left-pad@^1.0.0:\n  resolved \"x\"\n",
+                "Yarn",
+            ),
+        ];
+        let dir = TempDir::new().expect("tempdir");
+        for (at, body, _) in &refused {
+            let path = dir.path().join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+            std::fs::write(path, body).expect("write lockfile");
+        }
+        std::fs::create_dir_all(dir.path().join("svc")).expect("mkdir");
+        std::fs::write(dir.path().join("svc/go.sum"), lockfile_fixture("go/go.sum"))
+            .expect("write go.sum");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n")
+            .expect("lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/refused-lockfiles", "main").unwrap();
+
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let report = embedding_pipeline(storage.clone(), blobs)
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("a refused lockfile does not stop the ingest");
+
+        for (at, _, reader) in &refused {
+            let entry = report
+                .lockfile_dependencies
+                .iter()
+                .find(|r| r.path == *at)
+                .unwrap_or_else(|| panic!("{at} is in the report"));
+            let warning = entry.warning.as_deref().unwrap_or_default();
+            assert!(
+                warning.contains(&format!("the {reader} reader refused it")),
+                "{at}: {warning}"
+            );
+            assert_eq!(entry.graph, hylla_deps::DepGraphReport::default(), "{at}");
+        }
+        let lockb = report
+            .lockfile_dependencies
+            .iter()
+            .find(|r| r.path == "bin/bun.lockb")
+            .and_then(|r| r.warning.as_deref())
+            .unwrap_or_default();
+        assert!(
+            lockb.contains("bun install --save-text-lockfile"),
+            "{lockb}"
+        );
+        let go = report
+            .lockfile_dependencies
+            .iter()
+            .find(|r| r.path == "svc/go.sum")
+            .expect("go.sum report");
+        assert_eq!(
+            (go.warning.as_deref(), go.graph.packages_written),
+            (None, 4)
+        );
+
+        let mut lockfile_nodes: Vec<String> = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            let node = node.expect("node row");
+            if node.core.kind.starts_with("build.Lockfile.") {
+                lockfile_nodes.push(node.core.locator.expect("locator").file_path.into_string());
+            }
+        }
+        lockfile_nodes.sort();
+        let mut want: Vec<String> = refused.iter().map(|(at, _, _)| (*at).to_owned()).collect();
+        want.push("svc/go.sum".to_owned());
+        want.sort();
+        assert_eq!(lockfile_nodes, want, "every lockfile keeps its node");
     }
 
     /// The files `report` names as left out for `reason`, in report order.

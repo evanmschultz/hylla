@@ -6,17 +6,22 @@
 //! `optional-dependencies` and `dev-dependencies`. The root project is the
 //! package whose source is `{ editable = "." }` or `{ virtual = "." }`; its
 //! `[package.metadata]` records what it declares. A package with no version
-//! (a virtual root) pins nothing and gives no edge.
+//! (a project whose version is dynamic) pins nothing: each dependency it
+//! requires is unresolved, from it with an empty version.
+//!
+//! uv writes a dependency's `version` only when several versions of that
+//! name are locked; with none written, the dependency is the one version
+//! locked. A dependency the lock does not settle so is unresolved.
 //!
 //! Lock version 1 is read; every other version is refused with
 //! [`ManifestError::UnsupportedLockVersion`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
 use crate::manifest::{
-    DeclaredDep, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
+    DeclaredDep, GraphBuilder, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
     PoetryManifestParser, pep503_normalize,
 };
 
@@ -42,8 +47,6 @@ struct UvPackage {
     version: Option<String>,
     #[serde(default)]
     source: BTreeMap<String, toml::Value>,
-    #[serde(default, rename = "resolution-markers")]
-    resolution_markers: Vec<String>,
     #[serde(default)]
     dependencies: Vec<UvDep>,
     #[serde(default, rename = "optional-dependencies")]
@@ -94,49 +97,46 @@ impl ManifestParser for UvManifestParser {
 
     fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
         let packages = read(content)?;
-        let mut by_name: BTreeMap<String, Vec<&UvPackage>> = BTreeMap::new();
-        for package in packages.iter().filter(|p| p.version.is_some()) {
-            by_name
-                .entry(pep503_normalize(&package.name))
-                .or_default()
-                .push(package);
-        }
-        let mut pins = BTreeSet::new();
-        let mut edges = BTreeSet::new();
+        let mut by_name: BTreeMap<String, Vec<&str>> = BTreeMap::new();
         for package in &packages {
-            let Some(version) = &package.version else {
-                continue;
-            };
+            if let Some(version) = &package.version {
+                by_name
+                    .entry(pep503_normalize(&package.name))
+                    .or_default()
+                    .push(version);
+            }
+        }
+        let mut graph = GraphBuilder::default();
+        for package in &packages {
             let name = pep503_normalize(&package.name);
-            pins.insert((name.clone(), version.clone()));
+            let version = package.version.as_deref().unwrap_or_default();
+            if !version.is_empty() {
+                graph.pin(&name, version);
+            }
             let groups = package
                 .optional_dependencies
                 .values()
                 .chain(package.dev_dependencies.values());
             for dep in package.dependencies.iter().chain(groups.flatten()) {
                 let to_package = pep503_normalize(&dep.name);
-                let to_version = resolve(&by_name, &to_package, dep);
-                edges.insert((name.clone(), version.clone(), to_package, to_version));
+                let locked = by_name
+                    .get(&to_package)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let to_version = match (&dep.version, locked) {
+                    (Some(stated), _) => {
+                        locked.contains(&stated.as_str()).then_some(stated.as_str())
+                    }
+                    (None, [only]) => Some(*only),
+                    (None, _) => None,
+                };
+                match to_version {
+                    Some(v) if !version.is_empty() => graph.edge(&name, version, &to_package, v),
+                    _ => graph.unresolved(&name, version, &to_package, &requested(dep)),
+                }
             }
         }
-        Ok(LockGraph {
-            packages: pins
-                .into_iter()
-                .map(|(package, version)| LockedDep { package, version })
-                .collect(),
-            edges: edges
-                .into_iter()
-                .map(
-                    |(from_package, from_version, to_package, to_version)| LockEdge {
-                        from_package,
-                        from_version,
-                        to_package,
-                        to_version,
-                    },
-                )
-                .collect(),
-            unresolved: Vec::new(),
-        })
+        Ok(graph.finish())
     }
 }
 
@@ -181,29 +181,14 @@ fn is_root(package: &UvPackage) -> bool {
         .any(|kind| package.source.get(*kind).and_then(toml::Value::as_str) == Some("."))
 }
 
-/// The locked version a dependency names: its own `version` when uv wrote one,
-/// else the one package of that name, else the one whose resolution markers
-/// hold the dependency's marker. `None` when no package or several match, so
-/// the graph reports it unresolved rather than guess.
-fn resolve(by_name: &BTreeMap<String, Vec<&UvPackage>>, name: &str, dep: &UvDep) -> Option<String> {
-    if let Some(version) = &dep.version {
-        return Some(version.clone());
+/// A dependency's request as uv writes it: its version, then its marker.
+fn requested(dep: &UvDep) -> String {
+    match (&dep.version, &dep.marker) {
+        (Some(version), Some(marker)) => format!("{version}; {marker}"),
+        (Some(version), None) => version.clone(),
+        (None, Some(marker)) => format!("; {marker}"),
+        (None, None) => String::new(),
     }
-    let candidates = by_name.get(name)?;
-    let chosen = match candidates.as_slice() {
-        [only] => only,
-        many => {
-            let marker = dep.marker.as_deref()?;
-            let mut hits = many
-                .iter()
-                .filter(|p| p.resolution_markers.iter().any(|m| m == marker));
-            match (hits.next(), hits.next()) {
-                (Some(one), None) => one,
-                _ => return None,
-            }
-        }
-    };
-    chosen.version.clone()
 }
 
 #[cfg(test)]
@@ -213,7 +198,7 @@ mod tests {
     use super::*;
 
     type Pin = (String, String);
-    type Edge = (String, String, Option<String>);
+    type Edge = (String, String, String);
 
     fn pins(lock: &str) -> Vec<Pin> {
         let mut out: Vec<_> = UvManifestParser
@@ -241,13 +226,23 @@ mod tests {
         (p.into(), v.into())
     }
 
-    fn edge(from: &str, to: &str, v: Option<&str>) -> Edge {
-        (from.into(), to.into(), v.map(Into::into))
+    fn edge(from: &str, to: &str, v: &str) -> Edge {
+        (from.into(), to.into(), v.into())
+    }
+
+    fn unresolved(lock: &str) -> Vec<(String, String, String, String)> {
+        UvManifestParser
+            .parse_lock_graph(lock)
+            .unwrap()
+            .unresolved
+            .into_iter()
+            .map(|u| (u.from_package, u.from_version, u.dependency, u.requested))
+            .collect()
     }
 
     /// A lock in uv's documented shape: an editable root with optional and dev
-    /// groups, a package forked across two Python versions, and a dependency
-    /// that names the fork only by its marker.
+    /// groups, a package forked across two Python versions, and dependencies
+    /// that name the fork only by a marker, or not at all.
     const LOCK: &str = r#"version = 1
 requires-python = ">=3.12"
 resolution-markers = [
@@ -355,22 +350,44 @@ source = { registry = "https://pypi.org/simple" }
     }
 
     /// A dependency resolves by its own version, else by the one package of its
-    /// name, else by the fork its marker names; with neither it stays open.
+    /// name. With several locked and no version written, a marker does not
+    /// settle it: the dependency is unresolved, with its request.
     #[test]
-    fn uv_lock_edges_resolve_by_version_name_or_marker() {
+    fn uv_lock_edges_resolve_by_version_or_the_one_package_of_the_name() {
         assert_eq!(
             edges(LOCK),
             vec![
-                edge("app", "click", Some("8.1.7")),
-                edge("app", "numpy", Some("1.26.4")),
-                edge("app", "numpy", Some("2.1.0")),
-                edge("app", "pytest", Some("8.3.3")),
-                edge("app", "requests", Some("2.32.3")),
-                edge("requests", "charset-normalizer", Some("3.4.0")),
-                edge("requests", "idna", Some("3.10")),
-                edge("scipy", "numpy", None),
-                edge("scipy", "numpy", Some("1.26.4")),
+                edge("app", "click", "8.1.7"),
+                edge("app", "numpy", "1.26.4"),
+                edge("app", "numpy", "2.1.0"),
+                edge("app", "pytest", "8.3.3"),
+                edge("app", "requests", "2.32.3"),
+                edge("requests", "charset-normalizer", "3.4.0"),
+                edge("requests", "idna", "3.10"),
             ]
+        );
+        let scipy = |requested: &str| {
+            (
+                "scipy".to_owned(),
+                "1.14.0".to_owned(),
+                "numpy".to_owned(),
+                requested.to_owned(),
+            )
+        };
+        assert_eq!(
+            unresolved(LOCK),
+            vec![scipy(""), scipy("; python_full_version < '3.13'")]
+        );
+    }
+
+    /// A version written that the lock does not pin gives no edge.
+    #[test]
+    fn a_stated_version_the_lock_does_not_pin_is_unresolved() {
+        let lock = "version = 1\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = { registry = \"https://pypi.org/simple\" }\ndependencies = [{ name = \"b\", version = \"2.0.0\" }]\n\n[[package]]\nname = \"b\"\nversion = \"1.0.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
+        assert!(edges(lock).is_empty());
+        assert_eq!(
+            unresolved(lock),
+            vec![("a".into(), "1.0.0".into(), "b".into(), "2.0.0".into())]
         );
     }
 
@@ -393,12 +410,17 @@ source = { registry = "https://pypi.org/simple" }
         );
     }
 
-    /// A virtual root has no version: it pins nothing, yet it declares.
+    /// A root with no version pins nothing, yet it declares, and each
+    /// dependency it requires is unresolved from it with an empty version.
     #[test]
-    fn a_virtual_root_pins_nothing_and_still_declares() {
+    fn a_root_with_no_version_pins_nothing_and_its_requests_are_unresolved() {
         let lock = "version = 1\n\n[[package]]\nname = \"ws\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"Six\" }]\n\n[package.metadata]\nrequires-dist = [{ name = \"Six\", specifier = \"==1.17.0\" }]\n\n[[package]]\nname = \"six\"\nversion = \"1.17.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
         assert_eq!(pins(lock), vec![pin("six", "1.17.0")]);
         assert!(edges(lock).is_empty());
+        assert_eq!(
+            unresolved(lock),
+            vec![("ws".into(), String::new(), "six".into(), String::new())]
+        );
         assert_eq!(
             UvManifestParser.parse_lock_declared(lock).unwrap(),
             vec![DeclaredDep {

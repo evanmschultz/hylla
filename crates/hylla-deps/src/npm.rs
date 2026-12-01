@@ -14,18 +14,20 @@
 //! A dependency resolves as npm resolves it: the nearest `node_modules` folder
 //! up from the dependant that holds it wins. Every other lock version is
 //! refused with [`ManifestError::UnsupportedLockVersion`].
+//!
+//! A project (the root or a workspace) that declares no version is no
+//! package: each dependency it requires is unresolved, from the project with
+//! an empty version.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::manifest::{
-    DeclaredDep, LockEdge, LockGraph, LockedDep, ManifestError, NpmManifestParser, UnresolvedDep,
-};
+use crate::manifest::{DeclaredDep, GraphBuilder, LockGraph, ManifestError, NpmManifestParser};
 
-/// The lockfile name every error of this reader carries; `npm-shrinkwrap.json`
-/// has the same shape.
+/// The format every error of this reader names: `npm-shrinkwrap.json` has
+/// `package-lock.json`'s shape, and the caller names the file itself.
 const FORMAT: &str = "package-lock.json";
 
 impl NpmManifestParser {
@@ -49,6 +51,9 @@ pub(crate) struct NpmLock {
 
 #[derive(Deserialize)]
 struct RawLock {
+    /// The root project's name: its `package.json` name, or npm's name for
+    /// its folder when that has none.
+    name: Option<String>,
     #[serde(rename = "lockfileVersion")]
     lockfile_version: Option<Value>,
     #[serde(default)]
@@ -83,6 +88,10 @@ struct RawV1Dep {
     dependencies: BTreeMap<String, RawV1Dep>,
 }
 
+/// One dependency: true when it is required (an optional or peer dependency
+/// may be absent from the tree), and the spec asked for.
+type Need = (bool, String);
+
 /// One folder of the lock.
 enum Folder {
     /// A package or project. `version` is absent only for a project that
@@ -90,9 +99,7 @@ enum Folder {
     Package {
         name: String,
         version: Option<String>,
-        /// Each dependency, true when it is required: an optional or peer
-        /// dependency may be absent from the tree.
-        needs: BTreeMap<String, bool>,
+        needs: BTreeMap<String, Need>,
     },
     /// A link to the folder named.
     Link(String),
@@ -122,7 +129,7 @@ pub(crate) fn read(content: &str) -> Result<NpmLock, ManifestError> {
                 if path.is_empty() {
                     declared = root_declared(&package);
                 }
-                let folder = packages_folder(&path, package)?;
+                let folder = packages_folder(&path, package, raw.name.as_deref())?;
                 folders.insert(path, folder);
             }
         }
@@ -155,7 +162,13 @@ fn is_installed(path: &str) -> bool {
     path.starts_with("node_modules/") || path.contains("/node_modules/")
 }
 
-fn packages_folder(path: &str, package: RawPackage) -> Result<Folder, ManifestError> {
+/// The folder at `path`. `lock_name` is the lock's own `name`, which npm
+/// writes for the root project even when its `package.json` has none.
+fn packages_folder(
+    path: &str,
+    package: RawPackage,
+    lock_name: Option<&str>,
+) -> Result<Folder, ManifestError> {
     if package.link {
         let target = package
             .resolved
@@ -164,38 +177,44 @@ fn packages_folder(path: &str, package: RawPackage) -> Result<Folder, ManifestEr
     }
     let installed = is_installed(path);
     // An entry's own `name` wins: an alias is installed under the alias's
-    // folder name but is the real package.
+    // folder name but is the real package. npm names a project that has none
+    // by its folder; the root's folder name is the lock's own `name`, and a
+    // root with neither keeps an empty name, which pins nothing.
     let name = match package.name {
         Some(name) => name,
         None if installed => path
             .rsplit_once("node_modules/")
             .map(|(_, name)| name.to_owned())
             .unwrap_or_default(),
+        None if path.is_empty() => lock_name.unwrap_or_default().to_owned(),
         None => path.rsplit('/').next().unwrap_or_default().to_owned(),
     };
-    if name.is_empty() {
+    if installed && name.is_empty() {
         return Err(bad_entry(path, "names no package"));
     }
     if installed && package.version.is_none() {
         return Err(bad_entry(path, "has no `version`"));
     }
+    // npm reads the blocks in this order, a later block's entry replacing an
+    // earlier one's: peer, then required, then optional, then a project's dev
+    // dependencies, which it installs. An installed package's dev dependencies
+    // are not in the lock.
     let mut needs = BTreeMap::new();
-    let required = package.dependencies.into_keys().map(|n| (n, true));
-    // A project's dev dependencies are installed; an installed package's are not
-    // in the lock.
-    let dev = package
-        .dev_dependencies
-        .into_keys()
-        .map(|n| (n, !installed));
-    needs.extend(required.chain(dev));
-    let optional = package
-        .optional_dependencies
-        .into_keys()
-        .chain(package.peer_dependencies.into_keys());
-    needs.extend(optional.map(|n| (n, false)));
+    let mut blocks = vec![
+        (package.peer_dependencies, false),
+        (package.dependencies, true),
+        (package.optional_dependencies, false),
+    ];
+    if !installed {
+        blocks.push((package.dev_dependencies, true));
+    }
+    for (block, required) in blocks {
+        needs.extend(block.into_iter().map(|(n, spec)| (n, (required, spec))));
+    }
+    let version = package.version.filter(|_| !name.is_empty());
     Ok(Folder::Package {
         name,
-        version: package.version,
+        version,
         needs,
     })
 }
@@ -221,7 +240,11 @@ fn flatten_v1(
             Folder::Package {
                 name: name.to_owned(),
                 version: Some(version.to_owned()),
-                needs: dep.requires.keys().map(|n| (n.clone(), true)).collect(),
+                needs: dep
+                    .requires
+                    .iter()
+                    .map(|(n, spec)| (n.clone(), (true, spec.clone())))
+                    .collect(),
             },
         );
         flatten_v1(&path, &dep.dependencies, folders)?;
@@ -277,61 +300,34 @@ fn resolve<'a>(
 }
 
 fn graph(folders: &BTreeMap<String, Folder>) -> LockGraph {
-    let mut packages = BTreeSet::new();
-    let mut edges = BTreeSet::new();
-    let mut unresolved = BTreeSet::new();
+    let mut graph = GraphBuilder::default();
     for (path, folder) in folders {
         let Folder::Package {
             name,
-            version: Some(version),
+            version,
             needs,
         } = folder
         else {
             continue;
         };
-        packages.insert((name.clone(), version.clone()));
-        for (dep, required) in needs {
+        let Some(version) = version else {
+            for (dep, (required, spec)) in needs {
+                if *required {
+                    graph.unresolved(name, "", dep, spec);
+                }
+            }
+            continue;
+        };
+        graph.pin(name, version);
+        for (dep, (required, spec)) in needs {
             match resolve(folders, path, dep) {
-                Some((to_name, to_version)) => {
-                    edges.insert((
-                        name.clone(),
-                        version.clone(),
-                        to_name.to_owned(),
-                        to_version.to_owned(),
-                    ));
-                }
-                None if *required => {
-                    unresolved.insert((name.clone(), version.clone(), dep.clone()));
-                }
+                Some((to_name, to_version)) => graph.edge(name, version, to_name, to_version),
+                None if *required => graph.unresolved(name, version, dep, spec),
                 None => {}
             }
         }
     }
-    LockGraph {
-        packages: packages
-            .into_iter()
-            .map(|(package, version)| LockedDep { package, version })
-            .collect(),
-        edges: edges
-            .into_iter()
-            .map(
-                |(from_package, from_version, to_package, to_version)| LockEdge {
-                    from_package,
-                    from_version,
-                    to_package,
-                    to_version: Some(to_version),
-                },
-            )
-            .collect(),
-        unresolved: unresolved
-            .into_iter()
-            .map(|(from_package, from_version, dependency)| UnresolvedDep {
-                from_package,
-                from_version,
-                dependency,
-            })
-            .collect(),
-    }
+    graph.finish()
 }
 
 #[cfg(test)]
@@ -344,7 +340,7 @@ mod tests {
     };
 
     type Pin = (String, String);
-    type Edge = (String, String, String, Option<String>);
+    type Edge = (String, String, String, String);
 
     fn pins(deps: Vec<LockedDep>) -> Vec<Pin> {
         let mut out: Vec<_> = deps.into_iter().map(|d| (d.package, d.version)).collect();
@@ -366,7 +362,7 @@ mod tests {
     }
 
     fn edge(from: &str, from_v: &str, to: &str, to_v: &str) -> Edge {
-        (from.into(), from_v.into(), to.into(), Some(to_v.into()))
+        (from.into(), from_v.into(), to.into(), to_v.into())
     }
 
     /// A version 3 lock in the documented shape: a root project with a
@@ -549,7 +545,101 @@ mod tests {
                 from_package: "c".into(),
                 from_version: "1.0.0".into(),
                 dependency: "missing".into(),
+                requested: "^1.0.0".into(),
             }]
+        );
+    }
+
+    fn unresolved_of(lock: &str) -> Vec<(String, String, String, String)> {
+        NpmManifestParser
+            .parse_lock_graph(lock)
+            .unwrap()
+            .unresolved
+            .into_iter()
+            .map(|u| (u.from_package, u.from_version, u.dependency, u.requested))
+            .collect()
+    }
+
+    /// npm writes no `name` on the root entry when `package.json` has none;
+    /// the lock's own `name` names the root then.
+    #[test]
+    fn a_root_with_no_name_takes_the_locks_own_name() {
+        let lock = r#"{
+          "name": "my-folder",
+          "version": "1.0.0",
+          "lockfileVersion": 3,
+          "packages": {
+            "": { "version": "1.0.0", "dependencies": { "a": "^1.0.0" } },
+            "node_modules/a": { "version": "1.0.0" }
+          }
+        }"#;
+        assert_eq!(
+            pins(NpmManifestParser.parse_lock(lock).unwrap()),
+            vec![pin("a", "1.0.0"), pin("my-folder", "1.0.0")]
+        );
+        assert_eq!(
+            edges_of(NpmManifestParser.parse_lock_edges(lock).unwrap()),
+            vec![edge("my-folder", "1.0.0", "a", "1.0.0")]
+        );
+    }
+
+    /// A project with no version, or no name anywhere, is read, never
+    /// refused: it pins nothing, and each dependency it requires is
+    /// unresolved from it with an empty version.
+    #[test]
+    fn a_project_with_no_version_or_no_name_is_read_and_its_requests_are_unresolved() {
+        let lock = r#"{
+          "lockfileVersion": 3,
+          "packages": {
+            "": { "dependencies": { "a": "^1.0.0" }, "devDependencies": { "lib": "*" } },
+            "node_modules/a": { "version": "1.0.0" },
+            "node_modules/lib": { "resolved": "packages/lib", "link": true },
+            "packages/lib": { "dependencies": { "a": "^1.0.0" } }
+          }
+        }"#;
+        assert_eq!(
+            pins(NpmManifestParser.parse_lock(lock).unwrap()),
+            vec![pin("a", "1.0.0")]
+        );
+        assert!(NpmManifestParser.parse_lock_edges(lock).unwrap().is_empty());
+        let req = |from: &str, dep: &str, spec: &str| {
+            (
+                from.to_owned(),
+                String::new(),
+                dep.to_owned(),
+                spec.to_owned(),
+            )
+        };
+        assert_eq!(
+            unresolved_of(lock),
+            vec![
+                req("", "a", "^1.0.0"),
+                req("", "lib", "*"),
+                req("lib", "a", "^1.0.0")
+            ]
+        );
+    }
+
+    /// npm reads peer, then required, then optional dependencies, a later
+    /// block replacing an earlier one: a name both required and peer is
+    /// required, and one both required and optional is optional.
+    #[test]
+    fn a_dependency_listed_twice_takes_the_block_npm_reads_last() {
+        let lock = r#"{
+          "lockfileVersion": 3,
+          "packages": {
+            "": { "name": "app", "version": "1.0.0" },
+            "node_modules/a": {
+              "version": "1.0.0",
+              "dependencies": { "p": "^1.0.0", "o": "^1.0.0" },
+              "peerDependencies": { "p": "^1.0.0" },
+              "optionalDependencies": { "o": "^1.0.0" }
+            }
+          }
+        }"#;
+        assert_eq!(
+            unresolved_of(lock),
+            vec![("a".into(), "1.0.0".into(), "p".into(), "^1.0.0".into())]
         );
     }
 

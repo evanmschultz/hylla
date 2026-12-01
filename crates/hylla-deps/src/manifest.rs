@@ -59,12 +59,9 @@ pub struct LockEdge {
     pub from_version: String,
     /// Name of the depended-on (child) package.
     pub to_package: String,
-    /// Child version WHEN the lockfile disambiguates it — Cargo writes the
-    /// version into a dependency entry only when several versions of the child
-    /// are locked. `None` = "the single locked version of `to_package`",
-    /// resolved by the caller against [`ManifestParser::parse_lock`] output so
-    /// this parser never guesses a version the lockfile did not state.
-    pub to_version: Option<String>,
+    /// The child's locked version: each reader settles it as its format
+    /// defines, so the edge goes to one exact locked package.
+    pub to_version: String,
 }
 
 /// Everything one lockfile yields in one read: its pins, its edges, and the
@@ -81,16 +78,21 @@ pub struct LockGraph {
     pub unresolved: Vec<UnresolvedDep>,
 }
 
-/// A required dependency of a locked package that the lock resolves to no
-/// locked package.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A required dependency that gives no edge: the lock resolves it to no
+/// locked package, or the package that requests it is not locked itself (a
+/// project that declares no version).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UnresolvedDep {
     /// Name of the depending package.
     pub from_package: String,
-    /// Locked version of the depending package.
+    /// Locked version of the depending package; empty for a project that
+    /// declares none.
     pub from_version: String,
     /// The dependency's name, as the depending package spells it.
     pub dependency: String,
+    /// The request as the lock writes it: a range, a version or a source;
+    /// empty when the lock writes none.
+    pub requested: String,
 }
 
 /// Errors a [`ManifestParser`] can fail with.
@@ -285,7 +287,7 @@ impl ManifestParser for CargoManifestParser {
                 };
                 match to_version {
                     Some(v) => graph.edge(&p.name, &p.version, name, v),
-                    None => graph.unresolved(&p.name, &p.version, name),
+                    None => graph.unresolved(&p.name, &p.version, name, dep),
                 }
             }
         }
@@ -322,13 +324,14 @@ fn cargo_lock_packages(content: &str) -> Result<Vec<CargoLockPackage>, ManifestE
 }
 
 /// Gathers one lock's pins, edges and unresolved requests, each free of
-/// repeats, into a [`LockGraph`]. Every edge it gives names its child's
-/// version.
+/// repeats, into a [`LockGraph`]. An edge it gives runs between two packages
+/// it pinned; an edge with an end it did not pin is given as unresolved, its
+/// requested text the child version the reader named.
 #[derive(Default)]
 pub(crate) struct GraphBuilder {
     packages: BTreeSet<(String, String)>,
     edges: BTreeSet<(String, String, String, String)>,
-    unresolved: BTreeSet<(String, String, String)>,
+    unresolved: BTreeSet<UnresolvedDep>,
 }
 
 impl GraphBuilder {
@@ -346,42 +349,51 @@ impl GraphBuilder {
         ));
     }
 
-    pub(crate) fn unresolved(&mut self, from: &str, from_version: &str, dependency: &str) {
-        self.unresolved.insert((
-            from.to_owned(),
-            from_version.to_owned(),
-            dependency.to_owned(),
-        ));
+    pub(crate) fn unresolved(
+        &mut self,
+        from: &str,
+        from_version: &str,
+        dependency: &str,
+        requested: &str,
+    ) {
+        self.unresolved.insert(UnresolvedDep {
+            from_package: from.to_owned(),
+            from_version: from_version.to_owned(),
+            dependency: dependency.to_owned(),
+            requested: requested.to_owned(),
+        });
     }
 
-    pub(crate) fn finish(self) -> LockGraph {
+    pub(crate) fn finish(mut self) -> LockGraph {
+        let mut edges = Vec::with_capacity(self.edges.len());
+        for (from_package, from_version, to_package, to_version) in self.edges {
+            let pinned = |package: &String, version: &String| {
+                self.packages.contains(&(package.clone(), version.clone()))
+            };
+            if pinned(&from_package, &from_version) && pinned(&to_package, &to_version) {
+                edges.push(LockEdge {
+                    from_package,
+                    from_version,
+                    to_package,
+                    to_version,
+                });
+            } else {
+                self.unresolved.insert(UnresolvedDep {
+                    from_package,
+                    from_version,
+                    dependency: to_package,
+                    requested: to_version,
+                });
+            }
+        }
         LockGraph {
             packages: self
                 .packages
                 .into_iter()
                 .map(|(package, version)| LockedDep { package, version })
                 .collect(),
-            edges: self
-                .edges
-                .into_iter()
-                .map(
-                    |(from_package, from_version, to_package, to_version)| LockEdge {
-                        from_package,
-                        from_version,
-                        to_package,
-                        to_version: Some(to_version),
-                    },
-                )
-                .collect(),
-            unresolved: self
-                .unresolved
-                .into_iter()
-                .map(|(from_package, from_version, dependency)| UnresolvedDep {
-                    from_package,
-                    from_version,
-                    dependency,
-                })
-                .collect(),
+            edges,
+            unresolved: self.unresolved.into_iter().collect(),
         }
     }
 }
@@ -599,6 +611,7 @@ impl ManifestParser for YarnManifestParser {
                         &entry.package,
                         &entry.version,
                         yarn_alias_target(range).unwrap_or(name),
+                        range,
                     ),
                 }
             }
@@ -901,7 +914,12 @@ impl ManifestParser for PoetryManifestParser {
                     match to_version {
                         Some(v) => graph.edge(&from, &p.version, &child, v),
                         None if locked.is_empty() && constraint.conditional => {}
-                        None => graph.unresolved(&from, &p.version, &child),
+                        None => graph.unresolved(
+                            &from,
+                            &p.version,
+                            &child,
+                            constraint.version.unwrap_or_default(),
+                        ),
                     }
                 }
             }
@@ -1260,7 +1278,7 @@ require (
     const CARGO_REAL: &str = include_str!("../tests/fixtures/lockfiles/cargo/Cargo.lock");
 
     type Pin = (String, String);
-    type Edge = (String, String, Option<String>);
+    type Edge = (String, String, String);
 
     fn pins(deps: Vec<LockedDep>) -> Vec<Pin> {
         let mut out: Vec<_> = deps.into_iter().map(|d| (d.package, d.version)).collect();
@@ -1291,7 +1309,7 @@ require (
     }
 
     fn edge(from: &str, to: &str, v: &str) -> Edge {
-        (from.into(), to.into(), Some(v.into()))
+        (from.into(), to.into(), v.into())
     }
 
     /// The nine packages both real yarn fixtures lock, and the seven requests

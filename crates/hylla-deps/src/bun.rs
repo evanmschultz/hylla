@@ -93,13 +93,15 @@ struct Needs {
     optional_dependencies: BTreeMap<String, String>,
 }
 
-/// One placed package: its name, its resolution, and what it needs, each
-/// dependency true when it is required.
+/// One placed package: its name, its resolution, and what it needs.
 struct Placed {
     name: String,
     resolution: String,
-    needs: BTreeMap<String, bool>,
+    needs: BTreeMap<String, Need>,
 }
+
+/// One dependency: true when it is required, and the range asked for.
+type Need = (bool, String);
 
 fn bad_entry(entry: &str, detail: &str) -> ManifestError {
     ManifestError::InvalidLockEntry {
@@ -177,41 +179,56 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
             &package.needs,
         );
     }
-    // The root project is a package only when it declares a version.
-    if let Some(root) = members.get("")
-        && let (Some(name), Some(version)) = (&root.name, &root.version)
-    {
-        graph.pin(name, version);
-        add_edges(
-            &mut graph,
-            &placed,
-            "",
-            name,
-            version,
-            &workspace_needs(Some(root)),
-        );
+    // The root project is a package only when it declares a name and a
+    // version; without both, its required requests are each unresolved.
+    if let Some(root) = members.get("") {
+        let needs = workspace_needs(Some(root));
+        match (&root.name, &root.version) {
+            (Some(name), Some(version)) => {
+                graph.pin(name, version);
+                add_edges(&mut graph, &placed, "", name, version, &needs);
+            }
+            (name, _) => {
+                let name = name.as_deref().unwrap_or_default();
+                for (dep, (required, range)) in &needs {
+                    if *required {
+                        graph.unresolved(name, "", dep, range);
+                    }
+                }
+            }
+        }
     }
     Ok(graph.finish())
 }
 
 /// A workspace's dependencies: its dev dependencies are installed too.
-fn workspace_needs(needs: Option<&Needs>) -> BTreeMap<String, bool> {
+fn workspace_needs(needs: Option<&Needs>) -> BTreeMap<String, Need> {
     let Some(needs) = needs else {
         return BTreeMap::new();
     };
     let mut out = package_needs(needs);
-    out.extend(needs.dev_dependencies.keys().map(|n| (n.clone(), true)));
+    out.extend(
+        needs
+            .dev_dependencies
+            .iter()
+            .map(|(n, range)| (n.clone(), (true, range.clone()))),
+    );
     out
 }
 
 /// A package's dependencies: required, then optional.
-fn package_needs(needs: &Needs) -> BTreeMap<String, bool> {
-    let mut out: BTreeMap<String, bool> = needs
+fn package_needs(needs: &Needs) -> BTreeMap<String, Need> {
+    let mut out: BTreeMap<String, Need> = needs
         .optional_dependencies
-        .keys()
-        .map(|n| (n.clone(), false))
+        .iter()
+        .map(|(n, range)| (n.clone(), (false, range.clone())))
         .collect();
-    out.extend(needs.dependencies.keys().map(|n| (n.clone(), true)));
+    out.extend(
+        needs
+            .dependencies
+            .iter()
+            .map(|(n, range)| (n.clone(), (true, range.clone()))),
+    );
     out
 }
 
@@ -221,12 +238,12 @@ fn add_edges(
     path: &str,
     name: &str,
     version: &str,
-    needs: &BTreeMap<String, bool>,
+    needs: &BTreeMap<String, Need>,
 ) {
-    for (dep, required) in needs {
+    for (dep, (required, range)) in needs {
         match resolve(placed, path, dep) {
             Some(target) => graph.edge(name, version, &target.name, &target.resolution),
-            None if *required => graph.unresolved(name, version, dep),
+            None if *required => graph.unresolved(name, version, dep, range),
             None => {}
         }
     }
@@ -364,7 +381,7 @@ mod tests {
                 (
                     e.from_package.clone(),
                     e.to_package.clone(),
-                    e.to_version.clone().unwrap_or_default(),
+                    e.to_version.clone(),
                 )
             })
             .collect();
@@ -478,13 +495,28 @@ mod tests {
     }
 
     /// bun's own lock, whole, from https://github.com/oven-sh/bun/blob/main/bun.lock.
-    /// Its root declares no version, so its own requests give no edge.
+    /// Its root declares no version, so its eleven requests give no edge and
+    /// are each unresolved, from the root with no version.
     #[test]
     fn a_real_bun_lock_reads_every_pin_and_exact_edge() {
         let graph = read(include_str!("../tests/fixtures/lockfiles/bun/bun.lock")).unwrap();
         assert_eq!(graph.packages.len(), 43);
         assert_eq!(graph.edges.len(), 38);
-        assert!(graph.unresolved.is_empty(), "{:?}", graph.unresolved);
+        assert_eq!(graph.unresolved.len(), 11, "{:?}", graph.unresolved);
+        assert!(
+            graph
+                .unresolved
+                .iter()
+                .all(|u| u.from_package == "bun" && u.from_version.is_empty()),
+            "{:?}",
+            graph.unresolved
+        );
+        assert!(
+            graph
+                .unresolved
+                .iter()
+                .any(|u| u.dependency == "react" && u.requested == "18.3.1")
+        );
         let edges = edges(&graph);
         assert!(edges.contains(&edge("bun-types", "@types/node", "26.2.0")));
         assert!(edges.contains(&edge("esbuild", "@esbuild/linux-x64", "0.21.5")));

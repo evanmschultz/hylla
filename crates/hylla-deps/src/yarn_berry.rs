@@ -48,7 +48,8 @@ struct Entry {
     package: String,
     version: String,
     requests: Vec<(String, String)>,
-    peers: Vec<String>,
+    /// Each peer's name and range.
+    peers: Vec<(String, String)>,
     optional_peers: BTreeSet<String>,
 }
 
@@ -104,12 +105,13 @@ pub(crate) fn read(content: &str) -> Result<LockGraph, ManifestError> {
                     &e.package,
                     &e.version,
                     yarn_alias_target(range).unwrap_or(name),
+                    range,
                 ),
             }
         }
     }
     for (index, e) in entries.iter().enumerate() {
-        for peer in &e.peers {
+        for (peer, range) in &e.peers {
             let mut met = BTreeSet::new();
             let mut seen = BTreeSet::new();
             peer_providers(
@@ -126,7 +128,7 @@ pub(crate) fn read(content: &str) -> Result<LockGraph, ManifestError> {
                 graph.edge(&e.package, &e.version, &t.package, &t.version);
             }
             if met.is_empty() && !e.optional_peers.contains(peer) {
-                graph.unresolved(&e.package, &e.version, peer);
+                graph.unresolved(&e.package, &e.version, peer, range);
             }
         }
     }
@@ -176,7 +178,12 @@ fn entry(item: &yaml::Entry) -> Result<Entry, ManifestError> {
     }
     let peers = section(&item.value, "peerDependencies")?
         .iter()
-        .map(|p| p.key.clone())
+        .map(|p| {
+            (
+                p.key.clone(),
+                p.value.as_text().unwrap_or_default().to_owned(),
+            )
+        })
         .collect();
     let optional_peers = section(&item.value, "peerDependenciesMeta")?
         .iter()
@@ -225,7 +232,7 @@ fn peer_providers(
             if let Some(target) = resolve(name, range) {
                 met.insert(target);
             }
-        } else if d.peers.iter().any(|p| p == peer) {
+        } else if d.peers.iter().any(|(p, _)| p == peer) {
             peer_providers(entries, dependants, dependant, peer, resolve, seen, met);
         }
     }
@@ -248,7 +255,7 @@ mod tests {
                 (
                     e.from_package.clone(),
                     e.to_package.clone(),
-                    e.to_version.clone().unwrap_or_default(),
+                    e.to_version.clone(),
                 )
             })
             .collect();

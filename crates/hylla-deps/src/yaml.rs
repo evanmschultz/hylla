@@ -14,8 +14,9 @@ use bage::parser::{Adapter, Lang, Node, ParserPort};
 
 use crate::manifest::ManifestError;
 
-/// Deeper nesting than this is refused: pnpm nests five levels, and a
-/// limit keeps a hostile file from exhausting the stack.
+/// Deeper nesting than this many mappings and sequences is refused: pnpm
+/// nests five levels, and a limit keeps a hostile file from exhausting the
+/// stack.
 const MAX_DEPTH: usize = 64;
 
 /// One YAML value.
@@ -189,8 +190,9 @@ impl Reader<'_> {
                         }
                     }
                 }
+                // A node wraps one value at its own level.
                 match inner {
-                    Some(child) => self.value(child, depth + 1),
+                    Some(child) => self.value(child, depth),
                     None => Ok(Yaml::Null),
                 }
             }
@@ -302,20 +304,26 @@ impl Reader<'_> {
     }
 }
 
-/// YAML line folding of a flow scalar: a line break with its indent becomes
-/// one space, and an empty line becomes a line break.
+/// YAML line folding of a flow scalar: a line break with the spaces and tabs
+/// around it becomes one space, and an empty line between becomes a line
+/// break. The spaces that open the first line and close the last are text.
 fn fold(s: &str) -> String {
     if !s.contains('\n') {
         return s.to_owned();
     }
+    let blank: &[char] = &[' ', '\t'];
+    let lines: Vec<&str> = s.split('\n').collect();
+    let last = lines.len() - 1;
     let mut out = String::with_capacity(s.len());
-    let mut lines = s.split('\n').map(str::trim);
-    if let Some(first) = lines.next() {
-        out.push_str(first);
-    }
+    out.push_str(lines[0].trim_end_matches(blank));
     let mut space = true;
-    for l in lines {
-        if l.is_empty() {
+    for (i, l) in lines.iter().enumerate().skip(1) {
+        let l = if i == last {
+            l.trim_start_matches(blank)
+        } else {
+            l.trim_matches(blank)
+        };
+        if l.is_empty() && i != last {
             out.push('\n');
             space = false;
         } else {
@@ -477,12 +485,32 @@ mod tests {
         }
     }
 
+    /// The limit counts mappings and sequences: 63 levels inside the top
+    /// mapping are read, 64 are refused.
     #[test]
     fn refuses_nesting_past_the_limit() {
-        let src = format!("a: {}1{}\n", "[".repeat(80), "]".repeat(80));
-        match documents(&src, FORMAT) {
-            Err(ManifestError::UnsupportedYaml { line: 1, .. }) => {}
-            other => panic!("{other:?}"),
+        let nested = |levels: usize| format!("a: {}1{}\n", "[".repeat(levels), "]".repeat(levels));
+        assert!(documents(&nested(MAX_DEPTH - 1), FORMAT).is_ok());
+        for levels in [MAX_DEPTH, 80] {
+            match documents(&nested(levels), FORMAT) {
+                Err(ManifestError::UnsupportedYaml { line: 1, .. }) => {}
+                other => panic!("{levels}: {other:?}"),
+            }
         }
+    }
+
+    /// A quoted scalar over several lines keeps the spaces that open its
+    /// first line and close its last; the breaks between fold.
+    #[test]
+    fn a_quoted_scalar_keeps_its_outer_spaces_and_folds_its_breaks() {
+        let src = "a: '  one\n   two  \n\n  three  '\nb: \"x\n  \"\n";
+        let docs = documents(src, FORMAT).unwrap();
+        assert_eq!(
+            docs[0].body,
+            Yaml::Map(vec![
+                entry("a", 1, text("  one two\nthree  ")),
+                entry("b", 5, text("x ")),
+            ])
+        );
     }
 }

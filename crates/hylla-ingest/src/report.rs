@@ -1428,7 +1428,8 @@ pub struct IngestReport {
     /// apply. Each carries `packages_written`/`edges_written`/`edges_unresolved`
     /// so a caller sees exactly how complete each lockfile's graph is —
     /// unresolved (ambiguous/absent) children are REPORTED here, never silently
-    /// dropped (NO SILENT CAPS). Empty on a repo with no lockfile.
+    /// dropped (NO SILENT CAPS). A lockfile its reader refused has an entry
+    /// with a warning and no graph. Empty on a repo with no lockfile.
     #[serde(default)]
     pub lockfile_dependencies: Vec<LockfileDependencyReport>,
     /// The declared skip list this ingest applied, each list with its layer.
@@ -2098,6 +2099,7 @@ mod tests {
                     edges_unresolved: 1,
                     edges_self_referential: 1,
                 },
+                warning: None,
             }],
             skip_list: SkipListReport {
                 declared: Some(Box::new(crate::skiplist::SkipList::from_literals(
