@@ -6,7 +6,7 @@
 # replaced, when the hosted gate is decided.
 #
 # IT RUNS ONLY BY HAND (`workflow_dispatch`). Never add a schedule, a push or a pull_request
-# trigger: a push trigger once cost 90 dollars in a night.
+# trigger: each run takes hours of runner time and is started on purpose, to be read.
 #
 # FREE ONLY WHILE THE REPOSITORY IS PUBLIC. Every job carries the guard nightly.yml explains.
 # Never name a larger runner: larger runners are billed, also for a public repository.
@@ -26,11 +26,17 @@
 # modified time, and cargo rebuilds a crate whose sources are newer than its build, so the cached
 # crates of our own would all rebuild. The step "Source times" sets every tracked file to one old
 # time, then marks new only the files that differ from the commit the cache was built on (kept in
-# .ci-cache-marker, which the cache holds). A cold cache marks every file new. A second cache keeps
-# target/debug/incremental, keyed by the lock file, the manifests and the commit, as herdr's CI
-# does. rust-cache sets CARGO_INCREMENTAL=0 for the whole job, so the build step sets it back to 1
-# on its own command line. rust-cache removes incremental state before it saves, so that cache is
-# saved by its own step, before rust-cache's post step runs.
+# .ci-cache-marker, which the cache holds). A cold cache marks every file new. Like rust-cache, a
+# cache entry is saved only when its key missed, so the marker and the cached build stay one pair;
+# the build summary names the marker's commit and how many commits HEAD is past it, which is what
+# "warm" means for that run.
+#
+# Incremental state is cached for the build job only. A second cache keeps
+# target/debug/incremental, keyed by the lock file and the manifests (not the commit, so the
+# repository holds one entry per dependency set, inside its 10 GB limit). rust-cache sets
+# CARGO_INCREMENTAL=0 for the whole job, so the build step sets it back to 1 on its own command
+# line. rust-cache removes incremental state before it saves, so that cache is saved by its own
+# step, before rust-cache's post step runs. The lint job keeps incremental off.
 #
 # Run it twice. The first run on a repository with no cache is the cold number. A second run on
 # the same commit is the warm number for "nothing changed". A run after one small change is the
@@ -41,17 +47,11 @@
 # real-pdfium test fails here instead of passing as a skip. CARGO_PROFILE_TEST_DEBUG=0 as the gate
 # sets it. The test job also lists language servers (`TEST` in ci_job.rs); this trial installs
 # only rust-analyzer, which the toolchain carries. Nothing is left out by hand: this is a measure.
+# The test summary names these set-up gaps, so a reader can tell their failures from real ones.
 #
-# EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside it.
-#   actions/checkout v7.0.1 · dtolnay/rust-toolchain master (2026-09-12) ·
-#   taiki-e/install-action v2.87.18 · Swatinem/rust-cache v2.9.3 · actions/cache v6.1.0 ·
-#   actions/upload-artifact v7.0.2 · actions/download-artifact v8.0.2 ·
-#   actions/setup-python v7.0.0 · actions/setup-node v7.0.0 · pnpm/action-setup v6.1.0 ·
-#   cargo-nextest 0.9.146 · cargo-deny 0.20.2 · cargo-shear 1.14.1 · Python 3.14.10 · Node 26.8.2.
-#
-# `fallback: none` on install-action: a tool with no manifest fails instead of being built by
-# cargo-binstall. cargo-shear 1.14.1 has no manifest in install-action v2.87.18 (its newest is
-# 1.14.0), so the lint job installs it the way xtask's own hint says: `cargo install --locked`.
+# EVERY PINNED THING IS EXACT: each action by full commit SHA with its release beside it, each
+# tool by exact version. `fallback: none` on install-action: a tool with no manifest fails instead
+# of being built by cargo-binstall.
 
 name: hosted gate trial
 
@@ -61,7 +61,8 @@ on:
 # No job writes to the repository; each job names the one read it needs.
 permissions: {}
 
-# Two trials never overlap: a second one waits for the first.
+# Two trials never overlap: a second one waits for the first. GitHub keeps at most one waiting run
+# per group: a newer run started while one waits replaces the waiting one.
 concurrency:
     group: hosted-gate-trial
     cancel-in-progress: false
@@ -78,8 +79,7 @@ jobs:
         # Off while the repository is private: then every runner minute is billed.
         if: github.event.repository.private == false && github.event.repository.visibility == 'public'
         runs-on: ubuntu-24.04
-        # Long enough for a cold build to be measured, not cut: one hosted Rust build took 56
-        # minutes (ci.yml).
+        # Long enough that a cold build of the whole workspace is measured, not cut.
         timeout-minutes: 150
         permissions:
             contents: read
@@ -119,9 +119,10 @@ jobs:
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: target/debug/incremental
-                  key: hosted-trial-incremental-v1-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml', 'crates/*/Cargo.toml', 'crates/*/build.rs', 'xtask/Cargo.toml', '.hylla/*/Cargo.toml') }}-${{ github.sha }}
+                  # No commit in the key: one entry per dependency set, not one per commit.
+                  key: hosted-trial-incremental-v1-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml', 'crates/*/Cargo.toml', 'crates/*/build.rs', 'xtask/Cargo.toml', '.hylla/*/Cargo.toml') }}
                   restore-keys: |
-                      hosted-trial-incremental-v1-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml', 'crates/*/Cargo.toml', 'crates/*/build.rs', 'xtask/Cargo.toml', '.hylla/*/Cargo.toml') }}-
+                      hosted-trial-incremental-v1-${{ runner.os }}-${{ runner.arch }}-1.99.0-
 
             # Every tracked file gets one old time; only the files that differ from the commit the
             # cached build was made on get the current time. So cargo rebuilds exactly the crates a
@@ -151,6 +152,7 @@ jobs:
               id: build
               run: |
                   set -euo pipefail
+                  df -h /
                   start="$(date +%s)"
                   CARGO_INCREMENTAL=1 cargo nextest archive --locked --all-features --workspace \
                       --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
@@ -163,7 +165,22 @@ jobs:
                   mkdir -p .ci-cache-marker
                   git rev-parse HEAD > .ci-cache-marker/sha
 
+            # Before the saves: what the caches will hold.
+            - name: Sizes before the saves
+              if: always()
+              run: |
+                  {
+                      echo "### build: sizes before the saves"
+                      echo ""
+                      echo "| what | size |"
+                      echo "| --- | --- |"
+                      echo "| target/ | $(du -sh target 2>/dev/null | cut -f1) |"
+                      echo "| target/debug/incremental | $(du -sh target/debug/incremental 2>/dev/null | cut -f1) |"
+                      echo ""
+                  } >> "$GITHUB_STEP_SUMMARY"
+
             # Before rust-cache's post step, which removes incremental state before it saves.
+            # Skipped on an exact hit: the key holds no commit, so the entry is never duplicated.
             - name: Save incremental state
               if: steps.incremental.outputs.cache-hit != 'true'
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -192,7 +209,12 @@ jobs:
                   BASE: ${{ steps.times.outputs.base }}
                   CHANGED: ${{ steps.times.outputs.changed }}
                   SECONDS_BUILT: ${{ steps.build.outputs.seconds }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
+                  behind="none"
+                  if [ -n "${BASE:-}" ] && [ "$BASE" != "none" ]; then
+                      behind="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$GITHUB_SHA" --jq .ahead_by 2>/dev/null || echo unknown)"
+                  fi
                   {
                       echo "### build"
                       echo ""
@@ -202,10 +224,9 @@ jobs:
                       echo "| rust-cache exact hit | ${RUST_CACHE_HIT:-false} |"
                       echo "| incremental exact hit | ${INCREMENTAL_HIT:-false} |"
                       echo "| incremental restored from | ${INCREMENTAL_MATCHED:-nothing} |"
-                      echo "| cached build's commit | ${BASE:-none} |"
+                      echo "| cached build's commit (the marker) | ${BASE:-none} |"
+                      echo "| commits from the marker to HEAD | $behind |"
                       echo "| files marked changed | ${CHANGED:-unknown} |"
-                      echo "| target/ size | $(du -sh target 2>/dev/null | cut -f1) |"
-                      echo "| target/debug/incremental size | $(du -sh target/debug/incremental 2>/dev/null | cut -f1) |"
                       echo "| archive size | $(du -sh "$RUNNER_TEMP/nextest-archive.tar.zst" 2>/dev/null | cut -f1) |"
                   } >> "$GITHUB_STEP_SUMMARY"
 
@@ -230,10 +251,27 @@ jobs:
             FILE_MODES_TEST_REQUIRED: "1"
         steps:
             # The tests read their fixtures from the source tree at the same path the build used.
+            # Full history (about 140 MiB): tests that diff against origin/main need it and a
+            # merge-base, which a depth-1 clone lacks.
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
+                  fetch-depth: 0
+
+            # Tests that commit need an identity. The runner is thrown away after the job, so its
+            # global config is the job's own; tests make their repositories outside the checkout.
+            - name: Git identity
+              run: |
+                  git config --global user.name ci
+                  git config --global user.email ci@example.invalid
+
+            # Test helpers rebuild a program whose source is newer than its binary
+            # (build_bin in crates/hylla-test-support/src/lib.rs), and a checkout makes every
+            # source new. One old time on every tracked file, as the build job's "Source times"
+            # sets first. This job compiles nothing, so no file is marked changed.
+            - name: Source times
+              run: git ls-files -z | xargs -0 touch -h -m -d '2001-01-01 00:00:00 UTC' --
 
             - name: Free runner disk
               run: |
@@ -261,7 +299,10 @@ jobs:
                   path: ${{ runner.temp }}/archive
 
             # The archive carries the build; cargo options such as --workspace or --exclude are the
-            # build's, not a run's. The profile's default-filter keeps hylla-foundation out, as the
+            # build's, not a run's. --extract-to puts its target/ at $GITHUB_WORKSPACE/target, the
+            # path the tests' compile-time env!("CARGO_BIN_EXE_…") names; the fresh checkout has
+            # no target/, so no --extract-overwrite. tar keeps the build's file times, so the
+            # programs are newer than the 2001 sources. The profile's default-filter keeps hylla-foundation out, as the
             # gate's runs do; its known-red ratchet and the tree-leak check are not in this trial.
             - name: Tests, partition ${{ matrix.partition }} of 6
               id: run
@@ -272,10 +313,22 @@ jobs:
                   start="$(date +%s)"
                   status=0
                   cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest-archive.tar.zst" \
+                      --extract-to "$GITHUB_WORKSPACE" \
                       --workspace-remap "$GITHUB_WORKSPACE" --profile gate \
                       -E 'not group(=timing)' --partition "hash:$PARTITION/6" --no-fail-fast \
                       || status=$?
-                  echo "### test $PARTITION/6: exit $status, $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+                  newer="yes"
+                  for bin in scripted_enrichment_agent scripted_node_agent; do
+                      [ target/debug/$bin -nt crates/hylla-test-support/src/bin/$bin.rs ] || newer="no ($bin)"
+                  done
+                  {
+                      echo "### test $PARTITION/6: exit $status, $(( $(date +%s) - start )) s"
+                      echo ""
+                      echo "Helper programs newer than their sources: $newer"
+                      echo ""
+                      echo "Known set-up gaps; a failure from one of them is the runner's, not the code's:"
+                      echo "no language server but rust-analyzer; no Pdfium library while PDFIUM_TEST_REQUIRED=1."
+                  } >> "$GITHUB_STEP_SUMMARY"
                   exit "$status"
 
     lint:
@@ -310,6 +363,7 @@ jobs:
                   fallback: none
 
             # Its own cache: the job id is in rust-cache's key, and `key` names it once more.
+            # rust-cache sets CARGO_INCREMENTAL=0, so lint caches no incremental state.
             - name: Restore cargo cache
               id: rust-cache
               uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -319,7 +373,8 @@ jobs:
                   cache-directories: .ci-cache-marker
 
             # After the cache: a binary installed after rust-cache starts is kept in its cache, so a
-            # warm run finds it and cargo install does nothing.
+            # warm run finds it and cargo install does nothing. Not install-action: it has no
+            # manifest for this version, so cargo install --locked, as xtask's own hint says.
             - name: Install cargo-shear
               run: cargo install --locked cargo-shear --version =1.14.1
 

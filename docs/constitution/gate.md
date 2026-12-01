@@ -988,8 +988,8 @@ without the pinned CPython fails `hook-suites` and still runs `real-app` and `ti
   runs only on demand (`workflow_dispatch`), on free standard `ubuntu-24.04` runners, and only
   while the repository is public. It builds the gate's test build once as a nextest archive, runs it
   as six hashed partitions side by side, runs `cargo xtask ci-job lint` beside the build, and writes
-  each job's result and wall time to the run's summary. It caches cargo's state, our own crates
-  and incremental state. It holds no merge: the local gate stays the one merge proof. It is removed
+  each job's result and wall time to the run's summary. It caches cargo's state and our own crates,
+  and incremental state for the build job only. It holds no merge: the local gate stays the one merge proof. It is removed
   or replaced when the hosted gate is decided.
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
