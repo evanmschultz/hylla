@@ -38,8 +38,8 @@ pub mod terminals;
 
 #[cfg(unix)]
 pub use client::{
-    AgentLaunchError, Client, ClientError, Created, Event, Parts, Watch, agent_launch, dismiss,
-    handover, identify, list, list_closed, rename, reset_modes, set_owner, watch,
+    AgentLaunchError, Client, ClientError, Created, Event, Gone, Parts, Watch, agent_launch,
+    dismiss, handover, identify, list, list_closed, rename, reset_modes, set_owner, watch,
 };
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};

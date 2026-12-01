@@ -518,7 +518,7 @@ async fn quits_keeping_the_shells_with(what: &str, input: serde_json::Value, bef
                     )
                 }
                 hylla_sessions::ClientError::NoReply { .. } => "NoReply".to_owned(),
-                hylla_sessions::ClientError::DaemonGone => "DaemonGone".to_owned(),
+                hylla_sessions::ClientError::DaemonGone(_) => "DaemonGone".to_owned(),
                 hylla_sessions::ClientError::ProtocolMismatch {
                     daemon,
                     client,

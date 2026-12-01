@@ -1286,6 +1286,8 @@ fn serve_client(id: u64, stream: UnixStream, core: &Arc<Core>) -> Result<(), Pro
 }
 
 fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result<(), ProtoError> {
+    // Named on the attach and end lines, so one descriptor in two roles shows.
+    let conn_fd = stream.as_raw_fd();
     // Before a single byte is read: another user's request is never parsed.
     if let Err(message) = check_peer(&stream, core.uid) {
         log!("hylla-sessions: client {id}: refused: {message}");
@@ -1699,9 +1701,10 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         };
         if let Err(e) = send_attached(&mut stream, &attached, &header, replay) {
             drop(sink);
-            log_attach(id, &held_name, created, from, resumed);
+            log_attach(id, conn_fd, &held_name, created, from, resumed);
             log_end(
                 id,
+                conn_fd,
                 &held_name,
                 &attach_failed_words("sending its attach", &e),
             );
@@ -1717,8 +1720,8 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             let told = proto::write_json(&mut stream, Tag::Exit, &exit);
             // The log lines wait for the sink lock: stderr can block.
             drop(sink);
-            log_attach(id, &held_name, created, from, resumed);
-            log_end(id, &held_name, &already_ended_words(&told));
+            log_attach(id, conn_fd, &held_name, created, from, resumed);
+            log_end(id, conn_fd, &held_name, &already_ended_words(&told));
             return told;
         }
         // One client per session: a second window takes the session over.
@@ -1727,9 +1730,10 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             Err(e) => {
                 drop(sink);
                 let e = ProtoError::from(e);
-                log_attach(id, &held_name, created, from, resumed);
+                log_attach(id, conn_fd, &held_name, created, from, resumed);
                 log_end(
                     id,
+                    conn_fd,
                     &held_name,
                     &attach_failed_words("keeping its connection", &e),
                 );
@@ -1738,7 +1742,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         };
         (sink.client.replace((id, kept)), resumed)
     };
-    log_attach(id, &held_name, created, from, resumed);
+    log_attach(id, conn_fd, &held_name, created, from, resumed);
     // Outside the sink lock: a previous client that stopped reading costs
     // this attach its write timeout, never the session's output.
     if let Some((previous_id, previous)) = previous {
@@ -1818,7 +1822,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
     let exited = sink.exited.is_some();
     drop(sink);
     let holder = Holder::read(core, id, holder, exited);
-    log_end(id, &held_name, &ending_words(&ending, &holder));
+    log_end(id, conn_fd, &held_name, &ending_words(&ending, &holder));
     ended
 }
 
@@ -1925,29 +1929,45 @@ fn send_attached(
     Ok(())
 }
 
-/// Logs a client's attach with this daemon's pid: the daemons of a handover
-/// share one stderr, and each attach is read against its connection's end.
-/// Ids and offsets only, never terminal content.
-fn log_attach(id: u64, name: &str, created: bool, from: Option<u64>, resumed: bool) {
+/// Logs a client's attach with this daemon's pid and the connection's
+/// descriptor: the daemons of a handover share one stderr, and each attach is
+/// read against its connection's end. Ids and offsets only, never terminal
+/// content.
+fn log_attach(id: u64, fd: RawFd, name: &str, created: bool, from: Option<u64>, resumed: bool) {
+    log_line(&attach_words(id, fd, name, created, from, resumed));
+}
+
+fn attach_words(
+    id: u64,
+    fd: RawFd,
+    name: &str,
+    created: bool,
+    from: Option<u64>,
+    resumed: bool,
+) -> String {
     let how = match from {
         _ if created => "it made the session".to_owned(),
         Some(from) if resumed => format!("following a move, from byte {from}"),
         Some(from) => format!("following a move; byte {from} is gone, so all was replayed"),
         None => "a fresh attach".to_owned(),
     };
-    log!(
-        "hylla-sessions: client {id} attached to {name:?} in pid {}: {how}",
+    format!(
+        "hylla-sessions: client {id} attached to {name:?} in pid {}, descriptor {fd}: {how}",
         std::process::id()
-    );
+    )
 }
 
 /// Logs how an attached connection ended, so no end goes unaccounted for:
 /// a bare close reads to the client as a dead daemon.
-fn log_end(id: u64, name: &str, how: &str) {
-    log!(
-        "hylla-sessions: client {id} of {name:?} ended in pid {}: {how}",
+fn log_end(id: u64, fd: RawFd, name: &str, how: &str) {
+    log_line(&end_words(id, fd, name, how));
+}
+
+fn end_words(id: u64, fd: RawFd, name: &str, how: &str) -> String {
+    format!(
+        "hylla-sessions: client {id} of {name:?} ended in pid {}, descriptor {fd}: {how}",
         std::process::id()
-    );
+    )
 }
 
 /// The end words of an attach to a session that had already ended: the
@@ -3289,13 +3309,14 @@ mod tests {
         crate::process::name(pid).as_deref() == Some("sleep")
     }
 
-    /// Ready once the shell's job runs `sleep` beside it in its session. The
-    /// job is forked by the shell's last exec, so the shell's instance is
-    /// settled too.
+    /// Ready once the leader itself runs `sleep` and its job runs `sleep`
+    /// beside it in its session: the job is forked before the leader's exec,
+    /// so both instances are settled.
     fn with_job(pid: u32) -> bool {
-        crate::process::session_members(pid)
-            .into_iter()
-            .any(|p| p != pid && sleeping(p))
+        sleeping(pid)
+            && crate::process::session_members(pid)
+                .into_iter()
+                .any(|p| p != pid && sleeping(p))
     }
 
     /// A session for shell `pid`, its terminal `/dev/null`, with no reader
@@ -3338,7 +3359,10 @@ mod tests {
     /// that lets a reaped or reaping shell's number be scanned.
     #[test]
     fn a_close_captures_only_while_its_shell_is_held_unreaped() {
-        let mut shell = leader("/bin/sleep 30 & wait", with_job);
+        // The leader execs a sleep of its own, so it ends only by the close's
+        // kill: a shell that waits on its job exits by itself when the job is
+        // killed before it, and then carries no signal.
+        let mut shell = leader("/bin/sleep 30 & exec /bin/sleep 31", with_job);
         let pid = shell.id();
         let listed = crate::process::session_members(pid).len();
         let reaped = Exited {
@@ -3361,7 +3385,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let ended = loop {
             if let Some(status) = shell.try_wait().unwrap() {
-                break status.signal();
+                break Some(status);
             }
             if Instant::now() >= deadline {
                 let _ = shell.kill(); // the close did not end it
@@ -3378,7 +3402,11 @@ mod tests {
         assert_eq!(busy, (0, Some("the lock its shell's reap takes was busy")));
         assert!(listed >= 2, "{listed}");
         assert_eq!(captured, (listed, None));
-        assert_eq!(ended, Some(libc::SIGKILL));
+        assert_eq!(
+            ended.and_then(|s| s.signal()),
+            Some(libc::SIGKILL),
+            "the shell's exit: {ended:?}"
+        );
         assert_eq!(crate::process::session_members(pid), Vec::<u32>::new());
     }
 
@@ -3656,6 +3684,28 @@ mod tests {
         assert_eq!(taken, "client 7 now holds it");
         let stalled = ending_words(&endings[3], &Holder::This);
         assert!(stalled.contains("InputStalled"), "{stalled}");
+    }
+
+    /// The attach and end lines name the daemon's pid and the connection's
+    /// descriptor beside the client's id. Catches: a line that drops the
+    /// descriptor, so one descriptor in two roles cannot be seen.
+    #[test]
+    fn the_attach_and_end_lines_name_the_connections_descriptor() {
+        let pid = std::process::id();
+        assert_eq!(
+            attach_words(1, 12, "count", false, Some(1904), true),
+            format!(
+                "hylla-sessions: client 1 attached to \"count\" in pid {pid}, descriptor 12: \
+                 following a move, from byte 1904"
+            )
+        );
+        assert_eq!(
+            end_words(1, 12, "count", "the client closed it"),
+            format!(
+                "hylla-sessions: client 1 of \"count\" ended in pid {pid}, descriptor 12: the \
+                 client closed it"
+            )
+        );
     }
 
     /// An attach that ends before its read loop reads as what happened: the

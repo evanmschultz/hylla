@@ -2020,7 +2020,7 @@ fn a_handover_that_succeeds_between_an_open_and_its_attach_carries_the_session_a
             assert!(why.contains("moving to a newer version"), "{why}");
         }
         // The old daemon may exit before its refusal reaches the opener.
-        Err(ClientError::DaemonGone) => {}
+        Err(ClientError::DaemonGone(_)) => {}
         other => panic!("the opener was not refused: {other:?}"),
     }
     let listed = list(&socket, TIMEOUT).expect("list");
@@ -2107,7 +2107,7 @@ fn a_handover_ends_the_watch_and_the_new_daemon_lists_what_it_carried_with_no_ne
     let _new = Adopted::new(new_pid);
     old.handed_over();
     match before.next_opened(TIMEOUT) {
-        Err(ClientError::DaemonGone) => {}
+        Err(ClientError::DaemonGone(_)) => {}
         other => panic!("the watch outlived the old daemon: {other:?}"),
     }
 
