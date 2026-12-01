@@ -8,6 +8,7 @@ import {
   type OverviewInput,
   STRAIGHT_DASH,
   selfLoops,
+  straightEnds,
 } from "./flowDraw";
 import { buildFlowIndex, type FlowLayout, queryVisible } from "./flowIndex";
 import { fitCamera } from "./flowView";
@@ -26,6 +27,8 @@ class Recorder {
   lines = 0;
   curves = 0;
   boxes: Rect4[] = [];
+  /** The points the path moves and draws to. */
+  pts: [number, number][] = [];
   /** Every path call, so a test can count the work of a frame. */
   calls = 0;
   readonly strokes: {
@@ -36,6 +39,7 @@ class Recorder {
     lines: number;
     curves: number;
     boxes: Rect4[];
+    pts: [number, number][];
   }[] = [];
   readonly fills: {
     color: unknown;
@@ -50,17 +54,20 @@ class Recorder {
     this.lines = 0;
     this.curves = 0;
     this.boxes = [];
+    this.pts = [];
   }
   setLineDash(d: number[]) {
     this.dash = d;
   }
-  moveTo() {
+  moveTo(x: number, y: number) {
     this.moves += 1;
     this.calls += 1;
+    this.pts.push([x, y]);
   }
-  lineTo() {
+  lineTo(x: number, y: number) {
     this.lines += 1;
     this.calls += 1;
+    this.pts.push([x, y]);
   }
   bezierCurveTo() {
     this.curves += 1;
@@ -79,6 +86,7 @@ class Recorder {
       lines: this.lines,
       curves: this.curves,
       boxes: this.boxes,
+      pts: this.pts,
     });
   }
   fill() {
@@ -125,6 +133,7 @@ function input(
     selected: null,
     pinned: null,
     loops: selfLoops(index),
+    straight: straightEnds(index),
     cam: fitCamera(layout.width, layout.height, 1200, 800, 32),
     width: 1200,
     height: 800,
@@ -335,7 +344,67 @@ describe("the far-out canvas", () => {
       );
     expect(ring("selected", 5)).toBeDefined();
     expect(ring("pinned", 7)).toBeDefined();
-    expect(ring("selected", 7)).toBeUndefined();
+  });
+
+  it("rings the selected box once and the pinned box twice, the primary ring outside, in rem", () => {
+    const bench = benchGraph(200, 5);
+    const layout = levelLayout(bench.graph);
+    const k = 0.01;
+    const remPx = 20;
+    const rec = new Recorder();
+    drawOverview(
+      rec,
+      input(layout, bench, {
+        cam: { k, x: 0, y: 0 },
+        remPx,
+        selected: "n5",
+        pinned: "n7",
+        lit: new Set(["n7"]),
+      }),
+    );
+    const least = remPx / 4 / k;
+    const width = remPx / 8 / k;
+    const gap = remPx / 16 / k;
+    const ringsOf = (i: number) =>
+      rec.strokes.filter((s) =>
+        s.boxes.some(
+          (b) =>
+            Math.abs(b[0] + b[2] / 2 - (layout.x[i] + bench.width[i] / 2)) <
+              1e-6 &&
+            Math.abs(b[1] + b[3] / 2 - (layout.y[i] + bench.height[i] / 2)) <
+              1e-6 &&
+            b[2] > least,
+        ),
+      );
+    const side = (i: number) => Math.max(bench.width[i], least);
+    // The selected box: one ring in the text colour, a gap off the box.
+    const selected = ringsOf(5);
+    expect(selected.map((s) => s.color)).toEqual(["selected"]);
+    expect(selected[0].width).toBeCloseTo(width, 9);
+    expect(selected[0].boxes[0][2]).toBeCloseTo(side(5) + 2 * (gap + width / 2), 6);
+    // The pinned box, lit: that ring, then the primary ring just outside it,
+    // so the lit fill never hides it.
+    const pinned = ringsOf(7);
+    expect(pinned.map((s) => s.color)).toEqual(["selected", "pinned"]);
+    for (const s of pinned) expect(s.width).toBeCloseTo(width, 9);
+    expect(pinned[1].boxes[0][2] - pinned[0].boxes[0][2]).toBeCloseTo(
+      2 * width,
+      6,
+    );
+    // Selected and pinned at once: the pinned box's two rings, no third.
+    const both = new Recorder();
+    drawOverview(
+      both,
+      input(layout, bench, {
+        cam: { k, x: 0, y: 0 },
+        remPx,
+        selected: "n7",
+        pinned: "n7",
+      }),
+    );
+    expect(
+      both.strokes.filter((s) => s.color === "selected" || s.color === "pinned"),
+    ).toHaveLength(2);
   });
 
   it("draws straight edges in their own dash-dot, and every lit edge whose trunk is in view", () => {
@@ -422,4 +491,107 @@ describe("the far-out canvas", () => {
     expect(rec.calls).toBeLessThanOrEqual(50_000 + pointPairs);
     expect(rec.fills.reduce((n, f) => n + f.rects, 0)).toBe(50_000);
   }, 120_000);
+
+  it("bounds a frame's own work by what is in view, at fit and at zoom 1, with no clock", () => {
+    const bench = benchGraph(50_000, 100, { waitEvery: 20 });
+    const layout = levelLayout(bench.graph, { sweeps: 1, straighten: 1 });
+    const trunks = layout.trunkStart.length - 1;
+    const edges = layout.route.length;
+    const at = input(layout, bench, { width: 1600, height: 1000, dpr: 2 });
+    // At fit everything is in view: one look at each box, edge and trunk,
+    // and the whole drawing's lookup made once, not on every frame.
+    const first = drawOverview(new Recorder(), at);
+    expect(first.steps).toBeLessThanOrEqual(50_000 + edges + trunks);
+    const fit = drawOverview(new Recorder(), {
+      ...at,
+      cam: { ...at.cam, x: at.cam.x + 1 },
+    });
+    expect(fit.steps).toBeLessThanOrEqual(50_000 + edges + trunks);
+    expect(fit.visited + fit.scanned).toBe(0);
+    // At zoom 1 round the middle box: a few thousand looks, where a scan of
+    // the drawing would make over a hundred thousand.
+    const cam = {
+      k: 1,
+      x: 800 - layout.x[25_000],
+      y: 500 - layout.y[25_000],
+    };
+    const near = drawOverview(new Recorder(), { ...at, cam });
+    const shown = queryVisible(at.index, {
+      x0: -cam.x,
+      y0: -cam.y,
+      x1: 1600 - cam.x,
+      y1: 1000 - cam.y,
+    });
+    const inView =
+      shown.nodes.length + shown.edges.length + shown.trunks.length;
+    expect(inView).toBeGreaterThan(0);
+    expect(near.steps).toBeLessThanOrEqual(inView);
+    expect(near.visited).toBeLessThanOrEqual(4 * shown.nodes.length + 128);
+    expect(near.scanned).toBeLessThanOrEqual(
+      4 * (shown.edges.length + shown.trunks.length) + 64,
+    );
+    expect(near.steps + near.visited + near.scanned).toBeLessThan(10_000);
+  }, 120_000);
+
+  it("ends an edge drawn straight on its boxes' borders, so its arrowhead is in sight", () => {
+    // With no gap between the bands, the wait edge has no free route: the
+    // engine gives it its boxes' centres.
+    const nodes = ["a", "b", "c"].map((id) => ({ id, width: 100, height: 40 }));
+    const layout = levelLayout(
+      nodes,
+      [
+        { id: "ab", upper: "a", lower: "b", kind: "level" },
+        { id: "bc", upper: "b", lower: "c", kind: "level" },
+        { id: "ca", upper: "c", lower: "a", kind: "wait" },
+      ],
+      { levelGap: 0 },
+    );
+    expect(layout.route[2]).toBe(EdgeRoute.waitDirect);
+    const index = buildFlowIndex(layout, [100, 100, 100], [40, 40, 40]);
+    const ends = straightEnds(index).get(2);
+    if (ends === undefined) throw new Error("no ends");
+    const centre = (i: number) => [layout.x[i] + 50, layout.y[i] + 20];
+    const onBorder = (x: number, y: number, i: number) => {
+      const inX = x >= layout.x[i] - 1e-9 && x <= layout.x[i] + 100 + 1e-9;
+      const inY = y >= layout.y[i] - 1e-9 && y <= layout.y[i] + 40 + 1e-9;
+      const sideX =
+        Math.abs(x - layout.x[i]) < 1e-9 ||
+        Math.abs(x - layout.x[i] - 100) < 1e-9;
+      const sideY =
+        Math.abs(y - layout.y[i]) < 1e-9 ||
+        Math.abs(y - layout.y[i] - 40) < 1e-9;
+      return inX && inY && (sideX || sideY);
+    };
+    // From c to a, each end on its own box's border, on the line between centres.
+    expect(onBorder(ends[0], ends[1], 2)).toBe(true);
+    expect(onBorder(ends[2], ends[3], 0)).toBe(true);
+    const [cx, cy] = centre(2);
+    const [ax, ay] = centre(0);
+    for (const [x, y] of [
+      [ends[0], ends[1]],
+      [ends[2], ends[3]],
+    ]) {
+      expect((x - cx) * (ay - cy) - (y - cy) * (ax - cx)).toBeCloseTo(0, 6);
+    }
+    // The canvas draws those ends.
+    const bench = {
+      width: Float64Array.of(100, 100, 100),
+      height: Float64Array.of(40, 40, 40),
+      nodes: nodes.map((n) => ({ id: n.id, title: n.id })),
+      edges: [
+        { id: "ab", kind: "level" as const },
+        { id: "bc", kind: "level" as const },
+        { id: "ca", kind: "wait" as const },
+      ],
+    } as unknown as ReturnType<typeof benchGraph>;
+    const rec = new Recorder();
+    drawOverview(rec, input(layout, bench, { cam: { k: 1, x: 0, y: 0 } }));
+    const drawn = rec.strokes.find(
+      (s) => s.color === "wait" && s.dash.join() === STRAIGHT_DASH.join(),
+    );
+    expect(drawn?.pts).toEqual([
+      [ends[0], ends[1]],
+      [ends[2], ends[3]],
+    ]);
+  });
 });

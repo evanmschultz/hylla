@@ -101,6 +101,9 @@ describe("the visible set", () => {
     const runs = view.edges.length + view.trunks.length;
     expect(runs).toBeGreaterThan(0);
     expect(index.scanned).toBeLessThanOrEqual(4 * runs + 64);
+    // And the bands and boxes it looks at, near the boxes it finds: a scan
+    // of every box would look at 50,000.
+    expect(index.visited).toBeLessThanOrEqual(4 * view.nodes.length + 128);
   }, 120_000);
 
   it("keeps a query in one slab cheap when one run there spans the whole flow across", () => {

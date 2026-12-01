@@ -11,12 +11,15 @@
  * straight and how many name a box that is not there, so none is silent.
  *
  * Far out, the lit, the selected and the pinned boxes stay in sight: drawn
- * last, in their own colours, never under a quarter rem on screen, the
- * selected and the pinned one under a ring.
+ * last, in their own colours, never under a quarter rem on screen. The
+ * selected box has one ring in the text colour; the pinned box has that ring
+ * and one in the primary colour outside it, so it shows on a lit fill too.
+ * Rings and their gaps are fractions of a rem on screen.
  */
 import {
   edgeRun,
   type FlowIndex,
+  queryNodes,
   queryVisible,
   type Visible,
 } from "./flowIndex";
@@ -68,6 +71,91 @@ export function traceStraight(
   for (let p = from + 1; p < to; p += 1) {
     sink.lineTo(points[2 * p], points[2 * p + 1]);
   }
+}
+
+/** The box that holds point (x, y), the nearest centre among any that do; -1 when none. */
+function boxAt(index: FlowIndex, x: number, y: number): number {
+  const { layout, boxWidth, boxHeight } = index;
+  let at = -1;
+  let best = Number.POSITIVE_INFINITY;
+  for (const j of queryNodes(index, { x0: x, y0: y, x1: x, y1: y })) {
+    const d = Math.hypot(
+      layout.x[j] + boxWidth[j] / 2 - x,
+      layout.y[j] + boxHeight[j] / 2 - y,
+    );
+    if (d < best) {
+      best = d;
+      at = j;
+    }
+  }
+  return at;
+}
+
+/**
+ * Where a line from (px, py) towards (qx, qy) leaves box i: (px, py) itself
+ * when it is not inside the box, or the box does not hold the line's start.
+ */
+function leaveBox(
+  index: FlowIndex,
+  i: number,
+  px: number,
+  py: number,
+  qx: number,
+  qy: number,
+): [number, number] {
+  const { layout, boxWidth, boxHeight } = index;
+  const x0 = layout.x[i];
+  const y0 = layout.y[i];
+  const x1 = x0 + boxWidth[i];
+  const y1 = y0 + boxHeight[i];
+  if (!(px > x0 && px < x1 && py > y0 && py < y1)) return [px, py];
+  const dx = qx - px;
+  const dy = qy - py;
+  let t = 1;
+  if (dx > 0) t = Math.min(t, (x1 - px) / dx);
+  if (dx < 0) t = Math.min(t, (x0 - px) / dx);
+  if (dy > 0) t = Math.min(t, (y1 - py) / dy);
+  if (dy < 0) t = Math.min(t, (y0 - py) / dy);
+  return [px + t * dx, py + t * dy];
+}
+
+/**
+ * The points of every edge drawn straight, by edge index, with its ends on
+ * its boxes' borders. The engine gives such an edge its boxes' centres, and a
+ * box is drawn over its edges: an end on the border keeps the arrowhead, and
+ * so the edge's direction, in sight.
+ */
+export function straightEnds(index: FlowIndex): Map<number, Float64Array> {
+  const { layout } = index;
+  const out = new Map<number, Float64Array>();
+  for (let k = 0; k < layout.route.length; k += 1) {
+    if (!drawnStraight(layout.route[k])) continue;
+    const run = edgeRun(layout, k);
+    if (run === null) continue;
+    const pts = layout.points.slice(2 * run[0], 2 * run[1]);
+    const last = pts.length - 2;
+    const from = boxAt(index, pts[0], pts[1]);
+    const to = boxAt(index, pts[last], pts[last + 1]);
+    if (from >= 0) {
+      const [x, y] = leaveBox(index, from, pts[0], pts[1], pts[2], pts[3]);
+      pts[0] = x;
+      pts[1] = y;
+    }
+    if (to >= 0 && to !== from) {
+      const [x, y] = leaveBox(
+        index,
+        to,
+        pts[last],
+        pts[last + 1],
+        pts[last - 2],
+        pts[last - 1],
+      );
+      pts[last] = x;
+      pts[last + 1] = y;
+    }
+    out.set(k, pts);
+  }
+  return out;
 }
 
 /** The edges the engine drew straight, and those it could not draw. */
@@ -127,20 +215,8 @@ export function selfLoops(index: FlowIndex): Map<number, Loop> {
     const p = 2 * run[0];
     const cx = layout.points[p];
     const cy = layout.points[p + 1];
-    const hit = queryVisible(index, { x0: cx, y0: cy, x1: cx, y1: cy });
-    let i: number | undefined;
-    let best = Number.POSITIVE_INFINITY;
-    for (const j of hit.nodes) {
-      const d = Math.hypot(
-        layout.x[j] + boxWidth[j] / 2 - cx,
-        layout.y[j] + boxHeight[j] / 2 - cy,
-      );
-      if (d < best) {
-        best = d;
-        i = j;
-      }
-    }
-    if (i === undefined) continue;
+    const i = boxAt(index, cx, cy);
+    if (i < 0) continue;
     // Along the flow: out of the far side; across it: round the centre.
     const far = right ? layout.x[i] + boxWidth[i] : layout.y[i] + boxHeight[i];
     const mid = right ? cy : cx;
@@ -168,7 +244,10 @@ export interface OverviewColors {
   readonly wait: string;
   readonly box: string;
   readonly card: string;
-  /** The rings round the selected box and the pinned box. */
+  /**
+   * The ring round the selected box, also the pinned box's inner ring; and
+   * the pinned box's outer ring.
+   */
   readonly selected: string;
   readonly pinned: string;
   readonly tone: Readonly<Record<string, string>>;
@@ -209,6 +288,8 @@ export interface OverviewInput {
   readonly selected: string | null;
   readonly pinned: string | null;
   readonly loops: ReadonlyMap<number, Loop>;
+  /** The points of each edge drawn straight, its ends on its boxes: straightEnds. */
+  readonly straight: ReadonlyMap<number, Float64Array>;
   readonly cam: Camera;
   /** The view's size in css px, and device px per css px. */
   readonly width: number;
@@ -245,14 +326,27 @@ function inView(index: FlowIndex, view: Rect): Visible {
   return all;
 }
 
+/** A frame's work on the page's side: what a test bounds, with no clock. */
+export interface DrawWork {
+  /** Steps of the frame's own loops: boxes, edges and lit edges looked at. */
+  readonly steps: number;
+  /** The level bands and boxes, and the runs, its query looked at. */
+  readonly visited: number;
+  readonly scanned: number;
+}
+
 /**
  * Draws the far-out view: every box in view as a mark, every line in one
  * path per style. Where a curve would bend by less than a screen px, a run is
  * drawn through its points as straight steps; a box under a third of a rem on
- * screen is one fill in its tone, not a card under a tone.
+ * screen is one fill in its tone, not a card under a tone. Returns its work.
  */
-export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
+export function drawOverview(
+  ctx: OverviewContext,
+  input: OverviewInput,
+): DrawWork {
   const { index, nodes, edges, lit, dimmed, cam, colors, dpr, loops } = input;
+  let steps = 0;
   const { layout, boxWidth, boxHeight } = index;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(
@@ -262,7 +356,9 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
     Math.round(input.height * dpr),
   );
   ctx.setTransform(dpr * cam.k, 0, 0, dpr * cam.k, dpr * cam.x, dpr * cam.y);
+  const asked = index.query;
   const now = inView(index, visibleRect(cam, input.width, input.height, 0));
+  const queried = index.query !== asked;
   const shown = lit !== null && dimmed;
   const curves = layout.bend.control * cam.k >= 1;
   const trace = (pts: ArrayLike<number>, from: number, to: number) => {
@@ -279,6 +375,11 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
     const loop = loops.get(e);
     if (loop !== undefined) {
       traceLoop(loop, ctx);
+      return;
+    }
+    const ends = input.straight.get(e);
+    if (ends !== undefined) {
+      traceStraight(ends, 0, ends.length / 2, ctx);
       return;
     }
     const run = edgeRun(layout, e);
@@ -298,6 +399,7 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
   };
   const litShown: number[] = [];
   for (const e of now.edges) {
+    steps += 1;
     if (litSet.has(e)) litShown.push(e);
     else byStyle[edgeStyle(layout.route[e], edges[e]?.kind)].push(e);
   }
@@ -305,6 +407,7 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
     const shownNow = new Set(litShown);
     const trunks = new Set(now.trunks);
     for (const e of litSet) {
+      steps += 1;
       if (!shownNow.has(e) && trunks.has(layout.trunkOf[e])) litShown.push(e);
     }
   }
@@ -325,8 +428,10 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
   };
   stroke(colors.line, shown ? 0.14 : 0.5, 1, [], () => {
     for (const e of byStyle.line) traceEdge(e);
-    for (const t of now.trunks)
+    for (const t of now.trunks) {
+      steps += 1;
       trace(layout.trunkPoints, layout.trunkStart[t], layout.trunkStart[t + 1]);
+    }
   });
   // Far out, a wait edge is one line among thousands: it keeps its hue and
   // its dashes, but not the weight that would hide the rest.
@@ -362,6 +467,7 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
   let selectedAt = -1;
   let pinnedAt = -1;
   for (const i of now.nodes) {
+    steps += 1;
     const node = nodes[i];
     if (node !== undefined) {
       if (node.id === input.selected) selectedAt = i;
@@ -421,11 +527,22 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
     });
   }
   fill(colors.lit, 1, litBoxes, true);
-  // The selected and the pinned box: in their own tone, under a ring.
-  for (const [at, color, width] of [
-    [selectedAt, colors.selected, 2],
-    [pinnedAt, colors.pinned, 3],
-  ] as const) {
+  // The selected and the pinned box: in their own tone, under their rings.
+  // A ring is an eighth of a rem wide, a sixteenth of a rem off the box.
+  const ringWidth = input.remPx / 8 / cam.k;
+  const ringGap = input.remPx / 16 / cam.k;
+  const ring = (at: number, color: string, out: number) => {
+    ctx.beginPath();
+    box(at, true, out + ringWidth / 2);
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = ringWidth;
+    ctx.setLineDash([]);
+    ctx.stroke();
+  };
+  for (const at of pinnedAt === selectedAt
+    ? [pinnedAt]
+    : [selectedAt, pinnedAt]) {
     if (at < 0) continue;
     const node = nodes[at];
     const on = node !== undefined && (lit?.has(node.id) ?? false);
@@ -435,14 +552,13 @@ export function drawOverview(ctx: OverviewContext, input: OverviewInput): void {
       [at],
       true,
     );
-    ctx.beginPath();
-    // The ring stands one screen px off the box.
-    box(at, true, (width / 2 + 1) / cam.k);
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = width / cam.k;
-    ctx.setLineDash([]);
-    ctx.stroke();
+    ring(at, colors.selected, ringGap);
+    if (at === pinnedAt) ring(at, colors.pinned, ringGap + ringWidth);
   }
   ctx.globalAlpha = 1;
+  return {
+    steps,
+    visited: queried ? index.visited : 0,
+    scanned: queried ? index.scanned : 0,
+  };
 }

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   BAND_FLOOR_PX,
+  blockLabelFor,
   type Camera,
   fitCamera,
   HOME_MIN_K,
   homeCamera,
+  MAX_BLOCK_LABEL,
   TITLE_PX,
   titleLines,
   visibleRect,
@@ -12,6 +14,29 @@ import {
   zoomBand,
   zoomLimits,
 } from "./flowView";
+
+describe("blockLabelFor", () => {
+  it("reaches past the widest label's characters at the largest header size, plus padding", () => {
+    // "Chain 12": 8 characters at 0.65 of 20 units, and 8 units of padding.
+    expect(blockLabelFor(["Chain 1", "Chain 12"], 16)).toBe(
+      Math.ceil(8 * 0.65 * 20 + 8),
+    );
+    expect(blockLabelFor([], 16)).toBe(8);
+    // A larger text size reaches further.
+    expect(blockLabelFor(["Chain 12"], 20)).toBeGreaterThan(
+      blockLabelFor(["Chain 12"], 16),
+    );
+  });
+
+  it("stops at the most a label may reach, where the view cuts it", () => {
+    const sixty = "x".repeat(60);
+    expect(blockLabelFor([sixty], 16)).toBe(MAX_BLOCK_LABEL);
+  });
+
+  it("counts a character outside the basic plane once", () => {
+    expect(blockLabelFor(["\u{1F600}"], 16)).toBe(blockLabelFor(["a"], 16));
+  });
+});
 
 describe("zoomBand", () => {
   it("shows every line while the title reads at its own size", () => {

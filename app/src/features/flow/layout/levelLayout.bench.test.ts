@@ -1,7 +1,12 @@
 import { describe, it } from "vitest";
 import { benchGraph } from "../benchGraph";
 import { benchAdjacency, chainOf } from "../FlowBench";
-import { drawOverview, type OverviewContext, selfLoops } from "../flowDraw";
+import {
+  drawOverview,
+  type OverviewContext,
+  selfLoops,
+  straightEnds,
+} from "../flowDraw";
 import {
   buildFlowIndex,
   edgeRun,
@@ -100,6 +105,27 @@ function givenGraph(count: number, edgesPerNode: number, levels: number) {
       : node,
   );
   return { nodes: given, edges };
+}
+
+/** A bench graph as the objects levelLayout takes, its given levels kept. */
+function benchObjects(bench: ReturnType<typeof benchGraph>): {
+  nodes: LevelNode[];
+  edges: LevelEdge[];
+} {
+  const { graph } = bench;
+  const nodes: LevelNode[] = bench.nodes.map((node, i) => ({
+    id: node.id,
+    width: graph.width[i],
+    height: graph.height[i],
+    ...(graph.level === undefined ? {} : { level: graph.level[i] }),
+  }));
+  const edges: LevelEdge[] = bench.edges.map((edge, k) => ({
+    id: edge.id,
+    upper: nodes[graph.upper[k]].id,
+    lower: nodes[graph.lower[k]].id,
+    kind: edge.kind,
+  }));
+  return { nodes, edges };
 }
 
 const median = (values: number[]) =>
@@ -243,6 +269,7 @@ function measureSurface(rows: (...names: string[]) => boolean) {
       selected: "n10",
       pinned: "n20",
       loops: selfLoops(index),
+      straight: straightEnds(index),
       width: 1600,
       height: 1000,
       dpr: 2,
@@ -294,7 +321,9 @@ function measureSurface(rows: (...names: string[]) => boolean) {
 // lines with --reporter=verbose. FLOW_BENCH_ROWS="200x50000,12x50000x1.5,hub"
 // runs the rows it names: "levels x nodes", optionally "x density", "hub" for
 // one node with ${HUB_CHILDREN} children, "given" for given levels,
-// "12x200000" for 200,000 nodes at 12 levels, density 1.5, "surface" for the
+// "12x200000" for 200,000 nodes at 12 levels, density 1.5, "headers" for
+// 50,000 boxes in 200 chains with block headers, their labels 480 units
+// long, and 2,000 wait edges routed round them, "surface" for the
 // flow surface's query, frame and chain times, "index" for the spatial
 // index's memory with long runs.
 describe.skipIf(process.env.FLOW_BENCH !== "1")("level layout bench", () => {
@@ -328,6 +357,17 @@ describe.skipIf(process.env.FLOW_BENCH !== "1")("level layout bench", () => {
     if (wanted("12x200000", "12x200000x1.5")) {
       const { nodes, edges } = layeredGraph(200_000, 1.5, 12);
       measure("12 levels levelZero density 1.5", nodes, edges, {});
+    }
+    if (wanted("headers")) {
+      const bench = benchGraph(50_000, 100, { blocks: 200, waitEvery: 25 });
+      const waits = bench.edges.filter((e) => e.kind === "wait").length;
+      const { nodes, edges } = benchObjects(bench);
+      measure(
+        `headers, 200 chains, ${waits} wait edges, labels 480`,
+        nodes,
+        edges,
+        { blockHeader: 28, blockLabel: 480 },
+      );
     }
     if (wanted("given")) {
       const { nodes, edges } = givenGraph(50_000, 1.5, 12);

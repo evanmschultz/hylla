@@ -52,6 +52,40 @@ export function titleLines(k: number, boxHeight: number): 1 | 2 {
     : 1;
 }
 
+/** A block header label's largest size, in rem: its css caps it there. */
+const HEADER_MAX_REM = 1.25;
+/** The room before and after a header label, in rem: its css padding. */
+const HEADER_PAD_REM = 0.25;
+/**
+ * A character's width at most, on average, as a share of the text size: a
+ * semibold sans letter is about 0.6 of it, so a label rarely runs past this.
+ */
+const CHAR_EM = 0.65;
+/** The most a header label may reach, in layout units; the view cuts it there. */
+export const MAX_BLOCK_LABEL = 480;
+
+/**
+ * How far the widest header label reaches from its header's start, in layout
+ * units, at the largest size the view draws it: its characters at CHAR_EM of
+ * that size, plus its padding, at most MAX_BLOCK_LABEL. The layout keeps wait
+ * edges off this reach, and the view cuts each label at it, so a label the
+ * estimate falls short of is cut, never crossed.
+ */
+export function blockLabelFor(
+  labels: readonly string[],
+  remPx: number,
+): number {
+  let longest = 0;
+  for (const label of labels) {
+    longest = Math.max(longest, Array.from(label).length);
+  }
+  const text = longest * CHAR_EM * HEADER_MAX_REM * remPx;
+  return Math.min(
+    MAX_BLOCK_LABEL,
+    Math.ceil(text + 2 * HEADER_PAD_REM * remPx),
+  );
+}
+
 /** The least zoom a flow opens at: there a title still reads, on two lines. */
 export const HOME_MIN_K = 0.75;
 

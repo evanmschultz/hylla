@@ -68,6 +68,8 @@ export interface FlowIndex {
   query: number;
   /** How many runs the last query looked at, to keep its cost in view. */
   scanned: number;
+  /** How many level bands and boxes the last query looked at. */
+  visited: number;
 }
 
 /**
@@ -425,11 +427,12 @@ export function buildFlowIndex(
     seen: new Uint32Array(runs),
     query: 0,
     scanned: 0,
+    visited: 0,
   };
 }
 
-/** Everything whose bounds touch rect. */
-export function queryVisible(index: FlowIndex, rect: Rect): Visible {
+/** The boxes whose bounds touch rect, in level then across order. */
+export function queryNodes(index: FlowIndex, rect: Rect): number[] {
   const { layout } = index;
   const right = layout.direction === "RIGHT";
   const qa0 = right ? rect.x0 : rect.y0;
@@ -437,6 +440,7 @@ export function queryVisible(index: FlowIndex, rect: Rect): Visible {
   const qc0 = right ? rect.y0 : rect.x0;
   const qc1 = right ? rect.y1 : rect.x1;
   const nodes: number[] = [];
+  let visited = 0;
   const bands = index.bandOrder.length;
   const bandHi = firstAbove(index.bandStart, 0, bands, qa1);
   for (
@@ -444,6 +448,7 @@ export function queryVisible(index: FlowIndex, rect: Rect): Visible {
     b < bandHi;
     b += 1
   ) {
+    visited += 1;
     const l = index.bandOrder[b];
     if (index.bandEnd[l] < qa0) continue;
     const from = index.levelStart[l];
@@ -454,6 +459,7 @@ export function queryVisible(index: FlowIndex, rect: Rect): Visible {
       j < hi;
       j += 1
     ) {
+      visited += 1;
       const i = index.levelNodes[j];
       const a0 = right ? layout.x[i] : layout.y[i];
       const a1 = a0 + (right ? index.boxWidth[i] : index.boxHeight[i]);
@@ -463,6 +469,19 @@ export function queryVisible(index: FlowIndex, rect: Rect): Visible {
       if (a0 <= qa1 && a1 >= qa0 && c1 >= qc0) nodes.push(i);
     }
   }
+  index.visited = visited;
+  return nodes;
+}
+
+/** Everything whose bounds touch rect. */
+export function queryVisible(index: FlowIndex, rect: Rect): Visible {
+  const { layout } = index;
+  const right = layout.direction === "RIGHT";
+  const qa0 = right ? rect.x0 : rect.y0;
+  const qa1 = right ? rect.x1 : rect.y1;
+  const qc0 = right ? rect.y0 : rect.x0;
+  const qc1 = right ? rect.y1 : rect.x1;
+  const nodes = queryNodes(index, rect);
 
   const edges: number[] = [];
   const trunks: number[] = [];

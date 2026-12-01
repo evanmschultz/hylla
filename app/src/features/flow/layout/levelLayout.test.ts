@@ -997,6 +997,9 @@ describe("levelLayout wait edges", () => {
       ["DOWN", 160, 24],
       ["DOWN", 400, 24],
       ["DOWN", 160, 48],
+      // A label shorter than its header: the lanes in the header's far part
+      // are checked against it too.
+      ["DOWN", 16, 48],
     ] as const) {
       const along = direction === "RIGHT" ? 0 : 1;
       for (const seed of [1, 2, 3, 4]) {
@@ -1058,6 +1061,66 @@ describe("levelLayout wait edges", () => {
       }
     }
     expect([...new Set(over)]).toEqual([]);
+  });
+
+  it("never lays the lanes of two boxes, moved off a label, on one place", () => {
+    const shared: string[] = [];
+    // A label that ends inside the gap after the first level, where two
+    // boxes' lanes both move off it, to the same nearest place.
+    for (const [direction, label, head] of [
+      ["RIGHT", 190, 24],
+      ["RIGHT", 160, 24],
+      ["DOWN", 160, 48],
+    ] as const) {
+      const along = direction === "RIGHT" ? 0 : 1;
+      for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        const { nodes, edges } = blockedGraph(seed);
+        const options = { direction, blockHeader: head };
+        const r = levelLayout(nodes, edges, { ...options, blockLabel: label });
+        // With no label nothing moves a lane; the boxes stand where they did.
+        const plain = levelLayout(nodes, edges, { ...options, blockLabel: 0 });
+        /** Each lane of a layout: a step across the flow at one place along it. */
+        const lanesOf = (out: LevelLayoutResult, k: number) => {
+          const pts = pointsOf(out, k);
+          const found: { at: number; c0: number; c1: number }[] = [];
+          for (let s = 0; s + 1 < pts.length; s += 1) {
+            if (pts[s][along] !== pts[s + 1][along]) continue;
+            const c0 = Math.min(pts[s][1 - along], pts[s + 1][1 - along]);
+            const c1 = Math.max(pts[s][1 - along], pts[s + 1][1 - along]);
+            if (c1 > c0) found.push({ at: pts[s][along], c0, c1 });
+          }
+          return found;
+        };
+        // The lanes a label moved: at a place the plain layout's lanes of
+        // that edge do not take.
+        const lanes: { at: number; c0: number; c1: number; from: string }[] =
+          [];
+        edges.forEach((e, k) => {
+          if (e.kind !== "wait" || r.route[k] !== EdgeRoute.wait) return;
+          const before =
+            plain.route[k] === EdgeRoute.wait
+              ? lanesOf(plain, k).map((l) => l.at)
+              : [];
+          for (const lane of lanesOf(r, k)) {
+            if (!before.some((at) => Math.abs(at - lane.at) < 1e-9))
+              lanes.push({ ...lane, from: e.upper });
+          }
+        });
+        for (let i = 0; i < lanes.length; i += 1) {
+          for (let j = i + 1; j < lanes.length; j += 1) {
+            const a = lanes[i];
+            const b = lanes[j];
+            if (
+              a.from !== b.from &&
+              Math.abs(a.at - b.at) < 1e-6 &&
+              Math.min(a.c1, b.c1) - Math.max(a.c0, b.c0) > 1e-6
+            )
+              shared.push(`${direction} ${label} ${seed} ${a.from} ${b.from}`);
+          }
+        }
+      }
+    }
+    expect(shared).toEqual([]);
   });
 
   it("keeps its two end points, flagged and counted, when no row is free", () => {

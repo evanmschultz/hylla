@@ -72,6 +72,39 @@ describe("flowThemeVars", () => {
     }
   });
 
+  it.each([
+    ["light", "#ffffff", "#c8c8c8", "#d0e0ff"],
+    ["dark", "#101010", "#303030", "#202a40"],
+  ] as const)("rings the selected and the pinned box at 3:1 from a %s canvas, in two colours", (mode, bg, fg, primary) => {
+    const out = flowThemeVars(
+      theme({ "--background": bg, "--foreground": fg, "--primary": primary }),
+      mode,
+    );
+    const canvas = parseRgb(bg) as never;
+    for (const name of ["--flow-ring", "--flow-pin"]) {
+      const rgb = parseRgb(out[name]);
+      expect(rgb, name).not.toBeNull();
+      expect(contrastOf(rgb as never, canvas)).toBeGreaterThanOrEqual(3);
+    }
+    expect(out["--flow-ring"]).not.toBe(out["--flow-pin"]);
+  });
+
+  it("signs a theme by every value the canvas reads, and by the root's font size", () => {
+    const base = { "--background": "#ffffff", "--primary": "#3366ff" };
+    const a = flowThemeSignature(theme(base), "light", "16px");
+    for (const name of ["--primary", "--foreground", "--muted-foreground"]) {
+      expect(
+        flowThemeSignature(
+          theme({ ...base, [name]: "#123456" }),
+          "light",
+          "16px",
+        ),
+        name,
+      ).not.toBe(a);
+    }
+    expect(flowThemeSignature(theme(base), "light", "20px")).not.toBe(a);
+  });
+
   it("signs a theme by the values it reads", () => {
     const a = flowThemeSignature(theme({ "--background": "#ffffff" }), "light");
     expect(

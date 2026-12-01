@@ -1,11 +1,11 @@
 /**
- * The colours the flow surface computes from the theme: the wait edge's and
- * each box tone's, each the theme's terminal hue pushed just enough to stand
- * 3:1 from what it is drawn on (WCAG 1.4.11). Every other colour is a theme
- * variable used as it is, in flow.css. The values are written as custom
- * properties on the surface, so CSS reads them with a theme variable behind
- * each as its fallback. A colour this cannot read is drawn as the theme
- * wrote it, and said in the console.
+ * The colours the flow surface computes from the theme: the wait edge's, each
+ * box tone's and the rings round the selected and the pinned box, each pushed
+ * just enough to stand 3:1 from what it is drawn on (WCAG 1.4.11). Every other
+ * colour is a theme variable used as it is, in flow.css. The values are
+ * written as custom properties on the surface, so CSS reads them with a theme
+ * variable behind each as its fallback. A colour this cannot read is drawn as
+ * the theme wrote it, and said in the console.
  */
 import { resolveCanvasBackground } from "@/modules/theme/canvasBackground";
 import { NON_TEXT, nudged, parseRgb } from "@/modules/theme/readableAccent";
@@ -30,10 +30,16 @@ type ReadVar = (name: string) => string;
 /** Turns any CSS colour into 0-255 channels; null when it cannot. */
 type ResolveColor = (css: string) => readonly [number, number, number] | null;
 
-/** Every theme variable the computed colours come from. */
+/**
+ * Every theme variable the surface's colours come from: the computed ones,
+ * and the ones the canvas reads as they are.
+ */
 const SOURCE_VARS: readonly string[] = [
   "--background",
   "--card",
+  "--foreground",
+  "--muted-foreground",
+  "--primary",
   ...FLOW_TONES.flatMap((h) => [
     `--terminal-ansi-${h}`,
     `--terminal-ansi-bright-${h}`,
@@ -72,8 +78,11 @@ function readable(
 
 /**
  * The custom properties the surface sets: --flow-wait against the canvas,
- * --flow-tone-<hue> against a box's card. A hue the theme leaves empty is
- * left out, so the stylesheet's fallback draws it.
+ * --flow-tone-<hue> against a box's card, and against the canvas the rings:
+ * --flow-ring in the text colour, round the selected box and inside the
+ * pinned box's outer ring, and --flow-pin in the primary colour, that outer
+ * ring. A colour the theme leaves empty is left out, so the stylesheet's
+ * fallback draws it.
  */
 export function flowThemeVars(
   read: ReadVar,
@@ -86,6 +95,14 @@ export function flowThemeVars(
   const wait = hueCss(read, mode, WAIT_HUE);
   if (wait !== "") {
     out["--flow-wait"] = readable(wait, canvas, resolve, "a wait edge");
+  }
+  const ring = read("--foreground");
+  if (ring !== "") {
+    out["--flow-ring"] = readable(ring, canvas, resolve, "the selected ring");
+  }
+  const pin = read("--primary");
+  if (pin !== "") {
+    out["--flow-pin"] = readable(pin, canvas, resolve, "the pinned ring");
   }
   for (const hue of FLOW_TONES) {
     const css = hueCss(read, mode, hue);
@@ -101,9 +118,16 @@ export function flowThemeVars(
   return out;
 }
 
-/** The raw theme values the computed colours come from, as one string. */
-export function flowThemeSignature(read: ReadVar, mode: ColorMode): string {
-  return [mode, ...SOURCE_VARS.map(read)].join("\n");
+/**
+ * Everything the surface's colours and the canvas's sizes come from, as one
+ * string: the raw theme values, the mode and the root's font size (one rem).
+ */
+export function flowThemeSignature(
+  read: ReadVar,
+  mode: ColorMode,
+  rootFontSize = "",
+): string {
+  return [mode, rootFontSize, ...SOURCE_VARS.map(read)].join("\n");
 }
 
 /**

@@ -39,11 +39,12 @@
  *   the flow between two rows of boxes or a block's edge, across the gap
  *   before its lower end, and into that box. It never crosses a block's
  *   header label (the first blockLabel of the header) and may cross the rest
- *   of a header row. Where its lane would cross a label it tries the free
- *   lanes beside it in the same gap, then the other rows, past a block's end
- *   among them. It tries at most WAIT_CANDIDATES rows, each checked level by
- *   level; with none free it is drawn as its two end points, marked
- *   EdgeRoute.waitDirect and counted in waitsDirect.
+ *   of a header row. Where its lane would cross a label it tries at most
+ *   LABEL_LANE_TRIES places on each side of it in the same gap, halfway
+ *   between two lanes and none taken by another box's lane, then the other
+ *   rows, past a block's end among them. It tries at most WAIT_CANDIDATES
+ *   rows, each checked level by level; with none free it is drawn as its two
+ *   end points, marked EdgeRoute.waitDirect and counted in waitsDirect.
  * - Each separate chain is a block of its own; blocks and sections stay
  *   contiguous in every level.
  * - The crossings after ordering are never more than before it.
@@ -161,7 +162,8 @@ export interface LevelLayoutOptions {
    * How far a block's header label reaches from the header's start, in the
    * same units: the widest label's text plus its padding, at the largest
    * size the view draws it. A wait edge never crosses this part of a header;
-   * it may cross the rest of the row. DEFAULT_BLOCK_LABEL by default.
+   * it may cross the rest of the row. The result carries it, so the view cuts
+   * each label there. DEFAULT_BLOCK_LABEL by default.
    */
   readonly blockLabel?: number;
   /** The least distance from an end of a gap curve to its control point. */
@@ -267,6 +269,11 @@ export interface PackedLevelLayoutResult {
   readonly blockBox: Float64Array;
   /** Block b's header room, the same way; empty when blockHeader is 0. */
   readonly blockHeader: Float64Array;
+  /**
+   * How far a header label reaches from its header's start: the room no wait
+   * edge crosses. A view cuts each label there.
+   */
+  readonly blockLabel: number;
   readonly bend: EdgeBend;
   readonly width: number;
   readonly height: number;
@@ -303,13 +310,15 @@ const DEFAULT_BLOCK_GAP = 48;
 const DEFAULT_BEND_CONTROL = 24;
 /**
  * A header label's reach when the caller gives none: about 14 characters of
- * the largest header text (20 units) plus its padding. A longer label is
- * cut short by the view, but only the caller's blockLabel keeps wait edges
- * off its whole length.
+ * the largest header text (20 units) plus its padding. The view cuts a
+ * longer label at the result's blockLabel, so no wait edge crosses the text
+ * it draws.
  */
 export const DEFAULT_BLOCK_LABEL = 160;
 /** The most rows a wait edge tries for its run along the flow. */
 const WAIT_CANDIDATES = 16;
+/** The most places on each side of a lane that a lane moved off a label tries. */
+const LABEL_LANE_TRIES = 8;
 /** The most room one wait lane takes in a gap. */
 const WAIT_LANE_STEP = 8;
 /** The fewest waypoints waypointLimit allows, whatever the graph's size. */
@@ -704,6 +713,7 @@ function emptyResult(
   direction: FlowDirection,
   m: number,
   bend: EdgeBend,
+  blockLabel: number,
 ): PackedLevelLayoutResult {
   return {
     direction,
@@ -722,6 +732,7 @@ function emptyResult(
     blockMembers: new Int32Array(0),
     blockBox: new Float64Array(0),
     blockHeader: new Float64Array(0),
+    blockLabel,
     bend,
     width: 0,
     height: 0,
@@ -1035,7 +1046,7 @@ function layoutPacked(
   const groupOf = g.group;
   const orderOf = g.order;
   const blockKeyOf = g.blockKey;
-  if (n === 0) return emptyResult(direction, m, bend);
+  if (n === 0) return emptyResult(direction, m, bend, label);
 
   // Rank of each node in the tie order, the tie-break of every order below.
   const idRank = new Int32Array(n);
@@ -1961,10 +1972,13 @@ function layoutPacked(
   // its lower box; across to that box's middle; into its near side. A row is
   // tried only when the two lanes and the run between them meet no box and
   // the lanes no header label (freeLane may move a lane for a label): a
-  // lane is checked against the level whose band it is in, the run against
-  // each level it crosses, each by a binary search among that level's boxes,
-  // so a wait edge costs at most WAIT_CANDIDATES times the levels it crosses
-  // times a search. With no free row it keeps its two end points only.
+  // lane is checked against the level whose band it is in, by a binary
+  // search among that level's boxes, and against the label groups that
+  // start within a label's reach before it, each by two binary searches and
+  // one range maximum; the run against each level it crosses, the same way.
+  // A wait edge so costs at most WAIT_CANDIDATES rows, each two lanes of at
+  // most 1 + 2 * LABEL_LANE_TRIES places, each place those searches, plus
+  // the run's levels. With no free row it keeps its two end points only.
   const waitPath = new Map<number, number[]>();
   let waitsDirect = 0;
   let waitEdges = 0;
@@ -2049,6 +2063,8 @@ function layoutPacked(
     // with the block's rank, starts and ends both.
     const hasLabels = header > 0 && chainBlocks > 0 && label > 0;
     const groups = hasLabels ? (right ? levels : 1) : 0;
+    // How far past its group's start a label reaches along the flow.
+    const labelReach = right ? label : header;
     const groupAlong = new Float64Array(groups);
     const groupStart = new Int32Array(groups + 1);
     const groupBlocks = new Int32Array(hasLabels ? chainBlocks : 0);
@@ -2076,6 +2092,29 @@ function layoutPacked(
         fill[g] += 1;
       }
     }
+    // The furthest label end along the flow over any run of groupBlocks:
+    // labelFar[s][j] covers the 2^s entries from j, so a range is two looks.
+    const labelFar: Float64Array[] = [];
+    if (hasLabels) {
+      const first = new Float64Array(chainBlocks);
+      for (let j = 0; j < chainBlocks; j += 1)
+        first[j] = labelAlong1[groupBlocks[j]];
+      labelFar.push(first);
+      for (let s = 1; 1 << s <= chainBlocks; s += 1) {
+        const below = labelFar[s - 1];
+        const half = 1 << (s - 1);
+        const row = new Float64Array(chainBlocks - (1 << s) + 1);
+        for (let j = 0; j < row.length; j += 1)
+          row[j] = Math.max(below[j], below[j + half]);
+        labelFar.push(row);
+      }
+    }
+    /** The furthest label end among groupBlocks[j] to groupBlocks[end - 1]. */
+    const farthestLabel = (j: number, end: number) => {
+      const s = 31 - Math.clz32(end - j);
+      const row = labelFar[s];
+      return Math.max(row[j], row[end - (1 << s)]);
+    };
     /** Whether a lane at along a, from c0 to c1 across, meets a header label. */
     const labelMeets = (a: number, c0: number, c1: number) => {
       if (groups === 0) return false;
@@ -2084,10 +2123,12 @@ function layoutPacked(
       let hi = groups;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        if (groupAlong[mid] + label + pad > a) hi = mid;
+        if (groupAlong[mid] + labelReach + pad > a) hi = mid;
         else lo = mid + 1;
       }
       for (let g = lo; g < groups && groupAlong[g] - pad < a; g += 1) {
+        // The group's labels that meet c0 to c1 across are one run of it:
+        // from the first that ends past c0 to the last that starts before c1.
         let j = groupStart[g];
         let end = groupStart[g + 1];
         while (j < end) {
@@ -2095,12 +2136,14 @@ function layoutPacked(
           if (labelAcross1[groupBlocks[mid]] + pad > c0) end = mid;
           else j = mid + 1;
         }
+        let stop = j;
         end = groupStart[g + 1];
-        for (; j < end; j += 1) {
-          const b = groupBlocks[j];
-          if (blockAcross0[b] - pad >= c1) break;
-          if (labelAlong1[b] + pad > a) return true;
+        while (stop < end) {
+          const mid = (stop + end) >>> 1;
+          if (blockAcross0[groupBlocks[mid]] - pad >= c1) end = mid;
+          else stop = mid + 1;
         }
+        if (j < stop && farthestLabel(j, stop) + pad > a) return true;
       }
       return false;
     };
@@ -2218,22 +2261,55 @@ function layoutPacked(
       }
       return g + (lo - (list.length - 1) / 2) * laneStep(g);
     };
+    // The places lanes moved off a label took, by gap, as their number of
+    // half lane steps from the gap's middle, with the box whose lane it is:
+    // two boxes' lanes never lie on one place.
+    const moved = new Map<number, Map<number, number>>();
+    const placeOf = (g: number, a: number) =>
+      Math.round((a - g) / (laneStep(g) / 2));
+    const placeTaken = (g: number, a: number, from: number) => {
+      const owner = moved.get(g)?.get(placeOf(g, a));
+      return owner !== undefined && owner !== from;
+    };
+    const takePlace = (g: number, a: number, from: number) => {
+      let places = moved.get(g);
+      if (places === undefined) {
+        places = new Map();
+        moved.set(g, places);
+      }
+      places.set(placeOf(g, a), from);
+    };
     /**
-     * A lane of gap g, from c0 to c1 across, that meets no box and no header
-     * label: lane itself, or, when only a label is in its way, the nearest
-     * free place halfway between two lanes, on either side, inside the gap's
-     * middle half. NaN when there is none.
+     * A lane of gap g for box from's wait edges, from c0 to c1 across, that
+     * meets no box and no header label: lane itself, or, when only a label is
+     * in its way, the nearest free place halfway between two lanes, on either
+     * side, inside the gap's middle half, that no other box's lane took. It
+     * tries at most LABEL_LANE_TRIES places on each side, spread over the
+     * whole middle half when it holds more. NaN when there is none.
      */
-    const freeLane = (g: number, lane: number, c0: number, c1: number) => {
+    const freeLane = (
+      g: number,
+      lane: number,
+      c0: number,
+      c1: number,
+      from: number,
+    ) => {
       if (!laneFree(lane, c0, c1)) return Number.NaN;
       if (!labelMeets(lane, c0, c1)) return lane;
       const half = laneStep(g) / 2;
       const reach = levelGap / 4 + 1e-9;
       if (!(half > 0)) return Number.NaN;
-      for (let off = half; off <= 2 * reach; off += 2 * half) {
+      // The places on one side are the odd multiples of half up to twice
+      // the reach; every stride-th of them is tried.
+      const places = Math.floor((2 * reach) / half + 1) >> 1;
+      const stride = Math.max(1, Math.ceil(places / LABEL_LANE_TRIES));
+      for (let t = 0; t < LABEL_LANE_TRIES; t += 1) {
+        const off = (2 * t * stride + 1) * half;
+        if (off > 2 * reach) break;
         for (const a of [lane - off, lane + off]) {
           if (
             Math.abs(a - g) <= reach &&
+            !placeTaken(g, a, from) &&
             laneFree(a, c0, c1) &&
             !labelMeets(a, c0, c1)
           )
@@ -2295,7 +2371,7 @@ function layoutPacked(
       let lB = laneAt(gB, from);
       let row = Number.NaN;
       if (gA === gB) {
-        lA = freeLane(gA, lA, Math.min(cu, cv), Math.max(cu, cv));
+        lA = freeLane(gA, lA, Math.min(cu, cv), Math.max(cu, cv), from);
         if (!Number.isNaN(lA)) row = cv;
       } else {
         rowCandidates.length = 0;
@@ -2326,9 +2402,9 @@ function layoutPacked(
               (Math.abs(q - cu) + Math.abs(q - cv)) || p - q,
         );
         for (const c of rowCandidates) {
-          const la = freeLane(gA, lA, Math.min(cu, c), Math.max(cu, c));
+          const la = freeLane(gA, lA, Math.min(cu, c), Math.max(cu, c), from);
           if (Number.isNaN(la)) continue;
-          const lb = freeLane(gB, lB, Math.min(c, cv), Math.max(c, cv));
+          const lb = freeLane(gB, lB, Math.min(c, cv), Math.max(c, cv), from);
           if (Number.isNaN(lb)) continue;
           if (runFree(c, Math.min(la, lb), Math.max(la, lb))) {
             lA = la;
@@ -2343,6 +2419,8 @@ function layoutPacked(
         waitsDirect += 1;
         continue;
       }
+      if (lA !== laneAt(gA, from)) takePlace(gA, lA, from);
+      if (gA !== gB && lB !== laneAt(gB, from)) takePlace(gB, lB, from);
       waitPath.set(
         k,
         gA === gB
@@ -2523,6 +2601,7 @@ function layoutPacked(
     blockMembers,
     blockBox,
     blockHeader,
+    blockLabel: label,
     bend,
     width: right ? alongSpan : acrossSpan,
     height: right ? acrossSpan : alongSpan,

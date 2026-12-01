@@ -3,7 +3,7 @@
  * that builds a seeded graph, lays it out on the worker and draws it, so a
  * person or an agent can look at the surface in a browser. Linked from no
  * menu. A first click lights the box's chain and dims the rest; a second
- * click on it pins it; a click on the background clears both.
+ * click on it, or P, pins it; a click on the background clears both.
  *
  * More of the query shapes the graph and the view: `dir=down`, `blocks=<n>`
  * separate chains, `waits=<n>` for a wait edge from one box in n,
@@ -28,9 +28,15 @@ import {
   type FlowIndexParts,
   type FlowLayout,
 } from "./flowIndex";
+import { blockLabelFor } from "./flowView";
 import { createLevelLayoutClient } from "./layout/levelLayoutClient";
 
 const DEFAULT_SIZE = { count: 2000, levels: 30 };
+/** A block header's room across the flow, in layout units. */
+const BLOCK_HEADER = 28;
+
+/** Block b's header text. */
+const chainHeader = (b: number) => `Chain ${b + 1}`;
 const MAX_BOXES = 200_000;
 
 /** "5000x40" as 5000 boxes over 40 levels; the default for anything else. */
@@ -176,9 +182,20 @@ export default function FlowBench(): ReactElement {
   useEffect(() => {
     const client = createLevelLayoutClient();
     const bench = benchGraph(count, levels, options);
+    // Every chain may be its own block: the widest header is the last one's.
+    const blockLabel = blockLabelFor(
+      [chainHeader(count)],
+      Number.parseFloat(
+        window.getComputedStyle(document.documentElement).fontSize,
+      ) || 16,
+    );
     setLaid({ state: "busy" });
     client
-      .layout(bench.graph, { direction, blockHeader: 28 }, { index: true })
+      .layout(
+        bench.graph,
+        { direction, blockHeader: BLOCK_HEADER, blockLabel },
+        { index: true },
+      )
       .then(({ result, ms, index, indexMs }) =>
         setLaid({
           state: "ready",
@@ -237,7 +254,7 @@ export default function FlowBench(): ReactElement {
       laid.state === "ready"
         ? Array.from(
             { length: laid.layout.blockStart.length - 1 },
-            (_, b) => `Chain ${b + 1}`,
+            (_, b) => chainHeader(b),
           )
         : [],
     [laid],
@@ -305,6 +322,11 @@ export default function FlowBench(): ReactElement {
               setSaid(`clicked ${id}`);
             }}
             onNodeDoubleClick={(id) => setSaid(`double click ${id}`)}
+            onNodePin={(id) => {
+              setSelected(id);
+              setPinned((p) => (p === id ? null : id));
+              setSaid(`pin ${id}`);
+            }}
             onBackgroundClick={() => {
               setSelected(null);
               setPinned(null);

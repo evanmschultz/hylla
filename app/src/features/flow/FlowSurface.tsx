@@ -50,6 +50,7 @@ import {
   type OverviewColors,
   type OverviewInput,
   selfLoops,
+  straightEnds,
   traceLoop,
   traceStraight,
 } from "./flowDraw";
@@ -126,6 +127,11 @@ export interface FlowSurfaceProps {
    */
   readonly onNodeClick: (id: string) => void;
   readonly onNodeDoubleClick: (id: string) => void;
+  /**
+   * The P key on the box that has the keys, else on the selected box: a way
+   * to pin that never depends on how fast two clicks come.
+   */
+  readonly onNodePin: (id: string) => void;
   readonly onBackgroundClick: () => void;
   /** The surface's accessible name. */
   readonly label: string;
@@ -228,7 +234,11 @@ function firstLevel(
   return start <= end ? { start, end } : undefined;
 }
 
-/** Keeps the theme's computed colours current while the surface is open. */
+/**
+ * Keeps the theme's computed colours current while the surface is open; its
+ * version moves whenever anything the canvas reads moves: a theme variable,
+ * the mode or the root's font size, all set on the root's style or class.
+ */
 function useThemeVars(): { vars: Record<string, string>; version: number } {
   const [state, setState] = useState({
     vars: {} as Record<string, string>,
@@ -241,7 +251,7 @@ function useThemeVars(): { vars: Record<string, string>; version: number } {
       const style = window.getComputedStyle(root);
       const read = (name: string) => style.getPropertyValue(name).trim();
       const mode = rootColorMode(root);
-      const signature = flowThemeSignature(read, mode);
+      const signature = flowThemeSignature(read, mode, style.fontSize);
       if (signature === last) return;
       last = signature;
       const vars = flowThemeVars(read, mode, canvasResolver() ?? undefined);
@@ -279,8 +289,8 @@ function readCanvasColors(host: HTMLElement): OverviewColors {
     wait: read("--flow-wait", "--terminal-ansi-yellow"),
     box: read("--muted-foreground", "--foreground"),
     card: read("--card", "--background"),
-    selected: read("--foreground", "--primary"),
-    pinned: read("--primary", "--foreground"),
+    selected: read("--flow-ring", "--foreground"),
+    pinned: read("--flow-pin", "--primary"),
     tone,
   };
 }
@@ -313,6 +323,7 @@ export function FlowSurface({
   pinned = null,
   onNodeClick,
   onNodeDoubleClick,
+  onNodePin,
   onBackgroundClick,
   label,
 }: FlowSurfaceProps): ReactElement {
@@ -347,6 +358,7 @@ export function FlowSurface({
     return map;
   }, [edges]);
   const loops = useMemo(() => selfLoops(index), [index]);
+  const straight = useMemo(() => straightEnds(index), [index]);
   const note = useMemo(() => edgeNotesText(edgeNotes(layout)), [layout]);
   const litEdgeList = useMemo(() => {
     const out: number[] = [];
@@ -366,10 +378,18 @@ export function FlowSurface({
   const viewRef = useRef(view);
   viewRef.current = view;
   const fitRef = useRef<{ index: FlowIndex; k: number } | null>(null);
-  const [focused, setFocused] = useState<number | null>(null);
-  // The box that had the keys when the canvas took over: the surface holds
-  // the keys meanwhile, and gives them back when the box is on the page again.
-  const parked = useRef<number | null>(null);
+  // The box that has the keys, with the index its number belongs to: a
+  // number from another layout names another box, so it counts as none.
+  const [focusedAt, setFocusedAt] = useState<{
+    box: number;
+    index: FlowIndex;
+  } | null>(null);
+  const focused =
+    focusedAt !== null && focusedAt.index === index ? focusedAt.box : null;
+  // The box that had the keys when the canvas took over, the same way: the
+  // surface holds the keys meanwhile, and gives them back when the box is on
+  // the page again, if it is still of this layout.
+  const parked = useRef<{ box: number; index: FlowIndex } | null>(null);
   // The camera with every move so far, ahead of the view until the next frame.
   const camRef = useRef<Camera | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -431,13 +451,6 @@ export function FlowSurface({
     }
     jumpTo(false);
   }, [index, size, jumpTo, layout]);
-
-  // A new layout drops the box that had the keys: its number means another box now.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: index is the trigger.
-  useEffect(() => {
-    parked.current = null;
-    setFocused(null);
-  }, [index]);
 
   const limits = zoomLimits(fitRef.current?.k ?? 1);
   // The camera moves in camRef at once and reaches the view once a frame;
@@ -615,7 +628,10 @@ export function FlowSurface({
         d = path.d;
       } else if (drawnStraight(route)) {
         const path = new SvgPath();
-        traceStraight(layout.points, run[0], run[1], path);
+        const ends = straight.get(e);
+        if (ends === undefined) {
+          traceStraight(layout.points, run[0], run[1], path);
+        } else traceStraight(ends, 0, ends.length / 2, path);
         d = path.d;
       } else if (whole !== null) {
         d = runPath(whole, 0, whole.length / 2, layout);
@@ -701,10 +717,15 @@ export function FlowSurface({
               <div
                 key={`h${b}`}
                 className="flow-block-header"
+                // Its words run along x, and stop at the label's reach:
+                // the room the layout keeps wait edges off.
                 style={{
                   left: layout.blockHeader[4 * b],
                   top: layout.blockHeader[4 * b + 1],
-                  width: layout.blockHeader[4 * b + 2],
+                  width: Math.min(
+                    layout.blockHeader[4 * b + 2],
+                    layout.blockLabel,
+                  ),
                   height: layout.blockHeader[4 * b + 3],
                 }}
               >
@@ -789,6 +810,7 @@ export function FlowSurface({
     edges,
     edgeIndex,
     loops,
+    straight,
     blockHeaders,
     lit,
     litEdges,
@@ -805,7 +827,8 @@ export function FlowSurface({
   // is newest when the frame comes.
   const drawRef = useRef<OverviewInput | null>(null);
   const drawFrame = useRef<number | null>(null);
-  // The colours and the rem, read from the style once per theme and size.
+  // The colours and the rem, read from the style once per theme version
+  // (which the root's font size moves too) and size.
   const paintRef = useRef<{
     key: string;
     colors: OverviewColors;
@@ -838,6 +861,7 @@ export function FlowSurface({
       selected,
       pinned,
       loops,
+      straight,
       cam: view.cam,
       width: size.w,
       height: size.h,
@@ -871,6 +895,7 @@ export function FlowSurface({
     selected,
     pinned,
     loops,
+    straight,
     theme.version,
     pixelRatio,
   ]);
@@ -883,19 +908,32 @@ export function FlowSurface({
     if (host === null) return;
     if (overview) {
       if (focused !== null && parked.current === null) {
-        parked.current = focused;
+        parked.current = { box: focused, index };
         host.focus({ preventScroll: true });
       }
       return;
     }
-    const box = parked.current;
-    if (box === null) return;
-    parked.current = null;
-    if (document.activeElement !== host) return;
-    host
-      .querySelector<HTMLElement>(`[data-flow-node="${box}"]`)
-      ?.focus({ preventScroll: true });
-  }, [overview, focused]);
+    const held = parked.current;
+    if (held === null) return;
+    if (
+      held.index !== index ||
+      held.box >= nodes.length ||
+      document.activeElement !== host
+    ) {
+      parked.current = null;
+      return;
+    }
+    const el = host.querySelector<HTMLElement>(
+      `[data-flow-node="${held.box}"]`,
+    );
+    if (el !== null) {
+      parked.current = null;
+      el.focus({ preventScroll: true });
+      return;
+    }
+    // Off the page: as the box with the keys it is drawn, then this runs again.
+    setFocusedAt({ box: held.box, index });
+  }, [overview, focused, index, nodes.length]);
   useEffect(
     () => () => {
       if (drawFrame.current !== null) cancelAnimationFrame(drawFrame.current);
@@ -974,16 +1012,30 @@ export function FlowSurface({
         const el = e.target.closest("[data-flow-node]");
         // The surface holding the keys for a box off the page keeps that box.
         if (el === null && parked.current !== null) return;
-        setFocused(
-          el === null ? null : Number(el.getAttribute("data-flow-node")),
+        setFocusedAt(
+          el === null
+            ? null
+            : { box: Number(el.getAttribute("data-flow-node")), index },
         );
       }}
       onBlur={(e) => {
         const next = e.relatedTarget;
-        if (!(next instanceof Node && e.currentTarget.contains(next))) {
+        if (next instanceof Node && e.currentTarget.contains(next)) return;
+        const drop = () => {
           parked.current = null;
-          setFocused(null);
+          setFocusedAt(null);
+        };
+        if (next instanceof Node) {
+          drop();
+          return;
         }
+        // No target: the keys left the window, or their box left the page
+        // and the surface takes them. Once this turn's work is done, the
+        // keys still in the surface are kept.
+        const host = e.currentTarget;
+        queueMicrotask(() => {
+          if (!host.contains(document.activeElement)) drop();
+        });
       }}
       onKeyDown={(e) => {
         // A chord belongs to the app or the system, never to the pan.
@@ -1004,6 +1056,20 @@ export function FlowSurface({
                 : nodes[Number(el.getAttribute("data-flow-node"))]?.id;
             if (id === undefined) return;
             onNodeDoubleClick(id);
+            break;
+          }
+          case "p":
+          case "P": {
+            const el =
+              e.target instanceof Element
+                ? e.target.closest("[data-flow-node]")
+                : null;
+            const id =
+              el === null
+                ? (selected ?? undefined)
+                : nodes[Number(el.getAttribute("data-flow-node"))]?.id;
+            if (id === undefined) return;
+            onNodePin(id);
             break;
           }
           case "ArrowLeft":
@@ -1101,7 +1167,9 @@ export function FlowSurface({
         Arrow keys pan, plus and minus zoom, 0 fits the whole flow, and Home
         goes back to its start.
         {overview ? " Zoomed far out: zoom in to reach the boxes." : ""}
-        {" Enter opens the box that has the keys."}
+        {
+          " Enter opens the box that has the keys; P pins it, or the selected box."
+        }
       </p>
       <p className="flow-note" role="status">
         {note}

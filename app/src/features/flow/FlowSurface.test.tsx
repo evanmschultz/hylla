@@ -20,6 +20,7 @@ import {
 } from "vitest";
 import { benchGraph } from "./benchGraph";
 import { FlowSurface, type FlowSurfaceProps } from "./FlowSurface";
+import { blockLabelFor } from "./flowView";
 import { EdgeRoute, levelLayout } from "./layout/levelLayout";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -97,6 +98,7 @@ function setup(
   const calls = {
     onNodeClick: vi.fn(),
     onNodeDoubleClick: vi.fn(),
+    onNodePin: vi.fn(),
     onBackgroundClick: vi.fn(),
   };
   const view = render(
@@ -118,6 +120,39 @@ function setup(
     </div>,
   );
   return { bench, layout, calls, view };
+}
+
+/** True when the segment p-q enters the box's interior, shrunk by eps (Liang-Barsky). */
+function segmentEnters(
+  p: [number, number],
+  q: [number, number],
+  b: { x0: number; y0: number; x1: number; y1: number },
+  eps = 0.01,
+): boolean {
+  const [x0, y0, x1, y1] = [b.x0 + eps, b.y0 + eps, b.x1 - eps, b.y1 - eps];
+  const dx = q[0] - p[0];
+  const dy = q[1] - p[1];
+  let lo = 0;
+  let hi = 1;
+  const clip = (den: number, num: number) => {
+    if (den === 0) return num >= 0;
+    const t = num / den;
+    if (den < 0) {
+      if (t > hi) return false;
+      if (t > lo) lo = t;
+    } else {
+      if (t < lo) return false;
+      if (t < hi) hi = t;
+    }
+    return true;
+  };
+  return (
+    clip(-dx, p[0] - x0) &&
+    clip(dx, x1 - p[0]) &&
+    clip(-dy, p[1] - y0) &&
+    clip(dy, y1 - p[1]) &&
+    lo < hi
+  );
 }
 
 /** The numbers of a path's commands, as [x, y] pairs. */
@@ -344,7 +379,7 @@ describe("FlowSurface", () => {
     }
     expect(world()).toBe(before);
   });
-  it("clips its overflow, so a box that has the keys past the edge never scrolls it", () => {
+  it("clips its overflow, so a box that has the keys past the edge never scrolls it", async () => {
     const rule = /\.flow-surface\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
     expect(rule).toMatch(/overflow:\s*clip/);
     expect(rule).not.toMatch(/overflow:\s*(hidden|auto|scroll)/);
@@ -363,8 +398,9 @@ describe("FlowSurface", () => {
     expect(kept).not.toBeNull();
     expect(surface.scrollLeft).toBe(0);
     expect(surface.scrollTop).toBe(0);
-    // Once the keys leave the surface, the box is no longer kept.
-    fireEvent.blur(box, { relatedTarget: null });
+    // Once the keys leave the surface, to nothing, the box is no longer kept.
+    await act(async () => box.blur());
+    expect(document.activeElement).toBe(document.body);
     fireEvent.keyDown(surface, { key: "ArrowRight" });
     expect(
       view.container.querySelector(`[data-flow-node="${node}"]`),
@@ -405,6 +441,64 @@ describe("FlowSurface", () => {
     expect(document.activeElement?.getAttribute("data-flow-node")).toBe(node);
   });
 
+  it("gives the keys to no box of a new layout that comes as the boxes return", () => {
+    const { view, calls } = setup({}, { count: 3000, levels: 30 });
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = view.container.querySelector<HTMLElement>("button.flow-box");
+    if (box === null) throw new Error("no box");
+    const node = Number(box.getAttribute("data-flow-node"));
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "0" });
+    expect(document.activeElement).toBe(surface);
+    // Boxes big enough to read even at the old layout's fitted zoom: the
+    // boxes come back in the same commit as the new layout.
+    const count = node + 3;
+    const nodes = Array.from({ length: count }, (_, i) => ({
+      id: `big${i}`,
+      title: `Big ${i}`,
+    }));
+    const layout = levelLayout(
+      nodes.map((n) => ({ id: n.id, width: 4000, height: 1200 })),
+      [],
+    );
+    view.rerender(
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowSurface
+          layout={layout}
+          boxWidth={new Float64Array(count).fill(4000)}
+          boxHeight={new Float64Array(count).fill(1200)}
+          nodes={nodes}
+          edges={[]}
+          label="Board flow"
+          {...calls}
+        />
+      </div>,
+    );
+    expect(view.container.querySelector("canvas.flow-overview")).toBeNull();
+    // The old box's number names another box now: the surface keeps the keys.
+    expect(document.activeElement).toBe(surface);
+  });
+
+  it("gives the keys back to the box when the canvas takes over, though the box is blurred as it leaves", async () => {
+    // jsdom blurs nothing when an element leaves the page; WebKit may, with
+    // no target. This fires that blur by hand as the box leaves, so it checks
+    // the surface's answer to it. Whether WebKit fires it is not proven here.
+    const { view } = setup({}, { count: 3000, levels: 30 });
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const box = view.container.querySelector<HTMLElement>("button.flow-box");
+    if (box === null) throw new Error("no box");
+    const node = box.getAttribute("data-flow-node");
+    act(() => box.focus());
+    await act(async () => {
+      fireEvent.blur(box, { relatedTarget: null });
+      fireEvent.keyDown(box, { key: "0" });
+    });
+    expect(view.container.querySelector("canvas.flow-overview")).not.toBeNull();
+    expect(document.activeElement).toBe(surface);
+    fireEvent.keyDown(surface, { key: "Home" });
+    expect(document.activeElement?.getAttribute("data-flow-node")).toBe(node);
+  });
+
   it("reads the canvas's colours once per theme and size, not on every frame", () => {
     setup({}, { count: 3000, levels: 30 });
     const surface = screen.getByRole("region", { name: "Board flow" });
@@ -419,6 +513,66 @@ describe("FlowSurface", () => {
       expect(read).not.toHaveBeenCalled();
     } finally {
       read.mockRestore();
+    }
+  });
+
+  it("draws a changed primary colour and a changed root font size on the next frame", async () => {
+    // The canvas's own context records each ring it strokes.
+    const strokes: { color: unknown; width: number }[] = [];
+    const ctx = {
+      strokeStyle: "" as unknown,
+      fillStyle: "" as unknown,
+      globalAlpha: 1,
+      lineWidth: 1,
+      setTransform() {},
+      clearRect() {},
+      beginPath() {},
+      rect() {},
+      fill() {},
+      setLineDash() {},
+      moveTo() {},
+      lineTo() {},
+      bezierCurveTo() {},
+      stroke() {
+        strokes.push({ color: ctx.strokeStyle, width: ctx.lineWidth });
+      },
+    };
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      return this.classList.contains("flow-overview") ? ctx : null;
+    } as never;
+    const root = document.documentElement;
+    root.style.setProperty("--background", "rgb(255, 255, 255)");
+    root.style.setProperty("--primary", "rgb(20, 40, 200)");
+    root.style.fontSize = "16px";
+    try {
+      setup({ selected: "n5", pinned: "n7" }, { count: 3000, levels: 30 });
+      const surface = screen.getByRole("region", { name: "Board flow" });
+      fireEvent.keyDown(surface, { key: "0" });
+      runFrames();
+      /** The pinned box's outer ring in the last frame: the last stroke. */
+      const outer = () => strokes[strokes.length - 1];
+      const before = outer();
+      // The theme's primary, already 3:1 from the white canvas, unchanged.
+      expect(before.color).toBe("#1428c8");
+      await act(async () => {
+        root.style.setProperty("--primary", "rgb(200, 30, 30)");
+      });
+      fireEvent.keyDown(surface, { key: "ArrowLeft" });
+      runFrames();
+      expect(outer().color).toBe("#c81e1e");
+      expect(outer().width).toBeCloseTo(before.width, 9);
+      await act(async () => {
+        root.style.fontSize = "32px";
+      });
+      fireEvent.keyDown(surface, { key: "ArrowLeft" });
+      runFrames();
+      // A ring is an eighth of a rem: twice the rem, twice the ring.
+      expect(outer().width).toBeCloseTo(2 * before.width, 9);
+    } finally {
+      root.style.removeProperty("--background");
+      root.style.removeProperty("--primary");
+      root.style.fontSize = "";
+      HTMLCanvasElement.prototype.getContext = (() => null) as never;
     }
   });
 
@@ -558,6 +712,29 @@ describe("FlowSurface", () => {
     expect(calls.onNodeClick).not.toHaveBeenCalled();
   });
 
+  it("pins the box that has the keys on P, else the selected box, and leaves P with a chord", () => {
+    const { bench, calls } = setup({ selected: "n2" });
+    const box = screen.getAllByRole("button", {
+      name: bench.nodes[3].title,
+    })[0];
+    const id = bench.nodes[Number(box.getAttribute("data-flow-node"))].id;
+    fireEvent.keyDown(box, { key: "p" });
+    expect(calls.onNodePin).toHaveBeenLastCalledWith(id);
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(surface, { key: "P" });
+    expect(calls.onNodePin).toHaveBeenLastCalledWith("n2");
+    expect(fireEvent.keyDown(surface, { key: "p", metaKey: true })).toBe(true);
+    expect(calls.onNodePin).toHaveBeenCalledTimes(2);
+    expect(calls.onNodeClick).not.toHaveBeenCalled();
+  });
+
+  it("pins nothing on P with no box that has the keys and none selected", () => {
+    const { calls } = setup();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    expect(fireEvent.keyDown(surface, { key: "p" })).toBe(true);
+    expect(calls.onNodePin).not.toHaveBeenCalled();
+  });
+
   it("tells a screen reader which box is selected and which is pinned", () => {
     const { bench, view } = setup({ selected: "n0", pinned: "n4" });
     const box = (id: string) =>
@@ -621,6 +798,115 @@ describe("FlowSurface", () => {
     fireEvent.keyDown(surface, { key: "ArrowLeft" });
     expect(screen.getByRole("status")).toBe(status);
     expect(status.textContent).toBe("3 edges drawn straight; 1 not drawn");
+  });
+
+  it("cuts a long header label where the layout keeps wait edges off it, so none crosses its words", () => {
+    const bench = benchGraph(120, 3, { blocks: 4, waitEvery: 2 });
+    const title =
+      "Where a project lives, and which file on the disk holds it";
+    expect(Array.from(title)).toHaveLength(58);
+    const headers = Array.from({ length: 64 }, (_, b) => `${title} ${b}`);
+    const blockLabel = blockLabelFor(headers, 16);
+    const layout = levelLayout(bench.graph, { blockHeader: 28, blockLabel });
+    expect(layout.blockLabel).toBe(blockLabel);
+    const { view } = setup({
+      layout,
+      boxWidth: bench.width,
+      boxHeight: bench.height,
+      nodes: bench.nodes,
+      edges: bench.edges,
+      blockHeaders: headers,
+    });
+    // Zoomed out as far as header words are drawn, so every header is.
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    fireEvent.keyDown(surface, { key: "Home" });
+    fireEvent.keyDown(surface, { key: "-" });
+    const drawn = [
+      ...view.container.querySelectorAll<HTMLElement>(".flow-block-header"),
+    ];
+    expect(drawn.length).toBe(
+      view.container.querySelectorAll(".flow-block").length,
+    );
+    expect(drawn.length).toBeGreaterThan(1);
+    const px = (v: string) => Number.parseFloat(v);
+    for (const header of drawn) {
+      // Its words, whole, for a screen reader; its box no longer than the reach.
+      expect(header.textContent).toMatch(new RegExp(`^${title} \\d+$`));
+      expect(px(header.style.width)).toBeLessThanOrEqual(blockLabel);
+      const box = {
+        x0: px(header.style.left),
+        y0: px(header.style.top),
+        x1: px(header.style.left) + px(header.style.width),
+        y1: px(header.style.top) + px(header.style.height),
+      };
+      layout.route.forEach((route, k) => {
+        if (route !== EdgeRoute.wait) return;
+        for (
+          let p = layout.pointStart[k];
+          p + 1 < layout.pointStart[k + 1];
+          p += 1
+        ) {
+          const a: [number, number] = [
+            layout.points[2 * p],
+            layout.points[2 * p + 1],
+          ];
+          const b: [number, number] = [
+            layout.points[2 * p + 2],
+            layout.points[2 * p + 3],
+          ];
+          expect(segmentEnters(a, b, box), `wait edge ${k}`).toBe(false);
+        }
+      });
+    }
+    // The words past the reach end in an ellipsis, on one line.
+    const rule =
+      /\.flow-block-header > span\s*\{([^}]*)\}/.exec(flowCss)?.[1] ?? "";
+    expect(rule).toMatch(/text-overflow:\s*ellipsis/);
+    expect(rule).toMatch(/min-width:\s*0/);
+  });
+
+  it("ends an edge drawn straight on its boxes' borders, so its arrowhead shows", () => {
+    const nodes = ["a", "b", "c"].map((id) => ({ id, title: id }));
+    const layout = levelLayout(
+      nodes.map((n) => ({ id: n.id, width: 100, height: 40 })),
+      [
+        { id: "ab", upper: "a", lower: "b", kind: "level" },
+        { id: "bc", upper: "b", lower: "c", kind: "level" },
+        { id: "ca", upper: "c", lower: "a", kind: "wait" },
+      ],
+      { levelGap: 0 },
+    );
+    expect(layout.route[2]).toBe(EdgeRoute.waitDirect);
+    const { view } = setup({
+      layout,
+      boxWidth: [100, 100, 100],
+      boxHeight: [40, 40, 40],
+      nodes,
+      edges: [
+        { id: "ab", kind: "level" },
+        { id: "bc", kind: "level" },
+        { id: "ca", kind: "wait" },
+      ],
+    });
+    const path = view.container.querySelector("path.flow-line--straight");
+    const [start, end] = pairs(path?.getAttribute("d") ?? "");
+    // On the border, within a tenth of the path's rounding: never the centre,
+    // which the box drawn over it would hide.
+    const onBorder = ([x, y]: [number, number], i: number) => {
+      const x0 = layout.x[i];
+      const y0 = layout.y[i];
+      const near = (a: number, b: number) => Math.abs(a - b) <= 0.051;
+      const inside = (v: number, lo: number, hi: number) =>
+        v >= lo - 0.051 && v <= hi + 0.051;
+      return (
+        inside(x, x0, x0 + 100) &&
+        inside(y, y0, y0 + 40) &&
+        (near(x, x0) || near(x, x0 + 100) || near(y, y0) || near(y, y0 + 40))
+      );
+    };
+    expect(onBorder(start, 2)).toBe(true);
+    expect(onBorder(end, 0)).toBe(true);
+    expect(path?.getAttribute("marker-end")).toMatch(/url\(#/);
   });
 
   it("says nothing when every edge is routed", () => {

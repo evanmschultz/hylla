@@ -136,7 +136,10 @@
   pointer-events: none;
 }
 
+/* A label stops at the reach the layout keeps wait edges off: past it, its
+   words end in an ellipsis. Its whole text stays in the page for a reader. */
 .flow-block-header > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -189,15 +192,22 @@
   border: 0.125rem solid var(--primary);
 }
 
+/* The selected box: one ring in the text colour. The pinned box: that ring
+   and a primary one outside it, so it shows on a lit box too. Both ring
+   colours stand 3:1 from the canvas (flowColors.ts). */
 .flow-box[data-selected] {
   border: 0.125rem solid var(--primary);
   box-shadow:
     0 0 0 0.125rem var(--background),
-    0 0 0 0.25rem var(--foreground);
+    0 0 0 0.25rem var(--flow-ring, var(--foreground));
 }
 
 .flow-box[data-pinned] {
   border: 0.1875rem solid var(--primary);
+  box-shadow:
+    0 0 0 0.125rem var(--background),
+    0 0 0 0.25rem var(--flow-ring, var(--foreground)),
+    0 0 0 0.375rem var(--flow-pin, var(--primary));
 }
 
 /* A dimmed box can still be clicked, so its words stay at full strength in
