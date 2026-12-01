@@ -26,8 +26,8 @@ pub mod shortest_path;
 pub mod stats;
 
 pub use board::{
-    Board, BoardBounds, BoardEdge, BoardItem, BoardReads, ContentsLevel, LeftOut, RELATED_LABELS,
-    RelatedItem, board,
+    BOARD_USE_VERBS, Board, BoardBounds, BoardEdge, BoardItem, BoardReads, ContentsLevel, LeftOut,
+    RELATED_LABELS, RelatedItem, board,
 };
 pub use communities::{Communities, Community, communities};
 pub use community_projection::{

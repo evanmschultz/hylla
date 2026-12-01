@@ -204,6 +204,7 @@ fn edge(from: &WorkNode, to: &WorkNode, kind: CardEdgeKind) -> CardEdge {
         from: from.id.clone(),
         to: to.id.clone(),
         kind,
+        entry: None,
     }
 }
 
@@ -813,4 +814,98 @@ async fn card_graph_a_card_row_that_cannot_be_read_is_counted_not_shown() {
     let shown = format!("{graph:?}");
     assert!(!shown.contains(f.linked.id.as_str()), "{shown}");
     assert!(!shown.contains("not a card"), "{shown}");
+}
+
+/// Writes a comment on `card` that links `to`, or links nothing.
+async fn note_on(work: &WorkGraph, key: &str, card: &WorkNode, to: Option<&NodeId>) -> WorkNode {
+    let mut links = vec![(WorkEdgeKind::On, card.id.clone())];
+    links.extend(to.map(|to| (WorkEdgeKind::RefersTo, to.clone())));
+    work.create_entry(comment(key), &links, EntryMeta::default())
+        .await
+        .expect("a comment")
+}
+
+/// A comment on another card that links a comment on the focus is a link to
+/// the focus, and its edge names the focus's comment. One on a card the reader
+/// may not see is counted, never named.
+#[tokio::test]
+async fn card_graph_a_link_to_a_comment_on_the_focus_is_a_link_to_the_focus() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let note = note_on(&work, "plan-note", &f.plan, None).await;
+    let talker = card(&work, "talker", "ready", &[], None).await;
+    let secret = card(&work, "secret", "vault", &[], None).await;
+    note_on(&work, "talker-note", &talker, Some(&note.id)).await;
+    let before = graph(&work, &f.plan, &agent(), 50).await;
+    note_on(&work, "secret-note", &secret, Some(&note.id)).await;
+    let graph = graph(&work, &f.plan, &agent(), 50).await;
+
+    assert!(keys(&graph).contains(&"talker"), "{:?}", keys(&graph));
+    assert!(
+        graph.edges.contains(&CardEdge {
+            entry: Some(note.id.clone()),
+            ..edge(&talker, &f.plan, CardEdgeKind::Link)
+        }),
+        "{:?}",
+        graph.edges
+    );
+    assert!(!keys(&graph).contains(&"secret"), "{:?}", keys(&graph));
+    assert_eq!(
+        graph.left_out.not_shown,
+        before.left_out.not_shown + 1,
+        "{:?}",
+        graph.left_out
+    );
+    let shown = format!("{graph:?}");
+    assert!(!shown.contains(secret.id.as_str()), "{shown}");
+    assert!(!graph.left_out.ties_unread, "{:?}", graph.left_out);
+}
+
+/// The links into the focus's comments are read out of `max_ties` with the
+/// rest: the plan's six ties, its comment's `on` row and two links into the
+/// comment fill nine rows exactly, and one row fewer leaves a link unread.
+#[tokio::test]
+async fn card_graph_links_into_the_focus_comments_keep_to_the_tie_bound() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let note = note_on(&work, "plan-note", &f.plan, None).await;
+    let talker = card(&work, "talker", "ready", &[], None).await;
+    let other = card(&work, "other", "ready", &[], None).await;
+    note_on(&work, "talker-note", &talker, Some(&note.id)).await;
+    note_on(&work, "other-note", &other, Some(&note.id)).await;
+    let at = work.high_water().await.expect("pin");
+    let read = |ties: u32| {
+        let work = &work;
+        let focus = f.plan.id.clone();
+        async move {
+            work.card_graph_at(
+                &focus,
+                at,
+                &agent(),
+                &BoardNames::default(),
+                &CardGraphBounds {
+                    max_ties: NonZeroU32::new(ties).unwrap(),
+                    ..bounds(50)
+                },
+            )
+            .await
+            .expect("card graph")
+            .expect("seen")
+        }
+    };
+
+    let exact = read(9).await;
+    assert!(!exact.left_out.ties_unread, "{:?}", exact.left_out);
+    assert!(keys(&exact).contains(&"talker"), "{:?}", keys(&exact));
+    assert!(keys(&exact).contains(&"other"), "{:?}", keys(&exact));
+
+    let short = read(8).await;
+    assert!(short.left_out.ties_unread, "{:?}", short.left_out);
+    let linkers = keys(&short)
+        .into_iter()
+        .filter(|key| ["talker", "other"].contains(key))
+        .count();
+    assert_eq!(linkers, 1, "{:?}", keys(&short));
 }

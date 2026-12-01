@@ -7,9 +7,11 @@
 //! lets it decide a card's level or column.
 //!
 //! The read is bounded. It reads the focus's own ties, then the links the
-//! thread entries on the focus make, up to `max_ties` rows in all, and its
-//! duties. It reads the rows of the cards those reach in one batch, and shows
-//! the ones the reader may see, up to `max_cards`. Then it reads the ties out
+//! thread entries on the focus make, then the links into those entries, up to
+//! `max_ties` rows in all, and its duties. A link from another card to an
+//! entry on the focus is a link to the focus, and its edge names the entry.
+//! It reads the rows of the cards those reach in one batch, and shows the
+//! ones the reader may see, up to `max_cards`. Then it reads the ties out
 //! of the shown cards and the links their entries make, up to `max_ties` rows
 //! again, and their duties in one batch. The cards of the entries met on the
 //! way are read in one batch per stage. Each cut is counted in
@@ -49,7 +51,8 @@ pub struct CardGraphBounds {
     /// around the focus half goes to the rows out of it and half to the rows
     /// into it, what one leaves unused going to the other. What is left goes
     /// to the links the thread entries on those cards make: the entries' `on`
-    /// rows, the answers to the questions among them, and their link rows.
+    /// rows, the answers to the questions among them, and their link rows;
+    /// around the focus, then the link rows into its entries.
     pub max_ties: NonZeroU32,
 }
 
@@ -74,6 +77,10 @@ pub struct CardEdge {
     pub to: NodeId,
     /// What the edge means.
     pub kind: CardEdgeKind,
+    /// The thread entry on the focus that a link from another card names,
+    /// when it names one of the focus's entries rather than the card.
+    /// `None` for every other edge.
+    pub entry: Option<NodeId>,
 }
 
 /// One card of the graph.
@@ -130,7 +137,8 @@ pub struct CardGraph {
     /// parent, its sub-cards, the cards it links, the cards that link it and
     /// the cards it waits on.
     pub cards: Vec<GraphCard>,
-    /// The edges between those cards, by kind, then `from`, then `to`.
+    /// The edges between those cards, by kind, then `from`, then `to`, then
+    /// `entry`.
     pub edges: Vec<CardEdge>,
     /// Whether the cards that wait on the focus were read.
     pub waits_on_focus: WaitsOnFocus,
@@ -140,6 +148,10 @@ pub struct CardGraph {
 
 /// The tie kinds a card graph draws.
 const TIES: [WorkEdgeKind; 2] = [WorkEdgeKind::ChildOf, WorkEdgeKind::RefersTo];
+
+/// One edge as the read gathers it: kind, `from`, `to` and the entry on the
+/// focus a link into it names.
+type Around = (CardEdgeKind, NodeId, NodeId, Option<NodeId>);
 
 /// A tie read whose next row can be looked at before it is taken.
 type Ties<'a> = Peekable<BoxStream<'a, Result<Edge, StorageError>>>;
@@ -179,10 +191,27 @@ impl WorkGraph {
 
         let mut budget = max_ties;
         let (out, into, ties_whole) = self.ties_around(focus, &mut budget, at).await?;
-        let (focus_links, links_whole) = self
+        let (focus_links, focus_entries, links_whole) = self
             .entry_links(std::slice::from_ref(focus), &mut budget, at)
             .await?;
-        left_out.ties_unread = !(ties_whole && links_whole);
+        // A link into an entry on the focus is read only once every entry
+        // was found, or the rows taken would say nothing of what is missing.
+        let mut into_entries = Vec::new();
+        let entries_whole = if links_whole && !focus_entries.is_empty() {
+            self.take_into(
+                &focus_entries,
+                true,
+                WorkEdgeKind::RefersTo,
+                &mut budget,
+                &mut into_entries,
+                at,
+            )
+            .await?
+        } else {
+            links_whole
+        };
+        into_entries.retain(|e| is(e, WorkEdgeKind::RefersTo));
+        left_out.ties_unread = !(ties_whole && entries_whole);
         let focus_duties = self
             .card_duties_of_at(std::slice::from_ref(focus), at, sight, names)
             .await?
@@ -193,19 +222,24 @@ impl WorkGraph {
             .map(|e| e.to.clone())
             .chain(into.iter().map(|e| e.from.clone()))
             .chain(focus_links.iter().map(|(_, e)| e.to.clone()))
+            .chain(into_entries.iter().map(|e| e.from.clone()))
             .chain(entry_blockers(&focus_duties))
             .collect();
         let entry_cards = self.entry_cards_at(&ends, at).await?;
         let focus_waits = waits_of(&focus_duties, &entry_cards, &mut left_out);
 
         // Each tie around the focus, its far end taken to the card it is or
-        // sits on, in the order a view lists them.
-        let mut around: Vec<(CardEdgeKind, NodeId, NodeId)> = Vec::new();
+        // sits on, in the order a view lists them, with the entry on the
+        // focus a link into it names.
+        let mut around: Vec<Around> = Vec::new();
         let mut gone: BTreeSet<NodeId> = BTreeSet::new();
         let mut place =
-            |kind: CardEdgeKind, end: &NodeId, outward: bool| match far(end, &entry_cards) {
-                Far::Card(other) if outward => around.push((kind, focus.clone(), other)),
-                Far::Card(other) => around.push((kind, other, focus.clone())),
+            |kind: CardEdgeKind, end: &NodeId, outward: bool, entry: Option<&NodeId>| match far(
+                end,
+                &entry_cards,
+            ) {
+                Far::Card(other) if outward => around.push((kind, focus.clone(), other, None)),
+                Far::Card(other) => around.push((kind, other, focus.clone(), entry.cloned())),
                 Far::Gone => {
                     gone.insert(end.clone());
                 }
@@ -214,26 +248,29 @@ impl WorkGraph {
         for kind in TIES {
             let edge_kind = edge_kind(kind);
             for edge in out.iter().filter(|e| is(e, kind)) {
-                place(edge_kind, &edge.to, true);
+                place(edge_kind, &edge.to, true, None);
             }
             for edge in into.iter().filter(|e| is(e, kind)) {
-                place(edge_kind, &edge.from, false);
+                place(edge_kind, &edge.from, false, None);
             }
         }
         for (_, edge) in &focus_links {
-            place(CardEdgeKind::Link, &edge.to, true);
+            place(CardEdgeKind::Link, &edge.to, true, None);
+        }
+        for edge in &into_entries {
+            place(CardEdgeKind::Link, &edge.from, false, Some(&edge.to));
         }
         left_out.not_shown += gone.len();
         around.extend(
             focus_waits
                 .iter()
-                .map(|on| (CardEdgeKind::Wait, focus.clone(), on.clone())),
+                .map(|on| (CardEdgeKind::Wait, focus.clone(), on.clone(), None)),
         );
         // A tie of the focus to itself, through one of its own entries or
         // duties, draws nothing.
-        around.retain(|(_, from, to)| from != to);
+        around.retain(|(_, from, to, _)| from != to);
         let mut candidates: Vec<NodeId> = Vec::new();
-        for (_, from, to) in &around {
+        for (_, from, to, _) in &around {
             let other = if from == focus { to } else { from };
             if !candidates.contains(other) {
                 candidates.push(other.clone());
@@ -260,9 +297,9 @@ impl WorkGraph {
         }
         let shown: HashSet<&NodeId> = cards.iter().map(|c| &c.id).collect();
 
-        let mut edges: BTreeSet<(CardEdgeKind, NodeId, NodeId)> = around
+        let mut edges: BTreeSet<Around> = around
             .into_iter()
-            .filter(|(_, from, to)| shown.contains(from) && shown.contains(to))
+            .filter(|(_, from, to, _)| shown.contains(from) && shown.contains(to))
             .collect();
         let mut budget = max_ties;
         let mut tie_edges = Vec::new();
@@ -270,7 +307,7 @@ impl WorkGraph {
         let ties_whole = take(&mut among, budget, &mut tie_edges).await?;
         drop(among);
         budget -= tie_edges.len();
-        let (links, links_whole) = self.entry_links(&seen, &mut budget, at).await?;
+        let (links, _, links_whole) = self.entry_links(&seen, &mut budget, at).await?;
         left_out.ties_unread |= !(ties_whole && links_whole);
         let duties = self.card_duties_of_at(&seen, at, sight, names).await?;
         let ends: Vec<NodeId> = tie_edges
@@ -300,7 +337,7 @@ impl WorkGraph {
                 continue;
             };
             if to != from && shown.contains(&to) {
-                edges.insert((kind, from, to));
+                edges.insert((kind, from, to, None));
             }
         }
         for (id, duties) in seen.iter().zip(duties) {
@@ -309,7 +346,7 @@ impl WorkGraph {
                     continue;
                 }
                 if shown.contains(&on) {
-                    edges.insert((CardEdgeKind::Wait, id.clone(), on));
+                    edges.insert((CardEdgeKind::Wait, id.clone(), on, None));
                 } else {
                     left_out.waits_elsewhere += 1;
                 }
@@ -321,7 +358,12 @@ impl WorkGraph {
             .count();
         let edges = edges
             .into_iter()
-            .map(|(kind, from, to)| CardEdge { from, to, kind })
+            .map(|(kind, from, to, entry)| CardEdge {
+                from,
+                to,
+                kind,
+                entry,
+            })
             .collect();
         Ok(Some(CardGraph {
             cards,
@@ -376,21 +418,30 @@ impl WorkGraph {
             .edges_by_ids_at(&self.scope, ids, false, &tie_kinds(), at)
     }
 
-    /// The links the thread entries on `cards` make at `at`, each as the card
-    /// the entry sits on and the entry's link row. Links are stored on the
-    /// entry that makes them, so it reads the entries' `on` rows into the
-    /// cards, then the answers to the questions among them, then the entries'
-    /// link rows, each a seek on the ids it names, all out of `budget`, which
-    /// it lowers by the rows taken. The flag is `true` when every read ended
-    /// within it.
+    /// The links the thread entries on `cards` make at `at`, and those
+    /// entries.
+    ///
+    /// Each link is the card its entry sits on and the entry's link row, in
+    /// entry id order, then linked id order. The entries are every thread
+    /// entry whose `on` row was read and, when that read ended within the
+    /// bound, the answers to the questions among them, in id order.
+    ///
+    /// Links are stored on the entry that makes them, so it reads the
+    /// entries' `on` rows into the cards, then the answers to the questions
+    /// among them, then the entries' link rows, each a seek on the ids it
+    /// names. All three take at most `budget` rows together, and `budget` is
+    /// lowered by the rows taken. When the `on` or answer read stops at the
+    /// bound, the reads after it are skipped and the links are empty; when
+    /// the link read stops, the links are the rows it took. The flag is
+    /// `true` when every read ran and ended within the bound.
     async fn entry_links(
         &self,
         cards: &[NodeId],
         budget: &mut usize,
         at: Snapshot,
-    ) -> Result<(Vec<(NodeId, Edge)>, bool), WorkError> {
+    ) -> Result<(Vec<(NodeId, Edge)>, Vec<NodeId>, bool), WorkError> {
         if cards.is_empty() {
-            return Ok((Vec::new(), true));
+            return Ok((Vec::new(), Vec::new(), true));
         }
         let mut rows = Vec::new();
         let mut whole = self
@@ -447,7 +498,7 @@ impl WorkGraph {
             .into_iter()
             .filter_map(|edge| card_of.get(&edge.from).cloned().map(|card| (card, edge)))
             .collect();
-        Ok((links, whole))
+        Ok((links, entries, whole))
     }
 
     /// Takes at most `budget` rows of `kind` into (`incoming`) or out of
