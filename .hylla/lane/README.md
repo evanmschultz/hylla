@@ -213,7 +213,7 @@ Nobody commits on `main` or in the main checkout.
   the builder committed a fix while R's run was going) and the lane's branch has any open pull
   request (right after a push GitHub may still show an older head on it), `--hosted` with neither
   flag asks R's hosted proof once, with no wait. A proof that passes or
-  has no verdict yet (no run, or its gate check queued or running) means R's run may still land, and
+  has no verdict yet (no run, its gate check queued or running, or its run still in flight) means R's run may still land, and
   a push would cancel it: nothing is pushed and the landing exits 77 with `the lane's head L holds
   commits newer than the pushed head R, whose hosted gate passed` (or `has no verdict yet
   (<state>)`) `; nothing was pushed: lane land --hosted --pushed-head lands the pushed head as it is
