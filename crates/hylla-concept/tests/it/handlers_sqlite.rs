@@ -2044,7 +2044,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     .await;
     assert_eq!(concept_nodes.len(), 1, "exactly one physical concept node");
 
-    // BC1: the concept node lands at a COMMITTED-band
+    // The concept node lands at a COMMITTED-band
     // `version_start` (`% SCALE == 0`, `is_working() == false`), never a raw
     // band-0 working-looking value a GDD/reconcile residue sweep could destroy.
     let concept_vstart = concept_nodes[0]
@@ -2132,7 +2132,7 @@ async fn resubmitting_the_same_concept_is_idempotent() {
     );
 }
 
-/// E6 durable summary home: a submitted concept persists its grounded
+/// Durable summary home: a submitted concept persists its grounded
 /// summary into the concept node's `NodeCore.content`, and a re-read returns
 /// that REAL prose (never `SmolStr::default()`). A second, cross-artifact
 /// submission of the same slug with a DIFFERENT summary converges and PRESERVES
@@ -2964,7 +2964,7 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
     );
     assert_eq!(edge.confidence_tier, ConfidenceTier::Inferred);
 
-    // BC1: the analogy edge lands at a COMMITTED-band
+    // The analogy edge lands at a COMMITTED-band
     // `version_start`, never a raw band-0 working-looking value.
     let edge_vstart = edge.version.version_start;
     assert_eq!(
