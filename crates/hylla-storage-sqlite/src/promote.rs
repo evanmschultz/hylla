@@ -688,7 +688,7 @@ mod tests {
             .promote_working(PromoteWorking {
                 artifact: a.clone(),
                 band: 2,
-                version: Some(ReleaseStamp::semver_bitpack(42)),
+                version: Some(ReleaseStamp::semver_decimal(42)),
                 label: Some("v1.2.3".into()),
                 git_hash: Some("deadbeef".into()),
             })
@@ -719,7 +719,7 @@ mod tests {
         assert_eq!(rows[0].snapshot, Snapshot::committed(3).unwrap());
         assert_eq!(
             rows[0].version,
-            Some(ReleaseStamp::semver_bitpack(42)),
+            Some(ReleaseStamp::semver_decimal(42)),
             "promote stamped the scheme-bearing release value"
         );
 
@@ -931,7 +931,7 @@ mod tests {
             .promote_working(PromoteWorking {
                 artifact: a.clone(),
                 band: 2,
-                version: Some(ReleaseStamp::semver_bitpack(1)),
+                version: Some(ReleaseStamp::semver_decimal(1)),
                 label: None,
                 git_hash: None,
             })
@@ -943,7 +943,7 @@ mod tests {
             .promote_working(PromoteWorking {
                 artifact: a.clone(),
                 band: 2,
-                version: Some(ReleaseStamp::semver_bitpack(99)),
+                version: Some(ReleaseStamp::semver_decimal(99)),
                 label: Some("WRONG".into()),
                 git_hash: None,
             })
@@ -961,7 +961,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].version,
-            Some(ReleaseStamp::semver_bitpack(1)),
+            Some(ReleaseStamp::semver_decimal(1)),
             "conflict never overwrote mapping"
         );
         let (_, _, open_start) = row_state(&store, id_of(&a, "edit").as_str()).await;
@@ -1677,7 +1677,7 @@ mod tests {
                 .promote_working(PromoteWorking {
                     artifact: a.clone(),
                     band,
-                    version: Some(ReleaseStamp::semver_bitpack(band)),
+                    version: Some(ReleaseStamp::semver_decimal(band)),
                     label: Some("PHANTOM".into()),
                     git_hash: None,
                 })
@@ -1773,7 +1773,7 @@ mod tests {
             .promote_working(PromoteWorking {
                 artifact: bad_ref.clone(),
                 band: 1,
-                version: Some(ReleaseStamp::semver_bitpack(1)),
+                version: Some(ReleaseStamp::semver_decimal(1)),
                 label: Some("PHANTOM".into()),
                 git_hash: None,
             })

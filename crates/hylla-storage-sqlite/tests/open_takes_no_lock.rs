@@ -210,7 +210,10 @@ async fn a_board_file_below_its_version_takes_the_lock_and_is_stamped() {
     ensure_board_steps(&store, BoardFormat::Legacy)
         .await
         .expect("a free lock stamps the file");
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(
+        user_version(&path),
+        hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION
+    );
 }
 
 /// A Legacy file missing its keyword update trigger takes the lock to make it.
