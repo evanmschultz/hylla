@@ -56,6 +56,17 @@ pub struct CardGraphBounds {
     pub max_ties: NonZeroU32,
 }
 
+impl Default for CardGraphBounds {
+    /// The bounds a client reads one card's graph with: 100 cards, the focus
+    /// included, and 1,000 rows for each tie read.
+    fn default() -> Self {
+        Self {
+            max_cards: NonZeroU32::new(100).expect("not zero"),
+            max_ties: NonZeroU32::new(1_000).expect("not zero"),
+        }
+    }
+}
+
 /// What an edge between two cards means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CardEdgeKind {
@@ -774,4 +785,18 @@ fn is(edge: &Edge, kind: WorkEdgeKind) -> bool {
 
 fn sees(sight: &Sight, column: Option<&str>) -> bool {
     sight.sees_place(Place::Card { column })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CardGraphBounds;
+
+    #[test]
+    fn default_bounds_show_a_hundred_cards_and_read_a_thousand_ties() {
+        let bounds = CardGraphBounds::default();
+        assert_eq!(
+            (bounds.max_cards.get(), bounds.max_ties.get()),
+            (100, 1_000)
+        );
+    }
 }
