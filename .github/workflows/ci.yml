@@ -6,6 +6,9 @@
 # dependency checks (advisories, licences, sources). Anything that compiles the workspace or
 # runs a test stays on the Mac: a hosted Rust build took 56 minutes, the Mac takes about 5.
 #
+# The heavier checks no gate round runs are in `nightly.yml`, on a schedule and by hand, never on
+# a pull request; it holds no merge either.
+#
 # The dependency job also runs once a day, so a new advisory shows here before it turns a
 # local round red at its end.
 #

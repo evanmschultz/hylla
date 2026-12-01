@@ -465,6 +465,14 @@ pub const JOBS: &[Job] = &[
         per_push: false,
         tools: &[PYTHON],
     },
+    // By name only, and each night in `ci-job nightly`: lint's whole-workspace rustdoc check,
+    // which a gate round's lint leaves out. A plain `ci-job lint` still runs it.
+    Job {
+        name: DOCS,
+        host: Host::Any,
+        per_push: false,
+        tools: &[],
+    },
     // By name, and in `ci-job changed` for a change that only moves the shared version: one
     // build of the workspace and of each app, and no test.
     Job {
@@ -495,15 +503,19 @@ pub const REAL_APP: &str = "real-app";
 pub const TIMING: &str = gate_map::OFF_GATE_GROUP;
 /// The job that runs every hook suite, by name and in the nightly.
 pub const HOOK_SUITES: &str = "hook-suites";
+/// The job that runs lint's whole-workspace rustdoc check ([`WORKSPACE_DOC`]), by name and in the
+/// nightly. A gate round's lint leaves that step out ([`Mapped::gate_round`]).
+pub const DOCS: &str = "docs";
 /// The mode that runs [`NIGHTLY_JOBS`] on the checkout's head.
 const NIGHTLY: &str = "nightly";
 /// What `ci-job nightly` runs, every job whatever the others' verdicts: the whole real-app tier,
-/// the timing group and every hook suite, which no gate round runs in full.
-const NIGHTLY_JOBS: [&str; 3] = [REAL_APP, TIMING, HOOK_SUITES];
+/// the timing group, every hook suite and the workspace rustdoc check, which no gate round runs
+/// in full. The rustdoc check there finds a doc link that only the merge of two branches broke.
+const NIGHTLY_JOBS: [&str; 4] = [REAL_APP, TIMING, HOOK_SUITES, DOCS];
 /// The jobs that start and close test apps or seed big boards in the gate's checkout. Run by name
 /// there, each holds the checkout ([`gate_checkout::hold_checkout`]), as `all`, `changed`,
 /// `release-check` and `nightly` do for their whole run, so no two of them meet on one app id or one build folder.
-const CHECKOUT_JOBS: [&str; 5] = [REAL_APP, TIMING, E2E, E2E_FULL, "tauri-suites"];
+const CHECKOUT_JOBS: [&str; 6] = [REAL_APP, TIMING, E2E, E2E_FULL, "tauri-suites", DOCS];
 /// The product test settings the real-app job sets on its own child commands, and no other job
 /// sets: the app binary the suites drive, their screenshot folder (also read as the caller's
 /// choice), and the app binary the policy proof serves the board gate from. A setting under the
@@ -1246,17 +1258,25 @@ fn is_workspace_build(s: &Step) -> bool {
 fn lint_build_steps(root: &Path) -> Vec<Step> {
     vec![
         cmd(root, "cargo", WORKSPACE_CLIPPY),
-        with_env(
-            cmd(root, "cargo", WORKSPACE_DOC),
-            "RUSTDOCFLAGS",
-            RUSTDOC_FLAGS,
-        ),
+        workspace_doc_step(root),
     ]
     .into_iter()
     // A retained refusal needs a reached suite to prove it still fires.
     .chain(hook_suite_steps(root))
     .collect()
 }
+
+/// [`WORKSPACE_DOC`] under [`RUSTDOC_FLAGS`]: a step of `lint` and the whole [`DOCS`] job.
+fn workspace_doc_step(root: &Path) -> Step {
+    with_env(
+        cmd(root, "cargo", WORKSPACE_DOC),
+        "RUSTDOCFLAGS",
+        RUSTDOC_FLAGS,
+    )
+}
+
+/// Why a gate round's lint leaves [`workspace_doc_step`] out: the summary's NOT SELECTED reason.
+const DOCS_OFF_ROUND: &str = "not in a gate round; a builder's lint and the nightly run build them";
 
 /// Every hook suite: the secret guard's, then each of [`HOOK_GUARD_SUITES`]. Lint runs them when
 /// a merge run's change reaches their inputs ([`hook_suites_inputs_changed`]); the
@@ -1336,6 +1356,13 @@ fn steps_not_selected(job: &Job, mapped: Option<&Mapped>) -> Vec<(String, String
         return Vec::new();
     };
     let mut out = Vec::new();
+    // With no workspace build reached, the step is already gone and its line already printed.
+    if m.gate_round && m.workspace_builds {
+        out.push((
+            workspace_doc_step(Path::new("/")).label,
+            DOCS_OFF_ROUND.to_owned(),
+        ));
+    }
     if !m.secret_guard_inputs {
         out.push((
             secret_guard_suite(Path::new("/")).label,
@@ -1427,6 +1454,12 @@ struct Mapped<'a> {
     /// [`hook_suites_inputs_changed`]: false drops every [`HOOK_GUARD_SUITES`] suite from `lint`
     /// ([`steps_not_selected`]).
     hook_suites_inputs: bool,
+    /// Whether the run is a gate round: `changed` in the gate's checkout
+    /// ([`changed_selection`]). True drops [`workspace_doc_step`] from `lint`
+    /// ([`steps_not_selected`]); a builder's plain `ci-job lint`, `all`, `release-check` and
+    /// the nightly's [`DOCS`] job still build the docs. It is part of every job's ledger key
+    /// ([`mark_lint_docs`]), not only lint's.
+    gate_round: bool,
 }
 
 impl Mapped<'_> {
@@ -1453,7 +1486,32 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
         workspace_builds: gate_map::reaches_workspace_builds(plan),
         secret_guard_inputs: secret_guard_inputs_changed(plan),
         hook_suites_inputs: hook_suites_inputs_changed(plan),
+        gate_round: false,
     }
+}
+
+/// The selection `ci-job changed` runs `plan` with in `root`: [`mapped`], a gate round in the
+/// gate's checkout ([`gate_checkout::is_gate`]).
+fn changed_selection<'a>(root: &Path, packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
+    Mapped {
+        gate_round: gate_checkout::is_gate(root),
+        ..mapped(packages, plan)
+    }
+}
+
+/// Puts into `scope` whether `lint` builds the workspace docs under `selection`. Only the ledger's
+/// scope takes it ([`ledger_scope`]), and it becomes part of every job's key there, so a round's
+/// lint pass, which leaves the docs out, never stands for a lane's full one, nor the reverse.
+fn mark_lint_docs(scope: &mut serde_json::Value, selection: &Mapped) {
+    scope["lint_workspace_doc"] = serde_json::json!(!selection.gate_round);
+}
+
+/// The scope that keys the job ledger: the recipe's `scope` with [`mark_lint_docs`] applied. The
+/// recipe's own scope never holds the key, so a recipe stamp stays reusable.
+fn ledger_scope_of(scope: &serde_json::Value, selection: &Mapped) -> serde_json::Value {
+    let mut keyed = scope.clone();
+    mark_lint_docs(&mut keyed, selection);
+    keyed
 }
 
 /// A merge run takes its selection from the gate map, never the caller's environment.
@@ -1709,6 +1767,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             .collect(),
         TIMING => timing_steps(root),
         HOOK_SUITES => hook_suite_steps(root),
+        DOCS => vec![workspace_doc_step(root)],
         "coverage" => {
             let floor = COVERAGE_FLOOR.to_string();
             // One step by tool constraint: llvm-cov rejects `--no-report` with `--no-run`. Its
@@ -3503,7 +3562,7 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     if run.iter().any(|j| j.name == TEST) && packages.is_empty() {
         bail!("ci-job changed: selected test job has no mapped packages");
     }
-    let selection = mapped(&packages, &plan);
+    let selection = changed_selection(root, &packages, &plan);
     let mut scope = gate_map::stamp_scope(&pkgs, &plan, &merge_base);
     scope["backend_base"] = before["base"].clone();
     if let Some(b) = &bump {
@@ -3513,7 +3572,12 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     if crate::gate_stamp::moved_since(root, &before, &reuse.producer["identity"])?.is_some() {
         bail!("ci-job changed: identity moved before execution");
     }
-    let mut ledger = crate::gate_stamp::job_ledger(root, &before, &reuse.scope, !no_reuse)?;
+    let mut ledger = crate::gate_stamp::job_ledger(
+        root,
+        &before,
+        &ledger_scope_of(&reuse.scope, &selection),
+        !no_reuse,
+    )?;
     if no_reuse {
         println!("ci-job changed: {NO_REUSE}: every selected job runs");
     }
@@ -5305,6 +5369,73 @@ pub(crate) mod tests {
         assert_eq!(rerun["tree"], before["tree"]);
         let mut again = crate::gate_stamp::job_ledger(root, &rerun, &ledger_scope(), true).unwrap();
         assert!(again.reuse("lint").is_some(), "the rerun reused nothing");
+    }
+
+    /// A round's lint leaves the docs out, so its pass is keyed apart from a lane's full lint pass
+    /// on the same tree and base: neither stands for the other, and each stands for itself.
+    #[test]
+    fn a_rounds_lint_pass_and_a_lanes_full_one_never_stand_for_each_other() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let (_, _, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let scope_in = |checkout: &Path| {
+            ledger_scope_of(
+                &ledger_scope(),
+                &changed_selection(checkout, &packages, &plan),
+            )
+        };
+        let gate = gate_checkout::tests::checkout(true);
+        let lane = gate_checkout::tests::checkout(false);
+        let (round, full) = (scope_in(gate.path()), scope_in(lane.path()));
+        assert_ne!(
+            crate::gate_stamp::job_fingerprint(&round).unwrap(),
+            crate::gate_stamp::job_fingerprint(&full).unwrap()
+        );
+        for (recorded, other) in [(&round, &full), (&full, &round)] {
+            let (d, _, _) = batch_repo();
+            let root = d.path();
+            let before = crate::gate_stamp::completion_identity(root).unwrap();
+            let open = |scope: &serde_json::Value| {
+                crate::gate_stamp::job_ledger(root, &before, scope, true).unwrap()
+            };
+            assert!(
+                open(recorded)
+                    .record("lint", RealPass(()), &[])
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                open(other).reuse("lint").is_none(),
+                "{recorded} stood for {other}"
+            );
+            assert!(
+                open(recorded).reuse("lint").is_some(),
+                "{recorded} reused nothing"
+            );
+        }
+    }
+
+    /// The docs key reaches the ledger's scope only: the recipe's scope, which `RecipeReuse` keys
+    /// its stamp by, is untouched, so a recipe stamp recorded under it is still qualified.
+    #[test]
+    fn the_docs_key_reaches_the_ledger_scope_and_never_the_recipes() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let (_, _, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let recipe = ledger_scope();
+        for gate in [true, false] {
+            let checkout = gate_checkout::tests::checkout(gate);
+            let selection = changed_selection(checkout.path(), &packages, &plan);
+            let keyed = ledger_scope_of(&recipe, &selection);
+            assert_eq!(keyed["lint_workspace_doc"], serde_json::json!(!gate));
+            assert!(recipe.get("lint_workspace_doc").is_none());
+            let mut stripped = keyed.clone();
+            stripped
+                .as_object_mut()
+                .unwrap()
+                .remove("lint_workspace_doc");
+            assert_eq!(stripped, recipe, "the key is the only difference");
+        }
     }
 
     /// A rules move of main keeps a round's passes only beside a batch that changes no rules file,
@@ -8152,17 +8283,18 @@ pub(crate) mod tests {
         }
     }
 
-    /// `nightly` is a mode, not a job: it runs the real-app, timing and hook-suites jobs, each by
-    /// name only, and the usage names it.
+    /// `nightly` is a mode, not a job: it runs the real-app, timing, hook-suites and docs jobs,
+    /// each by name only, and the usage names it.
     #[test]
-    fn nightly_is_a_mode_that_runs_the_real_app_timing_and_hook_suites_jobs_by_name() {
+    fn nightly_is_a_mode_that_runs_the_real_app_timing_hook_suites_and_docs_jobs_by_name() {
         assert!(MODES.contains(&NIGHTLY));
         assert!(job(NIGHTLY).is_none());
-        assert_eq!(NIGHTLY_JOBS, [REAL_APP, TIMING, HOOK_SUITES]);
+        assert_eq!(NIGHTLY_JOBS, [REAL_APP, TIMING, HOOK_SUITES, DOCS]);
         for name in NIGHTLY_JOBS {
             let j = job(name).unwrap_or_else(|| panic!("{name} is registered"));
             assert!(!j.per_push, "{name} runs by name only");
-            // The hook suites start no app and build nothing, so they need no hold of their own.
+            // The hook suites start no app and seed no board, so they need no hold of their
+            // own; the docs build holds the checkout's build folder.
             assert_eq!(
                 CHECKOUT_JOBS.contains(&name),
                 name != HOOK_SUITES,
@@ -8190,6 +8322,7 @@ pub(crate) mod tests {
             E2E,
             E2E_FULL,
             "tauri-suites",
+            DOCS,
         ] {
             assert_eq!(
                 holder(&[name, KEEP_GOING]),
@@ -8362,6 +8495,141 @@ pub(crate) mod tests {
         assert_eq!(
             run.results.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
             NIGHTLY_JOBS
+        );
+    }
+
+    /// A red docs build fails only the nightly's docs job: the timing job and the hook suites
+    /// before it still run and pass, every job has a verdict, and the night is red.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_red_docs_build_fails_only_the_nightlys_docs_job() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bin = root.join("app/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in ["tsc", "vite"] {
+            std::fs::write(bin.join(tool), "").unwrap();
+        }
+        let mut status = |command: &mut Command| {
+            let red = command_words(command).get(1).map(String::as_str) == Some("doc");
+            Ok(std::process::ExitStatus::from_raw(if red {
+                256
+            } else {
+                0
+            }))
+        };
+        // The hook-suites job asks an interpreter for its version: the pinned one.
+        let mut output = |c: &mut Command| {
+            let words = command_words(c);
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: format!("{PYTHON_PIN}\n{}", words[0]).into_bytes(),
+                stderr: Vec::new(),
+            })
+        };
+        let keep = |s: &Step| matches!(s.action, Action::Cmd { .. });
+        let jobs: Vec<&'static Job> = NIGHTLY_JOBS.iter().map(|n| job(n).unwrap()).collect();
+        let run = run_jobs_summarised(
+            root,
+            &[],
+            &jobs,
+            &[],
+            &keep,
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            None,
+            None,
+            PastRed::EveryJob,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            run.results.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            NIGHTLY_JOBS
+        );
+        for (name, verdict) in &run.results {
+            match *name {
+                DOCS => assert!(matches!(verdict, Verdict::Fail(_)), "{}", word(verdict)),
+                TIMING | HOOK_SUITES => {
+                    assert!(
+                        matches!(verdict, Verdict::Pass),
+                        "{name}: {}",
+                        word(verdict)
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The docs job is lint's whole-workspace rustdoc check and nothing else, under the same flags,
+    /// by name only. A plain `ci-job lint` has no selection and keeps that step in any checkout,
+    /// and `all` and `release-check` run lint the same way, so each still builds the docs.
+    #[test]
+    fn a_plain_lint_all_and_release_check_keep_the_docs_and_the_docs_job_is_that_one_step() {
+        let lint = job("lint").unwrap();
+        let doc = workspace_doc_step(&root()).label;
+        assert_eq!(
+            doc,
+            format!(
+                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
+                WORKSPACE_DOC.join(" ")
+            )
+        );
+        assert!(steps(lint, &root()).iter().any(|s| s.label == doc));
+        assert!(steps_not_selected(lint, None).is_empty());
+        assert!(per_push_jobs().iter().any(|j| j.name == "lint"));
+        let docs = job(DOCS).expect("the docs job is registered");
+        assert!(!docs.per_push, "the docs job runs by name only");
+        let labels: Vec<String> = steps(docs, &root()).into_iter().map(|s| s.label).collect();
+        assert_eq!(labels, [doc]);
+    }
+
+    /// A gate round, `changed` in the gate's checkout, leaves only the workspace rustdoc check out
+    /// of lint and names it NOT SELECTED with why. `changed` in a lane keeps it. A lane that wrongly
+    /// holds the gate's marker is a round to `changed`, and then the step is named too, never
+    /// silently gone.
+    #[test]
+    fn a_gate_round_leaves_only_the_workspace_docs_out_of_lint_and_names_them() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let (_, _, plan) = gate_map::plan_since(&root(), &pkgs, None).unwrap();
+        let packages = gate_map::test_packages(&pkgs, &plan);
+        let gate = gate_checkout::tests::checkout(true);
+        let lane = gate_checkout::tests::checkout(false);
+        let lint = job("lint").unwrap();
+        let doc = workspace_doc_step(&root()).label;
+        let labels = |m: &Mapped| -> Vec<String> {
+            steps_with_packages(lint, &root(), Some(m))
+                .into_iter()
+                .map(|s| s.label)
+                .collect()
+        };
+        let in_lane = changed_selection(lane.path(), &packages, &plan);
+        assert!(!in_lane.gate_round);
+        assert!(
+            in_lane.workspace_builds,
+            "the whole plan reaches the workspace builds"
+        );
+        let full = labels(&in_lane);
+        assert!(full.contains(&doc), "{full:?}");
+        assert!(not_selected_step_lines([lint], Some(&in_lane)).is_empty());
+
+        let round = changed_selection(gate.path(), &packages, &plan);
+        assert!(round.gate_round);
+        let want: Vec<String> = full.iter().filter(|l| **l != doc).cloned().collect();
+        assert_eq!(labels(&round), want);
+        assert_eq!(
+            not_selected_step_lines([lint], Some(&round)),
+            [(format!("lint: {doc}"), DOCS_OFF_ROUND.to_owned())]
+        );
+        assert!(
+            !not_selected_step_lines([job(TEST).unwrap()], Some(&round))
+                .iter()
+                .any(|(label, _)| label.contains("doc"))
         );
     }
 
