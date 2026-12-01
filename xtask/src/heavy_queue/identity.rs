@@ -148,7 +148,9 @@ pub(crate) mod testing {
             self.issue_for(session_id, holder, None)
         }
 
-        /// A new credential for `session_id`, assigned `holder`, bound to `grant`.
+        /// A new credential for `session_id`, assigned `holder`, bound to `grant`. Only the
+        /// macOS-only service tests use it.
+        #[cfg(target_os = "macos")]
         pub(crate) fn issue_granted(
             &self,
             session_id: &str,
@@ -193,7 +195,8 @@ pub(crate) mod testing {
         }
 
         /// Binds `credential` to `grant` from now on, as the issuer does when the session's
-        /// assignment moves to another generation.
+        /// assignment moves to another generation. Only the macOS-only service tests use it.
+        #[cfg(target_os = "macos")]
         pub(crate) fn rebind(&self, credential: &Credential, grant: GrantRef) {
             if let Some(issued) = self
                 .table

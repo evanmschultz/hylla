@@ -30,9 +30,12 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
+#[cfg(any(not(test), target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// True once a test harness in this process asked that no sync reach the drive.
+/// True once a test harness in this process asked that no sync reach the drive. A test build
+/// reads it only on macOS.
+#[cfg(any(not(test), target_os = "macos"))]
 static SKIPPED: AtomicBool = AtomicBool::new(false);
 
 /// Makes every later sync of this process skip the drive, for the rest of its life.
