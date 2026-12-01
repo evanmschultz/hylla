@@ -32,6 +32,7 @@ import {
   barBoxId,
   type GraphLayout,
   InHost,
+  inFrameView,
   rootRemPx,
   useGraphBar,
   useGraphDrawn,
@@ -66,6 +67,7 @@ import {
   labelSideMarginPx,
   type NearName,
   type PinReach,
+  pickAfterSelect,
   pickShift,
   pickZoom,
   pickZoomFloor,
@@ -151,7 +153,7 @@ export function graphIgnoresKey(
  * (`fromFrame`), and not a key the reader is typing ({@link graphIgnoresKey}).
  * A key from anywhere else is left untouched.
  */
-export function graphTakesKey(
+function graphTakesKey(
   event: KeyboardEvent,
   fromFrame: (event: Event) => boolean,
 ): boolean {
@@ -160,6 +162,35 @@ export function graphTakesKey(
   if (!fromFrame(event)) return false;
   const target = event.target instanceof Element ? event.target : null;
   return !graphIgnoresKey(event, target);
+}
+
+/** The keys that move or choose in space, on the canvas or in its list. */
+function isSpatialKey(key: string): boolean {
+  return key === "Enter" || key.startsWith("Arrow");
+}
+
+/**
+ * Whether the canvas's own key listener acts on `event`: the graph takes the
+ * key ({@link graphTakesKey}), and a key that moves or chooses in space (an
+ * arrow, Enter) comes from the canvas `host`, the view's own surface around
+ * it ({@link inFrameView}), the info box's list, or a press with no element of
+ * its own. A bar button or a box keeps those keys for itself.
+ */
+export function canvasTakesKey(
+  event: KeyboardEvent,
+  fromFrame: (event: Event) => boolean,
+  host: Element | null,
+): boolean {
+  if (!graphTakesKey(event, fromFrame)) return false;
+  if (!isSpatialKey(event.key)) return true;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest("[data-stage-list]") != null) return true;
+  return (
+    target === null ||
+    target === document.body ||
+    target === document.documentElement ||
+    (host !== null && inFrameView(target, host))
+  );
 }
 /** Bounds the DEV pick seam's real-mouse verification list. */
 const DEV_PICK_CANDIDATE_LIMIT = 12;
@@ -903,6 +934,7 @@ export function GraphCanvas({
         layoutRef.current,
       );
       placedRef.current = "fit";
+      pickedRef.current = null;
       frameKeyRef.current = frameKeyNow();
     },
     [frameKeyNow],
@@ -1467,6 +1499,13 @@ export function GraphCanvas({
     focusedNodeRef.current = null;
     const shown = shownSelectionRef.current;
     shownSelectionRef.current = selection;
+    const hold = pickAfterSelect(
+      { placed: placedRef.current, picked: pickedRef.current },
+      shown,
+      selection,
+    );
+    placedRef.current = hold.placed;
+    pickedRef.current = hold.picked;
     const cosmos = cosmosRef.current;
     if (
       !cosmos?.isReady ||
@@ -1649,8 +1688,8 @@ export function GraphCanvas({
 
   // A resized canvas, or a band change, frames the graph again once, at once,
   // as the camera was last placed ({@link reframeFor}): a fit again, a pick
-  // placed again for the new size, or the view kept with the selection in the
-  // part left free.
+  // placed again for the new size (a fit once its node is no longer drawn), or
+  // the view kept with the selection in the part left free.
   const reframe = useCallback(() => {
     const cosmos = cosmosRef.current;
     const host = hostRef.current;
@@ -1664,18 +1703,18 @@ export function GraphCanvas({
       now === null
     )
       return;
+    const picked = pickedRef.current;
+    const pickedIndex = visiblePointIndex(currentInput, picked);
     const move = reframeFor({
       settled: settledRef.current,
       last: frameKeyRef.current,
       now,
       placed: placedRef.current,
+      pickedDrawn: pickedIndex !== undefined,
     });
     if (move === "none") return;
-    if (move === "pick") {
+    if (move === "pick" && picked !== null && pickedIndex !== undefined) {
       frameKeyRef.current = now;
-      const picked = pickedRef.current;
-      const index = visiblePointIndex(currentInput, picked);
-      if (picked === null || index === undefined) return;
       focusPoint(
         cosmos,
         host,
@@ -1685,7 +1724,7 @@ export function GraphCanvas({
           target: picked,
           sheetGiven: sheetRef.current !== undefined,
         }),
-        index,
+        pickedIndex,
         pickScaleOf(host),
         0,
         layoutRef.current,
@@ -1922,15 +1961,8 @@ export function GraphCanvas({
       },
     };
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!graphTakesKey(event, keyFromFrameRef.current)) return;
-      const target = event.target instanceof Element ? event.target : null;
-      const host = hostRef.current;
-      const inList = target?.closest("[data-stage-list]") != null;
-      const onCanvas =
-        target === null ||
-        target === document.body ||
-        target === document.documentElement ||
-        host?.contains(target) === true;
+      if (!canvasTakesKey(event, keyFromFrameRef.current, hostRef.current))
+        return;
       if (event.key === "f" || event.key === "F") {
         const control = selectedFoldRef.current;
         if (!control.canFold) return;
@@ -1938,8 +1970,6 @@ export function GraphCanvas({
         control.toggle();
         return;
       }
-      const spatial = event.key === "Enter" || event.key.startsWith("Arrow");
-      if (spatial && !onCanvas && !inList) return;
       const before = currentStage();
       const next = stageKey(before, event.key, nav);
       if (next === null) return;

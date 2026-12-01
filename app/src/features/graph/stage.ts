@@ -437,19 +437,44 @@ export function frameKey(width: number, height: number, band: string): string {
  * The camera once the canvas changed size or band (`now` is not `last`, the
  * frame of the last look at it). It refits once, at once, while the camera
  * is at a fit. After a pick the picked node is placed again for the new size,
- * at the zoom a pick takes there. After any other move the view stays and
- * only the selection is kept in the part of the canvas left free. Nothing
- * while a layout runs, whose own settle fits.
+ * at the zoom a pick takes there; when the picked node is no longer drawn
+ * (`pickedDrawn` false) there is nothing to place, so the camera fits, which
+ * leaves the pick. After any other move the view stays and only the selection
+ * is kept in the part of the canvas left free. Nothing while a layout runs,
+ * whose own settle fits.
  */
 export function reframeFor(at: {
   readonly settled: boolean;
   readonly last: string | null;
   readonly now: string;
   readonly placed: CameraPlaced;
+  readonly pickedDrawn: boolean;
 }): Reframe {
   if (!at.settled || at.last === at.now) return "none";
-  if (at.placed === "pick") return "pick";
+  if (at.placed === "pick") return at.pickedDrawn ? "pick" : "fit";
   return at.placed === "moved" ? "keep" : "fit";
+}
+
+/** How the camera was placed last, and the node a pick placed it on. */
+export interface PickHold {
+  readonly placed: CameraPlaced;
+  readonly picked: string | null;
+}
+
+/**
+ * The camera's placement once the selection changed from `was` to `now`. A
+ * pick holds only while its node is the selection: any other selection,
+ * none included, leaves it, and the camera counts as moved, so a resize keeps
+ * the view instead of jumping back to the old pick. A pick renders its own
+ * selection after it places the camera, so an unchanged selection keeps it.
+ */
+export function pickAfterSelect(
+  hold: PickHold,
+  was: string | null,
+  now: string | null,
+): PickHold {
+  if (was === now || hold.placed !== "pick" || now === hold.picked) return hold;
+  return { placed: "moved", picked: null };
 }
 
 /** A share of a canvas from each of its edges. */

@@ -24,6 +24,7 @@ import {
   PHONE_SHEET_SHARE,
   PICK_ZOOM,
   PICK_ZOOM_FLOOR_SHARE,
+  pickAfterSelect,
   pickShift,
   pickZoom,
   pickZoomFloor,
@@ -1029,7 +1030,12 @@ describe("the node's info box is shown", () => {
 });
 
 describe("the camera after a resize or a band change", () => {
-  const at = { settled: true, last: "500x400:narrow", now: "800x400:wide" };
+  const at = {
+    settled: true,
+    last: "500x400:narrow",
+    now: "800x400:wide",
+    pickedDrawn: true,
+  };
 
   it("refits once when nothing moved the camera since the last fit", () => {
     expect(reframeFor({ ...at, placed: "fit" })).toBe("fit");
@@ -1041,6 +1047,22 @@ describe("the camera after a resize or a band change", () => {
 
   it("places a picked node again for the new size, never fitting the whole graph", () => {
     expect(reframeFor({ ...at, placed: "pick" })).toBe("pick");
+  });
+
+  it("fits the graph when the picked node is no longer drawn, so the pick is left", () => {
+    expect(reframeFor({ ...at, placed: "pick", pickedDrawn: false })).toBe(
+      "fit",
+    );
+    // A fit or a kept view never asks about the picked node.
+    expect(reframeFor({ ...at, placed: "fit", pickedDrawn: false })).toBe(
+      "fit",
+    );
+    expect(reframeFor({ ...at, placed: "moved", pickedDrawn: false })).toBe(
+      "keep",
+    );
+    expect(
+      reframeFor({ ...at, now: at.last, placed: "pick", pickedDrawn: false }),
+    ).toBe("none");
   });
 
   it("does nothing for the same size and band, or while a layout runs", () => {
@@ -1055,6 +1077,41 @@ describe("the camera after a resize or a band change", () => {
   it("keys a frame by the canvas's size and the band", () => {
     expect(frameKey(500.4, 400, "narrow")).toBe("500x400:narrow");
     expect(frameKey(500, 400, "wide")).not.toBe(frameKey(500, 400, "narrow"));
+  });
+});
+
+describe("the pick a selection keeps", () => {
+  const pick = { placed: "pick", picked: "A" } as const;
+
+  it("leaves the pick when another node is selected, so a resize never jumps back to the old pick", () => {
+    expect(pickAfterSelect(pick, "A", "B")).toEqual({
+      placed: "moved",
+      picked: null,
+    });
+    // A node picked from a pinned chain is selected before it is drawn.
+    expect(pickAfterSelect(pick, null, "B")).toEqual({
+      placed: "moved",
+      picked: null,
+    });
+    expect(pickAfterSelect(pick, "A", null)).toEqual({
+      placed: "moved",
+      picked: null,
+    });
+  });
+
+  it("keeps the pick while the picked node is the selection, or the selection did not change", () => {
+    expect(pickAfterSelect(pick, null, "A")).toEqual(pick);
+    expect(pickAfterSelect(pick, "B", "A")).toEqual(pick);
+    expect(pickAfterSelect(pick, "A", "A")).toEqual(pick);
+    // The pick came first and its selection renders next: no change seen yet.
+    expect(pickAfterSelect(pick, "B", "B")).toEqual(pick);
+  });
+
+  it("leaves a fit or a moved camera as it is", () => {
+    for (const placed of ["fit", "moved"] as const) {
+      const hold = { placed, picked: null };
+      expect(pickAfterSelect(hold, "A", "B"), placed).toEqual(hold);
+    }
   });
 });
 

@@ -29,13 +29,14 @@ import {
   sameElementIn,
   UPDATING,
 } from "./GraphBar";
-import { graphTakesKey } from "./GraphCanvas";
+import { canvasTakesKey } from "./GraphCanvas";
 import {
   createGraphHosts,
   GraphHostsProvider,
   graphLayoutFor,
   HostSlot,
   InHost,
+  keyFromFrame,
   useContainerLayout,
   useGraphBar,
   useGraphDrawn,
@@ -1231,14 +1232,154 @@ describe("Escape and the bar's open box", () => {
   });
 });
 
+describe("which keys the canvas takes, and from where", () => {
+  const KEYS = [
+    "Escape",
+    "p",
+    "f",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Enter",
+  ];
+  const SPATIAL = new Set([
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Enter",
+  ]);
+
+  /** The graph's view as the page draws it: the view's surface around the
+   * frame, which holds the bar, the canvas and the info box with its list,
+   * and another pane beside it. */
+  function view() {
+    const make = <K extends keyof HTMLElementTagNameMap>(
+      tag: K,
+      parent: Element,
+      label: string,
+    ): HTMLElementTagNameMap[K] => {
+      const node = document.createElement(tag);
+      node.setAttribute("aria-label", label);
+      parent.append(node);
+      return node;
+    };
+    const surface = make("section", document.body, "Graph");
+    surface.dataset.featureSurface = "graph";
+    surface.tabIndex = -1;
+    const frame = make("div", surface, "frame");
+    const bar = make("button", frame, "Legend");
+    const host = make("div", frame, "graph canvas");
+    host.tabIndex = 0;
+    const box = make("section", frame, "Node detail");
+    const pin = make("button", box, "Pin");
+    const list = make("ul", box, "links");
+    list.dataset.stageList = "";
+    const row = make("button", make("li", list, "row"), "a link");
+    const field = make("input", box, "filter");
+    const pane = make("div", document.body, "board");
+    const other = make("button", pane, "board button");
+    return { surface, frame, bar, host, pin, row, field, other };
+  }
+
+  /** Whether the canvas takes `key` pressed on `target` in `at`. */
+  function takes(
+    at: ReturnType<typeof view>,
+    target: EventTarget,
+    key: string,
+  ): boolean {
+    let taken: boolean | null = null;
+    const hear = (event: Event): void => {
+      taken = canvasTakesKey(
+        event as KeyboardEvent,
+        (e) => keyFromFrame(e.target, at.frame, false),
+        at.host,
+      );
+    };
+    window.addEventListener("keydown", hear);
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    );
+    window.removeEventListener("keydown", hear);
+    if (taken === null) throw new Error("the key never reached the window");
+    return taken;
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("takes every key from the canvas, the list's rows and the view's surface", () => {
+    const at = view();
+    for (const from of [at.host, at.row, at.surface]) {
+      for (const key of KEYS) {
+        expect(
+          takes(at, from, key),
+          `${from.getAttribute("aria-label")} ${key}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("leaves the arrows and Enter to a bar button or an info box button, and takes the rest", () => {
+    const at = view();
+    for (const from of [at.bar, at.pin]) {
+      for (const key of KEYS) {
+        expect(
+          takes(at, from, key),
+          `${from.getAttribute("aria-label")} ${key}`,
+        ).toBe(!SPATIAL.has(key));
+      }
+    }
+  });
+
+  it("takes no key from a text field or another pane", () => {
+    const at = view();
+    for (const from of [at.field, at.other]) {
+      for (const key of KEYS) {
+        expect(
+          takes(at, from, key),
+          `${from.getAttribute("aria-label")} ${key}`,
+        ).toBe(false);
+      }
+    }
+  });
+
+  it("takes no key with Alt, Ctrl or Cmd held, or once taken already", () => {
+    const at = view();
+    for (const held of ["altKey", "ctrlKey", "metaKey"] as const) {
+      let taken: boolean | null = null;
+      const hear = (event: Event): void => {
+        taken = canvasTakesKey(
+          event as KeyboardEvent,
+          (e) => keyFromFrame(e.target, at.frame, false),
+          at.host,
+        );
+      };
+      window.addEventListener("keydown", hear);
+      at.host.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          [held]: true,
+        }),
+      );
+      window.removeEventListener("keydown", hear);
+      expect(taken, held).toBe(false);
+    }
+  });
+});
+
 describe("the graph's keys", () => {
   /** The canvas's key listener as the canvas runs it: it acts on a key only
-   * when {@link graphTakesKey} lets it. */
+   * when {@link canvasTakesKey} lets it. */
   function CanvasKeys({ acted }: { acted: string[] }): React.ReactElement {
     const { keyFromFrame } = useGraphBar();
+    const hostRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
       const onKey = (event: KeyboardEvent): void => {
-        if (!graphTakesKey(event, keyFromFrame)) return;
+        if (!canvasTakesKey(event, keyFromFrame, hostRef.current)) return;
         event.preventDefault();
         acted.push(event.key);
       };
@@ -1247,8 +1388,13 @@ describe("the graph's keys", () => {
     }, [acted, keyFromFrame]);
     return (
       <>
-        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the canvas takes focus as the real one does */}
-        <div role="application" aria-label="graph canvas" tabIndex={0} />
+        <div
+          ref={hostRef}
+          role="application"
+          aria-label="graph canvas"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: the canvas takes focus as the real one does
+          tabIndex={0}
+        />
         <section aria-label="Node detail">
           <button type="button">Pin</button>
         </section>
@@ -1257,6 +1403,8 @@ describe("the graph's keys", () => {
   }
 
   const KEYS = ["Escape", "p", "P", "f", "F", "ArrowDown", "Enter"];
+  /** The keys a button in the info box keeps for itself. */
+  const BUTTON_KEYS = new Set(["ArrowDown", "Enter"]);
 
   function renderKeys(hidden = false) {
     const acted: string[] = [];
@@ -1269,7 +1417,7 @@ describe("the graph's keys", () => {
     return { acted, rerender: (now: boolean) => result.rerender(tree(now)) };
   }
 
-  it("act from the canvas and from the info box", () => {
+  it("act from the canvas, and from the info box all but the keys its buttons keep", () => {
     const { acted } = renderKeys();
     const canvas = screen.getByRole("application", { name: "graph canvas" });
     const pin = screen.getByRole("button", { name: "Pin" });
@@ -1278,8 +1426,9 @@ describe("the graph's keys", () => {
         acted.length = 0;
         from.focus();
         const { event } = press(from, key);
-        expect(acted, key).toEqual([key]);
-        expect(event.defaultPrevented, key).toBe(true);
+        const acts = from === canvas || !BUTTON_KEYS.has(key);
+        expect(acted, key).toEqual(acts ? [key] : []);
+        expect(event.defaultPrevented, key).toBe(acts);
       }
     }
   });
