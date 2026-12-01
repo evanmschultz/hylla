@@ -5,11 +5,13 @@
 # WHEN IT RUNS. On a push to main only when the push changed a path of `on.push.paths`: every
 # workspace crate (the `hylla` program and the app reach all of them but hylla-foundation, so one
 # glob stays true as crates come and go), the root manifest and lock, the toolchain and cargo
-# settings, the desktop app's folder but its browser tests and docs, and scripts/stable-install.sh
+# settings, the desktop app's folder but its browser tests and docs, scripts/stable-install.sh
 # (the update script refuses a build whose install script differs from the checkout's, so a change
-# to it needs a new build). A docs, rules, tooling-only or phone-only merge builds nothing; a
-# change to this file or to the signing scripts alone neither: run it by hand then. A run by hand
-# (`workflow_dispatch`) always builds. The test `t_the_push_paths_reach_every_crate_the_app_is_built_from`
+# to it needs a new build), and the two scripts that sign the build and write its receipt. A docs,
+# rules, tooling-only or phone-only merge builds nothing; a change to this file alone neither: run
+# it by hand then. GitHub reads only the first 300 changed files of a push for this list, so after
+# a very large merge that built nothing, run it by hand too. A run by hand (`workflow_dispatch`)
+# always builds. The test `t_the_push_paths_reach_every_crate_the_app_is_built_from`
 # in scripts/update-from-github.test.sh fails when a crate the program or the app depends on falls
 # outside the list.
 #
@@ -114,6 +116,8 @@ on:
             - "!app/docs/**"
             - "!app/src-tauri/tests/**"
             - "scripts/stable-install.sh"
+            - "scripts/sign-stable.sh"
+            - "scripts/stable-release-receipt.sh"
     workflow_dispatch:
 
 permissions: {}

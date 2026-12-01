@@ -483,7 +483,8 @@ t_the_push_paths_reach_every_crate_the_app_is_built_from() (
     app/vite.config.ts app/tsconfig.json app/public/x.svg app/assets/x.png app/src/main.tsx \
     app/src/mobile/x.ts app/src-tauri/Cargo.lock app/src-tauri/tauri.conf.json \
     app/src-tauri/entitlements.plist app/src-tauri/Info.plist app/src-tauri/icons/icon.icns \
-    app/src-tauri/.cargo/config.toml scripts/stable-install.sh; do
+    app/src-tauri/.cargo/config.toml scripts/stable-install.sh scripts/sign-stable.sh \
+    scripts/stable-release-receipt.sh; do
     built_from "$f" || fail "$f starts no build"
   done
 )
@@ -494,7 +495,7 @@ t_the_push_paths_skip_docs_rules_tooling_and_the_phone() (
   test -n "$PATHS" || fail "the workflow names no push paths"
   for f in AGENTS.md CLAUDE.md README.md PLANNING.md docs/BOARD_SETUP.md .hylla/constitutions.json \
     .claude/hooks/x.sh .claude/skills/x/SKILL.md .config/wt.toml xtask/src/gate_map.rs \
-    .hylla/lane/src/main.rs scripts/sign-stable.sh scripts/update-from-github.sh \
+    .hylla/lane/src/main.rs scripts/update-from-github.sh \
     scripts/update-from-github.test.sh .github/workflows/hosted-gate.yml \
     .github/workflows/app-update.yml mobile/src-tauri/src/lib.rs mobile/ios/x.swift \
     app/tests/e2e/x.spec.ts app/docs/x.md app/src-tauri/tests/it/main.rs; do
