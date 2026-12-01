@@ -1291,6 +1291,10 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
     let testing = matches!(sub, Sub::Test | Sub::Nextest);
     let mut locked = false;
     let mut tauri = None;
+    // Whether the command names what to run: a test name or a filter expression.
+    let mut filtered = false;
+    // `--run-ignored` with `only` or `all`.
+    let mut wide_ignored = false;
     let mut rest = rest.iter();
     while let Some(&arg) = rest.next() {
         if arg == "--" {
@@ -1304,6 +1308,7 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
             // Only `cargo test` hands these words to the test binaries: nextest reads the words
             // after `--` itself.
             let libtest = sub == Sub::Test;
+            filtered |= rest.clone().next().is_some();
             if let Some(flag) = rest
                 .by_ref()
                 .find(|a| a.starts_with('-') && !(libtest && TEST_BINARY_FLAGS.contains(a)))
@@ -1329,6 +1334,7 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
         }
         if !arg.starts_with('-') {
             if testing {
+                filtered = true;
                 continue;
             }
             return deny(format!("cargo argument {} is not allowed here", echo(arg)));
@@ -1361,9 +1367,15 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
             "-p" | "--package" | "--bin" | "--test" | "--features" => true,
             // It only widens which tests run past the profile's default filter.
             "--ignore-default-filter" if sub == Sub::Nextest => false,
-            "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => true,
+            "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => {
+                filtered = true;
+                true
+            }
             // Only which test output nextest prints, each with its own value set
-            // ([`nextest_choices`]); `--no-capture` runs the tests serially, so it only lowers load.
+            // ([`nextest_choices`]). `--no-capture` runs the tests one at a time, so a whole-suite
+            // run holds its slot longer; it lifts no cap. `cargo nextest run --help` describes it
+            // only as "Run tests serially and do not capture output" and says nothing of the
+            // per-test timeout.
             "--no-capture" if sub == Sub::Nextest => false,
             "--success-output" | "--failure-output" | "--run-ignored" if sub == Sub::Nextest => {
                 true
@@ -1382,7 +1394,7 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
         if !is_value(value) {
             return deny(format!("cargo flag {} needs a value", echo(name)));
         }
-        if let Some(choices) = nextest_choices(name) {
+        if let Some(choices) = nextest_choices(name).filter(|_| sub == Sub::Nextest) {
             let value = value.unwrap_or_default();
             if !choices.contains(&value) {
                 return deny(format!(
@@ -1391,6 +1403,9 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
                     choices.join(", "),
                     echo(value)
                 ));
+            }
+            if name == "--run-ignored" && value != "default" {
+                wide_ignored = true;
             }
         }
         if name == "--manifest-path" {
@@ -1405,11 +1420,26 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
     if !locked {
         return deny("cargo needs --locked or --frozen");
     }
+    if wide_ignored {
+        if !filtered {
+            return deny(
+                "cargo flag \"--run-ignored\" with only or all needs a test filter: it is for \
+                 running one declared-skip test alone",
+            );
+        }
+        if tauri.is_some() {
+            return deny(
+                "cargo flag \"--run-ignored\" with only or all is not allowed for a Tauri crate: \
+                 its ignored tests start test apps",
+            );
+        }
+    }
     Ok(tauri)
 }
 
 /// The values `cargo nextest run` takes for an output or ignored-test flag (nextest 0.9.152, from
 /// `cargo nextest run --help`); none for any other flag.
+// WHY: these value sets are nextest 0.9.152's. Look again when the installed nextest moves.
 fn nextest_choices(flag: &str) -> Option<&'static [&'static str]> {
     match flag {
         "--success-output" | "--failure-output" => {
@@ -1919,6 +1949,7 @@ mod tests {
             "--run-ignored",
             "only",
             "--no-capture",
+            "one_test",
         ];
         let inline = [
             "cargo",
@@ -1928,6 +1959,7 @@ mod tests {
             "--success-output=final",
             "--failure-output=immediate",
             "--run-ignored=all",
+            "one_test",
         ];
         for argv in [&separate[..], &inline[..]] {
             let admitted = match check(&config(), &request(argv), &facts()) {
@@ -1936,6 +1968,91 @@ mod tests {
             };
             assert_eq!(admitted.args, strings(&argv[1..]));
         }
+    }
+
+    #[test]
+    fn run_ignored_only_or_all_needs_a_filter_and_no_tauri_crate() {
+        let ok = check(
+            &config(),
+            &request(&[
+                "cargo",
+                "nextest",
+                "run",
+                "--locked",
+                "-p",
+                "hylla-work",
+                "--run-ignored",
+                "only",
+                "one_test",
+            ]),
+            &facts(),
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        let ok = check(
+            &config(),
+            &request(&[
+                "cargo",
+                "nextest",
+                "run",
+                "--locked",
+                "--run-ignored=all",
+                "-E",
+                "test(one)",
+            ]),
+            &facts(),
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        let ok = check(
+            &config(),
+            &request(&[
+                "cargo",
+                "nextest",
+                "run",
+                "--locked",
+                "--workspace",
+                "--run-ignored",
+                "default",
+            ]),
+            &facts(),
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        let why = denied_argv(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--workspace",
+            "--run-ignored",
+            "all",
+        ]);
+        assert!(why.contains("needs a test filter"), "{why}");
+        let manifest = TAURI_MANIFESTS[0].0;
+        let why = denied_argv(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--run-ignored",
+            "only",
+            "--manifest-path",
+            manifest,
+            "one_test",
+        ]);
+        assert!(why.contains("not allowed for a Tauri crate"), "{why}");
+    }
+
+    #[test]
+    fn run_ignored_after_the_double_dash_is_refused_for_nextest() {
+        let why = denied_argv(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--",
+            "--run-ignored",
+            "all",
+        ]);
+        assert!(why.contains("test-binary flag"), "{why}");
     }
 
     #[test]
