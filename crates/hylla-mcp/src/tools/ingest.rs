@@ -4104,6 +4104,7 @@ mod tests {
         let missing = IngestToolError::from(IngestError::<DocLoadError>::PlainTextNeedsSplitSize(
             hylla_ingest::PlainTextNeedsSplitSize {
                 files: vec![Utf8PathBuf::from("notes.txt")],
+                not_read: hylla_ingest::NotRead::default(),
             },
         ));
         let wire = rmcp::ErrorData::from(missing);

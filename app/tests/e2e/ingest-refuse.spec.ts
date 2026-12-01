@@ -9,9 +9,10 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**
  * Parse-or-refuse through the product's own ingest form, against the LIVE
- * devserver (DL-383 item 3). A repo holding a `.jl` file refuses
- * the whole ingest with an alert naming the file; the same call with `*.jl`
- * left out ingests. The type and prompt set start empty and required; the set
+ * devserver. A text file with no parser is split as plain text by default,
+ * so what still refuses is a paged document no reader takes: a repo holding
+ * an `.epub` file refuses the whole ingest with an alert naming the file; the
+ * same call with `*.epub` left out ingests. The type and prompt set start empty and required; the set
  * fills only from the user's saved choice for the chosen type. Every file the
  * walk leaves out before routing is named, in the refusal and in the summary.
  *
@@ -67,24 +68,25 @@ const FORM = '[aria-label="Ingest a repository"]';
 test.describe("ingest refuses what it cannot parse", () => {
   // Made and removed per worker: a module-level tree would outlive its own
   // removal within one worker.
-  let juliaRepo: StandaloneRepo;
+  let bookRepo: StandaloneRepo;
 
   test.beforeAll(() => {
-    juliaRepo = makeStandaloneRepo("ingest-refuse-julia");
-    writeFileSync(join(juliaRepo.path, "solver.jl"), "solve(x) = x + 1\n");
+    bookRepo = makeStandaloneRepo("ingest-refuse-epub");
+    // Refused by its name before any read, so its bytes do not matter.
+    writeFileSync(join(bookRepo.path, "book.epub"), "not a real book\n");
     // Left out before routing, so named rather than parsed.
-    writeFileSync(join(juliaRepo.path, ".env"), "KEY=not-a-real-secret\n");
-    mkdirSync(join(juliaRepo.path, "vendor"), { recursive: true });
-    writeFileSync(join(juliaRepo.path, "vendor", "dep.jl"), "dep() = 1\n");
+    writeFileSync(join(bookRepo.path, ".env"), "KEY=not-a-real-secret\n");
+    mkdirSync(join(bookRepo.path, "vendor"), { recursive: true });
+    writeFileSync(join(bookRepo.path, "vendor", "dep.jl"), "dep() = 1\n");
     // Left out of the main walk but read as dependency data.
     writeFileSync(
-      join(juliaRepo.path, "Cargo.lock"),
-      'version = 3\n\n[[package]]\nname = "hylla_e2e_ingest_refuse_julia"\nversion = "0.1.0"\n',
+      join(bookRepo.path, "Cargo.lock"),
+      'version = 3\n\n[[package]]\nname = "hylla_e2e_ingest_refuse_epub"\nversion = "0.1.0"\n',
     );
   });
 
   test.afterAll(() => {
-    juliaRepo.remove();
+    bookRepo.remove();
   });
 
   test.afterEach(async ({ page }) => {
@@ -105,7 +107,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(set).toHaveValue("");
     await expect(set).toContainText("Type first");
     await expect(set).toBeDisabled();
-    await page.getByTestId("ingest-repo-input").fill(juliaRepo.path);
+    await page.getByTestId("ingest-repo-input").fill(bookRepo.path);
     await expect(page.getByTestId("ingest-submit")).toBeDisabled();
     await axeClean(page, FORM);
     await page.screenshot({
@@ -133,7 +135,7 @@ test.describe("ingest refuses what it cannot parse", () => {
       page.getByRole("combobox", { name: "Prompt set", exact: true }),
     ).toHaveValue("default");
     await expect(page.getByTestId("ingest-submit")).toBeDisabled();
-    await page.getByTestId("ingest-repo-input").fill(juliaRepo.path);
+    await page.getByTestId("ingest-repo-input").fill(bookRepo.path);
     await expect(page.getByTestId("ingest-submit")).toBeEnabled();
     await axeClean(page, FORM);
     await page.screenshot({
@@ -142,7 +144,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     });
   });
 
-  test("a .jl file refuses with an alert naming it; ignoring it ingests", async ({
+  test("an .epub file refuses with an alert naming it; ignoring it ingests", async ({
     page,
   }, testInfo) => {
     // The tablet leg runs a real ingest, language server included.
@@ -153,7 +155,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     const type = page.getByRole("combobox", { name: "Type", exact: true });
     await expect(type).toBeEnabled({ timeout: 30_000 });
 
-    await page.getByTestId("ingest-repo-input").fill(juliaRepo.path);
+    await page.getByTestId("ingest-repo-input").fill(bookRepo.path);
     await type.selectOption("code");
     await page.getByTestId("ingest-prompt-set").selectOption("default");
     await expect(page.getByTestId("ingest-ignore")).toBeHidden();
@@ -165,8 +167,8 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(page.getByTestId("ingest-error-headline")).toHaveText(
       "Hylla cannot parse 1 file. Nothing was ingested.",
     );
-    await expect(alert).toContainText("solver.jl");
-    await expect(alert).toContainText("*.jl");
+    await expect(alert).toContainText("book.epub");
+    await expect(alert).toContainText("*.epub");
     await expect(alert).not.toContainText("{");
     // The refusal names what the walk left out, too.
     await pressOn(page, alert.getByText(/^All \d+ lines$/));
@@ -180,11 +182,11 @@ test.describe("ingest refuses what it cannot parse", () => {
       "Not read: 2 files.",
       "Read another way: 1 file.",
     ]);
-    // The plain-text opt-in (DL-386) heads nothing, so it is a plain line.
-    // The CLI's paste line is absent: the form's own box is the remedy.
-    await expect(alert.getByTestId("ingest-error-line")).toHaveText([
-      "Or split the unsupported text files as plain text, a weaker result: declare plain_text on this call.",
-    ]);
+    // No plain-text split stands in for a paged document, so the refusal
+    // offers none. The CLI's paste line is absent: the form's own box is the
+    // remedy.
+    await expect(alert.getByTestId("ingest-error-line")).toHaveCount(0);
+    await expect(alert).not.toContainText("plain text");
     await expect(alert).not.toContainText("--ignore");
     await expect(alert.locator("li", { hasText: /^Not read/ })).toHaveCount(0);
     await expect(
@@ -208,7 +210,7 @@ test.describe("ingest refuses what it cannot parse", () => {
       expect(unexpected(), unexpected().join("\n")).toHaveLength(0);
       return;
     }
-    await page.getByTestId("ingest-ignore").fill("*.jl");
+    await page.getByTestId("ingest-ignore").fill("*.epub");
     await page.getByTestId("ingest-submit").click();
     const status = page.getByTestId("ingest-status");
     await expect(status).toContainText("Ingested", { timeout: 120_000 });

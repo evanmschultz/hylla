@@ -65,6 +65,9 @@ pub const REFUSE_PLAIN_TEXT: &str = "refuse_plain_text";
 pub struct TextRouteRefusal {
     /// One failure per file, in path order.
     pub failures: Vec<crate::builder::plain::TextRouteError>,
+    /// What the walk and the text screen left out, so the refusal hides
+    /// nothing.
+    pub not_read: crate::not_read::NotRead,
 }
 
 impl fmt::Display for TextRouteRefusal {
@@ -77,7 +80,11 @@ impl fmt::Display for TextRouteRefusal {
         for failure in &self.failures {
             write!(f, "\n- {failure}")?;
         }
-        f.write_str("\nFix the file, or add it to this call's ignore list.")
+        f.write_str("\nFix the file, or add it to this call's ignore list.")?;
+        if !self.not_read.is_empty() {
+            write!(f, "\n{}", self.not_read)?;
+        }
+        Ok(())
     }
 }
 
@@ -87,13 +94,26 @@ impl fmt::Display for TextRouteRefusal {
 /// a size, leave the files out, or declare the refusal switch. Raised before
 /// any write.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
-#[error(
-    "{} routed to the plain-text split, which cuts at the declared split size, and none is declared: declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally, or add them to this call's ignore list. Nothing was ingested.",
-    files_are(.files.len())
-)]
 pub struct PlainTextNeedsSplitSize {
     /// Every file the plain-text route reached, in path order.
     pub files: Vec<Utf8PathBuf>,
+    /// What the walk and the text screen left out, so the refusal hides
+    /// nothing.
+    pub not_read: crate::not_read::NotRead,
+}
+
+impl fmt::Display for PlainTextNeedsSplitSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} routed to the plain-text split, which cuts at the declared split size, and none is declared: declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally, or add them to this call's ignore list. Nothing was ingested.",
+            files_are(self.files.len())
+        )?;
+        if !self.not_read.is_empty() {
+            write!(f, "\n{}", self.not_read)?;
+        }
+        Ok(())
+    }
 }
 
 /// `1 file is` / `3 files are`.
@@ -800,6 +820,66 @@ mod tests {
         let json = serde_json::to_value(&refusal).expect("serializes");
         assert_eq!(
             json["not_read"]["groups"][0]["reason"], "never_ingested",
+            "{json}"
+        );
+    }
+
+    /// The two refusals raised after the text screen name what the walk and
+    /// the screen left out, as the parse refusal does, in their text and
+    /// their data.
+    #[test]
+    fn the_text_screen_refusals_name_what_was_left_out() {
+        let mut not_read = crate::not_read::NotRead::default();
+        not_read.push(
+            crate::not_read::NotReadReason::KeyOrCertificate,
+            Utf8PathBuf::from("deploy_key"),
+        );
+        not_read.push(
+            crate::not_read::NotReadReason::NotText,
+            Utf8PathBuf::from("blob.bin"),
+        );
+        let no_size = |not_read| PlainTextNeedsSplitSize {
+            files: paths(&["notes.txt"]),
+            not_read,
+        };
+        let text_route = |not_read| TextRouteRefusal {
+            failures: vec![crate::builder::plain::TextRouteError::NotJsonLine {
+                path: "rows.jsonl".into(),
+                line: 2,
+                reason: "EOF".into(),
+            }],
+            not_read,
+        };
+        let cases = [
+            (
+                "no split size",
+                no_size(not_read.clone()).to_string(),
+                no_size(crate::not_read::NotRead::default()).to_string(),
+            ),
+            (
+                "text route",
+                text_route(not_read.clone()).to_string(),
+                text_route(crate::not_read::NotRead::default()).to_string(),
+            ),
+        ];
+        for (case, named, bare) in cases {
+            for part in ["\nNot read: 2 files.", "`deploy_key`", "`blob.bin`"] {
+                assert!(
+                    named.contains(part),
+                    "{case}: {part:?} missing from {named}"
+                );
+            }
+            assert!(!bare.contains("Not read"), "{case}: {bare}");
+        }
+        let json = serde_json::to_value(no_size(not_read)).expect("serializes");
+        let reasons: Vec<&serde_json::Value> = json["not_read"]["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|g| &g["reason"])
+            .collect();
+        assert!(
+            reasons.contains(&&serde_json::json!("key_or_certificate")),
             "{json}"
         );
     }

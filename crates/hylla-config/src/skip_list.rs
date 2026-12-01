@@ -25,7 +25,7 @@ pub const SKIP_LIST_ROW: &str = "ingest.skip";
 pub const SKIP_LIST_SHIPPED_JSON: &str = r#"{
   "filenames": [".DS_Store", "Thumbs.db"],
   "dirs": ["node_modules", "vendor", "target", "dist", "build", ".git", ".cache", "__pycache__", "graphify-out", ".hylla"],
-  "extensions": ["exe", "dll", "so", "dylib", "a", "o", "class", "pyc", "wasm", "mo", "db", "zip", "tar", "gz", "tgz", "7z", "rar", "png", "jpg", "jpeg", "gif", "ico", "icns", "bmp", "woff", "woff2", "ttf", "otf"]
+  "extensions": ["exe", "dll", "so", "dylib", "a", "o", "class", "jar", "war", "pyc", "wasm", "mo", "db", "sqlite", "sqlite3", "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "dmg", "iso", "png", "jpg", "jpeg", "gif", "ico", "icns", "bmp", "webp", "tif", "tiff", "psd", "heic", "mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4", "m4v", "mov", "avi", "mkv", "webm", "woff", "woff2", "ttf", "otf", "safetensors", "onnx", "pt", "pth", "ckpt", "npy", "npz", "pkl", "parquet", "arrow", "feather"]
 }"#;
 
 /// Field name of the exact-file-name list.
@@ -167,7 +167,27 @@ mod tests {
     fn shipped_definition_skips_the_common_binary_kinds() {
         let list = resolve_skip_list(None).expect("shipped definition resolves");
         for ext in [
-            "mo", "tgz", "gz", "zip", "woff", "woff2", "ttf", "otf", "wasm", "icns", "db",
+            "mo",
+            "tgz",
+            "gz",
+            "zip",
+            "woff",
+            "woff2",
+            "ttf",
+            "otf",
+            "wasm",
+            "icns",
+            "db",
+            "mp4",
+            "mov",
+            "mp3",
+            "jar",
+            "sqlite",
+            "safetensors",
+            "parquet",
+            "onnx",
+            "webp",
+            "sqlite3",
         ] {
             assert!(
                 list.extensions.value.iter().any(|e| e == ext),

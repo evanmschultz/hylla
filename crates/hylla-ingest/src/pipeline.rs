@@ -1690,7 +1690,12 @@ where
         let screen = {
             let source = Arc::clone(&source);
             tokio::task::spawn_blocking(move || {
-                screen_text_routes(walked, |path| source.read(path), split_size)
+                screen_text_routes(
+                    walked,
+                    |path, limit| source.read_head(path, limit),
+                    |path| source.read(path),
+                    split_size,
+                )
             })
             .await
             .expect("ingest text screen panicked")
@@ -1708,12 +1713,14 @@ where
         if !plain_text_files.is_empty() && split_size.is_none() {
             return Err(crate::unparseable::PlainTextNeedsSplitSize {
                 files: plain_text_files,
+                not_read: left_out.not_read.clone(),
             }
             .into());
         }
         if !screen.failures.is_empty() {
             return Err(crate::unparseable::TextRouteRefusal {
                 failures: screen.failures,
+                not_read: left_out.not_read.clone(),
             }
             .into());
         }
@@ -3278,6 +3285,11 @@ struct TimingSummary {
     phases: Vec<(&'static str, u64)>,
 }
 
+/// How much of a text-route file the screen reads before it decides whether
+/// to read the rest: enough for [`crate::not_read::holds_private_key`] and to
+/// tell a binary from text.
+const TEXT_HEAD_BYTES: usize = 8 * 1024;
+
 /// What the one read of every text-route file before the build found.
 #[derive(Debug, Default)]
 struct TextScreen {
@@ -3289,11 +3301,14 @@ struct TextScreen {
     failures: Vec<crate::builder::plain::TextRouteError>,
 }
 
-/// Reads every text-route file once and sorts it. A plain-text file whose
-/// first bytes are a private key, or whose bytes are not UTF-8, is left out
-/// with its reason, so nothing of it reaches a node, the keyword index or an
-/// embedding. Every other text-route file is checked from the same bytes
-/// exactly as the build will check it: UTF-8, one JSON value per `.jsonl`
+/// Reads every text-route file and sorts it. Its first [`TEXT_HEAD_BYTES`]
+/// are read first: a plain-text file whose head is a private key or is not
+/// UTF-8 is left out with its reason and never read whole, so a large binary
+/// costs one small read and nothing of it reaches a node, the keyword index
+/// or an embedding. A file longer than its head is then read whole once; a
+/// plain-text file whose whole bytes are not UTF-8 is left out too. Every
+/// other text-route file is checked from those bytes exactly as the build
+/// will check it: UTF-8, one JSON value per `.jsonl`
 /// line, an assignment, comment or blank on every env template line, and, with
 /// a split size, no character longer than it in a plain-text file. Every
 /// failure is named, not just the first. A file of any other route is not read.
@@ -3301,6 +3316,7 @@ struct TextScreen {
 /// It reads the disk: call it on a blocking task.
 fn screen_text_routes(
     files: Vec<WalkedFile>,
+    read_head: impl Fn(&Utf8Path, usize) -> std::io::Result<Vec<u8>>,
     read: impl Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
     split_size: Option<crate::split::SplitSize>,
 ) -> Result<TextScreen, (Utf8PathBuf, std::io::Error)> {
@@ -3318,14 +3334,28 @@ fn screen_text_routes(
             screen.kept.push(file);
             continue;
         }
-        let src = read(&file.path).map_err(|source| (file.path.clone(), source))?;
-        let checked = match (file.route, split_size) {
-            (Route::PlainText, _) if holds_private_key(&src) => {
-                screen
-                    .left_out
-                    .push((NotReadReason::KeyOrCertificate, file.path));
+        let head =
+            read_head(&file.path, TEXT_HEAD_BYTES).map_err(|source| (file.path.clone(), source))?;
+        let whole = head.len() < TEXT_HEAD_BYTES;
+        if file.route == Route::PlainText {
+            let left_out = if holds_private_key(&head) {
+                Some(NotReadReason::KeyOrCertificate)
+            } else if !head_is_text(&head, whole) {
+                Some(NotReadReason::NotText)
+            } else {
+                None
+            };
+            if let Some(reason) = left_out {
+                screen.left_out.push((reason, file.path));
                 continue;
             }
+        }
+        let src = if whole {
+            head
+        } else {
+            read(&file.path).map_err(|source| (file.path.clone(), source))?
+        };
+        let checked = match (file.route, split_size) {
             (Route::PlainText, _) if std::str::from_utf8(&src).is_err() => {
                 screen.left_out.push((NotReadReason::NotText, file.path));
                 continue;
@@ -3341,6 +3371,15 @@ fn screen_text_routes(
         screen.kept.push(file);
     }
     Ok(screen)
+}
+
+/// Whether a file's first bytes are text: UTF-8 throughout, except that a
+/// head cut short of the file's end may stop inside a character.
+fn head_is_text(head: &[u8], whole: bool) -> bool {
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(error) => !whole && error.error_len().is_none(),
+    }
 }
 
 /// What the walk kept out of the build, for the report.
@@ -11161,6 +11200,17 @@ while True:
         }
     }
 
+    /// Every file `not_read` names, in path order.
+    fn left_out_files(not_read: &crate::not_read::NotRead) -> Vec<&str> {
+        let mut files: Vec<&str> = not_read
+            .groups
+            .iter()
+            .flat_map(|g| g.files.iter().map(|f| f.as_str()))
+            .collect();
+        files.sort_unstable();
+        files
+    }
+
     /// A fake OpenSSH private key: real BEGIN and END lines around filler.
     /// The markers are built in pieces so no scanner takes this source for a
     /// key.
@@ -11223,18 +11273,27 @@ while True:
         }
     }
 
-    /// Before the build, each text-route file is read exactly once: the key
-    /// check, the UTF-8 check and the route's own check share that one read.
-    /// A file of another route is not read at all.
+    /// Before the build, each text-route file's first bytes are read once:
+    /// the key check and the text check share that read, and a plain-text
+    /// file that is not text by them is left out with no full read. A file
+    /// longer than that head is read whole once more, for the route's own
+    /// check; a shorter one is never read again. A file of another route is
+    /// not read at all.
     #[test]
-    fn the_text_screen_reads_each_text_route_file_once() {
+    fn the_text_screen_reads_a_head_first_and_a_binary_never_whole() {
         use std::cell::RefCell;
         use std::collections::BTreeMap;
 
+        let big_text = "word ".repeat(2_000).into_bytes();
+        // One byte, then two-byte characters: the head ends inside one.
+        let wide = format!("a{}", "\u{e9}".repeat(5_000)).into_bytes();
         let bytes: BTreeMap<&str, Vec<u8>> = [
             ("notes.txt", b"one\n\ntwo\n".to_vec()),
             ("deploy_key", fake_openssh_key().into_bytes()),
             ("blob", vec![0xff, 0xfe, 0x00, 0x01]),
+            ("big.bin", vec![0xff; 3 * TEXT_HEAD_BYTES]),
+            ("big.txt", big_text),
+            ("wide.txt", wide),
             ("rows.jsonl", b"{\"a\":1}\n".to_vec()),
             (".env.example", b"A=1\n".to_vec()),
             ("src/lib.rs", b"pub fn a() {}\n".to_vec()),
@@ -11249,9 +11308,15 @@ while True:
                     .expect("every fixture has a route"),
             })
             .collect();
-        let opened: RefCell<BTreeMap<String, usize>> = RefCell::default();
+        let heads: RefCell<BTreeMap<String, usize>> = RefCell::default();
+        let wholes: RefCell<BTreeMap<String, usize>> = RefCell::default();
+        let read_head = |path: &Utf8Path, limit: usize| -> std::io::Result<Vec<u8>> {
+            *heads.borrow_mut().entry(path.to_string()).or_default() += 1;
+            let all = &bytes[path.as_str()];
+            Ok(all[..all.len().min(limit)].to_vec())
+        };
         let read = |path: &Utf8Path| -> std::io::Result<Vec<u8>> {
-            *opened.borrow_mut().entry(path.to_string()).or_default() += 1;
+            *wholes.borrow_mut().entry(path.to_string()).or_default() += 1;
             Ok(bytes[path.as_str()].clone())
         };
         let size = crate::split::SplitSize::checked_against_cap(
@@ -11260,26 +11325,38 @@ while True:
         )
         .expect("under the cap");
 
-        let screen = screen_text_routes(files, read, Some(size)).expect("every read succeeds");
+        let screen =
+            screen_text_routes(files, read_head, read, Some(size)).expect("every read succeeds");
 
-        let opened = opened.into_inner();
+        let once = |paths: &[&str]| -> BTreeMap<String, usize> {
+            paths.iter().map(|p| ((*p).to_owned(), 1)).collect()
+        };
         assert_eq!(
-            opened,
-            [
+            heads.into_inner(),
+            once(&[
                 ".env.example",
+                "big.bin",
+                "big.txt",
                 "blob",
                 "deploy_key",
                 "notes.txt",
-                "rows.jsonl"
-            ]
-            .map(|p| (p.to_owned(), 1))
-            .into_iter()
-            .collect::<BTreeMap<_, _>>(),
-            "each text-route file is opened once, src/lib.rs never"
+                "rows.jsonl",
+                "wide.txt",
+            ]),
+            "each text-route file's head is read once, src/lib.rs never"
+        );
+        assert_eq!(
+            wholes.into_inner(),
+            once(&["big.txt", "wide.txt"]),
+            "only a text file longer than its head is read whole, once; big.bin never"
         );
         assert_eq!(
             screen.left_out,
             [
+                (
+                    crate::not_read::NotReadReason::NotText,
+                    Utf8PathBuf::from("big.bin")
+                ),
                 (
                     crate::not_read::NotReadReason::NotText,
                     Utf8PathBuf::from("blob")
@@ -11293,7 +11370,14 @@ while True:
         let kept: Vec<&str> = screen.kept.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(
             kept,
-            [".env.example", "notes.txt", "rows.jsonl", "src/lib.rs"]
+            [
+                ".env.example",
+                "big.txt",
+                "notes.txt",
+                "rows.jsonl",
+                "src/lib.rs",
+                "wide.txt"
+            ]
         );
         assert!(screen.failures.is_empty(), "{:?}", screen.failures);
     }
@@ -11622,7 +11706,12 @@ while True:
     /// not one JSON value names its line.
     #[tokio::test]
     async fn a_text_route_file_that_is_not_what_its_route_says_refuses_before_any_write() {
-        let dir = repo_with(&[("notes.txt", NOTES), ("rows.jsonl", "{\"a\":1}\n{\"b\":\n")]);
+        let key = fake_openssh_key();
+        let dir = repo_with(&[
+            ("notes.txt", NOTES),
+            ("rows.jsonl", "{\"a\":1}\n{\"b\":\n"),
+            ("deploy_key", key.as_str()),
+        ]);
         std::fs::write(dir.path().join("bad.jsonl"), b"PK\x03\x04\xff\xfe\x00").expect("zip");
         let artifact = ArtifactRef::new("github.com/me/bad-text", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
@@ -11651,8 +11740,18 @@ while True:
             crate::builder::plain::TextRouteError::NotJsonLine { path, line: 2, .. }
                 if path == "rows.jsonl"
         ));
+        assert_eq!(
+            left_out_files(&refusal.not_read),
+            ["deploy_key"],
+            "the refusal names what was left out"
+        );
         let text = err.to_string();
-        for part in ["Nothing was ingested", "bad.jsonl", "rows.jsonl line 2"] {
+        for part in [
+            "Nothing was ingested",
+            "bad.jsonl",
+            "rows.jsonl line 2",
+            "`deploy_key`",
+        ] {
             assert!(text.contains(part), "{part:?} missing from {text}");
         }
         assert_untouched(&observer, &artifact).await;
@@ -11700,7 +11799,9 @@ while True:
     /// nobody chose.
     #[tokio::test]
     async fn plain_text_without_a_split_size_refuses_before_any_write() {
-        let repo = repo_with(&[("notes.txt", NOTES)]);
+        let key = fake_openssh_key();
+        let repo = repo_with(&[("notes.txt", NOTES), ("deploy_key", key.as_str())]);
+        std::fs::write(repo.path().join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).expect("binary");
         let artifact = ArtifactRef::new("github.com/me/no-size", "main").unwrap();
         let storage = embedding_store().await;
         let observer = storage.clone();
@@ -11713,11 +11814,21 @@ while True:
             )
             .await
             .expect_err("no size declared");
-        assert!(
-            matches!(&err, IngestError::PlainTextNeedsSplitSize(refusal) if refusal.files == [Utf8PathBuf::from("notes.txt")]),
-            "{err:?}"
+        let IngestError::PlainTextNeedsSplitSize(refusal) = &err else {
+            panic!("expected PlainTextNeedsSplitSize, got {err:?}");
+        };
+        assert_eq!(refusal.files, [Utf8PathBuf::from("notes.txt")]);
+        assert_eq!(
+            left_out_files(&refusal.not_read),
+            ["blob.bin", "deploy_key"],
+            "the refusal names what was left out"
         );
-        for part in ["split_max_chars", "ignore list"] {
+        for part in [
+            "split_max_chars",
+            "ignore list",
+            "`deploy_key`",
+            "`blob.bin`",
+        ] {
             assert!(
                 err.to_string().contains(part),
                 "{part:?} missing from {err}"

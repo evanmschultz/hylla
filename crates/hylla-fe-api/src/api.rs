@@ -3940,12 +3940,14 @@ mod tests {
                         line: 2,
                         reason: "EOF".into(),
                     }],
+                    not_read: hylla_ingest::NotRead::default(),
                 }),
             ),
             (
                 "no split size",
                 IngestError::PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize {
                     files: vec!["notes.txt".into()],
+                    not_read: hylla_ingest::NotRead::default(),
                 }),
             ),
             (

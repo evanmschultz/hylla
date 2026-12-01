@@ -122,7 +122,14 @@ const KEY_OR_CERTIFICATE_NAMES: &[&str] = &[".netrc", ".npmrc", ".pypirc", ".htp
 /// SSH private key names: the name alone, or with any extension but `.pub`
 /// (`id_rsa.old`), compared ignoring ASCII case. `id_rsa.pub` is the public
 /// half and is read.
-const SSH_KEY_NAMES: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+const SSH_KEY_NAMES: &[&str] = &[
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_ecdsa_sk",
+    "id_ed25519_sk",
+];
 
 /// Whether `path` names a private key, a certificate or a credential store
 /// by its name.
@@ -155,21 +162,32 @@ pub fn is_key_or_certificate(path: &Utf8Path) -> bool {
 /// How much of a file [`holds_private_key`] looks at.
 pub const KEY_SNIFF_BYTES: usize = 4096;
 
+/// What follows `-----BEGIN` on the line that opens a private key: a PEM
+/// private key of any kind, a PGP private key block, an OpenVPN static key.
+const PRIVATE_KEY_MARKERS: &[&[u8]] = &[
+    b"PRIVATE KEY-----",
+    b"PRIVATE KEY BLOCK-----",
+    b"OpenVPN Static key",
+];
+
 /// Whether `bytes` open like a private key: within the first
-/// [`KEY_SNIFF_BYTES`], a line holding `-----BEGIN` and, after it,
-/// `PRIVATE KEY-----`, or a PuTTY key file's first word. A file whose name
-/// hides what it is still never reaches a node, the keyword index or an
+/// [`KEY_SNIFF_BYTES`], a line holding `-----BEGIN` and, after it, one of
+/// [`PRIVATE_KEY_MARKERS`], or a PuTTY key file's first word. A file whose
+/// name hides what it is still never reaches a node, the keyword index or an
 /// embedding.
 #[must_use]
 pub fn holds_private_key(bytes: &[u8]) -> bool {
     const BEGIN: &[u8] = b"-----BEGIN";
-    const PRIVATE_KEY: &[u8] = b"PRIVATE KEY-----";
     const PUTTY: &[u8] = b"PuTTY-User-Key-File";
     let head = &bytes[..bytes.len().min(KEY_SNIFF_BYTES)];
     head.starts_with(PUTTY)
         || head.split(|b| *b == b'\n').any(|line| {
-            find(line, BEGIN)
-                .is_some_and(|at| find(&line[at + BEGIN.len()..], PRIVATE_KEY).is_some())
+            find(line, BEGIN).is_some_and(|at| {
+                let rest = &line[at + BEGIN.len()..];
+                PRIVATE_KEY_MARKERS
+                    .iter()
+                    .any(|marker| find(rest, marker).is_some())
+            })
         })
 }
 
@@ -527,6 +545,9 @@ mod tests {
             ("ID_DSA", true),
             ("id_ecdsa.old", true),
             ("id_rsa.bak", true),
+            ("id_ed25519_sk", true),
+            ("home/.ssh/ID_ECDSA_SK", true),
+            ("id_ecdsa_sk.old", true),
             ("putty/me.ppk", true),
             ("release.asc", true),
             ("secrets.GPG", true),
@@ -541,6 +562,8 @@ mod tests {
             ("site/.htpasswd", true),
             ("id_rsa.pub", false),
             ("home/.ssh/id_ed25519.PUB", false),
+            ("id_ed25519_sk.pub", false),
+            ("id_ecdsa_sk_notes.md", false),
             ("id_rsa_notes.md", false),
             ("my_id_rsa.md", false),
             ("notes.backup", false),
@@ -561,9 +584,9 @@ mod tests {
     }
 
     /// A private key is known by its first bytes, whatever its name: a BEGIN
-    /// line naming a private key, or a PuTTY key file's first word. Public
-    /// keys, certificates and a marker past the first 4096 bytes are not
-    /// keys.
+    /// line naming a private key, a PGP private key block or an OpenVPN static
+    /// key, or a PuTTY key file's first word. Public keys, certificates and a
+    /// marker past the first 4096 bytes are not keys.
     #[test]
     fn private_keys_are_known_by_their_first_bytes() {
         // Built in pieces so no scanner takes this source for a key.
@@ -603,6 +626,25 @@ mod tests {
                 true,
             ),
             ("not utf-8 before it".into(), not_utf8, true),
+            (
+                "pgp".into(),
+                format!("-----BEGIN PGP {}{body}", "PRIVATE KEY BLOCK-----").into_bytes(),
+                true,
+            ),
+            (
+                "openvpn static key".into(),
+                format!(
+                    "# 2048 bit\n-----BEGIN {} V1-----{body}",
+                    "OpenVPN Static key"
+                )
+                .into_bytes(),
+                true,
+            ),
+            (
+                "pgp public key".into(),
+                b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nFAKE\n".to_vec(),
+                false,
+            ),
             (
                 "putty".into(),
                 b"PuTTY-User-Key-File-3: ssh-ed25519\nFAKEKEYFILLER\n".to_vec(),
