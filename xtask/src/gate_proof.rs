@@ -1,5 +1,5 @@
-//! `cargo xtask gate-proof [--docs-only | --install-script | --tooling] <commit>`: whether one
-//! commit may land on main.
+//! `cargo xtask gate-proof [--docs-only | --install-script | --tooling] <commit>` and
+//! `cargo xtask gate-proof --hosted <host/owner/name> <commit>`: whether one commit may land on main.
 //!
 //! The lane tool's `lane land` runs this from the main checkout, so a branch never judges its
 //! own proof with its own xtask. The stamps folder and `origin/main` live in git's common folder,
@@ -13,7 +13,18 @@
 //! - with `--install-script`: `gate-proof: install-script <H> <n> path(s)`, exit 0, or
 //!   `gate-proof: not-install-script <H>: <reason>`, exit 1;
 //! - with `--tooling`: `gate-proof: tooling <H> <n> path(s)`, exit 0, or
-//!   `gate-proof: not-tooling <H>: <reason>`, exit 1.
+//!   `gate-proof: not-tooling <H>: <reason>`, exit 1;
+//! - with `--hosted`: `gate-proof: hosted <H> run <url>`, exit 0,
+//!   `gate-proof: not-hosted <H>: <reason>`, exit 1, or, while the hosted gate has no verdict yet
+//!   (no run, or its fan-in check queued or running), `gate-proof: hosted-pending <H>: <state>`,
+//!   exit 3.
+//!
+//! `--hosted` asks no receipt: it reads, with `gh`, the check runs GitHub holds for the exact commit
+//! and takes only a `gate` check of the hosted gate's own workflow run (`HOSTED_WORKFLOW`) for that
+//! commit that completed with success. The same base rule as the receipt path applies: the run merged
+//! the commit with the main of its time, so origin/main may since have moved from the commit's merge
+//! base by docs or rules alone. A commit that changes the hosted gate's workflow is refused, since its
+//! run would judge it with the changed gate.
 //!
 //! The three path modes ask no receipt: each takes a commit whose every path that differs from
 //! origin/main is in its own set, which AGENTS.md lands with no gate round.
@@ -38,6 +49,25 @@ use xtask::heavy_queue::config::DEFAULT_GATE_MARKER_LIMIT_SECS;
 use crate::{ci_job, gate_checkout, gate_stamp};
 
 const DOCS_ONLY: &str = "--docs-only";
+const HOSTED: &str = "--hosted";
+
+/// The hosted gate's workflow file, whose pull request runs `--hosted` reads.
+const HOSTED_WORKFLOW: &str = ".github/workflows/hosted-gate.yml";
+/// The `name:` of that workflow's fan-in job, which is its check run's name.
+const HOSTED_CHECK: &str = "gate";
+/// The GitHub App whose check runs a workflow's jobs are.
+const ACTIONS_APP: &str = "github-actions";
+/// Exit code while the hosted gate has no verdict for the commit yet.
+pub const EXIT_PENDING: i32 = 3;
+/// A finished check's conclusions that count as a failed job.
+const FAILED: [&str; 6] = [
+    "failure",
+    "cancelled",
+    "timed_out",
+    "action_required",
+    "startup_failure",
+    "stale",
+];
 const INSTALL_SCRIPT: &str = "--install-script";
 const TOOLING: &str = "--tooling";
 
@@ -84,6 +114,12 @@ pub struct Verdict {
 
 /// Runs the command; the value is the exit code.
 pub fn run(root: &Path, args: &[String]) -> Result<i32> {
+    if args.first().is_some_and(|a| a == HOSTED) {
+        let (repo, head) = parse_hosted(args)?;
+        let (line, code) = hosted(root, &repo, &head)?.line(&head);
+        println!("{line}");
+        return Ok(code);
+    }
     let (mode, head) = parse_args(args)?;
     let v = judge(root, mode, &head)?;
     println!("{}", v.line);
@@ -103,6 +139,32 @@ fn parse_args(args: &[String]) -> Result<(Mode, String)> {
         bail!("gate-proof: '{head}' is not a full lowercase commit id\n{usage}");
     }
     Ok((mode, head.clone()))
+}
+
+fn parse_hosted(args: &[String]) -> Result<(String, String)> {
+    let usage = "usage: cargo xtask gate-proof --hosted <host/owner/name> <full commit id>";
+    let [_, repo, head] = args else {
+        bail!("gate-proof takes {args:?}\n{usage}");
+    };
+    if !is_repo(repo) {
+        bail!("gate-proof: '{repo}' is not a GitHub repository as host/owner/name\n{usage}");
+    }
+    if !is_object_id(head) {
+        bail!("gate-proof: '{head}' is not a full lowercase commit id\n{usage}");
+    }
+    Ok((repo.clone(), head.clone()))
+}
+
+/// `host/owner/name`, each part plain enough to sit in a URL path and never read as a flag.
+fn is_repo(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('/').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && !p.starts_with('-')
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
 }
 
 fn is_object_id(s: &str) -> bool {
@@ -336,6 +398,225 @@ fn mark_holds(mark: &Path) -> bool {
         .map_or(true, |age| {
             age < Duration::from_secs(DEFAULT_GATE_MARKER_LIMIT_SECS)
         })
+}
+
+/// The hosted gate's verdict on one commit.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Hosted {
+    /// The rest of the landable line.
+    Landable(String),
+    /// Why it may not land.
+    Refused(String),
+    /// The state while no verdict exists yet.
+    Pending(String),
+}
+
+impl Hosted {
+    /// The one line printed, and the exit code.
+    fn line(&self, head: &str) -> (String, i32) {
+        match self {
+            Self::Landable(rest) => (format!("gate-proof: hosted {head} {rest}"), 0),
+            Self::Refused(why) => (format!("gate-proof: not-hosted {head}: {why}"), 1),
+            Self::Pending(state) => (
+                format!("gate-proof: hosted-pending {head}: {state}"),
+                EXIT_PENDING,
+            ),
+        }
+    }
+}
+
+/// The hosted verdict on `head`: the local rules first, then GitHub's check runs.
+fn hosted(root: &Path, repo: &str, head: &str) -> Result<Hosted> {
+    if let Some(why) = hosted_local(root, head)? {
+        return Ok(Hosted::Refused(why));
+    }
+    let (host, path) = repo
+        .split_once('/')
+        .context("gate-proof: repo has no host")?;
+    let runs = gh_pages(
+        host,
+        &format!(
+            "repos/{path}/actions/workflows/{}/runs?head_sha={head}&event=pull_request&per_page=100",
+            HOSTED_WORKFLOW
+                .rsplit('/')
+                .next()
+                .unwrap_or(HOSTED_WORKFLOW)
+        ),
+    )?;
+    let checks = gh_pages(
+        host,
+        &format!("repos/{path}/commits/{head}/check-runs?per_page=100"),
+    )?;
+    read_hosted(head, &runs, &checks)
+}
+
+/// The rules `--hosted` checks in git alone: the commit is here, it leaves the hosted gate's
+/// workflow as main has it, and origin/main moved from its merge base by docs or rules alone.
+fn hosted_local(root: &Path, head: &str) -> Result<Option<String>> {
+    if ci_job::git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{head}^{{commit}}"),
+        ],
+    )?
+    .is_none()
+    {
+        return Ok(Some(
+            "no such commit in this repository; fetch it first".into(),
+        ));
+    }
+    let origin = ci_job::git(root, &["rev-parse", "--verify", "origin/main^{commit}"])?
+        .context("gate-proof: origin/main does not resolve")?;
+    let changed = ci_job::changed_files(root, &[&format!("{origin}...{head}")])?;
+    if changed.iter().any(|p| p == HOSTED_WORKFLOW) {
+        return Ok(Some(format!(
+            "it changes {HOSTED_WORKFLOW}, so its hosted run judges it with the changed gate; land it after a local gate round"
+        )));
+    }
+    let base = ci_job::git(root, &["merge-base", &origin, head])?
+        .context("gate-proof: the commit and origin/main share no history")?;
+    if !gate_stamp::tested_base_holds(root, &base, &origin, head)? {
+        return Ok(Some(format!(
+            "origin/main moved from the commit's base {base} to {origin} by more than docs or rules, or by rules beside a change to rules or their checker; merge origin/main, push, and let the hosted gate run again"
+        )));
+    }
+    Ok(None)
+}
+
+/// Every page of one GitHub API read, as `gh api --paginate --slurp` gives them.
+fn gh_pages(host: &str, endpoint: &str) -> Result<serde_json::Value> {
+    let out = Command::new("gh")
+        .args([
+            "api",
+            &format!("--hostname={host}"),
+            "--paginate",
+            "--slurp",
+            endpoint,
+        ])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_SPINNER_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .output()
+        .context("spawning gh api")?;
+    if !out.status.success() {
+        bail!(
+            "gate-proof: gh api {endpoint} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    serde_json::from_slice(&out.stdout).with_context(|| format!("gate-proof: gh api {endpoint}"))
+}
+
+/// The items under `key` of every page; one page alone counts as a list of one.
+fn items<'a>(pages: &'a serde_json::Value, key: &str) -> Vec<&'a serde_json::Value> {
+    let pages: Vec<&serde_json::Value> = match pages.as_array() {
+        Some(list) => list.iter().collect(),
+        None => vec![pages],
+    };
+    pages
+        .into_iter()
+        .filter_map(|p| p[key].as_array())
+        .flatten()
+        .collect()
+}
+
+/// The verdict from the hosted gate's workflow runs (`runs`) and the commit's check runs
+/// (`checks`). Only the newest pull request run of `HOSTED_WORKFLOW` for `head` counts, and of
+/// the checks only those GitHub Actions made in that run's check suite for `head`: a check of the
+/// same name from another workflow, app or commit is never read.
+pub(crate) fn read_hosted(
+    head: &str,
+    runs: &serde_json::Value,
+    checks: &serde_json::Value,
+) -> Result<Hosted> {
+    let Some(run) = items(runs, "workflow_runs")
+        .into_iter()
+        .filter(|r| {
+            let path = r["path"].as_str().unwrap_or_default();
+            (path == HOSTED_WORKFLOW || path.starts_with(&format!("{HOSTED_WORKFLOW}@")))
+                && r["head_sha"] == head
+                && r["event"] == "pull_request"
+        })
+        .max_by_key(|r| r["id"].as_u64().unwrap_or(0))
+    else {
+        return Ok(Hosted::Pending(format!(
+            "no {HOSTED_WORKFLOW} pull request run for this commit yet"
+        )));
+    };
+    let suite = run["check_suite_id"]
+        .as_u64()
+        .context("gate-proof: the hosted gate's run names no check suite")?;
+    let url = run["html_url"].as_str().unwrap_or("(no url)");
+    let ours: Vec<&serde_json::Value> = items(checks, "check_runs")
+        .into_iter()
+        .filter(|c| {
+            c["app"]["slug"] == ACTIONS_APP
+                && c["check_suite"]["id"].as_u64() == Some(suite)
+                && c["head_sha"] == head
+        })
+        .collect();
+    // A re-run adds a newer check of the same name to the suite; the newest one counts.
+    let newest = |name: &str| {
+        ours.iter()
+            .filter(|c| c["name"] == name)
+            .max_by_key(|c| c["id"].as_u64().unwrap_or(0))
+            .copied()
+    };
+    let Some(gate) = newest(HOSTED_CHECK) else {
+        return Ok(if run["status"] == "completed" {
+            Hosted::Refused(format!(
+                "the hosted gate's run ended {} with no {HOSTED_CHECK} check; run {url}",
+                run["conclusion"].as_str().unwrap_or("with no conclusion")
+            ))
+        } else {
+            Hosted::Pending(format!(
+                "the hosted gate's run is {} and its {HOSTED_CHECK} check has not started; run {url}",
+                run["status"].as_str().unwrap_or("unknown")
+            ))
+        });
+    };
+    if gate["status"] != "completed" {
+        return Ok(Hosted::Pending(format!(
+            "the {HOSTED_CHECK} check is {}; run {url}",
+            gate["status"].as_str().unwrap_or("unknown")
+        )));
+    }
+    let conclusion = gate["conclusion"].as_str().unwrap_or("none");
+    match conclusion {
+        "success" => Ok(Hosted::Landable(format!("run {url}"))),
+        "skipped" => Ok(Hosted::Refused(format!(
+            "the {HOSTED_CHECK} check was skipped, so the hosted gate judged nothing (its jobs run only while the repository is public); run {url}"
+        ))),
+        other => {
+            let mut names: Vec<&str> = ours
+                .iter()
+                .filter_map(|c| c["name"].as_str())
+                .filter(|n| *n != HOSTED_CHECK)
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            let failed: Vec<&str> = names
+                .into_iter()
+                .filter(|n| {
+                    newest(n).is_some_and(|c| {
+                        FAILED.contains(&c["conclusion"].as_str().unwrap_or_default())
+                    })
+                })
+                .collect();
+            let jobs = if failed.is_empty() {
+                "none named".to_owned()
+            } else {
+                failed.join(", ")
+            };
+            Ok(Hosted::Refused(format!(
+                "the {HOSTED_CHECK} check concluded {other}; failed jobs: {jobs}; run {url}"
+            )))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -814,5 +1095,298 @@ mod tests {
         let v = gate(d.path(), &h);
         assert!(!v.landable);
         assert!(v.line.contains("no such commit"), "{}", v.line);
+    }
+
+    const RUN_URL: &str = "https://github.com/o/r/actions/runs/7";
+
+    fn wf_run(head: &str, status: &str, conclusion: Option<&str>) -> serde_json::Value {
+        serde_json::json!({
+            "id": 7, "name": "hosted gate", "path": HOSTED_WORKFLOW, "head_sha": head,
+            "event": "pull_request", "status": status, "conclusion": conclusion,
+            "check_suite_id": 70, "html_url": RUN_URL,
+        })
+    }
+
+    fn runs(list: &[serde_json::Value]) -> serde_json::Value {
+        serde_json::json!([{ "total_count": list.len(), "workflow_runs": list }])
+    }
+
+    fn check(
+        id: u64,
+        name: &str,
+        head: &str,
+        status: &str,
+        conclusion: Option<&str>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "name": name, "head_sha": head, "status": status,
+            "conclusion": conclusion, "app": { "slug": ACTIONS_APP },
+            "check_suite": { "id": 70 },
+        })
+    }
+
+    fn checks(list: &[serde_json::Value]) -> serde_json::Value {
+        serde_json::json!([{ "total_count": list.len(), "check_runs": list }])
+    }
+
+    fn verdict(head: &str, r: &[serde_json::Value], c: &[serde_json::Value]) -> Hosted {
+        read_hosted(head, &runs(r), &checks(c)).unwrap()
+    }
+
+    const HH: &str = "1111111111111111111111111111111111111111";
+    const OTHER: &str = "2222222222222222222222222222222222222222";
+
+    #[test]
+    fn a_successful_gate_check_of_the_hosted_run_on_the_exact_commit_lands() {
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "completed", Some("success"))],
+            &[
+                check(1, "lint", HH, "completed", Some("success")),
+                check(2, HOSTED_CHECK, HH, "completed", Some("success")),
+            ],
+        );
+        assert_eq!(v, Hosted::Landable(format!("run {RUN_URL}")));
+        assert_eq!(
+            v.line(HH),
+            (format!("gate-proof: hosted {HH} run {RUN_URL}"), 0)
+        );
+    }
+
+    #[test]
+    fn a_success_on_another_commit_never_counts() {
+        // The run is for this commit, but its only gate check names another one.
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "completed", Some("success"))],
+            &[check(2, HOSTED_CHECK, OTHER, "completed", Some("success"))],
+        );
+        assert!(
+            matches!(v, Hosted::Refused(ref why) if why.contains("no gate check")),
+            "{v:?}"
+        );
+        // Run and check are both for another commit: no run for this one yet.
+        let v = verdict(
+            HH,
+            &[wf_run(OTHER, "completed", Some("success"))],
+            &[check(2, HOSTED_CHECK, OTHER, "completed", Some("success"))],
+        );
+        assert!(matches!(v, Hosted::Pending(_)), "{v:?}");
+    }
+
+    #[test]
+    fn a_queued_or_running_gate_check_or_none_yet_is_pending() {
+        for status in ["queued", "in_progress", "waiting"] {
+            let v = verdict(
+                HH,
+                &[wf_run(HH, "in_progress", None)],
+                &[check(2, HOSTED_CHECK, HH, status, None)],
+            );
+            assert_eq!(
+                v,
+                Hosted::Pending(format!("the gate check is {status}; run {RUN_URL}"))
+            );
+            assert_eq!(v.line(HH).1, EXIT_PENDING);
+        }
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "in_progress", None)],
+            &[check(1, "lint", HH, "in_progress", None)],
+        );
+        assert!(
+            matches!(v, Hosted::Pending(ref s) if s.contains("has not started")),
+            "{v:?}"
+        );
+        let v = verdict(HH, &[], &[]);
+        assert!(
+            matches!(v, Hosted::Pending(ref s) if s.contains("no .github/workflows/hosted-gate.yml pull request run")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_gate_names_each_failed_job_and_the_run() {
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "completed", Some("failure"))],
+            &[
+                check(1, "lint", HH, "completed", Some("failure")),
+                check(3, "rust tests 2/6", HH, "completed", Some("timed_out")),
+                check(4, "frontend", HH, "completed", Some("success")),
+                check(5, "mac crates", HH, "completed", Some("skipped")),
+                // An older attempt that failed, then passed on a re-run: not named.
+                check(6, "quick", HH, "completed", Some("failure")),
+                check(16, "quick", HH, "completed", Some("success")),
+                check(9, HOSTED_CHECK, HH, "completed", Some("failure")),
+            ],
+        );
+        let Hosted::Refused(why) = v else {
+            panic!("{v:?}")
+        };
+        assert_eq!(
+            why,
+            format!(
+                "the gate check concluded failure; failed jobs: lint, rust tests 2/6; run {RUN_URL}"
+            )
+        );
+        assert!(!why.contains(". "), "{why}");
+    }
+
+    #[test]
+    fn a_missing_gate_check_of_a_finished_run_refuses() {
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "completed", Some("cancelled"))],
+            &[check(1, "lint", HH, "completed", Some("cancelled"))],
+        );
+        assert!(
+            matches!(v, Hosted::Refused(ref why) if why.contains("ended cancelled with no gate check")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_gate_check_of_another_workflow_or_app_is_never_read() {
+        let mut other_app = check(2, HOSTED_CHECK, HH, "completed", Some("success"));
+        other_app["app"]["slug"] = serde_json::json!("some-ci");
+        let mut other_suite = check(3, HOSTED_CHECK, HH, "completed", Some("success"));
+        other_suite["check_suite"]["id"] = serde_json::json!(71);
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "completed", Some("success"))],
+            &[other_app.clone(), other_suite.clone()],
+        );
+        assert!(matches!(v, Hosted::Refused(_)), "{v:?}");
+        // A run of another workflow file that has a gate job too is not the hosted gate's run.
+        let mut ci = wf_run(HH, "completed", Some("success"));
+        ci["path"] = serde_json::json!(".github/workflows/ci.yml");
+        let v = verdict(
+            HH,
+            &[ci],
+            &[check(2, HOSTED_CHECK, HH, "completed", Some("success"))],
+        );
+        assert!(matches!(v, Hosted::Pending(_)), "{v:?}");
+        // A push run of the same workflow on the same commit is not the pull request's run.
+        let mut push = wf_run(HH, "completed", Some("success"));
+        push["event"] = serde_json::json!("push");
+        let v = verdict(
+            HH,
+            &[push],
+            &[check(2, HOSTED_CHECK, HH, "completed", Some("success"))],
+        );
+        assert!(matches!(v, Hosted::Pending(_)), "{v:?}");
+    }
+
+    #[test]
+    fn a_skipped_or_neutral_gate_check_refuses() {
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "completed", Some("skipped"))],
+            &[check(2, HOSTED_CHECK, HH, "completed", Some("skipped"))],
+        );
+        assert!(
+            matches!(v, Hosted::Refused(ref why) if why.contains("was skipped")),
+            "{v:?}"
+        );
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "completed", Some("neutral"))],
+            &[check(2, HOSTED_CHECK, HH, "completed", Some("neutral"))],
+        );
+        assert!(
+            matches!(v, Hosted::Refused(ref why) if why.contains("concluded neutral")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn the_newest_run_and_the_newest_gate_check_count() {
+        let mut old = wf_run(HH, "completed", Some("success"));
+        old["id"] = serde_json::json!(6);
+        old["check_suite_id"] = serde_json::json!(60);
+        let mut old_gate = check(1, HOSTED_CHECK, HH, "completed", Some("success"));
+        old_gate["check_suite"]["id"] = serde_json::json!(60);
+        let v = verdict(
+            HH,
+            &[old, wf_run(HH, "in_progress", None)],
+            &[old_gate, check(2, HOSTED_CHECK, HH, "in_progress", None)],
+        );
+        assert!(matches!(v, Hosted::Pending(_)), "{v:?}");
+        let v = verdict(
+            HH,
+            &[wf_run(HH, "completed", Some("success"))],
+            &[
+                check(2, HOSTED_CHECK, HH, "completed", Some("failure")),
+                check(8, HOSTED_CHECK, HH, "completed", Some("success")),
+            ],
+        );
+        assert!(matches!(v, Hosted::Landable(_)), "{v:?}");
+    }
+
+    #[test]
+    fn the_check_runs_of_every_page_are_read() {
+        let pages = serde_json::json!([
+            { "total_count": 2, "check_runs": [check(1, "lint", HH, "completed", Some("success"))] },
+            { "total_count": 2, "check_runs": [check(2, HOSTED_CHECK, HH, "completed", Some("success"))] },
+        ]);
+        let v = read_hosted(
+            HH,
+            &runs(&[wf_run(HH, "completed", Some("success"))]),
+            &pages,
+        )
+        .unwrap();
+        assert!(matches!(v, Hosted::Landable(_)), "{v:?}");
+    }
+
+    #[test]
+    fn hosted_arguments_take_a_repository_and_one_full_commit_id() {
+        let h = "a".repeat(40);
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_hosted(&args(&["--hosted", "github.com/o/r", &h])).unwrap(),
+            ("github.com/o/r".to_owned(), h.clone())
+        );
+        for bad in [
+            args(&["--hosted", &h]),
+            args(&["--hosted", "github.com/o", &h]),
+            args(&["--hosted", "github.com/o/-r", &h]),
+            args(&["--hosted", "github.com/o/r?x=1", &h]),
+            args(&["--hosted", "github.com/o/r", "HEAD"]),
+            args(&["--hosted", "github.com/o/r", &h, &h]),
+        ] {
+            assert!(parse_hosted(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_hosted_route_refuses_a_change_to_its_own_workflow() {
+        let (d, _) = repo();
+        let root = d.path();
+        git(root, &["switch", "-q", "-c", "ci"]);
+        let head = commit(root, HOSTED_WORKFLOW, "name: hosted gate\n");
+        let why = hosted_local(root, &head).unwrap().expect("refused");
+        assert!(why.contains("judges it with the changed gate"), "{why}");
+        assert!(!why.contains(". "), "{why}");
+    }
+
+    #[test]
+    fn the_hosted_route_takes_a_base_that_moved_by_docs_alone_and_refuses_code() {
+        let (d, base) = repo();
+        let root = d.path();
+        let head = code_change(root);
+        assert_eq!(hosted_local(root, &head).unwrap(), None);
+        git(root, &["switch", "-q", "-c", "upstream", &base]);
+        let rules = commit(root, "AGENTS.md", "rules\n");
+        git(root, &["update-ref", "refs/remotes/origin/main", &rules]);
+        assert_eq!(hosted_local(root, &head).unwrap(), None);
+        let code = commit(root, "src/more.rs", "pub fn d() {}\n");
+        git(root, &["update-ref", "refs/remotes/origin/main", &code]);
+        let why = hosted_local(root, &head).unwrap().expect("refused");
+        assert!(why.contains("more than docs or rules"), "{why}");
+        assert!(
+            hosted_local(root, &"b".repeat(40))
+                .unwrap()
+                .is_some_and(|w| w.contains("no such commit"))
+        );
     }
 }

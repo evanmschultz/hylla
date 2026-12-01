@@ -83,8 +83,8 @@ Nobody commits on `main` or in the main checkout.
   checkout, the gate's checkout, a lane with any change (untracked files too), a HEAD no branch
   reaches, and a lane where `lsof` finds a file open in it or in its build folders. Worktrunk
   keeps an unmerged branch; its owner record stays with it.
-- `lane land --as <orch> [--docs-only | --install-script | --tooling]`: lands the lane's HEAD (H) on `main` through a pull
-  request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
+- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]]]`:
+  lands the lane's HEAD (H) on `main` through a pull request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
   files included, have a branch that is not `main`, and not be the main checkout. The steps:
   1. Read `origin`'s URL as `host/owner/name`; every gh call passes it as `--repo`, so gh never
      picks another remote. Fetch `origin`. If `origin/main` holds H already, print the merged pull request whose head
@@ -157,12 +157,39 @@ Nobody commits on `main` or in the main checkout.
      install, or a main checkout not on M prints the line orch runs instead. Any of these leaves
      the landing as it is and exits 3.
 
+  With `--hosted`, the proof is the hosted gate on GitHub, not a local receipt, and no local
+  receipt is asked. Step 2 checks the main checkout but runs no proof yet; steps 3 and 4 push H and
+  open or reuse its pull request; then, before step 5, the main checkout's xtask runs
+  `gate-proof --hosted <host/owner/name> H`. xtask is the one judge of every proof, so a branch
+  never judges itself, here too. It refuses (exit 1, `gate-proof: not-hosted H: <reason>`) a
+  commit that changes `.github/workflows/hosted-gate.yml`, since its own run would judge it with
+  the changed gate, and one whose `origin/main` moved from H's merge base by more than docs or
+  rules, the same base rule as the receipt (the hosted run merged H with the main of its time).
+  Then it reads with `gh api` the hosted gate's pull request runs for H
+  (`actions/workflows/hosted-gate.yml/runs?head_sha=H&event=pull_request`) and H's check runs
+  (`commits/H/check-runs`, every page). Only the newest such run counts, and of the check runs
+  only one named `gate` (the workflow's fan-in job), made by the `github-actions` app in that
+  run's check suite, for H itself; a check of the same name from another workflow, another app or
+  another commit is never read. A newer check of that name in the suite (a re-run) wins. It lands
+  (exit 0, `gate-proof: hosted H run <url>`) only when that check completed with `success`. A
+  `skipped` gate (the jobs run only while the repository is public), any other conclusion, or a
+  finished run with no gate check refuses; the reason names every failed job (failure, cancelled,
+  timed out, action required, startup failure, stale) and the run's URL, and `lane land` exits 77
+  with nothing merged. No run yet, or a gate check queued or running, is pending (xtask exit 3,
+  `gate-proof: hosted-pending H: <state>`): without `--wait`, `lane land` prints the state and
+  exits 75 with the pull request open and nothing merged, and a later run reuses that pull request.
+  With `--wait` it asks again every 30 s, prints each new state and gives up, exit 75, after
+  `--wait-minutes` (120 by default, 1 to 1440). Step 5 then asks the hosted proof again, as for
+  every proof.
+
   Each step reads the state first and skips a write already done, so a second run after a lost
   reply repeats none. It never deletes a branch, never passes `--admin` or `--auto`, and never
   forces a push. gh runs with prompts and update checks off; every value goes as `--flag=value`.
   The proof's `cargo run` builds the main checkout's xtask when it is stale: that is a cargo build
-  outside the run service. A repository with required checks cannot land through `lane land`:
-  each run arms the merge, turns it off and fails. A required merge queue is not handled and not
+  outside the run service. A repository with required checks cannot land through `lane land`
+  until they have passed: until then each run arms the merge, turns it off and fails. `--hosted`
+  merges only after the `gate` check passed, so a rule that requires that check alone does not
+  hold it. A required merge queue is not handled and not
   verified: `lane land` must not be used on a repository with one.
 
 ## The log
@@ -177,7 +204,7 @@ repository is it the worktree on `main` (`git worktree list`). `.gitignore` igno
 A line holds: `schema` (1), `at` (the start, UTC), `as` (the `--as` name, or null for `status`),
 `command`, `lane` and `branch` (where it ran), `target` (what else it acts on: a path, a branch
 and builder, `all`, `<path> keep-conflict` for a sync that keeps a conflict, `conclude-merge`
-for a commit that concludes a merge, or `docs-only`, `install-script` or `tooling` for a land), `result` (`done`, `partial`, `refused` or `failed`), `refusal` (its
+for a commit that concludes a merge, or `docs-only`, `install-script`, `tooling`, `hosted` or `hosted wait` for a land), `result` (`done`, `partial`, `refused`, `pending` for `land --hosted` with no hosted verdict yet, or `failed`), `refusal` (its
 variant name as `kind`, and its `sentence`), `error` (a failure's first line, at most 400
 characters), `commit` (the commit `lane commit` made or found, the merge commit `--conclude-merge` made, or the merge commit `lane land` made or found),
 `pr` (the pull request `lane land` merged or found) and `ms`.
@@ -204,8 +231,11 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 2: a usage error.
 - 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named. For
   `land`, its merge landed but the sync or rules install after it left work; each is named.
+- 75: `land --hosted` found no hosted gate verdict yet (no run, or its `gate` check queued or
+  running), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
+  merged. Run it again later.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
-  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a main checkout not ready to run the
+  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
   head, several open pull requests from the branch, an `origin/main` that moved during the proof,
   and a GitHub `main` other than the one just proven. The message is one
@@ -235,4 +265,5 @@ keeps pull requests as files and merges through a seed clone into the bare `orig
 invalid host. `LANE_GATE_VOLUME` names an empty folder of the test's own, so the tool sees no
 gate round unless the test holds the gate lock there. The test repositories set
 `commit.gpgsign` false. Nothing reaches the real lanes, the real repository, the real gate, the
-network or GitHub.
+network or GitHub. The stub `cargo` stands in for xtask, so these tests never reach the hosted
+judge's own `gh api` reads; xtask's unit tests judge canned check-run JSON instead.
