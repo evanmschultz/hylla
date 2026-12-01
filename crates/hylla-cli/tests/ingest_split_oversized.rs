@@ -200,6 +200,7 @@ async fn ingest_declaring(
             request_trace_path: None,
             request_trace_capacity: None,
             refuse_plain_text: false,
+            plain_text: false,
         },
     )
     .await

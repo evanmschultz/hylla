@@ -418,6 +418,7 @@ impl Foundation {
                 prompt_profile: PROMPT_SET.to_owned(),
                 ignore: FIXTURE_IGNORE.iter().map(|p| (*p).to_owned()).collect(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await

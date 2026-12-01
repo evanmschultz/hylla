@@ -305,6 +305,22 @@ pub struct IngestArgs {
     /// file's own structure. Reports name every such file.
     #[arg(long)]
     pub refuse_plain_text: bool,
+    /// The old opt-in, kept so a saved command still parses. Splitting text
+    /// with no parser is the default now, so it changes nothing and says so on
+    /// stderr.
+    #[arg(long, hide = true)]
+    pub plain_text: bool,
+}
+
+/// What `--plain-text` prints: the flag is kept only so a saved command
+/// still parses.
+pub const PLAIN_TEXT_FLAG_NOTICE: &str = "--plain-text is the default now and does nothing";
+
+/// The line to print on stderr for a flag that only still parses, if `args`
+/// carries one.
+#[must_use]
+pub fn retired_flag_notice(args: &IngestArgs) -> Option<&'static str> {
+    args.plain_text.then_some(PLAIN_TEXT_FLAG_NOTICE)
 }
 
 /// A per-ingest `--split-max-chars` this run has nowhere to apply.
@@ -370,6 +386,9 @@ pub struct IngestRunReport {
 /// backend `env` and its rows declare, at the auto ingest-count snapshot, then
 /// records the optional snapshot↔version mapping.
 pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<IngestRunReport> {
+    if let Some(notice) = retired_flag_notice(&args) {
+        eprintln!("{notice}");
+    }
     // FIRST, ahead of every read and every write: a mode this command cannot
     // serve must leave the corpus byte-identical, or the refusal is
     // indistinguishable from the silent partial ingest it exists to prevent.
@@ -944,6 +963,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -1005,6 +1025,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             refuse_plain_text: false,
+            plain_text: false,
         }
     }
 
@@ -1181,6 +1202,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -1262,6 +1284,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await;
@@ -1308,6 +1331,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -1442,6 +1466,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             refuse_plain_text: false,
+            plain_text: false,
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -1497,6 +1522,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -1546,6 +1572,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -1590,6 +1617,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -1634,6 +1662,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -1698,6 +1727,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -2081,6 +2111,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 refuse_plain_text: false,
+                plain_text: false,
             },
         )
         .await
@@ -2648,6 +2679,57 @@ mod tests {
                 args.request_trace_capacity.is_some()
             );
         }
+    }
+
+    /// A saved command that still says `--plain-text` parses: splitting
+    /// text with no parser is the default now. The flag is hidden, changes
+    /// nothing, and only prints one line on stderr.
+    #[test]
+    fn the_old_plain_text_flag_still_parses() {
+        use clap::CommandFactory as _;
+        let base = [
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--artifact-id",
+            "example/plain-text",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+        ];
+        for (extra, notice) in [
+            (&[][..], None),
+            (&["--plain-text"][..], Some(PLAIN_TEXT_FLAG_NOTICE)),
+        ] {
+            let cli = crate::cmd::Cli::try_parse_from(base.iter().chain(extra));
+            assert!(cli.is_ok(), "{:?}", cli.as_ref().err());
+            let crate::cmd::Commands::Ingest {
+                action: IngestAction::Repo(args),
+            } = cli.expect("parsed").command
+            else {
+                panic!("expected ingest repo");
+            };
+            assert!(!args.refuse_plain_text, "the old flag never refuses");
+            assert_eq!(retired_flag_notice(&args), notice, "{extra:?}");
+        }
+        assert_eq!(
+            PLAIN_TEXT_FLAG_NOTICE,
+            "--plain-text is the default now and does nothing"
+        );
+        let mut command = crate::cmd::Cli::command();
+        let help = command
+            .find_subcommand_mut("ingest")
+            .and_then(|ingest| ingest.find_subcommand_mut("repo"))
+            .expect("ingest repo")
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("--refuse-plain-text"), "{help}");
+        assert!(
+            !help.contains(" --plain-text"),
+            "the old flag is hidden: {help}"
+        );
     }
 
     #[test]

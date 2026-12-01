@@ -19,8 +19,10 @@ pub enum NotReadReason {
     /// `.env`, any `*.env` or any `.env.*` file but `.env.example`: may hold
     /// secrets, so it is never ingested.
     NeverIngested,
-    /// A private key or a certificate (`.pem`, `.key`, `.crt`, `.p12`,
-    /// `.pfx`): may hold secrets, so it is never read.
+    /// A private key, a certificate or a credential store, known by its name
+    /// ([`is_key_or_certificate`]) or, for a file bound for the plain-text
+    /// route, by its first bytes ([`holds_private_key`]): may hold secrets,
+    /// so it is never read in.
     KeyOrCertificate,
     /// On the declared skip list (`ingest.skip`, over the shipped definition).
     SkipList,
@@ -103,19 +105,77 @@ impl NotReadReason {
     }
 }
 
-/// Extensions of private keys and certificates, compared ignoring ASCII case.
-/// Never read under any declaration: unlike the skip list, no setting can
-/// bring them back.
-const KEY_OR_CERTIFICATE_EXTENSIONS: &[&str] = &["pem", "key", "crt", "p12", "pfx"];
+/// Extensions of private keys, certificates and credential stores, compared
+/// ignoring ASCII case. Never read under any declaration: unlike the skip
+/// list, no setting can bring them back.
+const KEY_OR_CERTIFICATE_EXTENSIONS: &[&str] = &[
+    "pem", "key", "crt", "p12", "pfx", "ppk", "asc", "gpg", "ovpn", "keystore", "jks", "tfstate",
+];
 
-/// Whether `path` names a private key or a certificate by its extension.
+/// Name endings of credential files whose last extension alone says nothing
+/// (`.backup`), compared ignoring ASCII case.
+const KEY_OR_CERTIFICATE_SUFFIXES: &[&str] = &[".tfstate.backup"];
+
+/// Whole file names of credential files, compared ignoring ASCII case.
+const KEY_OR_CERTIFICATE_NAMES: &[&str] = &[".netrc", ".npmrc", ".pypirc", ".htpasswd"];
+
+/// SSH private key names: the name alone, or with any extension but `.pub`
+/// (`id_rsa.old`), compared ignoring ASCII case. `id_rsa.pub` is the public
+/// half and is read.
+const SSH_KEY_NAMES: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+
+/// Whether `path` names a private key, a certificate or a credential store
+/// by its name.
 #[must_use]
 pub fn is_key_or_certificate(path: &Utf8Path) -> bool {
-    path.extension().is_some_and(|ext| {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    let by_extension = path.extension().is_some_and(|ext| {
         KEY_OR_CERTIFICATE_EXTENSIONS
             .iter()
             .any(|known| known.eq_ignore_ascii_case(ext))
-    })
+    });
+    let ssh_key = SSH_KEY_NAMES.iter().any(|key| {
+        lower == *key
+            || lower
+                .strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|_| !lower.ends_with(".pub"))
+    });
+    by_extension
+        || ssh_key
+        || KEY_OR_CERTIFICATE_NAMES.contains(&lower.as_str())
+        || KEY_OR_CERTIFICATE_SUFFIXES
+            .iter()
+            .any(|suffix| lower.ends_with(suffix))
+}
+
+/// How much of a file [`holds_private_key`] looks at.
+pub const KEY_SNIFF_BYTES: usize = 4096;
+
+/// Whether `bytes` open like a private key: within the first
+/// [`KEY_SNIFF_BYTES`], a line holding `-----BEGIN` and, after it,
+/// `PRIVATE KEY-----`, or a PuTTY key file's first word. A file whose name
+/// hides what it is still never reaches a node, the keyword index or an
+/// embedding.
+#[must_use]
+pub fn holds_private_key(bytes: &[u8]) -> bool {
+    const BEGIN: &[u8] = b"-----BEGIN";
+    const PRIVATE_KEY: &[u8] = b"PRIVATE KEY-----";
+    const PUTTY: &[u8] = b"PuTTY-User-Key-File";
+    let head = &bytes[..bytes.len().min(KEY_SNIFF_BYTES)];
+    head.starts_with(PUTTY)
+        || head.split(|b| *b == b'\n').any(|line| {
+            find(line, BEGIN)
+                .is_some_and(|at| find(&line[at + BEGIN.len()..], PRIVATE_KEY).is_some())
+        })
+}
+
+/// Where `needle` first starts in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 /// Files under one top-level entry left out for one reason.
@@ -452,6 +512,138 @@ mod tests {
              - Private key or certificate (may hold secrets): 1 file: `server.pem`.\n\
              - Not text (not UTF-8): 1 file: `blob.bin`."
         );
+    }
+
+    /// Every name that marks a private key, a certificate or a credential
+    /// store is never read, ahead of the dot-path reason; a public key and a
+    /// look-alike name are read.
+    #[test]
+    fn keys_and_credential_files_are_known_by_name() {
+        let cases: &[(&str, bool)] = &[
+            ("server.pem", true),
+            ("tls/site.KEY", true),
+            ("id_rsa", true),
+            ("home/.ssh/id_ed25519", true),
+            ("ID_DSA", true),
+            ("id_ecdsa.old", true),
+            ("id_rsa.bak", true),
+            ("putty/me.ppk", true),
+            ("release.asc", true),
+            ("secrets.GPG", true),
+            ("vpn/office.ovpn", true),
+            ("android/app.keystore", true),
+            ("trust.jks", true),
+            ("infra/terraform.tfstate", true),
+            ("infra/terraform.tfstate.backup", true),
+            (".netrc", true),
+            ("web/.npmrc", true),
+            (".pypirc", true),
+            ("site/.htpasswd", true),
+            ("id_rsa.pub", false),
+            ("home/.ssh/id_ed25519.PUB", false),
+            ("id_rsa_notes.md", false),
+            ("my_id_rsa.md", false),
+            ("notes.backup", false),
+            ("npmrc", false),
+            ("src/key.rs", false),
+            ("keys.md", false),
+        ];
+        for (path, key) in cases {
+            assert_eq!(is_key_or_certificate(Utf8Path::new(path)), *key, "{path}");
+            if *key {
+                assert_eq!(
+                    NotReadReason::of(Utf8Path::new(path), &SkipList::shipped()),
+                    Some(NotReadReason::KeyOrCertificate),
+                    "{path} is never read, under its reason"
+                );
+            }
+        }
+    }
+
+    /// A private key is known by its first bytes, whatever its name: a BEGIN
+    /// line naming a private key, or a PuTTY key file's first word. Public
+    /// keys, certificates and a marker past the first 4096 bytes are not
+    /// keys.
+    #[test]
+    fn private_keys_are_known_by_their_first_bytes() {
+        // Built in pieces so no scanner takes this source for a key.
+        let line = |kind: &str| format!("-----BEGIN {kind}{}", "PRIVATE KEY-----");
+        let body = "\nFAKEKEYFILLER\n-----END-----\n";
+        let far = format!(
+            "{}\n{}{body}",
+            "x".repeat(KEY_SNIFF_BYTES),
+            line("OPENSSH ")
+        );
+        let mut not_utf8 = vec![0xff, 0xfe, b'\n'];
+        not_utf8.extend_from_slice(line("RSA ").as_bytes());
+        let cases: Vec<(String, Vec<u8>, bool)> = vec![
+            (
+                "openssh".into(),
+                format!("{}{body}", line("OPENSSH ")).into_bytes(),
+                true,
+            ),
+            (
+                "rsa".into(),
+                format!("{}{body}", line("RSA ")).into_bytes(),
+                true,
+            ),
+            (
+                "pkcs8".into(),
+                format!("{}{body}", line("")).into_bytes(),
+                true,
+            ),
+            (
+                "encrypted".into(),
+                format!("{}{body}", line("ENCRYPTED ")).into_bytes(),
+                true,
+            ),
+            (
+                "after a comment".into(),
+                format!("# deploy\n\n{}{body}", line("EC ")).into_bytes(),
+                true,
+            ),
+            ("not utf-8 before it".into(), not_utf8, true),
+            (
+                "putty".into(),
+                b"PuTTY-User-Key-File-3: ssh-ed25519\nFAKEKEYFILLER\n".to_vec(),
+                true,
+            ),
+            (
+                "putty word later".into(),
+                b"notes on PuTTY-User-Key-File-3\n".to_vec(),
+                false,
+            ),
+            (
+                "public key".into(),
+                b"-----BEGIN PUBLIC KEY-----\nFAKE\n".to_vec(),
+                false,
+            ),
+            (
+                "certificate".into(),
+                b"-----BEGIN CERTIFICATE-----\nFAKE\n".to_vec(),
+                false,
+            ),
+            (
+                "words split over two lines".into(),
+                format!("-----BEGIN OPENSSH\n{}", "PRIVATE KEY-----").into_bytes(),
+                false,
+            ),
+            (
+                "words in the wrong order".into(),
+                format!("{} -----BEGIN\n", "PRIVATE KEY-----").into_bytes(),
+                false,
+            ),
+            ("past the first 4096 bytes".into(), far.into_bytes(), false),
+            ("empty".into(), Vec::new(), false),
+            (
+                "prose".into(),
+                b"Keep your private key safe.\n".to_vec(),
+                false,
+            ),
+        ];
+        for (name, bytes, key) in cases {
+            assert_eq!(holds_private_key(&bytes), key, "{name}");
+        }
     }
 
     #[test]

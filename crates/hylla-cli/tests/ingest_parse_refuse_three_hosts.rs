@@ -695,8 +695,10 @@ async fn cli_refuse_plain_text_refuses_before_any_corpus_write() {
     assert_nothing_written(&w, artifact, "cli refusal switch").await;
 }
 
-/// Text Hylla has no parser for, beside a file that is not UTF-8 and a
-/// private key.
+/// Text Hylla has no parser for, beside a file that is not UTF-8, a private
+/// key known by its extension, one known by its name, and a fake one whose
+/// name says nothing. The key markers are built in pieces so no scanner takes
+/// this source for a key.
 const UNPARSED_TEXT_REPO: &[(&str, &str)] = &[
     ("README.md", "# Notes\n\nStructured control.\n"),
     ("LICENSE", "Permission is hereby granted.\n"),
@@ -707,17 +709,28 @@ const UNPARSED_TEXT_REPO: &[(&str, &str)] = &[
         "server.pem",
         "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n",
     ),
+    ("id_rsa", "FAKEKEYFILLER\n"),
+    (
+        "deploy_key",
+        concat!(
+            "-----BEGIN OPENSSH ",
+            "PRIVATE KEY-----\nFAKEKEYFILLERFAKEKEYFILLER\n-----END OPENSSH ",
+            "PRIVATE KEY-----\n"
+        ),
+    ),
 ];
 
 /// With no flag, every host splits text with no parser as plain text and
-/// names each such file, and names the binary and the key as not read, each
-/// with its reason.
+/// names each such file, and names the binary and every key as not read, each
+/// with its reason: a key whose name says nothing is known by its first bytes.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_host_splits_text_with_no_parser_by_default_and_names_what_it_did_not_read() {
     let w = world(UNPARSED_TEXT_REPO).await;
     std::fs::write(w.repo.join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).expect("binary");
     let plain = json!(["LICENSE", "go.mod", "justfile", "notes.txt"]);
     let not_read = json!([
+        {"reason": "key_or_certificate", "group": "deploy_key", "files": ["deploy_key"]},
+        {"reason": "key_or_certificate", "group": "id_rsa", "files": ["id_rsa"]},
         {"reason": "key_or_certificate", "group": "server.pem", "files": ["server.pem"]},
         {"reason": "not_text", "group": "blob.bin", "files": ["blob.bin"]},
     ]);
@@ -750,6 +763,8 @@ async fn every_host_splits_text_with_no_parser_by_default_and_names_what_it_did_
     assert_eq!(
         named,
         [
+            ("key_or_certificate", "deploy_key"),
+            ("key_or_certificate", "id_rsa"),
             ("key_or_certificate", "server.pem"),
             ("not_text", "blob.bin")
         ],
