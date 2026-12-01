@@ -464,7 +464,7 @@ and runs only what it selects.
 - **Why the build is workspace-wide:** cargo unifies features over the selected packages only, so
   under `-p` a dependency can resolve to other features than under `--workspace` and build a
   second time. `ci-job changed` keeps its test build, clippy and rustdoc check `--workspace` for
-  the same reason, and its foundation ratchet runs inside the test build
+  the same reason (a gate round leaves the rustdoc check to the nightly, below), and its foundation ratchet runs inside the test build
   (`--workspace --all-features -E 'package(=hylla-foundation)'`). Measured in a gate round: the
   ratchet's own `-p hylla-foundation --all-features` build, right after the workspace test build,
   compiled 11 workspace crates again in 2 m 22 s. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
@@ -482,7 +482,7 @@ and runs only what it selects.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
 **Before a ready call, a builder runs `cargo xtask ci-job lint` and the tests of the code it
-touched**, in its own checkout. `cargo xtask gate-plan --base main` alone prints what the lane
+touched**, in its own checkout. That lint builds the workspace docs, which a gate round leaves out. `cargo xtask gate-plan --base main` alone prints what the lane
 owes without running it.
 
 **LAND THROUGH A PULL REQUEST.** The one proof is `cargo xtask ci-job changed --base origin/main`
@@ -919,6 +919,20 @@ Local properties that need care:
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
     whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace, and `tauri-suites` checks their own.
     `ci-job lint` and `all` keep both builds.
+  - **A gate round leaves the docs build out of `lint`.** In `ci-job changed` in the gate's
+    checkout, `lint` drops its whole-workspace rustdoc check (`cargo doc --locked --workspace
+    --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `docs build: not in a gate round;
+    a builder's lint and the nightly run build them`, and the summary names the step NOT SELECTED.
+    The check took 12 min 38 s in a cold round. `changed_selection` and `steps_not_selected` in
+    `xtask/src/ci_job.rs` decide it.
+  - A plain `ci-job lint` keeps the step in every checkout, the gate's too. So a builder's lint
+    before a ready call builds the docs, and so does the proof of a tooling landing: plain
+    `ci-job lint` on the exact commit. `all` and `release-check` keep it, and `changed` in a
+    lane keeps it.
+  - The `docs` job runs that one step, by name and in `ci-job nightly`. A doc link that only
+    the merge of two branches broke is found that night.
+  - The ledger keys each pass by the scope, and the scope holds `lint_workspace_doc`. A round's
+    lint pass never stands for a lane's full one, nor the reverse (`mark_lint_docs`).
 - **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
   the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
   reason in the same table's `reasons`, keyed by that name. A missing reason fails the gate.
@@ -961,10 +975,10 @@ Local properties that need care:
 `changed [--base <rev>] [--keep-going] [--no-reuse]` (only the jobs the gate map selects) · `nightly` · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need it: a night
-without the pinned CPython fails `hook-suites` and still runs `real-app` and `timing`.
+without the pinned CPython fails `hook-suites` and still runs `real-app`, `timing` and `docs`.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
-  `real-app` (the whole `REAL_APP_FILTER`), `timing`
-  and `hook-suites` (every hook suite), by name, with `--keep-going`. It runs no first steps. It
+  `real-app` (the whole `REAL_APP_FILTER`), `timing`, `hook-suites` (every hook suite) and
+  `docs` (lint's whole-workspace rustdoc check), by name, with `--keep-going`. It runs no first steps. It
   takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
   <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
   exactly what it tested (the count is `git diff --name-only origin/main HEAD`'s). Its verdict is
