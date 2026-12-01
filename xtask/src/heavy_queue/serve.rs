@@ -407,12 +407,17 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
         ),
         format!(
             "heavy: admits up to {} runs, the plain heavy-run locks counted, while the 1-minute \
-             load is under {}, memory pressure is not critical, {} has {} GiB free and {} is \
-             absent or at least {}s old by its modified time; past that limit it no longer holds \
-             and stays in place",
+             load is under {}, memory pressure is not critical, the build volume of the run's \
+             own build folder ({}) has {} GiB free and {} is absent or at least {}s old by its \
+             modified time; past that limit it no longer holds and stays in place",
             config.max_runs,
             config.max_load_1m,
-            config.disk.display(),
+            config
+                .build_volumes()
+                .iter()
+                .map(|volume| volume.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
             config.floor_gib,
             config.gate_marker.display(),
             config.gate_marker_limit_secs()

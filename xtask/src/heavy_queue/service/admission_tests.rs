@@ -351,6 +351,9 @@ pub(super) struct SlotState {
     /// Every check of a slot's line fails, as one of a lock folder left with no holder file,
     /// until a test clears it.
     pub(super) holds_fails: bool,
+    /// The hold each build volume's own check reads, as a volume under its floor, until a test
+    /// clears it; a run on any other volume reads the plain hold.
+    pub(super) volume_holds: BTreeMap<PathBuf, String>,
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -358,6 +361,26 @@ pub(super) fn slot_path(i: usize) -> PathBuf {
 }
 
 impl Slots for TwoSlots {
+    fn hold_on(&self, volume: &Path) -> Option<Hold> {
+        let held = self.state.lock().unwrap().volume_holds.get(volume).cloned();
+        held.map(Hold::new).or_else(|| self.hold())
+    }
+
+    fn take_on(
+        &self,
+        holder: &str,
+        cap: Option<u32>,
+        volume: &Path,
+    ) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
+        if self.state.lock().unwrap().volume_holds.contains_key(volume) {
+            return Ok(None);
+        }
+        match cap {
+            Some(cap) => self.take_within(holder, cap),
+            None => self.take(holder),
+        }
+    }
+
     fn hold(&self) -> Option<Hold> {
         let state = self.state.lock().unwrap();
         if let Some(reason) = &state.hold {
@@ -668,9 +691,16 @@ impl FactsReader for LaneFacts {
             self.gate.pass(request);
         }
         let checkout = request.checkout.canonicalize().ok();
-        let build_folder = checkout
-            .as_ref()
-            .and_then(|c| own_build_folder(&config.disk, c));
+        // The lane's own folder on the first build volume that holds it, else on `disk`.
+        let build_folder = checkout.as_ref().and_then(|c| {
+            let on = |volume: &Path| own_build_folder(volume, c);
+            config
+                .build_volumes()
+                .iter()
+                .filter_map(|volume| on(volume))
+                .find(|folder| folder.is_dir())
+                .or_else(|| on(&config.disk))
+        });
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
         let mut service_env = vec![("LANG".to_string(), self.lang.lock().unwrap().clone())];
         // An operator run's Cargo home must be known; the stand-in runner starts nothing, so no
@@ -2741,6 +2771,49 @@ fn a_take_that_finds_a_new_hold_shows_that_hold_not_no_free_slot() {
     ));
     let slots = h.slots.state.lock().unwrap();
     assert_eq!(slots.releases.len(), 1, "the one take is freed once");
+}
+
+#[test]
+fn a_build_volume_under_its_floor_holds_only_the_runs_that_build_on_it() {
+    let floor = "free space on the build volume is below the service's floor";
+    let h = Harness::start_edited(&["ada", "bo"], |root, config| {
+        // Bo's lane builds on the second volume, ada's on `disk`.
+        let gate = root.join("gate");
+        fs::create_dir_all(gate.join("hylla-build-bo")).unwrap();
+        fs::remove_dir(config.disk.join("hylla-build-bo")).unwrap();
+        config.build_volumes = Some(vec![config.disk.clone(), gate]);
+    });
+    let disk = h.config.disk.clone();
+    h.slots
+        .state
+        .lock()
+        .unwrap()
+        .volume_holds
+        .insert(disk, floor.into());
+    let a = h.submit("ada", "k1");
+    let deadline = Instant::now() + PATIENCE;
+    while h.list().hold.as_deref() != Some(floor) {
+        assert!(Instant::now() < deadline, "ada's volume never held it");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Bo, queued behind ada, builds on a volume with room, so it goes first.
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(1), vec![b]);
+    assert_eq!(h.list().hold.as_deref(), Some(floor), "ada still waits");
+    assert_eq!(h.runner.starts(), vec![b]);
+
+    h.slots.state.lock().unwrap().volume_holds.clear();
+    assert_eq!(h.wait_starts(2), vec![b, a]);
+    for (holder, id) in [("bo", b), ("ada", a)] {
+        h.runner.finish(id);
+        assert!(matches!(
+            h.wait(holder, id),
+            Reply::End {
+                state: State::Ok,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]

@@ -50,10 +50,19 @@ pub const EXCLUDED_CI_JOBS: [&str; 10] = [
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// The build volume every admitted build folder lies under.
+    /// The build volume the lock root lies on, and, when `build_volumes` is absent, the one
+    /// build volume every admitted build folder lies under.
     pub disk: PathBuf,
-    /// Free space on `disk` below which nothing is admitted.
+    /// Free space below which nothing is admitted: judged on the build volume a run's own build
+    /// folder lies on, so a volume under its floor holds only the lanes that build on it.
     pub floor_gib: u64,
+    /// Every build volume a lane's own build folder may lie on, read through
+    /// [`Config::build_volumes`]. Absent means `disk` alone. A lane's own build folder is
+    /// `hylla-build-<worktree folder name>` on one of them; the service's own state stays where
+    /// `state_dir` and the lock root put it. A binary older than this key refuses a config that
+    /// names it, as an unknown field: add the key only after the binary swap.
+    #[serde(default)]
+    pub build_volumes: Option<Vec<PathBuf>>,
     /// The gate's end-to-end marker file; no run starts while it exists.
     pub gate_marker: PathBuf,
     /// The service's own folder: socket, run store and audit log.
@@ -323,6 +332,14 @@ impl Config {
         Ok(self)
     }
 
+    /// Every build volume a lane's own build folder may lie on, in the config's order:
+    /// `build_volumes` when set, else `disk` alone.
+    pub fn build_volumes(&self) -> &[PathBuf] {
+        self.build_volumes
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&self.disk))
+    }
+
     /// The most runs admitted at once while an operator job declared `beside` is live:
     /// `max_runs_beside_job` when set, else [`DEFAULT_MAX_RUNS_BESIDE_JOB`] or `max_runs`,
     /// whichever is lower, so a config with `max_runs = 1` and no such key still loads.
@@ -412,6 +429,9 @@ impl Config {
             check_path(key, path)?;
         }
         self.check_tool("cargo", &self.cargo)?;
+        if let Some(volumes) = &self.build_volumes {
+            check_build_volumes(volumes)?;
+        }
         if let Some(common) = &self.git_common_dir {
             check_path("git_common_dir", common)?;
         }
@@ -515,6 +535,30 @@ impl Config {
         check_card("lane_notice_card", &self.lane_notice_card)?;
         operator_job::validate(self)
     }
+}
+
+/// Checks `build_volumes`: at least one, each an absolute path as every config path is, none
+/// named twice and none inside another, so each lane's own build folder lies on exactly one.
+fn check_build_volumes(volumes: &[PathBuf]) -> Result<(), String> {
+    if volumes.is_empty() {
+        return Err("has an empty `build_volumes`; leave it out for `disk` alone".into());
+    }
+    for volume in volumes {
+        check_path("build_volumes", volume)?;
+    }
+    for (at, volume) in volumes.iter().enumerate() {
+        for other in &volumes[at + 1..] {
+            if volume.starts_with(other) || other.starts_with(volume) {
+                return Err(format!(
+                    "has `build_volumes` {} and {}, which are the same folder or one lies \
+                     inside the other",
+                    volume.display(),
+                    other.display()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The refusal of a config that still names lanes in tables.
@@ -902,6 +946,53 @@ lane_notice_card = "lanes-card"
                 card: "lanes-card".into(),
             }
         );
+    }
+
+    #[test]
+    fn build_volumes_default_to_disk_and_take_a_list_of_separate_absolute_folders() {
+        let old = Config::parse(GOOD).unwrap();
+        assert_eq!(
+            old.build_volumes, None,
+            "a config without the key reads as before"
+        );
+        assert_eq!(old.build_volumes(), [PathBuf::from("/Volumes/HyllaBuild")]);
+        let two = r#"build_volumes = ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"]"#;
+        let config = Config::parse(&format!("{two}\n{GOOD}")).unwrap();
+        assert_eq!(
+            config.build_volumes(),
+            ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"].map(PathBuf::from)
+        );
+        assert_eq!(config.disk, PathBuf::from("/Volumes/HyllaBuild"));
+        for (line, refusal) in [
+            ("build_volumes = []", "has an empty `build_volumes`"),
+            (
+                r#"build_volumes = ["Volumes/HyllaGate"]"#,
+                "not an absolute path",
+            ),
+            (
+                r#"build_volumes = ["/Volumes/../HyllaGate"]"#,
+                "contains `..`",
+            ),
+            (
+                r#"build_volumes = ["/Users/u/.cargo/target"]"#,
+                "lies in a .cargo folder",
+            ),
+            (
+                r#"build_volumes = ["/Volumes/HyllaGate", "/Volumes/HyllaGate"]"#,
+                "the same folder or one lies inside the other",
+            ),
+            (
+                r#"build_volumes = ["/Volumes/HyllaGate", "/Volumes/HyllaGate/lanes"]"#,
+                "the same folder or one lies inside the other",
+            ),
+            (
+                r#"build_volumes = "/Volumes/HyllaGate""#,
+                "cannot be parsed",
+            ),
+        ] {
+            let err = Config::parse(&format!("{line}\n{GOOD}")).unwrap_err();
+            assert!(err.contains(refusal), "{line}: {err}");
+        }
     }
 
     #[test]
