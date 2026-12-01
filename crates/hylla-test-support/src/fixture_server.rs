@@ -15,19 +15,30 @@ use std::time::Duration;
 mod gated_embeddings;
 pub use gated_embeddings::{GatedEmbeddingsServer, HeldEmbeddingsCall};
 
+/// Request line, headers (names lowercased) and body, as they arrived.
+type WireRequest = (String, Vec<(String, String)>, Vec<u8>);
+
 /// Drains request line, headers and body off `stream`.
 ///
 /// The body must leave the socket even where the reply ignores it: leftover
 /// bytes wedge clients that reuse a connection. The request line comes back so
 /// an endpoint can refuse a method or path it does not serve.
-fn read_request(stream: &TcpStream) -> (String, Vec<(String, String)>, Vec<u8>) {
+///
+/// `None` when the peer closed before sending one byte. A client whose call is
+/// cancelled between connect and write leaves such a connection; it is not a
+/// request, so no endpoint logs it, counts it or spends a reply on it. Bytes
+/// that are not UTF-8 are kept, lossily, so a malformed request is still seen.
+fn read_request(stream: &TcpStream) -> Option<WireRequest> {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream for read"));
     let mut request_line = String::new();
     let mut headers = Vec::new();
     let mut content_length = 0usize;
+    let mut received = 0usize;
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).unwrap_or(0);
+        let mut raw = Vec::new();
+        let n = reader.read_until(b'\n', &mut raw).unwrap_or(0);
+        received += n;
+        let line = String::from_utf8_lossy(&raw);
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
@@ -47,7 +58,7 @@ fn read_request(stream: &TcpStream) -> (String, Vec<(String, String)>, Vec<u8>) 
     // A short read means the peer hung up mid-body; the caller answers on the
     // truncated bytes rather than killing this detached thread.
     let _ = reader.read_exact(&mut body);
-    (request_line, headers, body)
+    (received > 0).then_some((request_line, headers, body))
 }
 
 /// Reason phrase for `status`.
@@ -84,20 +95,22 @@ pub fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
     let addr = listener.local_addr().expect("read bound addr");
 
     std::thread::spawn(move || {
-        let (stream, _) = match listener.accept() {
-            Ok(pair) => pair,
-            // Test process exit racing the listener teardown is the only
-            // realistic cause; there is no result to report to (this runs
-            // detached on a background thread), so this is an intentional
-            // no-op rather than a panic that would only kill this thread.
-            Err(_) => return,
-        };
-        // Request is read and discarded: this entry point replays `body`
+        // The request is read and discarded: this entry point replays `body`
         // verbatim, serves whatever route the caller dials, and never branches
         // on what was posted.
-        let _ = read_request(&stream);
-
-        let mut stream = stream;
+        let mut stream = loop {
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                // Test process exit racing the listener teardown is the only
+                // realistic cause; there is no result to report to (this runs
+                // detached on a background thread), so this is an intentional
+                // no-op rather than a panic that would only kill this thread.
+                Err(_) => return,
+            };
+            if read_request(&stream).is_some() {
+                break stream;
+            }
+        };
         let header = format!(
             "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
             reason = reason_phrase(status),
@@ -135,7 +148,9 @@ pub fn spawn_repeating_fixture_server(status: u16, body: Vec<u8>) -> String {
 
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
-            let _ = read_request(&stream);
+            if read_request(&stream).is_none() {
+                continue;
+            }
             let header = format!(
                 "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
                 reason = reason_phrase(status),
@@ -209,7 +224,9 @@ pub fn spawn_recording_fixture_server(
 
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
-            let (request_line, headers, request_body) = read_request(&stream);
+            let Some((request_line, headers, request_body)) = read_request(&stream) else {
+                continue;
+            };
             // A poisoned log means an asserting test already panicked; there is
             // nowhere to surface that from this detached thread.
             if let Ok(mut entries) = log.lock() {
@@ -246,10 +263,14 @@ pub fn spawn_scripted_chat_server(
 
     std::thread::spawn(move || {
         for (status, body) in replies {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
+            let (mut stream, (request_line, headers, request_body)) = loop {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                if let Some(request) = read_request(&stream) {
+                    break (stream, request);
+                }
             };
-            let (request_line, headers, request_body) = read_request(&stream);
             if let Ok(mut entries) = log.lock() {
                 entries.push(RecordedRequest {
                     request_line,
@@ -548,8 +569,10 @@ pub fn spawn_counting_echo_embeddings_server(dim: usize) -> (String, Arc<AtomicU
 
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
+            let Some((request_line, _headers, request)) = read_request(&stream) else {
+                continue;
+            };
             counter.fetch_add(1, Ordering::SeqCst);
-            let (request_line, _headers, request) = read_request(&stream);
             write_echo_reply(&mut stream, &request_line, &request, dim);
         }
     });
@@ -570,7 +593,9 @@ pub fn spawn_recording_echo_embeddings_server(
 
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
-            let (request_line, headers, body) = read_request(&stream);
+            let Some((request_line, headers, body)) = read_request(&stream) else {
+                continue;
+            };
             // Logged BEFORE the reply, so a caller whose call returned can read
             // its own entry without racing this thread.
             if let Ok(mut entries) = log.lock() {
@@ -668,7 +693,9 @@ where
     std::thread::spawn(move || {
         let mut calls = 0_usize;
         while let Ok((mut stream, _)) = listener.accept() {
-            let (request_line, _headers, request) = read_request(&stream);
+            let Some((request_line, _headers, request)) = read_request(&stream) else {
+                continue;
+            };
             let mut target = request_line.split_whitespace();
             let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
             let decoded = decode_embeddings(&request);
@@ -757,7 +784,9 @@ where
     std::thread::spawn(move || {
         let mut calls = 0_usize;
         while let Ok((mut stream, _)) = listener.accept() {
-            let (request_line, _headers, request) = read_request(&stream);
+            let Some((request_line, _headers, request)) = read_request(&stream) else {
+                continue;
+            };
             let mut target = request_line.split_whitespace();
             let on_route =
                 target.next() == Some("POST") && target.next() == Some("/v1/chat/completions");
@@ -980,7 +1009,9 @@ fn spawn_bag_of_words(
 
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
-            let (request_line, _headers, request) = read_request(&stream);
+            let Some((request_line, _headers, request)) = read_request(&stream) else {
+                continue;
+            };
             let mut target = request_line.split_whitespace();
             let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
             let texts: Option<Vec<String>> = serde_json::from_slice::<serde_json::Value>(&request)
@@ -1102,12 +1133,123 @@ mod tests {
 
     use std::sync::atomic::Ordering;
 
+    use std::sync::{Arc, Mutex};
+
     use super::{
-        ChatReply, EmbeddingsReply, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
-        spawn_chat_server, spawn_echo_embeddings_server, spawn_embeddings_server,
-        spawn_fixture_server, spawn_recording_fixture_server, spawn_repeating_fixture_server,
-        spawn_scripted_chat_server,
+        ChatReply, EmbeddingsReply, RecordedRequest, bag_of_words_vector,
+        spawn_bag_of_words_embeddings_server, spawn_chat_server,
+        spawn_counting_echo_embeddings_server, spawn_echo_embeddings_server,
+        spawn_embeddings_server, spawn_fixture_server, spawn_recording_echo_embeddings_server,
+        spawn_recording_fixture_server, spawn_repeating_fixture_server, spawn_scripted_chat_server,
     };
+
+    type Recorder = fn() -> (String, Arc<Mutex<Vec<RecordedRequest>>>);
+
+    /// Every endpoint that logs the requests it received.
+    const RECORDERS: [(&str, Recorder); 3] = [
+        ("recording replay", || {
+            spawn_recording_fixture_server(200, br#"{"ok":true}"#.to_vec())
+        }),
+        ("recording echo", || {
+            spawn_recording_echo_embeddings_server(4)
+        }),
+        ("scripted chat", || {
+            spawn_scripted_chat_server(vec![
+                (200, br#"{"reply":1}"#.to_vec()),
+                (200, br#"{"reply":2}"#.to_vec()),
+            ])
+        }),
+    ];
+
+    /// Opens a connection and closes it before one byte is sent, as a client
+    /// does when its call is cancelled between connect and write.
+    fn silent_connection(base_url: &str) {
+        let addr = base_url.strip_prefix("http://").expect("http:// base url");
+        drop(TcpStream::connect(addr).expect("connect fixture server"));
+    }
+
+    /// Sends `bytes` as they are and returns the raw reply.
+    fn send_raw(base_url: &str, bytes: &[u8]) -> Vec<u8> {
+        let addr = base_url.strip_prefix("http://").expect("http:// base url");
+        let mut sock = TcpStream::connect(addr).expect("connect fixture server");
+        sock.write_all(bytes).expect("write raw bytes");
+        let mut raw = Vec::new();
+        sock.read_to_end(&mut raw).expect("read response");
+        raw
+    }
+
+    fn request_lines(seen: &Mutex<Vec<RecordedRequest>>) -> Vec<String> {
+        seen.lock()
+            .expect("recorder log")
+            .iter()
+            .map(|r| r.request_line.clone())
+            .collect()
+    }
+
+    /// A connection that closes before one byte arrives is not a request: no
+    /// endpoint logs it, counts it or spends a reply on it. The listener
+    /// accepts in connect order, so the real request's reply proves the silent
+    /// connection was handled first.
+    #[test]
+    fn a_connection_that_sends_nothing_is_not_a_request() {
+        for (case, spawn) in RECORDERS {
+            let (base_url, seen) = spawn();
+            silent_connection(&base_url);
+            let (status_line, _, _) =
+                split_response(&post_embeddings(&base_url, TWO_INPUT_PAYLOAD));
+            assert!(
+                status_line.starts_with("HTTP/1.1 "),
+                "{case}: {status_line}"
+            );
+            assert_eq!(
+                request_lines(&seen),
+                ["POST /v1/embeddings HTTP/1.1"],
+                "{case}: only the request that carried bytes is logged"
+            );
+        }
+
+        let (base_url, seen) = spawn_scripted_chat_server(vec![(200, br#"{"reply":1}"#.to_vec())]);
+        silent_connection(&base_url);
+        let (_, _, body) = split_response(&post_embeddings(&base_url, TWO_INPUT_PAYLOAD));
+        assert_eq!(
+            body, br#"{"reply":1}"#,
+            "scripted chat: the first reply goes to the first request"
+        );
+        assert_eq!(request_lines(&seen).len(), 1, "scripted chat");
+
+        let (base_url, count) = spawn_counting_echo_embeddings_server(4);
+        silent_connection(&base_url);
+        let _ = post_embeddings(&base_url, TWO_INPUT_PAYLOAD);
+        assert_eq!(count.load(Ordering::SeqCst), 1, "counting echo");
+
+        let base_url = spawn_fixture_server(200, br#"{"ok":true}"#.to_vec());
+        silent_connection(&base_url);
+        let (status_line, _, _) = split_response(&post_embeddings(&base_url, TWO_INPUT_PAYLOAD));
+        assert_eq!(
+            status_line, "HTTP/1.1 200 OK",
+            "one-shot: the request gets the reply"
+        );
+    }
+
+    /// A connection that sends a bad request line is still a request: it is
+    /// logged as it arrived, so a test asserting on the route sees it and fails.
+    #[test]
+    fn a_bad_request_line_that_carries_bytes_is_still_recorded() {
+        let lines: [(&str, &[u8], &str); 2] = [
+            ("not http", b"GARBAGE\r\n\r\n", "GARBAGE"),
+            ("not utf-8", b"\xff\xfe\r\n\r\n", "\u{fffd}\u{fffd}"),
+        ];
+        for (case, spawn) in RECORDERS {
+            for (line_case, bytes, logged) in lines {
+                let (base_url, seen) = spawn();
+                let _ = send_raw(&base_url, bytes);
+                assert_eq!(request_lines(&seen), [logged], "{case}, {line_case}");
+            }
+        }
+        let (base_url, count) = spawn_counting_echo_embeddings_server(4);
+        let _ = send_raw(&base_url, b"GARBAGE\r\n\r\n");
+        assert_eq!(count.load(Ordering::SeqCst), 1, "counting echo");
+    }
 
     /// Real captured Ollama `/v1/embeddings` body — the SAME artifact
     /// `hylla-llm`'s adapter tests replay, so this test's producer is the

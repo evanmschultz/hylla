@@ -147,7 +147,12 @@ fn run_os<'a>(
     let write_result = pipe.write_all(stdin.as_bytes());
     drop(pipe);
     let out = child.wait_with_output().expect("wait xtask");
-    if let Err(error) = write_result {
+    // A broken pipe only means the child ended or closed stdin unread; its exit and output are
+    // the answer, and the caller asserts on them.
+    if let Err(error) = write_result.or_else(|e| match e.kind() {
+        std::io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
+    }) {
         panic!(
             "write stdin: {error}; exit {:?}: {}",
             out.status.code(),
@@ -158,33 +163,19 @@ fn run_os<'a>(
 }
 
 #[test]
-fn run_retains_child_diagnostics_when_stdin_write_fails() {
-    // Exceed pipe capacity so rejection cannot race a successful buffered write.
+fn run_returns_the_exit_and_output_of_a_child_that_never_reads_stdin() {
+    // Exceed pipe capacity so the write always meets the closed pipe.
     let input = "x".repeat(1024 * 1024);
-    let panic = std::panic::catch_unwind(|| {
-        let mut cmd = Command::new("sh");
-        cmd.args([
-            "-c",
-            "exec 0<&-; printf 'rejection stdout\\n'; printf 'immediate rejection diagnostic\\n' >&2; exit 23",
-        ]);
-        run(cmd, &input, &[])
-    })
-    .expect_err("a failed stdin write must still fail the helper");
-    let message = panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .expect("panic text");
-    for expected in [
-        "write stdin:",
-        "exit Some(23)",
-        "rejection stdout",
-        "immediate rejection diagnostic",
-    ] {
-        assert!(
-            message.contains(expected),
-            "missing {expected:?}: {message}"
-        );
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        "exec 0<&-; printf 'rejection stdout\\n'; printf 'immediate rejection diagnostic\\n' >&2; exit 23",
+    ]);
+    let out = run(cmd, &input, &[]);
+    assert_eq!(out.status.code(), Some(23), "{}", text(&out));
+    let said = text(&out);
+    for expected in ["rejection stdout", "immediate rejection diagnostic"] {
+        assert!(said.contains(expected), "missing {expected:?}: {said}");
     }
 }
 
