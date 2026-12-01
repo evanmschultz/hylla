@@ -965,8 +965,8 @@ mod tests {
     /// a test about the switch declares its own.
     const HOLD_MS: &str = "5000";
     /// For a test that is not about control yet has the desktop type into a
-    /// terminal a phone just opened: the opener's hold refuses that keystroke
-    /// (DL-686 item 1), so the hold is short and the desktop tries again.
+    /// terminal a phone just opened: the opener's hold refuses that keystroke,
+    /// so the hold is short and the desktop tries again.
     const SHORT_HOLD_MS: &str = "100";
 
     /// The desktop typing `bytes` into `pty` as a person does: refused inside
@@ -2158,9 +2158,60 @@ mod tests {
         hay.windows(needle.len()).filter(|w| *w == needle).count()
     }
 
+    /// [`occurrences`] of one needle in a buffer that only grows, each byte read
+    /// once. A poll counts only the windows that end in bytes the last poll had
+    /// not seen, so a needle cut by the buffer's end is counted when it is whole.
+    #[derive(Default)]
+    struct Counted {
+        /// The first window start not yet counted.
+        from: usize,
+        /// The buffer's length at the last poll.
+        seen: usize,
+        count: usize,
+    }
+
+    impl Counted {
+        fn update(&mut self, hay: &[u8], needle: &[u8]) -> usize {
+            assert!(hay.len() >= self.seen, "the buffer only grows");
+            self.count += occurrences(&hay[self.from..], needle);
+            self.seen = hay.len();
+            self.from = self.from.max((hay.len() + 1).saturating_sub(needle.len()));
+            self.count
+        }
+    }
+
+    /// Every prefix of a growing buffer, fed in uneven steps, gets the count a
+    /// whole scan gives: overlapping matches, and matches cut by a step's end.
+    #[test]
+    fn a_growing_count_equals_a_whole_scan() {
+        let hay = b"aaabaabababaaaabab";
+        for needle in [&b"a"[..], b"aa", b"aba", b"abab", b"baab", b"aaaabab"] {
+            for steps in [&[1usize][..], &[2], &[3], &[1, 4, 2], &[5, 1], &[18]] {
+                let mut counted = Counted::default();
+                let mut end = 0;
+                for step in steps.iter().cycle() {
+                    end = (end + step).min(hay.len());
+                    assert_eq!(
+                        counted.update(&hay[..end], needle),
+                        occurrences(&hay[..end], needle),
+                        "{needle:?} at {end} in steps {steps:?}"
+                    );
+                    // A poll with no new bytes counts nothing again.
+                    assert_eq!(
+                        counted.update(&hay[..end], needle),
+                        occurrences(&hay[..end], needle)
+                    );
+                    if end == hay.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     /// A phone's Try again on a tab the desktop could not read reaches the
     /// desktop's windows, which read their shells again as their own Try
-    /// again does (DL-661 item 3). A plain listing asks for no read.
+    /// again does. A plain listing asks for no read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_asks_the_desktop_to_read_its_shells_again_only_when_it_says_so() {
         let _fresh = testing::fresh();
@@ -2286,7 +2337,7 @@ mod tests {
         );
     }
 
-    /// The phone never owns a terminal (DL-645 item 1, DL-653 item 1): one it
+    /// The phone never owns a terminal: one it
     /// starts is a desktop terminal from the moment it opens. The desktop's
     /// windows are told at once, so a running desktop shows it as a tab; the
     /// desktop binds it and types into it; the phone reaches it by attaching,
@@ -2407,8 +2458,8 @@ mod tests {
             .expect("the desktop closes");
     }
 
-    /// The opener's hold binds every device alike, keystrokes too (DL-686 item
-    /// 1), and it stands before any window can see the terminal: a desktop
+    /// The opener's hold binds every device alike, keystrokes too, and it
+    /// stands before any window can see the terminal: a desktop
     /// keystroke sent the moment the windows hear that a phone opened one is
     /// refused in the opener's words, takes nothing, and reaches no shell.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2463,8 +2514,8 @@ mod tests {
 
     /// Writing or resizing a desktop PTY from here would skip the attach
     /// path's lease and sanitizing, so both are refused. Closing has neither
-    /// to skip, and every terminal is the desktop's to end from any device
-    /// (DL-429): the phone's close ends it.
+    /// to skip, and every terminal is the desktop's to end from any device:
+    /// the phone's close ends it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_writes_and_sizes_a_desktop_pty_only_by_attaching_but_may_close_it() {
         let _fresh = testing::fresh();
@@ -2641,7 +2692,7 @@ mod tests {
         }
     }
 
-    /// The phone's own view of the terminal service (DL-462 item 2), through
+    /// The phone's own view of the terminal service, through
     /// its link and against the real daemon: it lists the terminals, names
     /// one, hears every rename as it happens, the desktop's included, resets
     /// one, and ends one. A name past the declared limit is refused naming
@@ -2796,8 +2847,7 @@ mod tests {
     }
 
     /// Every paired phone hears a terminal open and close the moment it does,
-    /// whoever opened or closed it, so its list never waits on a read
-    /// (DL-656).
+    /// whoever opened or closed it, so its list never waits on a read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_terminal_open_and_close_at_once() {
         let _fresh = testing::fresh();
@@ -2915,8 +2965,8 @@ mod tests {
     }
 
     /// A shell that exits by itself reaches every phone's list at once, as a
-    /// close (DL-685 item 2), and the phone that opened it but never attached
-    /// holds nothing of it after (DL-656, DL-657).
+    /// close, and the phone that opened it but never attached
+    /// holds nothing of it after.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_shell_that_exits_by_itself_at_once() {
         let _fresh = testing::fresh();
@@ -2955,7 +3005,7 @@ mod tests {
         );
     }
 
-    /// A shell the person ends with `exit` counts as closed (DL-685 item 2):
+    /// A shell the person ends with `exit` counts as closed:
     /// it leaves every list and the terminal service at once, so no tab keeps
     /// it as ended and no launch brings it back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3003,7 +3053,7 @@ mod tests {
     }
 
     /// A phone closing a terminal reaches every phone's list at once, as a
-    /// close a person made (DL-656).
+    /// close a person made.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_phone_close_a_terminal_at_once() {
         let _fresh = testing::fresh();
@@ -3070,7 +3120,7 @@ mod tests {
     }
 
     /// An agent closing a running terminal reaches every list at once, as a
-    /// phone's close does (DL-656).
+    /// phone's close does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_an_agent_close_a_running_terminal() {
         let _fresh = testing::fresh();
@@ -3092,7 +3142,7 @@ mod tests {
     }
 
     /// An agent closing a terminal already ended reaches every list at once,
-    /// though no shell is left to exit and say so (DL-656).
+    /// though no shell is left to exit and say so.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "OPEN: nothing tells the app when another process forgets an ended terminal; \
                 the way the service tells it is a ruling owed (card 8e951b6c)"]
@@ -3142,7 +3192,7 @@ mod tests {
     }
 
     /// A terminal starting another program reaches every phone's list, so
-    /// the program each list names follows the shell (DL-656).
+    /// the program each list names follows the shell.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_terminal_run_another_program() {
         let _fresh = testing::fresh();
@@ -3190,10 +3240,10 @@ mod tests {
         true
     }
 
-    /// The phone never owns a terminal (DL-645 item 1). One it starts lives on
+    /// The phone never owns a terminal. One it starts lives on
     /// through a quit of the app, and the next launch brings it back as a
-    /// normal desktop tab with what it printed before the quit (DL-653 item
-    /// 1): the desktop lists it, binds it and types into it, and the phone
+    /// normal desktop tab with what it printed before the quit: the desktop
+    /// lists it, binds it and types into it, and the phone
     /// that started it attaches it again, as it attaches any terminal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_terminal_the_phone_opened_outlives_a_quit_and_comes_back_as_a_desktop_tab() {
@@ -3754,7 +3804,7 @@ mod tests {
         );
     }
 
-    /// No terminal is a phone's own (DL-645 item 1): an agent in one a phone
+    /// No terminal is a phone's own: an agent in one a phone
     /// started is heard by every paired phone, live and caught up, as the
     /// agent in one the desktop opened is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4013,9 +4063,13 @@ mod tests {
         (spawned, screen)
     }
 
+    /// Whether `screen` comes to hold `needle` `times` times, counted as
+    /// [`occurrences`] counts them. A screen grows to megabytes, so each poll
+    /// reads only its new bytes.
     async fn shows(screen: &Screen, needle: &[u8], times: usize) -> bool {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while occurrences(&screen.lock().unwrap(), needle) < times {
+        let mut counted = Counted::default();
+        while counted.update(&screen.lock().unwrap(), needle) < times {
             if tokio::time::Instant::now() >= deadline {
                 return false;
             }
@@ -4597,7 +4651,7 @@ mod tests {
         );
     }
 
-    /// DL-488: scrolling a full-screen program from the phone sends it wheel
+    /// Scrolling a full-screen program from the phone sends it wheel
     /// steps, and reading is not typing. The steps reach the program, while
     /// the terminal keeps its owner and its size; a key typed after them
     /// takes it as before.
@@ -4661,7 +4715,7 @@ mod tests {
         );
     }
 
-    /// DL-488: a phone attaching to a full-screen program that has printed
+    /// A phone attaching to a full-screen program that has printed
     /// more than the replay keeps. The replay opens in the program's modes,
     /// though the bytes that set them are long gone, and the program is made
     /// to draw its whole screen again, since the cut replay holds only its
@@ -4721,7 +4775,7 @@ mod tests {
         );
     }
 
-    /// DL-488 on a resync: a phone that fell behind a full-screen program is
+    /// On a resync, a phone that fell behind a full-screen program is
     /// sent a fresh replay, cut like any other, so the program draws its whole
     /// screen again then too. The replay it attached to was whole, so nothing
     /// was redrawn before it fell behind.
@@ -4772,8 +4826,8 @@ mod tests {
         );
     }
 
-    /// DL-488 on an attach, for a program a busy machine does not run while
-    /// its terminal is a row taller. The program reads the size only when it
+    /// The repaint on an attach holds for a program a busy machine does not
+    /// run while its terminal is a row taller. The program reads the size only when it
     /// runs, so it must still find a size it has not seen and redraw.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_attaching_to_a_cut_full_screen_program_gets_a_repaint_though_the_program_runs_late(
@@ -4822,8 +4876,8 @@ mod tests {
         );
     }
 
-    /// DL-488 on a resync, for a program a busy machine does not run while
-    /// its terminal is a row taller: it must still redraw for the phone.
+    /// The repaint on a resync holds for a program a busy machine does not
+    /// run while its terminal is a row taller: it must still redraw for the phone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_resynced_to_a_cut_full_screen_program_gets_a_repaint_though_the_program_runs_late(
     ) {
@@ -4875,7 +4929,7 @@ mod tests {
         );
     }
 
-    /// DL-488, bounded: a program that never answers the taller size keeps it
+    /// The taller size is bounded: a program that never answers the taller size keeps it
     /// only until the declared wait limit. The size then goes back though the
     /// program is still stopped, and the phone's live output goes on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5074,7 +5128,7 @@ mod tests {
         );
     }
 
-    /// The device that opens a terminal holds control first (DL-657): a phone
+    /// The device that opens a terminal holds control first: a phone
     /// that opened one and attached to it must not find it blurred as the
     /// desktop's. Another phone attaching the same terminal takes nothing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5128,7 +5182,7 @@ mod tests {
         );
     }
 
-    /// The desktop that opens a terminal holds it first too (DL-657 item 2),
+    /// The desktop that opens a terminal holds it first too,
     /// a new shell in a kept tab's place included: a phone that follows that
     /// tab onto the new shell attaches it and takes nothing, so both devices
     /// say the desktop has control until the phone types or taps.
@@ -5240,10 +5294,10 @@ mod tests {
             .map(|h| (h.device, h.connection))
     }
 
-    /// Opening is using (DL-657 item 2), so for one hold after a desktop
+    /// Opening is using, so for one hold after a desktop
     /// window opens a terminal the desktop keeps it: a phone's tap or write
     /// in that hold is held off, never a take, and control stays the
-    /// desktop's on both ends until the hold has run out (DL-660).
+    /// desktop's on both ends until the hold has run out.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_tap_or_write_inside_the_openers_hold_takes_nothing() {
         let _fresh = testing::fresh();
@@ -5309,8 +5363,8 @@ mod tests {
         );
     }
 
-    /// The opener's hold binds every device alike, keystrokes as well as clicks
-    /// (DL-685 item 1, DL-686 item 1). Inside a phone's hold on a terminal it
+    /// The opener's hold binds every device alike, keystrokes as well as clicks.
+    /// Inside a phone's hold on a terminal it
     /// just opened, the desktop's keystroke through its own write path and its
     /// click through `terminal_take` are both refused with the words a phone
     /// gets there; the keystroke reaches no shell and neither takes control.
@@ -5382,7 +5436,7 @@ mod tests {
         );
     }
 
-    /// Control is the device's, not the link's (DL-660). A phone killed and
+    /// Control is the device's, not the link's. A phone killed and
     /// opened again comes back on a new connection and attaches only the
     /// terminal on its screen; every OTHER terminal it holds must be on that
     /// new connection too, or the phone reads its own holds as someone
@@ -5635,7 +5689,7 @@ mod tests {
                 (2, "shell_run_command"),
                 (3, "remote_sessions"),
                 // The computer's own name, which the phone's first screen
-                // names it by (DL-686 item 3).
+                // names it by.
                 (4, "desktop_name"),
             ] {
                 let answer = call(&mut ws, plain(id, cmd)).await;
