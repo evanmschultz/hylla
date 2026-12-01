@@ -4,6 +4,7 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 
+use crate::cmd::land::only_clean_merges;
 use crate::cmd::{refuse_busy, refuse_open, refuse_unreachable};
 use crate::lanes::{Here, Lane, Repo, canonical, owner_of, set_owner};
 use crate::machine::{BUILD_FILE, BUILD_PREFIX};
@@ -109,9 +110,12 @@ fn switch_slot(lane: &Lane, branch: &str, base: &str) -> Result<()> {
     // The switch rewrites files under anything still running in the slot.
     refuse_open(lane)?;
     if let Some(old) = &lane.branch {
-        let merged = git.is_ancestor("HEAD", base)?;
-        let state = if merged {
+        // After a landing the lane's head may add merges of main to what landed; those hold no
+        // unlanded work. The line only reports: a failed merge-tree check reads as not clean.
+        let state = if git.is_ancestor("HEAD", base)? {
             "is in"
+        } else if only_clean_merges(&git, "HEAD", base).unwrap_or(false) {
+            "adds only clean merges of"
         } else {
             "keeps commits not in"
         };
