@@ -15,8 +15,8 @@
 #   build  The gate's test build (`TEST_BUILD` in xtask/src/ci_job.rs:
 #          `cargo nextest run --locked --all-features --workspace --no-run`), made as a nextest
 #          archive instead, so six test machines run what one machine built.
-#   test   Six hashed partitions of that archive, side by side: `--partition hash:N/6`, the form
-#          `ci-job changed` uses (`gate_map::TEST_PARTITIONS`), with the gate's nextest profile
+#   test   Six hashed partitions of that archive, side by side, one per runner:
+#          `--partition hash:N/6`, with the gate's nextest profile
 #          and its filter, which leaves the `timing` group out (`gate_map::OFF_GATE_GROUP`).
 #   lint   `cargo xtask ci-job lint`, beside the build, on its own cache.
 #   times  One table of each job's result and wall time, from the GitHub API.

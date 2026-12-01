@@ -2692,10 +2692,7 @@ mod tests {
                 assert!(sh.contains(&line.to_owned()), "{line}: {sh:?}");
             }
             assert!(!sh.iter().any(|l| l.contains("package(")), "{sh:?}");
-            assert!(
-                sh.contains(&format!("GATE_PARTITIONS={TEST_PARTITIONS}")),
-                "{sh:?}"
-            );
+            assert!(sh.contains(&"GATE_PARTITIONS=2".to_owned()), "{sh:?}");
         }
     }
 

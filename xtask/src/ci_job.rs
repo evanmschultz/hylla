@@ -1677,8 +1677,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             root,
             mapped_packages.or(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
             std::env::var(TEST_SHARD_ENV).ok().as_deref(),
-            // A mapped run is `ci-job changed`: one job runs every selected test, which one
-            // nextest run cannot do inside its ceiling.
+            // A mapped run is `ci-job changed`: one job runs every selected test, split so
+            // each nextest run stays far inside its 20 m ceiling.
             mapped.map(|_| gate_map::TEST_PARTITIONS),
         ),
         CACHE_WARM => [&TEST_BUILD[..], &FOUNDATION_BUILD[..], &XTASK_BUILD[..]]
