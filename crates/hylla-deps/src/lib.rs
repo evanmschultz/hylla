@@ -24,6 +24,7 @@ pub mod npm;
 pub mod pdm;
 pub mod pnpm;
 pub mod uv;
+mod yaml;
 
 pub use drift::{DepDrift, DriftChecker, DriftKind};
 pub use join::{
