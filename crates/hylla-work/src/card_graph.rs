@@ -115,7 +115,8 @@ pub struct CardGraphLeftOut {
     /// Ids around the focus the reader is not shown: a card the reader may not
     /// see, an id that holds no card at the pin, an entry on no card, or a
     /// card row that cannot be read. One count, so a reader cannot tell them
-    /// apart.
+    /// apart. Always zero in a board graph: it reads every card, so the count
+    /// would be the number of cards hidden from the reader.
     pub not_shown: usize,
     /// A tie read stopped at `max_ties`, so more parents, sub-cards and links
     /// exist.
@@ -131,9 +132,11 @@ pub struct CardGraphLeftOut {
     /// Archived cards the reader may see, left out of a board graph that does
     /// not take them in. A card graph never leaves a card out for this.
     pub archived: usize,
-    /// Parent and link edges between shown cards past `max_ties` in a board
-    /// graph, which reads every tie and then cuts. A card graph's tie reads
-    /// stop at their bound instead, and say so in `ties_unread`.
+    /// Parent and link edges, in a board graph, from a shown card into a card
+    /// the reader may see that the graph left out: archived and not taken in,
+    /// or past `max_cards`. One a kind and pair of cards. Only the rows the
+    /// tie reads took are counted, so with `ties_unread` set more may exist.
+    /// A card graph never counts them.
     pub ties: usize,
 }
 
@@ -170,6 +173,12 @@ pub(crate) struct Among<'a> {
     /// The card whose entries a link into one of them names, when the graph
     /// has a focus.
     pub(crate) focus: Option<&'a NodeId>,
+    /// Cards the reader may see that the graph left out: a parent or link
+    /// edge into one is counted in [`CardGraphLeftOut::ties`].
+    pub(crate) kept_out: &'a HashSet<&'a NodeId>,
+    /// Whether the parent rows are read before the link rows, each read
+    /// alone, so a cut at the bound keeps every parent it can before a link.
+    pub(crate) parents_first: bool,
 }
 
 /// A tie read whose next row can be looked at before it is taken.
@@ -322,10 +331,13 @@ impl WorkGraph {
             .filter(|(_, from, to, _)| shown.contains(from) && shown.contains(to))
             .collect();
         let duties = self.card_duties_of_at(&seen, at, sight, names).await?;
+        let kept_out = HashSet::new();
         let among = Among {
             from: &seen,
             shown: &shown,
             focus: Some(focus),
+            kept_out: &kept_out,
+            parents_first: false,
         };
         self.edges_among(&among, duties, max_ties, at, &mut edges, &mut left_out)
             .await?;
@@ -356,7 +368,9 @@ impl WorkGraph {
     /// of `among.from`, in that order.
     ///
     /// It reads the parent and link rows out of those cards, up to `max_ties`
-    /// rows, then the links their thread entries make with what is left, then
+    /// rows, in one read or, with `among.parents_first`, the parent rows and
+    /// then the link rows; then the links their thread entries make with what
+    /// is left; then
     /// the cards of the entries those links and the duties' blockers name, in
     /// one batch. A link into an entry on the focus names the entry.
     pub(crate) async fn edges_among(
@@ -370,10 +384,18 @@ impl WorkGraph {
     ) -> Result<(), WorkError> {
         let mut budget = max_ties;
         let mut tie_edges = Vec::new();
-        let mut ties = self.ties_from(among.from, at).peekable();
-        let ties_whole = take(&mut ties, budget, &mut tie_edges).await?;
-        drop(ties);
-        budget -= tie_edges.len();
+        let reads: &[&[WorkEdgeKind]] = if among.parents_first {
+            &[&[WorkEdgeKind::ChildOf], &[WorkEdgeKind::RefersTo]]
+        } else {
+            &[&TIES]
+        };
+        let mut ties_whole = true;
+        for kinds in reads {
+            let before = tie_edges.len();
+            let mut ties = self.ties_from(among.from, kinds, at).peekable();
+            ties_whole &= take(&mut ties, budget, &mut tie_edges).await?;
+            budget -= tie_edges.len() - before;
+        }
         let (links, _, links_whole) = self.entry_links(among.from, &mut budget, at).await?;
         left_out.ties_unread |= !(ties_whole && links_whole);
         let ends: Vec<NodeId> = tie_edges
@@ -383,6 +405,7 @@ impl WorkGraph {
             .chain(duties.iter().flat_map(entry_blockers))
             .collect();
         let entry_cards = self.entry_cards_at(&ends, at).await?;
+        let mut into_kept_out: BTreeSet<(CardEdgeKind, NodeId, NodeId)> = BTreeSet::new();
         let between = tie_edges
             .into_iter()
             .map(|edge| {
@@ -410,7 +433,13 @@ impl WorkGraph {
                     continue;
                 }
             };
-            if to == from || !among.shown.contains(&to) {
+            if to == from {
+                continue;
+            }
+            if !among.shown.contains(&to) {
+                if among.kept_out.contains(&to) {
+                    into_kept_out.insert((kind, from, to));
+                }
                 continue;
             }
             // A link into an entry on the focus names the entry, as the read
@@ -422,6 +451,7 @@ impl WorkGraph {
                 .then_some(end);
             edges.insert((kind, from, to, entry));
         }
+        left_out.ties += into_kept_out.len();
         for (id, duties) in among.from.iter().zip(duties) {
             for on in waits_of(&duties, &entry_cards, left_out) {
                 if on == *id {
@@ -473,13 +503,19 @@ impl WorkGraph {
         Ok((outs, ins, out_whole && in_whole))
     }
 
-    /// The parent and link rows out of `ids` at `at`.
-    fn ties_from(&self, ids: &[NodeId], at: Snapshot) -> BoxStream<'_, Result<Edge, StorageError>> {
+    /// The rows of `kinds` out of `ids` at `at`, by `from`, then `to`.
+    fn ties_from(
+        &self,
+        ids: &[NodeId],
+        kinds: &[WorkEdgeKind],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
+        let kinds: Vec<String> = kinds.iter().map(|k| k.as_str().to_owned()).collect();
         self.storage
-            .edges_by_ids_at(&self.scope, ids, false, &tie_kinds(), at)
+            .edges_by_ids_at(&self.scope, ids, false, &kinds, at)
     }
 
     /// The links the thread entries on `cards` make at `at`, and those

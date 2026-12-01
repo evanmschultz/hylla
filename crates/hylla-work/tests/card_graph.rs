@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
-use futures::TryStreamExt;
 use futures::stream::BoxStream;
+use futures::{StreamExt, TryStreamExt};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily,
@@ -1060,6 +1060,7 @@ enum Shape {
     WaitOnNoCard,
     PrivateWithTies,
     Archived,
+    ArchivedParent,
     Chain,
     ParentsAndLinks,
 }
@@ -1148,6 +1149,14 @@ async fn seed(work: &WorkGraph, shape: Shape) {
             let c = card(work, "c", "ready", std::slice::from_ref(&a.id), None).await;
             waits_on(work, &a, c.id.clone()).await;
             work.archive_card(&c, Author::new("orch").expect("author"))
+                .await
+                .expect("archived");
+        }
+        Shape::ArchivedParent => {
+            let parent = ready("parent").await;
+            card(work, "sub", "ready", &[], Some(&parent.id)).await;
+            card(work, "a", "ready", std::slice::from_ref(&parent.id), None).await;
+            work.archive_card(&parent, Author::new("orch").expect("author"))
                 .await
                 .expect("archived");
         }
@@ -1279,15 +1288,12 @@ async fn board_graph_cases() {
             },
         },
         BoardCase {
-            name: "a private card with ties is counted, and its ties draw nothing",
+            name: "a private card with ties is no count, and its ties draw nothing",
             shape: Shape::PrivateWithTies,
             bounds: all(),
             cards: &["a", "sub"],
             edges: &[],
-            left_out: CardGraphLeftOut {
-                not_shown: 1,
-                ..none()
-            },
+            left_out: none(),
         },
         BoardCase {
             name: "an archived card is left out by default",
@@ -1313,6 +1319,41 @@ async fn board_graph_cases() {
             left_out: none(),
         },
         BoardCase {
+            name: "a tie into an archived card left out is counted, so its sub-card is no top card",
+            shape: Shape::ArchivedParent,
+            bounds: all(),
+            cards: &["a", "sub"],
+            edges: &[],
+            left_out: CardGraphLeftOut {
+                archived: 1,
+                ties: 2,
+                ..none()
+            },
+        },
+        BoardCase {
+            name: "the ties into an archived parent are drawn when it is taken in",
+            shape: Shape::ArchivedParent,
+            bounds: BoardGraphBounds {
+                include_archived: true,
+                ..all()
+            },
+            cards: &["a", "parent", "sub"],
+            edges: &[("sub", "parent", Parent), ("a", "parent", Link)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "a tie into a card past max_cards is counted",
+            shape: Shape::Parents,
+            bounds: board_bounds(2, 100, false),
+            cards: &["first", "goal"],
+            edges: &[],
+            left_out: CardGraphLeftOut {
+                cards: 2,
+                ties: 1,
+                ..none()
+            },
+        },
+        BoardCase {
             name: "max_cards keeps the first cards in id order",
             shape: Shape::Chain,
             bounds: board_bounds(2, 100, false),
@@ -1321,13 +1362,23 @@ async fn board_graph_cases() {
             left_out: CardGraphLeftOut { cards: 1, ..none() },
         },
         BoardCase {
-            name: "max_ties keeps parents first, then links, by from and to",
+            name: "max_ties stops the parent read first, by from and to",
             shape: Shape::ParentsAndLinks,
             bounds: board_bounds(100, 1, false),
             cards: &["goal", "plan", "sub"],
             edges: &[("plan", "goal", Parent)],
             left_out: CardGraphLeftOut {
-                ties: 2,
+                ties_unread: true,
+                ..none()
+            },
+        },
+        BoardCase {
+            name: "max_ties keeps every parent before a link",
+            shape: Shape::ParentsAndLinks,
+            bounds: board_bounds(100, 2, false),
+            cards: &["goal", "plan", "sub"],
+            edges: &[("plan", "goal", Parent), ("sub", "plan", Parent)],
+            left_out: CardGraphLeftOut {
                 ties_unread: true,
                 ..none()
             },
@@ -1357,6 +1408,8 @@ async fn board_graph_cases() {
 struct Counting {
     inner: Arc<dyn Storage>,
     reads: AtomicUsize,
+    /// Edge rows the store handed out.
+    edge_rows: AtomicUsize,
 }
 
 impl Counting {
@@ -1485,7 +1538,14 @@ impl Storage for Counting {
         at: Snapshot,
     ) -> BoxStream<'_, Result<Edge, StorageError>> {
         self.read();
-        self.inner.edges_by_ids_at(scope, ids, incoming, kinds, at)
+        let rows = &self.edge_rows;
+        Box::pin(
+            self.inner
+                .edges_by_ids_at(scope, ids, incoming, kinds, at)
+                .inspect(move |_| {
+                    rows.fetch_add(1, Ordering::SeqCst);
+                }),
+        )
     }
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.read();
@@ -1659,55 +1719,76 @@ async fn seed_board(work: &WorkGraph, cards: usize, links: usize, duties: usize)
     seeded
 }
 
-/// The store reads one board graph asks for, on a board seeded with
-/// `cards`, `links` and `duties`, and the graph read.
-async fn counted_read(cards: usize, links: usize, duties: usize) -> (usize, BoardGraph, Seeded) {
+/// What one board graph read asked of the store.
+struct Counted {
+    /// Store reads.
+    reads: usize,
+    /// Edge rows the store handed out.
+    edge_rows: usize,
+    graph: BoardGraph,
+    seeded: Seeded,
+}
+
+/// The store reads and edge rows one board graph within `bounds` asks for,
+/// on a board seeded with `cards`, `links` and `duties`, and the graph
+/// read.
+async fn counted_read(
+    cards: usize,
+    links: usize,
+    duties: usize,
+    bounds: &BoardGraphBounds,
+) -> Counted {
     let (_store, work) = memory().await;
     let seeded = seed_board(&work, cards, links, duties).await;
     let counting = Arc::new(Counting {
         inner: Arc::clone(work.storage()),
         reads: AtomicUsize::new(0),
+        edge_rows: AtomicUsize::new(0),
     });
     let reader = WorkGraph::from_storage(Arc::clone(&counting) as Arc<dyn Storage>)
         .await
         .expect("reader");
     let at = reader.high_water().await.expect("pin");
     let before = counting.reads.load(Ordering::SeqCst);
+    let rows_before = counting.edge_rows.load(Ordering::SeqCst);
     let graph = reader
-        .board_graph_at(
-            at,
-            &writer_sight(),
-            &BoardNames::default(),
-            &BoardGraphBounds::default(),
-        )
+        .board_graph_at(at, &writer_sight(), &BoardNames::default(), bounds)
         .await
         .expect("board graph");
-    (
-        counting.reads.load(Ordering::SeqCst) - before,
+    Counted {
+        reads: counting.reads.load(Ordering::SeqCst) - before,
+        edge_rows: counting.edge_rows.load(Ordering::SeqCst) - rows_before,
         graph,
         seeded,
-    )
+    }
 }
 
-/// Fourteen store reads at most, whatever the board holds: the card rows, the
-/// run cards' step rows, the ties, three for the entries' links, the duties,
-/// five to judge the duties' blockers and two for the entries' cards.
-const BOARD_GRAPH_READS: usize = 14;
+/// Fifteen store reads at most, whatever the board holds: the card rows, the
+/// run cards' step rows, the parents, the links, three for the entries'
+/// links, the duties, five to judge the duties' blockers and two for the
+/// entries' cards.
+const BOARD_GRAPH_READS: usize = 15;
 
 /// A board of 2,000 cards under their parents, 3,000 links and 300 duties is
 /// read in the same number of store reads as one of 20 cards, and every edge
 /// it holds is drawn once.
 #[tokio::test]
 async fn board_graph_reads_the_same_on_twenty_cards_and_two_thousand() {
-    let (few, _, _) = counted_read(20, 30, 3).await;
-    let (many, graph, seeded) = counted_read(2_000, 3_000, 300).await;
+    let all = BoardGraphBounds::default();
+    let few = counted_read(20, 30, 3, &all).await.reads;
+    let Counted {
+        reads: many,
+        graph,
+        seeded,
+        ..
+    } = counted_read(2_000, 3_000, 300, &all).await;
     assert_eq!(few, many, "store reads on 20 cards and on 2,000");
     assert!(many <= BOARD_GRAPH_READS, "{many} store reads");
     assert_eq!(
-        many, 10,
-        "the cards, the ties, the entries' `on` and link rows, the duties and the five \
-         reads that judge their blockers: this board has no run card, no question and no \
-         link or blocker into an entry"
+        many, 11,
+        "the cards, the parents, the links, the entries' `on` and link rows, the duties \
+         and the five reads that judge their blockers: this board has no run card, no \
+         question and no link or blocker into an entry"
     );
 
     assert_eq!(
@@ -1751,4 +1832,132 @@ async fn board_graph_reads_the_same_on_twenty_cards_and_two_thousand() {
         .map(|(from, to)| (seeded_key(*from), seeded_key(*to)))
         .collect();
     assert_eq!(drawn[2], waits);
+}
+
+/// A board whose ties far outnumber `max_ties` hands out the tie rows up to
+/// the bound and one more a read, never every tie, and keeps the parents
+/// first, by `from`.
+#[tokio::test]
+async fn board_graph_tie_reads_stop_at_max_ties() {
+    let whole = counted_read(2_000, 3_000, 0, &BoardGraphBounds::default()).await;
+    assert!(
+        whole.edge_rows > 2_000 + 3_000,
+        "control: a read within the default bound takes every tie: {}",
+        whole.edge_rows
+    );
+    let tight = counted_read(2_000, 3_000, 0, &board_bounds(5_000, 50, false)).await;
+    assert!(
+        tight.edge_rows <= 4 * (50 + 1),
+        "{} edge rows for a bound of 50",
+        tight.edge_rows
+    );
+    assert!(
+        tight.reads <= whole.reads,
+        "a cut skips the reads after it: {} and {}",
+        tight.reads,
+        whole.reads
+    );
+    assert!(
+        tight.graph.left_out.ties_unread,
+        "{:?}",
+        tight.graph.left_out
+    );
+    assert_eq!(tight.graph.left_out.ties, 0, "{:?}", tight.graph.left_out);
+    assert_eq!(tight.graph.cards.len(), 2_000 + 3);
+    let drawn: Vec<(String, String, CardEdgeKind)> = board_edges(&tight.graph)
+        .into_iter()
+        .map(|(from, to, kind)| (from.to_owned(), to.to_owned(), kind))
+        .collect();
+    let first: Vec<(String, String, CardEdgeKind)> = (1..=50)
+        .map(|i| {
+            (
+                seeded_key(i),
+                seeded_key((i - 1) / 10),
+                CardEdgeKind::Parent,
+            )
+        })
+        .collect();
+    assert_eq!(drawn, first, "the first parents by `from`");
+    assert!(tight.seeded.parents.len() > 50);
+}
+
+/// Writes the shown cards of one board, and with `hidden` the cards in
+/// `vault` beside them: a hidden parent over a shown card, a hidden sub-card
+/// of a shown one, links both ways through text and comments, a duty on a
+/// hidden card waiting on a shown one, a shown card's duty waiting on a hidden
+/// one, and an archived hidden card. Without `hidden`, the shown card's duty
+/// waits on an id that holds no card, which its duties count the same.
+async fn seed_beside_hidden(work: &WorkGraph, hidden: bool) {
+    let top = if hidden {
+        Some(card(work, "h-top", "vault", &[], None).await)
+    } else {
+        None
+    };
+    let goal = card(work, "goal", "ready", &[], None).await;
+    let mut plan_links = vec![goal.id.clone()];
+    plan_links.extend(top.iter().map(|t| t.id.clone()));
+    let plan = card(work, "plan", "ready", &plan_links, Some(&goal.id)).await;
+    card(work, "under", "ready", &[], top.as_ref().map(|t| &t.id)).await;
+    note_on(work, "plan-note", &plan, top.as_ref().map(|t| &t.id)).await;
+    let old = card(work, "old", "ready", std::slice::from_ref(&plan.id), None).await;
+    work.archive_card(&old, Author::new("orch").expect("author"))
+        .await
+        .expect("archived");
+    blocked_by(work, &plan, vec![goal.id.clone()]).await;
+    let waited = if hidden {
+        let sub = card(
+            work,
+            "h-sub",
+            "vault",
+            std::slice::from_ref(&plan.id),
+            Some(&goal.id),
+        )
+        .await;
+        note_on(work, "h-note", &sub, Some(&goal.id)).await;
+        blocked_by(work, &sub, vec![goal.id.clone()]).await;
+        let gone = card(
+            work,
+            "h-old",
+            "vault",
+            std::slice::from_ref(&goal.id),
+            Some(&plan.id),
+        )
+        .await;
+        work.archive_card(&gone, Author::new("orch").expect("author"))
+            .await
+            .expect("archived");
+        sub.id
+    } else {
+        no_card()
+    };
+    waits_on(work, &goal, waited).await;
+}
+
+/// Two boards equal but for hidden cards and their parents, links and
+/// blockers read the same to the agent, whole, within each bound.
+#[tokio::test]
+async fn board_graph_hidden_cards_and_their_ties_change_nothing() {
+    let (_alone_store, alone) = memory().await;
+    seed_beside_hidden(&alone, false).await;
+    let (_beside_store, beside) = memory().await;
+    seed_beside_hidden(&beside, true).await;
+    let all = BoardGraphBounds::default;
+    for bounds in [
+        all(),
+        BoardGraphBounds {
+            include_archived: true,
+            ..all()
+        },
+        board_bounds(2, 20_000, false),
+    ] {
+        let read = board(&alone, &agent(), &bounds).await;
+        assert!(!read.cards.is_empty(), "{bounds:?}");
+        assert_eq!(read, board(&beside, &agent(), &bounds).await, "{bounds:?}");
+    }
+    let seen_whole = board(&beside, &writer_sight(), &all()).await;
+    assert!(
+        board_keys(&seen_whole).contains(&"h-top"),
+        "control: a reader who sees the vault sees them: {:?}",
+        board_keys(&seen_whole)
+    );
 }

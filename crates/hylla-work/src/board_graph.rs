@@ -9,18 +9,25 @@
 //! The read is one pass, and the number of store reads it makes does not
 //! grow with the board. It reads every card row at the pin once, and the
 //! step rows of run cards in one more read when there are any; then the
-//! parent and link rows out of every shown card in one read; the links their
+//! parent rows out of every shown card in one read and their link rows in
+//! one more; the links their
 //! thread entries make in up to three (the entries' `on` rows, the answers
 //! to the questions among them, the entries' link rows); every duty row at
 //! the pin in one; the five reads that judge which of the duties' blockers
 //! the reader may be told of; and the cards of the entries those links and
-//! blockers name in up to two. That is at most fourteen reads. Each streams
+//! blockers name in up to two. That is at most fifteen reads. Each streams
 //! its rows in the store's own pages, so only the statements inside a read
-//! grow with its rows, by the page size.
+//! grow with its rows, by the page size. The tie reads stop at `max_ties`
+//! rows in all; the card and duty reads take every row, as every card the
+//! reader may see and every wait between them are shown.
 //!
-//! A card the reader may not see and a card row that cannot be read are one
-//! count, never named; a tie into either, or into an id that holds no card,
-//! draws nothing and is not counted, so no count tells them apart.
+//! A card the reader may not see is never named and never counted: the read
+//! covers every card, so any count of them would be the number of cards
+//! hidden from the reader. A card row that cannot be read is not counted
+//! either: it cannot say its column, so it may be one hidden from the reader,
+//! and a card graph counts it with the hidden ones so that no count tells
+//! them apart. A tie into either, or into an id that holds no card, draws
+//! nothing and is not counted.
 
 use std::collections::{BTreeSet, HashSet};
 use std::num::NonZeroU32;
@@ -30,9 +37,7 @@ use hylla_model::{Node, NodeId, NodeQuery, Snapshot, SnapshotPredicate};
 use hylla_settings::BoardNames;
 
 use crate::card_graph::{Among, Around, graph_card, sees};
-use crate::{
-    CardEdge, CardEdgeKind, CardGraphLeftOut, GraphCard, Sight, WorkError, WorkGraph, WorkNodeKind,
-};
+use crate::{CardEdge, CardGraphLeftOut, GraphCard, Sight, WorkError, WorkGraph, WorkNodeKind};
 
 /// Cards a board graph shows when the caller names no bound.
 pub const BOARD_GRAPH_MAX_CARDS: NonZeroU32 = NonZeroU32::new(5_000).unwrap();
@@ -45,10 +50,17 @@ pub struct BoardGraphBounds {
     /// Cards shown. The cards kept are the first in id order, which is key
     /// order; the rest are counted in [`CardGraphLeftOut::cards`].
     pub max_cards: NonZeroU32,
-    /// Parent and link edges shown. The edges kept are the first by kind,
-    /// parents before links, then by `from`, then by `to`; the rest are
-    /// counted in [`CardGraphLeftOut::ties`]. A wait is no tie: every wait
-    /// between shown cards is kept.
+    /// Rows the tie reads take in all: the parent rows out of the shown
+    /// cards, then their link rows, then the rows that find the links their
+    /// thread entries make, as a card graph's
+    /// [`CardGraphBounds::max_ties`](crate::CardGraphBounds::max_ties) counts
+    /// them. A read stops at the bound and, when a row lies past it, sets
+    /// [`CardGraphLeftOut::ties_unread`]. So the edges kept are the parents
+    /// first, by `from`, then by `to`; then the links a card's own text
+    /// makes, by `from`, then by `to`; then the links its entries make. A row
+    /// whose far end draws no edge still takes its place in the bound. How
+    /// many ties a cut leaves unread is not known, so no count gives it. A
+    /// wait is no tie: every wait between shown cards is kept.
     pub max_ties: NonZeroU32,
     /// Whether archived cards are taken in. The board's own card list leaves
     /// them out unless asked, and so does this read by default.
@@ -74,10 +86,11 @@ pub struct BoardGraph {
     /// No edge names an entry: that is a card graph's focus alone.
     pub edges: Vec<CardEdge>,
     /// What the read left out. A card the reader may not see, or whose row
-    /// cannot be read, is counted in `not_shown`; an archived card left out,
-    /// in `archived`; a card past `max_cards`, in `cards`; a tie past
-    /// `max_ties`, in `ties`, with `ties_unread` set. The other counts mean
-    /// what they mean in a card graph.
+    /// cannot be read, is no count at all, so `not_shown` is zero. An
+    /// archived card left out is counted in `archived`; a card past
+    /// `max_cards`, in `cards`; a parent or link edge from a shown card into
+    /// either, in `ties`. A tie read cut at `max_ties` sets `ties_unread`.
+    /// The other counts mean what they mean in a card graph.
     pub left_out: CardGraphLeftOut,
 }
 
@@ -105,53 +118,49 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
-        let read = rows.len();
+        // A row that cannot be read is dropped here, uncounted.
         let mut rows = self.cards_of_rows(rows, at).await?;
-        left_out.not_shown += read.saturating_sub(rows.len());
 
         let mut ids: Vec<NodeId> = rows.keys().cloned().collect();
         ids.sort();
         let mut seen = Vec::with_capacity(ids.len());
+        let mut kept_out = Vec::new();
         for id in ids {
             let row = &rows[&id];
             if !sees(sight, row.column.as_deref()) {
-                left_out.not_shown += 1;
-            } else if row.node.archived && !bounds.include_archived {
+                continue;
+            }
+            if row.node.archived && !bounds.include_archived {
                 left_out.archived += 1;
+                kept_out.push(id);
             } else {
                 seen.push(id);
             }
         }
         let room = bounds.max_cards.get() as usize;
         left_out.cards = seen.len().saturating_sub(room);
-        seen.truncate(room);
+        if seen.len() > room {
+            kept_out.extend(seen.split_off(room));
+        }
         let cards: Vec<GraphCard> = seen
             .iter()
             .filter_map(|id| rows.remove(id).map(|row| graph_card(id.clone(), row)))
             .collect();
 
         let shown: HashSet<&NodeId> = seen.iter().collect();
+        let kept_out: HashSet<&NodeId> = kept_out.iter().collect();
         let duties = self.board_duties_at(&seen, at, sight, names).await?;
         let among = Among {
             from: &seen,
             shown: &shown,
             focus: None,
+            kept_out: &kept_out,
+            parents_first: true,
         };
         let mut edges: BTreeSet<Around> = BTreeSet::new();
-        // Every tie is read, so the cut below can count what it leaves out.
-        self.edges_among(&among, duties, usize::MAX, at, &mut edges, &mut left_out)
-            .await?;
         let max_ties = bounds.max_ties.get() as usize;
-        let mut ties = 0_usize;
-        edges.retain(|(kind, ..)| {
-            if *kind == CardEdgeKind::Wait {
-                return true;
-            }
-            ties += 1;
-            ties <= max_ties
-        });
-        left_out.ties = ties.saturating_sub(max_ties);
-        left_out.ties_unread |= left_out.ties > 0;
+        self.edges_among(&among, duties, max_ties, at, &mut edges, &mut left_out)
+            .await?;
         let edges = edges
             .into_iter()
             .map(|(kind, from, to, entry)| CardEdge {
