@@ -732,8 +732,11 @@ mod tests {
         let r = enforce_with(&profiles, 150, std::slice::from_ref(&old), false);
         assert_eq!((r.over, r.total), (false, 100));
         let p = prune_with(&profiles, MAX_AGE, b + 60 * HOUR, false);
+        // The folder listing has no fixed order, so the paths are compared sorted.
+        let mut pruned = p.paths.clone();
+        pruned.sort();
         assert_eq!(
-            (p.removed, p.bytes, p.paths.clone()),
+            (p.removed, p.bytes, pruned),
             (2, 200, vec![old.clone(), warm.clone()])
         );
         assert!(old.exists() && warm.exists());
