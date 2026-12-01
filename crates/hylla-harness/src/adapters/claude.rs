@@ -41,7 +41,7 @@
 //! measured against a real `claude 2.1.282` spawn on subscription auth, with a
 //! fake `$HOME` and cwd planting a hook, a skill and `CLAUDE.md` at user AND
 //! project scope, plus an auto-memory file — the live tier
-//! `hylla-runtime/tests/claude_floor_live.rs` re-measures every bullet but the
+//! `hylla-runtime/tests/it/claude_floor_live.rs` re-measures every bullet but the
 //! last, which needs an MCP server that tier does not seed):
 //! - `--setting-sources ""` — no user/project/local settings file is read, so
 //!   no planted hook fires, no planted skill or `CLAUDE.md` loads. `--settings`
@@ -351,7 +351,7 @@ mod tests {
     /// refusing for the reason it names and a settings assertion reads the adapter's own keys.
     ///
     /// That the SHIPPED values of those four reach a real spawn is locked in
-    /// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`, not here.
+    /// `hylla-runtime/tests/it/declared_deny_set_reaches_the_spawn.rs`, not here.
     fn deny_set() -> BuiltinDenySet {
         deny_set_vouching(&[])
     }

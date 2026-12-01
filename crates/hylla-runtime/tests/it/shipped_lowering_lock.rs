@@ -3,7 +3,7 @@
 //! themselves; this test includes that reader verbatim and holds it to
 //! [`to_harness_profile`] for every shipped profile, so the two copies cannot drift apart.
 
-#[path = "../../hylla-harness/tests/support/shipped.rs"]
+#[path = "../../../hylla-harness/tests/support/shipped.rs"]
 mod shipped;
 
 use hylla_runtime::routes::{MODEL_PLACEHOLDER, to_harness_profile};
