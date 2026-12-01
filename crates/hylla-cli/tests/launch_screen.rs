@@ -19,9 +19,14 @@ use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
-use hylla_config::{Cascade, DATA_DIR_VAR, Layer, TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs};
+#[cfg(target_os = "macos")]
+use hylla_config::{Cascade, Layer, resolve_data_dirs};
+use hylla_config::{DATA_DIR_VAR, TEST_NO_REAL_DATA_DIR_VAR};
+#[cfg(target_os = "macos")]
 use hylla_runtime::{DrawAgent, board_admission, draw_agent};
-use hylla_settings::{AgentState, ProfileName, SettingsDb, StartEntry};
+#[cfg(target_os = "macos")]
+use hylla_settings::AgentState;
+use hylla_settings::{ProfileName, SettingsDb, StartEntry};
 
 mod settings_rows;
 
@@ -248,6 +253,7 @@ async fn assert_stopped(root: &Root, launched: &Output, words: &str) {
     assert_eq!(root.args(), None, "nothing started");
 }
 
+// The name-lock read exists only on macOS: the tests gated for it start or draw an agent.
 /// The plain way end to end: the type picked by its number, an empty line for the type's own
 /// start profile, one own word added as a row of the call, a prompt of two lines, an empty name
 /// line, the call shown word by word with its sources on stdout, and "y". The stand-in gets the
@@ -256,6 +262,7 @@ async fn assert_stopped(root: &Root, launched: &Output, words: &str) {
 ///
 /// Red: in `read_until_dot` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `lines.join("\n")` to `lines.join(" ")`, so the prompt's line break is lost.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_plain_way_starts_the_picked_type_with_the_prompt_as_one_argument() {
     let root = Root::new().await;
@@ -397,6 +404,7 @@ async fn a_type_with_no_place_for_a_prompt_skips_the_prompt_step() {
 ///
 /// Red: in `plain_prompt` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `screen.name.set(text);` to `screen.name.set(String::new());`, so the rule draws the name.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_written_name_line_names_the_new_agent() {
     let root = Root::new().await;
@@ -461,6 +469,7 @@ async fn input_that_ends_before_the_name_stops_and_saves_nothing() {
 /// Red: in `plain_change` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `screen.keep_line(LineFor::Word(at, word), second)` to `screen.preview()`, so the word is
 /// not given.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_at_the_call_step_reaches_the_program() {
     let root = Root::new().await;
@@ -508,6 +517,7 @@ async fn a_change_at_the_call_step_reaches_the_program() {
 ///
 /// Red: in `Screen::on_answer` in `crates/hylla-cli/src/cmd/launch_screen.rs`, in the call
 /// step, change `self.call = read;` to `{}`, so the refused change stays and is asked again.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_change_is_not_kept() {
     let root = Root::new().await;
@@ -574,6 +584,7 @@ const SCREEN_CEILING: Duration = Duration::from_secs(60);
 
 impl Root {
     /// Saves a starting record of the shipped `builder` type that holds `name`, through the core.
+    #[cfg(target_os = "macos")]
     async fn draw(&self, name: &str) {
         let settings = self.settings().await;
         let builder = settings
@@ -753,6 +764,7 @@ impl Window {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn keys(&mut self, keys: &str) {
         self.terminal
             .as_mut()
@@ -808,6 +820,7 @@ async fn a_window_closed_on_the_first_screen_ends_hylla() {
 /// Red: in `full_screen` in `crates/hylla-cli/src/cmd/launch_screen.rs`, change
 /// `let watch = leave_on_signal(signals);` to `let watch = tokio::spawn(async move { drop(signals) });`,
 /// so nothing acts on the hangup after the start.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_window_closed_on_the_screen_that_opened_again_ends_hylla() {
     let root = Root::new().await;
