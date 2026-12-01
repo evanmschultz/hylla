@@ -77,11 +77,7 @@ impl NoticeKind {
 /// that does not parse sorts last.
 fn sort_newest_first(all: &mut [Notice]) {
     all.sort_by_cached_key(|n| {
-        let at = time::OffsetDateTime::parse(
-            &n.record.at,
-            &time::format_description::well_known::Rfc3339,
-        )
-        .ok();
+        let at = hylla_settings::rfc3339_instant(&n.record.at);
         std::cmp::Reverse((at, n.key))
     });
 }
