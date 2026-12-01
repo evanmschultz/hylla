@@ -1,13 +1,14 @@
 //! A crate has one integration test program: `tests/it/main.rs`, with each test file a module of
-//! it. Cargo links every `.rs` file directly in `tests/` as a program of its own, with no warning,
-//! and that linking was most of our build time. This check walks every package of the tree that
-//! has a `tests/` folder and fails on a new program beside `tests/it`.
+//! it. Cargo links every `.rs` file directly in `tests/`, and every `tests/<dir>/main.rs`, as a
+//! program of its own, with no warning, and linking is slow. This check walks every package of the
+//! tree that has a `tests/` folder and fails on a new program beside `tests/it`. A folder program
+//! is named `<dir>/main.rs`, in the messages and in [`KEPT_PROGRAMS`].
 //!
-//! [`KEPT_PROGRAMS`] names the files that stay their own program, each with its reason. An entry is
-//! read only once its package has `tests/it/main.rs`, and then its file must exist.
-//! [`NOT_YET_MOVED`] names the packages still in the old layout; no other package may start in it.
+//! [`KEPT_PROGRAMS`] names the files that stay their own program, each with its reason; every
+//! entry's file must exist, whether or not its package has moved. [`NOT_YET_MOVED`] names the
+//! packages still in the old layout; any other package with two or more programs must have
+//! `tests/it/main.rs`.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The path of this file, for the messages that send a reader here.
@@ -88,13 +89,22 @@ const NOT_YET_MOVED: &[&str] = &[
     "xtask",
 ];
 
-/// The names of the `.rs` files directly in `tests`, sorted.
+/// The test programs cargo builds from `tests`, sorted: each `.rs` file directly in it, by its
+/// name, and each folder other than `it` that holds `main.rs`, as `<dir>/main.rs`.
 fn programs(tests: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(tests)
         .unwrap_or_else(|e| panic!("{}: {e}", tests.display()))
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "rs"))
-        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .filter_map(|e| {
+            let path = e.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+                Some(name)
+            } else if path.is_dir() && name != "it" && path.join("main.rs").is_file() {
+                Some(format!("{name}/main.rs"))
+            } else {
+                None
+            }
+        })
         .collect();
     names.sort();
     names
@@ -112,7 +122,6 @@ fn relative(root: &Path, path: &Path) -> String {
 /// What breaks the one-program layout under `root`, one message each; empty when nothing does.
 fn problems(root: &Path, kept: &[(&str, &str, &str)], not_yet_moved: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut moved = BTreeSet::new();
     let manifests = crate::test_doubles_guard::manifests(root)
         .unwrap_or_else(|e| panic!("walking {}: {e:#}", root.display()));
     for manifest in manifests {
@@ -129,14 +138,19 @@ fn problems(root: &Path, kept: &[(&str, &str, &str)], not_yet_moved: &[&str]) ->
                 if kept.iter().any(|(p, f, _)| *p == package && f == file) {
                     continue;
                 }
-                let name = file.trim_end_matches(".rs");
+                let (name, target) = match file.strip_suffix("/main.rs") {
+                    Some(dir) => (dir, format!("tests/it/{dir}/mod.rs")),
+                    None => {
+                        let name = file.trim_end_matches(".rs");
+                        (name, format!("tests/it/{name}.rs"))
+                    }
+                };
                 out.push(format!(
                     "{shown}/{file} is a test program of its own beside tests/it: move it to \
-                     tests/it/{name}.rs and add 'mod {name};' to tests/it/main.rs, or, if it must \
-                     be its own process, add it to KEPT_PROGRAMS in {THIS_FILE} with the reason"
+                     {target} and add 'mod {name};' to tests/it/main.rs, or, if it must be its \
+                     own process, add it to KEPT_PROGRAMS in {THIS_FILE} with the reason"
                 ));
             }
-            moved.insert(package);
         } else if files.len() >= 2 && !not_yet_moved.contains(&package.as_str()) {
             out.push(format!(
                 "{shown} holds {} test programs and no tests/it/main.rs: make tests/it/main.rs \
@@ -147,7 +161,7 @@ fn problems(root: &Path, kept: &[(&str, &str, &str)], not_yet_moved: &[&str]) ->
         }
     }
     for (package, file, _) in kept {
-        if moved.contains(*package) && !root.join(package).join("tests").join(file).is_file() {
+        if !root.join(package).join("tests").join(file).is_file() {
             out.push(format!(
                 "KEPT_PROGRAMS in {THIS_FILE} names {package}/tests/{file}, which does not exist: \
                  remove the stale entry"
@@ -159,6 +173,8 @@ fn problems(root: &Path, kept: &[(&str, &str, &str)], not_yet_moved: &[&str]) ->
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     /// This tree keeps the one-program layout.
@@ -225,10 +241,57 @@ mod tests {
                 &[&["crates/a/tests/gone.rs", "remove the stale entry"]],
             ),
             (
-                "a kept entry of a package not moved yet is not read",
+                "a stale kept entry of a package not moved yet fails",
                 &["crates/a/tests/one.rs", "crates/a/tests/two.rs"],
                 &[("crates/a", "gone.rs", "its own process")],
                 &["crates/a"],
+                &[&["crates/a/tests/gone.rs", "remove the stale entry"]],
+            ),
+            (
+                "a moved package with a folder program fails and names it",
+                &["crates/a/tests/it/main.rs", "crates/a/tests/foo/main.rs"],
+                &[],
+                &[],
+                &[&[
+                    "crates/a/tests/foo/main.rs",
+                    "move it to tests/it/foo/mod.rs and add 'mod foo;' to tests/it/main.rs",
+                    "KEPT_PROGRAMS",
+                ]],
+            ),
+            (
+                "a moved package with a kept folder program passes",
+                &["crates/a/tests/it/main.rs", "crates/a/tests/foo/main.rs"],
+                &[("crates/a", "foo/main.rs", "its own process")],
+                &[],
+                &[],
+            ),
+            (
+                "an unmoved package off the list with one file and a folder program fails",
+                &["crates/a/tests/one.rs", "crates/a/tests/x/main.rs"],
+                &[],
+                &[],
+                &[&["crates/a/tests holds 2 test programs", "NOT_YET_MOVED"]],
+            ),
+            (
+                "helper folders without main.rs are no programs",
+                &[
+                    "crates/a/tests/one.rs",
+                    "crates/a/tests/support/mod.rs",
+                    "crates/a/tests/fixtures/data.txt",
+                ],
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "helper folders beside tests/it pass",
+                &[
+                    "crates/a/tests/it/main.rs",
+                    "crates/a/tests/support/mod.rs",
+                    "crates/a/tests/fixtures/data.txt",
+                ],
+                &[],
+                &[],
                 &[],
             ),
             (
