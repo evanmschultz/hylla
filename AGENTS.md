@@ -464,7 +464,7 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
 
 - Free space yourself, in this order: clear `debug/incremental` in your own lane's build folder when
   no run of yours is live in it; then `cargo xtask build-trim <build folder> --delete`; then
-  `cargo xtask object-prune`; last, the owner of a build folder
+  `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`; last, the owner of a build folder
   may empty it whole when `lsof +D <folder>` shows nothing and its piece is ready or landed.
 - Never a full `cargo clean`. For one broken crate: `cargo clean -p <crate>`, with no cargo running
   in that folder.
@@ -483,9 +483,9 @@ volume is `/Volumes/HyllaGate` (130 GiB at most).
   (card a4f70b51-495d-43cc-baa9-0a0f124a925c)
 - A plain cargo run never trims saved state until the next `ci-job` or `build-trim` run in that
   folder: it fills a lane folder first (61 of about 70 GiB
-  measured in one lane), old files in `debug/deps` second. Remove those with
+  measured in one lane, before the 15 GiB limit), old files in `debug/deps` second. Remove those with
   `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`. It refuses a folder a cargo
-  build holds. Use no shorter age: this disk moves a file's read time only once. Never prune the gate's folder while its round runs.
+  build holds. Use no shorter age: this disk moves a file's read time only once. Never run `build-trim --delete` or `object-prune` on the gate's folders while its round runs.
 
 ### Never touch
 
