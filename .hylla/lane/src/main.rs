@@ -28,8 +28,8 @@ the proof, then pushes, opens or reuses the pull request and merges it with gh. 
 pushes and opens the pull request first, and the proof is the hosted gate's gate check on its \
 exact head commit, which xtask reads with gh. When the lane's head adds only clean merges of \
 origin/main to the head origin holds, that pushed head is judged and nothing is pushed; if its \
-proof refuses, it refuses too and pushes nothing, unless --push-head asks it to push the lane's \
-head and judge that. It never deletes \
+proof refuses or its pull request was closed, it refuses too and pushes nothing, unless \
+--push-head asks it to push the lane's head and judge that. It never deletes \
 a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
 other lane as lane sync --all does and, when the merge changed .hylla/constitutions.json, runs the rules \
 install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
@@ -170,13 +170,14 @@ enum Command {
         /// local receipt is asked. A failed check prints its failed jobs and run and refuses (77);
         /// no verdict yet exits 75 and merges nothing. When the lane's head adds only clean
         /// merges of origin/main to the branch origin holds, nothing is pushed and origin's tip is
-        /// judged and merged; if its proof refuses, nothing is pushed and the landing refuses
-        /// (77), so that tip's hosted run stands.
+        /// judged and merged; if its proof refuses or its pull request was closed, nothing is
+        /// pushed and the landing refuses (77), so that tip's hosted run stands.
         #[arg(long)]
         hosted: bool,
-        /// With --hosted: when origin's tip was picked and its proof refuses, push the lane's
-        /// head and judge it instead of refusing. The push starts a new hosted run, which cancels
-        /// the tip's run.
+        /// With --hosted: when origin's tip was picked and its proof refuses or its pull request
+        /// was closed, push the lane's head and judge it instead of refusing. The push starts a
+        /// new hosted run, which cancels the tip's run. A tip whose proof passes still lands with
+        /// nothing pushed.
         #[arg(
             long,
             requires = "hosted",
@@ -184,12 +185,18 @@ enum Command {
         )]
         push_head: bool,
         /// With --hosted: wait for a verdict that is not there yet, one look every 30 s.
-        #[arg(long, requires = "hosted")]
+        // clap drops a requirement that conflicts with a flag given, so the conflicts are named.
+        #[arg(
+            long,
+            requires = "hosted",
+            conflicts_with_all = ["docs_only", "install_script", "tooling"]
+        )]
         wait: bool,
         /// With --wait: the longest wait, in minutes.
         #[arg(
             long,
             requires = "wait",
+            conflicts_with_all = ["docs_only", "install_script", "tooling"],
             value_name = "MINUTES",
             default_value_t = land::DEFAULT_WAIT_MINUTES,
             value_parser = clap::value_parser!(u64).range(1..=1440)

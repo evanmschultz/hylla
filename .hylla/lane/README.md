@@ -47,7 +47,9 @@ Nobody commits on `main` or in the main checkout.
 - `lane cut --as <orch> --for <builder> <branch> [--slot <absolute path>]`: fetches `origin` and
   starts `<branch>` at `origin/main`, with no upstream. With `--slot`, the branch starts in that
   standing worktree; the slot must be clean, not busy, not main or the gate, and its HEAD must be
-  reachable from a branch. Without `--slot`, worktrunk makes a new lane with
+  reachable from a branch. It prints whether the old branch `is in` `origin/main`, `adds only
+  clean merges of` it (merges git redoes with no conflict to the same tree, as after a landing
+  whose lane synced main), or `keeps commits not in` it. Without `--slot`, worktrunk makes a new lane with
   `wt switch --create <branch> --base origin/main --no-cd --yes`, once its hooks are approved;
   the tool checks that the pre-start hook named the lane's build folder, then runs
   `wt step copy-ignored`. Last, it records the builder as the owner. A second run finishes a cut
@@ -143,8 +145,9 @@ Nobody commits on `main` or in the main checkout.
      later. Print `landed H as M (#N)`.
   7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, each
      lane gets one line, and the gate's checkout is skipped while its round runs. The lane that
-     landed keeps H, so a second run still finds its pull request; for a lane that is not the
-     gate's checkout, `lane cut --slot` starts its next branch. When M changed `.hylla/constitutions.json` (against its first parent), run the
+     landed is left out and keeps its HEAD (H, or with `--hosted` at times H plus clean merges
+     of `origin/main`, as below), so a second run picks H again and finds its pull request; for a
+     lane that is not the gate's checkout, `lane cut --slot` starts its next branch. When M changed `.hylla/constitutions.json` (against its first parent), run the
      rules install for the main checkout and for each lane the sync merged into:
      `cargo run --locked --quiet --package xtask -- constitution install --root <checkout>` in the
      main checkout, with the same environment as the proof. It reads the install's list and answers
@@ -186,20 +189,32 @@ Nobody commits on `main` or in the main checkout.
   `origin/main`. So a merge whose conflict was resolved by hand, or that holds a hand-made
   change, does not count. This way the sync after another landing, which merges main into every
   lane, never pushes a new head that cancels the hosted run in flight. A pending verdict on R
-  exits 75 with nothing pushed. If R's proof refuses (`not-hosted`: its gate failed, or
-  `origin/main` moved from R's base by more than docs or rules), it pushes nothing and exits 77
-  with one sentence: `the pushed head R is refused by the hosted proof (<reason>); nothing was
-  pushed, so its hosted run stands: if its gate is green and only main moved, merge by hand with
-  the head match (gh pr merge N --merge --match-head-commit R), and to test again on the newest
-  main, push the lane's head yourself with lane land --hosted --push-head.` A push there would
-  start a new hosted run and cancel R's, which may be green: when `origin/main` moved by code,
-  gate-proof refuses before it reads GitHub, so its reason does not say whether R's `gate` check
-  passed, and `lane land` does not guess. With `--push-head` (only with `--hosted`) it prints
-  `the pushed head R has no passing hosted gate (<reason>); pushing the lane's head L, as
-  --push-head asks` and goes on with HEAD as H, as when nothing was pushed before. In every other
-  case (no remote branch, a
-  commit that is not a merge of main on top, a diverged remote branch) H is HEAD, as above. After
-  R lands, the lane keeps its HEAD, which holds R.
+  exits 75 with nothing pushed. If R's proof refuses (`not-hosted`), it pushes nothing and exits
+  77, since a push would start a new hosted run and cancel R's. When the reason starts
+  `origin/main moved from the commit's base`, gate-proof refused before it read GitHub, so R's
+  own `gate` check may be green, and the sentence is: `the pushed head R is refused by the
+  hosted proof (<reason>); nothing was pushed, so its hosted run stands: if that run's gate is
+  green, merge it by hand with gh pr merge N --merge --match-head-commit R, then run lane land
+  --hosted again, which finds it landed and syncs the lanes; to test the lane's head on the
+  newest main instead, run lane land --hosted --push-head.` The second run picks R again, finds
+  it in `origin/main` and does step 7, the sync and the rules install. Any other reason is
+  GitHub's verdict on R itself (a failed, skipped or cancelled gate) and gets no advice to merge:
+  `the pushed head R is refused by the hosted proof (<reason>); nothing was pushed: do what the
+  reason names, or push the lane's head and judge it with lane land --hosted --push-head.` A
+  closed, not merged, pull request for R refuses the same way: `pull request #N for the pushed
+  head R was closed; nothing was pushed: reopen it on GitHub if it should land, or push the lane's
+  head to a new pull request with lane land --hosted --push-head.` With `--push-head` (only with
+  `--hosted`) these three cases print `the pushed head R has no passing hosted gate (<reason>)`
+  or `pull request #N for the pushed head R was closed`, then `; pushing the lane's head L, as
+  --push-head asks`, and go on with HEAD as H, as when nothing was pushed before. When R's proof
+  passes, `--push-head` changes nothing: R lands and nothing is pushed. In every other case (no
+  remote branch, a commit that is not a merge of main on top, a diverged remote branch) H is
+  HEAD, as above. Right after a push GitHub may still show the old head on the pull request: the
+  landing then refuses (77, the pull request shows another head) and the next run goes on. After
+  R lands, the lane keeps its HEAD, which adds only clean merges of `origin/main` to R; step 7
+  prints `<lane> kept at its head L, which adds only clean merges of origin/main to the commit
+  that landed`, and `lane cut --slot` reports that old branch as `adds only clean merges of
+  origin/main`, not as holding commits outside it.
 
   Each step reads the state first and skips a write already done, so a second run after a lost
   reply repeats none. It never deletes a branch, never passes `--admin` or `--auto`, and never
@@ -255,7 +270,7 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
   running), or `--wait` ran out; the branch is pushed and the pull request open, and nothing is
   merged. Run it again later.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
-  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused (nothing is pushed; `--push-head` pushes the lane's head instead), a main checkout not ready to run the
+  includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
   head, several open pull requests from the branch, an `origin/main` that moved during the proof,
   and a GitHub `main` other than the one just proven. The message is one

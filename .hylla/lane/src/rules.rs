@@ -148,13 +148,21 @@ pub enum Refusal {
     )]
     NotHosted { head: String, reason: String },
     #[error(
-        "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands: if its gate is green and only main moved, merge by hand with the head match (gh pr merge {number} --merge --match-head-commit {head}), and to test again on the newest main, push the lane's head yourself with lane land --hosted --push-head."
+        "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands: if that run's gate is green, merge it by hand with gh pr merge {number} --merge --match-head-commit {head}, then run lane land --hosted again, which finds it landed and syncs the lanes; to test the lane's head on the newest main instead, run lane land --hosted --push-head."
     )]
-    PushedHeadNotHosted {
+    PushedHeadBaseMoved {
         head: String,
         number: u64,
         reason: String,
     },
+    #[error(
+        "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed: do what the reason names, or push the lane's head and judge it with lane land --hosted --push-head."
+    )]
+    PushedHeadNotHosted { head: String, reason: String },
+    #[error(
+        "pull request #{number} for the pushed head {head} was closed; nothing was pushed: reopen it on GitHub if it should land, or push the lane's head to a new pull request with lane land --hosted --push-head."
+    )]
+    PushedHeadClosed { head: String, number: u64 },
     #[error(
         "origin's {branch} holds commits this lane does not; bring them in or pick a new branch, and never force a push."
     )]
@@ -226,7 +234,9 @@ impl Refusal {
             Self::NotInstallScript { .. } => "NotInstallScript",
             Self::NotTooling { .. } => "NotTooling",
             Self::NotHosted { .. } => "NotHosted",
+            Self::PushedHeadBaseMoved { .. } => "PushedHeadBaseMoved",
             Self::PushedHeadNotHosted { .. } => "PushedHeadNotHosted",
+            Self::PushedHeadClosed { .. } => "PushedHeadClosed",
             Self::RemoteDiverged { .. } => "RemoteDiverged",
             Self::PrNotMain { .. } => "PrNotMain",
             Self::PrHeadMoved { .. } => "PrHeadMoved",
@@ -374,10 +384,18 @@ mod tests {
                 head: "h".into(),
                 reason: "r".into(),
             },
-            Refusal::PushedHeadNotHosted {
+            Refusal::PushedHeadBaseMoved {
                 head: "h".into(),
                 number: 1,
                 reason: "r".into(),
+            },
+            Refusal::PushedHeadNotHosted {
+                head: "h".into(),
+                reason: "r".into(),
+            },
+            Refusal::PushedHeadClosed {
+                head: "h".into(),
+                number: 1,
             },
             Refusal::RemoteDiverged { branch: "a".into() },
             Refusal::PrNotMain {
