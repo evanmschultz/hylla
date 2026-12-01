@@ -1,0 +1,1043 @@
+# Hosted gate: every pull request's checks on GitHub's free runners, one required check at the end.
+#
+# The fan-in job `gate` is the one check a branch rule requires. It passes only when every job the
+# change needed passed. Whether it holds merges, beside or instead of the local gate
+# (`cargo xtask ci-job changed --base origin/main`), is the branch rule's setting, not this file's.
+#
+# THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
+# hosted run and a local run do the same thing.
+#   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
+#               change, the same map the local gate uses. A push to main and a run by hand run
+#               every job (`--event` other than `pull_request`).
+#   quick       The format checks and the locked reads that `ci-job lint` runs first
+#               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
+#               point of its own), and `ci-job deps-security` when the map selects it.
+#   lint        `cargo xtask ci-job lint`.
+#   rust-build  The gate's test build (`TEST_BUILD` in ci_job.rs), made once as a nextest archive.
+#   rust-tests  Six hashed partitions of that archive side by side: the gate's own split
+#               (`gate_map::TEST_PARTITIONS`), each with nextest's whole 20-minute run ceiling.
+#   lsp-tools   gopls, built once beside the test build for every partition.
+#   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
+#   mac-crates  The tests of the workspace crates whose code or tests are gated on macOS (see the
+#               job), on the one runner that has it.
+#   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here.
+#   gate        The fan-in.
+# Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
+# coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
+#
+# THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
+# (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
+# toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
+# then of any. Only a push to main saves one (`SAVE_CACHE`), so a pull request always starts from
+# main's newest build and never writes. "Source times": a checkout gives every file a new modified
+# time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
+# one old time, and only the files that differ from the commit the cache was built on (kept in
+# target/.ci-cache-marker) get the current one. With no marker every file counts as changed: a wrong
+# "unchanged" would test stale code. Before a save, `cargo xtask build-trim` removes old build
+# output, so the repository's cache stays inside its size limit.
+#
+# FREE ONLY WHILE THE REPOSITORY IS PUBLIC. Every job carries the guard nightly.yml explains. Never
+# name a larger runner: larger runners are billed, also for a public repository. ubuntu-24.04 has 4
+# cores, 16 GB and a 14 GB disk; macos-26 has 3 Apple M1 cores and 7 GB.
+#
+# EVERY PINNED THING IS EXACT: each action by full commit SHA with its release beside it, each tool
+# by exact version, each download by its published digest. `fallback: none` on install-action: a
+# tool with no manifest fails instead of being built by cargo-binstall.
+#   actions/checkout v7.0.1 · dtolnay/rust-toolchain master (2026-09-12) ·
+#   taiki-e/install-action v2.87.18 · actions/cache v6.1.0 · actions/upload-artifact v7.0.2 ·
+#   actions/download-artifact v8.0.2 · actions/setup-python v7.0.0 · actions/setup-node v7.0.0 ·
+#   pnpm/action-setup v6.1.0 · cargo-nextest 0.9.146 · cargo-deny 0.20.2 · osv-scanner 2.6.0 ·
+#   cargo-shear 1.14.1 · Python 3.14.10 · Node 26.8.2 · TypeScript 7.0.2 · pyright 1.1.414 ·
+#   gopls 0.24.0 on Go 1.27.4 · pdfium chromium/7934.
+
+name: hosted gate
+
+on:
+    pull_request:
+        branches: [main]
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+# No job writes to the repository; each job names the one read it needs.
+permissions: {}
+
+# A new push to a pull request cancels its older run. Runs on main never cancel each other: each
+# one saves the cache the next pull request starts from.
+concurrency:
+    group: hosted-gate-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+    RUST_BACKTRACE: 1
+    # A cached build gains nothing from incremental state, and debuginfo fills the runner's disk
+    # and its memory at link time. No test reads it.
+    CARGO_INCREMENTAL: "0"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
+    SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+jobs:
+
+    changes:
+        name: changes
+        # Off while the repository is private: then every runner minute is billed.
+        if: github.event.repository.private == false && github.event.repository.visibility == 'public'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        permissions:
+            contents: read
+        outputs:
+            lint: ${{ steps.plan.outputs.lint }}
+            test: ${{ steps.plan.outputs.test }}
+            test_packages: ${{ steps.plan.outputs.test_packages }}
+            tauri_suites: ${{ steps.plan.outputs.tauri_suites }}
+            frontend_static: ${{ steps.plan.outputs.frontend_static }}
+            frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
+            deps_security: ${{ steps.plan.outputs.deps_security }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+                  # The map diffs against the merge-base with the pull request's base.
+                  fetch-depth: 0
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # See "Source times" in the header.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # The map's report goes to stderr, into this log; only its key=value lines reach stdout.
+            - name: Plan
+              id: plan
+              env:
+                  EVENT: ${{ github.event_name }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              run: |
+                  set -euo pipefail
+                  if [ "$EVENT" = pull_request ]; then
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" > "$RUNNER_TEMP/plan"
+                  else
+                      cargo xtask gate-plan --github-output --event "$EVENT" > "$RUNNER_TEMP/plan"
+                  fi
+                  cat "$RUNNER_TEMP/plan"
+                  cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
+
+            # Main only: a pull request reads main's build and never writes one.
+            - name: Record the built commit
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              run: git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the build cache
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    quick:
+        name: quick
+        needs: changes
+        # Off while the repository is private: then every runner minute is billed.
+        if: github.event.repository.private == false && github.event.repository.visibility == 'public'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+                  components: rustfmt
+
+            # Three cargo workspaces; each check runs even when another failed, as in `first_steps`.
+            - name: Format, root workspace
+              run: cargo fmt --all -- --check
+
+            - name: Format, phone app
+              if: ${{ !cancelled() }}
+              run: cargo fmt --manifest-path mobile/src-tauri/Cargo.toml -- --check
+
+            - name: Format, desktop app
+              if: ${{ !cancelled() }}
+              run: cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check
+
+            # A lock file out of step with its manifest fails here in seconds.
+            - name: Locked read, root workspace
+              if: ${{ !cancelled() }}
+              run: cargo metadata --locked --format-version 1 --manifest-path Cargo.toml > /dev/null
+
+            - name: Locked read, phone app
+              if: ${{ !cancelled() }}
+              run: cargo metadata --locked --format-version 1 --manifest-path mobile/src-tauri/Cargo.toml > /dev/null
+
+            - name: Locked read, desktop app
+              if: ${{ !cancelled() }}
+              run: cargo metadata --locked --format-version 1 --manifest-path app/src-tauri/Cargo.toml > /dev/null
+
+            - name: Install cargo-deny and osv-scanner
+              if: ${{ !cancelled() && needs.changes.outputs.deps_security == 'true' }}
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-deny@0.20.2,osv-scanner@2.6.0
+                  fallback: none
+
+            - name: Restore the build cache
+              if: ${{ !cancelled() && needs.changes.outputs.deps_security == 'true' }}
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # See "Source times" in the header.
+            - name: Source times
+              if: ${{ !cancelled() && needs.changes.outputs.deps_security == 'true' }}
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            - name: Dependency scans
+              if: ${{ !cancelled() && needs.changes.outputs.deps_security == 'true' }}
+              run: cargo xtask ci-job deps-security
+
+    lint:
+        name: lint
+        needs: changes
+        # Off while the repository is private: then every runner minute is billed.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.lint == 'true' }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 90
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Free runner disk
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+                  components: rustfmt, clippy
+
+            - name: Install cargo-deny
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-deny@0.20.2
+                  fallback: none
+
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      ~/.cargo/bin/cargo-shear
+                  key: rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # Not install-action: it has no manifest for this version, so cargo install --locked, as xtask's
+            # own hint says. A restored cache already holds it, and cargo install then does nothing.
+            - name: Install cargo-shear
+              run: cargo install --locked cargo-shear --version =1.14.1
+
+            - name: Install Python
+              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+              with:
+                  python-version: 3.14.10
+
+            # No `version:` input: the hash-pinned `packageManager` field is the pin.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: mobile/package.json
+
+            - name: Install Node
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+
+            # Lint runs one mobile vitest file.
+            - name: Install mobile dependencies
+              working-directory: mobile
+              run: pnpm install --frozen-lockfile
+
+            # See "Source times" in the header.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            - name: Lint
+              run: cargo xtask ci-job lint
+
+            # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
+            - name: Trim before the save
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              run: cargo xtask build-trim target --delete
+
+            # Main only: a pull request reads main's build and never writes one.
+            - name: Record the built commit
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              run: git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the build cache
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      ~/.cargo/bin/cargo-shear
+                  key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    rust-build:
+        name: rust build
+        needs: changes
+        # Off while the repository is private: then every runner minute is billed.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 120
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Free runner disk
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # See "Source times" in the header.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # `TEST_BUILD`'s arguments, as an archive the partitions run from.
+            - name: Build the test archive
+              id: build
+              run: |
+                  set -euo pipefail
+                  cargo nextest archive --locked --all-features --workspace \
+                      --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
+                  df -h /
+
+            # The archive holds built test programs of a public repository's own code, nothing else; it
+            # lives one day, only for the partitions of this run.
+            - name: Upload the test archive
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: nextest-archive
+                  path: ${{ runner.temp }}/nextest-archive.tar.zst
+                  retention-days: 1
+                  # zstd already: zip compression would only cost time.
+                  compression-level: 0
+                  if-no-files-found: error
+
+            # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
+            - name: Trim before the save
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: cargo xtask build-trim target --delete
+
+            # Main only: a pull request reads main's build and never writes one.
+            - name: Record the built commit
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the build cache
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    lsp-tools:
+        name: lsp tools
+        needs: changes
+        # Off while the repository is private: then every runner minute is billed.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        permissions: {}
+        steps:
+            # gopls needs Go 1.27; GOTOOLCHAIN makes the runner's own go fetch that exact toolchain,
+            # checked against Go's checksum database, and gopls's module is checked the same way.
+            - name: Install gopls
+              run: |
+                  set -euo pipefail
+                  go_bin="$(command -v go || find "$RUNNER_TOOL_CACHE/go" -path '*/bin/go' -type f | sort -V | tail -n 1)"
+                  mkdir -p "$RUNNER_TEMP/lsp/bin"
+                  GOTOOLCHAIN=go1.27.4 GOBIN="$RUNNER_TEMP/lsp/bin" "$go_bin" install golang.org/x/tools/gopls@v0.24.0
+
+            - name: Upload gopls
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: lsp-tools
+                  path: ${{ runner.temp }}/lsp/bin/gopls
+                  retention-days: 1
+                  if-no-files-found: error
+
+    rust-tests:
+        name: rust tests ${{ matrix.partition }}/6
+        needs: [changes, rust-build, lsp-tools]
+        # Off while the repository is private: then every runner minute is billed.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
+        runs-on: ubuntu-24.04
+        # nextest's own run ceiling is 20 minutes (.config/nextest.toml global-timeout).
+        timeout-minutes: 45
+        permissions:
+            contents: read
+        strategy:
+            fail-fast: false
+            matrix:
+                partition: [1, 2, 3, 4, 5, 6]
+        env:
+            # As the gate's push recipe sets them: a missing pdfium library or a file system that
+            # ignores permission bits fails its tests instead of skipping them.
+            PDFIUM_TEST_REQUIRED: "1"
+            FILE_MODES_TEST_REQUIRED: "1"
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+                  # Tests that diff against origin/main need its history and a merge-base.
+                  fetch-depth: 0
+
+            # Tests that commit need an identity. The runner is thrown away after the job.
+            - name: Git identity
+              run: |
+                  git config --global user.name ci
+                  git config --global user.email ci@example.invalid
+
+            # Test helpers rebuild a program whose source is newer than its binary (build_bin in
+            # crates/hylla-test-support/src/lib.rs). This job compiles nothing, so every tracked file gets
+            # the one old time and none is marked changed; the archive's programs keep their build times.
+            - name: Source times
+              run: git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+
+            - name: Free runner disk
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
+            # rust-analyzer and rust-src: the toolchain's own language server, which ingest tests start.
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+                  components: rust-analyzer, rust-src
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            - name: Install Node
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+
+            # The language servers the test job's prerequisites name (`TEST` in xtask/src/ci_job.rs):
+            # TypeScript 7, whose `tsc --lsp` the seeded TS server is, and pyright. rust-analyzer comes
+            # with the toolchain.
+            - name: Install TypeScript 7 and pyright
+              run: npm install --global --no-fund --no-audit typescript@7.0.2 pyright@1.1.414
+
+            - name: Download gopls
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: lsp-tools
+                  path: ${{ runner.temp }}/lsp/bin
+
+            - name: Put gopls on PATH
+              run: |
+                  chmod +x "$RUNNER_TEMP/lsp/bin/gopls"
+                  echo "$RUNNER_TEMP/lsp/bin" >> "$GITHUB_PATH"
+
+            # The pdfium release crates/hylla-doc/src/loader.rs names, checked against its published
+            # digest. The tests require it, as the gate's push recipe does: a missing library fails
+            # instead of passing as a skip.
+            - name: Install pdfium
+              run: |
+                  set -euo pipefail
+                  dir="$RUNNER_TEMP/pdfium"
+                  mkdir -p "$dir"
+                  curl --fail --location --silent --show-error --output "$dir/pdfium.tgz" \
+                      https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7934/pdfium-linux-x64.tgz
+                  echo "60975aea26c0c6e2f0e0ca3e3c55d184085362f78ac689e4cba2d7d7997920bb  $dir/pdfium.tgz" | shasum -a 256 --check -
+                  tar -xzf "$dir/pdfium.tgz" -C "$dir"
+                  test -f "$dir/lib/libpdfium.so"
+                  echo "PDFIUM_TEST_LIB_DIR=$dir/lib" >> "$GITHUB_ENV"
+
+            - name: Download the test archive
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: nextest-archive
+                  path: ${{ runner.temp }}/archive
+
+            # --extract-to puts the archive's target/ at $GITHUB_WORKSPACE/target, the path the tests'
+            # compile-time env!("CARGO_BIN_EXE_…") names. --no-tests=warn: a narrowed selection can leave a
+            # partition no test.
+            - name: Tests, partition ${{ matrix.partition }} of 6
+              env:
+                  PARTITION: ${{ matrix.partition }}
+                  PACKAGES: ${{ needs.changes.outputs.test_packages }}
+              run: |
+                  set -euo pipefail
+                  # The packages the map reached, as the gate's `ci-job changed` narrows its test job
+                  # (`gate_map::gate_filterset`), less the timing group. The profile's default-filter keeps
+                  # hylla-foundation out; its known-red ratchet is not run here.
+                  if [ -z "$PACKAGES" ] || [ "$PACKAGES" = "--workspace" ]; then
+                      filter='not group(=timing)'
+                  else
+                      # shellcheck disable=SC2086
+                      filter="($(printf 'package(=%s) | ' $PACKAGES | sed 's/ | $//')) & not group(=timing)"
+                  fi
+                  echo "filter: $filter"
+                  cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest-archive.tar.zst" \
+                      --extract-to "$GITHUB_WORKSPACE" --workspace-remap "$GITHUB_WORKSPACE" \
+                      --profile gate -E "$filter" --partition "hash:$PARTITION/6" \
+                      --no-tests=warn --no-fail-fast
+
+    frontend:
+        name: frontend
+        needs: changes
+        # Off while the repository is private: then every runner minute is billed.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && (needs.changes.outputs.frontend_static == 'true' || needs.changes.outputs.frontend_unit == 'true') }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 45
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # See "Source times" in the header.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
+            # setup-node's pnpm cache asks pnpm where its store is.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install Node, with the pnpm store cache
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: |
+                      app/pnpm-lock.yaml
+                      mobile/pnpm-lock.yaml
+
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            - name: Install mobile dependencies
+              working-directory: mobile
+              run: pnpm install --frozen-lockfile
+
+            - name: Frontend static
+              if: ${{ needs.changes.outputs.frontend_static == 'true' }}
+              run: cargo xtask ci-job frontend-static
+
+            # Each runs even when the other failed.
+            - name: Frontend unit
+              if: ${{ !cancelled() && needs.changes.outputs.frontend_unit == 'true' }}
+              run: cargo xtask ci-job frontend-unit
+
+    mac-crates:
+        name: mac crates
+        needs: changes
+        # Off while the repository is private: then every runner minute is billed.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
+        runs-on: macos-26
+        timeout-minutes: 150
+        permissions:
+            contents: read
+        env:
+            # As the gate's push recipe sets them: a missing pdfium library or a file system that
+            # ignores permission bits fails its tests instead of skipping them.
+            PDFIUM_TEST_REQUIRED: "1"
+            FILE_MODES_TEST_REQUIRED: "1"
+            # The crates whose code or tests are gated on target_os = "macos": the session daemon and its
+            # terminals (hylla-sessions), the data and login-shell paths (hylla-config), the process
+            # probe (hylla-harness), the daemon's take-over (hylla-core), the agent start (hylla-runtime),
+            # the board's living-agent checks (hylla-work, hylla-fe-api, hylla-mcp, hylla-cli), and the
+            # run service and the gate's own tools (xtask). The Linux partitions cannot see that code.
+            MAC_PACKAGES: hylla-sessions hylla-config hylla-harness hylla-core hylla-runtime hylla-work hylla-fe-api hylla-mcp hylla-cli xtask
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+                  # Tests that diff against origin/main need its history and a merge-base.
+                  fetch-depth: 0
+
+            - name: Disk space
+              run: df -h /
+
+            # Tests that commit need an identity. The runner is thrown away after the job.
+            - name: Git identity
+              run: |
+                  git config --global user.name ci
+                  git config --global user.email ci@example.invalid
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+                  components: rust-analyzer, rust-src
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            - name: Install Node
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+
+            # The language servers the test job's prerequisites name (`TEST` in xtask/src/ci_job.rs):
+            # TypeScript 7, whose `tsc --lsp` the seeded TS server is, and pyright. rust-analyzer comes
+            # with the toolchain.
+            - name: Install TypeScript 7 and pyright
+              run: npm install --global --no-fund --no-audit typescript@7.0.2 pyright@1.1.414
+
+            # gopls needs Go 1.27; GOTOOLCHAIN makes the runner's own go fetch that exact toolchain,
+            # checked against Go's checksum database, and gopls's module is checked the same way.
+            - name: Install gopls
+              run: |
+                  set -euo pipefail
+                  go_bin="$(command -v go || find "$RUNNER_TOOL_CACHE/go" -path '*/bin/go' -type f | sort -V | tail -n 1)"
+                  mkdir -p "$RUNNER_TEMP/lsp/bin"
+                  GOTOOLCHAIN=go1.27.4 GOBIN="$RUNNER_TEMP/lsp/bin" "$go_bin" install golang.org/x/tools/gopls@v0.24.0
+                  echo "$RUNNER_TEMP/lsp/bin" >> "$GITHUB_PATH"
+
+            # The pdfium release crates/hylla-doc/src/loader.rs names, checked against its published
+            # digest. The tests require it, as the gate's push recipe does: a missing library fails
+            # instead of passing as a skip.
+            - name: Install pdfium
+              run: |
+                  set -euo pipefail
+                  dir="$RUNNER_TEMP/pdfium"
+                  mkdir -p "$dir"
+                  curl --fail --location --silent --show-error --output "$dir/pdfium.tgz" \
+                      https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7934/pdfium-mac-arm64.tgz
+                  echo "24815e8986a85e1ce5553027fc2e038c21d61310665ffdf849625994cc43819c  $dir/pdfium.tgz" | shasum -a 256 --check -
+                  tar -xzf "$dir/pdfium.tgz" -C "$dir"
+                  test -f "$dir/lib/libpdfium.dylib"
+                  echo "PDFIUM_TEST_LIB_DIR=$dir/lib" >> "$GITHUB_ENV"
+
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # See "Source times" in the header.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # The packages of MAC_PACKAGES the map reached; all of them when it reached the workspace.
+            - name: Tests
+              env:
+                  PACKAGES: ${{ needs.changes.outputs.test_packages }}
+              run: |
+                  set -euo pipefail
+                  selected=""
+                  for p in $MAC_PACKAGES; do
+                      case " $PACKAGES " in
+                          *" --workspace "*|*" $p "*) selected="$selected -p $p" ;;
+                      esac
+                  done
+                  if [ -z "$selected" ]; then
+                      echo "the map reached none of: $MAC_PACKAGES"
+                      exit 0
+                  fi
+                  # shellcheck disable=SC2086
+                  cargo nextest run --locked --all-features $selected --profile gate \
+                      -E 'not group(=timing)' --no-tests=warn --no-fail-fast
+
+            # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
+            - name: Trim before the save
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              run: cargo xtask build-trim target --delete
+
+            # Main only: a pull request reads main's build and never writes one.
+            - name: Record the built commit
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              run: git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the build cache
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    mac-tauri:
+        name: mac tauri
+        needs: changes
+        # Off while the repository is private: then every runner minute is billed.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.tauri_suites == 'true' }}
+        runs-on: macos-26
+        timeout-minutes: 150
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Disk space
+              run: df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+                  components: rustfmt, clippy
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
+            # setup-node's pnpm cache asks pnpm where its store is.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install Node, with the pnpm store cache
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: |
+                      app/pnpm-lock.yaml
+                      mobile/pnpm-lock.yaml
+
+            # The link and markup contract tests run the phone's TypeScript clients with app's vitest.
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            - name: Install mobile dependencies
+              working-directory: mobile
+              run: pnpm install --frozen-lockfile
+
+            # Each Tauri crate embeds a built front end (frontendDist in its tauri.conf.json) and does not
+            # compile without it: the same two builds `ci-job frontend-static` makes.
+            - name: Front-end builds the apps embed
+              working-directory: app
+              run: |
+                  node_modules/.bin/vite build
+                  node_modules/.bin/vite build --mode mobile
+
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      app/src-tauri/target/
+                      mobile/src-tauri/target/
+                  key: rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # See "Source times" in the header.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            - name: Tauri suites
+              run: cargo xtask ci-job tauri-suites
+
+            # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
+            # in each of the three build folders.
+            - name: Trim before the save
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              run: |
+                  cargo xtask build-trim target --delete
+                  cargo xtask build-trim app/src-tauri/target --delete
+                  cargo xtask build-trim mobile/src-tauri/target --delete
+
+            # Main only: a pull request reads main's build and never writes one.
+            - name: Record the built commit
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              run: git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the build cache
+              if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      app/src-tauri/target/
+                      mobile/src-tauri/target/
+                  key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    gate:
+        name: gate
+        needs: [changes, quick, lint, rust-build, lsp-tools, rust-tests, frontend, mac-crates, mac-tauri]
+        # Always, so a failed or cancelled job above still gives this check a verdict.
+        if: ${{ always() && github.event.repository.private == false && github.event.repository.visibility == 'public' }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        permissions: {}
+        steps:
+            # A job the map selected must have passed; a job it left out must be skipped or passed. A
+            # selection that is missing counts as selected, so a failed `changes` never reads as "nothing
+            # needed".
+            - name: Verdict
+              env:
+                  NEEDS: ${{ toJSON(needs) }}
+                  LINT: ${{ needs.changes.outputs.lint }}
+                  TEST: ${{ needs.changes.outputs.test }}
+                  TAURI: ${{ needs.changes.outputs.tauri_suites }}
+                  FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
+                  FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
+              run: |
+                  set -euo pipefail
+                  selected() { if [ "$1" = false ]; then echo false; else echo true; fi; }
+                  frontend=false
+                  if [ "$(selected "$FRONTEND_STATIC")" = true ] || [ "$(selected "$FRONTEND_UNIT")" = true ]; then
+                      frontend=true
+                  fi
+                  failed=0
+                  check() {
+                      result="$(jq -r --arg job "$1" '.[$job].result' <<< "$NEEDS")"
+                      if [ "$2" = true ] && [ "$result" != success ]; then
+                          echo "::error::$1: $result, and the change needed it"
+                          failed=1
+                      elif [ "$2" = false ] && [ "$result" != success ] && [ "$result" != skipped ]; then
+                          echo "::error::$1: $result"
+                          failed=1
+                      else
+                          echo "$1: $result"
+                      fi
+                  }
+                  check changes true
+                  check quick true
+                  check lint "$(selected "$LINT")"
+                  check rust-build "$(selected "$TEST")"
+                  check lsp-tools "$(selected "$TEST")"
+                  check rust-tests "$(selected "$TEST")"
+                  check frontend "$frontend"
+                  check mac-crates "$(selected "$TEST")"
+                  check mac-tauri "$(selected "$TAURI")"
+                  exit "$failed"
