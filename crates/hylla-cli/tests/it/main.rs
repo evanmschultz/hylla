@@ -1,6 +1,13 @@
 //! The integration tests of `hylla-cli` as one test program, so they build and link once.
 //! A test that needs a program of its own stays a separate file in `tests/`. The shared
 //! helpers stay in `tests/` too, where those separate programs reach them.
+//!
+//! Files that stay their own program, and why:
+//! - `hg_orch_only_predeser`: it re-runs its own executable with `--exact`.
+//! - `policy_mint_board`: the gate runs it as `--test policy_mint_board`, and a gate-map rule keys on its path.
+//! - `serve_board_ask`: it re-runs itself with `--exact` on a target test.
+//! - `serve_fixture_guard`: it re-runs its own executable with `--exact`.
+//! - `lagom_compat`: it swaps the process-wide panic hook, which must not reach other tests.
 
 #[path = "../support/card_run.rs"]
 mod card_run;
@@ -44,7 +51,6 @@ mod ingest_text_embedding_units;
 mod ingest_ts_readiness;
 mod ingest_typescript_tsc_lsp;
 mod kept_edit_warnings;
-mod lagom_compat;
 #[cfg(unix)]
 mod launch;
 #[cfg(unix)]

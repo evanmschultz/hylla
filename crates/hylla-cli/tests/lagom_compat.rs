@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::common;
-use crate::settings_rows;
+mod common;
+mod settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
 
