@@ -1497,14 +1497,63 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     names.into_iter().collect::<Vec<_>>().join(" ")
 }
 
+/// The workspace packages whose sources or manifest hold a platform gate that sets macOS apart
+/// from Linux ([`MAC_GATES`]). The hosted gate's Linux partitions run only the Linux side of such a
+/// gate, so its `mac-crates` job runs these packages' tests on macOS.
+/// `every_package_with_a_macos_gate_runs_on_macos` keeps the list whole: a new gate in a package
+/// left off it fails xtask's own tests.
+pub const MAC_PACKAGES: &[&str] = &[
+    "hylla-cli",
+    "hylla-config",
+    "hylla-core",
+    "hylla-fe-api",
+    "hylla-harness",
+    "hylla-mcp",
+    "hylla-runtime",
+    "hylla-sessions",
+    "hylla-settings",
+    "hylla-test-support",
+    "hylla-work",
+    "xtask",
+];
+
+/// The words of a platform gate that sets macOS apart from Linux, with no spaces.
+pub const MAC_GATES: [&str; 3] = [
+    r#"target_os="macos""#,
+    r#"target_vendor="apple""#,
+    r#"target_os="linux""#,
+];
+
+/// The developer's own machine tools: no hosted job runs their tests, since they name programs at
+/// his Mac's paths.
+pub const MAC_LEFT_OUT: &[&str] = &["hylla-lane", "hylla-build-clean"];
+
+/// The packages of [`MAC_PACKAGES`] the plan's test packages reach, space-separated: all of them
+/// when every tier runs.
+pub fn mac_packages(pkgs: &Packages, p: &Plan) -> String {
+    let reached = test_packages(pkgs, p);
+    let reached: BTreeSet<&str> = reached.split(' ').collect();
+    let all = reached.contains("--workspace");
+    MAC_PACKAGES
+        .iter()
+        .copied()
+        .filter(|n| all || reached.contains(n))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
-/// underscores, then `test_packages`. No workflow reads it: hosted CI selects no job by path.
+/// underscores, then `test_packages`, then `mac_crates` and `mac_packages` for the hosted gate's
+/// macOS job. `.github/workflows/hosted-gate.yml` selects its jobs by these lines.
 pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
     let mut out: Vec<String> = job_selection(p)
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
     out.push(format!("test_packages={}", test_packages(pkgs, p)));
+    let mac = mac_packages(pkgs, p);
+    out.push(format!("mac_crates={}", !mac.is_empty()));
+    out.push(format!("mac_packages={mac}"));
     out
 }
 
@@ -5055,6 +5104,8 @@ GATE_FLAKES=/owned/flakes
             );
         }
         assert_eq!(docs["test_packages"], "");
+        assert_eq!(docs["mac_crates"], "false", "{docs:?}");
+        assert_eq!(docs["mac_packages"], "", "{docs:?}");
         let unknown = outputs(&pkgs, &of(&pkgs, &["some/new/file"]));
         assert!(
             mapped_jobs()
@@ -5063,6 +5114,12 @@ GATE_FLAKES=/owned/flakes
             "{unknown:?}"
         );
         assert_eq!(unknown["test_packages"], "--workspace");
+        assert_eq!(unknown["mac_crates"], "true", "{unknown:?}");
+        assert_eq!(
+            unknown["mac_packages"],
+            MAC_PACKAGES.join(" "),
+            "{unknown:?}"
+        );
         let leaf = outputs(&pkgs, &of(&pkgs, &[".hylla/build-clean/src/lib.rs"]));
         assert_eq!(leaf["test"], "true");
         assert_eq!(leaf["tauri_suites"], "false", "{leaf:?}");
@@ -5078,6 +5135,77 @@ GATE_FLAKES=/owned/flakes
             "{names:?}"
         );
         assert!(!names.contains("hylla-model"), "{names:?}");
+    }
+
+    /// The macOS job runs exactly the reached packages that hold a macOS gate, and nothing when
+    /// none is reached.
+    #[test]
+    fn the_mac_packages_are_the_reached_packages_that_hold_a_macos_gate() {
+        let pkgs = real();
+        let cases: &[(&str, &[&str])] = &[
+            ("crates/hylla-cli/src/main.rs", &["hylla-cli"]),
+            (
+                "crates/hylla-sessions/src/lib.rs",
+                &["hylla-sessions", "hylla-core"],
+            ),
+            ("crates/hylla-model/src/lib.rs", &["hylla-config", "xtask"]),
+            ("crates/hylla-foundation/src/lib.rs", &[]),
+        ];
+        for (path, must) in cases {
+            let o = outputs(&pkgs, &of(&pkgs, &[path]));
+            let reached: BTreeSet<&str> = o["test_packages"].split(' ').collect();
+            let mac: BTreeSet<&str> = o["mac_packages"]
+                .split(' ')
+                .filter(|s| !s.is_empty())
+                .collect();
+            let want: BTreeSet<&str> = MAC_PACKAGES
+                .iter()
+                .copied()
+                .filter(|n| reached.contains(n))
+                .collect();
+            assert_eq!(mac, want, "{path}: {o:?}");
+            assert_eq!(
+                o["mac_crates"],
+                (!mac.is_empty()).to_string(),
+                "{path}: {o:?}"
+            );
+            for name in *must {
+                assert!(mac.contains(name), "{path}: {name} missing from {o:?}");
+            }
+        }
+    }
+
+    /// A package whose tracked sources or manifest hold a gate that sets macOS apart is listed in
+    /// `MAC_PACKAGES`, and every listed package holds one, so no macOS side of a gate goes
+    /// untested and no stale name stays.
+    #[test]
+    fn every_package_with_a_macos_gate_runs_on_macos() {
+        let pkgs = real();
+        let root = root();
+        let files = ci_job::git(&root, &["ls-files", "--", "*.rs", "*Cargo.toml"])
+            .expect("git runs")
+            .expect("git ls-files");
+        let mut gated = BTreeSet::new();
+        for path in files.lines() {
+            let Some(pkg) = pkgs.owner(path).map(|i| &pkgs.0[i]) else {
+                continue;
+            };
+            if pkg.graph != Graph::Workspace || MAC_LEFT_OUT.contains(&pkg.name.as_str()) {
+                continue;
+            }
+            // A tracked file deleted in the working tree holds no gate.
+            let text = match std::fs::read_to_string(root.join(path)) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => panic!("{path}: {e}"),
+            };
+            let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            if MAC_GATES.iter().any(|g| flat.contains(g)) {
+                gated.insert(pkg.name.as_str());
+            }
+        }
+        let listed: BTreeSet<&str> = MAC_PACKAGES.iter().copied().collect();
+        assert_eq!(gated, listed, "gated packages against MAC_PACKAGES");
     }
 
     /// The Tauri contract tests run vitest's `desktop-link` and `phone-markup` projects in app/:

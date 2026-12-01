@@ -18,8 +18,9 @@
 #               (`gate_map::TEST_PARTITIONS`), each with nextest's whole 20-minute run ceiling.
 #   lsp-tools   gopls, built once beside the test build for every partition.
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
-#   mac-crates  The tests of the workspace crates whose code or tests are gated on macOS (see the
-#               job), on the one runner that has it.
+#   mac-crates  The tests of the workspace crates whose code, tests or manifest hold a gate that
+#               sets macOS apart from Linux (`gate_map::MAC_PACKAGES`, which an xtask test keeps
+#               whole), on the one runner that has it; skipped when the change reaches none.
 #   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here.
 #   gate        The fan-in.
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
@@ -92,6 +93,8 @@ jobs:
             lint: ${{ steps.plan.outputs.lint }}
             test: ${{ steps.plan.outputs.test }}
             test_packages: ${{ steps.plan.outputs.test_packages }}
+            mac_crates: ${{ steps.plan.outputs.mac_crates }}
+            mac_packages: ${{ steps.plan.outputs.mac_packages }}
             tauri_suites: ${{ steps.plan.outputs.tauri_suites }}
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
@@ -753,7 +756,7 @@ jobs:
         name: mac crates
         needs: changes
         # Off while the repository is private: then every runner minute is billed.
-        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.mac_crates == 'true' }}
         runs-on: macos-26
         timeout-minutes: 150
         permissions:
@@ -763,13 +766,6 @@ jobs:
             # ignores permission bits fails its tests instead of skipping them.
             PDFIUM_TEST_REQUIRED: "1"
             FILE_MODES_TEST_REQUIRED: "1"
-            # The crates whose code or tests are gated on target_os = "macos": the session daemon and its
-            # terminals (hylla-sessions), the data and login-shell paths (hylla-config), the process
-            # probe (hylla-harness), the daemon's take-over (hylla-core), the agent start (hylla-runtime),
-            # the board's living-agent checks (hylla-work, hylla-fe-api, hylla-mcp, hylla-cli), and the
-            # run service and the gate's own tools (xtask). The Linux partitions cannot see that code.
-            # hylla-lane and hylla-build-clean stay out: they are the developer's own machine tools.
-            MAC_PACKAGES: hylla-sessions hylla-config hylla-harness hylla-core hylla-runtime hylla-work hylla-fe-api hylla-mcp hylla-cli xtask
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -890,24 +886,20 @@ jobs:
             - name: Start Python once
               run: /usr/bin/python3 --version
 
-            # The packages of MAC_PACKAGES the map reached; all of them when it reached the workspace.
+            # The packages of `gate_map::MAC_PACKAGES` the map reached; all of them when it reached the
+            # workspace. The job runs only when there is one.
             - name: Tests
               env:
-                  PACKAGES: ${{ needs.changes.outputs.test_packages }}
+                  PACKAGES: ${{ needs.changes.outputs.mac_packages }}
               run: |
                   set -euo pipefail
-                  selected=""
-                  for p in $MAC_PACKAGES; do
-                      case " $PACKAGES " in
-                          *" --workspace "*|*" $p "*) selected="$selected -p $p" ;;
-                      esac
-                  done
-                  if [ -z "$selected" ]; then
-                      echo "the map reached none of: $MAC_PACKAGES"
-                      exit 0
+                  if [ -z "$PACKAGES" ]; then
+                      echo "::error::mac_crates is true but mac_packages is empty"
+                      exit 1
                   fi
-                  # shellcheck disable=SC2086
-                  cargo nextest run --locked --all-features $selected --profile gate \
+                  echo "packages: $PACKAGES"
+                  # shellcheck disable=SC2046,SC2086
+                  cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
                       -E 'not group(=timing)' --no-tests=warn --no-fail-fast
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
@@ -1074,6 +1066,7 @@ jobs:
                   LINT: ${{ needs.changes.outputs.lint }}
                   TEST: ${{ needs.changes.outputs.test }}
                   TAURI: ${{ needs.changes.outputs.tauri_suites }}
+                  MAC: ${{ needs.changes.outputs.mac_crates }}
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
               run: |
@@ -1103,6 +1096,6 @@ jobs:
                   check lsp-tools "$(selected "$TEST")"
                   check rust-tests "$(selected "$TEST")"
                   check frontend "$frontend"
-                  check mac-crates "$(selected "$TEST")"
+                  check mac-crates "$(selected "$MAC")"
                   check mac-tauri "$(selected "$TAURI")"
                   exit "$failed"
