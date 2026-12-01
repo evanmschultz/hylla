@@ -44,7 +44,7 @@ pub struct Entry {
     pub branch: Option<String>,
     /// What the command acts on besides the lane it runs in, when anything.
     pub target: Option<String>,
-    /// `done`, `partial`, `refused` or `failed`.
+    /// `done`, `partial`, `refused`, `pending` or `failed`.
     pub result: &'static str,
     pub refusal: Option<RefusalLine>,
     /// A failure's first line, capped.
@@ -92,6 +92,7 @@ impl Entry {
                 }),
                 None,
             ),
+            Err(e @ Error::Pending { .. }) => ("pending", None, Some(first_line(&e.to_string()))),
             Err(e) => ("failed", None, Some(first_line(&e.to_string()))),
         };
         let here = cwd.and_then(|c| Here::find(c).ok());
