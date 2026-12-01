@@ -132,6 +132,12 @@ function full(lines = 3) {
   };
 }
 
+// The session manager loads the client and its transport on first use. Loaded
+// here, while the file loads, so the first test's time is the session's work,
+// not the transform of the client's module graph, which waits behind every
+// other worker's transforms when the machine is busy.
+await Promise.all([import("./client"), import("./transport")]);
+
 const TEXT =
   'const count: number = "three";\nconst names: string = 42;\nconst unused = 1;\n';
 
