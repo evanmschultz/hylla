@@ -141,8 +141,17 @@ export interface FlowSurfaceProps {
    * then onNodeDoubleClick: its second click is not a click of its own.
    */
   readonly onNodeClick: (id: string) => void;
-  /** A double click on a box, or Enter on the box that has the keys, else on the selected box. */
+  /**
+   * A double click on a box; also Enter on the box that has the keys, else
+   * on the selected box, when onNodeEnter is left out.
+   */
   readonly onNodeDoubleClick: (id: string) => void;
+  /**
+   * Enter on the box that has the keys, else on the selected box, for a view
+   * that tells it apart from a double click: a double click's first click
+   * reached onNodeClick, a key press did not.
+   */
+  readonly onNodeEnter?: (id: string) => void;
   /**
    * The P key on the box that has the keys, else on the selected box: a way
    * to pin that never depends on how fast two clicks come.
@@ -386,6 +395,7 @@ export function FlowSurface({
   pinned = null,
   onNodeClick,
   onNodeDoubleClick,
+  onNodeEnter = onNodeDoubleClick,
   onNodePin,
   onUnpin,
   onClearSelection,
@@ -1249,7 +1259,7 @@ export function FlowSurface({
             // Enter opens a box, as a double click does; Space selects it.
             const id = keyedBox(e.target);
             if (id === undefined) return;
-            onNodeDoubleClick(id);
+            onNodeEnter(id);
             break;
           }
           case "p":

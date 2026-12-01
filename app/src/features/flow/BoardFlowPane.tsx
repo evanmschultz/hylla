@@ -1,0 +1,209 @@
+/**
+ * The board's flow, drawn: a graph read through {@link useBoardFlow}, laid
+ * out on the layout worker and drawn by the flow surface. Cards are boxes, a
+ * parent comes before its sub-cards, links are edges, and a blocked-by is a
+ * wait edge. Every state, and what the read left out, is said in words.
+ *
+ * Clicks and keys pick cards by {@link flowPickStep}: a click selects a card
+ * and lights its chain, a second click pins it, Enter or a double click goes
+ * in by `onOpen`. The surface's key shows the selected card's whole title.
+ *
+ * The header holds the direction choice; a new direction lays the same graph
+ * out again and keeps what is picked. A newer graph keeps the last drawing on
+ * screen until its own layout is done, and keeps what is picked while the
+ * graph still holds it. When a newer layout fails, the last drawing stays
+ * and the count line says the failure. When a later read fails, the graph
+ * read last stays drawn and a status line of its own says the failure.
+ */
+
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { type FlowDirection, FlowDirectionChoice } from "./FlowDirectionChoice";
+import { FlowSurface } from "./FlowSurface";
+import { chainOf, flowAdjacency } from "./flowChain";
+import type { FlowLayout } from "./flowIndex";
+import {
+  type FlowPick,
+  type FlowPickEvent,
+  flowPickStep,
+  keepFlowPick,
+  NO_PICK,
+} from "./flowPick";
+import { type BoardFlowInput, shownWords } from "./fromBoard";
+import { createLevelLayoutClient } from "./layout/levelLayoutClient";
+import type { BoardFlowState } from "./useBoardFlow";
+
+/** The last layout done, and the graph it was for. */
+interface Drawn {
+  readonly input: BoardFlowInput;
+  readonly layout: FlowLayout;
+}
+
+/** Why the layout of a graph failed. */
+interface LayoutFailure {
+  readonly input: BoardFlowInput;
+  readonly words: string;
+}
+
+export const LAYING_OUT_WORDS = "Laying out the cards…";
+/** Said after a layout failure while an older drawing stays on screen. */
+export const DRAWING_KEPT_WORDS = "the last drawing stays shown.";
+/** The name of the line that says a later read failed. */
+export const FLOW_OLD = "Latest flow unavailable";
+
+export function BoardFlowPane({
+  flow,
+  label,
+  direction,
+  onDirectionChange,
+  onOpen,
+}: {
+  readonly flow: BoardFlowState;
+  /** The surface's accessible name. */
+  readonly label: string;
+  readonly direction: FlowDirection;
+  readonly onDirectionChange: (next: FlowDirection) => void;
+  /** Goes in to a card: Enter on it, or a double click. */
+  readonly onOpen: (cardId: string) => void;
+}): ReactElement {
+  const [layouter] = useState(() => createLevelLayoutClient());
+  useEffect(() => () => layouter.dispose(), [layouter]);
+  const [drawn, setDrawn] = useState<Drawn | null>(null);
+  const [failed, setFailed] = useState<LayoutFailure | null>(null);
+  // The ref is what each event steps from: a double click's two events come
+  // before React draws again.
+  const pickRef = useRef<FlowPick>(NO_PICK);
+  const [pick, setPickState] = useState<FlowPick>(NO_PICK);
+  const setPick = useCallback((next: FlowPick) => {
+    pickRef.current = next;
+    setPickState(next);
+  }, []);
+
+  const input = flow.state === "ready" ? flow.input : null;
+  useEffect(() => {
+    if (input === null) return;
+    const ids = new Set(input.nodes.map((node) => node.id));
+    setPick(keepFlowPick(pickRef.current, (id) => ids.has(id), input.focus));
+  }, [input, setPick]);
+  useEffect(() => {
+    if (input === null) return;
+    let current = true;
+    layouter
+      .layout(input.graph, { direction }, { keep: true })
+      .then(({ result }) => {
+        if (!current) return;
+        setDrawn({ input, layout: result });
+        setFailed(null);
+      })
+      .catch((error: unknown) => {
+        if (
+          !current ||
+          (error instanceof DOMException && error.name === "AbortError")
+        )
+          return;
+        setFailed({
+          input,
+          words: `Could not lay out the cards: ${String(error)}`,
+        });
+      });
+    return () => {
+      current = false;
+    };
+  }, [input, layouter, direction]);
+
+  const drawnInput = drawn?.input ?? null;
+  const links = useMemo(() => {
+    if (drawnInput === null) return null;
+    const graph = {
+      nodes: drawnInput.nodes,
+      edges: drawnInput.edges,
+      upper: drawnInput.graph.upper,
+      lower: drawnInput.graph.lower,
+    };
+    const at = new Map(drawnInput.nodes.map((node, i) => [node.id, i]));
+    return { graph, at, ...flowAdjacency(graph) };
+  }, [drawnInput]);
+  const focus = pick.pinned ?? pick.selected;
+  const chain = useMemo(() => {
+    const start = focus === null ? undefined : links?.at.get(focus);
+    return links === null || start === undefined
+      ? null
+      : chainOf(links.graph, links.down, links.up, start);
+  }, [links, focus]);
+  const act = (event: FlowPickEvent) => {
+    const step = flowPickStep(pickRef.current, event);
+    setPick(step.pick);
+    if (step.open !== null) onOpen(step.open);
+  };
+  const status =
+    flow.state !== "ready"
+      ? flow.words
+      : failed !== null && failed.input === flow.input
+        ? drawn === null
+          ? failed.words
+          : `${failed.words} — ${DRAWING_KEPT_WORDS}`
+        : drawn === null || drawn.input !== flow.input
+          ? LAYING_OUT_WORDS
+          : [...shownWords(drawn.input), ...flow.leftOut].join(" ");
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-flow-pane="">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
+        <p
+          className="min-w-0 flex-1 text-body text-muted-foreground"
+          role="status"
+          data-testid="flow-status"
+        >
+          {status}
+        </p>
+        <FlowDirectionChoice value={direction} onChange={onDirectionChange} />
+      </div>
+      {flow.state === "ready" && flow.error !== null && (
+        <p
+          className="px-4 pb-2 text-body text-destructive"
+          role="status"
+          aria-label={FLOW_OLD}
+          data-tone="error"
+          data-testid="flow-read-error"
+        >
+          {flow.error}
+        </p>
+      )}
+      {/* Sized by the pane, not by its drawing: the surface fills it whole. */}
+      <div className="relative min-h-80 flex-1">
+        {flow.state === "ready" && drawn !== null && (
+          <div className="absolute inset-0">
+            <FlowSurface
+              layout={drawn.layout}
+              boxWidth={drawn.input.width}
+              boxHeight={drawn.input.height}
+              nodes={drawn.input.nodes}
+              edges={drawn.input.edges}
+              lit={chain?.nodes ?? null}
+              litEdges={chain?.edges ?? null}
+              dimmed={chain !== null}
+              selected={pick.selected}
+              pinned={pick.pinned}
+              label={label}
+              onNodeClick={(id) =>
+                act({ kind: "click", id, lit: chain?.nodes ?? null })
+              }
+              onNodeDoubleClick={(id) => act({ kind: "double", id })}
+              onNodeEnter={(id) => act({ kind: "enter", id })}
+              onNodePin={(id) => act({ kind: "pin", id })}
+              onUnpin={() => act({ kind: "unpin" })}
+              onClearSelection={() => act({ kind: "escape" })}
+              onBackgroundClick={() => act({ kind: "background" })}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

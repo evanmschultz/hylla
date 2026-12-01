@@ -12,8 +12,10 @@ import {
   type KanbanBoard,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -35,6 +37,19 @@ await vi.hoisted(async () => {
   });
 });
 
+// The test's engine has no worker: each layout asked is recorded by its
+// box and tie counts, and fails as it would without one.
+const { laidOut } = vi.hoisted(() => ({ laidOut: [] as string[] }));
+vi.mock("@/features/flow/layout/levelLayoutClient", () => ({
+  createLevelLayoutClient: () => ({
+    layout: (graph: { width: Float64Array; upper: Int32Array }) => {
+      laidOut.push(`${graph.width.length} boxes, ${graph.upper.length} ties`);
+      return Promise.reject(new Error("no worker in the test"));
+    },
+    dispose: () => {},
+  }),
+}));
+
 const ID = (key: string) => `hylla.work@main/card/${key}`;
 
 let board: KanbanBoard;
@@ -42,6 +57,8 @@ let board: KanbanBoard;
 let archivedCards: KanbanFreeCard[];
 let sent: { cmd: string; args: Record<string, unknown> }[];
 let refuse: string | null;
+/** The app's `settings` store on this device, by key. */
+let kept: Map<string, unknown>;
 
 /** The lane's one page, as the desktop reads it. */
 function archivedPage(): KanbanArchivedPage {
@@ -88,6 +105,7 @@ beforeEach(() => {
   stubDraftStorage();
   refuse = null;
   sent = [];
+  kept = new Map();
   board = {
     columns: [
       {
@@ -124,8 +142,41 @@ beforeEach(() => {
       case "hylla_kanban_board_mark":
         mark += 1;
         return { mark: String(mark) };
+      case "hylla_app_store_get":
+        return kept.get(args.key as string) ?? null;
+      case "hylla_app_store_set":
+        kept.set(args.key as string, args.value);
+        return null;
+      case "hylla_kanban_board_graph":
+        return {
+          cards: board.free_cards.map((c) => ({
+            id: c.id,
+            key: c.id,
+            title: c.title,
+            column: c.column,
+            archived: false,
+          })),
+          edges: board.free_cards.flatMap((c) =>
+            c.parent === undefined
+              ? []
+              : [{ from: c.id, to: c.parent, kind: "parent" }],
+          ),
+          left_out: {
+            cards: 0,
+            not_shown: 0,
+            ties_unread: false,
+            links_elsewhere: 0,
+            waits_elsewhere: 0,
+            waits_out_of_sight: 0,
+            duties_unreadable: 0,
+            archived: 1,
+            ties: 0,
+          },
+        };
       case "hylla_workflow_events":
         return { items: [], truncated: false };
+      case "hylla_board_column":
+        return board.columns;
       case "hylla_board_search":
         return {
           at_seq: 1,
@@ -154,6 +205,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearMocks();
+  laidOut.length = 0;
 });
 
 function page() {
@@ -787,8 +839,8 @@ describe("moving cards on the board", () => {
     expect(screen.queryByText("No cards yet.")).toBeNull();
   });
 
-  // A pin keeps a card at the top and nowhere else (DL-619 item 3), so a
-  // move of a pinned card says where it will be.
+  // A pin keeps a card at the top and nowhere else, so a move of a pinned
+  // card says where it will be.
   it("moving a pinned card says it stays at the top", async () => {
     board.free_cards = board.free_cards.map((c) =>
       c.id === ID("b") ? { ...c, pinned: true } : c,
@@ -804,7 +856,7 @@ describe("moving cards on the board", () => {
   });
 
   // A card leaving the person's own column is sent, so the move says to
-  // whom (DL-720 item 2).
+  // whom.
   it("moving a card out of the person's own column says it was sent, and to whom", async () => {
     board.columns = board.columns.map((c) =>
       c.name === "backlog" ? { ...c, private: true } : c,
@@ -869,5 +921,155 @@ describe("moving cards on the board", () => {
         screen.getByTestId("kanban-columns-open"),
       ),
     );
+  });
+});
+
+describe("the board's layout", () => {
+  const choices = () =>
+    within(screen.getByRole("radiogroup", { name: "Layout" }))
+      .getAllByRole("radio")
+      .map((r) => `${r.textContent} ${r.getAttribute("aria-checked")}`);
+
+  it("starts on the columns; Flow shows the whole board's flow and is remembered; Board brings the columns back", async () => {
+    page();
+    await screen.findByRole("region", { name: "Backlog" });
+    const header = screen.getByRole("banner");
+    expect(
+      within(header).getByRole("radiogroup", { name: "Layout" }),
+    ).toBeTruthy();
+    expect(choices()).toEqual(["Board true", "Flow false"]);
+    expect(calls("hylla_kanban_board_graph")).toEqual([]);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Flow" }));
+    expect(choices()).toEqual(["Board false", "Flow true"]);
+    await waitFor(() =>
+      expect(calls("hylla_kanban_board_graph")[0]).toEqual({
+        includeArchived: false,
+      }),
+    );
+    expect(screen.queryByRole("region", { name: "Backlog" })).toBeNull();
+    // The test's engine has no worker: the layout's failure is said in words.
+    await waitFor(() =>
+      expect(screen.getByTestId("flow-status").textContent).toMatch(
+        /^Could not lay out the cards: /,
+      ),
+    );
+    expect(kept.get("kanban.layout")).toBe("flow");
+
+    fireEvent.click(screen.getByRole("radio", { name: "Board" }));
+    await screen.findByRole("region", { name: "Backlog" });
+    expect(screen.queryByTestId("flow-status")).toBeNull();
+    expect(kept.get("kanban.layout")).toBe("board");
+  });
+
+  it("draws in Flow every card and tie read, and only the columns' cards while a search narrows the board", async () => {
+    board.free_cards.push(
+      { ...card("s", "backlog", 60, null), parent: ID("a") },
+      card("h", "later", 70, null),
+    );
+    kept.set("kanban.layout", "flow");
+    page();
+    // A sub-card, its tie to its parent, and a card in a hidden column too.
+    await waitFor(() =>
+      expect(laidOut[laidOut.length - 1]).toBe("6 boxes, 1 ties"),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Search cards" }),
+    );
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "Card c " },
+    });
+    await waitFor(() =>
+      expect(laidOut[laidOut.length - 1]).toBe("1 boxes, 0 ties"),
+    );
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "" },
+    });
+    await waitFor(() =>
+      expect(laidOut[laidOut.length - 1]).toBe("6 boxes, 1 ties"),
+    );
+  });
+
+  it("lays the flow out again only for a board read that changed its graph", async () => {
+    kept.set("kanban.layout", "flow");
+    page();
+    await waitFor(() => expect(laidOut).toEqual(["4 boxes, 0 ties"]));
+    const graphReads = () => calls("hylla_kanban_board_graph").length;
+    const settle = async () => {
+      for (let n = 0; n < 5; n += 1) await act(async () => {});
+    };
+    const columnChange = async () => {
+      const reads = graphReads();
+      fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
+      const dialog = await screen.findByRole("dialog", { name: "Columns" });
+      fireEvent.click(
+        within(dialog).getByRole("checkbox", { name: "Show Later" }),
+      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(graphReads()).toBeGreaterThan(reads));
+      await settle();
+    };
+
+    // A board read whose graph is the same: no layout.
+    await columnChange();
+    expect(laidOut).toEqual(["4 boxes, 0 ties"]);
+
+    // A board read with a new card: exactly one layout.
+    board.free_cards.push(card("n", "backlog", 80, null));
+    await columnChange();
+    await waitFor(() => expect(laidOut).toHaveLength(2));
+    await settle();
+    expect(laidOut).toEqual(["4 boxes, 0 ties", "5 boxes, 0 ties"]);
+  });
+
+  it("lays the flow out once for a board read that adds a card the search finds", async () => {
+    kept.set("kanban.layout", "flow");
+    page();
+    await waitFor(() => expect(laidOut).toEqual(["4 boxes, 0 ties"]));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Search cards" }),
+    );
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "Card c " },
+    });
+    await waitFor(() =>
+      expect(laidOut).toEqual(["4 boxes, 0 ties", "1 boxes, 0 ties"]),
+    );
+    const settle = async () => {
+      for (let n = 0; n < 5; n += 1) await act(async () => {});
+    };
+
+    board.free_cards.push({
+      ...card("n", "backlog", 80, null),
+      title: "Card c too",
+    });
+    const graphReads = calls("hylla_kanban_board_graph").length;
+    // A link that comes back reads the board at once.
+    act(() => setLinkStatus("live"));
+    await waitFor(() =>
+      expect(calls("hylla_kanban_board_graph").length).toBeGreaterThan(
+        graphReads,
+      ),
+    );
+    await waitFor(() => expect(laidOut).toHaveLength(3));
+    await settle();
+    expect(laidOut).toEqual([
+      "4 boxes, 0 ties",
+      "1 boxes, 0 ties",
+      "2 boxes, 0 ties",
+    ]);
+    act(() => setLinkStatus("connecting"));
+  });
+
+  it("opens on the layout saved on this device", async () => {
+    kept.set("kanban.layout", "flow");
+    page();
+    await screen.findByTestId("flow-status");
+    await waitFor(() =>
+      expect(choices()).toEqual(["Board false", "Flow true"]),
+    );
+    expect(screen.queryByRole("region", { name: "Backlog" })).toBeNull();
   });
 });
