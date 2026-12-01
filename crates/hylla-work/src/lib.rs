@@ -62,7 +62,7 @@ pub use board::{
 };
 pub use card_duties::{CardDuties, CardDuty};
 pub use card_graph::{
-    CardEdge, CardEdgeKind, CardGraph, CardGraphBounds, CardGraphLeftOut, GraphCard,
+    CardEdge, CardEdgeKind, CardGraph, CardGraphBounds, CardGraphLeftOut, GraphCard, WaitsOnFocus,
 };
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
@@ -181,7 +181,8 @@ pub enum WorkNodeKind {
     /// read of a card's thread, order and last change picks its edges by kind
     /// and leaves that one out, and a write of the duty revises only the duty's
     /// row, so writing it disturbs nothing of the card. A card's duties are
-    /// found by their id, which starts with the card's, never by the edge.
+    /// found by their id, which starts with the card's; a read of several
+    /// cards' duties at a pin finds them by the edge.
     Assignment,
     /// One event that handed work over: what happened, recorded so a handover's
     /// line can name it. It hangs on nothing, so it holds nothing open.

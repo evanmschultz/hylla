@@ -5,14 +5,20 @@
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_model::NodeId;
+use hylla_model::{
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeId, NodeIdBuilder, Scope,
+    Snapshot, SnapshotWindow,
+};
 use hylla_settings::{BoardNames, BoardQueue, QueueStateMeans, shipped_board_queue};
+use hylla_storage_sqlite::SqliteStorage;
 use hylla_work::{
-    AssignmentSet, Author, CardEdge, CardEdgeKind, CardGraph, CardGraphBounds, CardGraphLeftOut,
-    DeclaredColumns, NewCard, QueueRules, Reader, Sight, WorkGraph, WorkLimits, WorkNode,
+    Assignment, AssignmentSet, Author, CardEdge, CardEdgeKind, CardGraph, CardGraphBounds,
+    CardGraphLeftOut, DeclaredColumns, EntryMeta, NewCard, NewWorkNode, QueueRules, Reader, Sight,
+    WaitsOnFocus, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -76,6 +82,16 @@ async fn card(
 }
 
 async fn blocked_by(work: &WorkGraph, card: &WorkNode, blockers: Vec<NodeId>) {
+    duty(work, card, None, blockers).await;
+}
+
+/// Writes `duty` on `card`, waiting on `blockers`.
+async fn duty(
+    work: &WorkGraph,
+    card: &WorkNode,
+    duty: Option<&str>,
+    blockers: Vec<NodeId>,
+) -> Assignment {
     let (declared, sight, names) = (queue(), writer_sight(), BoardNames::default());
     let waiting = declared
         .states
@@ -87,7 +103,7 @@ async fn blocked_by(work: &WorkGraph, card: &WorkNode, blockers: Vec<NodeId>) {
     work.assignment_set(
         AssignmentSet {
             card: card.id.clone(),
-            duty: None,
+            duty: duty.map(str::to_owned),
             owner: Some("orch".to_owned()),
             assignee: Some("b-an1".to_owned()),
             rank: Some(1),
@@ -106,12 +122,13 @@ async fn blocked_by(work: &WorkGraph, card: &WorkNode, blockers: Vec<NodeId>) {
         &limits(),
     )
     .await
-    .expect("assigned");
+    .expect("assigned")
 }
 
 fn bounds(max_cards: u32) -> CardGraphBounds {
     CardGraphBounds {
         max_cards: NonZeroU32::new(max_cards).unwrap(),
+        max_ties: NonZeroU32::new(1_000).unwrap(),
     }
 }
 
@@ -220,11 +237,12 @@ async fn card_graph_holds_parent_sub_cards_links_both_ways_and_waits() {
     assert_eq!(
         graph.left_out,
         CardGraphLeftOut {
-            out_of_sight: 1,
+            not_shown: 1,
             ..CardGraphLeftOut::default()
         },
         "the vault card is counted, never named"
     );
+    assert_eq!(graph.waits_on_focus, WaitsOnFocus::NotRead);
 }
 
 /// A wait is its own kind, apart from the parent edge a sub-card has: the
@@ -258,9 +276,10 @@ async fn card_graph_counts_the_cards_past_its_bound() {
     let graph = graph(&work, &f.plan, &agent(), 3).await;
     assert_eq!(keys(&graph), ["plan", "goal", "first"]);
     assert_eq!(
-        graph.left_out.cards, 5,
-        "second, linked, hidden, linking, blocker"
+        graph.left_out.cards, 4,
+        "second, linked, linking, blocker; the vault card is not shown, not cut"
     );
+    assert_eq!(graph.left_out.not_shown, 1);
     assert!(
         graph.edges.iter().all(|e| e.kind != CardEdgeKind::Wait),
         "the blocker is past the bound"
@@ -285,4 +304,262 @@ async fn card_graph_of_a_card_the_reader_may_not_see_is_none() {
         .await
         .expect("card graph");
     assert_eq!(read, None);
+}
+
+/// A board in memory, with the store kept to count the rows a read takes.
+async fn memory() -> (SqliteStorage, WorkGraph) {
+    let store = SqliteStorage::open_in_memory().await.expect("store");
+    let work = WorkGraph::from_storage(Arc::new(store.clone()))
+        .await
+        .expect("work graph");
+    (store, work)
+}
+
+/// The rows the plan's graph reads at a pin older than the board's last
+/// write, on a board that holds `filler` more cards with a duty each.
+async fn rows_read_at_a_past_pin(filler: usize) -> (u64, u64) {
+    let (store, work) = memory().await;
+    let f = fixture(&work).await;
+    for n in 0..filler {
+        let other = card(&work, &format!("other-{n}"), "ready", &[], None).await;
+        blocked_by(&work, &other, vec![f.goal.id.clone()]).await;
+    }
+    let at = work.high_water().await.expect("pin");
+    card(&work, "after-the-pin", "ready", &[], None).await;
+    let (rows, steps) = (
+        store.reader_payload_row_count(),
+        store.reader_vm_step_count(),
+    );
+    work.card_graph_at(
+        &f.plan.id,
+        at,
+        &agent(),
+        &BoardNames::default(),
+        &bounds(50),
+    )
+    .await
+    .expect("card graph")
+    .expect("seen");
+    (
+        store.reader_payload_row_count() - rows,
+        store.reader_vm_step_count() - steps,
+    )
+}
+
+#[tokio::test]
+async fn card_graph_at_a_past_pin_reads_rows_by_the_shown_cards_not_the_board() {
+    let small = rows_read_at_a_past_pin(2).await;
+    let large = rows_read_at_a_past_pin(40).await;
+    assert_eq!(
+        small.0, large.0,
+        "payload rows read, then (rows, steps) on 2 and 40 more cards: {small:?} {large:?}"
+    );
+    assert!(
+        large.1 < small.1 * 2,
+        "steps grow with the board: (rows, steps) {small:?} {large:?}"
+    );
+}
+
+/// A duty on the plan that waits on the plan's other duty draws nothing and
+/// is no wait elsewhere.
+#[tokio::test]
+async fn card_graph_a_wait_on_its_own_card_is_no_edge_and_no_count() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let first = duty(&work, &f.plan, Some("ship"), vec![]).await;
+    duty(&work, &f.plan, Some("check"), vec![first.id.clone()]).await;
+    let graph = graph(&work, &f.plan, &agent(), 50).await;
+    assert_eq!(graph.left_out.waits_elsewhere, 0, "{:?}", graph.left_out);
+    assert!(graph.edges.iter().all(|e| e.from != e.to));
+}
+
+/// Whatever `max_cards` is, the hidden card is counted the same, takes no
+/// place, and the cards shown are the same list cut shorter.
+#[tokio::test]
+async fn card_graph_max_cards_tells_nothing_of_a_hidden_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let whole = graph(&work, &f.plan, &agent(), 50).await;
+    for max in 1..=8 {
+        let cut = graph(&work, &f.plan, &agent(), max).await;
+        assert_eq!(cut.left_out.not_shown, 1, "max_cards {max}");
+        let shown = keys(&cut);
+        assert!(!shown.contains(&"hidden"));
+        assert_eq!(shown, keys(&whole)[..shown.len()], "max_cards {max}");
+        assert_eq!(
+            shown.len() + cut.left_out.cards,
+            whole.cards.len(),
+            "max_cards {max}"
+        );
+    }
+}
+
+/// A comment that links the plan puts its card in the plan's graph, linked;
+/// a comment on the plan that links the plan draws nothing.
+#[tokio::test]
+async fn card_graph_a_link_from_an_entry_is_its_cards_and_a_self_link_is_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let before = graph(&work, &f.plan, &agent(), 50).await;
+    let comment = |key: &str| NewWorkNode {
+        kind: WorkNodeKind::Comment,
+        key: key.into(),
+        author: Author::new("orchestrator").expect("author"),
+        body: format!("{key} links the plan"),
+        to: Vec::new(),
+    };
+    work.create_entry(
+        comment("self-note"),
+        &[
+            (WorkEdgeKind::On, f.plan.id.clone()),
+            (WorkEdgeKind::RefersTo, f.plan.id.clone()),
+        ],
+        EntryMeta::default(),
+    )
+    .await
+    .expect("comment on the plan");
+    let unchanged = graph(&work, &f.plan, &agent(), 50).await;
+    assert_eq!(unchanged.cards, before.cards);
+    assert_eq!(unchanged.edges, before.edges);
+    assert_eq!(
+        unchanged.left_out, before.left_out,
+        "a self link counts nowhere"
+    );
+
+    let talker = card(&work, "talker", "ready", &[], None).await;
+    work.create_entry(
+        comment("talker-note"),
+        &[
+            (WorkEdgeKind::On, talker.id.clone()),
+            (WorkEdgeKind::RefersTo, f.plan.id.clone()),
+        ],
+        EntryMeta::default(),
+    )
+    .await
+    .expect("comment");
+    let graph = graph(&work, &f.plan, &agent(), 50).await;
+    assert!(keys(&graph).contains(&"talker"), "{:?}", keys(&graph));
+    assert!(
+        graph
+            .edges
+            .contains(&edge(&talker, &f.plan, CardEdgeKind::Link)),
+        "{:?}",
+        graph.edges
+    );
+}
+
+/// An id that holds no card is counted with the hidden card, as one count.
+#[tokio::test]
+async fn card_graph_counts_a_gone_card_and_a_hidden_one_as_one() {
+    let (store, work) = memory().await;
+    let f = fixture(&work).await;
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let gone = NodeIdBuilder::new(&artifact)
+        .segment("card")
+        .segment("never-made")
+        .build();
+    assert_eq!(
+        gone.as_str().rsplit_once('/').map(|(base, _)| base),
+        f.plan.id.as_str().rsplit_once('/').map(|(base, _)| base),
+        "the id of a card"
+    );
+    let next = work.high_water().await.expect("pin").value() + 1;
+    let scope = Scope::Artifact(artifact);
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: vec![Edge {
+                from: f.plan.id.clone(),
+                to: gone,
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some(WorkEdgeKind::RefersTo.as_str().into()),
+                scope,
+                algo_provenance: "card-graph-fixture@0".into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                span: None,
+                version: SnapshotWindow::open(Snapshot::committed(next).expect("pin")),
+            }],
+        })
+        .await
+        .expect("a link to no card");
+    let graph = graph(&work, &f.plan, &agent(), 50).await;
+    assert_eq!(graph.left_out.not_shown, 2, "{:?}", graph.left_out);
+    assert_eq!(graph.cards.len(), 7);
+}
+
+/// A graph at an older pin shows the board as it was then.
+#[tokio::test]
+async fn card_graph_at_a_past_pin_shows_the_board_then() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let then = work.high_water().await.expect("pin");
+    card(
+        &work,
+        "late",
+        "ready",
+        std::slice::from_ref(&f.plan.id),
+        None,
+    )
+    .await;
+    let now = graph(&work, &f.plan, &agent(), 50).await;
+    assert!(keys(&now).contains(&"late"));
+    let past = work
+        .card_graph_at(
+            &f.plan.id,
+            then,
+            &agent(),
+            &BoardNames::default(),
+            &bounds(50),
+        )
+        .await
+        .expect("card graph")
+        .expect("seen");
+    assert_eq!(
+        keys(&past),
+        [
+            "plan", "goal", "first", "second", "linked", "linking", "blocker"
+        ]
+    );
+}
+
+/// The tie reads stop at `max_ties` and say so.
+#[tokio::test]
+async fn card_graph_tie_reads_stop_at_their_bound() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let f = fixture(&work).await;
+    let tight = CardGraphBounds {
+        max_ties: NonZeroU32::new(2).unwrap(),
+        ..bounds(50)
+    };
+    let graph = work
+        .card_graph_at(
+            &f.plan.id,
+            work.high_water().await.expect("pin"),
+            &agent(),
+            &BoardNames::default(),
+            &tight,
+        )
+        .await
+        .expect("card graph")
+        .expect("seen");
+    assert!(graph.left_out.ties_unread);
+    let ties = graph
+        .edges
+        .iter()
+        .filter(|e| e.kind != CardEdgeKind::Wait)
+        .count();
+    assert!(
+        ties <= 2 + 2,
+        "two around the focus, two among the rest: {ties}"
+    );
+    assert!(keys(&graph).contains(&"blocker"), "a wait is no tie");
 }

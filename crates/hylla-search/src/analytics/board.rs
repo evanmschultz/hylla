@@ -2,34 +2,72 @@
 //!
 //! A board shows a node in three columns: what uses it on the left, what it
 //! holds in the middle, what it uses on the right. What a node holds is the
-//! `contains` tree. Every other edge is a use, read in the edge's own
-//! direction: `from` uses `to`. A use by anything inside the node counts as
-//! the node's, credited to the child it sits under. The node at the far end is
-//! rolled up to the board's own level: its ancestor that sits as deep in the
-//! `contains` tree as the board's node, or the far node itself when it sits
-//! no deeper.
+//! `contains` tree. A use is an edge whose verb is one of [`DEPENDENCY_VERBS`],
+//! read in the edge's own direction: `from` uses `to`. Every other label a
+//! shipped writer stores ([`RELATED_LABELS`]: `expresses`, `annotates`,
+//! `cites`, `renamed-to`, `analogous-to` and the rest) is a relation that is
+//! no use. It is shown apart, in [`Board::related`], with its verb and the
+//! direction it is stored in, and never in a use column. A label in neither
+//! list is not read; a test holds the two lists equal to the labels the
+//! shipped edge weights name.
+//!
+//! A use or relation by anything inside the node counts as the node's,
+//! credited to the child it sits under. The node at the far end is rolled up to
+//! the board's own level: its ancestor that sits as deep in the `contains` tree
+//! as the board's node, or the far node itself when it sits no deeper. A far
+//! end that holds the board's node is drawn to its place in the breadcrumb.
+//!
+//! A far end whose id names another scope (another artifact, or the corpus of
+//! concepts) is shown as external, with that scope named, and no row of it is
+//! read. Code ingest stores no use edge across artifacts: a call out of the
+//! artifact is kept on its caller as an external call, not as an edge. The
+//! edges that cross scopes are the concept relations, such as `expresses` into
+//! the corpus.
 //!
 //! Every read names its ids: the rows, or the incident edges, of a list of ids
 //! at one pin. [`BoardReads`] is the whole port, so a board cannot drain a
-//! scope. Each bound that cuts the answer is counted in [`LeftOut`]; a caller
-//! that wants the rest raises that bound, or opens a child as its own board.
+//! scope. Each bound stops its read: once it is reached no further row of that
+//! kind is read, and [`LeftOut`] says that more may exist. A caller that wants
+//! the rest raises that bound, or opens a child as its own board.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use hylla_model::{Edge, Node, NodeId, Scope, Snapshot};
+use hylla_model::edge::ANNOTATES_VERB;
+use hylla_model::{
+    DEPENDENCY_VERBS, Edge, Node, NodeId, Scope, Snapshot, corpus_concept_namespace,
+};
 use hylla_storage::{Storage, StorageError};
 
 use crate::SearchError;
-use crate::analytics::folders::{FilePlace, FolderChip, chips};
+use crate::analytics::folders::{FilePlace, FolderChip, chips, folder_level};
 
 /// The label of a containment edge.
 const CONTAINS: &str = "contains";
 
 /// A `contains` chain longer than this is treated as a cycle and cut there.
 const MAX_CHAIN: usize = 256;
+
+/// The labels a shipped writer stores that are neither containment nor a use:
+/// a board shows each apart from the uses, with its verb and direction.
+pub const RELATED_LABELS: [&str; 14] = [
+    "defines_value_of",
+    ANNOTATES_VERB,
+    "depends_on",
+    "cites",
+    "retracts",
+    "corrects",
+    "concern",
+    "reinstates",
+    "renamed-to",
+    "expresses",
+    "alias-of",
+    "analogous-to",
+    "analogous-to-candidate",
+    "flags",
+];
 
 /// The only reads a board makes: the rows of named ids, and the edges incident
 /// to named ids, at one pin.
@@ -77,14 +115,20 @@ impl<S: Storage + ?Sized> BoardReads for S {
 }
 
 /// The caller's bounds on one board. Every field is explicit, so a board is
-/// never implicitly unbounded.
+/// never implicitly unbounded. Each read bound counts the rows read, not the
+/// rows shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardBounds {
-    /// Nodes under the board's node walked to credit their uses, the node's
-    /// own children included.
+    /// `contains` rows read under the board's node, its own children
+    /// included.
     pub max_descendants: NonZeroU32,
-    /// Use edges read, into and out of the walked nodes together.
+    /// Use edge rows read. Half goes to the edges out of the walked nodes and
+    /// half to the edges into them; what one direction leaves unused goes to
+    /// the other.
     pub max_edges: NonZeroU32,
+    /// Relation edge rows read, shared between the two directions as
+    /// `max_edges` is.
+    pub max_related: NonZeroU32,
     /// Items each column shows.
     pub max_per_column: NonZeroU32,
 }
@@ -94,20 +138,38 @@ pub struct BoardBounds {
 pub struct BoardItem {
     /// The node.
     pub id: NodeId,
-    /// Structural kind, from the node's row at the pin.
+    /// Structural kind, from the node's row at the pin; empty for an external
+    /// node, whose row is not read.
     pub kind: String,
-    /// Display name, from the node's row at the pin.
+    /// Display name, from the node's row at the pin; for an external node,
+    /// its id within its own scope.
     pub name: String,
-    /// Use edges rolled into this item. Zero on the breadcrumb and the focus.
+    /// Edges rolled into this item. Zero on the focus.
     pub edges: usize,
+    /// The scope an external node's id names, as `artifact@branch`; `None`
+    /// for a node in the board's scope.
+    pub external: Option<String>,
 }
 
-/// The uses between two items, rolled into one line.
+/// One item of the relations column: a node joined to the focus by a label
+/// that is no use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelatedItem {
+    /// The node, with the edges of this label and direction rolled into it.
+    pub item: BoardItem,
+    /// The label of those edges.
+    pub label: String,
+    /// Whether the edges are stored from the focus side to this item; `false`
+    /// when they are stored from this item to the focus side.
+    pub outgoing: bool,
+}
+
+/// The edges between two items, rolled into one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardEdge {
-    /// The item that uses.
+    /// The item the edges are stored from: for a use, the item that uses.
     pub from: NodeId,
-    /// The item used.
+    /// The item the edges are stored to: for a use, the item used.
     pub to: NodeId,
     /// The edge labels rolled into this line, sorted.
     pub labels: Vec<String>,
@@ -116,24 +178,48 @@ pub struct BoardEdge {
     /// Whether the line is a wait, drawn in its own style and never deciding a
     /// column. No code edge is a wait.
     pub wait: bool,
+    /// Whether the line is a relation that is no use.
+    pub related: bool,
+}
+
+/// What the middle column holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentsLevel {
+    /// Every child was read: the children, with a folder of many files shown
+    /// as one chip.
+    Children,
+    /// The children could not all be read within `max_descendants`: every
+    /// folder among the children read is a chip, its file count a lower
+    /// bound, and the middle column holds only the children in no file.
+    Folders,
 }
 
 /// What the bounds cut. All zero and `false` means the board is complete.
+/// A `true` flag says that a read stopped at its bound, so more rows may exist
+/// that were not read; it is never a count, which would cost the read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Nodes under the board's node that `max_descendants` kept out of the
-    /// walk, so their uses are not counted. A lower bound: what lies below a
-    /// node left out is unread.
-    pub descendants: usize,
-    /// The use edge read stopped at `max_edges`, so the counts are lower bounds.
-    pub edges_unread: bool,
+    /// The walk under the board's node stopped at `max_descendants`, so the
+    /// uses of nodes past it are not counted.
+    pub descendants_unread: bool,
+    /// The read of use edges out of the walked nodes stopped at its share of
+    /// `max_edges`, so the right column's counts are lower bounds.
+    pub uses_unread: bool,
+    /// The read of use edges into the walked nodes stopped at its share of
+    /// `max_edges`, so the left column's counts are lower bounds.
+    pub used_by_unread: bool,
+    /// The read of relation edges stopped at `max_related`.
+    pub related_unread: bool,
     /// Items past `max_per_column` in the left column.
     pub used_by: usize,
     /// Items past `max_per_column` in the middle column; a chip counts as none.
     pub contents: usize,
     /// Items past `max_per_column` in the right column.
     pub uses: usize,
-    /// Use edges whose far end is absent at the pin, so they count nowhere.
+    /// Items past `max_per_column` in the relations column.
+    pub related: usize,
+    /// Edges whose far end, in the board's scope, is absent at the pin, so
+    /// they count nowhere.
     pub missing: usize,
 }
 
@@ -143,21 +229,33 @@ pub struct Board {
     /// The board's node.
     pub focus: BoardItem,
     /// The nodes that hold the focus, the tree's root first and the focus's
-    /// parent last.
+    /// parent last. An edge to one of them is drawn to it here and counted on
+    /// it, never shown again in a column.
     pub breadcrumb: Vec<BoardItem>,
     /// Left column: the items that use the focus, most edges first.
     pub used_by: Vec<BoardItem>,
     /// Middle column: the focus's children that sit in no chip, in id order.
     pub contents: Vec<BoardItem>,
+    /// What the middle column and the chips show.
+    pub contents_level: ContentsLevel,
     /// Right column: the items the focus uses, most edges first.
     pub uses: Vec<BoardItem>,
-    /// The folders among the children that hold so many files they show as
-    /// one chip each.
+    /// The relations that are no use, most edges first.
+    pub related: Vec<RelatedItem>,
+    /// The folders among the children shown as one chip each.
     pub chips: Vec<FolderChip>,
-    /// The uses between shown items and chip members, rolled per pair.
+    /// The edges between shown items and chip members, rolled per pair and
+    /// kind.
     pub edges: Vec<BoardEdge>,
     /// What the bounds cut.
     pub left_out: LeftOut,
+}
+
+/// Which label list an edge was read under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Kind {
+    Use,
+    Related,
 }
 
 /// Reads the board of `focus` within `scope` at `at`. `None` when the focus is
@@ -184,35 +282,56 @@ pub async fn board<R: BoardReads + ?Sized>(
         chain.pop();
         chain
     };
+    let ancestors: HashSet<&NodeId> = breadcrumb_ids.iter().collect();
     let depth = breadcrumb_ids.len();
 
     let walk = Walk::down(reads, scope, at, focus, bounds).await?;
-    let uses = Uses::read(reads, scope, at, &walk, bounds).await?;
-
-    // Roll each far end up to the board's level.
-    let far: Vec<NodeId> = uses
+    let use_labels: Vec<String> = DEPENDENCY_VERBS.iter().map(|v| (*v).to_owned()).collect();
+    let related_labels: Vec<String> = RELATED_LABELS.iter().map(|v| (*v).to_owned()).collect();
+    let uses = Edges::read(reads, scope, at, &walk, &use_labels, bounds.max_edges).await?;
+    let related = Edges::read(reads, scope, at, &walk, &related_labels, bounds.max_related).await?;
+    let far_edges: Vec<(Kind, &(NodeId, NodeId, Edge))> = uses
         .far
         .iter()
-        .map(|(_, far, _)| far.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
+        .map(|far| (Kind::Use, far))
+        .chain(related.far.iter().map(|far| (Kind::Related, far)))
         .collect();
+
+    // Roll each far end in the board's scope up to the board's level; an end
+    // in another scope stays itself, unread.
+    let prefix = scope_prefix(scope);
+    let mut external: HashMap<NodeId, (String, String)> = HashMap::new();
+    let mut far: BTreeSet<NodeId> = BTreeSet::new();
+    for (_, (_, far_id, _)) in &far_edges {
+        match foreign(&prefix, far_id) {
+            Some(named) => {
+                external.insert(far_id.clone(), named);
+            }
+            None => {
+                far.insert(far_id.clone());
+            }
+        }
+    }
+    let far: Vec<NodeId> = far.into_iter().collect();
     tree.climb(reads, scope, at, far.clone()).await?;
     let mut rolled: HashMap<NodeId, Option<NodeId>> = HashMap::new();
-    let mut unwalked = HashSet::new();
+    let mut unwalked = false;
     for id in &far {
         let chain = tree.chain(id);
         if chain.contains(focus) {
-            unwalked.insert(id.clone());
+            unwalked = true;
             rolled.insert(id.clone(), None);
             continue;
         }
-        let item = chain
-            .get(depth)
-            .filter(|_| chain.len() > depth + 1)
-            .unwrap_or(id)
-            .clone();
-        rolled.insert(id.clone(), Some(item));
+        let item = if ancestors.contains(id) {
+            id
+        } else {
+            chain
+                .get(depth)
+                .filter(|_| chain.len() > depth + 1)
+                .unwrap_or(id)
+        };
+        rolled.insert(id.clone(), Some(item.clone()));
     }
 
     let mut wanted: BTreeSet<NodeId> = breadcrumb_ids.iter().cloned().collect();
@@ -223,71 +342,125 @@ pub async fn board<R: BoardReads + ?Sized>(
     let found = rows(reads, scope, at, &wanted).await?;
 
     let mut left_out = LeftOut {
-        descendants: walk.cut.len() + unwalked.iter().filter(|id| !walk.cut.contains(*id)).count(),
-        edges_unread: uses.unread,
+        descendants_unread: walk.unread || unwalked,
+        uses_unread: uses.out_unread,
+        used_by_unread: uses.in_unread,
+        related_unread: related.out_unread || related.in_unread,
         ..LeftOut::default()
     };
 
     let mut used_by: HashMap<NodeId, usize> = HashMap::new();
     let mut using: HashMap<NodeId, usize> = HashMap::new();
+    let mut relating: HashMap<(NodeId, String, bool), usize> = HashMap::new();
+    let mut on_ancestor: HashMap<NodeId, usize> = HashMap::new();
     let mut credited: HashMap<NodeId, usize> = HashMap::new();
-    let mut lines: BTreeMap<(NodeId, NodeId), (BTreeSet<String>, usize)> = BTreeMap::new();
-    for (inner, far_id, edge) in &uses.far {
-        let Some(item) = rolled.get(far_id).cloned().flatten() else {
-            continue;
+    let mut lines: BTreeMap<(NodeId, NodeId, Kind), (BTreeSet<String>, usize)> = BTreeMap::new();
+    for (kind, (inner, far_id, edge)) in &far_edges {
+        let item = if external.contains_key(far_id) {
+            far_id.clone()
+        } else {
+            let Some(item) = rolled.get(far_id).cloned().flatten() else {
+                continue;
+            };
+            if !found.contains_key(far_id) || !found.contains_key(&item) {
+                left_out.missing += 1;
+                continue;
+            }
+            item
         };
-        if !found.contains_key(far_id) || !found.contains_key(&item) {
-            left_out.missing += 1;
-            continue;
-        }
         let owner = walk.owner[inner].clone();
         *credited.entry(owner.clone()).or_default() += 1;
-        let key = if edge.from == *far_id {
-            *used_by.entry(item.clone()).or_default() += 1;
-            (item, owner)
+        let into_focus = edge.from == *far_id;
+        if ancestors.contains(&item) {
+            *on_ancestor.entry(item.clone()).or_default() += 1;
         } else {
-            *using.entry(item.clone()).or_default() += 1;
-            (owner, item)
+            match kind {
+                Kind::Use if into_focus => *used_by.entry(item.clone()).or_default() += 1,
+                Kind::Use => *using.entry(item.clone()).or_default() += 1,
+                Kind::Related => {
+                    *relating
+                        .entry((item.clone(), edge.label().to_owned(), !into_focus))
+                        .or_default() += 1;
+                }
+            }
+        }
+        let key = if into_focus {
+            (item, owner, *kind)
+        } else {
+            (owner, item, *kind)
         };
         let line = lines.entry(key).or_default();
         line.0.insert(edge.label().to_owned());
         line.1 += 1;
     }
-    for edge in &uses.inside {
+    let inside = uses
+        .inside
+        .iter()
+        .map(|edge| (Kind::Use, edge))
+        .chain(related.inside.iter().map(|edge| (Kind::Related, edge)));
+    for (kind, edge) in inside {
         let (from, to) = (walk.owner[&edge.from].clone(), walk.owner[&edge.to].clone());
         if from == to {
             continue;
         }
         *credited.entry(from.clone()).or_default() += 1;
         *credited.entry(to.clone()).or_default() += 1;
-        let line = lines.entry((from, to)).or_default();
+        let line = lines.entry((from, to, kind)).or_default();
         line.0.insert(edge.label().to_owned());
         line.1 += 1;
     }
 
     let cap = bounds.max_per_column.get() as usize;
     let item = |id: &NodeId, edges: usize| {
+        if let Some((named, name)) = external.get(id) {
+            return Some(BoardItem {
+                id: id.clone(),
+                kind: String::new(),
+                name: name.clone(),
+                edges,
+                external: Some(named.clone()),
+            });
+        }
         found.get(id).map(|row| BoardItem {
             id: id.clone(),
             kind: row.core.kind.to_string(),
             name: row.core.name.to_string(),
             edges,
+            external: None,
         })
+    };
+    let by_edges = |a: &BoardItem, b: &BoardItem| {
+        b.edges
+            .cmp(&a.edges)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
     };
     let column = |counts: HashMap<NodeId, usize>, cut: &mut usize| {
         let mut items: Vec<BoardItem> = counts.iter().filter_map(|(id, n)| item(id, *n)).collect();
-        items.sort_by(|a, b| {
-            b.edges
-                .cmp(&a.edges)
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        items.sort_by(by_edges);
         *cut = items.len().saturating_sub(cap);
         items.truncate(cap);
         items
     };
     let used_by = column(used_by, &mut left_out.used_by);
     let uses_column = column(using, &mut left_out.uses);
+    let mut related_column: Vec<RelatedItem> = relating
+        .into_iter()
+        .filter_map(|((id, label, outgoing), n)| {
+            item(&id, n).map(|item| RelatedItem {
+                item,
+                label,
+                outgoing,
+            })
+        })
+        .collect();
+    related_column.sort_by(|a, b| {
+        by_edges(&a.item, &b.item)
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.outgoing.cmp(&b.outgoing))
+    });
+    left_out.related = related_column.len().saturating_sub(cap);
+    related_column.truncate(cap);
 
     let places: Vec<FilePlace> = walk
         .children
@@ -304,7 +477,11 @@ pub async fn board<R: BoardReads + ?Sized>(
             })
         })
         .collect();
-    let chips = chips(&places);
+    let (contents_level, chips) = if walk.children_whole {
+        (ContentsLevel::Children, chips(&places))
+    } else {
+        (ContentsLevel::Folders, folder_level(&places))
+    };
     let chipped: HashSet<&NodeId> = chips.iter().flat_map(|chip| chip.members.iter()).collect();
     let mut contents: Vec<BoardItem> = walk
         .children
@@ -316,19 +493,22 @@ pub async fn board<R: BoardReads + ?Sized>(
     contents.truncate(cap);
 
     let mut shown: HashSet<&NodeId> = HashSet::from([focus]);
+    shown.extend(breadcrumb_ids.iter());
     shown.extend(chipped.iter().copied());
     shown.extend(contents.iter().map(|i| &i.id));
     shown.extend(used_by.iter().map(|i| &i.id));
     shown.extend(uses_column.iter().map(|i| &i.id));
+    shown.extend(related_column.iter().map(|i| &i.item.id));
     let edges = lines
         .into_iter()
-        .filter(|((from, to), _)| shown.contains(from) && shown.contains(to))
-        .map(|((from, to), (labels, count))| BoardEdge {
+        .filter(|((from, to, _), _)| shown.contains(from) && shown.contains(to))
+        .map(|((from, to, kind), (labels, count))| BoardEdge {
             from,
             to,
             labels: labels.into_iter().collect(),
             count,
             wait: false,
+            related: kind == Kind::Related,
         })
         .collect();
 
@@ -338,15 +518,46 @@ pub async fn board<R: BoardReads + ?Sized>(
             kind: focus_row.core.kind.to_string(),
             name: focus_row.core.name.to_string(),
             edges: 0,
+            external: None,
         },
-        breadcrumb: breadcrumb_ids.iter().filter_map(|id| item(id, 0)).collect(),
+        breadcrumb: breadcrumb_ids
+            .iter()
+            .filter_map(|id| item(id, on_ancestor.get(id).copied().unwrap_or(0)))
+            .collect(),
         used_by,
         contents,
+        contents_level,
         uses: uses_column,
+        related: related_column,
         chips,
         edges,
         left_out,
     }))
+}
+
+/// The id prefix every node of `scope` carries, its `/` included.
+fn scope_prefix(scope: &Scope) -> String {
+    match scope {
+        Scope::Artifact(artifact) => format!("{artifact}/"),
+        Scope::Corpus => format!("{}/", corpus_concept_namespace()),
+    }
+}
+
+/// For an id outside the scope whose `prefix` is given: the scope the id names,
+/// read up to the first `/` after its `@`, and the id within that scope.
+/// `None` for an id inside it.
+fn foreign(prefix: &str, id: &NodeId) -> Option<(String, String)> {
+    let id = id.as_str();
+    if id.starts_with(prefix) {
+        return None;
+    }
+    let split = id
+        .find('@')
+        .and_then(|at| id[at..].find('/').map(|slash| at + slash));
+    Some(match split {
+        Some(split) => (id[..split].to_owned(), id[split + 1..].to_owned()),
+        None => (id.to_owned(), id.to_owned()),
+    })
 }
 
 /// The rows of `ids` present at `at`, by id.
@@ -441,11 +652,15 @@ struct Walk {
     owner: HashMap<NodeId, NodeId>,
     /// The focus's children that were walked, in the order read.
     children: Vec<NodeId>,
-    /// Nodes `max_descendants` kept out.
-    cut: HashSet<NodeId>,
+    /// Whether every child of the focus was read.
+    children_whole: bool,
+    /// The walk stopped at `max_descendants` rows.
+    unread: bool,
 }
 
 impl Walk {
+    /// Reads the `contains` rows under `focus`, one list read per level, and
+    /// stops at `max_descendants` rows read.
     async fn down<R: BoardReads + ?Sized>(
         reads: &R,
         scope: &Scope,
@@ -457,20 +672,19 @@ impl Walk {
         let mut walk = Self {
             owner: HashMap::from([(focus.clone(), focus.clone())]),
             children: Vec::new(),
-            cut: HashSet::new(),
+            children_whole: false,
+            unread: false,
         };
+        let mut read = 0;
         let mut frontier = vec![focus.clone()];
+        let mut first = true;
         while !frontier.is_empty() {
             let mut next = Vec::new();
             let mut stream = reads.incident_at(scope, &frontier, false, &[CONTAINS.to_owned()], at);
-            while let Some(edge) = stream.next().await {
-                let edge = edge?;
+            let whole = take(&mut stream, max - read, |edge| {
+                read += 1;
                 if walk.owner.contains_key(&edge.to) {
-                    continue;
-                }
-                if walk.owner.len() > max {
-                    walk.cut.insert(edge.to);
-                    continue;
+                    return;
                 }
                 let owner = if edge.from == *focus {
                     walk.children.push(edge.to.clone());
@@ -480,7 +694,14 @@ impl Walk {
                 };
                 walk.owner.insert(edge.to.clone(), owner);
                 next.push(edge.to);
+            })
+            .await?;
+            if !whole {
+                walk.unread = true;
+                break;
             }
+            walk.children_whole |= first;
+            first = false;
             frontier = next;
         }
         Ok(walk)
@@ -493,67 +714,110 @@ impl Walk {
     }
 }
 
-/// The use edges of the walked nodes.
-struct Uses {
+/// Reads at most `budget` rows of `stream` into `sink`. `true` when the
+/// stream ended within the budget; `false` when the budget ran out first, so
+/// more rows may follow, unread.
+async fn take<T>(
+    stream: &mut BoxStream<'_, Result<T, StorageError>>,
+    budget: usize,
+    mut sink: impl FnMut(T),
+) -> Result<bool, SearchError> {
+    for _ in 0..budget {
+        match stream.next().await {
+            Some(row) => sink(row?),
+            None => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+/// The edges of one label list incident to the walked nodes.
+struct Edges {
     /// Edges with one end walked and one not: the walked end, the far end and
     /// the edge.
     far: Vec<(NodeId, NodeId, Edge)>,
     /// Edges with both ends walked, each once.
     inside: Vec<Edge>,
-    /// The read stopped at `max_edges`.
-    unread: bool,
+    /// The read out of the walked nodes stopped at its budget.
+    out_unread: bool,
+    /// The read into the walked nodes stopped at its budget.
+    in_unread: bool,
 }
 
-impl Uses {
+impl Edges {
+    /// Reads the `labels` edges out of and into the walked nodes, `max` rows
+    /// in all: half each way, and what one way leaves unused to the other.
     async fn read<R: BoardReads + ?Sized>(
         reads: &R,
         scope: &Scope,
         at: Snapshot,
         walk: &Walk,
-        bounds: &BoardBounds,
+        labels: &[String],
+        max: NonZeroU32,
     ) -> Result<Self, SearchError> {
-        let max = bounds.max_edges.get() as usize;
+        let max = max.get() as usize;
         let ids = walk.ids();
-        let mut uses = Self {
+        let mut edges = Self {
             far: Vec::new(),
             inside: Vec::new(),
-            unread: false,
+            out_unread: false,
+            in_unread: false,
         };
-        let mut read = 0;
-        for incoming in [false, true] {
-            let mut stream = reads.incident_at(scope, &ids, incoming, &[], at);
-            while let Some(edge) = stream.next().await {
-                let edge = edge?;
-                if edge.label() == CONTAINS {
-                    continue;
-                }
-                let (inner, other) = if incoming {
-                    (&edge.to, &edge.from)
-                } else {
-                    (&edge.from, &edge.to)
-                };
-                let other_walked = walk.owner.contains_key(other);
-                // An edge between two walked nodes was met on the way out.
-                if incoming && other_walked {
-                    continue;
-                }
-                if read >= max {
-                    uses.unread = true;
-                    break;
-                }
-                read += 1;
-                if other_walked {
-                    uses.inside.push(edge);
-                } else {
-                    let (inner, other) = (inner.clone(), other.clone());
-                    uses.far.push((inner, other, edge));
-                }
+        let mut seen: HashSet<(NodeId, NodeId, String)> = HashSet::new();
+        let mut out = reads.incident_at(scope, &ids, false, labels, at);
+        let mut into = reads.incident_at(scope, &ids, true, labels, at);
+        let out_share = max / 2;
+        let mut out_read = 0;
+        let out_whole = take(&mut out, out_share, |edge| {
+            out_read += 1;
+            edges.sort(edge, false, walk, &mut seen);
+        })
+        .await?;
+        let in_budget = max - out_share + if out_whole { out_share - out_read } else { 0 };
+        let mut in_read = 0;
+        let in_whole = take(&mut into, in_budget, |edge| {
+            in_read += 1;
+            edges.sort(edge, true, walk, &mut seen);
+        })
+        .await?;
+        drop(into);
+        let out_whole = if !out_whole && in_whole && in_read < in_budget {
+            take(&mut out, in_budget - in_read, |edge| {
+                edges.sort(edge, false, walk, &mut seen);
+            })
+            .await?
+        } else {
+            out_whole
+        };
+        edges.out_unread = !out_whole;
+        edges.in_unread = !in_whole;
+        Ok(edges)
+    }
+
+    /// Files one edge read out of (or, when `incoming`, into) the walked
+    /// nodes. An edge between two walked nodes is met from both ends and kept
+    /// once.
+    fn sort(
+        &mut self,
+        edge: Edge,
+        incoming: bool,
+        walk: &Walk,
+        seen: &mut HashSet<(NodeId, NodeId, String)>,
+    ) {
+        let (inner, other) = if incoming {
+            (&edge.to, &edge.from)
+        } else {
+            (&edge.from, &edge.to)
+        };
+        if walk.owner.contains_key(other) {
+            let key = (edge.from.clone(), edge.to.clone(), edge.label().to_owned());
+            if seen.insert(key) {
+                self.inside.push(edge);
             }
-            if uses.unread {
-                break;
-            }
+        } else {
+            let (inner, other) = (inner.clone(), other.clone());
+            self.far.push((inner, other, edge));
         }
-        Ok(uses)
     }
 }
 
@@ -687,6 +951,7 @@ mod tests {
         BoardBounds {
             max_descendants: NonZeroU32::new(1_000).unwrap(),
             max_edges: NonZeroU32::new(1_000).unwrap(),
+            max_related: NonZeroU32::new(1_000).unwrap(),
             max_per_column: NonZeroU32::new(100).unwrap(),
         }
     }
@@ -822,11 +1087,10 @@ mod tests {
             .await
             .expect("board")
             .expect("present");
-        assert_eq!(names(&cut.contents), vec![("a/one.rs", 0)]);
-        assert_eq!(
-            cut.left_out.descendants, 2,
-            "a/two.rs and a/one.rs/run were kept out"
-        );
+        assert!(cut.left_out.descendants_unread);
+        assert_eq!(cut.contents_level, ContentsLevel::Folders);
+        assert_eq!(cut.chips.len(), 1, "the one child read sits in folder a");
+        assert_eq!(cut.chips[0].members, vec![id("a/one.rs")]);
 
         let one_edge = BoardBounds {
             max_edges: NonZeroU32::new(1).unwrap(),
@@ -836,7 +1100,252 @@ mod tests {
             .await
             .expect("board")
             .expect("present");
-        assert!(cut.left_out.edges_unread);
+        assert!(cut.left_out.uses_unread || cut.left_out.used_by_unread);
+    }
+
+    /// Every file hangs from the root, as in a Rust artifact. A board of the
+    /// root stops each read at its bound, says so, and offers the folders of
+    /// the children it read.
+    #[tokio::test]
+    async fn a_root_of_2000_files_reads_no_row_past_its_bounds() {
+        let mut nodes = vec![node("root", "container.artifact", None)];
+        let mut edges = Vec::new();
+        for n in 0..2_000 {
+            let file = format!("src/f{n:04}.rs");
+            nodes.push(node(&file, "file.Source", Some(&file)));
+            edges.push(contains("root", &file));
+            if n > 0 {
+                edges.push(uses(&file, &format!("src/f{:04}.rs", n - 1), "imports"));
+                edges.push(uses(&file, &format!("src/f{:04}.rs", n - 1), "cites"));
+            }
+        }
+        let spy = RowSpy {
+            inner: store(nodes, edges).await,
+            node_rows: AtomicUsize::new(0),
+            edge_rows: AtomicUsize::new(0),
+        };
+        let (walk, uses_rows, related_rows) = (100, 50, 20);
+        let bounds = BoardBounds {
+            max_descendants: NonZeroU32::new(walk).unwrap(),
+            max_edges: NonZeroU32::new(uses_rows).unwrap(),
+            max_related: NonZeroU32::new(related_rows).unwrap(),
+            max_per_column: NonZeroU32::new(10).unwrap(),
+        };
+        let board = board(&spy, &scope(), at(), &id("root"), &bounds)
+            .await
+            .expect("board")
+            .expect("present");
+
+        let far_ends = (uses_rows + related_rows) as usize;
+        let edge_rows = spy.edge_rows.load(Ordering::SeqCst);
+        // The walk, both edge reads, and one parent row per far end climbed.
+        let edge_bound = (walk + uses_rows + related_rows) as usize + far_ends;
+        assert!(
+            edge_rows <= edge_bound,
+            "{edge_rows} edge rows read, bound {edge_bound}"
+        );
+        let node_rows = spy.node_rows.load(Ordering::SeqCst);
+        let node_bound = 1 + walk as usize + 2 * far_ends;
+        assert!(
+            node_rows <= node_bound,
+            "{node_rows} node rows read, bound {node_bound}"
+        );
+
+        assert!(board.left_out.descendants_unread);
+        assert_eq!(board.contents_level, ContentsLevel::Folders);
+        assert_eq!(board.chips.len(), 1, "the one folder of the files read");
+        assert_eq!(board.chips[0].folder, "src");
+        assert_eq!(board.chips[0].files, walk as usize, "a lower bound");
+        assert!(board.contents.is_empty());
+    }
+
+    /// A node that uses many others still reads its users: each direction
+    /// gets half the budget.
+    #[tokio::test]
+    async fn the_edge_budget_is_shared_between_the_two_directions() {
+        let mut nodes = vec![node("busy", "code.Function", None)];
+        let mut edges = Vec::new();
+        for n in 0..10 {
+            let callee = format!("callee{n}");
+            nodes.push(node(&callee, "code.Function", None));
+            edges.push(uses("busy", &callee, "calls"));
+        }
+        for n in 0..3 {
+            let caller = format!("caller{n}");
+            nodes.push(node(&caller, "code.Function", None));
+            edges.push(uses(&caller, "busy", "calls"));
+        }
+        let storage = store(nodes, edges).await;
+        let budget = |max_edges: u32| BoardBounds {
+            max_edges: NonZeroU32::new(max_edges).unwrap(),
+            ..wide()
+        };
+
+        let half = board(&storage, &scope(), at(), &id("busy"), &budget(4))
+            .await
+            .expect("board")
+            .expect("present");
+        assert_eq!((half.uses.len(), half.used_by.len()), (2, 2));
+        assert!(half.left_out.uses_unread && half.left_out.used_by_unread);
+
+        // The three users leave five of the eight unused: they go to the uses.
+        let shared = board(&storage, &scope(), at(), &id("busy"), &budget(8))
+            .await
+            .expect("board")
+            .expect("present");
+        assert_eq!((shared.uses.len(), shared.used_by.len()), (5, 3));
+        assert!(shared.left_out.uses_unread);
+        assert!(!shared.left_out.used_by_unread);
+
+        let whole = board(&storage, &scope(), at(), &id("busy"), &budget(14))
+            .await
+            .expect("board")
+            .expect("present");
+        assert_eq!((whole.uses.len(), whole.used_by.len()), (10, 3));
+        assert!(!whole.left_out.uses_unread && !whole.left_out.used_by_unread);
+    }
+
+    /// A use of an ancestor of the focus is drawn to the breadcrumb and
+    /// counted there, not shown again in a column.
+    #[tokio::test]
+    async fn an_ancestor_is_drawn_in_the_breadcrumb_not_shown_twice() {
+        let (nodes, mut edges) = three_packages();
+        edges.push(uses("a/one.rs/run", "root", "references"));
+        let storage = store(nodes.clone(), edges).await;
+        let board = board(&storage, &scope(), at(), &id("a"), &wide())
+            .await
+            .expect("board")
+            .expect("present");
+        assert_eq!(names(&board.uses), vec![("c", 1)]);
+        assert_eq!(names(&board.breadcrumb), vec![("root", 1)]);
+        assert!(
+            lines(&board, &nodes).contains(&(
+                "a/one.rs".into(),
+                "root".into(),
+                vec!["references".into()],
+                1
+            )),
+            "{:?}",
+            board.edges
+        );
+    }
+
+    /// Each label that is no use is shown apart, with its verb and the
+    /// direction it is stored in; none fills a use column.
+    #[tokio::test]
+    async fn a_label_that_is_no_use_is_shown_apart_with_its_direction() {
+        let (mut nodes, mut edges) = three_packages();
+        nodes.push(node("b/marker", "marker.EarlyReturn", Some("b/one.rs")));
+        edges.push(contains("b/one.rs", "b/marker"));
+        edges.push(uses("b/marker", "a/one.rs/run", ANNOTATES_VERB));
+        edges.push(uses("a/one.rs/run", "c/one.rs/run", "cites"));
+        edges.push(uses("a/one.rs/run", "b/one.rs/run", "renamed-to"));
+        edges.push(uses("c/one.rs/run", "a/one.rs/run", "analogous-to"));
+        edges.push(uses("a/one.rs/run", "a/two.rs/run", "cites"));
+        let storage = store(nodes.clone(), edges).await;
+        let board = board(&storage, &scope(), at(), &id("a"), &wide())
+            .await
+            .expect("board")
+            .expect("present");
+
+        assert_eq!(
+            names(&board.used_by),
+            vec![("b", 2)],
+            "the calls and the import"
+        );
+        assert_eq!(names(&board.uses), vec![("c", 1)], "the call only");
+        let related: Vec<(&str, &str, bool, usize)> = board
+            .related
+            .iter()
+            .map(|r| {
+                (
+                    r.item.name.as_str(),
+                    r.label.as_str(),
+                    r.outgoing,
+                    r.item.edges,
+                )
+            })
+            .collect();
+        assert_eq!(
+            related,
+            vec![
+                ("b", "annotates", false, 1),
+                ("b", "renamed-to", true, 1),
+                ("c", "analogous-to", false, 1),
+                ("c", "cites", true, 1),
+            ]
+        );
+        let related_lines: Vec<_> = board.edges.iter().filter(|e| e.related).collect();
+        assert!(
+            related_lines.iter().any(|e| e.from == id("a/one.rs")
+                && e.to == id("a/two.rs")
+                && e.labels == ["cites"]),
+            "a relation inside the node is a line between its children: {related_lines:?}"
+        );
+        assert!(
+            board.edges.iter().filter(|e| !e.related).all(|e| e
+                .labels
+                .iter()
+                .all(|l| DEPENDENCY_VERBS.contains(&l.as_str()))),
+            "no use line carries a relation"
+        );
+    }
+
+    /// Every label the shipped weights name is containment, a use or a
+    /// relation, so none is dropped unread.
+    #[test]
+    fn every_shipped_label_is_containment_a_use_or_a_relation() {
+        use crate::analytics::EdgeKindWeights;
+        let weights = EdgeKindWeights::shipped().expect("the shipped weights");
+        let shipped: BTreeSet<&str> = weights.as_map().keys().map(String::as_str).collect();
+        let mut classified: BTreeSet<&str> = BTreeSet::from([CONTAINS]);
+        classified.extend(DEPENDENCY_VERBS);
+        classified.extend(RELATED_LABELS);
+        assert_eq!(
+            classified.len(),
+            1 + DEPENDENCY_VERBS.len() + RELATED_LABELS.len()
+        );
+        assert_eq!(shipped, classified);
+    }
+
+    /// A use into another artifact, and a concept relation into the corpus,
+    /// are external, named by their scope, and never missing.
+    #[tokio::test]
+    async fn an_edge_into_another_scope_is_external_and_never_missing() {
+        let (nodes, mut edges) = three_packages();
+        let other = ArtifactRef::new("github.com/other/lib", "main").unwrap();
+        let mut call = uses("a/one.rs/run", "a/one.rs/run", "calls");
+        call.to = NodeIdBuilder::new(&other).segment("src/lib.rs/run").build();
+        let mut expresses = uses("a/one.rs/run", "a/one.rs/run", "expresses");
+        expresses.to = NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment("sense")
+            .build();
+        edges.extend([call, expresses]);
+        let storage = store(nodes, edges).await;
+        let board = board(&storage, &scope(), at(), &id("a"), &wide())
+            .await
+            .expect("board")
+            .expect("present");
+
+        assert_eq!(board.left_out.missing, 0);
+        let external: Vec<(&str, Option<&str>)> = board
+            .uses
+            .iter()
+            .map(|i| (i.name.as_str(), i.external.as_deref()))
+            .collect();
+        assert_eq!(
+            external,
+            vec![
+                ("c", None),
+                ("src/lib.rs/run", Some("github.com/other/lib@main"))
+            ]
+        );
+        assert_eq!(board.related.len(), 1);
+        assert_eq!(board.related[0].label, "expresses");
+        assert_eq!(
+            board.related[0].item.external.as_deref(),
+            Some("__corpus__@concepts")
+        );
     }
 
     #[tokio::test]

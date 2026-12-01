@@ -39,8 +39,9 @@ pub struct FilePlace {
 pub struct FolderChip {
     /// The folder, repo-relative; empty for the repository root.
     pub folder: String,
-    /// Distinct files in the folder among the nodes asked about. Always more
-    /// than [`FOLDER_CHIP_THRESHOLD`].
+    /// Distinct files in the folder among the nodes asked about. More than
+    /// [`FOLDER_CHIP_THRESHOLD`], except in [`folder_level`], which makes a
+    /// chip of every folder.
     pub files: usize,
     /// Every node asked about that sits in the folder, in the order asked.
     pub members: Vec<NodeId>,
@@ -104,6 +105,11 @@ pub async fn folder_groups(
 /// distinct files, by folder, each with its members in the order given.
 #[must_use]
 pub fn chips(places: &[FilePlace]) -> Vec<FolderChip> {
+    grouped(places, FOLDER_CHIP_THRESHOLD)
+}
+
+/// The folders among `places` that hold more than `over` distinct files.
+fn grouped(places: &[FilePlace], over: usize) -> Vec<FolderChip> {
     let mut by_folder: BTreeMap<&str, (BTreeSet<&str>, Vec<NodeId>)> = BTreeMap::new();
     for place in places {
         let (files, members) = by_folder.entry(place.folder.as_str()).or_default();
@@ -112,13 +118,21 @@ pub fn chips(places: &[FilePlace]) -> Vec<FolderChip> {
     }
     by_folder
         .into_iter()
-        .filter(|(_, (files, _))| files.len() > FOLDER_CHIP_THRESHOLD)
+        .filter(|(_, (files, _))| files.len() > over)
         .map(|(folder, (files, members))| FolderChip {
             folder: folder.to_owned(),
             files: files.len(),
             members,
         })
         .collect()
+}
+
+/// Every folder among `places` as one chip, whatever its file count, by
+/// folder, each with its members in the order given: the view a board offers
+/// when it could not read every child, so no folder's share is shown as all.
+#[must_use]
+pub fn folder_level(places: &[FilePlace]) -> Vec<FolderChip> {
+    grouped(places, 0)
 }
 
 /// The folder part of a repo-relative path; empty for a file at the root.
@@ -249,6 +263,17 @@ mod tests {
                 folder: folder.to_owned(),
             })
             .collect()
+    }
+
+    #[test]
+    fn the_folder_level_makes_a_chip_of_every_folder() {
+        let mut few = places("src", 2);
+        few.extend(places("lib", 1));
+        let level = folder_level(&few);
+        let folders: Vec<(&str, usize)> =
+            level.iter().map(|c| (c.folder.as_str(), c.files)).collect();
+        assert_eq!(folders, vec![("lib", 1), ("src", 2)]);
+        assert!(chips(&few).is_empty());
     }
 
     #[test]

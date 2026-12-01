@@ -6,11 +6,13 @@
 //! ([`community_projection()`]) and the topological detection run over it
 //! ([`communities()`]).
 //!
-//! Each submodule is a thin function over
-//! [`hylla_storage::Storage`]'s already-cursor-drained `nodes`/`edges`
-//! streams — no separate analytics index, cache, or graph-database
-//! round-trip beyond what `Storage` already exposes, consistent with this
-//! crate's "thin projection" design documented at the crate root.
+//! The board reads ([`board()`], [`folder_groups`]) read named ids only: the
+//! rows of a list of ids, or the edges incident to them, at one pin. Every
+//! other submodule is a thin function over [`hylla_storage::Storage`]'s
+//! cursor-drained `nodes`/`edges` streams. None keeps a separate analytics
+//! index, cache, or graph-database round-trip beyond what `Storage` already
+//! exposes, consistent with this crate's "thin projection" design documented
+//! at the crate root.
 
 pub mod board;
 pub mod communities;
@@ -23,7 +25,10 @@ pub mod neighbourhood;
 pub mod shortest_path;
 pub mod stats;
 
-pub use board::{Board, BoardBounds, BoardEdge, BoardItem, BoardReads, LeftOut, board};
+pub use board::{
+    Board, BoardBounds, BoardEdge, BoardItem, BoardReads, ContentsLevel, LeftOut, RELATED_LABELS,
+    RelatedItem, board,
+};
 pub use communities::{Communities, Community, communities};
 pub use community_projection::{
     CommunityError, CommunityProjection, DroppedRows, EdgeKindWeights, WeightedEdge,
@@ -31,7 +36,7 @@ pub use community_projection::{
 };
 pub use concept_group::{ConceptGroup, get_concept_group, get_concept_group_bounded};
 pub use folders::{
-    FOLDER_CHIP_THRESHOLD, FilePlace, FolderChip, FolderGroups, chips, folder_groups,
+    FOLDER_CHIP_THRESHOLD, FilePlace, FolderChip, FolderGroups, chips, folder_groups, folder_level,
 };
 pub use god_nodes::{GodNodesResult, KindFilter, NodeRank, god_nodes, is_behavior_carrier};
 pub use neighbourhood::{
