@@ -148,13 +148,9 @@ pub enum Refusal {
     )]
     NotHosted { head: String, reason: String },
     #[error(
-        "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands: if that run's gate is green, merge it by hand with gh pr merge {number} --merge --match-head-commit {head}, then run lane land --hosted again, which finds it landed and syncs the lanes; to test the lane's head on the newest main instead, run lane land --hosted --push-head."
+        "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands; the tool does not land it while that reason holds; to test the lane's head on the newest main, run lane land --hosted --push-head."
     )]
-    PushedHeadBaseMoved {
-        head: String,
-        number: u64,
-        reason: String,
-    },
+    PushedHeadBaseMoved { head: String, reason: String },
     #[error(
         "the pushed head {head} is refused by the hosted proof ({reason}); nothing was pushed: do what the reason names, or push the lane's head and judge it with lane land --hosted --push-head."
     )]
@@ -386,7 +382,6 @@ mod tests {
             },
             Refusal::PushedHeadBaseMoved {
                 head: "h".into(),
-                number: 1,
                 reason: "r".into(),
             },
             Refusal::PushedHeadNotHosted {

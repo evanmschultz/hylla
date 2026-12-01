@@ -204,7 +204,7 @@ pub fn run(
                     Ok(()) => break 'picked (r, (number, pr)),
                     Err(Error::Refused(Refusal::NotHosted { reason, .. })) => (
                         format!("the pushed head {r} has no passing hosted gate ({reason})"),
-                        pushed_refusal(&r, number, reason),
+                        pushed_refusal(&r, reason),
                     ),
                     Err(e) => return Err(e),
                 },
@@ -276,12 +276,11 @@ pub fn run(
 }
 
 /// The refusal for a pushed head R whose hosted proof refused with `reason`. Only a base that
-/// moved by code leaves R's own gate unread, so only then does it advise a merge by hand.
-fn pushed_refusal(r: &str, number: u64, reason: String) -> Refusal {
+/// moved by code leaves R's own gate unread, so only then does it name the base-moved refusal.
+fn pushed_refusal(r: &str, reason: String) -> Refusal {
     if reason.starts_with(BASE_MOVED_REASON) {
         Refusal::PushedHeadBaseMoved {
             head: r.to_owned(),
-            number,
             reason,
         }
     } else {

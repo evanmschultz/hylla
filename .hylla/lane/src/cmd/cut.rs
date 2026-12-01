@@ -111,10 +111,10 @@ fn switch_slot(lane: &Lane, branch: &str, base: &str) -> Result<()> {
     refuse_open(lane)?;
     if let Some(old) = &lane.branch {
         // After a landing the lane's head may add merges of main to what landed; those hold no
-        // unlanded work.
+        // unlanded work. The line only reports: a failed merge-tree check reads as not clean.
         let state = if git.is_ancestor("HEAD", base)? {
             "is in"
-        } else if only_clean_merges(&git, "HEAD", base)? {
+        } else if only_clean_merges(&git, "HEAD", base).unwrap_or(false) {
             "adds only clean merges of"
         } else {
             "keeps commits not in"

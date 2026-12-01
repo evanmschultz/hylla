@@ -1309,7 +1309,7 @@ fn moved(r: &str) -> String {
 
 #[test]
 fn a_refused_pushed_head_refuses_and_pushes_nothing_so_its_hosted_run_stands() {
-    // Only a moved base leaves R's own gate unread, so only it gets the advice to merge by hand.
+    // Only a moved base leaves R's own gate unread, so only it gets the base-moved sentence.
     for case in ["moved base", "failed gate"] {
         let l = Land::new();
         let r = l.head.clone();
@@ -1322,7 +1322,7 @@ fn a_refused_pushed_head_refuses_and_pushes_nothing_so_its_hosted_run_stands() {
         let out = l.land(&["--as", "orch", "--hosted"]);
         let want = match case {
             "moved base" => format!(
-                "the pushed head {r} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands: if that run's gate is green, merge it by hand with gh pr merge 1 --merge --match-head-commit {r}, then run lane land --hosted again, which finds it landed and syncs the lanes; to test the lane's head on the newest main instead, run lane land --hosted --push-head."
+                "the pushed head {r} is refused by the hosted proof ({reason}); nothing was pushed, so its hosted run stands; the tool does not land it while that reason holds; to test the lane's head on the newest main, run lane land --hosted --push-head."
             ),
             _ => format!(
                 "the pushed head {r} is refused by the hosted proof ({reason}); nothing was pushed: do what the reason names, or push the lane's head and judge it with lane land --hosted --push-head."

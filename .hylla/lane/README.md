@@ -193,12 +193,12 @@ Nobody commits on `main` or in the main checkout.
   77, since a push would start a new hosted run and cancel R's. When the reason starts
   `origin/main moved from the commit's base`, gate-proof refused before it read GitHub, so R's
   own `gate` check may be green, and the sentence is: `the pushed head R is refused by the
-  hosted proof (<reason>); nothing was pushed, so its hosted run stands: if that run's gate is
-  green, merge it by hand with gh pr merge N --merge --match-head-commit R, then run lane land
-  --hosted again, which finds it landed and syncs the lanes; to test the lane's head on the
-  newest main instead, run lane land --hosted --push-head.` The second run picks R again, finds
-  it in `origin/main` and does step 7, the sync and the rules install. Any other reason is
-  GitHub's verdict on R itself (a failed, skipped or cancelled gate) and gets no advice to merge:
+  hosted proof (<reason>); nothing was pushed, so its hosted run stands; the tool does not land
+  it while that reason holds; to test the lane's head on the newest main, run lane land --hosted
+  --push-head.` When a pull request of the lane was merged outside the tool, running
+  `lane land --hosted` again finds its head landed, pushes and merges nothing, and does step 7,
+  the sync of the other lanes and the rules install. Any other reason is
+  GitHub's verdict on R itself (a failed, skipped or cancelled gate) and names no base move:
   `the pushed head R is refused by the hosted proof (<reason>); nothing was pushed: do what the
   reason names, or push the lane's head and judge it with lane land --hosted --push-head.` A
   closed, not merged, pull request for R refuses the same way: `pull request #N for the pushed
