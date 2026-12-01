@@ -20,15 +20,21 @@
 //! world B lacked it before its commit.
 //!
 //! The fixture is Rust on the real rust-analyzer: Rust has every pass. The
-//! test needs `rust-analyzer` and `cargo` on the path.
+//! test needs `rust-analyzer` and `cargo` on the path. Both worlds lease the
+//! server from one pool that keeps it warm, as a host does: world B asks the
+//! server world A has just loaded at the same commit, so each commit starts at
+//! most one server, and only when the pool would restart it for a host too.
+//! The server loads no standard library ([`lean_rust_analyzer`]).
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
 use futures::TryStreamExt;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
+use hylla_ingest::LspSessionPool;
 use hylla_ingest::ask_again::FilteredPass;
 use hylla_ingest::lsp::implements::LSP_IMPLEMENTS_PROVENANCE;
 use hylla_ingest::pipeline::IngestPipeline;
@@ -738,20 +744,23 @@ struct World {
     storage: SqliteStorage,
     pipeline: IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore>,
     _blobs: TempDir,
-    _workspace: TempDir,
 }
 
 impl World {
-    async fn new(name: &'static str, every_pass_in_full: bool) -> Self {
+    async fn new(
+        name: &'static str,
+        every_pass_in_full: bool,
+        servers: &Arc<LspSessionPool>,
+        workspace: &TempDir,
+    ) -> Self {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(testing::dimension())
             .expect("configure embedding dimension before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         let blobs = TempDir::new().expect("blob tempdir");
-        let workspace = TempDir::new().expect("workspace tempdir");
-        let servers = testing::rust_analyzer()
-            .in_workspace_root(utf8(&workspace))
+        let language_servers = lean_rust_analyzer()
+            .in_workspace_root(utf8(workspace))
             .with_session_bounds(hylla_ingest::SessionBounds {
                 initialize_timeout: Duration::from_secs(60),
                 call_timeout: Duration::from_secs(10),
@@ -766,11 +775,10 @@ impl World {
                 exit_poll: Duration::from_millis(20),
                 ..Default::default()
             })
-            // Cold: each ingest starts its own server and closes it, so the two
-            // worlds' servers never run side by side.
+            // Warm, as a host keeps them: one server between ingests.
             .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
-                idle_timeout: Duration::ZERO,
-                max_idle: 0,
+                idle_timeout: Duration::from_secs(600),
+                max_idle: 1,
                 query_parallelism: std::num::NonZeroUsize::MIN,
                 query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
             });
@@ -781,7 +789,8 @@ impl World {
         )
         .with_content_embedding(testing::content_embedding_runtime())
         .with_embedding_units(testing::shipped_embedding_units())
-        .with_language_servers(servers);
+        .with_language_servers(language_servers)
+        .with_session_pool(Arc::clone(servers));
         let pipeline = if every_pass_in_full {
             pipeline.with_every_pass_in_full()
         } else {
@@ -792,7 +801,6 @@ impl World {
             storage,
             pipeline,
             _blobs: blobs,
-            _workspace: workspace,
         }
     }
 
@@ -839,6 +847,29 @@ impl World {
             edges,
         }
     }
+}
+
+/// The shipped rust-analyzer declaration, loading no standard library, build
+/// scripts or proc macros: the fixture uses none of them, and loading them is
+/// most of what a cold server costs. Every pass and the readiness signal stay
+/// as shipped.
+fn lean_rust_analyzer() -> hylla_ingest::LanguageServers {
+    let shipped = testing::rust_analyzer();
+    let mut candidates = shipped
+        .candidates("rust")
+        .expect("rust ships a server")
+        .to_vec();
+    for candidate in &mut candidates {
+        let options = candidate
+            .initialization_options
+            .get_or_insert_with(|| serde_json::json!({}));
+        options["cargo"]["sysroot"] = serde_json::Value::Null;
+        options["cargo"]["buildScripts"]["enable"] = serde_json::Value::Bool(false);
+        options["procMacro"]["enable"] = serde_json::Value::Bool(false);
+    }
+    hylla_ingest::LanguageServers::new([("rust".to_owned(), candidates)])
+        .with_root_markers([("rust".to_owned(), shipped.root_markers("rust").to_vec())])
+        .with_language_requirements(testing::serverless_requirements())
 }
 
 fn utf8(dir: &TempDir) -> Utf8PathBuf {
@@ -1012,8 +1043,10 @@ async fn reingest_with_the_filter_matches_one_without() {
     let repo_dir = TempDir::new().expect("repo tempdir");
     let repo = GitRepo::init(repo_dir.path());
     let root = utf8(&repo_dir);
-    let filtered = World::new("A", false).await;
-    let full = World::new("B", true).await;
+    let workspace = TempDir::new().expect("workspace tempdir");
+    let servers = LspSessionPool::new();
+    let filtered = World::new("A", false, &servers, &workspace).await;
+    let full = World::new("B", true, &servers, &workspace).await;
     assert!(
         !filtered.pipeline.runs_every_pass_in_full() && full.pipeline.runs_every_pass_in_full(),
         "world B alone runs every pass in full"

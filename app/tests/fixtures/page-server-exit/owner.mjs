@@ -2,30 +2,38 @@ import { spawn } from "node:child_process";
 import { supervise } from "../../page-server.mjs";
 
 const [mode, failureFile] = process.argv.slice(2);
-let interrupted = false;
-let timer;
-const interruption = new Promise((resolve, reject) => {
-  timer = setTimeout(() => reject(new Error("owned interrupt not received")), 1_000);
-  if (mode !== "graceful-int") {
-    process.once("SIGINT", () => {
-      interrupted = true;
-      console.log("OWNED_RUNNER_INTERRUPTED");
-      resolve();
-    });
+
+/** The line a graceful child prints once it runs, so this process can stop itself. */
+const RUNNING = "PAGE_SERVER_CHILD_RUNNING";
+
+/**
+ * Starts the child and watches its stdout. Graceful modes stop the supervisor
+ * the way a runner's teardown does: this process, which holds the child and
+ * runs the supervisor, signals itself once the child runs.
+ */
+function spawnChild(...how) {
+  const child = spawn(...how);
+  if (mode === "error-then-exit") {
+    // Node reports a child's failure and its exit as separate events, and a child
+    // can give both; this real child gets a real `error` ahead of its real exit.
+    setImmediate(() => child.emit("error", new Error("first cause")));
   }
-});
+  if (mode === "graceful" || mode === "graceful-int") {
+    let seen = "";
+    const onData = (chunk) => {
+      seen += chunk;
+      if (!seen.includes(RUNNING)) return;
+      child.stdout.off("data", onData);
+      process.kill(process.pid, mode === "graceful" ? "SIGTERM" : "SIGINT");
+    };
+    child.stdout.on("data", onData);
+  }
+  return child;
+}
+
 const result = await supervise({
   command: mode === "spawn-error" ? "/hylla-owned-missing-node" : process.execPath,
-  // Node reports a child's failure and its exit as separate events, and a child
-  // can give both; this real child gets a real `error` ahead of its real exit.
-  spawnChild:
-    mode === "error-then-exit"
-      ? (...how) => {
-          const child = spawn(...how);
-          setImmediate(() => child.emit("error", new Error("first cause")));
-          return child;
-        }
-      : undefined,
+  spawnChild,
   args: [
     ...(mode === "flag" ? ["--no-turbo-fast-api-calls"] : []),
     "-e",
@@ -34,7 +42,7 @@ const result = await supervise({
       : mode === "error-then-exit"
         ? "setTimeout(() => process.exit(23), 100)"
         : mode === "graceful" || mode === "graceful-int"
-          ? `process.kill(process.ppid, "${mode === "graceful" ? "SIGTERM" : "SIGINT"}"); setTimeout(() => process.exit(91), 1000)`
+          ? `console.log(${JSON.stringify(RUNNING)}); setTimeout(() => process.exit(91), 1000)`
           : mode === "diagnostics"
             ? 'process.stderr.write("PREFIX\\nabort: split "); setTimeout(() => process.stderr.write("cause\\n" + "x".repeat(20000) + "FINAL_MARKER\\n", () => process.exit(23)), 10)'
             : mode === "first-cause"
@@ -43,24 +51,10 @@ const result = await supervise({
                 ? 'process.stderr.write("FATAL ERROR: Reached heap limit\\n", () => process.exit(23))'
                 : "process.exit(23)",
   ],
-  // No real process: a number no process can hold, then a value `kill` refuses.
-  ownerPid:
-    mode === "owner-gone"
-      ? 2147483646
-      : mode === "owner-unreachable"
-        ? "not a pid"
-        : process.pid,
   failureFile,
 });
-try {
-  if (!["graceful", "graceful-int", "owner-gone", "owner-unreachable"].includes(mode))
-    await interruption;
-} finally {
-  clearTimeout(timer);
-}
 console.log(JSON.stringify({
   result,
-  interrupted,
   sigtermListeners: process.listenerCount("SIGTERM"),
   sigintListeners: process.listenerCount("SIGINT"),
 }));

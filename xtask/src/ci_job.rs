@@ -692,6 +692,11 @@ fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
 /// verdict. vitest refuses a shard count above the file count, so a shard can never run nothing.
 /// The gate's checkout takes every core; any other keeps the config's cap
 /// ([`gate_checkout::vitest_workers_env`]).
+///
+/// The app's real-programs run ([`gate_map::REAL_PROGRAMS_PROJECT`]) comes last, on the first
+/// shard, when the map selects it or nothing narrows the job: its specs start real programs, so
+/// they run alone, on the one worker their project sets, never beside the unit run's workers. A
+/// test of it that times out is rerun alone like any other.
 fn frontend_unit_steps(
     root: &Path,
     shard: Option<(u32, u32)>,
@@ -722,8 +727,17 @@ fn frontend_unit_steps(
         }
         Some(reported(in_dir(step, dir), reruns::Reported::Vitest))
     });
+    let real_programs = (first && mapped.is_none_or(|m| m.real_programs)).then(|| {
+        let app = root.join("app");
+        let args = gate_map::vitest_real_programs_args();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let step = cmd(root, app.join("node_modules/.bin/vitest"), &args);
+        let step = with_env(step, gate_map::REAL_PROGRAMS_ENV, "1");
+        reported(in_dir(step, app), reruns::Reported::Vitest)
+    });
     std::iter::once(task("vitest projects", vitest_projects_check))
         .chain(vitest)
+        .chain(real_programs)
         .map(independent)
         .collect()
 }
@@ -1445,6 +1459,8 @@ struct Mapped<'a> {
     e2e: &'a gate_map::E2eSpecs,
     app: &'a gate_map::Vitest,
     mobile: &'a gate_map::Vitest,
+    /// [`gate_map::Plan::real_programs`]: whether the app's real-programs run runs.
+    real_programs: bool,
     /// [`gate_map::reaches_workspace_builds`]: false drops [`WORKSPACE_CLIPPY`] and
     /// [`WORKSPACE_DOC`] from `lint`, as [`LINT_NO_CLIPPY`] does.
     workspace_builds: bool,
@@ -1483,6 +1499,7 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
         e2e: &plan.e2e,
         app: &plan.app,
         mobile: &plan.mobile,
+        real_programs: plan.real_programs,
         workspace_builds: gate_map::reaches_workspace_builds(plan),
         secret_guard_inputs: secret_guard_inputs_changed(plan),
         hook_suites_inputs: hook_suites_inputs_changed(plan),
@@ -6722,7 +6739,8 @@ pub(crate) mod tests {
 
     /// The gate's checkout runs every vitest project on every core through the environment;
     /// any other keeps the config's cap, whatever the shard. No run passes `--maxWorkers`: a
-    /// project's own config outranks it.
+    /// project's own config outranks it. The real-programs run takes no worker count at all: its
+    /// project runs on one worker.
     #[test]
     fn frontend_unit_takes_every_core_only_in_the_gate_checkout() {
         for gate in [true, false] {
@@ -6744,9 +6762,10 @@ pub(crate) mod tests {
                         .iter()
                         .find(|(k, _)| *k == gate_checkout::VITEST_WORKERS_ENV)
                         .map(|(k, v)| (*k, v.as_str()));
+                    let alone = env.iter().any(|(k, _)| *k == gate_map::REAL_PROGRAMS_ENV);
                     assert_eq!(
                         workers,
-                        gate.then_some((
+                        (gate && !alone).then_some((
                             gate_checkout::VITEST_WORKERS_ENV,
                             gate_checkout::VITEST_EVERY_CORE
                         )),
@@ -9432,9 +9451,20 @@ pub(crate) mod tests {
                 "{want}: {l:?}"
             );
         }
-        // Every vitest invocation, not the two named above.
+        // The app's real-programs run, once, alone in its project.
+        let alone = format!(
+            "{}=\"1\" {}",
+            gate_map::REAL_PROGRAMS_ENV,
+            root().join("app/node_modules/.bin/vitest").display()
+        );
+        let want = format!(
+            "{alone} {}",
+            gate_map::vitest_real_programs_args().join(" ")
+        );
+        assert_eq!(l.iter().filter(|s| **s == want).count(), 1, "{want}: {l:?}");
+        // Every vitest invocation, not the three named above.
         let runs: Vec<&String> = l.iter().filter(|s| s.contains("/vitest ")).collect();
-        assert_eq!(runs.len(), VITEST_PROJECTS.len(), "{l:?}");
+        assert_eq!(runs.len(), VITEST_PROJECTS.len() + 1, "{l:?}");
         assert!(runs.iter().all(|s| s.contains(&words)), "{l:?}");
     }
 
@@ -9493,7 +9523,8 @@ pub(crate) mod tests {
     #[test]
     fn every_frontend_unit_step_runs_whatever_a_sibling_reports() {
         let s = steps(job("frontend-unit").unwrap(), &root());
-        assert_eq!(s.len(), 1 + VITEST_PROJECTS.len());
+        // The project check, each project, then the app's real-programs run.
+        assert_eq!(s.len(), 1 + VITEST_PROJECTS.len() + 1);
         assert!(s.iter().all(|x| x.independent));
     }
 
@@ -9523,13 +9554,44 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// A Rust change's plan, with its vitest decisions set to `app` and `mobile`.
+    /// A Rust change's plan, with its vitest decisions set to `app` and `mobile`. As the map
+    /// does, the whole app suite holds the real-programs run.
     fn plan_with_vitest(app: gate_map::Vitest, mobile: gate_map::Vitest) -> gate_map::Plan {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
         let mut plan = gate_map::plan(&pkgs, &[".hylla/build-clean/src/lib.rs".to_owned()]);
+        plan.real_programs = app == gate_map::Vitest::Full;
         plan.app = app;
         plan.mobile = mobile;
         plan
+    }
+
+    /// The real-programs run's directory, arguments and environment.
+    fn real_programs_run(root: &Path) -> (PathBuf, Vec<String>) {
+        (root.join("app"), gate_map::vitest_real_programs_args())
+    }
+
+    /// A plan the map gave the real-programs run alone runs it alone, after no app suite, with
+    /// its variable and no worker count; a related plan without it runs no such step.
+    #[test]
+    fn changed_frontend_unit_runs_the_real_programs_run_only_when_the_plan_does() {
+        let root = root();
+        let mut plan = plan_with_vitest(gate_map::Vitest::None, gate_map::Vitest::None);
+        plan.real_programs = true;
+        let steps = changed_unit_steps(&plan);
+        assert_eq!(vitest_runs(&steps), [real_programs_run(&root)]);
+        let Action::Cmd { env, .. } = &steps.last().unwrap().action else {
+            panic!("the last step runs no command");
+        };
+        assert_eq!(env, &[(gate_map::REAL_PROGRAMS_ENV, "1".to_owned())]);
+        assert_eq!(steps.last().unwrap().report, Some(reruns::Reported::Vitest));
+
+        let files: BTreeSet<String> = ["app/src/App.tsx".to_owned()].into();
+        let related = plan_with_vitest(gate_map::Vitest::Related(files), gate_map::Vitest::None);
+        assert!(
+            !changed_unit_steps(&related)
+                .iter()
+                .any(|s| s.label.contains(gate_map::REAL_PROGRAMS_ENV))
+        );
     }
 
     /// `ci-job changed` runs a project the map leaves out not at all, and the other whole.
@@ -9603,6 +9665,7 @@ pub(crate) mod tests {
         let both: Vec<(PathBuf, Vec<String>)> = VITEST_PROJECTS
             .iter()
             .map(|p| (root.join(p), whole.clone()))
+            .chain([real_programs_run(&root)])
             .collect();
         let plain = steps(job(FRONTEND_UNIT).unwrap(), &root);
         assert_eq!(vitest_runs(&plain), both);
@@ -9642,14 +9705,18 @@ pub(crate) mod tests {
                 "shard {i}: {l:?}"
             );
             let runs = l.iter().filter(|s| s.contains("/vitest ")).count();
-            let want = if i == 1 { VITEST_PROJECTS.len() } else { 1 };
+            // The first shard runs every project and the real-programs run.
+            let want = if i == 1 { VITEST_PROJECTS.len() + 1 } else { 1 };
             assert_eq!(runs, want, "shard {i}: {l:?}");
             every.extend(l.into_iter().skip(1));
         }
         // Beside app's slices, the shards run exactly the unsharded job's other steps.
         let unsplit = |l: &[String]| -> Vec<String> {
             l.iter()
-                .filter(|s| !s.contains("app/node_modules/.bin/vitest "))
+                .filter(|s| {
+                    !s.contains("app/node_modules/.bin/vitest ")
+                        || s.contains(gate_map::REAL_PROGRAMS_ENV)
+                })
                 .cloned()
                 .collect()
         };

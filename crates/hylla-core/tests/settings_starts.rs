@@ -24,9 +24,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hylla_config::{DataDirs, PathProvenance, ResolvedPath};
 use hylla_core::{
-    AgentStarts, Launch, LaunchRequest, OneStart, PROMPT_FOLDER, PreviewParts, Reason, RecordJob,
-    Refusal, RemovalFailed, RunRecordJob, SaveRefused, SettingsStarts, StartRefused, TellUnheard,
-    Terminal, Undone, Unheard, Unstarted, launch_in_tab,
+    AgentStarts, Launch, LaunchRequest, OneStart, PROMPT_FOLDER, PreviewParts, Reason, Receipt,
+    RecordJob, Refusal, RemovalFailed, RunRecordJob, SaveRefused, SettingsStarts, StartRefused,
+    TellUnheard, Terminal, Undone, Unheard, Unstarted, launch_in_tab,
 };
 use hylla_runtime::core_host::{
     CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, LEAST_ROUND_GAP,
@@ -527,13 +527,16 @@ fn names(folder: &Path) -> Vec<OsString> {
 }
 
 /// A shell with its home in `folder`, so it reads and writes nothing outside the temporary folder.
+/// It is told the terminal type a launch tells its shell. On a dumb terminal the line editor
+/// scrolls a long line sideways with backspaces, which the typed proof does not take, so a line
+/// that reached the shell after its editor was up would end only at the bound.
 fn terminal(folder: &Path) -> Terminal {
     let folder = folder.to_str().expect("a utf-8 folder");
     Terminal {
         argv: vec!["/bin/sh".into()],
         env: vec![
             ("PS1".into(), "$ ".into()),
-            ("TERM".into(), "dumb".into()),
+            ("TERM".into(), "xterm-256color".into()),
             ("HOME".into(), folder.into()),
             ("HISTFILE".into(), "/dev/null".into()),
             ("PATH".into(), "/usr/bin:/bin".into()),
@@ -543,6 +546,21 @@ fn terminal(folder: &Path) -> Terminal {
         ring_bytes: 64 * 1024,
         name_max_chars: 64,
     }
+}
+
+/// The receipt of a launch that was typed. Any other end fails, with how long the launch took and
+/// what the tab's terminal showed: a shell that showed nothing was slow, and a terminal that
+/// showed the line in a way the typed proof does not take only ever ends at the bound.
+fn typed_receipt(launch: Launch, took: Duration, socket: &Path) -> Receipt {
+    let launch = match launch {
+        Launch::Typed(receipt) => return receipt,
+        other => other,
+    };
+    let shown = match Client::attach(socket, SESSION, CALL) {
+        Ok(client) => client.replay().escape_ascii().to_string(),
+        Err(e) => format!("(the tab could not be read: {e})"),
+    };
+    panic!("the launch was not typed after {took:?}: {launch:?}; the terminal showed: {shown}");
 }
 
 /// Runs the launch of `request` on a thread of its own, as a caller off the host's threads
@@ -673,11 +691,10 @@ fn a_launch_with_a_declared_name_saves_a_starting_record_with_the_name_and_the_s
     let starts = SettingsStarts::new(one, &request);
 
     let before = unix_seconds(SystemTime::now());
+    let at = Instant::now();
     let launch = launched(request, starts);
     let after = unix_seconds(SystemTime::now());
-    let Launch::Typed(receipt) = &launch else {
-        panic!("the launch was not typed: {launch:?}");
-    };
+    let receipt = typed_receipt(launch, at.elapsed(), &socket);
     assert_eq!(
         (receipt.name.as_str(), receipt.session.as_str()),
         (NAME, SESSION)
@@ -814,10 +831,9 @@ fn a_launch_with_no_declared_name_reports_the_drawn_name_as_saved() {
     let request = place.request(&store.type_id, None);
     let starts = store.starts(&exec, &request);
 
+    let at = Instant::now();
     let launch = launched(request, starts);
-    let Launch::Typed(receipt) = &launch else {
-        panic!("the launch was not typed: {launch:?}");
-    };
+    let receipt = typed_receipt(launch, at.elapsed(), &socket);
     assert!(
         receipt.name.starts_with(&format!("{TYPE_NAME}-")),
         "{receipt:?}"

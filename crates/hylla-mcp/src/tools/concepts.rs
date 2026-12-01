@@ -2324,6 +2324,8 @@ mod tests {
             from: None,
             to: None,
             snapshot: None,
+            version: None,
+            git: None,
         });
         let mut count = 0;
         while let Some(edge) = edges.next().await {
@@ -3271,7 +3273,7 @@ mod tests {
                 ..extract_ready_params(&artifact, "@LATEST")
             })
             .await
-            .expect("extract_ready unpinned (DL-257)");
+            .expect("extract_ready unpinned");
         assert_eq!(
             (unpinned.ready, unpinned.summary_frontier_remaining),
             (out.ready, out.summary_frontier_remaining),
@@ -3549,6 +3551,8 @@ mod tests {
             from: None,
             to: None,
             snapshot: None,
+            version: None,
+            git: None,
         });
         let mut seen = 0u64;
         while let Some(edge) = edges.next().await {
