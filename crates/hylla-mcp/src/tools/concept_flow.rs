@@ -15,8 +15,8 @@
 //! (verdict), so a duplicate costs one agent run and never a second write.
 
 use hylla_concept::handlers::{
-    JudgeRouteField, PairCard, ScopedPairError, SubmittedVerdict, VerdictDecision,
-    VerdictSubmission, VerdictSubmitError, extract_containers, land_recorded_verdicts,
+    ExtractFeedError, JudgeRouteField, PairCard, ScopedPairError, SubmittedVerdict,
+    VerdictDecision, VerdictSubmission, VerdictSubmitError, extract_feed, land_recorded_verdicts,
     pending_pairs, refine_concepts, submit_judge_verdict,
 };
 use hylla_concept::{ConceptSenseId, RefineOp};
@@ -442,7 +442,8 @@ impl HyllaServer {
                 params.version_range.as_deref(),
             )
             .await?;
-        let frontier = extract_containers(
+        let frontier = extract_feed(
+            &ServerConceptHost(self),
             self.storage(),
             self.eligibility()?,
             &bounded.artifact_ref,
@@ -780,6 +781,15 @@ impl From<ScopedPairError> for ConceptToolError {
             ScopedPairError::PairOutOfScope { pair, artifact } => {
                 Self::PairOutOfScope { pair, artifact }
             }
+        }
+    }
+}
+
+impl From<ExtractFeedError<ConceptToolError>> for ConceptToolError {
+    fn from(err: ExtractFeedError<ConceptToolError>) -> Self {
+        match err {
+            ExtractFeedError::Policy(err) => err.into(),
+            ExtractFeedError::Extract(err) => err.into(),
         }
     }
 }
@@ -1264,6 +1274,43 @@ mod tests {
             wire.message.contains("concepts.analogy_policy"),
             "{}",
             wire.message
+        );
+    }
+
+    /// With no policy row the extract feed refuses, in the one text every
+    /// refusal for an absent policy shares, and hands out no work; with the
+    /// row it hands out the ready container.
+    #[tokio::test]
+    async fn the_extract_feed_refuses_without_a_declared_policy() {
+        let (bare, _, paper) = server(false).await;
+        let err = bare
+            .run_concept_extract_feed(feed(&paper, None))
+            .await
+            .expect_err("no policy is declared");
+        assert!(
+            matches!(err, ConceptToolError::AnalogyPolicyUndeclared { .. }),
+            "{err:?}"
+        );
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(
+            wire.data.expect("tag")["hylla_error"],
+            "concept-analogy-policy-undeclared"
+        );
+        assert_eq!(
+            wire.message,
+            hylla_concept::policy::undeclared_policy_message(
+                hylla_config::CONCEPT_ANALOGY_POLICY_KEY
+            )
+        );
+
+        let (declared, _, paper) = server(true).await;
+        let offered = declared
+            .run_concept_extract_feed(feed(&paper, None))
+            .await
+            .expect("a declared policy");
+        assert_eq!(
+            items(&offered.units),
+            vec![id(&paper, "lib.rs").to_string()]
         );
     }
 
