@@ -74,8 +74,8 @@ pub struct Tool {
 pub struct Job {
     pub name: &'static str,
     pub host: Host,
-    /// Part of `all` and `changed`. Coverage is by name only because instrumentation needs a
-    /// separate artifact tree.
+    /// Part of `all` and `release-check`, and of `changed` unless [`OFF_ROUND_JOBS`] names it.
+    /// Coverage is by name only because instrumentation needs a separate artifact tree.
     pub per_push: bool,
     pub tools: &'static [Tool],
 }
@@ -466,7 +466,8 @@ pub const JOBS: &[Job] = &[
         tools: &[PYTHON],
     },
     // By name only, and each night in `ci-job nightly`: lint's whole-workspace rustdoc check,
-    // which a gate round's lint leaves out. A plain `ci-job lint` still runs it.
+    // which a gate round's lint leaves out, and each Tauri crate's, which no merge check runs. A
+    // plain `ci-job lint` still runs the first.
     Job {
         name: DOCS,
         host: Host::Any,
@@ -503,15 +504,25 @@ pub const REAL_APP: &str = "real-app";
 pub const TIMING: &str = gate_map::OFF_GATE_GROUP;
 /// The job that runs every hook suite, by name and in the nightly.
 pub const HOOK_SUITES: &str = "hook-suites";
-/// The job that runs lint's whole-workspace rustdoc check ([`WORKSPACE_DOC`]), by name and in the
-/// nightly. A gate round's lint leaves that step out ([`Mapped::gate_round`]).
+/// The job that runs lint's whole-workspace rustdoc check ([`WORKSPACE_DOC`]) and each Tauri
+/// crate's ([`tauri_doc_steps`]), by name and in the nightly. A gate round's lint leaves the
+/// first out ([`Mapped::gate_round`]), and `tauri-suites` runs neither.
 pub const DOCS: &str = "docs";
 /// The mode that runs [`NIGHTLY_JOBS`] on the checkout's head.
 const NIGHTLY: &str = "nightly";
 /// What `ci-job nightly` runs, every job whatever the others' verdicts: the whole real-app tier,
-/// the timing group, every hook suite and the workspace rustdoc check, which no gate round runs
-/// in full. The rustdoc check there finds a doc link that only the merge of two branches broke.
-const NIGHTLY_JOBS: [&str; 4] = [REAL_APP, TIMING, HOOK_SUITES, DOCS];
+/// the timing group, every hook suite, the rustdoc check of the workspace and of each Tauri crate,
+/// and [`OFF_ROUND_JOBS`], which no gate round runs in full. The rustdoc check there finds a doc
+/// link that only the merge of two branches broke.
+/// In [`JOBS`] order, the order a run takes them in.
+const NIGHTLY_JOBS: [&str; 5] = [E2E, REAL_APP, TIMING, HOOK_SUITES, DOCS];
+/// The per-push jobs `changed` never runs, whatever the map selects: the browser suite. It runs by
+/// name and in `ci-job nightly`, and a red one is a card, never a held merge. `all` and
+/// `release-check` still run it.
+pub const OFF_ROUND_JOBS: [&str; 1] = [E2E];
+/// Why `changed` leaves out each of [`OFF_ROUND_JOBS`].
+const OFF_ROUND_WHY: &str =
+    "no gate round runs it: it runs by name and in `ci-job nightly`, and a red one holds no merge";
 /// The jobs that start and close test apps or seed big boards in the gate's checkout. Run by name
 /// there, each holds the checkout ([`gate_checkout::hold_checkout`]), as `all`, `changed`,
 /// `release-check` and `nightly` do for their whole run, so no two of them meet on one app id or one build folder.
@@ -1280,13 +1291,43 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
-/// [`WORKSPACE_DOC`] under [`RUSTDOC_FLAGS`]: a step of `lint` and the whole [`DOCS`] job.
+/// [`WORKSPACE_DOC`] under [`RUSTDOC_FLAGS`]: a step of `lint` and the first step of the
+/// [`DOCS`] job.
 fn workspace_doc_step(root: &Path) -> Step {
     with_env(
         cmd(root, "cargo", WORKSPACE_DOC),
         "RUSTDOCFLAGS",
         RUSTDOC_FLAGS,
     )
+}
+
+/// The rustdoc check of each workspace-excluded Tauri crate, which [`WORKSPACE_DOC`] cannot see,
+/// under the same flags, each in its sibling build folder: the rest of the [`DOCS`] job. Those
+/// crates build only on macOS, so another host gets one step that says this run does not cover
+/// them.
+fn tauri_doc_steps(root: &Path) -> Vec<Step> {
+    if std::env::consts::OS != "macos" {
+        return vec![task("Tauri crates' rustdoc", tauri_docs_need_macos)];
+    }
+    TAURI_MANIFESTS
+        .iter()
+        .map(|(manifest, suffix)| {
+            let doc = &["doc", "--locked", "--manifest-path", manifest, "--no-deps"][..];
+            with_sibling_target(
+                with_env(cmd(root, "cargo", doc), "RUSTDOCFLAGS", RUSTDOC_FLAGS),
+                suffix,
+            )
+        })
+        .collect()
+}
+
+/// The [`tauri_doc_steps`] stand-in on a host that cannot build the Tauri crates.
+fn tauri_docs_need_macos(_: &Path) -> Result<()> {
+    println!(
+        "docs: the Tauri crates' rustdoc needs macOS; this host is {}. This run does not cover it",
+        std::env::consts::OS
+    );
+    Ok(())
 }
 
 /// Why a gate round's lint leaves [`workspace_doc_step`] out: the summary's NOT SELECTED reason.
@@ -1717,10 +1758,11 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
-        // Clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
-        // which cannot see a workspace-excluded manifest, so deleting a Tauri crate's composition
-        // call leaves a dead `run()` and a green suite. They ride this job because this job
-        // already builds both trees. Formatting is also in the first steps ([`first_steps`]).
+        // Clippy here and nowhere else: the lint job's is `--workspace`, which cannot see a
+        // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
+        // `run()` and a green suite. It rides this job because this job already builds both
+        // trees. Formatting is also in the first steps ([`first_steps`]); the rustdoc check of
+        // these crates is in the nightly's [`DOCS`] job ([`tauri_doc_steps`]).
         "tauri-suites" => {
             // The pty daemon tests build `hylla-sessions` from the root workspace with
             // `--frozen`, so the root lock's crates must already be here; the Tauri manifests
@@ -1745,11 +1787,6 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                     "warnings",
                 ][..];
                 out.push(with_sibling_target(cmd(root, "cargo", lint), suffix));
-                let doc = &["doc", "--locked", "--manifest-path", manifest, "--no-deps"][..];
-                out.push(with_sibling_target(
-                    with_env(cmd(root, "cargo", doc), "RUSTDOCFLAGS", RUSTDOC_FLAGS),
-                    suffix,
-                ));
                 let build = [
                     "nextest",
                     "run",
@@ -1784,7 +1821,9 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             .collect(),
         TIMING => timing_steps(root),
         HOOK_SUITES => hook_suite_steps(root),
-        DOCS => vec![workspace_doc_step(root)],
+        DOCS => std::iter::once(workspace_doc_step(root))
+            .chain(tauri_doc_steps(root))
+            .collect(),
         "coverage" => {
             let floor = COVERAGE_FLOOR.to_string();
             // One step by tool constraint: llvm-cov rejects `--no-report` with `--no-run`. Its
@@ -2401,7 +2440,13 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
                     "{:<16} {:?}{}",
                     j.name,
                     j.host,
-                    if j.per_push { "" } else { "  (by name only)" }
+                    if !j.per_push {
+                        "  (by name only)"
+                    } else if OFF_ROUND_JOBS.contains(&j.name) {
+                        "  (not in changed)"
+                    } else {
+                        ""
+                    }
                 );
             }
             Ok(())
@@ -3923,12 +3968,16 @@ fn release_check(root: &Path, keep_going: bool) -> Result<()> {
 type Partition = (Vec<&'static Job>, Vec<(&'static Job, String)>);
 
 /// The per-push jobs the gate map's plan runs, and the rest with why. A per-push job the map does
-/// not select ([`gate_map::NOT_MAPPED`]) always runs.
+/// not select ([`gate_map::NOT_MAPPED`]) always runs; one of [`OFF_ROUND_JOBS`] never does.
 fn partition(plan: &gate_map::Plan) -> Partition {
     let hosted = gate_map::job_selection(plan);
     let mut run = Vec::new();
     let mut skip = Vec::new();
     for j in per_push_jobs() {
+        if OFF_ROUND_JOBS.contains(&j.name) {
+            skip.push((j, OFF_ROUND_WHY.to_owned()));
+            continue;
+        }
         match hosted.iter().find(|(name, _)| *name == j.name) {
             Some((_, Err(why))) => skip.push((j, why.clone())),
             _ => run.push(j),
@@ -6103,12 +6152,46 @@ pub(crate) mod tests {
         }
     }
 
+    /// A change that selects everything still runs the foundation's test job and the Tauri suites
+    /// in `changed`, and never the browser suite, which the map still selects: it is left to the
+    /// nightly, and the skip says so.
     #[test]
-    fn changed_selection_keeps_foundation_native_and_browser_jobs() {
+    fn changed_selection_keeps_foundation_and_native_jobs_and_leaves_the_browser_job_out() {
         let jobs = names(&["xtask/src/ci_job.rs"]);
-        for name in ["test", "tauri-suites", "e2e"] {
+        for name in ["test", "tauri-suites"] {
             assert!(jobs.contains(&name), "{name}: {jobs:?}");
         }
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let plan = gate_map::plan(&pkgs, &["xtask/src/ci_job.rs".to_owned()]);
+        let (_, skip) = partition(&plan);
+        for name in OFF_ROUND_JOBS {
+            assert!(!jobs.contains(&name), "{name}: {jobs:?}");
+            assert!(
+                gate_map::job_selection(&plan)
+                    .iter()
+                    .any(|(j, r)| *j == name && r.is_ok()),
+                "the map still selects {name}"
+            );
+            assert!(
+                skip.iter()
+                    .any(|(j, why)| j.name == name && why == OFF_ROUND_WHY),
+                "{name}: {:?}",
+                skip.iter()
+                    .map(|(j, why)| (j.name, why))
+                    .collect::<Vec<_>>()
+            );
+        }
+        for name in OFF_ROUND_JOBS {
+            assert!(
+                job(name).unwrap().per_push,
+                "{name} stays in all and release-check"
+            );
+            assert!(NIGHTLY_JOBS.contains(&name), "{name} runs each night");
+        }
+        assert!(
+            !NIGHTLY_JOBS.contains(&"tauri-suites"),
+            "tauri-suites runs in the round"
+        );
     }
 
     /// The per-push jobs the gate map runs for `files`, with no base to compare a root lock
@@ -8305,15 +8388,18 @@ pub(crate) mod tests {
     }
 
     /// `nightly` is a mode, not a job: it runs the real-app, timing, hook-suites and docs jobs,
-    /// each by name only, and the usage names it.
+    /// each by name only, and the jobs no round runs, and the usage names it.
     #[test]
     fn nightly_is_a_mode_that_runs_the_real_app_timing_hook_suites_and_docs_jobs_by_name() {
         assert!(MODES.contains(&NIGHTLY));
         assert!(job(NIGHTLY).is_none());
-        assert_eq!(NIGHTLY_JOBS, [REAL_APP, TIMING, HOOK_SUITES, DOCS]);
+        assert_eq!(NIGHTLY_JOBS, [E2E, REAL_APP, TIMING, HOOK_SUITES, DOCS]);
         for name in NIGHTLY_JOBS {
             let j = job(name).unwrap_or_else(|| panic!("{name} is registered"));
-            assert!(!j.per_push, "{name} runs by name only");
+            assert!(
+                !j.per_push || OFF_ROUND_JOBS.contains(&name),
+                "{name} runs by name only or in no round"
+            );
             // The hook suites start no app and seed no board, so they need no hold of their
             // own; the docs build holds the checkout's build folder.
             assert_eq!(
@@ -8384,7 +8470,8 @@ pub(crate) mod tests {
         let root = dir.path();
         let bin = root.join("app/node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["tsc", "vite"] {
+        // The real-app job's tools, and the browser suite's.
+        for tool in ["tsc", "vite", "playwright"] {
             std::fs::write(bin.join(tool), "").unwrap();
         }
         let mut ran: Vec<(bool, String)> = Vec::new();
@@ -8430,8 +8517,10 @@ pub(crate) mod tests {
             .position(|(_, line)| line.contains(&group))
             .unwrap_or_else(|| panic!("the timing job never ran its group: {ran:?}"));
         assert!(
+            // The jobs before it are the browser suite, which the red `tsc` ends, and the
+            // real-app job, with each job's tool probes.
             ran[..timing].iter().all(|(real_app, line)| *real_app
-                || line.ends_with("nextest --version")
+                || line.ends_with(" --version")
                 || line.contains("--no-run")),
             "{ran:?}"
         );
@@ -8447,7 +8536,8 @@ pub(crate) mod tests {
         let root = dir.path();
         let bin = root.join("app/node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["tsc", "vite"] {
+        // The real-app job's tools, and the browser suite's.
+        for tool in ["tsc", "vite", "playwright"] {
             std::fs::write(bin.join(tool), "").unwrap();
         }
         let ran = std::cell::RefCell::new(Vec::<String>::new());
@@ -8529,7 +8619,8 @@ pub(crate) mod tests {
         let root = dir.path();
         let bin = root.join("app/node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["tsc", "vite"] {
+        // The real-app job's tools, and the browser suite's.
+        for tool in ["tsc", "vite", "playwright"] {
             std::fs::write(bin.join(tool), "").unwrap();
         }
         let mut status = |command: &mut Command| {
@@ -8587,11 +8678,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// The docs job is lint's whole-workspace rustdoc check and nothing else, under the same flags,
-    /// by name only. A plain `ci-job lint` has no selection and keeps that step in any checkout,
-    /// and `all` and `release-check` run lint the same way, so each still builds the docs.
+    /// The docs job is lint's whole-workspace rustdoc check, under the same flags, then the Tauri
+    /// crates' ([`tauri_doc_steps`]), by name only. A plain `ci-job lint` has no selection and
+    /// keeps the workspace step in any checkout, and `all` and `release-check` run lint the same
+    /// way, so each still builds the workspace docs.
     #[test]
-    fn a_plain_lint_all_and_release_check_keep_the_docs_and_the_docs_job_is_that_one_step() {
+    fn a_plain_lint_all_and_release_check_keep_the_docs_and_the_docs_job_adds_the_tauri_crates() {
         let lint = job("lint").unwrap();
         let doc = workspace_doc_step(&root()).label;
         assert_eq!(
@@ -8607,7 +8699,11 @@ pub(crate) mod tests {
         let docs = job(DOCS).expect("the docs job is registered");
         assert!(!docs.per_push, "the docs job runs by name only");
         let labels: Vec<String> = steps(docs, &root()).into_iter().map(|s| s.label).collect();
-        assert_eq!(labels, [doc]);
+        let tauri: Vec<String> = tauri_doc_steps(&root())
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels, [vec![doc], tauri].concat());
     }
 
     /// A gate round, `changed` in the gate's checkout, leaves only the workspace rustdoc check out
@@ -9851,19 +9947,27 @@ pub(crate) mod tests {
     }
 
     /// The workspace rustdoc check is as blind to the Tauri crates as its clippy, so each one is
-    /// documented by name under the same flags, in the job that already builds it.
+    /// documented by name under the same flags, in the nightly's docs job; `tauri-suites`, a
+    /// merge check, builds no docs. Another host than macOS gets the one step that says so.
     #[test]
-    fn every_workspace_excluded_manifest_is_documented_by_name() {
-        let l = labels("tauri-suites");
-        for m in workspace_excluded() {
-            let wants = format!(
-                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo doc --locked --manifest-path {m} --no-deps"
-            );
-            assert!(
-                l.contains(&wants),
-                "tauri-suites never runs `{wants}`: {l:?}"
-            );
+    fn every_workspace_excluded_manifest_is_documented_by_name_in_the_docs_job() {
+        let docs = labels(DOCS);
+        if std::env::consts::OS == "macos" {
+            for m in workspace_excluded() {
+                let wants = format!(
+                    "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo doc --locked --manifest-path {m} \
+                     --no-deps"
+                );
+                assert!(docs.contains(&wants), "docs never runs `{wants}`: {docs:?}");
+            }
+        } else {
+            assert_eq!(docs[1..], ["Tauri crates' rustdoc"], "{docs:?}");
         }
+        let suites = labels("tauri-suites");
+        assert!(
+            !suites.iter().any(|s| s.contains("cargo doc ")),
+            "tauri-suites builds docs: {suites:?}"
+        );
     }
 
     /// The pty daemon tests build `hylla-sessions` from the root workspace with `--frozen`, so
