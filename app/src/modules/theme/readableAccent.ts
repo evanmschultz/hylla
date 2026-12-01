@@ -3,9 +3,9 @@
  * for what it must clear, and the accent exactly where it already does:
  *
  * - a count bubble's fill, under its number: the accent's own label on it
- *   clears WCAG AA, 4.5:1 (DL-604 item 2). Still drawn by the bell's count
- *   and the counts on the phone's terminal rows.
- * - the phone bar's new dot: 3:1 against the bar (WCAG 1.4.11, DL-612).
+ *   clears WCAG AA, 4.5:1. Still drawn by the bell's count and the counts on
+ *   the phone's terminal rows.
+ * - the phone bar's new dot: 3:1 against the bar (WCAG 1.4.11).
  *
  * Mixed toward black or white in sRGB, so the hue stays the accent's and the
  * least change wins.
@@ -14,7 +14,7 @@
 /** WCAG 2.2 SC 1.4.3 AA for body-size text: the bubble's number is small. */
 export const AA_BODY = 4.5;
 
-type Rgb = readonly [number, number, number];
+export type Rgb = readonly [number, number, number];
 
 /** `#rgb`, `#rrggbb` or `rgb(r, g, b)`; `null` for any other spelling. */
 export function parseRgb(css: string): Rgb | null {
@@ -82,7 +82,7 @@ export const NON_TEXT = 3;
  * mixed toward black or white, whichever end `against` stands further from,
  * by the least amount that reaches `ratio`.
  */
-function nudged(fill: Rgb, against: Rgb, ratio: number): string {
+export function nudged(fill: Rgb, against: Rgb, ratio: number): string {
   if (contrastOf(against, fill) >= ratio) return hex(fill);
   const toward =
     contrastOf(against, BLACK) >= contrastOf(against, WHITE) ? BLACK : WHITE;
@@ -120,7 +120,7 @@ export function readableAccent(accent: string, label: string): string | null {
 }
 
 /**
- * The phone bar's new dot (DL-612): the theme's accent, nudged just enough to
+ * The phone bar's new dot: the theme's accent, nudged just enough to
  * stand out from the bar at 3:1 where it does not already. It carries no
  * text, so the label's 4.5:1 does not apply to it.
  *

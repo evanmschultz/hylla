@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * Sizes are relative so they follow the reader's text size and zoom (DL-550).
+ * Sizes are relative so they follow the reader's text size and zoom.
  * A hard pixel is one surface that stays put while the rest grows, so each
  * kind is counted and the count may only fall: `HARD_PX` holds today's
  * numbers, a new one fails here, and removing one fails until the number is
@@ -20,7 +20,7 @@ type Kind = "font-size" | "spacing" | "size" | "radius" | "border" | "other";
 const HARD_PX: Record<Kind, number> = {
   "font-size": 0,
   spacing: 36,
-  size: 30,
+  size: 29,
   radius: 0,
   border: 7,
   other: 12,
@@ -220,7 +220,7 @@ function countByKind(hits: Hit[]): Record<Kind, number> {
   return out;
 }
 
-describe("hard pixels only go down (DL-550)", () => {
+describe("hard pixels only go down", () => {
   it("each kind holds exactly its ceiling of hard pixels", () => {
     const hits = scan(process.env.HYLLA_PX_REF);
     if (process.env.HYLLA_PX_INVENTORY || process.env.HYLLA_PX_REF) {

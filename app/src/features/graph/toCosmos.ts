@@ -20,7 +20,7 @@
  * '#b3b3b3'; layout determinism seed = `randomSeed?: number | string`.)
  *
  * Because those setters are index-keyed, the id↔index map is the load-bearing
- * artifact: selection/hover/fold all round-trip a string id through it. It is
+ * artifact: selection, pin and fold all round-trip a string id through it. It is
  * BIDIRECTIONAL ({@link CosmosInput.idToIndex} + {@link CosmosInput.indexToId})
  * and STABLE — point index = graphology insertion order (`forEachNode`), which
  * is deterministic for a given model, so two builds of the same input yield
@@ -42,6 +42,22 @@
  * EDGES only, never nodes, and the count is reported via `linkCount`.
  */
 
+import {
+  chainIndexOf,
+  chainMembers,
+  drawnChainMembers,
+  edgeLit,
+  oneEdgeAway,
+  standIns,
+  walkChain,
+} from "./chain";
+import type { Direction, StepItem } from "./stage";
+import {
+  FALLBACK_GRAPH_COLORS,
+  type GraphColors,
+  HUES,
+  type Rgba,
+} from "./themeColors";
 import type { HyllaGraph } from "./toGraphology";
 
 /** cosmos.gl simulation space edge (its `spaceSize` default; larger values
@@ -51,58 +67,53 @@ export const SPACE_SIZE = 4096;
 /** Seed disc radius — leaves the force layout room to expand without starting
  * points against the space wall, where they pile up instead of spreading. */
 const SEED_RADIUS = SPACE_SIZE * 0.3;
+/**
+ * Below this many nodes a graph is a board, not a codebase: bigger dots, a
+ * stronger pull to the centre and a quicker settle.
+ */
+export const SMALL_GRAPH = 1000;
+
+/** A dot's size by degree: a small graph draws big dots, a codebase small ones. */
+function dotSize(degree: number, small: boolean): number {
+  return small
+    ? 7 + Math.min(Math.sqrt(degree) * 3, 12)
+    : 3 + Math.min(Math.sqrt(degree) * 1.6, 14);
+}
+
 /** Vogel spiral turn. Irrational vs 2π, so neighbouring indices never share a
  * ray: the property that stops an index-ordered seed reading as spokes. */
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
-/** Selected point accent. Immediate neighbors retain their semantic kind hue. */
-const COLOR_SELECTED: readonly [number, number, number, number] = [
-  0.35, 0.72, 1, 1,
-];
-/** Alpha for visible points outside the selected node's immediate neighborhood.
- * Dimmed, NOT erased: the rest of the graph is the context that makes a selection
- * mean anything, and a value tuned against a black canvas goes white-on-white
- * once the canvas follows a light theme. */
-const UNRELATED_POINT_ALPHA = 0.28;
-/** Mid-grey at low alpha — legible over a light AND a dark canvas, and chromatic
- * on neither, so kind hue stays the only categorical channel on screen. */
-const COLOR_LINK_NEUTRAL: readonly [number, number, number, number] = [
-  0.48, 0.5, 0.56, 0.3,
-];
-const COLOR_LINK_INCIDENT: readonly [number, number, number, number] = [
-  0.35, 0.72, 1, 0.95,
-];
-const COLOR_LINK_UNRELATED: readonly [number, number, number, number] = [
-  0.48, 0.5, 0.56, 0.14,
-];
+/**
+ * How strongly a point off the selection's chain still shows. Dimmed, not
+ * erased: on a board the rest is the context the reader came to see; across a
+ * whole codebase anything more buries the chain under 49,000 other points.
+ */
+const OFF_CHAIN_POINT_ALPHA = { small: 0.3, large: 0.1 } as const;
+/** A lit point is drawn solid and a little larger, so the chain reads as one. */
+const LIT_POINT_ALPHA = 1;
+const LIT_POINT_SCALE = 1.3;
+/** Links rest in the theme's muted colour at low alpha, so kind hue stays the
+ * only categorical channel on screen. Grey lines read heavier on a light
+ * canvas than on a dark one, so they rest fainter there. */
+const LINK_ALPHA = { dark: 0.3, light: 0.16 } as const;
+/** Links off the selection's chain, nearly gone so the chain stands alone. */
+const OFF_CHAIN_LINK_ALPHA = 0.03;
+/** Links on the selection's chain: solid, in the selection colour, and wide,
+ * so the chain reads as a path and not as the wiring around it. */
+const LIT_LINK_ALPHA = 1;
+const LIT_LINK_WIDTH = 3.5;
+const LINK_WIDTH = 1;
 /** A summarised node is drawn solid and an unsummarised one faded. Enrichment is
  * STATE, and state on a second hue collapses a categorical palette, so it takes
- * its own channel (Tol; Cambridge Intelligence, `docs/evidence/GRAPH_VISUAL_RESEARCH.md` at
- * commit 54510fe6e, §2-§3). */
+ * its own channel (Tol; Cambridge Intelligence). */
 const ENRICHED_ALPHA = 1;
 const UNENRICHED_ALPHA = 0.55;
 
 /**
- * Paul Tol's `bright` scheme minus its grey, from
- * `docs/evidence/GRAPH_VISUAL_RESEARCH.md` at commit 54510fe6e, §3 (source
- * https://sronpersonalpages.nl/~pault/). Colour-blind safe and high-chroma
- * enough to read on both a light and a dark canvas.
- */
-export const KIND_COLORS: readonly string[] = [
-  "#4477AA",
-  "#EE6677",
-  "#228833",
-  "#CCBB44",
-  "#66CCEE",
-  "#AA3377",
-];
-/** Tol's reserved grey. Never a category — it is what "not one of the named
- * kinds" looks like, so every colour on the canvas is on the key. */
-export const OTHER_KIND_COLOR = "#BBBBBB";
-
-/**
- * Canvas colour per DECLARED kind: the {@link KIND_COLORS} palette over the
- * kinds ranked by COUNT, everything past it {@link OTHER_KIND_COLOR}.
+ * Canvas colour per DECLARED kind: the theme's hues over the kinds ranked by
+ * COUNT, everything past them the theme's "other" colour, which is never a
+ * category, so every colour on the canvas is on the key.
  *
  * Node kinds are user-declared and open-ended — this corpus carries 25 — so no
  * palette can separate them all, and a scheme that tries produces 25 neighbouring
@@ -116,25 +127,22 @@ export const OTHER_KIND_COLOR = "#BBBBBB";
  */
 export function kindPalette(
   kindCounts: ReadonlyMap<string, number>,
-): Map<string, string> {
-  const palette = new Map<string, string>();
+  colors: GraphColors = FALLBACK_GRAPH_COLORS,
+): Map<string, { readonly css: string; readonly rgba: Rgba }> {
+  const palette = new Map<string, { css: string; rgba: Rgba }>();
   const ranked = [...kindCounts].sort(
     (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
   );
   for (let rank = 0; rank < ranked.length; rank += 1) {
-    palette.set(ranked[rank][0], KIND_COLORS[rank] ?? OTHER_KIND_COLOR);
+    const hue = HUES[rank];
+    palette.set(
+      ranked[rank][0],
+      hue === undefined
+        ? { css: colors.other, rgba: colors.otherRgba }
+        : { css: colors.hue[hue], rgba: colors.hueRgba[hue] },
+    );
   }
   return palette;
-}
-
-/** `#RRGGBB` → cosmos.gl's 0–1 channels. */
-function hexToRgb(hex: string): [number, number, number] {
-  const value = Number.parseInt(hex.slice(1), 16);
-  return [
-    ((value >> 16) & 0xff) / 255,
-    ((value >> 8) & 0xff) / 255,
-    (value & 0xff) / 255,
-  ];
 }
 
 /** One row of the generated colour key: what a colour on the canvas means. */
@@ -162,6 +170,21 @@ export interface CosmosInput {
   /** `setLinkColors` payload - one RGBA tuple per emitted link, length
    * `4*linkCount`, index-aligned with {@link links}. */
   readonly linkColors: Float32Array;
+  /** `setLinkWidths` payload - one width per emitted link, length
+   * `linkCount`, index-aligned with {@link links}. */
+  readonly linkWidths: Float32Array;
+  /** Per emitted link index that stands for folded chain members, the point
+   * indices of the folded nodes behind its source end and behind its target
+   * end. Under a pin, a link joins a container that stands for folded chain
+   * members to a lit neighbour of theirs, so it leads to each of them; a link
+   * absent here stands for nothing folded. */
+  readonly linkFoldedEnds: ReadonlyMap<
+    number,
+    readonly [readonly number[], readonly number[]]
+  >;
+  /** 1 per point on the selection's chain, the selection included; `null`
+   * when nothing visible is selected. Length `total`. */
+  readonly lit: Uint8Array | null;
   /** id → point index (the index into every point array above). */
   readonly idToIndex: ReadonlyMap<string, number>;
   /** point index → id (inverse of {@link idToIndex}); `indexToId[i]` is the id
@@ -169,10 +192,14 @@ export interface CosmosInput {
   readonly indexToId: readonly string[];
   /** Total nodes — ALWAYS `graph.order`; equals `pointSizes.length` (no drop). */
   readonly total: number;
-  /** Nodes rendered visibly — EXACT `total − hiddenCount`. */
+  /** Nodes rendered visibly — EXACT `total − hiddenCount − pinnedOutCount`. */
   readonly visibleCount: number;
   /** Nodes rendered size-0 by fold (hidden ⊆ graph nodes). */
   readonly hiddenCount: number;
+  /** Nodes rendered size-0 because a pin shows only its chain; 0 unpinned. */
+  readonly pinnedOutCount: number;
+  /** The pin filter applied: only the chain's points and links are emitted. */
+  readonly pinned: boolean;
   /** Links emitted (both endpoints visible) — `links.length / 2`. */
   readonly linkCount: number;
   /** Every node kind present with its count and canvas colour, commonest
@@ -189,6 +216,9 @@ export interface CosmosInput {
 /** Labels drawn at once. A screenful of names is a wall of text; this is the
  * count a reader can actually take in (RULE ZERO). */
 export const LABEL_BUDGET = 14;
+/** Labels drawn while a chain is lit, all of them chain members: the chain is
+ * what the reader asked to see, so it may name more than the resting view. */
+export const LIT_LABEL_BUDGET = 24;
 /** Characters a label may read before it is cut. Sized so a label never
  * overflows its own box, because a box that clips decides WHICH characters
  * survive by pixel accident rather than by what identifies the node. */
@@ -225,6 +255,54 @@ export function labelText(name: string, id: string): string {
   return `…${text.slice(text.length - LABEL_MAX_CHARS + 1)}`;
 }
 
+/**
+ * The name a node is shown by, on the canvas and in the list of next steps:
+ * {@link labelText} of its name, or of its id when the name is blank, so no
+ * node is ever shown as an empty string.
+ */
+export function nodeName(label: string, id: string): string {
+  return labelText(label.trim() === "" ? id : label, id);
+}
+
+/**
+ * The nodes one edge from `id` in `dir` that `leads` accepts, as the list of
+ * next steps shows them: by {@link nodeName}, sorted by that name, then by id.
+ */
+export function stepItems(
+  graph: HyllaGraph,
+  id: string,
+  dir: Direction,
+  leads: (id: string) => boolean,
+): StepItem[] {
+  return oneEdgeAway(graph, id, dir)
+    .filter((step) => leads(step.id))
+    .map(
+      (step): StepItem => ({
+        id: step.id,
+        name: nodeName(graph.getNodeAttribute(step.id, "label"), step.id),
+        kind: graph.getNodeAttribute(step.id, "kind"),
+        families: step.families,
+      }),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+/**
+ * The folded nodes the stand-in links at `id`'s point lead to: a step from
+ * `id` to one of them goes through the container drawn in its place.
+ */
+export function foldedLeads(input: CosmosInput, id: string): Set<string> {
+  const out = new Set<string>();
+  const at = input.idToIndex.get(id);
+  if (at === undefined) return out;
+  for (const [l, ends] of input.linkFoldedEnds) {
+    if (input.links[l * 2] !== at && input.links[l * 2 + 1] !== at) continue;
+    for (const folded of ends)
+      for (const f of folded) if (f !== at) out.add(input.indexToId[f]);
+  }
+  return out;
+}
+
 /** A symbol is found by its head, so it is cut from the right. */
 function cutSymbol(text: string): string {
   return text.length <= LABEL_MAX_CHARS
@@ -256,7 +334,7 @@ export interface LabelSite {
   readonly text: string;
   readonly x: number;
   readonly y: number;
-  /** Selected or hovered: the user asked for THIS name, so it outranks the
+  /** Selected: the user asked for THIS name, so it outranks the
    * budget, the collision rule and the repeat rule rather than competing. */
   readonly pinned: boolean;
 }
@@ -267,7 +345,7 @@ export interface LabelSite {
  * THE RULE: the most-connected points in view, up to {@link LABEL_BUDGET}, never
  * two close enough to overlap — measured against what each one actually READS,
  * so a long name claims the room it needs — and never the same text twice, plus
- * whatever the user selected or is pointing at, unconditionally. Zooming shrinks "in view" to
+ * whatever the user selected, unconditionally. Zooming shrinks "in view" to
  * one region, so that region's hubs take the labels; no zoom threshold is
  * declared anywhere, because a threshold is a number a reader cannot predict and
  * this rule is one they can.
@@ -336,15 +414,22 @@ export function seedPosition(i: number, total: number): [number, number] {
  * @param graph  the semantic model (from `toGraphology`/`buildGraphChunked`).
  * @param hidden folded-subtree ids to render size-0 (from `useFold`); ids not in
  *   `graph` are ignored so `hiddenCount` stays a faithful visible-count input.
- * @param selection visible selected id whose immediate neighborhood stays
- *   legible while unrelated points and links dim; hidden/absent ids are neutral.
+ * @param selection visible selected id whose whole chain (see `chain.ts`) is
+ *   lit while every other point and link dims; hidden/absent ids are neutral.
+ * @param colors the theme's graph colours; the fallback only when no theme is read.
+ * @param pinned the selection is pinned: points off its chain are rendered
+ *   size-0, as a fold hides them, and only the chain's links are emitted, so the
+ *   labels, the picker and the chain walk see only the chain.
  */
 export function toCosmos(
   graph: HyllaGraph,
   hidden: ReadonlySet<string> = new Set(),
   selection: string | null = null,
+  colors: GraphColors = FALLBACK_GRAPH_COLORS,
+  pinned = false,
 ): CosmosInput {
   const total = graph.order;
+  const small = total < SMALL_GRAPH;
   const pointPositions = new Float32Array(total * 2);
   const pointColors = new Float32Array(total * 4);
   const pointSizes = new Float32Array(total);
@@ -354,10 +439,7 @@ export function toCosmos(
     selection !== null && graph.hasNode(selection) && !hidden.has(selection)
       ? selection
       : null;
-  const neighborhood =
-    effectiveSelection === null
-      ? null
-      : new Set([effectiveSelection, ...graph.neighbors(effectiveSelection)]);
+  const hiddenMask = new Uint8Array(total);
 
   let i = 0;
   let hiddenCount = 0;
@@ -371,7 +453,7 @@ export function toCosmos(
     indexToId[i] = node;
     kindAt[i] = attrs.kind;
     enrichedAt[i] = attrs.enriched;
-    pointLabels[i] = labelText(attrs.label, node);
+    pointLabels[i] = nodeName(attrs.label, node);
     kindCounts.set(attrs.kind, (kindCounts.get(attrs.kind) ?? 0) + 1);
 
     const [x, y] = seedPosition(i, total);
@@ -379,28 +461,66 @@ export function toCosmos(
     pointPositions[i * 2 + 1] = y;
 
     const isHidden = hidden.has(node);
-    if (isHidden) hiddenCount += 1;
+    if (isHidden) {
+      hiddenCount += 1;
+      hiddenMask[i] = 1;
+    }
 
     const degree = graph.degree(node);
     pointDegrees[i] = degree;
     // Size-by-degree (hubs read bigger); hidden ⇒ 0 so the point stays indexed
     // but is not drawn — no node silently dropped.
-    pointSizes[i] = isHidden ? 0 : 2 + Math.min(Math.sqrt(degree), 8);
+    pointSizes[i] = isHidden ? 0 : dotSize(degree, small);
 
     i += 1;
   });
 
+  // The chain index shares this point order (graphology's node order) and
+  // edge order, and is built once per graph, so a click costs one walk.
+  const chainIndex = effectiveSelection === null ? null : chainIndexOf(graph);
+  const chain =
+    chainIndex === null || effectiveSelection === null
+      ? null
+      : walkChain(chainIndex, idToIndex.get(effectiveSelection) ?? -1);
+  // The walk goes through folded nodes; each one is lit as its visible
+  // container, so a fold never cuts the chain and a pin keeps that container.
+  const lit =
+    chain === null || chainIndex === null
+      ? null
+      : drawnChainMembers(chainIndex, chain, hiddenMask);
+  // A pin hides what is off its chain the way a fold hides a subtree: size 0,
+  // index kept, counted.
+  let pinnedOutCount = 0;
+  const isPinned = pinned && lit !== null;
+  // What the fold alone hides, before the pin hides more.
+  const foldHidden = isPinned ? hiddenMask.slice() : hiddenMask;
+  if (isPinned) {
+    for (let index = 0; index < total; index += 1) {
+      if (lit[index] === 1 || hiddenMask[index] === 1) continue;
+      hiddenMask[index] = 1;
+      pointSizes[index] = 0;
+      pinnedOutCount += 1;
+    }
+  }
+  const offChainAlpha = small
+    ? OFF_CHAIN_POINT_ALPHA.small
+    : OFF_CHAIN_POINT_ALPHA.large;
+
   // Colour is a SECOND pass: the palette ranks kinds against each other, so it
   // cannot be assigned before every kind in the scope has been counted.
-  const palette = kindPalette(kindCounts);
+  const palette = kindPalette(kindCounts, colors);
   for (let index = 0; index < total; index += 1) {
     const node = indexToId[index];
-    const isHidden = hidden.has(node);
+    const isHidden = hiddenMask[index] === 1;
+    if (lit?.[index] === 1) pointSizes[index] *= LIT_POINT_SCALE;
     const [r, g, b, a] =
       node === effectiveSelection
-        ? COLOR_SELECTED
+        ? colors.primary
         : [
-            ...hexToRgb(palette.get(kindAt[index]) ?? OTHER_KIND_COLOR),
+            ...(palette.get(kindAt[index])?.rgba ?? colors.otherRgba).slice(
+              0,
+              3,
+            ),
             enrichedAt[index] ? ENRICHED_ALPHA : UNENRICHED_ALPHA,
           ];
     pointColors[index * 4] = r;
@@ -409,31 +529,120 @@ export function toCosmos(
     // Hidden points also go transparent so a size-0 point never flickers a pixel.
     pointColors[index * 4 + 3] = isHidden
       ? 0
-      : neighborhood !== null && !neighborhood.has(node)
-        ? UNRELATED_POINT_ALPHA
-        : a;
+      : lit === null
+        ? a
+        : lit[index] === 1
+          ? LIT_POINT_ALPHA
+          : offChainAlpha;
   }
 
   // Links reference POINT INDICES; drop any with a hidden endpoint (would draw
   // to an invisible point) — drops EDGES only, never nodes.
   const linkIndices: number[] = [];
   const linkColorValues: number[] = [];
+  const linkWidthValues: number[] = [];
+  const linkFoldedEnds = new Map<number, [number[], number[]]>();
+  const [mr, mg, mb] = colors.muted;
+  const [pr, pg, pb] = colors.primary;
+  const linkNeutral = [mr, mg, mb, LINK_ALPHA[colors.mode]];
+  const linkOffChain = [mr, mg, mb, OFF_CHAIN_LINK_ALPHA];
+  const linkLit = [pr, pg, pb, LIT_LINK_ALPHA];
+  let edgeIndex = -1;
   graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
-    if (hidden.has(source) || hidden.has(target)) return;
+    edgeIndex += 1;
     const s = idToIndex.get(source);
     const t = idToIndex.get(target);
     if (s === undefined || t === undefined) return; // unreachable: endpoints are graph nodes
+    if (hiddenMask[s] === 1 || hiddenMask[t] === 1) return;
+    const onChain =
+      chain !== null &&
+      chainIndex !== null &&
+      edgeLit(
+        chain,
+        chainIndex.edgeUpper[edgeIndex],
+        chainIndex.edgeLower[edgeIndex],
+      );
+    // A pin shows the chain's own links only, never one across it.
+    if (isPinned && !onChain) return;
     linkIndices.push(s, t);
-    const color =
-      effectiveSelection === null
-        ? COLOR_LINK_NEUTRAL
-        : source === effectiveSelection || target === effectiveSelection
-          ? COLOR_LINK_INCIDENT
-          : COLOR_LINK_UNRELATED;
-    linkColorValues.push(...color);
+    linkColorValues.push(
+      ...(chain === null ? linkNeutral : onChain ? linkLit : linkOffChain),
+    );
+    linkWidthValues.push(onChain ? LIT_LINK_WIDTH : LINK_WIDTH);
   });
+  // Under a pin, a chain member a fold hides is drawn as its containers, but
+  // its own links are dropped with it, so what lies past it would float. One
+  // lit link per drawn pair joins each such container to each lit neighbour
+  // of the folded member and carries every folded member it stands for; where
+  // a lit link already joins the pair, that link carries them instead.
+  if (isPinned && chain !== null && chainIndex !== null) {
+    const members = chainMembers(chain);
+    const linkOf = new Map<string, number>();
+    for (let l = 0; l < linkIndices.length; l += 2) {
+      const [a, b] = [linkIndices[l], linkIndices[l + 1]];
+      linkOf.set(a < b ? `${a}:${b}` : `${b}:${a}`, l / 2);
+    }
+    const findStandIns = standIns(chainIndex, foldHidden);
+    const self: number[] = [];
+    const drawnAs = (end: number): readonly number[] => {
+      if (foldHidden[end] !== 1) {
+        self[0] = end;
+        return self;
+      }
+      return findStandIns(end);
+    };
+    /** Per stand-in link, the folded nodes each end carries, in first-seen order. */
+    const carried = new Map<number, [Set<number>, Set<number>]>();
+    /** Adds folded node `f`, if any, to one end's set. */
+    const carry = (set: Set<number>, f: number): void => {
+      if (f === -1) return;
+      set.add(f);
+    };
+    edgeIndex = -1;
+    graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
+      edgeIndex += 1;
+      const s = idToIndex.get(source);
+      const t = idToIndex.get(target);
+      if (s === undefined || t === undefined) return;
+      if (foldHidden[s] !== 1 && foldHidden[t] !== 1) return;
+      if (members[s] !== 1 || members[t] !== 1) return;
+      if (
+        !edgeLit(
+          chain,
+          chainIndex.edgeUpper[edgeIndex],
+          chainIndex.edgeLower[edgeIndex],
+        )
+      )
+        return;
+      for (const a of [...drawnAs(s)]) {
+        for (const b of drawnAs(t)) {
+          if (a === b || hiddenMask[a] === 1 || hiddenMask[b] === 1) continue;
+          const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+          let l = linkOf.get(key);
+          if (l === undefined) {
+            l = linkIndices.length / 2;
+            linkOf.set(key, l);
+            linkIndices.push(a, b);
+            linkColorValues.push(...linkLit);
+            linkWidthValues.push(LIT_LINK_WIDTH);
+          }
+          let ends = carried.get(l);
+          if (ends === undefined) {
+            ends = [new Set(), new Set()];
+            carried.set(l, ends);
+          }
+          const forward = linkIndices[l * 2] === a;
+          carry(ends[forward ? 0 : 1], a === s ? -1 : s);
+          carry(ends[forward ? 1 : 0], b === t ? -1 : t);
+        }
+      }
+    });
+    for (const [l, [from, to]] of carried)
+      linkFoldedEnds.set(l, [[...from], [...to]]);
+  }
   const links = Float32Array.from(linkIndices);
   const linkColors = Float32Array.from(linkColorValues);
+  const linkWidths = Float32Array.from(linkWidthValues);
 
   return {
     pointPositions,
@@ -441,18 +650,23 @@ export function toCosmos(
     pointSizes,
     links,
     linkColors,
+    linkWidths,
+    linkFoldedEnds,
+    lit,
     idToIndex,
     indexToId,
     total,
-    visibleCount: total - hiddenCount,
+    visibleCount: total - hiddenCount - pinnedOutCount,
     hiddenCount,
+    pinnedOutCount,
+    pinned: isPinned,
     linkCount: links.length / 2,
     legend: [...kindCounts]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([kind, count]) => ({
         kind,
         count,
-        color: palette.get(kind) ?? OTHER_KIND_COLOR,
+        color: palette.get(kind)?.css ?? colors.other,
       })),
     pointLabels,
     pointDegrees,
