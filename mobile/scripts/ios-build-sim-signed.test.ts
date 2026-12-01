@@ -142,6 +142,21 @@ function runIn(root: string, env: NodeJS.ProcessEnv = {}) {
   });
 }
 
+describe("the signed repo fixture", () => {
+  // A background git writing into .git while fixtureRepo copies it makes the copy fail.
+  it("starts no background git maintenance when a test commits", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, "other.txt"), "changed\n");
+    git(root, "add", "-A");
+    const run = spawnSync("git", ["-C", root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "change"], {
+      encoding: "utf8",
+      env: { ...process.env, GIT_TRACE: "1" },
+    });
+    expect(run.status).toBe(0);
+    expect(run.stderr).not.toContain("maintenance run");
+  });
+});
+
 describe("ios-build-sim-signed.sh guards, against a real repo", () => {
   it("starts the build when gen/apple matches HEAD and the id is nowhere", () => {
     const run = runIn(fixtureRepo());
