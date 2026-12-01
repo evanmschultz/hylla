@@ -1298,7 +1298,7 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
         ));
     }
     if args.first() == Some(&"fmt") {
-        return check_fmt(&args[1..]).map(|()| None);
+        return check_fmt(&args[1..]);
     }
     let (sub, rest) = match args {
         ["build" | "check", rest @ ..] => (Sub::Plain, rest),
@@ -1436,10 +1436,7 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
             }
         }
         if name == "--manifest-path" {
-            if tauri.is_some() {
-                return deny("cargo --manifest-path is allowed at most once");
-            }
-            tauri = Some(tauri_manifest(value.unwrap_or_default())?);
+            take_manifest(&mut tauri, value.unwrap_or_default())?;
         }
     }
     // --locked keeps Cargo.lock as it is in every mode. A sealed run also has
@@ -1475,6 +1472,19 @@ fn nextest_choices(flag: &str) -> Option<&'static [&'static str]> {
         "--run-ignored" => Some(&["default", "only", "all"]),
         _ => None,
     }
+}
+
+/// Records the [`TAURI_MANIFESTS`] entry `value` names in `tauri`: one `--manifest-path` per
+/// cargo argv, for every subcommand that takes it.
+fn take_manifest(
+    tauri: &mut Option<&'static (&'static str, &'static str)>,
+    value: &str,
+) -> Result<(), Denied> {
+    if tauri.is_some() {
+        return deny("cargo --manifest-path is allowed at most once");
+    }
+    *tauri = Some(tauri_manifest(value)?);
+    Ok(())
 }
 
 /// The [`TAURI_MANIFESTS`] entry whose manifest is `value`, byte for byte. Any other spelling is
@@ -1532,13 +1542,15 @@ fn is_lint_byte(b: u8) -> bool {
     b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
 }
 
-/// `cargo fmt` in check mode only: `--all`, `-p` or `--package` with a name, and `--check`
-/// exactly once, as cargo-fmt's own flag or as the one word after `--`. It compiles nothing and
-/// takes no `--locked`, so it needs neither the lock flag nor a jobs flag; its jobs cap is still
-/// the checkout's proven one. `--manifest-path` would format another tree, and any other rustfmt
-/// option could write files or read another config.
-fn check_fmt(args: &[&str]) -> Result<(), Denied> {
+/// `cargo fmt` in check mode only: `--all`, `-p` or `--package` with a name, `--manifest-path`
+/// under the same rule as the other cargo subcommands (one tracked Tauri crate, exactly as
+/// tracked, at most once), and `--check` exactly once, as cargo-fmt's own flag or as the one
+/// word after `--`. It compiles nothing and takes no `--locked`, so it needs neither the lock
+/// flag nor a jobs flag; its jobs cap is still the checkout's proven one. Any other rustfmt option
+/// could write files or read another config. Returns the Tauri crate it names, if any.
+fn check_fmt(args: &[&str]) -> Result<Option<&'static (&'static str, &'static str)>, Denied> {
     let mut checks = 0;
+    let mut tauri = None;
     let mut rest = args.iter();
     while let Some(&arg) = rest.next() {
         if arg == "--" {
@@ -1564,9 +1576,13 @@ fn check_fmt(args: &[&str]) -> Result<(), Denied> {
                     checks += 1;
                 }
             }
-            "-p" | "--package" => {
-                if !is_value(inline.or_else(|| rest.next().copied())) {
+            "-p" | "--package" | "--manifest-path" => {
+                let value = inline.or_else(|| rest.next().copied());
+                if !is_value(value) {
                     return deny(format!("cargo fmt flag {} needs a value", echo(name)));
+                }
+                if name == "--manifest-path" {
+                    take_manifest(&mut tauri, value.unwrap_or_default())?;
                 }
             }
             _ => return deny(format!("cargo fmt flag {} is not allowed", echo(name))),
@@ -1575,7 +1591,7 @@ fn check_fmt(args: &[&str]) -> Result<(), Denied> {
     if checks != 1 {
         return deny(FMT_CHECK_ONCE);
     }
-    Ok(())
+    Ok(tauri)
 }
 
 /// Why words after `cargo fmt --` are refused: they go to rustfmt, where only `--check` keeps it
@@ -3761,15 +3777,6 @@ mod tests {
             &["cargo", "fmt", "--"],
             &["cargo", "fmt", "--", "--check", "--emit", "files"],
             &["cargo", "fmt", "--", "--config-path", "/tmp/rustfmt.toml"],
-            &[
-                "cargo",
-                "fmt",
-                "--manifest-path",
-                "x/Cargo.toml",
-                "--",
-                "--check",
-            ],
-            &["cargo", "fmt", "--manifest-path=x/Cargo.toml", "--check"],
             &["cargo", "fmt", "--check", "--locked"],
             &["cargo", "fmt", "--check", "-j", "2"],
             &["cargo", "fmt", "--check", "--config", "build.jobs=12"],
@@ -4731,14 +4738,160 @@ mod tests {
                 &["cargo", "doc", "--locked", "--manifest-path", app],
                 r#"cargo flag "--manifest-path" is not allowed"#,
             ),
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains(want), "{argv:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn fmt_takes_a_manifest_path_under_the_cargo_rule_and_keeps_its_other_refusals() {
+        for &(manifest, suffix) in TAURI_MANIFESTS {
+            let inline = format!("--manifest-path={manifest}");
+            for argv in [
+                &["cargo", "fmt", "--manifest-path", manifest, "--", "--check"][..],
+                &["cargo", "fmt", "--manifest-path", manifest, "--check"],
+                &["cargo", "fmt", "--all", inline.as_str(), "--", "--check"],
+                &["cargo", "fmt", "--check", inline.as_str()],
+            ] {
+                let admitted = match check(&config(), &request(argv), &facts()) {
+                    Ok(admitted) => admitted,
+                    Err(denied) => panic!("{argv:?}: {denied:?}"),
+                };
+                assert_eq!(admitted.args, strings(&argv[1..]), "{argv:?}");
+                assert_eq!(admitted.jobs, cap(6), "{argv:?}");
+                // The same Tauri crate run as clippy's or nextest's on that manifest.
+                assert!(admitted.tauri, "{argv:?}");
+                assert_eq!(
+                    admitted.env.get(TARGET_DIR_ENV),
+                    Some(&format!("/Volumes/HyllaBuild/hylla-build-wt-ada{suffix}")),
+                    "{argv:?}"
+                );
+            }
+        }
+        let only = "only app/src-tauri/Cargo.toml and mobile/src-tauri/Cargo.toml";
+        for value in [
+            "x/Cargo.toml",
+            "Cargo.toml",
+            "/repo/lanes/wt-ada/app/src-tauri/Cargo.toml",
+            "../wt-bo/app/src-tauri/Cargo.toml",
+            "app/src-tauri/../src-tauri/Cargo.toml",
+            "/tmp/Cargo.toml",
+        ] {
+            for argv in [
+                vec!["cargo", "fmt", "--manifest-path", value, "--", "--check"],
+                vec!["cargo", "fmt", "--check", "--manifest-path", value],
+            ] {
+                let why = denied_argv(&argv);
+                assert!(why.contains(only), "{argv:?}: {why}");
+            }
+        }
+        let app = "app/src-tauri/Cargo.toml";
+        let mobile = "mobile/src-tauri/Cargo.toml";
+        for (argv, want) in [
             (
-                &["cargo", "fmt", "--check", "--manifest-path", app],
-                "not allowed",
+                &["cargo", "fmt", "--check", "--manifest-path"][..],
+                "needs a value",
+            ),
+            (
+                &["cargo", "fmt", "--check", "--manifest-path="],
+                "needs a value",
+            ),
+            (
+                &["cargo", "fmt", "--manifest-path", "--check"],
+                "needs a value",
+            ),
+            (
+                &[
+                    "cargo",
+                    "fmt",
+                    "--check",
+                    "--manifest-path",
+                    app,
+                    "--manifest-path",
+                    mobile,
+                ],
+                "at most once",
+            ),
+            (&["cargo", "fmt", "--manifest-path", app], FMT_CHECK_ONCE),
+            (
+                &[
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    app,
+                    "--",
+                    "--check",
+                    "--emit",
+                    "files",
+                ],
+                FMT_AFTER_SEPARATOR,
+            ),
+            (
+                &[
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    app,
+                    "--check",
+                    "--locked",
+                ],
+                r#"cargo fmt flag "--locked" is not allowed"#,
+            ),
+            (
+                &[
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    app,
+                    "--check",
+                    "--config",
+                    "build.jobs=2",
+                ],
+                r#"cargo fmt flag "--config" is not allowed"#,
+            ),
+            (
+                &[
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    app,
+                    "--check",
+                    "src/main.rs",
+                ],
+                "cargo fmt argument",
+            ),
+            (
+                &[
+                    "cargo",
+                    "+nightly",
+                    "fmt",
+                    "--manifest-path",
+                    app,
+                    "--check",
+                ],
+                "toolchain",
             ),
         ] {
             let why = denied_argv(argv);
             assert!(why.contains(want), "{argv:?}: {why}");
         }
+        // The crate check holds for fmt too: a crate the reader found unfit is refused.
+        let mut unfit = facts();
+        for (m, state) in &mut unfit.tauri_crates {
+            if *m == app {
+                *state = Err("app/src-tauri in the checkout is a link".into());
+            }
+        }
+        let why = denied(
+            &config(),
+            &request(&["cargo", "fmt", "--manifest-path", app, "--", "--check"]),
+            &unfit,
+        );
+        assert!(
+            why.contains("app/src-tauri in the checkout is a link"),
+            "{why}"
+        );
     }
 
     #[test]
