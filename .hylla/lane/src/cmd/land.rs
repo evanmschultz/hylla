@@ -6,8 +6,13 @@
 //! request's head, `gh pr merge --match-head-commit`, and the check that the merge commit's second
 //! parent is H. With `--hosted`, H is origin's branch tip rather than the lane's HEAD when HEAD
 //! adds only clean merges of origin/main to it, so a sync after another landing never restarts
-//! the hosted run; if that tip's gate check does not pass, the lane's HEAD is pushed and judged. The proof is asked again right before the merge, and origin/main is read before
-//! and after it, so a base that moved in between refuses. Each step reads the state first and skips a write already done, so a second run
+//! the hosted run. If that tip's proof refuses, or its pull request was closed, nothing is pushed
+//! and the landing refuses, so the tip's hosted run stands; only `push_head` pushes the lane's
+//! HEAD then and judges it. The proof
+//! is asked again right before the merge. A local proof judges H on origin/main, so origin/main
+//! is read before and after it, and a base that moved in between, or one GitHub shows other than
+//! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone:
+//! there main moving before, during or after it refuses nothing. Each step reads the state first and skips a write already done, so a second run
 //! after a lost reply repeats none. It never deletes a branch, never forces a push, and never
 //! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
 //! never picks another remote.
@@ -111,7 +116,17 @@ pub struct Oid {
     pub oid: String,
 }
 
-pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, Landed)> {
+/// Runs `lane land`. `push_head` matters only in the hosted mode, when origin's tip of the
+/// branch was picked and its proof refuses or its pull request was closed: then it pushes the
+/// lane's HEAD and judges that, instead of refusing. When the tip passes, it lands the tip and
+/// pushes nothing, flag or not.
+pub fn run(
+    cwd: &Utf8Path,
+    name: &str,
+    mode: Mode,
+    wait: Wait,
+    push_head: bool,
+) -> Result<(Done, Landed)> {
     let name = SessionName::parse(name)?;
     decide(&name, Cmd::Land, None)?;
     let here = Here::find(cwd)?;
@@ -163,7 +178,7 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
         // A run whose reply was lost may have ended before the work after the merge; it is
         // repeated, and finds done what was done.
         let done = match &landed.merge {
-            Some(merge) => after_merge(&here, &main, merge),
+            Some(merge) => after_merge(&here, &main, merge, &head, &local),
             None => done,
         };
         return Ok((done, landed));
@@ -173,20 +188,46 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
     if mode != Mode::Hosted {
         prove(&main, mode, &head, &repo)?;
     }
-    let open = |head: &str| open_and_judge(git, &gh, &main, &branch, head, mode, wait, &repo);
+    let open = |head: &str| open_pr(git, &gh, &branch, head, mode);
+    let judge = |pr: &Pr, head: &str| judge_open(&main, pr, head, mode, wait, &repo);
     let (head, (number, pr)) = match pushed {
-        // The pushed head's own check did not pass: what lands then is the lane's head, pushed
-        // and judged as when nothing was pushed before.
-        Some(r) => match open(&r) {
-            Err(Error::Refused(Refusal::NotHosted { reason, .. })) => {
-                println!(
-                    "the pushed head {r} has no passing hosted gate ({reason}); pushing the lane's head {local}"
-                );
-                (local.clone(), open(&local)?)
+        Some(r) => 'picked: {
+            // A push would start a new hosted run and cancel the pushed head's, or would open a
+            // new pull request beside one a person closed: only --push-head does either.
+            let (why, refusal) = match open(&r) {
+                Ok((number, pr)) => match judge(&pr, &r) {
+                    Ok(()) => break 'picked (r, (number, pr)),
+                    Err(Error::Refused(Refusal::NotHosted { reason, .. })) => (
+                        format!("the pushed head {r} has no passing hosted gate ({reason})"),
+                        Refusal::PushedHeadNotHosted {
+                            head: r.clone(),
+                            reason,
+                        },
+                    ),
+                    Err(e) => return Err(e),
+                },
+                Err(Error::Refused(Refusal::PrClosed { number })) => (
+                    format!("pull request #{number} for the pushed head {r} was closed"),
+                    Refusal::PushedHeadClosed {
+                        head: r.clone(),
+                        number,
+                    },
+                ),
+                Err(e) => return Err(e),
+            };
+            if !push_head {
+                return Err(refusal.into());
             }
-            other => (r, other?),
-        },
-        None => (local.clone(), open(&local)?),
+            println!("{why}; pushing the lane's head {local}, as --push-head asks");
+            let opened = open(&local)?;
+            judge(&opened.1, &local)?;
+            (local.clone(), opened)
+        }
+        None => {
+            let opened = open(&local)?;
+            judge(&opened.1, &local)?;
+            (local.clone(), opened)
+        }
     };
     let proven = match pr.state.as_str() {
         "MERGED" => None,
@@ -195,18 +236,25 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
             // The base may have moved since the first proof: ask again on today's origin/main.
             main_git.run(&["fetch", "--quiet", REMOTE])?;
             main_ready(&main_git, &base)?;
-            // gate-proof reads origin/main in its own process, and another session's fetch may
-            // move it meanwhile: the base it judged is the one read before it, and only while
-            // the one read after it is the same.
-            let origin = tip(git, &base)?;
+            // A local proof judges H on the origin/main gate-proof reads in its own process, and
+            // another session's fetch may move it meanwhile: the base it judged is the one read
+            // before it, and only while the one read after it is the same. The hosted proof
+            // judges H alone, so a main that moves is no reason to refuse.
+            let proven = (mode != Mode::Hosted)
+                .then(|| tip(git, &base))
+                .transpose()?;
             prove(&main, mode, &head, &repo)?;
-            if tip(git, &base)? != origin {
+            if let Some(p) = &proven
+                && tip(git, &base)? != *p
+            {
                 return Err(Refusal::BaseMoved.into());
             }
             // Read after the proof, so the base GitHub shows is compared with the one just proven.
             let pr = gh.view(number)?;
             check_open(&pr, &head)?;
-            if pr.base_ref_oid != origin {
+            if let Some(p) = &proven
+                && pr.base_ref_oid != *p
+            {
                 return Err(Refusal::BaseMoved.into());
             }
             gh.run(&[
@@ -216,13 +264,13 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
                 "--merge",
                 &format!("--match-head-commit={head}"),
             ])?;
-            Some(origin)
+            proven
         }
     };
 
     let merge = verify(&gh, &main_git, git, number, &head, &base, proven.as_deref())?;
     println!("landed {head} as {merge} (#{number})");
-    let done = after_merge(&here, &main, &merge);
+    let done = after_merge(&here, &main, &merge, &head, &local);
     Ok((
         done,
         Landed {
@@ -232,19 +280,8 @@ pub fn run(cwd: &Utf8Path, name: &str, mode: Mode, wait: Wait) -> Result<(Done, 
     ))
 }
 
-/// Pushes H, opens or reuses its pull request and reads it. While it is open, checks that it
-/// targets main and shows H, and in the hosted mode waits for H's hosted proof as `wait` says.
-#[allow(clippy::too_many_arguments)]
-fn open_and_judge(
-    git: &Git,
-    gh: &Gh<'_>,
-    main: &Utf8Path,
-    branch: &str,
-    head: &str,
-    mode: Mode,
-    wait: Wait,
-    repo: &str,
-) -> Result<(u64, Pr)> {
+/// Pushes H, opens or reuses its pull request and reads it.
+fn open_pr(git: &Git, gh: &Gh<'_>, branch: &str, head: &str, mode: Mode) -> Result<(u64, Pr)> {
     let subject = git
         .run(&["log", "-1", "--format=%s", head])?
         .trim()
@@ -252,8 +289,21 @@ fn open_and_judge(
     push(git, branch, head)?;
     let number = pull_request(gh, branch, head, &subject, mode)?;
     let pr = gh.view(number)?;
+    Ok((number, pr))
+}
+
+/// While the pull request is open, checks that it targets main and shows H, and in the hosted
+/// mode waits for H's hosted proof as `wait` says.
+fn judge_open(
+    main: &Utf8Path,
+    pr: &Pr,
+    head: &str,
+    mode: Mode,
+    wait: Wait,
+    repo: &str,
+) -> Result<()> {
     if pr.state != "MERGED" && pr.state != "CLOSED" {
-        check_open(&pr, head)?;
+        check_open(pr, head)?;
         if mode == Mode::Hosted {
             await_hosted(
                 head,
@@ -267,7 +317,7 @@ fn open_and_judge(
             )?;
         }
     }
-    Ok((number, pr))
+    Ok(())
 }
 
 /// Origin's tip of `branch` when `local` adds only clean merges of `base` to it, as `lane sync`
@@ -324,6 +374,28 @@ fn redone_alike(git: &Git, commit: &str, first: &str, second: &str) -> Result<bo
     Ok(redone.lines().next().map(str::trim) == Some(tree.trim()))
 }
 
+/// True when every commit `rev` reaches that `base` does not is a two-parent merge that git
+/// redoes with no conflict to the same tree: then `rev` holds no work `base` lacks. A merge
+/// with a hand-resolved conflict or a hand-made change, and any commit that is not a merge,
+/// make it false.
+pub(crate) fn only_clean_merges(git: &Git, rev: &str, base: &str) -> Result<bool> {
+    let own = git.run(&["rev-list", "--no-merges", rev, "--not", base])?;
+    if !own.trim().is_empty() {
+        return Ok(false);
+    }
+    let merges = git.run(&["rev-list", "--merges", "--parents", rev, "--not", base])?;
+    for line in merges.lines() {
+        let parts: Vec<&str> = line.split(' ').collect();
+        let [commit, first, second] = parts[..] else {
+            return Ok(false);
+        };
+        if !redone_alike(git, commit, first, second)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The rules document; a landing that changes it is followed by the rules install.
 pub const RULES_DOCUMENT: &str = ".hylla/constitutions.json";
 
@@ -331,9 +403,11 @@ pub const RULES_DOCUMENT: &str = ".hylla/constitutions.json";
 /// gate's checkout skipped while its round runs, then, when
 /// the merge changed the rules document, the rules install in the main checkout and in each lane
 /// the sync merged into. A failure here never undoes the landing: it prints what is left to do
-/// and the landing ends `Partial`.
-fn after_merge(here: &Here, main: &Utf8Path, merge: &str) -> Done {
-    // The lane that landed keeps H, so a second run still finds its pull request by head.
+/// and the landing ends `Partial`. `landed` is H and `kept` the lane's HEAD, which is H or adds
+/// only clean merges of origin/main to it.
+fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: &str) -> Done {
+    // The lane that landed is left out and keeps its HEAD, so a second run picks the same H and
+    // finds its pull request by head.
     let synced = Repo::load(here).and_then(|repo| {
         let lanes: Vec<_> = repo.lanes.iter().filter(|l| l.path != here.top).collect();
         sync_lanes(&repo, &lanes, false)
@@ -345,14 +419,18 @@ fn after_merge(here: &Here, main: &Utf8Path, merge: &str) -> Done {
             return Done::Partial;
         }
     };
+    let at = if kept == landed {
+        "kept at the commit that landed".to_owned()
+    } else {
+        format!(
+            "kept at its head {kept}, which adds only clean merges of origin/main to the commit that landed"
+        )
+    };
     // lane cut --slot refuses the gate's checkout, so only another lane gets that advice.
     if crate::lanes::is_gate(&here.top) {
-        println!("{} kept at the commit that landed", here.top);
+        println!("{} {at}", here.top);
     } else {
-        println!(
-            "{} kept at the commit that landed; lane cut --slot starts its next branch",
-            here.top
-        );
+        println!("{} {at}; lane cut --slot starts its next branch", here.top);
     }
     let mut done = done_of(&outcomes);
     let rules = Git::at(main).run(&[
@@ -955,7 +1033,8 @@ fn check_open(pr: &Pr, head: &str) -> Result<()> {
 }
 
 /// Checks that the pull request merged H and that origin/main holds a merge commit M whose
-/// second parent is H and, when this run merged it, whose first parent is the base it proved;
+/// second parent is H and, when this run merged it on a local proof, whose first parent is the
+/// base it proved;
 /// returns M. A merge left armed to land later is turned off, since it would land unproven.
 fn verify(
     gh: &Gh<'_>,
