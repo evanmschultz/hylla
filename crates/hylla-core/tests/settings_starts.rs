@@ -14,42 +14,51 @@ use std::convert::Infallible;
 use std::ffi::OsString;
 use std::fs;
 use std::future::Future;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
+#[cfg(target_os = "macos")]
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
+#[cfg(target_os = "macos")]
+use std::time::{Instant, UNIX_EPOCH};
 
 use hylla_config::{DataDirs, PathProvenance, ResolvedPath};
 use hylla_core::{
-    AgentStarts, Launch, LaunchRequest, OneStart, PROMPT_FOLDER, PreviewParts, Reason, Receipt,
-    RecordJob, Refusal, RemovalFailed, RunRecordJob, SaveRefused, SettingsStarts, StartRefused,
-    TellUnheard, Terminal, Undone, Unheard, Unstarted, launch_in_tab,
+    AgentStarts, Launch, LaunchRequest, OneStart, PreviewParts, RecordJob, Refusal, RunRecordJob,
+    SettingsStarts, StartRefused, TellUnheard, Terminal, Unheard, launch_in_tab,
 };
+#[cfg(target_os = "macos")]
+use hylla_core::{PROMPT_FOLDER, Reason, Receipt, RemovalFailed, SaveRefused, Undone, Unstarted};
 use hylla_runtime::core_host::{
     CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, LEAST_ROUND_GAP,
     SystemClock,
 };
 use hylla_runtime::{GateProgram, board_admission};
-use hylla_sessions::{Client, ClientError, Config, Daemon, Event, Listed, Watch, list, watch};
+#[cfg(target_os = "macos")]
+use hylla_sessions::{Client, ClientError, Event, Listed, Watch, list, watch};
+use hylla_sessions::{Config, Daemon};
 #[cfg(target_os = "macos")]
 use hylla_settings::claim_board_name;
-use hylla_settings::{
-    AgentHost, AgentRecord, AgentState, LaunchCall, ProfileName, SettingsDb, SettingsError,
-    ShortId, StartEntry,
-};
+#[cfg(target_os = "macos")]
+use hylla_settings::{AgentHost, AgentRecord, AgentState};
+use hylla_settings::{LaunchCall, ProfileName, SettingsDb, SettingsError, ShortId, StartEntry};
 
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
 /// The bound a call gets where the daemon or the host is expected to answer.
 const CALL: Duration = Duration::from_secs(5);
 /// The bound of a record call whose job the test keeps back on purpose.
+#[cfg(target_os = "macos")]
 const SHORT_WAIT: Duration = Duration::from_millis(50);
 /// The daemon's own bound on each client.
 const DAEMON_BOUND: Duration = Duration::from_millis(2000);
 /// The test that a copy of this binary runs to be a daemon.
+#[cfg(target_os = "macos")]
 const DAEMON_TEST: &str = "a_copy_of_this_binary_runs_a_daemon_here";
 /// Marks a copy of this binary as a daemon; the socket follows.
 const ROLE: &str = "settings-starts-daemon";
@@ -58,12 +67,14 @@ const BOUND_LINE: &str = "settings-starts daemon bound";
 /// The terminal session every launch asks for.
 const SESSION: &str = "agent-tab-1";
 /// Another terminal session, for a record saved outside the launch.
+#[cfg(target_os = "macos")]
 const OTHER_SESSION: &str = "agent-tab-0";
 /// The space every launch opens its tab in.
 const SPACE: &str = "space-7";
 /// The name a workflow declares.
 const NAME: &str = "fable-9";
 /// Another name a workflow declares.
+#[cfg(target_os = "macos")]
 const OTHER_NAME: &str = "fable-10";
 /// The stored agent type's name, which its naming rule starts drawn names with.
 const TYPE_NAME: &str = "builder";
@@ -95,10 +106,12 @@ fn a_copy_of_this_binary_runs_a_daemon_here() {
 
 /// A daemon a check started from a copy of this binary. Killed when the check leaves, however
 /// it leaves; its shells end with it.
+#[cfg(target_os = "macos")]
 struct Started {
     child: Child,
 }
 
+#[cfg(target_os = "macos")]
 impl Started {
     fn new(socket: &Path) -> Self {
         let mut child = Command::new(std::env::current_exe().expect("this binary's path"))
@@ -132,6 +145,7 @@ impl Started {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Started {
     fn drop(&mut self) {
         // Already gone is fine; a kill that fails otherwise leaves nothing to do.
@@ -403,6 +417,7 @@ impl Store {
     }
 
     /// The record with `short_id`, if there is one.
+    #[cfg(target_os = "macos")]
     fn record(&self, exec: &Exec, short_id: &str) -> Option<AgentRecord> {
         let settings = self.settings.clone();
         let short_id = ShortId::parse(short_id).expect("a short id");
@@ -411,6 +426,7 @@ impl Store {
     }
 
     /// Each record a job took back so far.
+    #[cfg(target_os = "macos")]
     fn told(&self) -> Vec<Unheard> {
         self.told
             .lock()
@@ -497,6 +513,7 @@ impl Place {
 
     /// It fails when the prompt folder holds anything but the private prompt folder, or when
     /// that holds anything.
+    #[cfg(target_os = "macos")]
     fn no_prompt_file(&self) {
         let around = names(&self.prompts);
         assert!(
@@ -509,6 +526,7 @@ impl Place {
 }
 
 /// The whole seconds from the unix epoch to `at`.
+#[cfg(target_os = "macos")]
 fn unix_seconds(at: SystemTime) -> i64 {
     let since = at
         .duration_since(UNIX_EPOCH)
@@ -551,6 +569,7 @@ fn terminal(folder: &Path) -> Terminal {
 /// The receipt of a launch that was typed. Any other end fails, with how long the launch took and
 /// what the tab's terminal showed: a shell that showed nothing was slow, and a terminal that
 /// showed the line in a way the typed proof does not take only ever ends at the bound.
+#[cfg(target_os = "macos")]
 fn typed_receipt(launch: Launch, took: Duration, socket: &Path) -> Receipt {
     let launch = match launch {
         Launch::Typed(receipt) => return receipt,
@@ -578,6 +597,7 @@ fn launched(request: LaunchRequest, starts: SettingsStarts) -> Launch {
 }
 
 /// It fails when the daemon holds a session named `session`, listed or not yet listed.
+#[cfg(target_os = "macos")]
 fn no_session(socket: &Path, session: &str) {
     let listed = list(socket, CALL).expect("list the sessions");
     assert!(listed.iter().all(|s| s.session != session), "{listed:#?}");
@@ -589,6 +609,7 @@ fn no_session(socket: &Path, session: &str) {
 }
 
 /// The next session `watching` hears of, which must come within the bound.
+#[cfg(target_os = "macos")]
 fn news(watching: &mut Watch) -> Listed {
     match watching.next_opened(BOUND) {
         Ok(Some(news)) => news,
@@ -598,6 +619,7 @@ fn news(watching: &mut Watch) -> Listed {
 
 /// Reads until `needle` appears in the live output. The shell echoes the typed command too, so
 /// a needle is what only the shell's arithmetic prints.
+#[cfg(target_os = "macos")]
 fn read_until(client: &mut Client, needle: &str) {
     let deadline = Instant::now() + BOUND;
     let mut seen = Vec::new();
@@ -623,6 +645,7 @@ fn read_until(client: &mut Client, needle: &str) {
 }
 
 /// Ends the shell `client` is attached to, so no shell outlives its check.
+#[cfg(target_os = "macos")]
 fn end_shell(mut client: Client) {
     client.close().expect("ask the daemon to end the shell");
     let deadline = Instant::now() + BOUND;
@@ -641,6 +664,7 @@ fn end_shell(mut client: Client) {
 
 /// Waits for the tab a typed launch made to show, checks its name and space, and waits until
 /// its shell has run what it got.
+#[cfg(target_os = "macos")]
 fn the_tab_ran_its_line(socket: &Path, watching: &mut Watch, name: &str) -> Client {
     let heard = news(watching);
     assert_eq!(
@@ -660,10 +684,12 @@ fn the_tab_ran_its_line(socket: &Path, watching: &mut Watch, name: &str) -> Clie
     client
 }
 
+// The name-lock read exists only on macOS: the tests gated for it start or draw an agent.
 /// It fails when a launch with a declared name is not typed, or when the record it leaves in
 /// the store is not starting, holding the declared name, in the terminal's session, of the
 /// request's type and start folder, with the host's claim, the working folder and the made mark
 /// the maker gave, and a start time read during the call.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_launch_with_a_declared_name_saves_a_starting_record_with_the_name_and_the_session() {
     let place = Place::new();
@@ -730,6 +756,7 @@ fn a_launch_with_a_declared_name_saves_a_starting_record_with_the_name_and_the_s
 
 /// It fails when a launch under a name another agent holds is told as anything but a taken
 /// name, saves a record or a short id, leaves the prompt file, or opens a tab.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_taken_name_is_told_and_saves_nothing_and_opens_nothing() {
     let place = Place::new();
@@ -789,6 +816,7 @@ fn a_name_a_board_session_holds_is_told_as_taken_and_leaves_nothing() {
 
 /// It fails when a launch whose open fails keeps its record in the store, or says it removed a
 /// record it never saved.
+#[cfg(target_os = "macos")]
 #[test]
 fn an_open_that_fails_takes_the_record_back_from_the_store() {
     let place = Place::new();
@@ -820,6 +848,7 @@ fn an_open_that_fails_takes_the_record_back_from_the_store() {
 
 /// It fails when a launch with no declared name reports another name than the one its record
 /// holds, or puts another one on the tab.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_launch_with_no_declared_name_reports_the_drawn_name_as_saved() {
     let place = Place::new();
@@ -987,6 +1016,7 @@ fn a_type_whose_name_went_to_another_type_during_the_check_is_refused() {
 }
 
 /// It fails when one value saves a second record.
+#[cfg(target_os = "macos")]
 #[test]
 fn one_value_saves_once() {
     let place = Place::new();
@@ -1006,6 +1036,7 @@ fn one_value_saves_once() {
 
 /// It fails when a removal says it removed a record that is missing, that is no longer
 /// starting, or whose short id does not parse. Control: a starting record is removed.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_removal_of_a_missing_or_living_record_or_an_unreadable_short_id_fails() {
     let place = Place::new();
@@ -1045,6 +1076,7 @@ fn a_removal_of_a_missing_or_living_record_or_an_unreadable_short_id_fails() {
 
 /// It fails when a call whose runner panics or drops the job says anything but a refusal, or
 /// when such a save leaves a record or such a removal removes one.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_runner_that_panics_or_drops_the_job_is_a_refusal_and_saves_nothing() {
     let place = Place::new();
@@ -1088,6 +1120,7 @@ fn a_runner_that_panics_or_drops_the_job_is_a_refusal_and_saves_nothing() {
 /// It fails when a save whose caller stopped waiting, because its runner panicked once it had
 /// kept the job or because the job came past the bound, is not told as a refusal; when the job
 /// never saved; or when the record it saved later still holds its name or is not told.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_record_saved_after_its_caller_stopped_waiting_is_taken_back_and_told() {
     let place = Place::new();
@@ -1151,6 +1184,7 @@ fn a_record_saved_after_its_caller_stopped_waiting_is_taken_back_and_told() {
 
 /// It fails when a removal whose job came past the bound is told as anything but a failure, or
 /// when the removal the job then made is not told. Control: the record is gone once the job ran.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_removal_that_ends_after_its_caller_stopped_waiting_is_told() {
     let place = Place::new();
@@ -1189,6 +1223,7 @@ fn a_removal_that_ends_after_its_caller_stopped_waiting_is_told() {
 
 /// It fails when a save whose runner ran the job to its end and then panicked is not given the
 /// record the job saved, or when that record is taken back.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_runner_that_panics_after_its_job_ended_still_gives_the_saved_record() {
     let place = Place::new();
