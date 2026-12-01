@@ -143,6 +143,8 @@ mod reclaim;
 mod scratch;
 mod size;
 mod test_doubles_guard;
+#[cfg(test)]
+mod test_programs;
 mod tree_leaks;
 mod ts_imports;
 mod version_bump;
