@@ -5,7 +5,7 @@
 //! `leftover_stop_secs`, `operator_warn_secs`, `open_files`, `run_env` and the operator tables
 //! (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is required and no other
 //! key is allowed. No lane is named here: a lane is known by its own worktree folder (see
-//! [`super::facts`]), and its notices go on `lane_notice_card`, to the lane's recorded owner or,
+//! `super::facts`), and its notices go on `lane_notice_card`, to the lane's recorded owner or,
 //! with none, to the operators ([`Config::lane_assignments`]). A config that still holds the
 //! `[holders]` or `[notices.*]` tables is refused with one sentence that says to delete them.
 //! Every path is absolute with no `..` part: a relative path would mean a different place to each
@@ -106,7 +106,7 @@ pub struct Config {
     /// How long an ordinary run may run, in seconds: [`MAX_RUN_SECS_MIN`] to
     /// [`MAX_RUN_SECS_MAX`]. Absent means no limit. At the limit the run's owner sends the run's
     /// group its one SIGTERM, and one SIGKILL after the grace if the run is still the service's
-    /// unreaped child ([`super::command_runner`]).
+    /// unreaped child (`super::command_runner`).
     #[serde(default)]
     pub max_run_secs: Option<u64>,
     /// How long a slot claim the scheduler's tick would free by itself may wait for its run's

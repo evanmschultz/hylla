@@ -1166,7 +1166,8 @@ const SUITES: [Tier; 11] = [
 ];
 
 /// Each per-push `ci-job` job the map selects, and the tiers whose selection runs it.
-/// `ci-job changed` runs the job when any of its tiers is selected. No hosted job runs these.
+/// `ci-job changed` runs the job when any of its tiers is selected, unless
+/// [`ci_job::OFF_ROUND_JOBS`] names it. No hosted job runs these.
 pub const TIER_JOBS: &[(&str, &[Tier])] = &[
     ("lint", &[Tier::Lint, Tier::Clippy]),
     ("test", &[Tier::Tests, Tier::GateTests, Tier::Foundation]),
@@ -1307,8 +1308,9 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
 pub const REAL_APP_LOCAL: &str = "it drives the macOS desktop app, so it stays local";
 
 /// The tiers too heavy for the gate recipe. One a `ci-job` job carries ([`TIER_JOBS`]) is
-/// skipped in the recipe and left to `ci-job changed`, the other local checkpoint; one no job
-/// carries stays in the recipe, since a check no gate runs is not one. No tier is left to hosted
+/// skipped in the recipe and left to that job: in `ci-job changed`, the other local checkpoint,
+/// or for [`ci_job::OFF_ROUND_JOBS`] in `ci-job nightly`; one no job carries stays in the
+/// recipe, since a check no gate runs is not one. No tier is left to hosted
 /// CI, whose pull-request jobs run none ([`GITHUB_JOBS`]). `--heavy` runs any of them here on
 /// demand.
 pub const HEAVY: &[Tier] = &[
@@ -1387,7 +1389,14 @@ pub fn local_decisions(
             } else {
                 match (r, tier_job(*t)) {
                     (Ok(w), Some(job)) => Err(format!(
-                        "left to ci-job changed ({job}): {w}{}; GATE_HEAVY={} runs it here",
+                        "{}: {w}{}; GATE_HEAVY={} runs it here",
+                        if ci_job::OFF_ROUND_JOBS.contains(&job) {
+                            format!(
+                                "left to ci-job {job} by name and in ci-job nightly, never a round"
+                            )
+                        } else {
+                            format!("left to ci-job changed ({job})")
+                        },
                         if job == ci_job::E2E {
                             format!(
                                 "; ci-job {job} runs {} only, and the whole matrix runs \
@@ -2026,8 +2035,9 @@ pub const REAL_APP_FILTER: &str = "test(real_app_files) | binary(=real_app_card_
 
 /// How many nextest partitions a whole-workspace test run is split into: the gate recipe's
 /// `GATE_PARTITIONS`, and the runs `ci-job changed` makes of its test job one after another.
-/// nextest's run ceiling (`global-timeout`) is per run, and one run of every test does not fit it.
-pub const TEST_PARTITIONS: u32 = 6;
+/// nextest's run ceiling (`global-timeout`, 20 m) is per run, and two keep each run far inside
+/// it. Each partition lists every test binary again, so each one more costs time.
+pub const TEST_PARTITIONS: u32 = 2;
 
 /// The test partitions' selection. They build `--workspace --all-features`, the seed's and the
 /// discovery step's own configuration, so only what the change touched compiles; the filterset
@@ -2824,7 +2834,7 @@ mod tests {
                 assert!(sh.contains(&line.to_owned()), "{line}: {sh:?}");
             }
             assert!(!sh.iter().any(|l| l.contains("package(")), "{sh:?}");
-            assert!(sh.contains(&"GATE_PARTITIONS=6".to_owned()), "{sh:?}");
+            assert!(sh.contains(&"GATE_PARTITIONS=2".to_owned()), "{sh:?}");
         }
     }
 
@@ -4922,9 +4932,9 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// A heavy tier a `ci-job` job carries is skipped in the recipe and named as `ci-job
-    /// changed`'s; `--heavy` brings it back; a heavy tier no job carries stays in the recipe. No
-    /// skip names hosted CI, which runs no tier.
+    /// A heavy tier a `ci-job` job carries is skipped in the recipe and named as that job's, in
+    /// `ci-job changed` or, for a job no round runs, in the nightly; `--heavy` brings it back; a
+    /// heavy tier no job carries stays in the recipe. No skip names hosted CI, which runs no tier.
     #[test]
     fn the_recipe_leaves_carried_heavy_tiers_to_ci_job_changed() {
         let pkgs = real();
@@ -4969,7 +4979,7 @@ GATE_FLAKES=/owned/flakes
         );
         assert!(of_tier(&f, Tier::Foundation).is_err());
         assert!(of_tier(&f, Tier::Tests).is_ok() || of_tier(&f, Tier::GateTests).is_ok());
-        // The e2e tier is ci-job changed's; real-app needs the macOS desktop
+        // The e2e tier is the nightly's; real-app needs the macOS desktop
         // app, so it stays in the recipe and says why.
         let fe = local_decisions(
             &of(&pkgs, &["app/src/lib/hylla/transport.ts"]),
@@ -4979,7 +4989,7 @@ GATE_FLAKES=/owned/flakes
         let e2e = of_tier(&fe, Tier::E2e);
         assert!(
             e2e.as_ref()
-                .is_err_and(|w| w.starts_with("left to ci-job changed (e2e)")),
+                .is_err_and(|w| w.starts_with("left to ci-job e2e by name and in ci-job nightly")),
             "{e2e:?}"
         );
         // ci-job e2e runs one project, so the skip says where the rest runs.
