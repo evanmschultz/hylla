@@ -1,3 +1,10 @@
+import { graphLayoutFor } from "../../src/features/graph/graphLayout";
+import {
+  aimedBox,
+  focusTarget,
+  type ShownBox,
+  sheetViewFor,
+} from "../../src/features/graph/stage";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import {
   collectBrowserErrors,
@@ -67,10 +74,33 @@ interface CosmosSeam {
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
+/** The selection's chain is drawn solid; what is off it nearly vanishes. In a
+ * codebase-sized graph a point off the chain dims to 0.1. */
+const LIT_ALPHA = 1;
+const OFF_CHAIN_POINT_ALPHA = 0.1;
+const OFF_CHAIN_LINK_ALPHA = 0.03;
+
+/**
+ * The theme's `--primary` as renderer channels: the selection is drawn in the
+ * theme's accent.
+ */
+async function themeSelection(page: Page): Promise<{ primary: number[] }> {
+  return page.evaluate(() => {
+    const root = document.documentElement;
+    const css = getComputedStyle(root).getPropertyValue("--primary").trim();
+    const context = document.createElement("canvas").getContext("2d");
+    if (context === null) return { primary: [] };
+    context.fillStyle = css;
+    context.fillRect(0, 0, 1, 1);
+    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+    return { primary: [r / 255, g / 255, b / 255] };
+  });
+}
+
 /** Navigate and wait until the live projection reaches Cosmos. */
 async function bootGraph(page: Page): Promise<void> {
   await page.goto(GRAPH_URL);
-  await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("graph-hud")).toBeAttached({ timeout: 20_000 });
   await expect(page.getByTestId("search-pane")).toBeVisible();
   await page.waitForFunction(
     () => (window as unknown as CosmosWindow).__hyllaCosmos?.ready === true,
@@ -100,9 +130,13 @@ test.describe("FE2 search pane vs live corpus", () => {
     const errors = collectBrowserErrors(page);
     await bootGraph(page);
     if (testInfo.project.name === "mobile-375x667") {
+      // On the phone the picker waits behind its bar button, closed, so the
+      // search field has the bar's first row to itself.
       await expect(
-        page.getByTestId("artifact-pane-mobile-toggle"),
-      ).toBeVisible();
+        page
+          .getByRole("toolbar", { name: "Graph boxes" })
+          .getByRole("button", { name: "Artifacts", exact: true }),
+      ).toHaveAttribute("aria-expanded", "false");
       await expect(page.getByTestId("artifact-pane")).toBeHidden();
     }
 
@@ -189,6 +223,26 @@ test.describe("FE2 search pane vs live corpus", () => {
         },
     );
 
+    // The info box as the pick finds it: the focus aims above it when it
+    // already shows the picked node, else above the sheet's cap. Nothing may
+    // be selected yet, and then no box is in the page.
+    const selectionAtPick = await page
+      .getByTestId("graph-selection")
+      .textContent();
+    const panelAtPick = page.getByTestId("node-detail-panel");
+    const sheetAtPick =
+      (await panelAtPick.count()) === 0
+        ? null
+        : await panelAtPick.boundingBox();
+    const boxAtPick: ShownBox | null =
+      sheetAtPick === null
+        ? null
+        : {
+            pinned: (await panelAtPick.getAttribute("data-pinned")) === "true",
+            top: sheetAtPick.y,
+            left: sheetAtPick.x,
+          };
+
     await page
       .locator(`[data-testid="search-hit"][data-node-id="${targetId}"]`)
       .click();
@@ -222,7 +276,7 @@ test.describe("FE2 search pane vs live corpus", () => {
           ),
         { timeout: 8000 },
       )
-      .toBeCloseTo(0.28);
+      .toBeCloseTo(OFF_CHAIN_POINT_ALPHA);
 
     // Selection styling must converge independently of the camera animation:
     // exact semantic id/index, full typed-array cardinality, and the complete
@@ -255,25 +309,23 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(styleBeforeCameraSettle.style?.linkColorCount).toBe(
       (styleBeforeCameraSettle.style?.linkCount ?? 0) * 4,
     );
-    expect(styleBeforeCameraSettle.style?.selected.color[0]).toBeCloseTo(0.35);
-    expect(styleBeforeCameraSettle.style?.selected.color[1]).toBeCloseTo(0.72);
-    expect(styleBeforeCameraSettle.style?.selected.color[2]).toBeCloseTo(1);
+    const theme = await themeSelection(page);
+    expect(styleBeforeCameraSettle.style?.selected.color.slice(0, 3)).toEqual(
+      theme.primary.map((c) => expect.closeTo(c, 2)),
+    );
     expect(styleBeforeCameraSettle.style?.selected.color[3]).toBe(1);
-    // A neighbour keeps its resting alpha (`toCosmos.ts`): solid when
-    // summarised, faded when not. Float32 on the GPU side, so by closeness.
-    const neighborAlpha = styleBeforeCameraSettle.style?.neighbor?.color[3];
-    expect(
-      [1, 0.55].some((a) => Math.abs(a - (neighborAlpha ?? -1)) < 1e-3),
-      `neighbour alpha ${neighborAlpha}`,
-    ).toBe(true);
+    // A neighbour is on the selection's chain (`toCosmos.ts`), so it is lit.
+    expect(styleBeforeCameraSettle.style?.neighbor?.color[3]).toBeCloseTo(
+      LIT_ALPHA,
+    );
     expect(styleBeforeCameraSettle.style?.unrelated?.color[3]).toBeCloseTo(
-      0.28,
+      OFF_CHAIN_POINT_ALPHA,
     );
     expect(styleBeforeCameraSettle.style?.incidentLink?.color[3]).toBeCloseTo(
-      0.95,
+      LIT_ALPHA,
     );
     expect(styleBeforeCameraSettle.style?.unrelatedLink?.color[3]).toBeCloseTo(
-      0.07,
+      OFF_CHAIN_LINK_ALPHA,
     );
     expect(
       styleBeforeCameraSettle.style?.incidentLink?.color[3] ?? 0,
@@ -281,8 +333,8 @@ test.describe("FE2 search pane vs live corpus", () => {
       styleBeforeCameraSettle.style?.unrelatedLink?.color[3] ?? 1,
     );
 
-    // GraphCanvas calls Cosmos `zoomToPointByIndex` with FOCUS_SCALE=3 and a
-    // 500ms duration. Poll the data-only camera transform through completion.
+    // GraphCanvas's focus glides to FOCUS_SCALE=3 over 500ms. Poll the
+    // data-only camera transform through completion.
     await expect
       .poll(
         () =>
@@ -296,14 +348,41 @@ test.describe("FE2 search pane vs live corpus", () => {
       .toBeCloseTo(FOCUS_SCALE, 1);
 
     // `spaceToScreenPosition` is canvas-local and top-left-oriented. The target,
-    // not merely the camera scale, must land at the canvas center.
+    // not merely the camera scale, must land where the focus puts it, in one
+    // move: the canvas centre, or, when the centre lies under the info box,
+    // the least pan out from under it. It aims beside the box shown at the
+    // pick, or the box at its largest when none was shown. The graph lays
+    // itself out by its own frame, and the target comes from the same
+    // functions the canvas uses.
     const canvasBox = await page
       .getByTestId("cosmos-graph")
       .locator("canvas")
       .boundingBox();
     expect(canvasBox).not.toBeNull();
     if (!canvasBox) throw new Error("Cosmos canvas has no bounding box");
-    const center = { x: canvasBox.width / 2, y: canvasBox.height / 2 };
+    const frameBox = await page.getByTestId("graph-frame").boundingBox();
+    if (!frameBox) throw new Error("the graph frame has no bounding box");
+    const layout = graphLayoutFor(frameBox.width, frameBox.height);
+    const expectedAt = (): { x: number; y: number } =>
+      focusTarget(
+        canvasBox,
+        sheetViewFor(
+          {
+            width: canvasBox.width,
+            height: canvasBox.height,
+            bottom: canvasBox.y + canvasBox.height,
+            right: canvasBox.x + canvasBox.width,
+          },
+          aimedBox({
+            mounted: boxAtPick,
+            shown:
+              selectionAtPick === `selected: ${targetId}` ? targetId : null,
+            target: targetId,
+            sheetGiven: true,
+          }),
+          layout,
+        ),
+      );
     await expect
       .poll(
         async () => {
@@ -315,9 +394,10 @@ test.describe("FE2 search pane vs live corpus", () => {
             targetId,
           );
           if (!point) return Number.POSITIVE_INFINITY;
+          const expected = expectedAt();
           return Math.max(
-            Math.abs(point.x - center.x),
-            Math.abs(point.y - center.y),
+            Math.abs(point.x - expected.x),
+            Math.abs(point.y - expected.y),
           );
         },
         { timeout: 3000 },
@@ -333,8 +413,32 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(targetPosition).not.toBeNull();
     if (!targetPosition)
       throw new Error("focused point position is unavailable");
-    expect(Math.abs(targetPosition.x - center.x)).toBeLessThanOrEqual(2);
-    expect(Math.abs(targetPosition.y - center.y)).toBeLessThanOrEqual(2);
+    const expected = expectedAt();
+    expect(Math.abs(targetPosition.x - expected.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(targetPosition.y - expected.y)).toBeLessThanOrEqual(2);
+
+    // An anchor measured from the page alone: once the picked node's detail
+    // has loaded, the sheet is at its full height, and the node's point still
+    // sits above the sheet's top edge.
+    if (layout.sheet) {
+      await expect(page.getByTestId("node-detail-id")).toHaveText(targetId);
+      const sheetLoaded = await page
+        .getByTestId("node-detail-panel")
+        .boundingBox();
+      expect(sheetLoaded).not.toBeNull();
+      if (!sheetLoaded) throw new Error("the loaded sheet has no bounding box");
+      const pointLoaded = await page.evaluate(
+        (id) =>
+          (
+            window as unknown as CosmosWindow
+          ).__hyllaCosmos?.getPointScreenPosition(id) ?? null,
+        targetId,
+      );
+      expect(pointLoaded).not.toBeNull();
+      if (!pointLoaded)
+        throw new Error("focused point position is unavailable");
+      expect(canvasBox.y + pointLoaded.y).toBeLessThan(sheetLoaded.y);
+    }
     await expect(page.getByTestId("graph-selection")).toHaveText(
       `selected: ${targetId}`,
     );

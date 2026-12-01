@@ -2,8 +2,10 @@
  * Artifact picker (FE3) — lists every ingested artifact (+ a whole-corpus
  * option) with live `graph_stats`/`enrichment_coverage`, and drives
  * {@link useGraphStore.scope} via {@link useArtifacts}'s scope-switch actions.
- * Fixed top-left so it is reachable over every {@link GraphPage} lifecycle
- * state, mirroring {@link IngestLauncher}'s always-mounted placement.
+ * Always mounted, as {@link IngestLauncher} is, so it is reachable in every
+ * {@link GraphPage} lifecycle state: the first box of the wide band's docked
+ * column, and behind its bar button in the narrow and phone bands. In a frame
+ * the box's place draws its title and Close; drawn alone it titles itself.
  *
  * Coverage renders `Math.round(ratio * 100)` — `0` is a HONEST reading (empty
  * scope or zero summarized nodes, `hylla_fe_api::EnrichmentCoverage` docs
@@ -12,8 +14,8 @@
  * row) renders an explicit "—" placeholder instead of a stale/misleading
  * number.
  *
- * Per-row stats/coverage load LAZILY via `IntersectionObserver` (rooted at the
- * scrollable pane) — {@link useArtifacts.requestStats} fires once a row
+ * Per-row stats/coverage load LAZILY via `IntersectionObserver` (against the
+ * viewport, which the scrolling column or box around the pane clips) — {@link useArtifacts.requestStats} fires once a row
  * scrolls into view, so cost tracks the viewport (~5-8 rows) not the full
  * corpus (see that hook's doc for the live-proven devserver-saturation this
  * replaces). The observer stays DORMANT until the MAIN graph view leaves
@@ -29,6 +31,7 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import type { ArtifactRef, HyllaClient } from "@/lib/hylla";
 import * as React from "react";
+import { InHost, useGraphBar, useGraphHosts } from "./graphLayout";
 import { useGraphStore } from "./store";
 import { useArtifacts } from "./useArtifacts";
 
@@ -56,17 +59,78 @@ export default function ArtifactPane({
 }: {
   /** Injected client (tests); defaults to auto-detect. */
   client?: HyllaClient;
-} = {}): React.ReactElement {
-  const { rows, status, error, requestStats, selectArtifact, selectCorpus } =
-    useArtifacts(client);
+} = {}): React.ReactNode {
+  const {
+    rows,
+    status,
+    error,
+    requestStats,
+    selectArtifact,
+    selectCorpus,
+    reload,
+  } = useArtifacts(client);
   const scope = useGraphStore((s) => s.scope);
   const graphStatus = useGraphStore((s) => s.status);
-  const [mobileOpen, setMobileOpen] = React.useState(false);
+  const head = useGraphStore((s) => s.head);
+  // In a frame the box's place draws its title and its Close.
+  const framed = useGraphHosts() !== null;
+  const bar = useGraphBar();
+  /** Closes the picker where it is the bar's box; its button takes focus. */
+  const closePicker = (): void => bar.closeBox();
   // The main graph view has left its initial bootstrap window (ready/empty/
   // error all count — only `idle`/`loading` gate the picker's own fetches).
   const graphSettled = graphStatus !== "idle" && graphStatus !== "loading";
 
-  const paneRef = React.useRef<HTMLElement | null>(null);
+  // The list has no poll of its own. It is read again on the signals the page
+  // already has: the app stops waiting for its ingest, which is when the
+  // ingest ended or when the wait ran out; the graph's head moves, in any
+  // scope; and the picker is opened from the bar. An ingest that outlives the
+  // wait, of an artifact the graph does not draw, moves no head the page
+  // watches: its artifact shows up when the picker is opened, or with the
+  // next head move. A moved head of one artifact makes only its stats stale;
+  // of the whole corpus, every row's.
+  const ingesting = bar.ingestRun;
+  const wasIngestingRef = React.useRef(ingesting);
+  React.useEffect(() => {
+    const was = wasIngestingRef.current;
+    wasIngestingRef.current = ingesting;
+    if (was && !ingesting) reload("all");
+  }, [ingesting, reload]);
+  const lastHeadRef = React.useRef(head);
+  React.useEffect(() => {
+    if (lastHeadRef.current === head) return;
+    lastHeadRef.current = head;
+    if (head === null) return;
+    const { scope } = useGraphStore.getState();
+    reload(scope === null || scope === "Corpus" ? "all" : [scope.Artifact]);
+  }, [head, reload]);
+  const pickerOpen = bar.open === "artifacts";
+  const wasOpenRef = React.useRef(pickerOpen);
+  React.useEffect(() => {
+    const was = wasOpenRef.current;
+    wasOpenRef.current = pickerOpen;
+    if (!was && pickerOpen) reload("all");
+  }, [pickerOpen, reload]);
+
+  // A drawn graph of an artifact the list does not hold means the list is
+  // older than the graph: it is read once more, and never says "none".
+  const drawnArtifact =
+    graphStatus === "ready" && scope !== null && scope !== "Corpus"
+      ? scope.Artifact
+      : null;
+  const listMissesDrawn =
+    drawnArtifact !== null &&
+    status === "ready" &&
+    !rows.some((row) => isActiveArtifact(scope, row.ref));
+  const askedForRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!listMissesDrawn || drawnArtifact === null) return;
+    const key = `${drawnArtifact.artifact_id}@${drawnArtifact.branch}`;
+    if (askedForRef.current === key) return;
+    askedForRef.current = key;
+    reload([]);
+  }, [listMissesDrawn, drawnArtifact, reload]);
+
   const observerRef = React.useRef<IntersectionObserver | null>(null);
   const targetRefsRef = React.useRef<Map<Element, ArtifactRef>>(new Map());
   const requestStatsRef = React.useRef(requestStats);
@@ -86,7 +150,7 @@ export default function ArtifactPane({
           observer.unobserve(entry.target); // one-shot: never re-fetch a seen row
         }
       },
-      { root: paneRef.current, threshold: 0 },
+      { root: null, threshold: 0 },
     );
     observerRef.current = observer;
     // Rows that mounted (and registered themselves in `targetRefsRef`) WHILE
@@ -113,37 +177,16 @@ export default function ArtifactPane({
   }
 
   return (
-    <>
-      <button
-        type="button"
-        className="fixed left-4 top-4 z-40 rounded-md border bg-background/95 px-3 py-2 text-label uppercase shadow-sm backdrop-blur sm:hidden"
-        aria-controls="artifact-pane"
-        aria-expanded={mobileOpen}
-        onClick={() => setMobileOpen(true)}
-        data-testid="artifact-pane-mobile-toggle"
-      >
-        Artifacts
-      </button>
-      {/* Half-height cap, not full: this pane is `z-40` over the canvas, so a
-          full-height one grows down across the graph's own status column. */}
+    <InHost part="artifacts">
       <section
-        ref={paneRef}
         id="artifact-pane"
-        className={`${mobileOpen ? "flex" : "hidden"} fixed left-4 top-4 z-40 max-h-[50dvh] w-64 flex-col gap-2 overflow-y-auto rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur sm:flex`}
+        className="flex min-h-0 flex-col gap-2"
         aria-label="Artifact picker"
         data-testid="artifact-pane"
       >
-        <div className="flex items-center justify-between">
+        {!framed && (
           <h2 className="text-section text-muted-foreground">Artifacts</h2>
-          <button
-            type="button"
-            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring sm:hidden"
-            onClick={() => setMobileOpen(false)}
-            data-testid="artifact-pane-mobile-close"
-          >
-            Close
-          </button>
-        </div>
+        )}
 
         {status === "loading" && rows.length === 0 && (
           <div
@@ -168,7 +211,7 @@ export default function ArtifactPane({
           </Alert>
         )}
 
-        {status === "ready" && rows.length === 0 && (
+        {status === "ready" && rows.length === 0 && drawnArtifact === null && (
           <p
             className="py-2 text-body text-muted-foreground"
             data-testid="artifact-pane-empty"
@@ -183,7 +226,7 @@ export default function ArtifactPane({
           size="sm"
           aria-pressed={scope === "Corpus"}
           onClick={() => {
-            setMobileOpen(false);
+            closePicker();
             void selectCorpus();
           }}
           data-testid="artifact-scope-corpus"
@@ -207,7 +250,7 @@ export default function ArtifactPane({
                   type="button"
                   aria-pressed={active}
                   onClick={() => {
-                    setMobileOpen(false);
+                    closePicker();
                     void selectArtifact(row.ref);
                   }}
                   data-testid={`artifact-row-${row.ref.artifact_id}`}
@@ -266,6 +309,6 @@ export default function ArtifactPane({
           })}
         </ul>
       </section>
-    </>
+    </InHost>
   );
 }
