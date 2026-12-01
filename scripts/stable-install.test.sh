@@ -2957,6 +2957,73 @@ t_k_held_file_that_cannot_be_written_is_said() (
   want_gone "$BK/stable-$S1/$HELD_NAME.tmp"
   grep -qF "HELD FILE NOT WRITTEN: $BK/stable-$S1/$HELD_NAME could not be written" "$OUT" ||
     fail 'the terminal does not say the held file was not written'
+  want_out "BACKUP NOT HELD: nothing could mark $BK/stable-$S1 as held, so the next passed install may remove it. Copy it elsewhere before the next install"
+)
+
+# next_passed_install <stamp>: a second install of a new build, whose live check passes.
+next_passed_install() {
+  finish_reopen() { real_finish; }
+  { mkdir "$new_app/Contents/Resources" && printf 'resource only' > "$new_app/Contents/Resources/update"; } || fail resource
+  bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 13 > "$CASE/release.json" || fail producer
+  stamp_is "$1"
+  run_install
+  want_rc "$RC" 0
+  grep -qF "LIVE CHECK PASSED" "$CASE/install.log" || fail "the second live check did not pass: $(grep -F 'LIVE CHECK' "$CASE/install.log")"
+  grep -qF "Removed this install's backup: $BK/stable-$1" "$CASE/install.log" || fail "the second install's backup was not removed"
+}
+
+# The held file cannot be written, but the folder still takes a link of its marker at the held
+# name. The folder then counts as held: the next passed install leaves it, and the terminal names
+# it each time.
+t_k_held_file_not_written_still_holds_through_the_next_install() (
+  setup
+  install_fixture
+  signed_release 12
+  live_sqlite "$DATA/settings.db" 'PRAGMA user_version = 3;' || fail fixture
+  lower_no_write() { live_sqlite "$DATA/settings.db" 'PRAGMA user_version = 2;' || fail fault; held_write() { return 1; }; }
+  live_fault lower_no_write
+  live_install
+  want_live_kept settings.db schema
+  want_here "$BK/stable-$S1/$HELD_NAME"
+  want_out "HELD FILE NOT WRITTEN: $BK/stable-$S1/$HELD_NAME could not be written"
+  want_out "BACKUP HELD: $BK/stable-$S1 ($HELD_WHY)"
+  want_out "Only you remove it: scripts/stable-install.sh --clean-only"
+  want_no_out "BACKUP NOT HELD"
+  next_passed_install "$S2"
+  want_names "stable-$S1"
+  grep -F "stable-$S1  [" "$CASE/install.log" | grep -qF "mine, older (held: its install's live check failed:" ||
+    fail 'the clean-up does not say the folder is held'
+  want_out "HELD BACKUPS: 1 in $BK"
+)
+
+# Neither the held file nor a link can be made in the backup (the folder takes no new name): the
+# backup gets a new name in the backups folder that no run reads as its own. The terminal names
+# that folder and why, and the next passed install leaves it.
+t_k_backup_that_takes_no_held_name_is_renamed_and_kept() (
+  setup
+  install_fixture
+  signed_release 12
+  live_sqlite "$DATA/settings.db" 'PRAGMA user_version = 3;' || fail fixture
+  lower_no_name() {
+    live_sqlite "$DATA/settings.db" 'PRAGMA user_version = 2;' || fail fault
+    held_write() { return 1; }
+    ln() { return 1; }
+  }
+  live_fault lower_no_name
+  live_install
+  want_rc "$RC" 0
+  want_names "prev-$S0 stable-$S0"
+  want_here "$BK/held-stable-$S1/$MARKER_NAME"
+  want_gone "$BK/held-stable-$S1/$HELD_NAME"
+  want_out "HELD FILE NOT WRITTEN: $BK/stable-$S1/$HELD_NAME could not be written"
+  want_out "BACKUP HELD: renamed to $BK/held-stable-$S1 ($HELD_WHY), a name no install removes. Only you remove it, by hand"
+  grep -qF "BACKUP HELD: renamed to $BK/held-stable-$S1" "$CASE/install.log" || fail 'the log does not name the renamed folder'
+  want_no_out "BACKUP NOT HELD"
+  next_passed_install "$S2"
+  want_names ""
+  want_here "$BK/held-stable-$S1/$MARKER_NAME"
+  grep -F "held-stable-$S1  [" "$CASE/install.log" | grep -qF "not mine, left alone" ||
+    fail 'the clean-up does not leave the renamed folder alone'
 )
 
 # A live check that cannot judge proves no damage: two app processes run, so the install keeps its
