@@ -264,8 +264,7 @@ async fn the_queue_adds_this_much_to_a_write() {
     }
 }
 
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::seeded_board;
 
 /// The size of the developer's own board.
 const BIG_BOARD_CARDS: usize = 3_500;

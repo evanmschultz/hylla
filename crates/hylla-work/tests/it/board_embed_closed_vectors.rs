@@ -3,8 +3,7 @@
 //! `--no-capture`. It holds only that the card keeps exactly one open vector;
 //! the count of closed rows is printed, not judged.
 
-#[path = "support/board_embed_rig.rs"]
-mod rig;
+use crate::board_embed_rig as rig;
 
 use hylla_model::NodeId;
 use rig::{Rig, orch, until_idle};

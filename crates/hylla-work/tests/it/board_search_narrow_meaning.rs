@@ -10,8 +10,7 @@
 //! Not covered: a vector on a row written after the search's pin
 //! (`newer_than_view`), which needs a write between the pin and the scan.
 
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::seeded_board;
 
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;

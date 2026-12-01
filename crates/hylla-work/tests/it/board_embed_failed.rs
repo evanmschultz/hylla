@@ -2,8 +2,7 @@
 //! listed, counted or put back only when its card is one the caller may
 //! read. Each hidden case has a public twin that is listed.
 
-#[path = "support/board_embed_rig.rs"]
-mod rig;
+use crate::board_embed_rig as rig;
 
 use hylla_model::NodeId;
 use hylla_settings::{SettingsChangeSet, SettingsDecision};

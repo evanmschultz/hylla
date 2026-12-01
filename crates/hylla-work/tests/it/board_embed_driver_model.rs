@@ -2,8 +2,7 @@
 //! classed, what a provider-wide failure, a refused text and a too-long text
 //! leave in the store, and that dropping a call ends its HTTP request.
 
-#[path = "support/board_embed_rig.rs"]
-mod rig;
+use crate::board_embed_rig as rig;
 
 use std::time::Duration;
 

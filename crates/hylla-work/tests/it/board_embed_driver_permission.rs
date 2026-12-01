@@ -3,8 +3,7 @@
 //! its single retries, keeps the text here. Each case has a twin where the
 //! same setup without the change sends.
 
-#[path = "support/board_embed_rig.rs"]
-mod rig;
+use crate::board_embed_rig as rig;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

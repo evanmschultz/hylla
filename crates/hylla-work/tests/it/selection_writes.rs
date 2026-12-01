@@ -10,8 +10,7 @@
 //! and the mutex keeps its tests to one at a time within one process: no other test
 //! in that process writes during a measurement.
 
-#[path = "support/big_board.rs"]
-mod big_board;
+use crate::big_board;
 
 use big_board::{
     CARDS, COLUMN, COMMENTS, MOVE_COLUMN, NAMED_CARD_EVERY, RECEIPTS, RECEIPTS_FOR_READER,

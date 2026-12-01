@@ -12,8 +12,7 @@
 //! checkpoints those writes cost, because that is what a write costs here: the delta
 //! between phases is the index.
 
-#[path = "support/big_board.rs"]
-mod big_board;
+use crate::big_board;
 
 use std::future::Future;
 use std::time::{Duration, Instant};

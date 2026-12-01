@@ -3,8 +3,7 @@
 //! before a publish, a change of model, two workers on one board, and a
 //! running worker stopped by its host.
 
-#[path = "support/board_embed_rig.rs"]
-mod rig;
+use crate::board_embed_rig as rig;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -16,8 +16,7 @@
 //! come from counts.
 //! Reads are counted in payload rows by the real adapter's reader.
 
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::seeded_board;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;

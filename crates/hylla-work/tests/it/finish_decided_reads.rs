@@ -2,10 +2,8 @@
 //! they name. With none to finish it reads nothing of the board; that cost is held
 //! in `board_size_budget.rs`. Card speed-3-card-scoped-reads-2026-11-12.
 
-#[path = "support/scoped_reads.rs"]
-mod scoped_reads;
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::scoped_reads;
+use crate::seeded_board;
 
 use hylla_settings::SettingsDecision;
 use hylla_work::DEVELOPER;

@@ -2,8 +2,7 @@
 //! `settings.db` in a temp folder, the real embedding route pointed at a
 //! loopback provider, and an injected clock.
 
-#[path = "support/board_embed_rig.rs"]
-mod rig;
+use crate::board_embed_rig as rig;
 
 use hylla_board_embed::{Declared, PieceNow, Pieces, Settings, Turn};
 use hylla_settings::{

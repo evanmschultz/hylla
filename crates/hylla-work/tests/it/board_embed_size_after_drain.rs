@@ -8,8 +8,7 @@
 //! the numbers of one point compare with the next. The log's size is read just
 //! before that checkpoint, and again after it.
 
-#[path = "support/board_embed_rig.rs"]
-mod rig;
+use crate::board_embed_rig as rig;
 
 use hylla_work::{Author, NewCard, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkNodeKind};
 use rig::{Rig, columns, orch, until_idle};

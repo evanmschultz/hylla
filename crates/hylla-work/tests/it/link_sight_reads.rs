@@ -2,10 +2,8 @@
 //! never the board, and answers as a check on the whole board answers. Card
 //! speed-3-card-scoped-reads-2026-11-12.
 
-#[path = "support/scoped_reads.rs"]
-mod scoped_reads;
-#[path = "support/seeded_board.rs"]
-mod seeded_board;
+use crate::scoped_reads;
+use crate::seeded_board;
 
 use std::collections::BTreeSet;
 
