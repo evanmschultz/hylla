@@ -3,6 +3,7 @@ import {
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
+import { expectCanvasFillsItsArea } from "./graph-frame";
 import { awaitHoverPick, pickCandidateNode } from "./hover-sweep";
 import { expect, type Page, test } from "./protocol-capture";
 
@@ -21,7 +22,8 @@ import { expect, type Page, test } from "./protocol-capture";
  * consume Cosmos's own hover picking; no renderer object escapes to Playwright.
  *
  * Acceptance:
- *  (1) canvas fills the viewport (375x667 incl.), 0 console errors, 3 viewports;
+ *  (1) canvas fills its area of the frame (375x667 incl.), 0 console errors,
+ *      3 viewports;
  *  (2) click-select drives the DOM/HUD store-selection surface;
  *  (3) zoom + pan operate (camera responds);
  *  (4) fold hides descendants, expand restores (counts asserted).
@@ -37,10 +39,15 @@ const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
 /**
  * The shipped styling in `src/features/graph/toCosmos.ts`, restated because the
  * page exposes colours, not constants; `toCosmos.test.ts` locks the same
- * values at the source.
+ * values at the source. Links rest fainter on a light canvas.
  */
-const NEUTRAL_LINK_ALPHA = 0.3;
-const UNRELATED_POINT_ALPHA = 0.28;
+const NEUTRAL_LINK_ALPHA = { dark: 0.3, light: 0.16 } as const;
+/** A point off the selection's chain dims less on a board than in a codebase. */
+const offChainPointAlpha = (nodeCount: number): number =>
+  nodeCount < 1000 ? 0.3 : 0.1;
+/** The selection's chain is drawn solid; links off it nearly vanish. */
+const LIT_ALPHA = 1;
+const OFF_CHAIN_LINK_ALPHA = 0.03;
 /** Summarised nodes rest solid, unsummarised ones faded. */
 const RESTING_POINT_ALPHAS = [1, 0.55];
 /**
@@ -81,6 +88,16 @@ interface CosmosSeam {
   } | null;
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
+
+/** The mode the theme set on the root, as the graph reads it. */
+async function pageMode(page: Page): Promise<"light" | "dark"> {
+  return page.evaluate(() => {
+    const root = document.documentElement;
+    const scheme = root.style.colorScheme;
+    if (scheme === "light" || scheme === "dark") return scheme;
+    return root.classList.contains("light") ? "light" : "dark";
+  });
+}
 
 /** Waits until projected arrays have reached the live Cosmos renderer. */
 async function awaitCosmosReady(page: Page): Promise<void> {
@@ -133,7 +150,9 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     await page.goto(GRAPH_URL);
     const root = page.getByTestId("graph-canvas-root");
     await expect(root).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId("graph-hud")).toBeVisible();
+    // In the narrow and phone bands the status box waits, closed, behind its
+    // bar button.
+    await expect(page.getByTestId("graph-hud")).toBeAttached();
     await awaitCosmosReady(page);
 
     await page.screenshot({
@@ -141,15 +160,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       fullPage: true,
     });
 
-    // Canvas root fills the viewport (no letterboxing at any breakpoint).
-    const box = await root.boundingBox();
-    const vp = page.viewportSize();
-    expect(box).not.toBeNull();
-    expect(vp).not.toBeNull();
-    if (box && vp) {
-      expect(box.width).toBeGreaterThanOrEqual(vp.width - 1);
-      expect(box.height).toBeGreaterThanOrEqual(vp.height - 1);
-    }
+    // Canvas root fills its area (no letterboxing at any breakpoint).
+    await expectCanvasFillsItsArea(page, root);
     // A real WebGL canvas is mounted and sized.
     const canvasCount = await root.locator("canvas").count();
     expect(canvasCount).toBeGreaterThan(0);
@@ -187,6 +199,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     if (!pick) return;
 
     const invariantBefore = await livePointInvariant(page, pick.id);
+    const linkAlpha = NEUTRAL_LINK_ALPHA[await pageMode(page)];
     const initialNeutralStyle = await page.evaluate(
       (id) =>
         (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
@@ -200,12 +213,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     );
     expect(initialNeutralStyle?.incidentLink).not.toBeNull();
     expect(initialNeutralStyle?.unrelatedLink).not.toBeNull();
-    expect(initialNeutralStyle?.incidentLink?.color[3]).toBeCloseTo(
-      NEUTRAL_LINK_ALPHA,
-    );
-    expect(initialNeutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(
-      NEUTRAL_LINK_ALPHA,
-    );
+    expect(initialNeutralStyle?.incidentLink?.color[3]).toBeCloseTo(linkAlpha);
+    expect(initialNeutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(linkAlpha);
     // A point's resting alpha carries its enrichment state, so each sample's
     // own neutral value is what selection must keep or restore.
     const restingAlpha = {
@@ -260,7 +269,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
           ),
         { timeout: 8_000 },
       )
-      .toBeCloseTo(UNRELATED_POINT_ALPHA);
+      .toBeCloseTo(offChainPointAlpha(invariantBefore.nodeCount));
     const selectedStyle = await page.evaluate(
       (id) =>
         (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
@@ -274,22 +283,25 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       (selectedStyle?.linkCount ?? 0) * 4,
     );
     expect(selectedStyle?.selected.color[3]).toBe(1);
-    expect(selectedStyle?.neighbor?.color[3]).toBeCloseTo(
-      restingAlpha.neighbor,
-    );
+    // A neighbour is on the chain, so it is lit whatever its resting alpha.
+    expect(selectedStyle?.neighbor?.color[3]).toBeCloseTo(LIT_ALPHA);
     expect(selectedStyle?.unrelated?.color[3]).toBeCloseTo(
-      UNRELATED_POINT_ALPHA,
+      offChainPointAlpha(invariantBefore.nodeCount),
     );
     expect(selectedStyle?.incidentLink).not.toBeNull();
     expect(selectedStyle?.unrelatedLink).not.toBeNull();
+    expect(selectedStyle?.incidentLink?.color[3]).toBeCloseTo(LIT_ALPHA);
+    expect(selectedStyle?.unrelatedLink?.color[3]).toBeCloseTo(
+      OFF_CHAIN_LINK_ALPHA,
+    );
     expect(selectedStyle?.incidentLink?.color[3] ?? 0).toBeGreaterThan(
       selectedStyle?.unrelatedLink?.color[3] ?? 1,
     );
     expect(await livePointInvariant(page, pick.id)).toEqual(invariantBefore);
 
     // Click empty stage → selection clears. Target the TOP-CENTER edge: with a
-    // selection active the FE1d detail panel overlays the RIGHT edge (DL-29 FC2
-    // fix — full-width stable canvas), the IngestLauncher owns the bottom-left,
+    // selection active the FE1d detail panel overlays the RIGHT edge (the
+    // detail overlay keeps the canvas full width), the IngestLauncher owns the bottom-left,
     // and the HUD (top-left) is `pointer-events-none`; top-center is empty canvas
     // stage at every viewport, so the click resolves to `clickStage`.
     await page.mouse.click(rootBox.x + rootBox.width * 0.5, rootBox.y + 6);
@@ -336,17 +348,97 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(neutralStyle?.unrelated?.color[3]).toBeCloseTo(
       restingAlpha.unrelated,
     );
-    expect(neutralStyle?.incidentLink?.color[3]).toBeCloseTo(
-      NEUTRAL_LINK_ALPHA,
-    );
-    expect(neutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(
-      NEUTRAL_LINK_ALPHA,
-    );
+    expect(neutralStyle?.incidentLink?.color[3]).toBeCloseTo(linkAlpha);
+    expect(neutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(linkAlpha);
     expect(await livePointInvariant(page, pick.id)).toEqual(invariantBefore);
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
+  });
+
+  test("dots, links and the legend follow a theme change with no reload", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "theme follow runs once",
+    );
+    const pageErrors = collectPageErrors(page);
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+    const pick = await pickCandidateNode(page, "connected");
+    expect(pick, "a node with a neighbour must be found").not.toBeNull();
+    if (!pick) return;
+
+    // Each new hue clears 3:1 on white, so the graph draws it as written.
+    const theme: Record<string, [number, number, number]> = {
+      "--terminal-ansi-blue": [29, 78, 216],
+      "--terminal-ansi-magenta": [134, 25, 143],
+      "--terminal-ansi-yellow": [133, 77, 14],
+      "--terminal-ansi-green": [22, 101, 52],
+      "--terminal-ansi-cyan": [21, 94, 117],
+      "--terminal-ansi-red": [153, 27, 27],
+      "--muted-foreground": [63, 63, 70],
+    };
+    await page.evaluate((vars) => {
+      (window as unknown as { __notReloaded?: boolean }).__notReloaded = true;
+      const root = document.documentElement;
+      root.classList.remove("dark");
+      root.classList.add("light");
+      root.style.colorScheme = "light";
+      root.style.setProperty("--background", "#ffffff");
+      for (const [name, [r, g, b]] of Object.entries(vars)) {
+        root.style.setProperty(name, `rgb(${r}, ${g}, ${b})`);
+        root.style.removeProperty(name.replace("ansi-", "ansi-bright-"));
+      }
+    }, theme);
+
+    const firstSwatch = page
+      .getByTestId("graph-legend")
+      .locator('span[aria-hidden="true"]')
+      .first();
+    await expect(firstSwatch).toHaveCSS("background-color", "rgb(29, 78, 216)");
+    const drawn = Object.values(theme).map((rgb) =>
+      rgb.map((c) => c / 255).join(),
+    );
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            ({ id, drawn }) => {
+              const color = (
+                window as unknown as CosmosWindow
+              ).__hyllaCosmos?.readSelectionStyle(id)?.selected.color;
+              if (color === undefined) return false;
+              const rgb = color
+                .slice(0, 3)
+                .map((c) => Math.round(c * 255) / 255)
+                .join();
+              return drawn.includes(rgb);
+            },
+            { id: pick.id, drawn },
+          ),
+        { timeout: 8_000 },
+      )
+      .toBe(true);
+    const style = await page.evaluate(
+      (id) =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
+          id,
+        ) ?? null,
+      pick.id,
+    );
+    expect(style?.incidentLink?.color[3]).toBeCloseTo(NEUTRAL_LINK_ALPHA.light);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __notReloaded?: boolean }).__notReloaded,
+      ),
+    ).toBe(true);
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
@@ -465,14 +557,20 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(hiddenBefore).toBe(0);
     expect(foldedBefore).toBe(0);
 
-    // Fold: double-click hides the contains-descendants.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    await page.mouse.click(foldable.sx, foldable.sy);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+      { timeout: 8_000 },
+    );
+
+    // Fold: the F key hides the selected node's contains-descendants.
+    await page.keyboard.press("f");
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
     const hiddenFolded = await hudCount(page, "graph-hidden-count");
     expect(hiddenFolded).toBeGreaterThan(0);
 
-    // Expand: double-click again restores every hidden node.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    // Expand: F again restores every hidden node.
+    await page.keyboard.press("f");
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
     await expect(
@@ -490,7 +588,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     test.setTimeout(90_000);
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -541,9 +639,42 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(childMatches).toBe(candidates.length);
   });
 
+  // Nothing happens on hover: the pointer passing over a node changes no
+  // label, while the seam still names the node a click there would pick.
+  test("pointer over a node changes no label", async ({ page }) => {
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+
+    const shownLabels = () => page.getByTestId("graph-label").allTextContents();
+    const before = await shownLabels();
+
+    const target = await pickCandidateNode(page, "connected");
+    expect(target, "a hoverable node must be found").not.toBeNull();
+    if (target === null) return;
+    await page.mouse.move(target.sx, target.sy);
+    await awaitHoverPick(page);
+
+    const hovered = await page.evaluate(
+      () =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
+        null,
+    );
+    expect(hovered).toBe(target.id);
+    expect(await shownLabels()).toEqual(before);
+    // No selection exists, so a hover pins no label.
+    await expect(
+      page.locator('[data-testid="graph-label"][data-pinned="true"]'),
+    ).toHaveCount(0);
+  });
+
   test("keyboard fold control collapses and expands the selected subtree", async ({
     page,
-  }, testInfo) => {
+  }) => {
     // This is a semantic interaction lock, not a camera/fold performance
     // measurement. The real 65,275-node cold load remains explicit telemetry.
     test.setTimeout(90_000);
@@ -552,7 +683,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     const pageErrors = collectPageErrors(page);
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({
+    await expect(page.getByTestId("graph-hud")).toBeAttached({
       timeout: 30_000,
     });
     await awaitCosmosReady(page);
@@ -585,9 +716,14 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
     const canvasAction = page.getByTestId("graph-fold-selected");
     const panelAction = page.getByTestId("node-detail-fold-selected");
-    const mobile = testInfo.project.name === "mobile-375x667";
-    const visibleAction = mobile ? panelAction : canvasAction;
-    const hiddenAction = mobile ? canvasAction : panelAction;
+    // Where the info box is a sheet (the narrow and phone bands) it carries
+    // the action; in the wide band the status box in the docked column does.
+    const sheet =
+      (await page
+        .getByTestId("graph-frame")
+        .getAttribute("data-graph-band")) !== "wide";
+    const visibleAction = sheet ? panelAction : canvasAction;
+    const hiddenAction = sheet ? canvasAction : panelAction;
     await expect(visibleAction).toBeVisible();
     await expect(hiddenAction).toBeHidden();
 
@@ -644,14 +780,15 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
-  // DL-29 FC2 regression: selecting opens the detail overlay without resizing
-  // the canvas, so the same user-picked pixel stays foldable and expandable.
-  test("select then double-click the SAME node folds + expands (canvas stable)", async ({
+  // Selecting opens the detail overlay without resizing the canvas, so the
+  // same user-picked pixel still holds the node for the second click, which
+  // pins it.
+  test("a second click on the SAME node pins its chain; Esc steps back (canvas stable)", async ({
     page,
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
-      "select+fold nav runs once (md+ dock path)",
+      "select+pin nav runs once (md+ dock path)",
     );
     // Console MUST stay clean across load + select + fold re-renders — the FC1
     // `no program for node type "circle"` crash would surface here (acceptance 3).
@@ -694,16 +831,43 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       invariantBefore,
     );
 
-    // Fold the SAME pixel, then expand the SAME pixel — both must land the node.
-    await page.mouse.dblclick(foldable.sx, foldable.sy);
-    await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
-    expect(await hudCount(page, "graph-hidden-count")).toBeGreaterThan(0);
+    const panel = page.getByTestId("node-detail-panel");
+    await expect(panel).toHaveAttribute("data-pinned", "false");
+    await expect(page.getByTestId("graph-pin")).toHaveCount(0);
+
+    // The second click on the SAME pixel pins: the graph shows only the chain
+    // and says how many nodes it hides. A pin hides nothing by fold.
+    await page.mouse.click(foldable.sx, foldable.sy);
+    await expect(panel).toHaveAttribute("data-pinned", "true");
+    await expect(page.getByTestId("graph-pin")).toContainText("hidden off");
+    expect(await hudCount(page, "graph-hidden-count")).toBe(0);
     expect(await livePointInvariant(page, foldable.id)).toEqual(
       invariantBefore,
     );
+
+    // A background click does nothing while pinned. Top-center is empty
+    // canvas at every viewport (see the select test above).
+    await page.mouse.click(rootBox.x + rootBox.width * 0.5, rootBox.y + 6);
+    await expect(panel).toHaveAttribute("data-pinned", "true");
+
+    // Esc steps back once per press: first the pin, then the selection.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("graph-pin")).toHaveCount(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      "selected: none",
+    );
+
+    // Two quick clicks are a first click and a second click: select, then pin.
     await page.mouse.dblclick(foldable.sx, foldable.sy);
-    await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
-    await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+      { timeout: 8_000 },
+    );
+    await expect(panel).toHaveAttribute("data-pinned", "true");
     expect(await livePointInvariant(page, foldable.id)).toEqual(
       invariantBefore,
     );
@@ -743,7 +907,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       timeout: 8_000,
     });
 
-    // DL-29 FC2 fix-round REGRESSION LOCK: the `md:static` panel is content-height,
+    // Regression lock: the `md:static` panel is content-height,
     // so its own `overflow-y-auto` is inert — the md+ scroll MUST live on the
     // wrapper (parentElement). Assert the wrapper is a height-pinned scroll
     // container: `overflow-y: auto` + clientHeight bounded to the viewport (NOT
