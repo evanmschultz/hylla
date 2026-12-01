@@ -104,7 +104,8 @@ pub(crate) fn is_lockfile_name(name: &str) -> bool {
 /// both are `Npm`. `Uv`, `Pdm` and `Pipenv` are read under `pypi`, as
 /// `Poetry` is. `go.sum` and `Pipfile.lock` record no intra-lock edges, so
 /// they yield package nodes with zero edges. The bun reader refuses a binary
-/// `bun.lockb`, naming the command that writes a text `bun.lock`.
+/// `bun.lockb` with no `bun.lock` beside it, naming the command that writes a
+/// text `bun.lock`; one beside a `bun.lock` is shadowed and never read.
 fn dependency_parser(ecosystem: &str) -> Option<Box<dyn ManifestParser>> {
     match ecosystem {
         "Cargo" => Some(Box::new(CargoManifestParser)),
@@ -203,8 +204,8 @@ pub struct LockfileNotRead {
     /// one's place.
     pub reason: String,
     /// True when the file is rightly not read because its package manager
-    /// reads another file in its place (`npm-shrinkwrap.json` beside
-    /// `package-lock.json`, `bun.lock` beside `bun.lockb`): nothing is
+    /// reads another file in its place (a `package-lock.json` beside an
+    /// `npm-shrinkwrap.json`, a `bun.lockb` beside a `bun.lock`): nothing is
     /// wrong, so it is logged at INFO and the plain report leaves it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shadowed: bool,
@@ -1156,13 +1157,13 @@ mod tests {
                 "new/Cargo.lock",
                 b"version = 9\n".as_slice(),
                 "Cargo",
-                "lockfileVersion 9",
+                "Cargo.lock version 9",
             ),
             (
                 "py/poetry.lock",
                 b"[metadata]\nlock-version = \"3.0\"\n".as_slice(),
                 "Poetry",
-                "lockfileVersion 3.0",
+                "lock-version 3.0",
             ),
             (
                 "npm/package-lock.json",

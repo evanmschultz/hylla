@@ -390,11 +390,12 @@ dependency data, not skipped: each `Cargo.lock`, `package-lock.json`, `npm-shrin
 `pnpm-lock.yaml`, `yarn.lock` (v1 and berry), `bun.lock`, `bun.lockb`, `go.sum`, `poetry.lock`,
 `uv.lock`, `pdm.lock` and `Pipfile.lock` becomes a lockfile node, and a reader writes its packages
 and the `depends_on` edges between them (`go.sum` and `Pipfile.lock` record no edges). A lockfile its
-reader refuses, such as the binary `bun.lockb`, keeps its node, is logged at WARN and is listed with
+reader refuses, such as a binary `bun.lockb` with no `bun.lock` beside it, keeps its node, is logged at WARN and is listed with
 the reader and the reason: under "Lock files not read" in the `hylla` program's ingest report, and in
 `lockfile_dependencies` in its `--json` output, in the MCP ingest result and in the data the app
-receives; no app screen shows it yet. The ingest goes on. A `package-lock.json` beside an `npm-shrinkwrap.json` is not read
-either, as npm does not read it: that is logged at INFO and listed only in `lockfile_dependencies`. To
+receives; no app screen shows it yet. The ingest goes on. A `package-lock.json` beside an `npm-shrinkwrap.json`, or a
+`bun.lockb` beside a `bun.lock`, is not read either, as its package manager does not read it: that is logged at INFO and
+listed only in `lockfile_dependencies`. To
 exclude more today, commit a `.ignore`; a Hylla-specific include/exclude setting is planned for
 after MVP.
 
