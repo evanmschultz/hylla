@@ -99,7 +99,7 @@ pub(crate) enum IngestToolError {
     /// silent `i64` wrap.
     #[error(transparent)]
     SnapshotDerive(hylla_model::ModelError),
-    /// The caller's `version` release string was not a bit-packable
+    /// The caller's `version` release string was not a decimal-encodable
     /// `major.minor.patch`. Parsed UP-FRONT (before any ingest write) via the
     /// shared [`Version::parse_semver`] — the exact encoding `hylla-cli` uses —
     /// so a malformed identity leaves NO committed band and NO mapping row, and
@@ -1237,7 +1237,7 @@ pub struct IngestParams {
     pub branch: String,
     /// Caller-supplied RELEASE identity for this ingest as a bare
     /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
-    /// UX), bit-packed via the shared [`Version::parse_semver`] and recorded
+    /// UX), encoded as a decimal number via the shared [`Version::parse_semver`] and recorded
     /// write-once in the snapshot↔version mapping (NOT the snapshot axis). The
     /// snapshot itself is auto-derived by ingest-count (next committed band), so
     /// this value never determines where the graph rows land. Taking
@@ -1315,6 +1315,50 @@ impl From<SkippedFile> for SkippedFileDto {
             reason: match skip.reason {
                 SkipReason::NoDocLoaderConfigured => "no_doc_loader_configured",
             },
+        }
+    }
+}
+
+/// One lock file's dependency graph as the ingest read it — mirrors
+/// [`hylla_ingest::surfaces::lockfile::LockfileDependencyReport`].
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LockfileDependencyDto {
+    /// The lock file, root-relative.
+    pub path: String,
+    /// The package ecosystem its graph is read under (`cargo`, `npm`, ...).
+    pub ecosystem: String,
+    /// Set when the graph was not read: none of its packages is in the graph.
+    pub not_read: Option<LockfileNotReadDto>,
+    /// Dependency requests that gave no edge: the lock pins nothing for them.
+    pub edges_unresolved: u64,
+    /// Optional dependencies the lock names but does not pin; no fault.
+    pub optional_not_locked: u64,
+}
+
+/// Why one lock file's graph was not read.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LockfileNotReadDto {
+    /// The reader, by the lock kind's tag (`Pnpm`, `Bun`, ...).
+    pub reader: String,
+    /// The reader's refusal, or the file read in this one's place.
+    pub reason: String,
+    /// `true` when the package manager does not read this file either
+    /// (`package-lock.json` beside `npm-shrinkwrap.json`): nothing is wrong.
+    pub shadowed: bool,
+}
+
+impl From<hylla_ingest::surfaces::lockfile::LockfileDependencyReport> for LockfileDependencyDto {
+    fn from(lock: hylla_ingest::surfaces::lockfile::LockfileDependencyReport) -> Self {
+        Self {
+            path: lock.path.into_string(),
+            ecosystem: lock.ecosystem,
+            not_read: lock.not_read.map(|why| LockfileNotReadDto {
+                reader: why.reader,
+                reason: why.reason,
+                shadowed: why.shadowed,
+            }),
+            edges_unresolved: lock.graph.edges_unresolved,
+            optional_not_locked: lock.graph.optional_not_locked,
         }
     }
 }
@@ -1566,6 +1610,7 @@ impl From<&hylla_ingest::report::EmbeddingOmission> for IneligibleOmissionDto {
                 hylla_ingest::report::EmbeddingOmissionReason::DeclaredNotUnit => {
                     "declared_not_unit"
                 }
+                hylla_ingest::report::EmbeddingOmissionReason::LockFile => "lock_file",
             },
         }
     }
@@ -1783,8 +1828,8 @@ impl From<hylla_ingest::SplitUnit> for ContentSplitDto {
 /// actually did — NO SILENT CAPS.
 ///
 /// A PROJECTION of [`hylla_ingest::IngestReport`], not a copy of it: the
-/// report's per-lockfile dependency results and per-language embedding-rule
-/// provenance have no MCP consumer and are not carried here. Every field that
+/// report's per-language embedding-rule provenance has no MCP consumer and is
+/// not carried here. Every field that
 /// IS here is a field an agent acts on, and dropping one of those is a silent
 /// cap however small it looks.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1893,6 +1938,10 @@ pub struct IngestOutput {
     /// Per reason, how many groups and files `not_read` does not list. Empty
     /// means `not_read` lists every group.
     pub not_read_folded: Vec<NotReadFoldedDto>,
+    /// One entry per lock file a reader exists for: whether its dependency
+    /// graph was read, and what of it gave no edge. A lock not read keeps its
+    /// node, but none of its packages is in the graph.
+    pub lockfile_dependencies: Vec<LockfileDependencyDto>,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -2019,6 +2068,11 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             files_ignored_by_call: r.files_ignored_by_call,
             not_read,
             not_read_folded,
+            lockfile_dependencies: r
+                .lockfile_dependencies
+                .into_iter()
+                .map(LockfileDependencyDto::from)
+                .collect(),
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -2111,7 +2165,7 @@ impl HyllaServer {
 
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
 
-        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // Encode the release identity FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path
         // `hylla-cli` uses). A malformed string fails HERE, leaving no committed
         // band and no mapping row (disk/graph mutation must never precede a
@@ -4692,12 +4746,12 @@ mod tests {
         );
     }
 
-    /// G-encoding: an MCP-recorded release version is bit-packed through the
+    /// G-encoding: an MCP-recorded release version is encoded as a decimal number through the
     /// SAME shared encoding the CLI uses, so the stored `snapshot_versions.
     /// version` equals `Version::from_semver(..)` byte-for-byte (round-trip vs
-    /// CLI's bit-pack). Pre-fix the raw caller `i64` was stored un-packed.
+    /// CLI's decimal encoding). Pre-fix the raw caller `i64` was stored unencoded.
     #[tokio::test]
-    async fn mcp_release_version_bitpacks_identically_to_cli() {
+    async fn mcp_release_version_decimal_identically_to_cli() {
         let (server, blob_dir) = server().await;
         let repo = fixture_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
@@ -4733,12 +4787,12 @@ mod tests {
             .await
             .expect("snapshot_versions");
         // CLI records `parse_release_version -> Version::from_semver(..).value()`
-        // — the MCP surface must land the IDENTICAL packed integer.
+        // — the MCP surface must land the IDENTICAL decimal integer.
         assert_eq!(rows.len(), 1, "one mapping row recorded");
         assert_eq!(
             rows[0].version,
             Some(ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap())),
-            "MCP-recorded version == CLI SemverBitpack stamp"
+            "MCP-recorded version == CLI SemverDecimal stamp"
         );
     }
 
@@ -5076,6 +5130,56 @@ mod tests {
         assert_eq!(
             out["not_read"][0]["files"],
             serde_json::json!(["vendor/a.go"])
+        );
+    }
+
+    /// A lock not read reaches the agent with its reader and reason, and a
+    /// read one with what of it gave no edge.
+    #[test]
+    fn the_ingest_output_names_each_lock_file_and_why_one_was_not_read() {
+        let report = hylla_ingest::IngestReport {
+            lockfile_dependencies: serde_json::from_value(serde_json::json!([
+                {
+                    "path": "old/pnpm-lock.yaml",
+                    "ecosystem": "npm",
+                    "graph": {"packages_written": 0, "edges_written": 0,
+                              "edges_unresolved": 0, "edges_self_referential": 0},
+                    "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+                },
+                {
+                    "path": "poetry.lock",
+                    "ecosystem": "pypi",
+                    "graph": {"packages_written": 9, "edges_written": 7,
+                              "edges_unresolved": 2, "edges_self_referential": 0,
+                              "optional_not_locked": 3}
+                }
+            ]))
+            .expect("lock reports"),
+            ..Default::default()
+        };
+        let out = serde_json::to_value(IngestOutput::from(report)).expect("serialize");
+        assert_eq!(
+            out["lockfile_dependencies"],
+            serde_json::json!([
+                {
+                    "path": "old/pnpm-lock.yaml",
+                    "ecosystem": "npm",
+                    "not_read": {
+                        "reader": "Pnpm",
+                        "reason": "lockfileVersion 5.4 is not read",
+                        "shadowed": false
+                    },
+                    "edges_unresolved": 0,
+                    "optional_not_locked": 0
+                },
+                {
+                    "path": "poetry.lock",
+                    "ecosystem": "pypi",
+                    "not_read": null,
+                    "edges_unresolved": 2,
+                    "optional_not_locked": 3
+                }
+            ])
         );
     }
 

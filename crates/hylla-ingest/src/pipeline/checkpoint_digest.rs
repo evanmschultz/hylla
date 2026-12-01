@@ -334,6 +334,7 @@ fn encode_prepared_batch(
             EmbeddingIneligibleReason::NoContent => 1,
             EmbeddingIneligibleReason::NonUtf8Source => 2,
             EmbeddingIneligibleReason::DeclaredNotUnit => 3,
+            EmbeddingIneligibleReason::LockFile => 4,
         });
     }
 
@@ -983,7 +984,7 @@ mod tests {
         let baseline_mapping = SnapshotVersion {
             snapshot: Snapshot::new(1),
             version: Some(ReleaseStamp {
-                scheme: VersionScheme::SemverBitpack,
+                scheme: VersionScheme::SemverDecimal,
                 value: 7,
             }),
             label: Some("rc.1".to_owned()),

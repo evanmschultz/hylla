@@ -427,6 +427,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         not_read: report.not_read,
         skip_list: report.skip_list,
         plain_text: report.plain_text,
+        lockfile_dependencies: report.lockfile_dependencies,
     }
 }
 
@@ -1203,7 +1204,7 @@ impl LiveFeApi {
         let declared = declarations
             .ingest_declaration(&req.artifact_type, &req.prompt_profile)
             .await?;
-        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // Encode the release number FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path CLI/MCP
         // use). A malformed string fails HERE, stranding no rows; a well-formed
         // one records byte-identically, so the `snapshot_versions.version` column
@@ -5091,12 +5092,12 @@ mod tests {
         );
     }
 
-    /// G-encoding: a fe-api-recorded release version is bit-packed through the
+    /// G-encoding: a fe-api-recorded release version is encoded through the
     /// SAME shared encoding CLI/MCP use, so the stored `snapshot_versions.
-    /// version` equals `Version::from_semver(..)` byte-for-byte. Pre-fix the raw
-    /// caller `i64` was stored un-packed, mixing encodings in one column.
+    /// version` equals `Version::from_semver(..)` byte-for-byte, so one
+    /// column never mixes encodings.
     #[tokio::test]
-    async fn fe_api_release_version_bitpacks_identically_to_cli() {
+    async fn fe_api_release_version_decimal_identically_to_cli() {
         use hylla_model::ReleaseStamp;
         use hylla_model::release::Version;
         let storage = embedding_store().await;
@@ -6178,7 +6179,32 @@ mod tests {
                 "not_read",
                 "skip_list",
                 "plain_text",
+                "lockfile_dependencies",
             ]
+        );
+    }
+
+    /// A lock file not read reaches the app with its reader and reason.
+    #[test]
+    fn ingest_summary_names_a_lock_file_not_read() {
+        let report = hylla_ingest::IngestReport {
+            lockfile_dependencies: serde_json::from_value(serde_json::json!([{
+                "path": "old/pnpm-lock.yaml",
+                "ecosystem": "npm",
+                "graph": {"packages_written": 0, "edges_written": 0,
+                          "edges_unresolved": 0, "edges_self_referential": 0},
+                "not_read": {"reader": "Pnpm", "reason": "lockfileVersion 5.4 is not read"}
+            }]))
+            .expect("lock report"),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        let lock = &v["lockfile_dependencies"][0];
+        assert_eq!(lock["path"], "old/pnpm-lock.yaml", "{v}");
+        assert_eq!(lock["not_read"]["reader"], "Pnpm", "{v}");
+        assert_eq!(
+            lock["not_read"]["reason"], "lockfileVersion 5.4 is not read",
+            "{v}"
         );
     }
 

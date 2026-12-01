@@ -165,7 +165,7 @@ Decided and load-bearing:
   (snapshot =/≤/≥/</>, version ranges, git-hash-range→ordinal; `as_of` = sugar), forward-only
   ingest, identity-triple upserts, persistent slug registry + rename alias edges.
   **Three-tier temporal model**: `Snapshot` = ingest-count i64 ≠ `Version` = release identity i64
-  (semver bit-pack `major<<42|minor<<21|patch`, fail-loud overflow, prerelease = label only;
+  (semver decimal number `major*10^15 + minor*10^9 + patch`, limits major 9222, minor 999999, patch 999999999, fail-loud overflow, prerelease = label only;
   git-hash → first-parent ordinal per (artifact,branch), raw hash kept as provenance, fail-loud
   shallow clone). **Version, git and snapshot are three separate axes, each with its own top-level
   integer start and end on every node and edge; a mapping table alone does not meet this.** Final column names wait until the options are ruled. Branches:
@@ -259,7 +259,7 @@ Decided and load-bearing:
   i64 snapshots (`N*SCALE+seq`, SCALE~10^6; committed = integer×SCALE); working rows UPDATEd in
   place; CAS/ABA = advancing seq + region_hash; promotion = `hylla_gdd_commit` MCP tool (git commit
   runs THROUGH Hylla; **GDD promotion records git-hash PROVENANCE ONLY — the INGEST path records
-  the `GitOrdinal` release stamp**, and an explicit `--release-version` records `SemverBitpack`
+  the `GitOrdinal` release stamp**, and an explicit `--release-version` records `SemverDecimal`
   instead; pre-session rows close at (N+1)×SCALE, working residue deleted, ONE atomic apply);
   abandon = delete working rows + git restore; an unmapped git HEAD MUST fail loud with ZERO
   mutation (`GddToolError::UnmappedGitHead`), subject to documented orphan/external-HEAD residuals;

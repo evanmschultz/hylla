@@ -46,9 +46,9 @@ pub enum FeError {
     /// An `ArtifactRef`/other domain-value construction failed on FE input.
     #[error(transparent)]
     InvalidInput(#[from] ModelError),
-    /// A FE-supplied `version` release string was not a bit-packable
-    /// `major.minor.patch`. Parsed UP-FRONT (before any ingest write) via the
-    /// shared [`hylla_model::release::Version::parse_semver`] — the exact
+    /// A FE-supplied `version` release string was not a `major.minor.patch`
+    /// the decimal release number holds. Parsed UP-FRONT (before any ingest
+    /// write) via the shared [`hylla_model::release::Version::parse_semver`] — the exact
     /// encoding CLI/MCP use — so a malformed identity strands no rows and a
     /// well-formed one records byte-identically (one encoding per column).
     #[error(transparent)]
@@ -728,8 +728,8 @@ pub struct IngestRequest {
     pub artifact: ArtifactRef,
     /// Caller-supplied RELEASE identity for this ingest as a bare
     /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
-    /// UX), bit-packed via the shared [`hylla_model::release::Version::parse_semver`]
-    /// and recorded write-once in the snapshot↔version mapping (NOT the snapshot
+    /// UX), turned into the decimal release number by the shared
+    /// [`hylla_model::release::Version::parse_semver`] and recorded write-once in the snapshot↔version mapping (NOT the snapshot
     /// axis). The snapshot itself is auto-derived by ingest-count (next committed
     /// band), so this value never determines where graph rows land.
     /// Taking the semver STRING — rather than a raw `i64` — keeps the recorded
@@ -849,6 +849,10 @@ pub struct IngestSummary {
     /// parser for, named, with the warning that the result is weaker. `None`
     /// when no file went that way.
     pub plain_text: Option<hylla_ingest::PlainTextReport>,
+    /// One entry per lock file a reader exists for: its graph's counts, or
+    /// why it was not read. A lock not read keeps its node, but none of its
+    /// packages is in the graph, and the rendered graph cannot show that.
+    pub lockfile_dependencies: Vec<hylla_ingest::surfaces::lockfile::LockfileDependencyReport>,
 }
 
 /// One walked code language no language server served, and how many files of it

@@ -1,9 +1,17 @@
-//! Lockfile surface: `Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`,
-//! `yarn.lock` (v1 and berry), `go.sum` and `poetry.lock`.
+//! Lockfile surface: `Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`,
+//! `pnpm-lock.yaml`, `yarn.lock` (v1 and berry), `bun.lock`, `bun.lockb`,
+//! `go.sum`, `poetry.lock`, `uv.lock`, `pdm.lock` and `Pipfile.lock`.
 //!
 //! A lockfile is dependency data, not source: the main structural walk leaves
 //! it to this walker ([`super::classify`]), which mints its `build.Lockfile`
-//! node and the `deps.Package`/`depends_on` graph it pins. See
+//! node and the `deps.Package`/`depends_on` graph it pins. A lockfile its
+//! reader refuses (an unread format version, the binary `bun.lockb`, a
+//! malformed or non-UTF-8 file) keeps its node and stops nothing: the refusal
+//! is logged at WARN and named on that file's [`LockfileDependencyReport`],
+//! and the ingest goes on. A `package-lock.json` beside an
+//! `npm-shrinkwrap.json`, or a `bun.lockb` beside a `bun.lock`, is not read
+//! either, as its package manager does not read it: that is logged at INFO
+//! and marked [`LockfileNotRead::shadowed`]. See
 //! [`super::gh_actions::SurfaceWalker`] for why this is a separate flat
 //! walker rather than routing through [`crate::builder::code::CodeBuilder`].
 
@@ -11,12 +19,13 @@ use std::collections::HashMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_deps::{
-    CargoManifestParser, DepGraphReport, GoManifestParser, ManifestError, ManifestParser,
-    NpmManifestParser, PoetryManifestParser, YarnManifestParser, build_dependency_graph,
+    BunManifestParser, CargoManifestParser, DepGraphReport, GoManifestParser, ManifestParser,
+    NpmManifestParser, PdmManifestParser, PipenvManifestParser, PnpmManifestParser,
+    PoetryManifestParser, UvManifestParser, YarnManifestParser, build_dependency_graph,
 };
 use hylla_model::{
-    ArtifactRef, Edge, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
-    SnapshotWindow,
+    ArtifactRef, Edge, LOCKFILE_KIND_PREFIX, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder,
+    Scope, Snapshot, SnapshotWindow,
 };
 use ignore::WalkBuilder;
 use smol_str::SmolStr;
@@ -34,10 +43,23 @@ use crate::surfaces::locator::whole_file_locator;
 const LOCKFILES: &[(&str, &str)] = &[
     ("Cargo.lock", "Cargo"),
     ("package-lock.json", "Npm"),
+    ("npm-shrinkwrap.json", "Npm"),
     ("pnpm-lock.yaml", "Pnpm"),
     ("yarn.lock", "Yarn"),
+    ("bun.lock", "Bun"),
+    ("bun.lockb", "Bun"),
     ("go.sum", "Go"),
     ("poetry.lock", "Poetry"),
+    ("uv.lock", "Uv"),
+    ("pdm.lock", "Pdm"),
+    ("Pipfile.lock", "Pipenv"),
+];
+
+/// A lockfile its package manager ignores when another sits in the same
+/// folder: the ignored file, the file read in its place, the package manager.
+const SHADOWED: &[(&str, &str, &str)] = &[
+    ("package-lock.json", "npm-shrinkwrap.json", "npm"),
+    ("bun.lockb", "bun.lock", "bun"),
 ];
 
 /// The ecosystem tag for `name`, or `None` if it is not a recognized
@@ -49,6 +71,24 @@ fn ecosystem_for(name: &str) -> Option<&'static str> {
         .map(|(_, ecosystem)| *ecosystem)
 }
 
+/// Every node kind this surface mints: one `build.Lockfile.<tag>` per
+/// [`LOCKFILES`] tag and one `deps.Package.<ecosystem>` per reader. Sorted, no
+/// repeats; what enrichment must declare a class for.
+#[must_use]
+pub fn minted_kinds() -> Vec<String> {
+    let mut kinds: Vec<String> = LOCKFILES
+        .iter()
+        .flat_map(|(_, tag)| {
+            let package =
+                dependency_parser(tag).map(|parser| format!("deps.Package.{}", parser.ecosystem()));
+            std::iter::once(format!("build.Lockfile.{tag}")).chain(package)
+        })
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
 /// True when `name` is a lockfile this surface owns.
 pub(crate) fn is_lockfile_name(name: &str) -> bool {
     ecosystem_for(name).is_some()
@@ -58,18 +98,26 @@ pub(crate) fn is_lockfile_name(name: &str) -> bool {
 /// WITHIN-CORPUS dependency graph, or `None` when this crate has no edge
 /// parser for it yet.
 ///
-/// `Pnpm` (`pnpm-lock.yaml`) is YAML with no parser here — its `build.Lockfile`
-/// node is still minted, but no `deps.Package`/`depends_on` graph is
-/// materialized (an honest "no within-corpus graph extracted", never a
-/// fabricated one). `Npm`'s and `Go`'s parsers walk no intra-lock edges —
-/// `go.sum` records none — so they yield package nodes with zero edges.
+/// Every lockfile in [`LOCKFILES`] has one. `Pnpm` (`pnpm-lock.yaml`), `Yarn`
+/// and `Bun` are read under the `npm` ecosystem, since all three install from
+/// the npm registry; `npm-shrinkwrap.json` has `package-lock.json`'s shape, so
+/// both are `Npm`. `Uv`, `Pdm` and `Pipenv` are read under `pypi`, as
+/// `Poetry` is. `go.sum` and `Pipfile.lock` record no intra-lock edges, so
+/// they yield package nodes with zero edges. The bun reader refuses a binary
+/// `bun.lockb` with no `bun.lock` beside it, naming the command that writes a
+/// text `bun.lock`; one beside a `bun.lock` is shadowed and never read.
 fn dependency_parser(ecosystem: &str) -> Option<Box<dyn ManifestParser>> {
     match ecosystem {
         "Cargo" => Some(Box::new(CargoManifestParser)),
         "Npm" => Some(Box::new(NpmManifestParser)),
+        "Pnpm" => Some(Box::new(PnpmManifestParser)),
         "Yarn" => Some(Box::new(YarnManifestParser)),
+        "Bun" => Some(Box::new(BunManifestParser)),
         "Go" => Some(Box::new(GoManifestParser)),
         "Poetry" => Some(Box::new(PoetryManifestParser)),
+        "Uv" => Some(Box::new(UvManifestParser)),
+        "Pdm" => Some(Box::new(PdmManifestParser)),
+        "Pipenv" => Some(Box::new(PipenvManifestParser)),
         _ => None,
     }
 }
@@ -100,15 +148,6 @@ pub enum LockfileError {
         path: Utf8PathBuf,
         #[source]
         source: LocatorError,
-    },
-    /// A recognized lockfile's dependency surface was malformed (not
-    /// well-formed TOML/JSON) — surfaced typed rather than silently yielding a
-    /// zero-edge graph for a corrupt file (NO SILENT CAPS).
-    #[error("parse dependency graph for {path}: {source}")]
-    Manifest {
-        path: Utf8PathBuf,
-        #[source]
-        source: ManifestError,
     },
     /// Two lockfiles in ONE ingest pinned the SAME `(ecosystem, package,
     /// version)` — hence the SAME `deps.Package` node identity (ids carry no
@@ -146,8 +185,30 @@ pub struct LockfileDependencyReport {
     /// The `hylla-deps` ecosystem tag (`"cargo"`, `"npm"`) the graph was
     /// materialized under.
     pub ecosystem: String,
-    /// Nodes/edges produced + unresolved-child count.
+    /// Nodes/edges produced + unresolved-child count. All zero when
+    /// [`Self::not_read`] says the graph was not read.
     pub graph: DepGraphReport,
+    /// Why this file's graph was not read. The file's own `build.Lockfile`
+    /// node is still written. Older wire reports deserialize as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_read: Option<LockfileNotRead>,
+}
+
+/// Why one lockfile's dependency graph was not read.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LockfileNotRead {
+    /// The reader that did not read it, by the lockfile kind's tag (`Pnpm`,
+    /// `Bun`, ...).
+    pub reader: String,
+    /// The reader's refusal, or the file its package manager reads in this
+    /// one's place.
+    pub reason: String,
+    /// True when the file is rightly not read because its package manager
+    /// reads another file in its place (a `package-lock.json` beside an
+    /// `npm-shrinkwrap.json`, a `bun.lockb` beside a `bun.lock`): nothing is
+    /// wrong, so it is logged at INFO and the plain report leaves it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shadowed: bool,
 }
 
 /// [`LockfileWalker::walk_surface`] output: the flat `build.Lockfile` nodes
@@ -161,7 +222,8 @@ pub struct LockfileSurface {
     /// The `build.Lockfile.<Eco>` nodes AND materialized `deps.Package.<Eco>`
     /// nodes + `depends_on` edges, ready for one atomic apply.
     pub output: BuildOutput,
-    /// One entry per lockfile whose dependency graph was materialized.
+    /// One entry per lockfile a reader exists for: its graph's counts, or why
+    /// it was not read (refused, or shadowed by `npm-shrinkwrap.json`).
     pub dependency_reports: Vec<LockfileDependencyReport>,
 }
 
@@ -298,7 +360,7 @@ impl LockfileWalker {
             core: NodeCore {
                 id,
                 scope: Scope::Artifact(artifact.clone()),
-                kind: format!("build.Lockfile.{}", lockfile.ecosystem).into(),
+                kind: format!("{LOCKFILE_KIND_PREFIX}{}", lockfile.ecosystem).into(),
                 name: name.into(),
                 locator: Some(locator),
                 content: None,
@@ -324,11 +386,15 @@ impl LockfileWalker {
     /// `trace-dependencies` skill and the `deps/ci-workflow-exposure` check
     /// then read back.
     ///
+    /// A lockfile whose reader refuses it gives a report whose
+    /// [`LockfileDependencyReport::not_read`] names the reader and its reason,
+    /// and no graph; it fails nothing.
+    ///
     /// # Errors
     /// - [`LockfileError::Read`]/[`LockfileError::Locator`]/[`LockfileError::Walk`]
     ///   as [`SurfaceWalker::walk`].
-    /// - [`LockfileError::Manifest`] if a recognized lockfile's dependency
-    ///   surface is malformed.
+    /// - [`LockfileError::NodeIdentityConflict`]/[`LockfileError::EdgeIdentityConflict`]
+    ///   when two lockfiles give one identity different content.
     pub fn walk_surface(
         &self,
         root: &Utf8Path,
@@ -397,6 +463,19 @@ impl LockfileWalker {
         // is a real producer conflict → fail loud naming both lockfiles.
         let mut node_origin: HashMap<NodeId, NodeOrigin> = HashMap::new();
         let mut edge_origin: HashMap<EdgeIdentity, EdgeOrigin> = HashMap::new();
+        // Each ignored file's path, with why it is ignored.
+        let shadowed: HashMap<Utf8PathBuf, String> = discovered
+            .iter()
+            .filter_map(|l| {
+                let name = l.path.file_name()?;
+                let (ignored, read, manager) =
+                    SHADOWED.iter().find(|(_, read, _)| *read == name)?;
+                Some((
+                    l.path.with_file_name(ignored),
+                    format!("{manager} reads {read} in this folder and ignores this file"),
+                ))
+            })
+            .collect();
         for lockfile in discovered {
             let lockfile_node = self.lockfile_node(artifact, version, &lockfile)?;
             fold_node(
@@ -409,28 +488,56 @@ impl LockfileWalker {
             let Some(parser) = dependency_parser(lockfile.ecosystem) else {
                 continue;
             };
-            // Lockfiles are text; a non-UTF-8 body is corruption — parse fails
-            // loud below rather than silently materializing a partial graph.
-            let content = String::from_utf8_lossy(&lockfile.src);
-            let packages =
-                parser
-                    .parse_lock(&content)
-                    .map_err(|source| LockfileError::Manifest {
-                        path: lockfile.path.clone(),
-                        source,
-                    })?;
-            let edges =
-                parser
-                    .parse_lock_edges(&content)
-                    .map_err(|source| LockfileError::Manifest {
-                        path: lockfile.path.clone(),
-                        source,
-                    })?;
-            let graph =
-                build_dependency_graph(artifact, version, parser.ecosystem(), &packages, &edges);
+            let unread = |reason: String| not_read(&lockfile, parser.ecosystem(), reason, false);
+            // A file its package manager ignores for another beside it pins
+            // nothing of the project's.
+            if let Some(reason) = shadowed.get(&lockfile.path) {
+                surface.dependency_reports.push(not_read(
+                    &lockfile,
+                    parser.ecosystem(),
+                    reason.clone(),
+                    true,
+                ));
+                continue;
+            }
+            // A non-UTF-8 body is never read: a lossy read would turn its bad
+            // bytes into package names. The reader still sees it once, so a
+            // binary format it knows (`bun.lockb`) is refused with its remedy.
+            let content = match std::str::from_utf8(&lockfile.src) {
+                Ok(content) => content,
+                Err(e) => {
+                    let reason =
+                        match parser.parse_lock_graph(&String::from_utf8_lossy(&lockfile.src)) {
+                            Err(binary @ hylla_deps::ManifestError::BinaryLock { .. }) => {
+                                binary.to_string()
+                            }
+                            _ => format!("not UTF-8 text: {e}"),
+                        };
+                    surface.dependency_reports.push(unread(reason));
+                    continue;
+                }
+            };
+            let lock = match parser.parse_lock_graph(content) {
+                Ok(lock) => lock,
+                Err(refusal) => {
+                    surface.dependency_reports.push(unread(refusal.to_string()));
+                    continue;
+                }
+            };
+            let graph = build_dependency_graph(
+                artifact,
+                version,
+                parser.ecosystem(),
+                &lock.packages,
+                &lock.edges,
+            );
             // `report` is Copy — take it before draining nodes/edges into the
-            // dedup fold so the per-lockfile counts still surface truthfully.
-            let report = graph.report;
+            // dedup fold so the per-lockfile counts still surface truthfully. A
+            // required dependency the lock itself left unresolved is counted
+            // with the edges the graph could not resolve.
+            let mut report = graph.report;
+            report.edges_unresolved += lock.unresolved.len() as u64;
+            report.optional_not_locked += lock.optional_not_locked;
             for node in graph.nodes {
                 fold_node(
                     &mut surface.output.nodes,
@@ -451,9 +558,47 @@ impl LockfileWalker {
                 path: lockfile.path,
                 ecosystem: parser.ecosystem().to_string(),
                 graph: report,
+                not_read: None,
             });
         }
         Ok(surface)
+    }
+}
+
+/// The report of a lockfile whose graph is not read, logged with the file,
+/// the reader and the reason, so a refusal is never seen only in JSON: at WARN
+/// for a refusal, at INFO for a `shadowed` file its package manager does not
+/// read either.
+fn not_read(
+    lockfile: &DiscoveredLockfile,
+    ecosystem: &str,
+    reason: String,
+    shadowed: bool,
+) -> LockfileDependencyReport {
+    if shadowed {
+        tracing::info!(
+            path = %lockfile.path,
+            reader = lockfile.ecosystem,
+            %reason,
+            "lock file not read, as its package manager reads another; its node is kept"
+        );
+    } else {
+        tracing::warn!(
+            path = %lockfile.path,
+            reader = lockfile.ecosystem,
+            %reason,
+            "lock file not read; its node is kept and its dependencies are not"
+        );
+    }
+    LockfileDependencyReport {
+        path: lockfile.path.clone(),
+        ecosystem: ecosystem.to_owned(),
+        graph: DepGraphReport::default(),
+        not_read: Some(LockfileNotRead {
+            reader: lockfile.ecosystem.to_owned(),
+            reason,
+            shadowed,
+        }),
     }
 }
 
@@ -617,13 +762,26 @@ mod tests {
     fn ecosystem_for_recognizes_every_lockfile_and_rejects_manifests() {
         assert_eq!(ecosystem_for("Cargo.lock"), Some("Cargo"));
         assert_eq!(ecosystem_for("package-lock.json"), Some("Npm"));
+        assert_eq!(ecosystem_for("npm-shrinkwrap.json"), Some("Npm"));
         assert_eq!(ecosystem_for("pnpm-lock.yaml"), Some("Pnpm"));
         assert_eq!(ecosystem_for("yarn.lock"), Some("Yarn"));
+        assert_eq!(ecosystem_for("bun.lock"), Some("Bun"));
+        assert_eq!(ecosystem_for("bun.lockb"), Some("Bun"));
         assert_eq!(ecosystem_for("go.sum"), Some("Go"));
         assert_eq!(ecosystem_for("poetry.lock"), Some("Poetry"));
+        assert_eq!(ecosystem_for("uv.lock"), Some("Uv"));
+        assert_eq!(ecosystem_for("pdm.lock"), Some("Pdm"));
+        assert_eq!(ecosystem_for("Pipfile.lock"), Some("Pipenv"));
         assert_eq!(ecosystem_for("Cargo.toml"), None);
         assert_eq!(ecosystem_for("go.mod"), None);
         assert_eq!(ecosystem_for("pyproject.toml"), None);
+    }
+
+    #[test]
+    fn pnpm_lockfile_has_a_dependency_parser_under_npm() {
+        let ecosystem = ecosystem_for("pnpm-lock.yaml").expect("pnpm-lock.yaml is a lockfile");
+        let parser = dependency_parser(ecosystem).expect("pnpm-lock.yaml has a parser");
+        assert_eq!(parser.ecosystem(), "npm");
     }
 
     /// This surface reads only the exact names in [`LOCKFILES`], so it can
@@ -849,6 +1007,39 @@ mod tests {
         assert_eq!(graph.edges_unresolved, 0);
     }
 
+    /// bun's own `bun.lock` becomes `npm` packages and edges.
+    #[test]
+    fn bun_lock_becomes_npm_packages_and_resolved_edges() {
+        let surface = surface_of("bun.lock", "bun/bun.lock");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Bun", "deps.Package.npm"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "npm");
+        assert_eq!(graph.packages_written, 43);
+        assert_eq!(graph.edges_written, 38);
+        assert_eq!(
+            graph.edges_unresolved, 0,
+            "the root declares no version, yet the lock pins each of its requests"
+        );
+    }
+
+    /// `Pipfile.lock` records no dependency graph: `pypi` packages, no edge.
+    #[test]
+    fn pipfile_lock_becomes_pypi_packages_with_no_edges() {
+        let surface = surface_of("Pipfile.lock", "pipenv/Pipfile.lock");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Pipenv", "deps.Package.pypi"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "pypi");
+        assert_eq!(graph.packages_written, 14);
+        assert_eq!(graph.edges_written, 0);
+        assert_eq!(graph.edges_unresolved, 0);
+    }
+
     /// `go.sum` records no dependency graph, so it pins packages and says so
     /// with zero edges rather than inventing any.
     #[test]
@@ -882,22 +1073,343 @@ mod tests {
         assert_eq!(graph.edges_unresolved, 0);
     }
 
-    /// A malformed lockfile of a new format fails the walk loud, naming it.
+    /// An `npm-shrinkwrap.json` is read as a `package-lock.json`: its packages
+    /// and resolved edges land, and a required dependency the lock does not
+    /// hold is reported unresolved.
     #[test]
-    fn a_malformed_yarn_lock_fails_loud_naming_the_file() {
+    fn npm_shrinkwrap_becomes_npm_packages_and_resolved_edges() {
+        let lock = r#"{
+          "lockfileVersion": 3,
+          "packages": {
+            "": { "name": "app", "version": "1.0.0", "dependencies": { "a": "^1.0.0" } },
+            "node_modules/a": { "version": "1.0.0", "dependencies": { "b": "^1.0.0", "gone": "^1.0.0" } },
+            "node_modules/a/node_modules/b": { "version": "1.5.0" },
+            "node_modules/b": { "version": "2.0.0" }
+          }
+        }"#;
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("npm-shrinkwrap.json"), lock).unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let surface = LockfileWalker
+            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .expect("walk_surface");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Npm", "deps.Package.npm"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "npm");
+        assert_eq!(graph.packages_written, 4);
+        assert_eq!(graph.edges_written, 2, "app->a, a->b 1.5.0");
+        assert_eq!(graph.edges_unresolved, 1, "a->gone is reported");
+    }
+
+    /// `uv.lock` and `pdm.lock` become `pypi` packages and edges, each child
+    /// resolved to the one version locked under its name.
+    #[test]
+    fn uv_and_pdm_locks_become_pypi_packages_and_edges() {
+        let uv = "version = 1\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\ndependencies = [{ name = \"six\" }]\n\n[[package]]\nname = \"six\"\nversion = \"1.17.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
+        let pdm = "[metadata]\nlock_version = \"4.5.0\"\n\n[[package]]\nname = \"click\"\nversion = \"8.1.7\"\ndependencies = [\"colorama; platform_system == 'Windows'\"]\n\n[[package]]\nname = \"colorama\"\nversion = \"0.4.6\"\n";
+        for (name, lock, kind) in [
+            ("uv.lock", uv, "build.Lockfile.Uv"),
+            ("pdm.lock", pdm, "build.Lockfile.Pdm"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            std::fs::write(dir.path().join(name), lock).unwrap();
+            let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+            let surface = LockfileWalker
+                .walk_surface(&root, &artifact(), Snapshot::new(1))
+                .expect("walk_surface");
+            assert_eq!(kinds(&surface), vec![kind, "deps.Package.pypi"], "{name}");
+            let (eco, graph) = only_report(&surface);
+            assert_eq!(eco, "pypi", "{name}");
+            assert_eq!(graph.packages_written, 2, "{name}");
+            assert_eq!(graph.edges_written, 1, "{name}");
+            assert_eq!(graph.edges_unresolved, 0, "{name}");
+        }
+    }
+
+    /// Each lockfile its reader refuses keeps its node and gives a report
+    /// whose warning names the reader and the reason; it stops nothing, so a
+    /// readable lockfile beside them is still read whole.
+    #[test]
+    fn a_refused_lockfile_keeps_its_node_and_warns_without_stopping_the_walk() {
+        let refused = [
+            (
+                "bad/yarn.lock",
+                "left-pad@^1.0.0:\n  resolved \"x\"\n".as_bytes(),
+                "Yarn",
+                "yarn.lock is malformed",
+            ),
+            (
+                "old/pnpm-lock.yaml",
+                b"lockfileVersion: 5.4\n\npackages: {}\n".as_slice(),
+                "Pnpm",
+                "lockfileVersion 5.4",
+            ),
+            (
+                "bin/bun.lockb",
+                b"#!/usr/bin/env bun\nbun-lockfile-format-v0\n\x00\x01\xff".as_slice(),
+                "Bun",
+                "bun install --save-text-lockfile",
+            ),
+            (
+                "new/Cargo.lock",
+                b"version = 9\n".as_slice(),
+                "Cargo",
+                "Cargo.lock version 9",
+            ),
+            (
+                "py/poetry.lock",
+                b"[metadata]\nlock-version = \"3.0\"\n".as_slice(),
+                "Poetry",
+                "lock-version 3.0",
+            ),
+            (
+                "npm/package-lock.json",
+                br#"{ "packages": {} }"#.as_slice(),
+                "Npm",
+                "lockfileVersion absent",
+            ),
+        ];
+        let dir = TempDir::new().unwrap();
+        for (at, body, _, _) in &refused {
+            let path = dir.path().join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        std::fs::write(dir.path().join("go.sum"), fixture("go/go.sum")).unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let surface = LockfileWalker
+            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .expect("a refused lockfile stops nothing");
+
+        for (at, _, reader, reason) in &refused {
+            let report = surface
+                .dependency_reports
+                .iter()
+                .find(|r| r.path == *at)
+                .unwrap_or_else(|| panic!("{at} has a report"));
+            let why = report.not_read.as_ref();
+            assert!(
+                why.is_some_and(|w| w.reader == *reader && w.reason.contains(reason)),
+                "{at}: {why:?}"
+            );
+            assert_eq!(report.graph, DepGraphReport::default(), "{at}");
+            assert!(
+                surface.output.nodes.iter().any(|n| n
+                    .core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|l| l.file_path == *at)
+                    && n.core.kind.as_str() == format!("build.Lockfile.{reader}")),
+                "{at} keeps its node"
+            );
+        }
+        let go = surface
+            .dependency_reports
+            .iter()
+            .find(|r| r.path == "go.sum")
+            .expect("go.sum report");
+        assert_eq!((&go.not_read, go.graph.packages_written), (&None, 4));
+    }
+
+    /// Every event a walk logs, as `level=<LEVEL>;<field>=<value>;...`.
+    #[derive(Default)]
+    struct Events(std::sync::Mutex<Vec<String>>);
+    impl tracing::Subscriber for Events {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut line = format!("level={};", event.metadata().level());
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    use std::fmt::Write;
+                    write!(&mut line, "{}={value:?};", field.name()).unwrap();
+                },
+            );
+            self.0.lock().unwrap().push(line);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A lockfile that is not UTF-8 is refused, never read lossily into
+    /// package names, and the refusal is a WARN event naming the file, the
+    /// reader and the reason.
+    #[test]
+    fn a_non_utf8_lockfile_is_refused_and_logged_at_warn() {
         let dir = TempDir::new().unwrap();
         std::fs::write(
-            dir.path().join("yarn.lock"),
-            "left-pad@^1.0.0:\n  resolved \"x\"\n",
+            dir.path().join("Cargo.lock"),
+            b"[[package]]\nname = \"a\xff\"\nversion = \"1.0.0\"\n",
         )
         .unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let err = LockfileWalker
-            .walk_surface(&root, &artifact(), Snapshot::new(1))
-            .expect_err("a yarn entry with no version is refused");
+        let events = std::sync::Arc::new(Events::default());
+        let surface = tracing::subscriber::with_default(events.clone(), || {
+            LockfileWalker
+                .walk_surface(&root, &artifact(), Snapshot::new(1))
+                .expect("a refused lockfile stops nothing")
+        });
+        let [report] = surface.dependency_reports.as_slice() else {
+            panic!("one report: {:?}", surface.dependency_reports);
+        };
+        let why = report.not_read.as_ref().expect("refused");
+        assert_eq!(why.reader, "Cargo");
+        assert!(why.reason.starts_with("not UTF-8 text"), "{why:?}");
+        assert_eq!(report.graph, DepGraphReport::default());
         assert!(
-            matches!(&err, LockfileError::Manifest { path, .. } if path == "yarn.lock"),
-            "{err:?}"
+            !surface
+                .output
+                .nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == "deps.Package.cargo"),
+            "no package is read from the bad bytes"
+        );
+        let events = events.0.lock().unwrap();
+        assert!(
+            events.iter().any(|e| e.starts_with("level=WARN;")
+                && e.contains("path=Cargo.lock;")
+                && e.contains("reader=\"Cargo\";")
+                && e.contains("reason=not UTF-8 text")),
+            "{events:?}"
+        );
+    }
+
+    /// Every lockfile kind's tag has its `build.Lockfile` kind, and every
+    /// reader its `deps.Package` kind.
+    #[test]
+    fn minted_kinds_name_every_lockfile_tag_and_reader() {
+        let kinds = minted_kinds();
+        for (_, tag) in LOCKFILES {
+            assert!(kinds.contains(&format!("build.Lockfile.{tag}")), "{tag}");
+        }
+        for eco in ["cargo", "go", "npm", "pypi"] {
+            assert!(kinds.contains(&format!("deps.Package.{eco}")), "{eco}");
+        }
+        assert_eq!(kinds.len(), 14, "{kinds:?}");
+    }
+
+    /// npm reads `npm-shrinkwrap.json` and ignores `package-lock.json` beside
+    /// it: the ignored file keeps its node and says why it gave no graph.
+    #[test]
+    fn a_package_lock_beside_a_shrinkwrap_is_not_read_and_says_so() {
+        let lock = |dep: &str| {
+            format!(
+                r#"{{ "lockfileVersion": 3, "packages": {{ "": {{ "name": "app", "version": "1.0.0" }}, "node_modules/{dep}": {{ "version": "1.0.0" }} }} }}"#
+            )
+        };
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("npm-shrinkwrap.json"), lock("a")).unwrap();
+        std::fs::write(dir.path().join("package-lock.json"), lock("stale")).unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let events = std::sync::Arc::new(Events::default());
+        let surface = tracing::subscriber::with_default(events.clone(), || {
+            LockfileWalker
+                .walk_surface(&root, &artifact(), Snapshot::new(1))
+                .expect("walk_surface")
+        });
+        let report = |name: &str| {
+            surface
+                .dependency_reports
+                .iter()
+                .find(|r| r.path == name)
+                .unwrap_or_else(|| panic!("{name} has a report"))
+        };
+        assert_eq!(report("npm-shrinkwrap.json").graph.packages_written, 2);
+        let ignored = report("package-lock.json");
+        assert_eq!(ignored.graph, DepGraphReport::default());
+        assert!(
+            ignored.not_read.as_ref().is_some_and(|w| w.reader == "Npm"
+                && w.shadowed
+                && w.reason.contains("npm reads npm-shrinkwrap.json")),
+            "{ignored:?}"
+        );
+        let events = events.0.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.starts_with("level=INFO;") && e.contains("path=package-lock.json;")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.starts_with("level=WARN;")),
+            "a shadowed lock is no warning: {events:?}"
+        );
+        assert!(
+            !surface
+                .output
+                .nodes
+                .iter()
+                .any(|n| n.core.name.as_str() == "stale 1.0.0"),
+            "the ignored file's pins are not written"
+        );
+    }
+
+    /// bun reads `bun.lock` and ignores `bun.lockb` beside it: the binary
+    /// file keeps its node, is marked shadowed and is no warning, as its
+    /// advice to write a text lock is already followed.
+    #[test]
+    fn a_bun_lockb_beside_a_bun_lock_is_shadowed_and_no_warning() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("bun.lock"),
+            r#"{ "lockfileVersion": 1, "workspaces": { "": { "name": "app", "dependencies": { "a": "^1.0.0" } } }, "packages": { "a": ["a@1.0.0"] } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("bun.lockb"),
+            b"#!/usr/bin/env bun\nbun-lockfile-format-v0\n\x00\x01\xff",
+        )
+        .unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let events = std::sync::Arc::new(Events::default());
+        let surface = tracing::subscriber::with_default(events.clone(), || {
+            LockfileWalker
+                .walk_surface(&root, &artifact(), Snapshot::new(1))
+                .expect("walk_surface")
+        });
+        let report = |name: &str| {
+            surface
+                .dependency_reports
+                .iter()
+                .find(|r| r.path == name)
+                .unwrap_or_else(|| panic!("{name} has a report"))
+        };
+        assert_eq!(report("bun.lock").graph.packages_written, 1);
+        let ignored = report("bun.lockb");
+        assert_eq!(ignored.graph, DepGraphReport::default());
+        assert!(
+            ignored.not_read.as_ref().is_some_and(|w| w.reader == "Bun"
+                && w.shadowed
+                && w.reason.contains("bun reads bun.lock")),
+            "{ignored:?}"
+        );
+        assert!(
+            surface
+                .output
+                .nodes
+                .iter()
+                .any(|n| n.core.name.as_str() == "bun.lockb"),
+            "the shadowed file keeps its node"
+        );
+        let events = events.0.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.starts_with("level=INFO;") && e.contains("path=bun.lockb;")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.starts_with("level=WARN;")),
+            "a shadowed lock is no warning: {events:?}"
         );
     }
 

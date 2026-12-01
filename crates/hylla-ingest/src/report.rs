@@ -134,6 +134,7 @@ impl EmbeddingReceiptSeed {
                     EmbeddingOmissionReason::DeclaredNotUnit => {
                         EmbeddingOmissionReasonWire::DeclaredNotUnit
                     }
+                    EmbeddingOmissionReason::LockFile => EmbeddingOmissionReasonWire::LockFile,
                 },
             })
             .collect();
@@ -498,6 +499,8 @@ pub enum EmbeddingOmissionReason {
     NonUtf8Source,
     /// The language's declaration classes the kind container or graph-only.
     DeclaredNotUnit,
+    /// A lock file: navigated as a package graph, never embedded.
+    LockFile,
 }
 
 impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
@@ -507,6 +510,7 @@ impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
             EmbeddingIneligibleReason::NoContent => Self::NoContent,
             EmbeddingIneligibleReason::NonUtf8Source => Self::NonUtf8Source,
             EmbeddingIneligibleReason::DeclaredNotUnit => Self::DeclaredNotUnit,
+            EmbeddingIneligibleReason::LockFile => Self::LockFile,
         }
     }
 }
@@ -904,6 +908,7 @@ pub(crate) enum EmbeddingOmissionReasonWire {
     NoContent,
     NonUtf8Source,
     DeclaredNotUnit,
+    LockFile,
     #[serde(other)]
     Unknown,
 }
@@ -998,6 +1003,9 @@ impl EmbeddingRunReport {
                             EmbeddingOmissionReason::DeclaredNotUnit => {
                                 EmbeddingOmissionReasonWire::DeclaredNotUnit
                             }
+                            EmbeddingOmissionReason::LockFile => {
+                                EmbeddingOmissionReasonWire::LockFile
+                            }
                         },
                     })
                     .collect(),
@@ -1071,6 +1079,7 @@ impl EmbeddingRunReport {
                 EmbeddingOmissionReasonWire::DeclaredNotUnit => {
                     EmbeddingOmissionReason::DeclaredNotUnit
                 }
+                EmbeddingOmissionReasonWire::LockFile => EmbeddingOmissionReason::LockFile,
                 EmbeddingOmissionReasonWire::Unknown => return Ok(Self::unknown()),
             };
             projected_omissions.push(EmbeddingOmission {
@@ -1422,13 +1431,15 @@ pub struct IngestReport {
     /// why. Sorted by path, then line.
     #[serde(default)]
     pub re_export_gaps: Vec<ReExportGap>,
-    /// Per-lockfile within-corpus dependency-graph materialization results (S4)
-    /// — one entry per discovered `Cargo.lock`/`package-lock.json` whose
+    /// Per-lockfile within-corpus dependency-graph materialization results —
+    /// one entry per discovered lockfile a reader exists for, whose
     /// `deps.Package`/`depends_on` graph was folded into THIS ingest's atomic
     /// apply. Each carries `packages_written`/`edges_written`/`edges_unresolved`
     /// so a caller sees exactly how complete each lockfile's graph is —
     /// unresolved (ambiguous/absent) children are REPORTED here, never silently
-    /// dropped (NO SILENT CAPS). Empty on a repo with no lockfile.
+    /// dropped (NO SILENT CAPS). A lockfile its reader refused has an entry
+    /// naming the reader and its reason, and no graph. Empty on a repo with no
+    /// lockfile.
     #[serde(default)]
     pub lockfile_dependencies: Vec<LockfileDependencyReport>,
     /// The declared skip list this ingest applied, each list with its layer.
@@ -2097,7 +2108,9 @@ mod tests {
                     edges_written: 2,
                     edges_unresolved: 1,
                     edges_self_referential: 1,
+                    optional_not_locked: 0,
                 },
+                not_read: None,
             }],
             skip_list: SkipListReport {
                 declared: Some(Box::new(crate::skiplist::SkipList::from_literals(

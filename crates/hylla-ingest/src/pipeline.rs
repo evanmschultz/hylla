@@ -598,18 +598,18 @@ where
     /// the edge grounding the re-exporter's summary cannot be built.
     #[error("build `re-exports` edges from the language servers: {0}")]
     ReExportEdges(#[from] ReExportError),
-    /// The lockfile build-surface walk failed (unreadable lockfile, malformed
-    /// dependency surface). Fail-loud: a swallowed lockfile
-    /// error would silently drop the within-corpus `deps.Package`/`depends_on`
-    /// graph the cross-surface JOIN + `trace-dependencies` skill read back.
+    /// The lockfile build-surface walk failed (an unreadable lockfile, or two
+    /// lockfiles giving one identity different content). Fail-loud: a
+    /// swallowed lockfile error would silently drop the within-corpus
+    /// `deps.Package`/`depends_on` graph the cross-surface JOIN +
+    /// `trace-dependencies` skill read back. A lockfile its reader refuses
+    /// does not fail the walk; its report carries the warning.
     #[error("lockfile surface for {repo}: {source}")]
     LockfileSurface {
         /// The repo root whose lockfile surface failed.
         repo: Utf8PathBuf,
-        // Boxed: `LockfileError::Manifest` embeds a `toml::de::Error`, which
-        // alone is large enough to push `IngestError` (and every `Result` that
-        // returns it) over clippy's `result_large_err` threshold — box the cold
-        // error path rather than bloat the hot `Ok` return.
+        // Boxed: a cold error path, kept out of the size of `IngestError` and
+        // of every `Result` that returns it.
         #[source]
         source: Box<LockfileError>,
     },
@@ -2852,20 +2852,36 @@ where
         // gets a new generation; before the embedding plan is final and before
         // the digest, so neither covers a row left open.
         let phase = PhaseClock::start(timings, &artifact, "unchanged");
-        let unchanged = match &kept_against {
-            Some(base) if base.keeps_vectors_under(&declaration) => {
-                crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
+        let keeps = kept_against
+            .as_ref()
+            .is_some_and(|base| base.keeps_vectors_under(&declaration));
+        let mut restated = restated;
+        // A kept row keeps its open vector, so a row whose kind is never
+        // embedded is kept only when it holds none. The store is asked about
+        // those rows alone, as they stood at the base, so a retry of this
+        // candidate decides the same way.
+        if keeps && let (Some(index), Some(at)) = (self.storage.vector(), request_base) {
+            let asked = crate::unchanged::never_embedded_with_open_rows(&cs.nodes, &reader.nodes);
+            if !asked.is_empty() {
+                restated.extend(
+                    index
+                        .vectors_open_at(&Scope::Artifact(artifact.clone()), &asked, at)
+                        .await
+                        .map_err(IngestError::ReadCheckpointBase)?,
+                );
             }
-            _ => {
-                if !reader.nodes.is_empty() {
-                    tracing::info!(
-                        artifact = %artifact,
-                        "re-ingest restates every row: the base's vectors were made under \
-                         another embedding declaration, or under one it did not record"
-                    );
-                }
-                crate::report::UnchangedReport::default()
+        }
+        let unchanged = if keeps {
+            crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
+        } else {
+            if !reader.nodes.is_empty() {
+                tracing::info!(
+                    artifact = %artifact,
+                    "re-ingest restates every row: the base's vectors were made under \
+                     another embedding declaration, or under one it did not record"
+                );
             }
+            crate::report::UnchangedReport::default()
         };
         drop(restated);
         drop(prior_edges);
@@ -4121,7 +4137,7 @@ mod tests {
         let mapping = SnapshotVersion {
             snapshot: candidate,
             version: Some(ReleaseStamp {
-                scheme: VersionScheme::SemverBitpack,
+                scheme: VersionScheme::SemverDecimal,
                 value: 42,
             }),
             label: Some("v0.0.42".to_owned()),
@@ -5590,6 +5606,362 @@ mod tests {
             Some(&SkipList::shipped()),
             "the report names the list that governed"
         );
+    }
+
+    /// End to end: a lockfile its reader refuses (an unread format version,
+    /// a binary `bun.lockb`, a malformed file) never stops the ingest. Each
+    /// keeps its node and is named in the report with the reader and the reason;
+    /// a readable lockfile beside them is read whole.
+    #[tokio::test]
+    async fn a_refused_lockfile_warns_and_the_ingest_goes_on() {
+        let refused: [(&str, &[u8], &str); 6] = [
+            (
+                "old/pnpm-lock.yaml",
+                b"lockfileVersion: 5.4\n\npackages: {}\n",
+                "Pnpm",
+            ),
+            (
+                "bin/bun.lockb",
+                b"#!/usr/bin/env bun\nbun-lockfile-format-v0\n\x00\x01\xff",
+                "Bun",
+            ),
+            ("new/Cargo.lock", b"version = 9\n", "Cargo"),
+            (
+                "py/poetry.lock",
+                b"[metadata]\nlock-version = \"3.0\"\n",
+                "Poetry",
+            ),
+            ("npm/npm-shrinkwrap.json", br#"{ "packages": {} }"#, "Npm"),
+            (
+                "bad/yarn.lock",
+                b"left-pad@^1.0.0:\n  resolved \"x\"\n",
+                "Yarn",
+            ),
+        ];
+        let dir = TempDir::new().expect("tempdir");
+        for (at, body, _) in &refused {
+            let path = dir.path().join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+            std::fs::write(path, body).expect("write lockfile");
+        }
+        std::fs::create_dir_all(dir.path().join("svc")).expect("mkdir");
+        std::fs::write(dir.path().join("svc/go.sum"), lockfile_fixture("go/go.sum"))
+            .expect("write go.sum");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n")
+            .expect("lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/refused-lockfiles", "main").unwrap();
+
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let report = embedding_pipeline(storage.clone(), blobs)
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("a refused lockfile does not stop the ingest");
+
+        for (at, _, reader) in &refused {
+            let entry = report
+                .lockfile_dependencies
+                .iter()
+                .find(|r| r.path == *at)
+                .unwrap_or_else(|| panic!("{at} is in the report"));
+            let why = entry.not_read.as_ref();
+            assert!(why.is_some_and(|w| w.reader == *reader), "{at}: {why:?}");
+            assert_eq!(entry.graph, hylla_deps::DepGraphReport::default(), "{at}");
+        }
+        let lockb = report
+            .lockfile_dependencies
+            .iter()
+            .find(|r| r.path == "bin/bun.lockb")
+            .and_then(|r| r.not_read.as_ref())
+            .map(|w| w.reason.as_str())
+            .unwrap_or_default();
+        assert!(
+            lockb.contains("bun install --save-text-lockfile"),
+            "{lockb}"
+        );
+        let go = report
+            .lockfile_dependencies
+            .iter()
+            .find(|r| r.path == "svc/go.sum")
+            .expect("go.sum report");
+        assert_eq!((&go.not_read, go.graph.packages_written), (&None, 4));
+
+        let mut lockfile_nodes: Vec<String> = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            let node = node.expect("node row");
+            if node.core.kind.starts_with("build.Lockfile.") {
+                lockfile_nodes.push(node.core.locator.expect("locator").file_path.into_string());
+            }
+        }
+        lockfile_nodes.sort();
+        let mut want: Vec<String> = refused.iter().map(|(at, _, _)| (*at).to_owned()).collect();
+        want.push("svc/go.sum".to_owned());
+        want.sort();
+        assert_eq!(lockfile_nodes, want, "every lockfile keeps its node");
+    }
+
+    /// The developer's rule: a lock file is never embedded or summarized,
+    /// only navigated. An ingest of a lock file of each kind family, on the
+    /// embedding pipeline at a split size each lock file exceeds, sends no byte
+    /// of any of them to the provider, splits none of them, and plans no
+    /// vector for a lock file or a package node.
+    #[tokio::test]
+    async fn no_lock_file_byte_reaches_the_embedding_provider() {
+        let locks: [(&str, Vec<u8>); 10] = [
+            ("Cargo.lock", lockfile_fixture("cargo/lock.toml")),
+            (
+                "npm/package-lock.json",
+                br#"{ "lockfileVersion": 3, "packages": { "": { "name": "app", "version": "1.0.0", "dependencies": { "left-pad": "^1.3.0" } }, "node_modules/left-pad": { "version": "1.3.0", "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz" } } }"#
+                    .to_vec(),
+            ),
+            (
+                "pnpm/pnpm-lock.yaml",
+                lockfile_fixture("pnpm-tool-only/lock.yaml"),
+            ),
+            ("yarn/yarn.lock", lockfile_fixture("yarn-berry-real/yarn.lock")),
+            ("bun/bun.lock", lockfile_fixture("bun/bun.lock")),
+            ("go/go.sum", lockfile_fixture("go/go.sum")),
+            ("poetry/poetry.lock", lockfile_fixture("poetry/poetry.lock")),
+            (
+                "uv/uv.lock",
+                b"version = 1\n\n[[package]]\nname = \"app\"\nversion = \"1.0.0\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"six\" }]\n\n[[package]]\nname = \"six\"\nversion = \"1.17.0\"\nsource = { registry = \"https://pypi.org/simple\" }\nsdist = { url = \"https://files.pythonhosted.org/packages/six-1.17.0.tar.gz\" }\n"
+                    .to_vec(),
+            ),
+            (
+                "pdm/pdm.lock",
+                b"[metadata]\ngroups = [\"default\"]\nstrategy = [\"inherit_metadata\"]\nlock_version = \"4.5.0\"\ncontent_hash = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n\n[[package]]\nname = \"six\"\nversion = \"1.17.0\"\nrequires_python = \">=2.7\"\nsummary = \"Python 2 and 3 compatibility utilities\"\ngroups = [\"default\"]\n"
+                    .to_vec(),
+            ),
+            ("pipenv/Pipfile.lock", lockfile_fixture("pipenv/Pipfile.lock")),
+        ];
+        const SPLIT_CHARS: usize = 120;
+        let dir = TempDir::new().expect("tempdir");
+        for (at, body) in &locks {
+            assert!(body.len() > SPLIT_CHARS, "{at} exceeds the split size");
+            let path = dir.path().join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+            std::fs::write(path, body).expect("write lockfile");
+        }
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "pub fn only_code_is_embedded() -> u32 {\n    7\n}\n",
+        )
+        .expect("lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/locks-never-embedded", "main").unwrap();
+
+        let (base_url, calls) =
+            hylla_test_support::fixture_server::spawn_embeddings_server(|call| {
+                hylla_test_support::fixture_server::EmbeddingsReply::Vectors(
+                    call.inputs
+                        .iter()
+                        .map(|t| crate::testing::text_vector(t))
+                        .collect(),
+                )
+            });
+        let embedder = hylla_llm::OpenAiCompat::bounded(
+            format!("{base_url}/v1"),
+            crate::testing::MODEL,
+            None,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(5),
+            hylla_llm::DeclaredWidth {
+                width: crate::testing::dimension(),
+                request: false,
+            },
+        )
+        .expect("a loopback client builds");
+        let runtime = ContentEmbeddingRuntime::new(
+            embedder,
+            GuardConfig {
+                max_input_tokens: 8_192,
+                margin: 0,
+                batch: crate::testing::one_request_limits(),
+            },
+            TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
+            crate::testing::MODEL,
+            crate::testing::dimension(),
+            FallbackPolicy::Split,
+        )
+        .expect("validated runtime")
+        .with_split_size(std::num::NonZeroUsize::new(SPLIT_CHARS).unwrap())
+        .expect("split size under the cap");
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage.clone(), blobs)
+            .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest");
+
+        let inputs: Vec<String> = calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .flat_map(|call| call.inputs.clone())
+            .collect();
+        assert!(
+            inputs.iter().any(|i| i.contains("only_code_is_embedded")),
+            "the code reached the provider, so the provider was asked: {inputs:?}"
+        );
+        for (at, body) in &locks {
+            let text = String::from_utf8_lossy(body);
+            let first_line = text.lines().find(|l| l.trim().len() >= 8).expect("a line");
+            for input in &inputs {
+                assert!(
+                    !text.contains(input.as_str()) && !input.contains(first_line),
+                    "bytes of {at} reached the provider: {input:?}"
+                );
+            }
+        }
+        assert!(
+            report.content_splits.units.is_empty(),
+            "no lock file is split for embedding: {:?}",
+            report.content_splits.units
+        );
+
+        let ineligible: HashMap<String, crate::report::EmbeddingOmissionReason> = report
+            .embedding
+            .ineligible()
+            .expect("the content pass ran")
+            .iter()
+            .map(|o| (o.node().to_owned(), o.reason()))
+            .collect();
+        let mut lock_nodes = 0;
+        let mut package_nodes = 0;
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            let node = node.expect("node row");
+            let kind = node.core.kind.as_str();
+            let id = node.core.id.to_string();
+            if kind.starts_with("build.Lockfile.") {
+                lock_nodes += 1;
+                assert_eq!(
+                    ineligible.get(&id),
+                    Some(&crate::report::EmbeddingOmissionReason::LockFile),
+                    "{id} ({kind}) is refused as a lock file"
+                );
+            } else if kind.starts_with("deps.") {
+                package_nodes += 1;
+                assert_eq!(
+                    ineligible.get(&id),
+                    Some(&crate::report::EmbeddingOmissionReason::NoContent),
+                    "{id} ({kind}) carries no text, so it is planned no vector"
+                );
+            }
+        }
+        assert_eq!(lock_nodes, locks.len(), "every lock file keeps its node");
+        assert!(package_nodes > 0, "the readable locks gave package nodes");
+    }
+
+    /// The developer's rule: a lock file is never embedded. A store an older
+    /// build embedded still holds an open vector on its lock file node; an
+    /// ingest that finds the lock file unchanged does not keep that vector, so
+    /// vector search no longer returns the lock file.
+    #[tokio::test]
+    async fn a_kept_lock_file_does_not_keep_an_older_builds_vector() {
+        use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("Cargo.lock"),
+            lockfile_fixture("cargo/lock.toml"),
+        )
+        .expect("write Cargo.lock");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n")
+            .expect("write lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/lock-vector-closes", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (_, blob_dir) = blob_store();
+        let pipeline = || {
+            embedding_pipeline(
+                storage.clone(),
+                FsBlobStore::new(
+                    Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8"),
+                ),
+            )
+        };
+        pipeline()
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first ingest");
+
+        // What an older build left: the same open lock file row, embedded.
+        // The store embeds only an eligible row, so the vector is written
+        // while the row reads as code, and the lock file row is put back.
+        let lock_id = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("Cargo.lock")
+            .build();
+        let lock = storage.get_node(&scope, &lock_id).await.expect("lock node");
+        let mut as_code = lock.clone();
+        as_code.core.kind = "code.Function".into();
+        let apply_row = |node: Node| ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![node],
+            edges: Vec::new(),
+        };
+        storage
+            .apply(apply_row(as_code.clone()))
+            .await
+            .expect("row as code");
+        let vector = crate::testing::text_vector("Cargo.lock");
+        let index = Storage::vector(&storage).expect("vector capability");
+        index
+            .apply_embedding_outcomes(
+                &scope,
+                vec![EmbeddingWrite {
+                    node_id: lock_id.clone(),
+                    facet: EmbeddingFacet::Content,
+                    expected_version_start: lock.version.version_start,
+                    expected_content_fingerprint: as_code.core.content_fingerprint(),
+                    outcome: EmbeddingOutcome::Embedded(vector.clone()),
+                }],
+            )
+            .await
+            .expect("plant the vector");
+        storage.apply(apply_row(lock)).await.expect("row back");
+        let found = |hits: &[hylla_model::SearchHit]| hits.iter().any(|h| h.id == lock_id);
+        let k = NonZeroU32::new(1_000).unwrap();
+        let before = index.top_k(&vector, k, Some(&scope)).await.expect("search");
+        assert!(
+            found(&before),
+            "the planted vector is searchable: {before:?}"
+        );
+
+        let second = pipeline()
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("second ingest");
+        assert!(
+            second.unchanged.nodes > 0,
+            "the unchanged tree keeps its rows: {second:?}"
+        );
+        let after = index.top_k(&vector, k, Some(&scope)).await.expect("search");
+        assert!(
+            !found(&after),
+            "vector search skips the lock file: {after:?}"
+        );
+        let open = index
+            .vectors_open_at(
+                &scope,
+                std::slice::from_ref(&lock_id),
+                Snapshot::committed(2).unwrap(),
+            )
+            .await
+            .expect("read");
+        assert!(open.is_empty(), "no open vector on the lock file at HEAD");
     }
 
     /// The files `report` names as left out for `reason`, in report order.
