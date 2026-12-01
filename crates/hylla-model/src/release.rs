@@ -1,7 +1,7 @@
-//! Release identity: [`Version`] = a bit-packed semver `(major, minor, patch)`
-//! whose raw `i64` sort order IS release order, plus [`VersionInfo`] pairing it
-//! with a human/prerelease [`label`](VersionInfo::label) that is CARRIED ONLY,
-//! never packed.
+//! Release identity: [`Version`] = the decimal semver number of
+//! `(major, minor, patch)` whose raw `i64` sort order IS release order, plus
+//! [`VersionInfo`] pairing it with a human/prerelease
+//! [`label`](VersionInfo::label) that is CARRIED ONLY, never part of the number.
 //!
 //! Distinct axis from [`crate::Snapshot`]: a snapshot =
 //! the monotonic ingest/edit clock (internal ordering), a `Version` = the
@@ -10,17 +10,20 @@
 //! answer "which dependency versions did release 1.2.3 actually ship". The two
 //! never share a value; this module owns only the release axis.
 //!
-//! # Packed encoding
-//! Three 21-bit fields in one `i64`: `major << 42 | minor << 21 | patch`. 21
-//! bits ⇒ each component ∈ `0..2^21` (`0..2_097_152`); the top field peaks at
-//! `(2^21-1) << 42 = i64::MAX - (2^42 - 1)`, so a packed version is ALWAYS
-//! non-negative and never overflows `i64`, and lexicographic `(major,minor,
-//! patch)` precedence collapses onto plain `i64` `Ord` — no hand-rolled
-//! comparator. A component `>= 2^21` is a FAIL-LOUD [`ModelError::SemverOverflow`]
-//! (never truncated/wrapped): 2^21 minor+patch headroom exceeds any real semver,
-//! and silently masking would alias distinct releases onto one packed value.
+//! # Decimal encoding
+//! One `i64`: `major × 10^15 + minor × 10^9 + patch`, so the number read in
+//! base ten shows the version. Each part has its own digits: major at most
+//! [`Version::MAX_MAJOR`] (9222), minor at most [`Version::MAX_MINOR`]
+//! (999 999), patch at most [`Version::MAX_PATCH`] (999 999 999). A number is
+//! ALWAYS non-negative, and lexicographic `(major, minor, patch)` precedence
+//! collapses onto plain `i64` `Ord` — no hand-rolled comparator. The largest,
+//! `9222.999999.999999999`, stays below `i64::MAX`, the open end of a window
+//! ([`crate::axes::OPEN`]). A part over its limit is a FAIL-LOUD
+//! [`ModelError::SemverOverflow`] naming the part and its limit, never carried
+//! into the next part: a carry would alias distinct releases onto one number.
+//! [`Version::NONE`] is the number of a row with no release.
 //! Prerelease/build metadata (`-rc.1`, `+build`) has no numeric release order and
-//! is kept out of the packed value entirely. [`ReleaseName`] parses a whole name
+//! is kept out of the number entirely. [`ReleaseName`] parses a whole name
 //! into the number, a [`ReleaseRank`] (whether a pre-release tail is present),
 //! the tail text and the build part; the rank orders a tail below its release
 //! on the version axis ([`crate::axes::VersionPoint`]), and the tail text is
@@ -34,15 +37,15 @@ use serde::{Deserialize, Serialize};
 use crate::ModelError;
 use crate::axes::VersionPoint;
 
-/// Which semver component overflowed the 21-bit field — typed so callers branch
+/// Which semver component went over its limit — typed so callers branch
 /// on the variant, never parse [`ModelError::SemverOverflow`]'s `Display` text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SemverComponent {
-    /// `major` (packed at bit 42).
+    /// `major`, weighted `10^15`.
     Major,
-    /// `minor` (packed at bit 21).
+    /// `minor`, weighted `10^9`.
     Minor,
-    /// `patch` (packed at bit 0).
+    /// `patch`, weighted 1.
     Patch,
 }
 
@@ -51,10 +54,10 @@ pub enum SemverComponent {
 /// cannot itself express (arity, non-numeric text). Typed so every ingest
 /// surface (CLI/MCP/fe-api) branches on the variant, never on `Display` text.
 ///
-/// Exists so the ONE semver→identity encoding is truly single-sourced
-/// ([`Version::parse_semver`]): before it, each surface parsed its own way and
-/// the raw-`i64` surfaces (MCP/fe-api) wrote UN-packed values into the shared
-/// `snapshot_versions.version` column, mis-ordering the V4 range resolver.
+/// Exists so the ONE semver→identity encoding is single-sourced
+/// ([`Version::parse_semver`]): a surface that parsed its own way could write
+/// another encoding into the shared `snapshot_versions.version` column and
+/// mis-order the range resolver.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SemverParseError {
     /// Not exactly three dot-separated components — a two-part `1.2`, an empty
@@ -74,7 +77,7 @@ pub enum SemverParseError {
     /// redundant leading zero (`01`), or numerically `> u32::MAX`. A lone `0` is
     /// canonical and accepted. Rejected loudly because `u32::FromStr` leniently
     /// eats a leading `+`/zeros, so two spellings of one release would otherwise
-    /// collide on a single packed value.
+    /// collide on a single number.
     #[error("release version {component} component {value:?} is not a canonical u32")]
     Component {
         /// Which of `major`/`minor`/`patch` failed.
@@ -82,71 +85,86 @@ pub enum SemverParseError {
         /// The raw component text.
         value: String,
     },
-    /// A component parsed as `u32` but `>= 2^21` — the packed-field overflow
-    /// from [`Version::from_semver`], carried transparently so callers keep the
+    /// A component parsed as `u32` but over its limit — the overflow from
+    /// [`Version::from_semver`], carried transparently so callers keep the
     /// typed [`SemverComponent`].
     #[error(transparent)]
     Overflow(#[from] ModelError),
 }
 
-/// A bit-packed release identity whose raw `i64` [`value`](Version::value) sorts
+/// A decimal release number whose raw `i64` [`value`](Version::value) sorts
 /// in release order (`major` dominates `minor` dominates `patch`).
 ///
-/// Wire format = bare `i64` newtype (serde-transparent): the packed integer is
+/// Wire format = bare `i64` newtype (serde-transparent): the number is
 /// what persists in the `snapshot_versions.version` column, so serialization
 /// must stay a plain integer, not an object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Version(i64);
 
 impl Version {
-    /// Bits per semver component. 21 ⇒ three components fit in the 63 usable
-    /// bits of a positive `i64` (`3 * 21 = 63`) with the sign bit clear.
-    pub const COMPONENT_BITS: u32 = 21;
+    /// The weight of the major part: `10^15`.
+    pub const MAJOR_SCALE: i64 = 1_000_000_000_000_000;
 
-    /// One past the largest representable component (`2^21 = 2_097_152`); a
-    /// component `>= MAX_COMPONENT` is a typed overflow, never truncated.
-    pub const MAX_COMPONENT: u32 = 1 << Self::COMPONENT_BITS;
+    /// The weight of the minor part: `10^9`, one past the largest patch.
+    pub const MINOR_SCALE: i64 = 1_000_000_000;
 
-    /// Low-21-bit mask for decomposing a packed value back into components.
-    const FIELD_MASK: i64 = (1 << Self::COMPONENT_BITS) - 1;
+    /// The largest major: the largest whose numbers all stay below `i64::MAX`.
+    pub const MAX_MAJOR: u32 = 9222;
 
-    /// Packs `(major, minor, patch)` into the release-ordered `i64`. Each
-    /// component MUST be `< 2^21` — fail-loud on the first that isn't rather
-    /// than masking, since truncation would alias distinct releases.
+    /// The largest minor: one below `MAJOR_SCALE / MINOR_SCALE` (`10^6`).
+    pub const MAX_MINOR: u32 = 999_999;
+
+    /// The largest patch: one below [`Self::MINOR_SCALE`].
+    pub const MAX_PATCH: u32 = 999_999_999;
+
+    /// The number of a row with no release: [`crate::axes::NO_VERSION`]. Every
+    /// number [`Version::from_semver`] makes is zero or more.
+    pub const NONE: Self = Self(crate::axes::NO_VERSION);
+
+    /// The decimal number of `(major, minor, patch)`:
+    /// `major × 10^15 + minor × 10^9 + patch`. Each part MUST be within its
+    /// limit — fail-loud on the first that isn't, never carried into the next
+    /// part, since a carry would alias distinct releases.
     ///
     /// # Errors
     /// [`ModelError::SemverOverflow`] carrying the offending
-    /// [`SemverComponent`] + its value when any component `>= 2^21`
-    /// ([`Version::MAX_COMPONENT`]). Checked major→minor→patch; the first
-    /// out-of-range component is reported.
+    /// [`SemverComponent`], its value and its limit when a part is over
+    /// [`Version::MAX_MAJOR`], [`Version::MAX_MINOR`] or
+    /// [`Version::MAX_PATCH`]. Checked major→minor→patch; the first
+    /// out-of-range part is reported.
     pub fn from_semver(major: u32, minor: u32, patch: u32) -> Result<Self, ModelError> {
-        for (component, value) in [
-            (SemverComponent::Major, major),
-            (SemverComponent::Minor, minor),
-            (SemverComponent::Patch, patch),
+        for (component, value, max) in [
+            (SemverComponent::Major, major, Self::MAX_MAJOR),
+            (SemverComponent::Minor, minor, Self::MAX_MINOR),
+            (SemverComponent::Patch, patch, Self::MAX_PATCH),
         ] {
-            if value >= Self::MAX_COMPONENT {
-                return Err(ModelError::SemverOverflow { component, value });
+            if value > max {
+                return Err(ModelError::SemverOverflow {
+                    component,
+                    value,
+                    max,
+                });
             }
         }
-        let packed = (i64::from(major) << (2 * Self::COMPONENT_BITS))
-            | (i64::from(minor) << Self::COMPONENT_BITS)
-            | i64::from(patch);
-        Ok(Self(packed))
+        Ok(Self(
+            i64::from(major) * Self::MAJOR_SCALE
+                + i64::from(minor) * Self::MINOR_SCALE
+                + i64::from(patch),
+        ))
     }
 
-    /// Parses a bare `major.minor.patch` release STRING into the bit-packed
-    /// identity — the ONE semver→`Version` encoding every ingest surface shares
+    /// Parses a bare `major.minor.patch` release STRING into the decimal
+    /// number — the ONE semver→`Version` encoding every ingest surface shares
     /// (CLI `--release-version`, MCP `hylla_ingest`, fe-api `ingest_start`) so a
     /// single `snapshot_versions.version` column never mixes encodings. Mixing
-    /// (raw caller `i64` vs bit-pack) mis-orders the V4 snapshot↔version range
+    /// (raw caller `i64` vs the decimal number) mis-orders the V4 snapshot↔version range
     /// resolver; routing every surface through here makes the column one
     /// encoding by construction.
     ///
     /// Fail-loud: exactly three dot-separated CANONICAL `u32` components, each
-    /// `< 2^21`. "Canonical" = bare unsigned decimal only — no sign, no
+    /// within its limit. "Canonical" = bare unsigned decimal only — no sign, no
     /// whitespace, no redundant leading zero (`01`) — so one release has exactly
-    /// one spelling and cannot alias another on the packed value; anything else
+    /// one spelling and cannot alias another on the number; anything else
     /// is [`SemverParseError::Component`] (`u32::FromStr` would otherwise eat a
     /// leading `+`/zeros silently). A prerelease/build tail (`1.2.3-rc.1`) is a
     /// loud [`SemverParseError::Shape`] (four+ split parts), never silently
@@ -156,7 +174,7 @@ impl Version {
     /// # Errors
     /// [`SemverParseError::Shape`] (wrong component count),
     /// [`SemverParseError::Component`] (a component is not a `u32`), or
-    /// [`SemverParseError::Overflow`] (a component `>= 2^21`, from
+    /// [`SemverParseError::Overflow`] (a component over its limit, from
     /// [`Version::from_semver`]).
     pub fn parse_semver(input: &str) -> Result<Self, SemverParseError> {
         let parts: Vec<&str> = input.split('.').collect();
@@ -174,7 +192,7 @@ impl Version {
             // (rejects sign/whitespace/non-numeric), and no redundant leading
             // zero (lone "0" is fine). `u32::FromStr` leniently accepts a leading
             // '+' and leading zeros ("+1"/"01" both → 1), which would let two
-            // spellings of one release map to the same packed value — guard here.
+            // spellings of one release map to the same number — guard here.
             let canonical = !raw.is_empty()
                 && raw.bytes().all(|b| b.is_ascii_digit())
                 && (raw.len() == 1 || raw.as_bytes()[0] != b'0');
@@ -191,7 +209,7 @@ impl Version {
         )?)
     }
 
-    /// Wraps a raw packed value read back from storage (`snapshot_versions.
+    /// Wraps a raw number read back from storage (`snapshot_versions.
     /// version` column). The value is trusted to have been produced by
     /// [`Version::from_semver`]; no re-validation (round-trip invariant owned
     /// by the write path).
@@ -199,31 +217,32 @@ impl Version {
         Self(value)
     }
 
-    /// The raw packed `i64` (release-ordered; the persisted column value).
+    /// The raw `i64` (release-ordered; the persisted column value).
     pub fn value(self) -> i64 {
         self.0
     }
 
-    /// Unpacks the three semver components `(major, minor, patch)` — the exact
-    /// inverse of [`Version::from_semver`], for display reconstruction and
-    /// round-trip assertions.
+    /// The three semver components `(major, minor, patch)` by division and
+    /// remainder — the exact inverse of [`Version::from_semver`], for display
+    /// reconstruction and round-trip assertions. Meaningful only for a number
+    /// [`Version::from_semver`] made, never for [`Version::NONE`].
     pub fn components(self) -> (u32, u32, u32) {
-        let major = (self.0 >> (2 * Self::COMPONENT_BITS)) & Self::FIELD_MASK;
-        let minor = (self.0 >> Self::COMPONENT_BITS) & Self::FIELD_MASK;
-        let patch = self.0 & Self::FIELD_MASK;
+        let major = self.0 / Self::MAJOR_SCALE;
+        let minor = (self.0 % Self::MAJOR_SCALE) / Self::MINOR_SCALE;
+        let patch = self.0 % Self::MINOR_SCALE;
         (major as u32, minor as u32, patch as u32)
     }
 }
 
 /// A [`Version`] paired with its optional display/prerelease [`label`](Self::label).
 ///
-/// The packed `version` carries release ORDER; `label` carries the textual tail
+/// The `version` number carries release ORDER; `label` carries the textual tail
 /// (`-rc.1`, `+build.7`, or a full display string) that has no numeric ordering
-/// and therefore MUST NOT influence the packed value. Two `VersionInfo` with the
+/// and therefore MUST NOT influence the number. Two `VersionInfo` with the
 /// same `version` but different labels are the same release position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionInfo {
-    /// The release-ordered packed identity.
+    /// The release-ordered number.
     pub version: Version,
     /// Prerelease/build/display tail, order-neutral; `None` when the release is
     /// a plain `major.minor.patch`.
@@ -240,21 +259,21 @@ impl VersionInfo {
 /// Which encoding a persisted release-identity `i64` uses.
 ///
 /// The shared `snapshot_versions.version` column holds TWO incomparable i64
-/// encodings — bit-packed semver ([`VersionScheme::SemverBitpack`], huge i64)
+/// encodings — decimal semver ([`VersionScheme::SemverDecimal`], huge i64)
 /// and git first-parent ordinals ([`VersionScheme::GitOrdinal`], small dense
 /// i64). Without a discriminator a range query would order an ordinal `3` below
-/// EVERY packed semver, mis-ordering V4's resolver. This tag makes the column
+/// EVERY semver number, mis-ordering V4's resolver. This tag makes the column
 /// homogeneous PER SCHEME so range resolution stays WITHIN one scheme, never
 /// across — superseding the `version=NULL` interim by making ordinals
 /// range-queryable AS versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VersionScheme {
-    /// [`Version`]'s `major<<42|minor<<21|patch` packing — the raw `i64` sorts
-    /// in semver release order.
-    SemverBitpack,
+    /// [`Version`]'s `major × 10^15 + minor × 10^9 + patch` number — the raw
+    /// `i64` sorts in semver release order.
+    SemverDecimal,
     /// A git first-parent ordinal per `(artifact, branch)` — a small dense i64
-    /// sorting in commit order, NEVER comparable against a `SemverBitpack`
+    /// sorting in commit order, NEVER comparable against a `SemverDecimal`
     /// value (VD3 records these; VD1 lands the discriminator).
     GitOrdinal,
 }
@@ -266,7 +285,7 @@ impl VersionScheme {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::SemverBitpack => "semver_bitpack",
+            Self::SemverDecimal => "semver_decimal",
             Self::GitOrdinal => "git_ordinal",
         }
     }
@@ -284,10 +303,10 @@ impl std::str::FromStr for VersionScheme {
     /// Parses a stored/wire scheme token FAIL-LOUD: an unrecognized string is a
     /// typed [`VersionSchemeParseError`], NEVER a silent default variant — a
     /// corrupt/forward-incompatible `snapshot_versions.scheme` value must name
-    /// itself, not masquerade as `semver_bitpack`.
+    /// itself, not masquerade as `semver_decimal`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "semver_bitpack" => Ok(Self::SemverBitpack),
+            "semver_decimal" => Ok(Self::SemverDecimal),
             "git_ordinal" => Ok(Self::GitOrdinal),
             other => Err(VersionSchemeParseError {
                 value: other.to_owned(),
@@ -301,7 +320,7 @@ impl std::str::FromStr for VersionScheme {
 /// unknown scheme (corrupt row / a forward scheme this build predates) fails
 /// loud rather than defaulting.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown version scheme {value:?} (expected `semver_bitpack` or `git_ordinal`)")]
+#[error("unknown version scheme {value:?} (expected `semver_decimal` or `git_ordinal`)")]
 pub struct VersionSchemeParseError {
     /// The offending token, quoted for the operator.
     pub value: String,
@@ -317,28 +336,29 @@ pub struct VersionSchemeParseError {
 pub struct ReleaseStamp {
     /// How to interpret + order [`value`](Self::value).
     pub scheme: VersionScheme,
-    /// The raw release-identity integer (packed semver OR git ordinal per
+    /// The raw release-identity integer (decimal semver OR git ordinal per
     /// `scheme`) — the persisted `snapshot_versions.version` column value.
     pub value: i64,
 }
 
 impl ReleaseStamp {
-    /// Stamps a bit-packed [`Version`] as [`VersionScheme::SemverBitpack`] — the
+    /// Stamps a decimal [`Version`] as [`VersionScheme::SemverDecimal`] — the
     /// explicit-semver ingest path (CLI/MCP/fe-api).
     #[must_use]
     pub fn semver(version: Version) -> Self {
         Self {
-            scheme: VersionScheme::SemverBitpack,
+            scheme: VersionScheme::SemverDecimal,
             value: version.value(),
         }
     }
 
-    /// Stamps an ALREADY-packed semver `i64` as [`VersionScheme::SemverBitpack`]
-    /// — for callers holding the packed value rather than a [`Version`].
+    /// Stamps an ALREADY-encoded decimal semver `i64` as
+    /// [`VersionScheme::SemverDecimal`] — for callers holding the number
+    /// rather than a [`Version`].
     #[must_use]
-    pub fn semver_bitpack(value: i64) -> Self {
+    pub fn semver_decimal(value: i64) -> Self {
         Self {
-            scheme: VersionScheme::SemverBitpack,
+            scheme: VersionScheme::SemverDecimal,
             value,
         }
     }
@@ -686,61 +706,118 @@ mod tests {
     }
 
     #[test]
-    fn from_semver_packs_expected_bits() {
-        // Acceptance: from_semver(1,2,3).value() == (1<<42)|(2<<21)|3.
+    fn from_semver_is_the_decimal_number() {
         assert_eq!(
             Version::from_semver(1, 2, 3).unwrap().value(),
-            (1_i64 << 42) | (2_i64 << 21) | 3
+            1_000_002_000_000_003
         );
         assert_eq!(Version::from_semver(0, 0, 0).unwrap().value(), 0);
+        assert_eq!(
+            Version::from_semver(0, 0, 999_999_999).unwrap().value(),
+            999_999_999
+        );
+        assert_eq!(
+            Version::from_semver(0, 1, 0).unwrap().value(),
+            Version::MINOR_SCALE
+        );
+        assert_eq!(
+            Version::from_semver(1, 0, 0).unwrap().value(),
+            Version::MAJOR_SCALE
+        );
     }
 
     #[test]
     fn components_round_trip_inverts_from_semver() {
-        for (ma, mi, pa) in [(0, 0, 0), (1, 2, 3), (2_097_151, 2_097_151, 2_097_151)] {
+        for (ma, mi, pa) in [
+            (0, 0, 0),
+            (1, 2, 3),
+            (0, 999_999, 0),
+            (9222, 999_999, 999_999_999),
+        ] {
             let v = Version::from_semver(ma, mi, pa).unwrap();
             assert_eq!(v.components(), (ma, mi, pa));
         }
     }
 
     #[test]
-    fn component_at_2_pow_21_is_typed_overflow_per_field() {
-        // Acceptance + boundary: 2^21 == MAX_COMPONENT is the first illegal
-        // value; the reported component is the offending one (major checked
-        // first).
-        assert_eq!(Version::MAX_COMPONENT, 2_097_152);
+    fn a_part_over_its_limit_is_a_typed_overflow_naming_the_limit() {
         assert_eq!(
-            Version::from_semver(2_097_152, 0, 0).unwrap_err(),
+            Version::from_semver(9223, 0, 0).unwrap_err(),
             ModelError::SemverOverflow {
                 component: SemverComponent::Major,
-                value: 2_097_152
+                value: 9223,
+                max: 9222
             }
         );
         assert_eq!(
-            Version::from_semver(0, 2_097_152, 0).unwrap_err(),
+            Version::from_semver(0, 1_000_000, 0).unwrap_err(),
             ModelError::SemverOverflow {
                 component: SemverComponent::Minor,
-                value: 2_097_152
+                value: 1_000_000,
+                max: 999_999
             }
         );
         assert_eq!(
-            Version::from_semver(0, 0, 2_097_152).unwrap_err(),
+            Version::from_semver(0, 0, 1_000_000_000).unwrap_err(),
             ModelError::SemverOverflow {
                 component: SemverComponent::Patch,
-                value: 2_097_152
+                value: 1_000_000_000,
+                max: 999_999_999
             }
+        );
+        // The major is checked first.
+        assert!(matches!(
+            Version::from_semver(9223, 1_000_000, 1_000_000_000),
+            Err(ModelError::SemverOverflow {
+                component: SemverComponent::Major,
+                ..
+            })
+        ));
+        assert!(
+            Version::from_semver(9223, 0, 0)
+                .unwrap_err()
+                .to_string()
+                .contains("9222"),
+            "the message names the limit"
         );
     }
 
     #[test]
-    fn max_component_minus_one_is_legal_boundary() {
-        // Falsification: 2^21 - 1 is the largest legal component (off-by-one
-        // guard at the boundary). Highest packed value stays positive i64.
-        let top = Version::MAX_COMPONENT - 1; // 2_097_151
-        let v = Version::from_semver(top, top, top).unwrap();
-        assert!(v.value() > 0, "packed version must stay non-negative");
-        // All-max components exactly saturate the 63 usable bits: i64::MAX.
-        assert_eq!(v.value(), i64::MAX);
+    fn the_largest_number_stays_below_the_open_end() {
+        let top = Version::from_semver(Version::MAX_MAJOR, Version::MAX_MINOR, Version::MAX_PATCH)
+            .unwrap();
+        assert_eq!(top.value(), 9_222_999_999_999_999_999);
+        assert!(top.value() < i64::MAX);
+        assert!(top.value() < crate::axes::OPEN);
+        assert_eq!(
+            top.components(),
+            (Version::MAX_MAJOR, Version::MAX_MINOR, Version::MAX_PATCH)
+        );
+    }
+
+    #[test]
+    fn nothing_carries_into_the_next_part() {
+        // A date-like patch is a patch: it never becomes a minor.
+        let dated = Version::parse_semver("0.1.20241130").unwrap();
+        let other = Version::parse_semver("0.20242.130").unwrap();
+        assert_ne!(dated, other);
+        assert_eq!(dated.components(), (0, 1, 20_241_130));
+        assert!(dated < other, "minor 1 sorts below minor 20242");
+        // A minor over its limit refuses rather than spilling into the major.
+        assert!(matches!(
+            Version::parse_semver("0.20241130.0"),
+            Err(SemverParseError::Overflow(ModelError::SemverOverflow {
+                component: SemverComponent::Minor,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn none_is_minus_one_and_below_every_number() {
+        assert_eq!(Version::NONE.value(), -1);
+        assert_eq!(Version::NONE.value(), crate::axes::NO_VERSION);
+        assert!(Version::NONE < Version::from_semver(0, 0, 0).unwrap());
     }
 
     #[test]
@@ -759,14 +836,14 @@ mod tests {
         // Acceptance: serde round-trips as i64 (bare integer, not an object).
         let v = Version::from_semver(1, 2, 3).unwrap();
         let json = serde_json::to_string(&v).unwrap();
-        assert_eq!(json, ((1_i64 << 42) | (2_i64 << 21) | 3).to_string());
+        assert_eq!(json, "1000002000000003");
         let back: Version = serde_json::from_str(&json).unwrap();
         assert_eq!(back, v);
     }
 
     #[test]
-    fn parse_semver_matches_from_semver_bitpack() {
-        // The shared string encoding produces the EXACT packed value the numeric
+    fn parse_semver_matches_from_semver() {
+        // The shared string encoding produces the EXACT number the numeric
         // API does — the invariant every ingest surface relies on to keep one
         // encoding per column.
         for (s, ma, mi, pa) in [("0.0.0", 0, 0, 0), ("1.2.3", 1, 2, 3), ("1.10.0", 1, 10, 0)] {
@@ -804,12 +881,13 @@ mod tests {
                 value: "x".to_owned()
             }
         );
-        // 2^21 overflows the packed field — carried transparently from from_semver.
+        // A major over 9222 is over its limit — carried transparently from from_semver.
         assert_eq!(
-            Version::parse_semver("2097152.0.0").unwrap_err(),
+            Version::parse_semver("9223.0.0").unwrap_err(),
             SemverParseError::Overflow(ModelError::SemverOverflow {
                 component: SemverComponent::Major,
-                value: 2_097_152
+                value: 9223,
+                max: 9222
             })
         );
     }
@@ -818,7 +896,7 @@ mod tests {
     fn parse_semver_rejects_non_canonical_components() {
         // u32::FromStr leniently eats a leading '+' and leading zeros; the
         // canonical guard rejects those plus signs and trailing whitespace, so
-        // one release has exactly one spelling → one packed value. Each is a
+        // one release has exactly one spelling → one number. Each is a
         // typed Component error carrying the offending raw text (never a lenient
         // accept, never a lossy coercion).
         for (input, component, value) in [
@@ -837,7 +915,7 @@ mod tests {
             );
         }
         // Canonical lone `0` is NOT a leading-zero violation — accepted, and
-        // packs identically to the numeric API.
+        // encodes identically to the numeric API.
         assert_eq!(
             Version::parse_semver("0.2.3").unwrap(),
             Version::from_semver(0, 2, 3).unwrap()
@@ -851,8 +929,8 @@ mod tests {
     }
 
     #[test]
-    fn label_does_not_participate_in_packed_value() {
-        // Acceptance: no prerelease field participates in the packed value —
+    fn label_does_not_participate_in_the_number() {
+        // Acceptance: no prerelease field participates in the number —
         // same version, differing labels ⇒ identical release position.
         let v = Version::from_semver(1, 2, 3).unwrap();
         let plain = VersionInfo::new(v, None);
@@ -870,8 +948,8 @@ mod tests {
         // Acceptance 1: serde wire names are snake_case tokens, matching the
         // TEXT persisted in `snapshot_versions.scheme`.
         assert_eq!(
-            serde_json::to_string(&VersionScheme::SemverBitpack).unwrap(),
-            "\"semver_bitpack\""
+            serde_json::to_string(&VersionScheme::SemverDecimal).unwrap(),
+            "\"semver_decimal\""
         );
         assert_eq!(
             serde_json::to_string(&VersionScheme::GitOrdinal).unwrap(),
@@ -885,7 +963,7 @@ mod tests {
     fn version_scheme_from_str_round_trips_as_str() {
         // as_str is the single source for both wire + storage token; FromStr
         // inverts it exactly.
-        for s in [VersionScheme::SemverBitpack, VersionScheme::GitOrdinal] {
+        for s in [VersionScheme::SemverDecimal, VersionScheme::GitOrdinal] {
             assert_eq!(s.as_str().parse::<VersionScheme>().unwrap(), s);
             assert_eq!(s.to_string(), s.as_str());
         }
@@ -902,6 +980,10 @@ mod tests {
             }
         );
         assert!("".parse::<VersionScheme>().is_err());
+        assert!(
+            "semver_bitpack".parse::<VersionScheme>().is_err(),
+            "the bit-packed token is no scheme of this build"
+        );
     }
 
     #[test]
@@ -909,14 +991,14 @@ mod tests {
         assert_eq!(
             ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap()),
             ReleaseStamp {
-                scheme: VersionScheme::SemverBitpack,
-                value: (1_i64 << 42) | (2_i64 << 21) | 3
+                scheme: VersionScheme::SemverDecimal,
+                value: 1_000_002_000_000_003
             }
         );
         assert_eq!(
-            ReleaseStamp::semver_bitpack(42),
+            ReleaseStamp::semver_decimal(42),
             ReleaseStamp {
-                scheme: VersionScheme::SemverBitpack,
+                scheme: VersionScheme::SemverDecimal,
                 value: 42
             }
         );
@@ -934,7 +1016,7 @@ mod tests {
         // ReleaseStamp is an object (scheme + value), distinct from Version's
         // bare-i64 wire — the paired discriminator must persist.
         for stamp in [
-            ReleaseStamp::semver_bitpack(1_000),
+            ReleaseStamp::semver_decimal(1_000),
             ReleaseStamp::git_ordinal(7),
         ] {
             let json = serde_json::to_string(&stamp).unwrap();

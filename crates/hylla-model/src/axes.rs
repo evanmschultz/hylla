@@ -6,6 +6,10 @@
 //!   [`VersionPoint`]: the release number and the [`ReleaseRank`] beside it.
 //!   [`NO_VERSION`] marks a row ingested without a release. A pre-release
 //!   tail is text kept beside the row; a read chooses tails by [`TailRule`].
+//!   Tails have no order, so a window between two tails of one number
+//!   ([`VersionPair::between_tails`]) is built from their texts, and an exact
+//!   "as of this pre-release" read goes through the tag's commit on the git
+//!   axis.
 //! - **Git**: git's corrected commit date in UTC seconds. [`NO_GIT`] marks a
 //!   row ingested without git. The commit hash is the identity and lives in the
 //!   branch's mapping, never on the row.
@@ -165,6 +169,9 @@ impl VersionPair {
 
     /// A real version window.
     ///
+    /// A window between two tails of one number is built by
+    /// [`VersionPair::between_tails`]: points alone cannot tell those tails apart.
+    ///
     /// # Errors
     /// [`AxisError::ReservedStart`] when the start number is below zero (the
     /// none pair is [`VersionPair::NONE`]); [`AxisError::NotForward`] when the
@@ -194,6 +201,43 @@ impl VersionPair {
         Self::new(start, VersionPoint::OPEN)
     }
 
+    /// A window between two pre-release tails of one release number, such as
+    /// `1.2.0-rc.1` to `1.2.0-rc.2`. Both ends are [`VersionPoint::tail`] of
+    /// `number`.
+    ///
+    /// Tails have no order, so the window closes forward only because the two
+    /// texts differ; which text came first is never judged. The pair keeps no
+    /// text: each row keeps its tail text beside it. On the version axis the
+    /// window holds the one point its tails share, `tail(number)`.
+    ///
+    /// # Errors
+    /// [`AxisError::ReservedStart`] when `number` is below zero or is the
+    /// open end; [`AxisError::NotForward`] when the two texts are equal.
+    pub fn between_tails(
+        number: i64,
+        start_tail: &ExactTail,
+        end_tail: &ExactTail,
+    ) -> Result<Self, AxisError> {
+        if number < 0 || number == OPEN {
+            return Err(AxisError::ReservedStart {
+                axis: Axis::Version,
+                start: number,
+            });
+        }
+        if start_tail == end_tail {
+            return Err(AxisError::NotForward {
+                axis: Axis::Version,
+                start: number,
+                end: number,
+            });
+        }
+        let point = VersionPoint::tail(number);
+        Ok(Self {
+            start: point,
+            end: point,
+        })
+    }
+
     /// The start point.
     #[must_use]
     pub const fn start(&self) -> VersionPoint {
@@ -218,17 +262,28 @@ impl VersionPair {
         self.end.number == OPEN
     }
 
+    /// The half-open end a read compares against. A window between two tails
+    /// of one number has equal ends; it holds their shared point, which ends
+    /// just below the plain release of that number.
+    fn read_end(&self) -> VersionPoint {
+        if self.start == self.end {
+            VersionPoint::release(self.end.number)
+        } else {
+            self.end
+        }
+    }
+
     /// True when `point` lies in `[start, end)`. A none pair contains no point.
     #[must_use]
     pub fn contains(&self, point: VersionPoint) -> bool {
-        !self.is_none() && window_contains(&self.start, &self.end, &point)
+        !self.is_none() && window_contains(&self.start, &self.read_end(), &point)
     }
 
     /// True when the window shares a point with `[from, to)`. A none pair
     /// overlaps nothing.
     #[must_use]
     pub fn overlaps(&self, from: VersionPoint, to: VersionPoint) -> bool {
-        !self.is_none() && window_overlaps(&self.start, &self.end, &from, &to)
+        !self.is_none() && window_overlaps(&self.start, &self.read_end(), &from, &to)
     }
 }
 
@@ -906,6 +961,81 @@ mod tests {
         assert!(SnapshotPair::new(5, 4).is_err());
         assert!(VersionPair::new(VersionPoint::release(3), VersionPoint::tail(3)).is_err());
         assert!(VersionPair::new(VersionPoint::tail(3), VersionPoint::release(3)).is_ok());
+        let same = AxisError::NotForward {
+            axis: Axis::Version,
+            start: 3,
+            end: 3,
+        };
+        assert_eq!(
+            VersionPair::new(VersionPoint::release(3), VersionPoint::release(3)),
+            Err(same)
+        );
+        assert_eq!(
+            VersionPair::new(VersionPoint::tail(3), VersionPoint::tail(3)),
+            Err(same),
+            "points alone never tell two tails apart"
+        );
+        assert!(VersionPair::new(VersionPoint::release(3), VersionPoint::tail(4)).is_ok());
+    }
+
+    #[test]
+    fn two_tails_of_one_number_close_forward_when_their_texts_differ() {
+        let rc1 = ExactTail::new("rc.1").unwrap();
+        let rc2 = ExactTail::new("rc.2").unwrap();
+        let pair = VersionPair::between_tails(3, &rc1, &rc2).unwrap();
+        assert_eq!(pair.start(), VersionPoint::tail(3));
+        assert_eq!(pair.end(), VersionPoint::tail(3));
+        assert!(!pair.is_open() && !pair.is_none());
+        assert_eq!(
+            VersionPair::between_tails(3, &rc2, &rc1),
+            Ok(pair),
+            "no order between tails: either text may come first"
+        );
+        assert_eq!(
+            VersionPair::between_tails(3, &rc1, &rc1),
+            Err(AxisError::NotForward {
+                axis: Axis::Version,
+                start: 3,
+                end: 3
+            })
+        );
+        assert_eq!(
+            VersionPair::between_tails(-1, &rc1, &rc2),
+            Err(AxisError::ReservedStart {
+                axis: Axis::Version,
+                start: -1
+            })
+        );
+        assert_eq!(
+            VersionPair::between_tails(OPEN, &rc1, &rc2),
+            Err(AxisError::ReservedStart {
+                axis: Axis::Version,
+                start: OPEN
+            })
+        );
+    }
+
+    #[test]
+    fn a_window_between_two_tails_holds_only_their_shared_point() {
+        let pair = VersionPair::between_tails(
+            3,
+            &ExactTail::new("rc.1").unwrap(),
+            &ExactTail::new("rc.2").unwrap(),
+        )
+        .unwrap();
+        assert!(pair.contains(VersionPoint::tail(3)));
+        assert!(!pair.contains(VersionPoint::release(3)));
+        assert!(!pair.contains(VersionPoint::release(2)));
+        assert!(!pair.contains(VersionPoint::tail(4)));
+        assert!(pair.overlaps(VersionPoint::release(1), VersionPoint::OPEN));
+        assert!(pair.overlaps(VersionPoint::tail(3), VersionPoint::release(3)));
+        assert!(!pair.overlaps(VersionPoint::release(3), VersionPoint::OPEN));
+        assert!(!pair.overlaps(VersionPoint::release(1), VersionPoint::tail(3)));
+        let pred = VersionPredicate::at(VersionPoint::tail(3))
+            .unwrap()
+            .with_tails(TailRule::exact("rc.1").unwrap());
+        assert!(pred.matches_row(&pair, "rc.1"));
+        assert!(!pred.matches_row(&pair, "rc.2"));
     }
 
     #[test]

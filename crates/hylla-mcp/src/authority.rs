@@ -38,7 +38,7 @@ pub enum VersionPin {
     /// whether the CALLER holds the session that opened it, which a parse cannot
     /// see.
     Snapshot(Snapshot),
-    /// A bit-packed release identity — resolved to its snapshot at
+    /// A release identity, the decimal semver number — resolved to its snapshot at
     /// bind time via the persisted `snapshot_versions` mapping.
     Release(Version),
     /// A git commit hash — resolved to its first-parent ordinal → snapshot at
